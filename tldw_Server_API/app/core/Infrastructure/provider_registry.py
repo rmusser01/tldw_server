@@ -229,7 +229,10 @@ class ProviderRegistryBase(Generic[AdapterT]):
                 enabled=bool(enabled),
                 generation=generation,
             )
-            self._invalidate_provider_state_locked(provider_key)
+            evicted = self._invalidate_provider_state_locked(provider_key)
+
+        if evicted is not None:
+            self._dispose_stale_adapter(provider_key, evicted)
 
         if aliases:
             for alias in aliases:

@@ -195,6 +195,15 @@ _WORKSPACE_INTEGRATION_INDEXES: dict[str, tuple[str, tuple[str, ...]]] = {
 }
 
 
+_WORKSPACE_INTEGRATION_UNIQUE_KEYS: dict[str, tuple[str, ...]] = {
+    "workspace_provider_installations": ("org_id", "provider", "external_id"),
+    "telegram_webhook_receipts": ("dedupe_key",),
+    "telegram_pairing_codes": ("pairing_code",),
+    "telegram_actor_links": ("scope_type", "scope_id", "telegram_user_id"),
+    "telegram_pending_approvals": ("approval_token",),
+}
+
+
 async def validate_workspace_integration_schema_pg(conn: Any) -> None:
     """Validate owner-provisioned workspace integration and Telegram tables/indexes without DDL."""
     columns_by_table: dict[str, set[str]] = {}
@@ -208,10 +217,18 @@ async def validate_workspace_integration_schema_pg(conn: Any) -> None:
             raise SchemaReadinessError(f"PostgreSQL {table} table requires owner migration")
 
     ready_indexes: dict[str, tuple[str, tuple[str, ...]]] = {}
+    ready_uniques: dict[str, set[tuple[str, ...]]] = {}
     for row in await conn.fetch(_INDEXES_SQL):
-        if row["ready"]:
-            ready_indexes[row["index_name"]] = (row["table_name"], tuple(row["columns"]))
+        if row["ready"] and row.get("predicate") is None:
+            cols = tuple(row["columns"])
+            ready_indexes[row["index_name"]] = (row["table_name"], cols)
+            if row.get("is_unique"):
+                ready_uniques.setdefault(row["table_name"], set()).add(cols)
 
     for index_name, expected in _WORKSPACE_INTEGRATION_INDEXES.items():
         if ready_indexes.get(index_name) != expected:
             raise SchemaReadinessError(f"PostgreSQL {index_name} index requires owner migration")
+
+    for table, required_unique in _WORKSPACE_INTEGRATION_UNIQUE_KEYS.items():
+        if required_unique not in ready_uniques.get(table, set()):
+            raise SchemaReadinessError(f"PostgreSQL {table} unique key requires owner migration")

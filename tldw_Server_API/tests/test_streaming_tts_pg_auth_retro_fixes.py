@@ -3,21 +3,25 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import json
 import threading
 import time
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 
-from tldw_Server_API.app.core.Chat import streaming_utils
-from tldw_Server_API.app.core.DB_Management.admin_storage import validate_admin_storage_pg
 from tldw_Server_API.app.core.AuthNZ.workspace_integration_schema import (
     _WORKSPACE_INTEGRATION_COLUMNS,
     _WORKSPACE_INTEGRATION_INDEXES,
+    _WORKSPACE_INTEGRATION_UNIQUE_KEYS,
     validate_workspace_integration_schema_pg,
 )
+from tldw_Server_API.app.core.Chat import streaming_utils
+from tldw_Server_API.app.core.DB_Management.admin_storage import validate_admin_storage_pg
+from tldw_Server_API.app.core.exceptions import SchemaReadinessError
 from tldw_Server_API.app.core.Infrastructure.provider_registry import ProviderRegistryBase
 from tldw_Server_API.app.core.TTS.adapter_registry import TTSAdapterRegistry
 from tldw_Server_API.app.core.TTS.adapters.base import (
@@ -28,7 +32,6 @@ from tldw_Server_API.app.core.TTS.adapters.base import (
     TTSRequest,
     TTSResponse,
 )
-from tldw_Server_API.app.core.exceptions import SchemaReadinessError
 
 pytestmark = pytest.mark.unit
 
@@ -50,7 +53,7 @@ async def test_resistant_reader_timeout_saves_partial_and_emits_message_id(monke
         def __init__(self) -> None:
             self._emitted = False
 
-        def __aiter__(self) -> "_ResistantAsyncStream":
+        def __aiter__(self) -> _ResistantAsyncStream:
             return self
 
         async def __anext__(self) -> str:
@@ -96,43 +99,46 @@ async def test_resistant_reader_timeout_saves_partial_and_emits_message_id(monke
 
 @pytest.mark.asyncio
 async def test_cooperative_slow_aclose_not_misclassified_as_resistant(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(streaming_utils, "STREAM_TASK_CANCEL_DRAIN_SECONDS", 0.05)
-    monkeypatch.setattr(streaming_utils, "STREAM_CLEANUP_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(streaming_utils, "STREAM_TASK_CANCEL_DRAIN_SECONDS", 0.02)
+    monkeypatch.setattr(streaming_utils, "STREAM_CLEANUP_TIMEOUT_SECONDS", 0.06)
 
     aclose_finished = asyncio.Event()
     saved_partials: list[str] = []
-    resistant_fallback_logged = False
-    orig_warn = streaming_utils.logger.warning
+    handler_cancel_called = False
+    orig_cancel = streaming_utils.StreamingResponseHandler.cancel
 
-    def _spy_warning(msg: Any, *args: Any, **kwargs: Any) -> Any:
-        nonlocal resistant_fallback_logged
-        if "did not exit after cancel" in str(msg):
-            resistant_fallback_logged = True
-        return orig_warn(msg, *args, **kwargs)
+    def _spy_cancel(self: Any) -> Any:
+        nonlocal handler_cancel_called
+        handler_cancel_called = True
+        return orig_cancel(self)
 
-    monkeypatch.setattr(streaming_utils.logger, "warning", _spy_warning)
+    monkeypatch.setattr(streaming_utils.StreamingResponseHandler, "cancel", _spy_cancel)
 
     class _SlowCooperativeStream:
         def __init__(self) -> None:
             self._emitted = False
 
-        def __aiter__(self) -> "_SlowCooperativeStream":
+        def __aiter__(self) -> _SlowCooperativeStream:
             return self
 
         async def __anext__(self) -> str:
             if not self._emitted:
                 self._emitted = True
                 return 'data: {"choices":[{"delta":{"content":"coop"}}]}\n\n'
-            await asyncio.sleep(10)
+            try:
+                await asyncio.sleep(10)
+            except asyncio.CancelledError:
+                # Cooperative unwind before aclose: 0.045s + 0.05s aclose = 0.095s
+                # (> old DRAIN+CLEANUP=0.08s, < new DRAIN+2*CLEANUP=0.14s).
+                await asyncio.sleep(0.045)
+                raise
             raise StopAsyncIteration
 
         async def aclose(self) -> None:
-            # Delay is > old DRAIN+CLEANUP (0.10s) and < new DRAIN+2*CLEANUP (0.15s) via 0.045s aclose + 0.07s save
-            await asyncio.sleep(0.045)
+            await asyncio.sleep(0.05)
             aclose_finished.set()
 
     async def _partial_save(text: str, *, generation: Any = None) -> str:
-        await asyncio.sleep(0.07)
         saved_partials.append(text)
         return "msg-coop-5234"
 
@@ -148,7 +154,7 @@ async def test_cooperative_slow_aclose_not_misclassified_as_resistant(monkeypatc
         frames.append(frame)
 
     assert aclose_finished.is_set()
-    assert resistant_fallback_logged is False
+    assert handler_cancel_called is False
     assert saved_partials == ["coop"]
     end_frames = [f for f in frames if "event: stream_end" in f]
     assert len(end_frames) == 1
@@ -180,7 +186,7 @@ async def test_bridged_sync_generator_wrapper_closes_after_generator_already_exe
         def __init__(self, gen: Any) -> None:
             self._gen = gen
 
-        def __iter__(self) -> "_GeneratorWrapper":
+        def __iter__(self) -> _GeneratorWrapper:
             return self
 
         def __next__(self) -> str:
@@ -385,6 +391,8 @@ def _admin_storage_catalog(
     drop_health_table: bool = False,
     drop_settings_table: bool = False,
     drop_index: bool = False,
+    drop_settings_unique: bool = False,
+    partial_index: bool = False,
     health_checked_at_type: str = "timestamptz",
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     cols: list[dict[str, Any]] = []
@@ -408,7 +416,20 @@ def _admin_storage_catalog(
                 "table_name": "admin_dependency_health_history",
                 "index_name": "idx_admin_dep_health_service_checked",
                 "ready": True,
+                "is_unique": False,
+                "predicate": "status IS NOT NULL" if partial_index else None,
                 "columns": ["service_name", "checked_at"],
+            }
+        )
+    if not drop_settings_unique:
+        idxs.append(
+            {
+                "table_name": "admin_settings",
+                "index_name": "admin_settings_pkey",
+                "ready": True,
+                "is_unique": True,
+                "predicate": None,
+                "columns": ["setting_key"],
             }
         )
     return cols, idxs
@@ -423,6 +444,8 @@ async def test_validate_admin_storage_pg_validates_tables_and_index() -> None:
         {"drop_health_table": True},
         {"drop_settings_table": True},
         {"drop_index": True},
+        {"drop_settings_unique": True},
+        {"partial_index": True},
         {"health_checked_at_type": "timestamp"},
     ):
         bad_cols, bad_idxs = _admin_storage_catalog(**kwargs)
@@ -434,7 +457,6 @@ async def test_validate_admin_storage_pg_validates_tables_and_index() -> None:
 async def test_startup_auth_validate_pg_serving_schema_fails_when_admin_storage_missing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from contextlib import asynccontextmanager
     from tldw_Server_API.app.services import startup_auth
 
     class _FakeConn:
@@ -472,6 +494,8 @@ def _workspace_integration_catalog(
     drop_table: str | None = None,
     drop_index: str | None = None,
     unready_index: str | None = None,
+    partial_index: str | None = None,
+    drop_unique_table: str | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     cols: list[dict[str, Any]] = []
     for table, col_set in _WORKSPACE_INTEGRATION_COLUMNS.items():
@@ -488,7 +512,22 @@ def _workspace_integration_catalog(
                 "index_name": idx_name,
                 "table_name": table,
                 "ready": idx_name != unready_index,
+                "is_unique": False,
+                "predicate": "id > 0" if idx_name == partial_index else None,
                 "columns": list(idx_cols),
+            }
+        )
+    for table, uq_cols in _WORKSPACE_INTEGRATION_UNIQUE_KEYS.items():
+        if table == drop_unique_table:
+            continue
+        idxs.append(
+            {
+                "index_name": f"uq_{table}",
+                "table_name": table,
+                "ready": True,
+                "is_unique": True,
+                "predicate": None,
+                "columns": list(uq_cols),
             }
         )
     return cols, idxs
@@ -513,18 +552,27 @@ async def test_validate_workspace_integration_schema_pg_checks_all_5_tables_and_
         with pytest.raises(SchemaReadinessError, match=idx_name):
             await validate_workspace_integration_schema_pg(_FakeCatalogConn(unready_cols, unready_idxs))
 
+        partial_cols, partial_idxs = _workspace_integration_catalog(partial_index=idx_name)
+        with pytest.raises(SchemaReadinessError, match=idx_name):
+            await validate_workspace_integration_schema_pg(_FakeCatalogConn(partial_cols, partial_idxs))
+
+    for table in _WORKSPACE_INTEGRATION_UNIQUE_KEYS:
+        bad_cols, bad_idxs = _workspace_integration_catalog(drop_unique_table=table)
+        with pytest.raises(SchemaReadinessError, match=table):
+            await validate_workspace_integration_schema_pg(_FakeCatalogConn(bad_cols, bad_idxs))
+
 
 @pytest.mark.asyncio
 async def test_database_pool_non_owner_pg_path_calls_workspace_integration_validator(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from contextlib import asynccontextmanager
-
+    from tldw_Server_API.app.core.AuthNZ import (
+        database as auth_db,
+        postgres_runtime_schema,
+        workspace_integration_schema,
+    )
     from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
     from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
-    from tldw_Server_API.app.core.AuthNZ import database as auth_db
-    from tldw_Server_API.app.core.AuthNZ import postgres_runtime_schema
-    from tldw_Server_API.app.core.AuthNZ import workspace_integration_schema
 
     calls: list[str] = []
 
@@ -546,25 +594,23 @@ async def test_database_pool_non_owner_pg_path_calls_workspace_integration_valid
     monkeypatch.setattr(auth_db, "validate_postgres_profile_candidate_schema", _noop_profile_candidate)
     monkeypatch.setattr(workspace_integration_schema, "validate_workspace_integration_schema_pg", _fail_workspace)
 
-    class _FakeConn:
-        async def fetchval(self, sql: str) -> Any:
-            if "information_schema.tables" in sql:
-                return True
-            return False  # non-owner serving role
+    async def _fetchval(sql: str) -> bool:
+        return "information_schema.tables" in sql
 
-        @asynccontextmanager
-        async def transaction(self) -> Any:
-            yield
+    @asynccontextmanager
+    async def _tx() -> Any:
+        yield
 
-    class _FakePool:
-        @asynccontextmanager
-        async def acquire(self) -> Any:
-            yield _FakeConn()
+    @asynccontextmanager
+    async def _acquire() -> Any:
+        yield SimpleNamespace(fetchval=_fetchval, transaction=_tx)
 
     pool = DatabasePool.__new__(DatabasePool)
-    pool.pool = _FakePool()  # type: ignore[assignment]  # fake asyncpg pool for non-owner wiring test
+    pool.pool = SimpleNamespace(acquire=_acquire)  # type: ignore[assignment]  # fake asyncpg pool for non-owner wiring test
 
-    with pytest.raises(DatabaseError):
+    with pytest.raises(DatabaseError) as exc_info:
         await pool._create_postgresql_schema()
 
+    assert exc_info.value.__cause__ is None
+    assert "workspace_integration_not_ready" not in str(exc_info.value)
     assert calls == ["auth_runtime", "profile_version", "profile_candidate", "workspace_integration"]

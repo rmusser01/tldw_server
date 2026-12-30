@@ -2792,6 +2792,51 @@ class StreamingResponseHandler:
                 )
 
 
+async def _close_capacity_rejected_stream(
+    stream: Any,
+    finalize_failure: Callable[[], Awaitable[None]],
+) -> None:
+    close = getattr(stream, "aclose", None)
+    if not callable(close):
+        close = getattr(stream, "close", None)
+    if callable(close):
+        try:
+            await invoke_stream_close_bounded(close)
+        except _STREAMING_NONCRITICAL_EXCEPTIONS as close_error:
+            logger.debug(
+                "Capacity-rejected stream close failed error_type={}",
+                type(close_error).__name__,
+            )
+    await finalize_failure()
+
+
+async def _settle_resistant_stream_partial(
+    handler: StreamingResponseHandler,
+    partial_save_callback: Optional[Callable[..., Any]],
+    *,
+    default_error_frame: str,
+) -> str:
+    """Persist partial output for a resistant reader and return the SSE error frame."""
+    if partial_save_callback is not None:
+        try:
+            settlement = await handler._start_partial_settlement(partial_save_callback)
+            if settlement is not None:
+                partial_result = await asyncio.shield(settlement)
+                partial_message_id, _partial_events = handler._parse_save_callback_result(
+                    partial_result
+                )
+                if partial_message_id:
+                    handler.saved_message_id = partial_message_id
+        except _STREAMING_NONCRITICAL_EXCEPTIONS as partial_error:
+            logger.debug(
+                "Resistant stream partial settlement failed error_type={}",
+                type(partial_error).__name__,
+            )
+    if getattr(handler, "_moderation_failed", False):
+        return handler._moderation_error_frame()
+    return default_error_frame
+
+
 async def create_streaming_response_with_timeout(
     stream: Union[Iterator, AsyncIterator],
     conversation_id: str,
@@ -2907,18 +2952,7 @@ async def create_streaming_response_with_timeout(
             return sse_data(payload)
 
         async def close_and_finalize_initial_capacity_rejection() -> None:
-            close = getattr(stream, "aclose", None)
-            if not callable(close):
-                close = getattr(stream, "close", None)
-            if callable(close):
-                try:
-                    await invoke_stream_close_bounded(close)
-                except _STREAMING_NONCRITICAL_EXCEPTIONS as close_error:
-                    logger.debug(
-                        "Capacity-rejected stream close failed error_type={}",
-                        type(close_error).__name__,
-                    )
-            await finalize_failure()
+            await _close_capacity_rejected_stream(stream, finalize_failure)
 
         async def finalize_failure() -> None:
             try:
@@ -2961,22 +2995,11 @@ async def create_streaming_response_with_timeout(
                         # A resistant provider must not hold the response open.
                         handler.provider_interrupted = True
                         handler.cancel()
-                        error_frame = unavailable_error_frame()
-                        if partial_save_callback is not None:
-                            try:
-                                settlement = await handler._start_partial_settlement(partial_save_callback)
-                                if settlement is not None:
-                                    partial_result = await asyncio.shield(settlement)
-                                    partial_message_id, _partial_events = handler._parse_save_callback_result(
-                                        partial_result
-                                    )
-                                    if partial_message_id:
-                                        handler.saved_message_id = partial_message_id
-                            except _STREAMING_NONCRITICAL_EXCEPTIONS as partial_error:
-                                logger.debug(
-                                    "Resistant stream partial settlement failed error_type={}",
-                                    type(partial_error).__name__,
-                                )
+                        error_frame = await _settle_resistant_stream_partial(
+                            handler,
+                            partial_save_callback,
+                            default_error_frame=unavailable_error_frame(),
+                        )
                         await finalize_failure()
                         yield error_frame
                         yield handler._stream_end_frame()

@@ -74,10 +74,20 @@ async def validate_admin_storage_pg(conn: Any) -> None:
         row["table_name"] == "admin_dependency_health_history"
         and row["index_name"] == "idx_admin_dep_health_service_checked"
         and row["ready"]
+        and row.get("predicate") is None
         and tuple(row["columns"]) == ("service_name", "checked_at")
         for row in indexes
     ):
         raise SchemaReadinessError("PostgreSQL admin dependency health index requires owner migration")
+    if not any(
+        row["table_name"] == "admin_settings"
+        and row["ready"]
+        and row.get("is_unique")
+        and row.get("predicate") is None
+        and tuple(row["columns"]) == ("setting_key",)
+        for row in indexes
+    ):
+        raise SchemaReadinessError("PostgreSQL admin_settings unique key requires owner migration")
 
 
 def _is_postgres(pool: DatabasePool) -> bool:

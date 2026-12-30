@@ -36,6 +36,7 @@ Remediate live retroactive code-review Important findings from PRs #5234, #5461,
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Verified: pytest 200/200 passed across retro + streaming + provider registry + TTS + admin storage + workspace integration suites; ruff 8 files 0 new; mypy 7 files 0 new; Bandit 0 HIGH/MEDIUM; static_lint_suite.py 117/117; suppression guard passed.
+Neon review fixes: extracted _settle_resistant_stream_partial (keeps create_streaming_response_with_timeout <= 300 lines and emits moderation error frame on moderation failure), validated non-partial predicates and ON CONFLICT unique/PK indexes in validate_admin_storage_pg and validate_workspace_integration_schema_pg, disposed evicted adapter on register_adapter replacement, made slow-aclose test assert non-cancel cooperative path, cleared TQT stub_injection/tautology_suspect and ruff style hits.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
