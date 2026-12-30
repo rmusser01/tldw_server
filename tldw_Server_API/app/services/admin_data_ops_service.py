@@ -118,26 +118,29 @@ class _BackupWindow:
     total: int
 
 
+@dataclass
+class _BackupCacheState:
+    generation: int = 0
+
+
 _MAX_BACKUP_CACHE_WINDOW = 2000
 _backup_cache: dict[tuple[str | None, int | None], _BackupWindow] = {}
 _backup_cache_lock = threading.Lock()
-_backup_cache_generation = 0
+_backup_cache_state = _BackupCacheState()
 
 
 def _reset_backup_cache_for_tests() -> None:
     """Test-only hook: drop cached backup scans between isolated test envs."""
-    global _backup_cache_generation
     with _backup_cache_lock:
         _backup_cache.clear()
-        _backup_cache_generation += 1
+        _backup_cache_state.generation += 1
 
 
 def _invalidate_backup_cache() -> None:
     """Drop all cached backup scans after any write to the backup tree."""
-    global _backup_cache_generation
     with _backup_cache_lock:
         _backup_cache.clear()
-        _backup_cache_generation += 1
+        _backup_cache_state.generation += 1
 
 
 def _backup_base_dir() -> str:
@@ -279,7 +282,7 @@ def _publish_backup_window(
         )
     )
     with _backup_cache_lock:
-        if _backup_cache_generation != start_gen:
+        if _backup_cache_state.generation != start_gen:
             return
         existing = _backup_cache.get(cache_key)
         if (
@@ -309,7 +312,7 @@ def list_backup_items(
     now = time.monotonic()
     with _backup_cache_lock:
         cached = _backup_cache.get(cache_key)
-        start_gen = _backup_cache_generation
+        start_gen = _backup_cache_state.generation
     fresh_cached = (
         cached is not None
         and now - cached.scanned_at < BACKUP_SCAN_CACHE_TTL_SEC
@@ -319,18 +322,27 @@ def list_backup_items(
     ):
         window = cached
     elif end > _MAX_BACKUP_CACHE_WINDOW:
-        # Bound cold-cache scans first so out-of-range offsets never build an unbounded heap,
-        # while still caching total + a bounded prefix for subsequent O(1) lookups.
-        bounded_window = _scan_backup_window(
-            validated_dataset, safe_user_id, _MAX_BACKUP_CACHE_WINDOW
-        )
-        _publish_backup_window(cache_key, bounded_window, start_gen)
-        if offset >= bounded_window.total:
-            window = bounded_window
-        else:
+        if fresh_cached and cached is not None:
+            # Total is already known and fresh; scan only once for the requested page window.
             window = _scan_backup_window(
-                validated_dataset, safe_user_id, min(end, bounded_window.total)
+                validated_dataset, safe_user_id, min(end, cached.total)
             )
+        else:
+            # Bound cold-cache scans first so out-of-range offsets never build an unbounded heap,
+            # while still caching total + a bounded prefix for subsequent O(1) lookups.
+            bounded_window = _scan_backup_window(
+                validated_dataset, safe_user_id, _MAX_BACKUP_CACHE_WINDOW
+            )
+            _publish_backup_window(cache_key, bounded_window, start_gen)
+            if (
+                offset >= bounded_window.total
+                or len(bounded_window.rows) >= min(end, bounded_window.total)
+            ):
+                window = bounded_window
+            else:
+                window = _scan_backup_window(
+                    validated_dataset, safe_user_id, min(end, bounded_window.total)
+                )
     else:
         window = _scan_backup_window(validated_dataset, safe_user_id, end)
         _publish_backup_window(cache_key, window, start_gen)

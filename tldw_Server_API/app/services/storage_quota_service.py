@@ -417,7 +417,7 @@ class StorageQuotaService:
                         conn,
                         user_id=user_id,
                         profile_visible_fields=("storage_used_mb",),
-                        statement="UPDATE users SET storage_used_mb = $1 + retained_media_bytes / 1048576.0 WHERE id = $2",
+                        statement="UPDATE users SET storage_used_mb = $1 + COALESCE(retained_media_bytes, 0) / 1048576.0 WHERE id = $2",
                         parameters=(total_mb, user_id),
                     )
                 else:
@@ -425,7 +425,7 @@ class StorageQuotaService:
                         conn,
                         user_id=user_id,
                         profile_visible_fields=("storage_used_mb",),
-                        statement="UPDATE users SET storage_used_mb = ? + retained_media_bytes / 1048576.0 WHERE id = ?",
+                        statement="UPDATE users SET storage_used_mb = ? + COALESCE(retained_media_bytes, 0) / 1048576.0 WHERE id = ?",
                         parameters=(total_mb, user_id),
                     )
 
@@ -564,7 +564,7 @@ class StorageQuotaService:
                         statement=
                         """
                         UPDATE users
-                        SET storage_used_mb = GREATEST(COALESCE(retained_media_bytes, 0) / 1048576.0, COALESCE(storage_used_mb, 0) + $1)
+                        SET storage_used_mb = GREATEST(0.0, COALESCE(retained_media_bytes, 0) / 1048576.0, COALESCE(storage_used_mb, 0) + $1)
                         WHERE id = $2
                         """,
                         parameters=(mb_delta, user_id),
@@ -585,7 +585,7 @@ class StorageQuotaService:
                         statement=
                         """
                         UPDATE users
-                        SET storage_used_mb = MAX(COALESCE(retained_media_bytes, 0) / 1048576.0, COALESCE(storage_used_mb, 0) + ?)
+                        SET storage_used_mb = MAX(0.0, COALESCE(retained_media_bytes, 0) / 1048576.0, COALESCE(storage_used_mb, 0) + ?)
                         WHERE id = ?
                         """,
                         parameters=(mb_delta, user_id),
@@ -1859,6 +1859,29 @@ async def reset_storage_service() -> None:
     for service in candidates:
         with contextlib.suppress(Exception):
             await service.shutdown()
+
+
+async def reconcile_media_originals_best_effort(
+    user_id: int | str | None,
+    media_db: Any,
+    *,
+    context: str = "media_delete",
+) -> bool:
+    """Reconcile retained media bytes without failing an already-committed delete."""
+    if user_id is None:
+        return False
+    try:
+        quota_service = await get_storage_service()
+        await quota_service.reconcile_media_originals(int(user_id), media_db)
+        return True
+    except Exception as exc:  # noqa: BLE001 - permanent delete already committed; quota reconcile is best-effort
+        logger.warning(
+            "Failed to reconcile retained media bytes after {} for user {}: {}",
+            context,
+            user_id,
+            type(exc).__name__,
+        )
+        return False
 
 
 #

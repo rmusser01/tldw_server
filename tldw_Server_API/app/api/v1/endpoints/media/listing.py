@@ -646,19 +646,15 @@ async def empty_media_trash_endpoint(
             pass
 
         if deleted_count > 0:
-            user_id_raw = getattr(current_user, "id", None)
-            if user_id_raw is not None:
-                try:
-                    from tldw_Server_API.app.services.storage_quota_service import get_storage_service
+            from tldw_Server_API.app.services.storage_quota_service import (
+                reconcile_media_originals_best_effort,
+            )
 
-                    quota_service = await get_storage_service()
-                    await quota_service.reconcile_media_originals(int(user_id_raw), db)
-                except Exception as exc:  # noqa: BLE001 - permanent delete already committed; quota reconcile is best-effort
-                    logger.warning(
-                        "Failed to reconcile retained media bytes after emptying trash for user {}: {}",
-                        user_id_raw,
-                        type(exc).__name__,
-                    )
+            await reconcile_media_originals_best_effort(
+                getattr(current_user, "id", None),
+                db,
+                context="emptying trash",
+            )
 
         logger.warning(
             "User {} emptied trash: deleted_count={} failed_count={} remaining_count={}",

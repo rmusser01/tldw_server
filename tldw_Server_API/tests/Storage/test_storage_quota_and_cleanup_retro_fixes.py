@@ -16,12 +16,16 @@ import pytest
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.exceptions import UserNotFoundError
 from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
-from tldw_Server_API.app.core.AuthNZ.settings import Settings
 from tldw_Server_API.app.core.AuthNZ.repos.generated_files_repo import (
     RETENTION_POLICY_PURGE_PENDING,
     AuthnzGeneratedFilesRepo,
 )
-from tldw_Server_API.app.core.Ingestion_Media_Processing.persistence import _OriginalFileReader
+from tldw_Server_API.app.core.AuthNZ.settings import Settings
+from tldw_Server_API.app.core.DB_Management.media_db.api import create_media_database
+from tldw_Server_API.app.core.Ingestion_Media_Processing.persistence import (
+    _OriginalFileReader,
+    _register_or_rollback_original_file,
+)
 from tldw_Server_API.app.core.Storage import generated_file_helpers as gf_helpers
 from tldw_Server_API.app.core.Storage.filesystem_storage import _ordinary_windows_path
 from tldw_Server_API.app.core.Utils.path_utils import _normalize_windows_extended_prefix
@@ -238,9 +242,13 @@ def test_backup_cache_bounds_high_offset_and_prevents_stale_republication(
     empty_page, empty_total = admin_ops.list_backup_items(dataset="authnz", user_id=None, limit=2, offset=50)
     assert empty_page == [] and empty_total == 5 and scan_calls == 0
 
+    # Fresh cache with known total scans only once (not twice) for a deeper page window.
+    deep_page, deep_total = admin_ops.list_backup_items(dataset="authnz", user_id=None, limit=2, offset=3)
+    assert deep_total == 5 and len(deep_page) == 2 and scan_calls == 1
+
     # Stale older scan of equal length must not overwrite a fresher cached snapshot
     older = admin_ops._BackupWindow(scanned_at=cached.scanned_at - 1.0, rows=cached.rows, total=5)
-    admin_ops._publish_backup_window(("authnz", None), older, admin_ops._backup_cache_generation)
+    admin_ops._publish_backup_window(("authnz", None), older, admin_ops._backup_cache_state.generation)
     assert admin_ops._backup_cache[("authnz", None)].scanned_at == cached.scanned_at
 
     # Invalidation during an in-flight scan must block publishing the stale pre-invalidation snapshot
@@ -260,9 +268,12 @@ def test_backup_cache_bounds_high_offset_and_prevents_stale_republication(
 @pytest.mark.asyncio
 async def test_permanent_delete_and_empty_trash_reconcile_retained_media_bytes(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     """#5026: Permanent media delete and empty-trash reconcile retained_media_bytes best-effort."""
     from types import SimpleNamespace
+
+    from fastapi import Response
 
     from tldw_Server_API.app.api.v1.endpoints.media import item as media_item
     from tldw_Server_API.app.api.v1.endpoints.media import listing as media_listing
@@ -280,56 +291,96 @@ async def test_permanent_delete_and_empty_trash_reconcile_retained_media_bytes(
     async def fake_get_storage_service() -> Any:
         return FakeQuotaService()
 
-    monkeypatch.setattr(quota_mod, "get_storage_service", fake_get_storage_service)
-    monkeypatch.setattr(media_item, "get_media_by_id", lambda *_a, **_kw: {"id": 42, "is_trash": True})
-    monkeypatch.setattr(media_item, "permanently_delete_item", lambda *_a, **_kw: True)
-    monkeypatch.setattr(media_item._rag_cache, "invalidate_rag_caches", lambda *_a, **_kw: None)
-
     async def noop_delete_vectors(*_a: Any, **_kw: Any) -> None:
         return None
 
-    monkeypatch.setattr(media_item._rag_cache, "delete_media_vectors", noop_delete_vectors)
+    monkeypatch.setattr(quota_mod, "get_storage_service", fake_get_storage_service)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.utils.rag_cache.invalidate_rag_caches", lambda *_a, **_kw: None)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.utils.rag_cache.delete_media_vectors", noop_delete_vectors)
 
-    db_obj = object()
-    user = SimpleNamespace(id=7)
-    resp = await media_item.permanently_delete_media_item(media_id=42, db=db_obj, current_user=user)
-    assert resp.status_code == 204
-    assert reconcile_calls == [(7, db_obj)]
+    db = create_media_database(db_path=str(tmp_path / "media.db"), client_id="7")
+    try:
+        mid1, _, _ = db.add_media_with_keywords(title="One", media_type="text", content="alpha", keywords=[])
+        mid2, _, _ = db.add_media_with_keywords(title="Two", media_type="text", content="beta", keywords=[])
+        mid3, _, _ = db.add_media_with_keywords(title="Three", media_type="text", content="gamma", keywords=[])
+        assert db.mark_as_trash(mid1) is True
+        assert db.mark_as_trash(mid2) is True
 
-    # Best-effort: reconciliation error must not fail already-committed 204 response
-    should_fail = True
-    resp_err = await media_item.permanently_delete_media_item(media_id=42, db=db_obj, current_user=user)
-    assert resp_err.status_code == 204
-    assert len(reconcile_calls) == 2
+        user = SimpleNamespace(id=7)
+        resp = await media_item.permanently_delete_media_item(media_id=mid1, db=db, current_user=user)
+        assert resp.status_code == 204
+        assert reconcile_calls == [(7, db)]
 
-    # empty_media_trash_endpoint skips reconciliation when deleted_count == 0 and succeeds on error
-    from fastapi import Response
+        # Best-effort: reconciliation error must not fail already-committed 204 response
+        should_fail = True
+        resp_err = await media_item.permanently_delete_media_item(media_id=mid2, db=db, current_user=user)
+        assert resp_err.status_code == 204
+        assert len(reconcile_calls) == 2
 
-    reconcile_calls.clear()
-    should_fail = True
-    monkeypatch.setattr(media_listing, "count_trashed_media", lambda _db: 0)
-    monkeypatch.setattr(media_listing, "list_trashed_media_ids", lambda _db: [])
-    monkeypatch.setattr(
-        media_listing._api,
-        "permanently_delete_items",
-        lambda _db, ids, deleted_ids_out=None, **_kw: (
-            deleted_ids_out.extend(ids) if deleted_ids_out is not None else None
+        # empty_media_trash_endpoint skips reconciliation when trash is empty
+        reconcile_calls.clear()
+        res_empty = await media_listing.empty_media_trash_endpoint(
+            response=Response(),
+            db=db,
+            current_user=user,
         )
-        or len(ids),
-    )
-    res_empty = await media_listing.empty_media_trash_endpoint(
-        response=Response(),
-        db=db_obj,
-        current_user=user,
-    )
-    assert res_empty["deleted_count"] == 0
-    assert reconcile_calls == []
+        assert res_empty["deleted_count"] == 0
+        assert reconcile_calls == []
 
-    monkeypatch.setattr(media_listing, "list_trashed_media_ids", lambda _db: [10])
-    res_deleted = await media_listing.empty_media_trash_endpoint(
-        response=Response(),
-        db=db_obj,
-        current_user=user,
+        # Trashing mid3 and emptying trash reconciles best-effort even when reconcile raises
+        assert db.mark_as_trash(mid3) is True
+        res_deleted = await media_listing.empty_media_trash_endpoint(
+            response=Response(),
+            db=db,
+            current_user=user,
+        )
+        assert res_deleted["deleted_count"] == 1
+        assert reconcile_calls == [(7, db)]
+    finally:
+        db.close_connection()
+
+
+@pytest.mark.asyncio
+async def test_register_or_rollback_original_file_shields_delete_from_task_cancel() -> None:
+    """Task.cancel() during registration must still finish compensating storage.delete()."""
+    entered = asyncio.Event()
+    delete_completed = False
+
+    class CancellingQuota:
+        async def register_media_original(self, *_a: Any, **_kw: Any) -> None:
+            entered.set()
+            await asyncio.sleep(10)
+
+    class SlowDeleteStorage:
+        async def get_size(self, _path: str) -> int:
+            return 12
+
+        async def delete(self, _path: str) -> bool:
+            nonlocal delete_completed
+            await asyncio.sleep(0.03)
+            delete_completed = True
+            return True
+
+    class EmptyMediaFilesDB:
+        def get_media_files(self, _media_id: int) -> list[dict[str, Any]]:
+            return []
+
+    task = asyncio.create_task(
+        _register_or_rollback_original_file(
+            storage=SlowDeleteStorage(),
+            quota_service=CancellingQuota(),
+            db=EmptyMediaFilesDB(),
+            user_id=7,
+            media_id=42,
+            storage_path="storage/42/doc.pdf",
+            original_filename="doc.pdf",
+            mime_type="application/pdf",
+            checksum="abc",
+            result={},
+        )
     )
-    assert res_deleted["deleted_count"] == 1
-    assert reconcile_calls == [(7, db_obj)]
+    await entered.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert delete_completed is True
