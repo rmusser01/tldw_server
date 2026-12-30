@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from apscheduler.triggers.cron import CronTrigger
+from tldw_Server_API.app.api.v1.API_Deps.acp_run_controls import validate_run_controls
 from tldw_Server_API.app.services.workflows_scheduler import schedule_tenant_id
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
 
@@ -37,11 +38,11 @@ class ACPScheduleCreate(BaseModel):
     prompt: Any = Field(..., description="Prompt string or message list for the agent")
     cwd: str = Field(".", description="Working directory for the agent")
     agent_type: str | None = Field(None, description="Agent type identifier")
-    model: str | None = Field(None, description="LLM model override")
-    token_budget: int | None = Field(None, description="Token budget for the run")
+    model: str | None = Field(None, description="Per-run override unsupported. Omit or pass null.")
+    token_budget: int | None = Field(None, description="Per-run override unsupported. Omit or pass null.")
     persona_id: str | None = Field(None, description="Persona context")
     workspace_id: str | None = Field(None, description="Workspace context")
-    sandbox_enabled: bool = Field(False, description="Run in sandbox")
+    sandbox_enabled: bool = Field(False, description="Require sandbox execution. False preserves deployment policy.")
     enabled: bool = Field(True, description="Whether the schedule is active")
     timezone: str = Field("UTC", description="IANA timezone for cron evaluation")
     concurrency_mode: str = Field("skip", description="Overlapping run behavior: 'skip' or 'queue'")
@@ -159,7 +160,8 @@ def _schedule_to_response(s) -> dict[str, Any]:
     acp_config: dict[str, Any] = {}
     if s.acp_config_json:
         try:
-            acp_config = json.loads(s.acp_config_json) if isinstance(s.acp_config_json, str) else s.acp_config_json
+            parsed = json.loads(s.acp_config_json) if isinstance(s.acp_config_json, str) else s.acp_config_json
+            acp_config = parsed if isinstance(parsed, dict) else {}
         except Exception:
             acp_config = {}
     return {
@@ -193,6 +195,7 @@ async def create_acp_schedule(
     _validate_concurrency_mode(body.concurrency_mode)
 
     acp_config = _build_acp_config(body)
+    validate_run_controls(acp_config)
     acp_config_str = json.dumps(acp_config)
 
     svc = _get_scheduler()
@@ -269,16 +272,22 @@ async def update_acp_schedule(
     if body.coalesce is not None:
         update_dict["coalesce"] = body.coalesce
 
-    # Merge ACP config: start from existing, overlay provided fields
-    try:
-        current_config = json.loads(existing.acp_config_json) if isinstance(existing.acp_config_json, str) else (existing.acp_config_json or {})
-    except Exception:
-        current_config = {}
-
-    new_fields = _build_acp_config(body)
-    if new_fields:
-        current_config.update(new_fields)
-        update_dict["acp_config_json"] = json.dumps(current_config)
+    # Operators must still be able to stop an incompatible stored schedule.
+    if body.model_fields_set != {"enabled"} or body.enabled is not False:
+        try:
+            raw = existing.acp_config_json
+            current_config = json.loads(raw) if isinstance(raw, str) else raw
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="invalid_acp_config") from exc
+        if not isinstance(current_config, dict):
+            raise HTTPException(status_code=422, detail="invalid_acp_config")
+        merged = {**current_config, **_build_acp_config(body)}
+        for field in ("model", "token_budget"):
+            if field in body.model_fields_set and getattr(body, field) is None:
+                merged.pop(field, None)
+        validate_run_controls(merged)
+        if json.dumps(merged, sort_keys=True) != json.dumps(current_config, sort_keys=True):
+            update_dict["acp_config_json"] = json.dumps(merged)
 
     updated = existing
     if update_dict:

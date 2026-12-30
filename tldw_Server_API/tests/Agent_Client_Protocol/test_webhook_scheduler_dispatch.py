@@ -26,6 +26,7 @@ def signed_delivery(tmp_path, monkeypatch):
     """Prepare an ordinary delivery for a trigger owned by an unlocked user."""
     from tldw_Server_API.app.main import app
 
+    monkeypatch.setenv("ACP_SANDBOX_ENABLED", "true")
     monkeypatch.setenv("ACP_TRIGGER_ENCRYPTION_KEY", TriggerSecretManager.generate_key())
     monkeypatch.setattr(account_lock, "is_user_security_locked", AsyncMock(return_value=False))
     with closing(ACPSessionsDB(db_path=str(tmp_path / "triggers.db"))) as db:
@@ -38,10 +39,12 @@ def signed_delivery(tmp_path, monkeypatch):
             owner_user_id=42,
             secret=signing_key,
             prompt_template="{event_type}: {payload}",
-            agent_config={"model": "local-fixture", "workspace_id": "release-notes"},
+            agent_config={"sandbox_enabled": True, "workspace_id": "release-notes"},
         )
 
-        async def deliver():
+        async def deliver(legacy_config=None):
+            if legacy_config is not None:
+                db.update_webhook_trigger(trigger_id, {"agent_config_json": legacy_config})
             body = b'{"topic":"release"}'
             timestamp = str(int(time.time()))
             signature = hmac.digest(signing_key.encode(), timestamp.encode() + b"." + body, "sha256")
@@ -89,7 +92,7 @@ async def test_signed_webhook_enqueues_one_acp_task(signed_delivery, scheduler):
     assert task.payload == {
         "user_id": 42,
         "prompt": 'release-note: {"topic":"release"}',
-        "model": "local-fixture",
+        "sandbox_enabled": True,
         "workspace_id": "release-notes",
     }
     assert task.metadata["user_id"] == "42"
@@ -117,3 +120,20 @@ async def test_signed_webhook_redacts_scheduler_failure(
         issubclass(w.category, RuntimeWarning) and "was never awaited" in str(w.message)
         for w in recwarn
     )
+
+
+@pytest.mark.parametrize(
+    ("config", "error"),
+    [
+        ('{"model":"local-fixture"}', "unsupported_model"),
+        ('{"token_budget":100}', "unsupported_token_budget"),
+        ('{"sandbox_enabled":true}', "sandbox_unavailable"),
+        ("{", "invalid_acp_config"),
+    ],
+)
+async def test_signed_webhook_rejects_unsupported_stored_controls(signed_delivery, scheduler, monkeypatch, config, error):
+    monkeypatch.setenv("ACP_SANDBOX_ENABLED", "false")
+    response = await signed_delivery(config)
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"] == {"status": "rejected", "error": error}
+    assert (await scheduler.get_queue_status("acp"))["size"] == 0
