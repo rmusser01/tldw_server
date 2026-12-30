@@ -32,7 +32,7 @@ Known limits:
 - If the database read of the check itself fails, the files stay and that error replaces the original one.
 - A clip saved again under the same id between the check and the folder removal loses its new files. A trash purge already had the same window.
 - The confirmed Sync purge does not remove this folder. An older upload that overlaps it could leave files, and the owner's Notes reads would be refused until they are removed. Traced by reading, not reproduced.
-- Once TASK-18615 has landed too, its folder removal should tolerate files that vanish while it runs. Otherwise the erasure can report failed and must be run again.
+TASK-18615 (PR 6106) skips files that a save removes during an erasure, so the two changes can land in either order. The second one should update the Web Clipper comment in `_erase_notes`.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
