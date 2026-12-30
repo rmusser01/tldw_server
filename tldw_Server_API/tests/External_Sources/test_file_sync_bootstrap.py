@@ -284,6 +284,7 @@ async def catalog(tmp_path, monkeypatch, request):
 
     return SimpleNamespace(
         content=content,
+        media_file=media_file,
         provider=provider,
         remote=remote,
         create=create,
@@ -702,3 +703,94 @@ async def test_graph_weak_etag_needs_content_hash_even_when_unchanged(catalog, m
         ("a.txt", "a revision 2"),
         ("b.txt", "b revision 1"),
     ]
+
+
+@pytest.mark.parametrize("catalog", ["drive"], indirect=True)
+async def test_drive_rescan_replaces_content_on_export_mime_change_with_same_revision(catalog, monkeypatch):
+    source = await catalog.create()
+    export_format = "txt"
+
+    async def list_files(self, account, parent, *, page_size, cursor):
+        return [
+            {
+                "id": "doc1",
+                "name": "Doc",
+                "mimeType": "application/vnd.google-apps.document",
+                "remote_revision": "rev-1",
+            }
+        ], None
+
+    async def download(self, account, ident, *, mime_type=None, export_mime=None, **kwargs):
+        return f"exported as {export_mime}".encode()
+
+    async def decode_bytes(*, raw, name, effective_mime):
+        return raw.decode()
+
+    async def get_policy(*_args, **_kwargs):
+        return {"allowed_export_formats": [export_format]}
+
+    for target, attr, replacement in (
+        (google_drive.GoogleDriveConnector, "list_files", list_files),
+        (google_drive.GoogleDriveConnector, "download_file", download),
+        (worker, "_convert_document_bytes_to_text", decode_bytes),
+        (svc, "get_policy", get_policy),
+    ):
+        monkeypatch.setattr(target, attr, replacement)
+
+    assert (await catalog.run(source))["status"] == "completed"
+    assert catalog.content() == [("Doc", "exported as text/plain")]
+
+    export_format = "pdf"
+    async with catalog.transaction() as db:
+        await svc.upsert_source_sync_state(db, source_id=source, needs_full_rescan=True)
+    assert (await catalog.run(source))["status"] == "completed"
+    assert catalog.content() == [("Doc", "exported as text/plain"), ("Doc", "exported as application/pdf")]
+
+
+@pytest.mark.parametrize("catalog", ["drive"], indirect=True)
+async def test_drive_rescan_reconciles_metadata_rename_and_trashed_media(catalog, monkeypatch):
+    source = await catalog.create()
+    current_name = "alpha.txt"
+    downloads = []
+
+    async def list_files(self, account, parent, *, page_size, cursor):
+        return [
+            {"id": "f1", "name": current_name, "mimeType": "text/plain", "remote_revision": "1"}
+        ], None
+
+    async def download(self, account, ident, **kwargs):
+        downloads.append(ident)
+        return b"same body"
+
+    monkeypatch.setattr(google_drive.GoogleDriveConnector, "list_files", list_files)
+    monkeypatch.setattr(google_drive.GoogleDriveConnector, "download_file", download)
+
+    assert (await catalog.run(source))["status"] == "completed"
+    assert downloads == ["f1"]
+
+    # Metadata-only rename with unchanged content hash reconciles so the following rescan skips download.
+    current_name = "renamed.txt"
+    async with catalog.transaction() as db:
+        await svc.upsert_source_sync_state(db, source_id=source, needs_full_rescan=True)
+    assert (await catalog.run(source))["status"] == "completed"
+    assert downloads == ["f1", "f1"]
+    async with catalog.transaction() as db:
+        binding = await svc.get_external_item_binding(db, source_id=source, provider="drive", external_id="f1")
+    assert binding["name"] == "renamed.txt"
+
+    async with catalog.transaction() as db:
+        await svc.upsert_source_sync_state(db, source_id=source, needs_full_rescan=True)
+    assert (await catalog.run(source))["status"] == "completed"
+    assert downloads == ["f1", "f1"]
+
+    # Trashing the bound media forces re-download on the next rescan instead of skipping.
+    with sqlite3.connect(catalog.media_file) as media_conn:
+        media_conn.execute("UPDATE Media SET deleted = 1, version = version + 1 WHERE id = ?", (int(binding["media_id"]),))
+    async with catalog.transaction() as db:
+        await svc.upsert_source_sync_state(db, source_id=source, needs_full_rescan=True)
+    trashed_job = await catalog.run(source)
+    assert trashed_job["status"] in {"pending", "queued", "scheduled"}
+    assert downloads == ["f1", "f1", "f1"]
+    async with catalog.transaction() as db:
+        degraded_binding = await svc.get_external_item_binding(db, source_id=source, provider="drive", external_id="f1")
+    assert degraded_binding["sync_status"] == "degraded"
