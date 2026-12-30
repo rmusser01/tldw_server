@@ -403,11 +403,13 @@ async def test_apply_password_reset_normalizes_naive_postgres_timestamps_to_utc(
     )
 
     expected = datetime(2026, 2, 9, 15, 0, tzinfo=timezone.utc)
+    claim, active, password, revoked, history, _prune = calls
     assert applied is True
-    assert len(calls) == 3
-    assert calls[0][1][0] == expected  # spent token's used_at
-    assert calls[1][1][1] == expected  # account's updated_at
-    assert calls[2] == ("revoke", (12, "Password reset", db))
+    assert claim[1] == (expected, 34, 12)  # spent token's used_at, only for its owner
+    assert "is_active = TRUE" in active[0]
+    assert password[1][1] == expected  # account's updated_at
+    assert revoked == ("revoke", (12, "Password reset", db))
+    assert "INSERT INTO password_history" in history[0]
 
 
 @pytest.mark.unit
