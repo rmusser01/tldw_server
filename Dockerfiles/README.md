@@ -43,7 +43,8 @@ overlay.
 
 - Default quickstart persistence uses Docker named volumes, not repo-local folders.
 - `app-data` backs `/app/Databases`, which includes the default SQLite AuthNZ DB, per-user databases, first-run marker files, vector stores, and filesystem-backed uploads such as `Databases/user_files`.
-- No nested named volume is mounted under /app/Databases/user_databases.
+- `models-data` backs `/app/models`, where local embedding, reranking, speech and transcription models are downloaded. It survives recreating the container and holds nothing that cannot be downloaded again. `docker-compose.production.yml` has no such volume, so its API downloads local models again after it is recreated.
+- No nested named volume is mounted under /app/Databases/user_databases. The legacy `docker-compose.yml` is the exception: it keeps that folder in `chroma-data`. Stay with the file you started with, or the per-user databases will seem to be missing.
 - `postgres_data` and `redis_data` back the bundled Postgres and Redis services.
 - In the single-user profiles, the container keeps its private bootstrap configuration in `/app/Databases/.single-user.env` on the application data volume. Retain that volume across restarts and container recreation to keep the generated API key. The host-storage profile keeps the same file at `docker-data/app/.single-user.env`. Protect backups as credentials.
 - An explicit valid `SINGLE_USER_API_KEY` passed by Compose rotates the stored key. With an unset key or the default `change-me`, the entrypoint reuses the stored key. An explicitly configured in-container `TLDW_ENV_FILE` selects the authoritative bootstrap file, including subsequent operator edits. Mount its containing directory writable so the entrypoint can publish owner-only updates by rename. The host `--env-file` used for Compose interpolation is separate.
@@ -57,7 +58,30 @@ overlay.
 - If you want host-visible storage for easier inspection or external backups, use `Dockerfiles/docker-compose.host-storage.yml` instead of the default compose file:
   - `docker compose --env-file tldw_Server_API/Config_Files/.env -f Dockerfiles/docker-compose.host-storage.yml up -d --build`
   - Optional WebUI: `docker compose --env-file tldw_Server_API/Config_Files/.env -f Dockerfiles/docker-compose.host-storage.yml -f Dockerfiles/docker-compose.webui.yml up -d --build`
-- The host-storage variant writes under `docker-data/` in the repo root and is optional; the default named-volume quickstart remains the recommended first path.
+- The host-storage variant writes under `docker-data/` in the repo root and is optional; the default named-volume quickstart remains the recommended first path. Downloaded models go to `docker-data/models`.
+- On Linux, give the host-storage folders to the API's user (uid 10001) before the first start, and `docker-data/models` before the first start after an upgrade. Docker otherwise creates them as root and the API cannot write to them. Docker Desktop needs no such step.
+
+  ```sh
+  mkdir -p docker-data/app docker-data/user_data docker-data/models
+  sudo chown 10001:10001 docker-data/app docker-data/user_data docker-data/models
+  ```
+
+### Permission denied under `/app/Databases/user_databases`
+
+Images before TASK-18705 had no `user_databases` folder, so Docker created `docker-compose.yml`'s `chroma-data` volume as
+root and the API (uid 10001) could not store anything in it. Rebuild the image and recreate the container:
+
+```sh
+docker compose -f Dockerfiles/docker-compose.yml up -d --build
+```
+
+Docker then gives an **empty** volume to the API's user. It leaves a volume with files alone, for example one that a
+worker running as root has written to. If the error stays, change the owner in place. This keeps all data:
+
+```sh
+docker compose -f Dockerfiles/docker-compose.yml run --rm --no-deps --user root --entrypoint chown app \
+  -R appuser:appuser /app/Databases/user_databases
+```
 
 ### Existing PostgreSQL 18 volumes
 

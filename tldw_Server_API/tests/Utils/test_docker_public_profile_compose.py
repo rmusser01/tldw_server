@@ -168,7 +168,11 @@ def test_single_user_compose_redis_contract() -> None:
 def test_single_user_compose_declares_only_required_volumes() -> None:
     volumes = _compose("Dockerfiles/docker-compose.single-user.yml")["volumes"]
 
-    _require_equal(set(volumes), {"app-data", "redis_data"}, "single-user compose should only define required volumes")
+    _require_equal(
+        set(volumes),
+        {"app-data", "models-data", "redis_data"},
+        "single-user compose should only define required volumes",
+    )
 
 
 def test_single_user_and_webui_compose_do_not_pin_container_names() -> None:

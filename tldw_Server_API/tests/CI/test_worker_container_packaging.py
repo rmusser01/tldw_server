@@ -84,6 +84,59 @@ def test_production_image_prepares_a_runtime_kitten_tts_cache() -> None:
     assert "install -d -o appuser -g appuser /app/cache/kitten_tts" in dockerfile
 
 
+API_COMPOSE_FILES = (
+    "docker-compose.yml",
+    "docker-compose.single-user.yml",
+    "docker-compose.multi-user-postgres.yml",
+    "docker-compose.host-storage.yml",
+    "docker-compose.production.yml",
+)
+
+
+def _api_owned_folders() -> set[str]:
+    """Return the folders that Dockerfile.prod gives to the API's user."""
+    text = (ROOT / "Dockerfiles" / "Dockerfile.prod").read_text().replace("\\\n", " ")
+    owned = set()
+    for command in text.replace("&&", "\n").splitlines():
+        for prefix in ("install -d -o appuser -g appuser ", "chown appuser:appuser "):
+            if prefix in command:
+                owned.update(shlex.split(command.split(prefix, 1)[1]))
+    return owned
+
+
+@pytest.mark.unit
+def test_production_image_owns_the_models_and_user_databases_folders() -> None:
+    """/app belongs to root, so the API's user cannot create these two itself (TASK-18705)."""
+    assert {"/app/models", "/app/Databases/user_databases"} <= _api_owned_folders()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("compose_file", API_COMPOSE_FILES)
+def test_api_volume_targets_belong_to_the_api_user(compose_file: str) -> None:
+    """Docker creates a fresh volume as root when the image has no folder at its target."""
+    service = yaml.safe_load((ROOT / "Dockerfiles" / compose_file).read_text())["services"]["app"]
+    targets = {volume.split(":")[1] for volume in service["volumes"]}
+    assert targets <= _api_owned_folders()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("compose_file", "source"),
+    (
+        ("docker-compose.yml", "models-data"),
+        ("docker-compose.single-user.yml", "models-data"),
+        ("docker-compose.multi-user-postgres.yml", "models-data"),
+        ("docker-compose.host-storage.yml", "../docker-data/models"),
+    ),
+)
+def test_api_compose_files_keep_downloaded_models(compose_file: str, source: str) -> None:
+    """Without a mount, recreating the container deletes every downloaded model."""
+    compose = yaml.safe_load((ROOT / "Dockerfiles" / compose_file).read_text())
+    assert f"{source}:/app/models" in compose["services"]["app"]["volumes"]
+    if not source.startswith(".."):
+        assert source in compose["volumes"]
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize("stage", ("chunking", "embedding", "storage", "content"))
 def test_embeddings_compose_mounts_package_config_and_shared_storage(stage: str) -> None:

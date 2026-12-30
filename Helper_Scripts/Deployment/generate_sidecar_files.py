@@ -248,6 +248,7 @@ def _render_compose(workers: Sequence[Worker]) -> str:
         "  volumes:",
         "    - app-data:/app/Databases",
         "    - chroma-data:/app/Databases/user_databases",
+        "    - models-data:/app/models",
         "",
         "services:",
         "  app:",

@@ -36,6 +36,7 @@ services:
     volumes:
       - app-data:/app/Databases
       - chroma-data:/app/Databases/user_databases
+      - models-data:/app/models  # downloaded models
     depends_on:
       - postgres
       - redis
@@ -80,6 +81,7 @@ services:
 volumes:
   app-data:
   chroma-data:
+  models-data:
   postgres_data:
   redis_data:
 

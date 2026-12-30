@@ -26,6 +26,7 @@ x-worker-base: &worker-base
   volumes:
     - app-data:/app/Databases
     - chroma-data:/app/Databases/user_databases
+    - models-data:/app/models
 
 services:
   app:

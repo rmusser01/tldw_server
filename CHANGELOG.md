@@ -47,6 +47,7 @@ and this project adheres to Some kind of Versioning
 
 ### Fixed
 
+- **The API container can use local models, and `docker-compose.yml`'s API can store user data on a fresh volume.** The image had neither `/app/models` nor `/app/Databases/user_databases`, so the API's user got "Permission denied": local HuggingFace embeddings and FlashRank failed, vector search returned nothing, and uploads failed. The default, single-user and multi-user compose files now keep downloaded models in a new `models-data` volume, the host-storage file in `docker-data/models`. **Upgrading:** rebuild the image and recreate the container; no data moves. A `chroma-data` volume that root has written to needs one `chown`, and `docker-data/models` needs uid 10001 on Linux; see "Persistence and Backups" in `Dockerfiles/README.md` (TASK-18705).
 - **Windows server startup with workspace terminals.** Registering workspace routes no longer requires Unix-only PTY modules. Host terminals remain POSIX-only and report an unsupported-platform error on Windows, even when enabled (TASK-16146).
 - **Admin configuration edits reject bare carriage returns.** Import and section update reject those values without changing the INI file or its rollback snapshot; normal multiline values still work (TASK-16182).
 - **On PostgreSQL two administrators who change each other's role, reset each other's password, require MFA of each other or deactivate each other at the same moment no longer deadlock (one request answered 500)** (TASK-16076).

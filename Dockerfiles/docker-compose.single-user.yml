@@ -25,6 +25,7 @@ services:
       - LOG_LEVEL=${LOG_LEVEL:-info}
     volumes:
       - app-data:/app/Databases
+      - models-data:/app/models  # downloaded models
     depends_on:
       redis:
         condition: service_healthy
@@ -48,4 +49,5 @@ services:
 
 volumes:
   app-data:
+  models-data:
   redis_data:
