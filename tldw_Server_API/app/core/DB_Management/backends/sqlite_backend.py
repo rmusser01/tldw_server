@@ -15,6 +15,7 @@ import urllib.parse as _url
 import weakref
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager, suppress
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Optional, Union
 
@@ -24,6 +25,7 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import e
 from tldw_Server_API.app.core.Utils.backoff import is_sqlite_locked_error
 from tldw_Server_API.app.core.Utils.iso_datetime import utc_iso_sort_key
 
+from ..sql_utils import normalized_text_key
 from ..sqlite_policy import configure_sqlite_connection, execute_sqlite_schema
 from .base import (
     BackendFeatures,
@@ -195,6 +197,7 @@ class SQLiteConnectionPool(ConnectionPool):
             conn.create_function(
                 "tldw_unicode_lower", 1, lambda s: s.lower() if s is not None else None, deterministic=True
             )
+            conn.create_function("tldw_normalized_text_key", 1, normalized_text_key, deterministic=True)
         except BaseException:
             conn.close()
             raise
@@ -325,6 +328,25 @@ class SQLiteBackend(DatabaseBackend):
         super().__init__(config)
         self._pool_lock = threading.Lock()
         self._retired = False
+
+    @classmethod
+    @contextmanager
+    def open_existing(cls, config: DatabaseConfig) -> Generator["SQLiteBackend | None", None, None]:
+        """Borrow a file-backed database without creating it or bootstrapping its schema."""
+        path = Path(config.sqlite_path).absolute() if config.sqlite_path else None
+        if path is None or not path.is_file():
+            yield None
+            return
+        backend = cls(replace(config, sqlite_path=f"{path.as_uri()}?mode=rw"))
+        pool = backend.get_pool()
+        try:
+            try:
+                pool.get_connection()
+            except sqlite3.Error as exc:
+                raise DatabaseError("Could not open existing SQLite database") from exc
+            yield backend
+        finally:
+            pool.close_all()
 
     @property
     def backend_type(self) -> BackendType:

@@ -953,6 +953,7 @@ def test_release_job_command_preserves_exact_public_facts() -> None:
         worker_id="worker-1",
         lease_id="lease-1",
         reason="yield",
+        delay_seconds=2,
     )
 
     assert [item.name for item in fields(command)] == [
@@ -961,12 +962,14 @@ def test_release_job_command_preserves_exact_public_facts() -> None:
         "worker_id",
         "lease_id",
         "reason",
+        "delay_seconds",
     ]
     assert command.job_id == 42
     assert command.enforce is True
     assert command.worker_id == "worker-1"
     assert command.lease_id == "lease-1"
     assert command.reason == "yield"
+    assert command.delay_seconds == 2
 
 
 def test_release_job_command_requires_explicit_enforcement_policy() -> None:
@@ -974,6 +977,13 @@ def test_release_job_command_requires_explicit_enforcement_policy() -> None:
 
     with pytest.raises(TypeError, match="enforce"):
         ReleaseJobCommand(job_id=42)  # type: ignore[call-arg]
+
+
+def test_delayed_release_command_requires_a_live_lease_identity() -> None:
+    with pytest.raises(ValueError, match="requires a worker and lease"):
+        ReleaseJobCommand(job_id=42, enforce=False, delay_seconds=2)
+    with pytest.raises(ValueError, match="non-negative"):
+        ReleaseJobCommand(job_id=42, enforce=False, delay_seconds=-1)
 
 
 def test_release_job_command_is_frozen() -> None:

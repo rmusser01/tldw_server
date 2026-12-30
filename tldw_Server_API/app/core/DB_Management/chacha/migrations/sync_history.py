@@ -66,9 +66,14 @@ def verify_sqlite_predecessor(conn: sqlite3.Connection, version: int) -> None:
         sqlite_history(conn, version)
 
 
-def identify(version: int, features: Sequence[bool], *, pins: bool, postgres: bool = False) -> str:
+def identify(version: int, features: Sequence[bool], *, pins: bool, postgres: bool = False, chat: bool = False) -> str:
     """Accept only the exact prefix of one known history or the complete joined catalog."""
     depth = version - (92 if postgres else 86)
+    if chat and not pins:
+        if depth == 1 and not any(features):
+            return "chat_document"
+        if depth == 6 and list(features) == [True] * 5 + [False] * 3:
+            return "chat"
     if depth == 7 and all(features) and pins:
         return "joined"
     if depth == 6 and all(features) and not pins:
@@ -198,6 +203,16 @@ def incoming_sqlite_history(conn: sqlite3.Connection, version: int) -> str:
     return sqlite_history(conn, 92 if version == 93 and outbox else min(version, 93))
 
 
+def _chat_order_present(conn: sqlite3.Connection) -> bool:
+    """Recognize the published Chat predecessor by its order ledger and both triggers."""
+    if not conn.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='message_insertion_order'").fetchone():
+        return False
+    from .sqlite_steps import verify_sqlite_order_catalog
+
+    verify_sqlite_order_catalog(conn)
+    return True
+
+
 def sqlite_history(conn: sqlite3.Connection, version: int) -> str:
     """Inspect complete tables, checks, referenced keys, indexes and reservation triggers."""
     has_undo_columns = _review_undo_columns(conn)
@@ -264,17 +279,22 @@ def sqlite_history(conn: sqlite3.Connection, version: int) -> str:
     for group in groups:
         found = {name: installed[name] for name in group if name in installed}
         if found and found != group:
+            if "document_chat_links" in group:
+                raise SchemaError("Document chat links SQLite schema is missing or unsafe.")
             raise SchemaError("Incomplete or changed ChaCha schema for " + ", ".join(group))
         present.append(bool(found))
     document, study, conversion, receipt, purge, files = present
     scope, binding = _sqlite_revision_features(conn)
     if version == 86:
-        if document != study and not any((visual == new_visual, conversion, scope, binding, receipt, purge, files, pins)):
+        if (document != study or (not document and not study and _chat_order_present(conn))) and not any((visual == new_visual, conversion, scope, binding, receipt, purge, files, pins)):
             return "predecessor"
         raise SchemaError("Unrecognized Document Workspace/Study predecessor at SQLite version 86.")
     if not document:
         raise SchemaError("Missing Document Workspace chat links in historical catalog.")
-    history = identify(version, (study, visual == new_visual, conversion, scope, binding, receipt, purge, files), pins=pins)
+    history = identify(
+        version, (study, visual == new_visual, conversion, scope, binding, receipt, purge, files),
+        pins=pins, chat=version in (87, 92) and _chat_order_present(conn),
+    )
     if history in ("joined", "joined_before_pins") and not has_undo_columns:
         raise SchemaError("Missing SQLite flashcard review Undo columns in joined catalog.")
     if (
@@ -382,6 +402,8 @@ def upgrade_sqlite(ctx: Any, conn: sqlite3.Connection, version: int) -> None:
     history = incoming_sqlite_history(conn, version)
     if history == "joined":
         return
+    if history == "chat_document":
+        sqlite_steps._ensure_sqlite_workspace_catalogs(ctx, conn)
     if history == "checkpoint":
         for sql in RESEARCH_STUDY_SCHEMA:
             conn.execute(sql)
@@ -400,7 +422,7 @@ def upgrade_sqlite(ctx: Any, conn: sqlite3.Connection, version: int) -> None:
         (88, notes_purge_schema.SQLITE),
         (89, (SQLITE_TABLE,)),
     ):
-        if history == "dev" or version < level:
+        if history in ("chat", "chat_document", "dev") or version < level:
             for sql in statements:
                 conn.execute(sql)
     from tldw_Server_API.app.core.DB_Management.chacha import document_generator_schema, feedback_schema
@@ -417,7 +439,7 @@ def upgrade_sqlite(ctx: Any, conn: sqlite3.Connection, version: int) -> None:
     ctx.db.ensure_chat_grammars_table(connection=conn)
     feedback_schema.ensure_sqlite(ctx.db)
     document_generator_schema.ensure_document_schema(ctx.db)
-    if version < 92 or history == "joined_before_pins":
+    if version < 92 or history in ("chat", "joined_before_pins"):
         sqlite_steps.install_note_and_conversation_pins(conn)
     sqlite_history(conn, 93)
     if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:

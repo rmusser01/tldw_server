@@ -336,6 +336,31 @@ async def test_user_cancel_during_a_middle_step_leaves_no_step_row_running(tmp_p
     assert (run.status, run.status_reason) == ("cancelled", "cancelled_by_user")
 
 
+@pytest.mark.parametrize("retry", [0, 2])
+@pytest.mark.parametrize("resumed", [False, True])
+async def test_user_cancel_then_a_raising_step_ends_cancelled(tmp_path, monkeypatch, resumed, retry):
+    """The step in flight raises after an API cancel, e.g. its killed subprocess (TASK-13922)."""
+    db = WorkflowsDatabase(str(tmp_path / "wf.db"))
+    run_id = f"run-user-cancel-raising-{resumed}-{retry}"
+    _create_owned_run(db, run_id, [{"id": "s", "type": "cancels", "retry": retry, "config": {}}])
+    engine = WorkflowEngine(db)
+
+    async def _cancels_then_raises(_config, _context):
+        engine.cancel(run_id)
+        raise RuntimeError("download_failed: exit -15")
+
+    monkeypatch.setattr(engine_mod, "get_adapter", lambda _step_type: _cancels_then_raises)
+    if resumed:
+        db.update_run_status(run_id, status="waiting_human")  # as the approve route leaves it
+        await engine.continue_run(run_id, after_step_id="", next_step_id="s")
+    else:
+        await engine.start_run(run_id, RunMode.SYNC)
+
+    run = db.get_run(run_id)
+    assert (run.status, run.status_reason) == ("cancelled", "cancelled_by_user")  # was failed/invariant_violation
+    assert db.get_events(run_id, types=["run_failed", "transition_rejected"]) == []
+
+
 _PAUSES_THEN_TRACED = [{"id": "a", "type": "pauses", "config": {}}, _traced_step("b")]
 
 

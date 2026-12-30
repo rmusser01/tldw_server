@@ -904,7 +904,7 @@ def test_watchlists_database_pins_backend_for_multi_query_read_operations(
                     holder["backend"] = new_backend
                 return QueryResult(rows=[source_row], rowcount=1)
             if "FROM source_tags" in query:
-                return QueryResult(rows=[{"name": backend.label}], rowcount=1)
+                return QueryResult(rows=[{"source_id": source_row["id"], "name": backend.label}], rowcount=1)
             return QueryResult(rows=[], rowcount=0)
 
         return execute
@@ -1006,11 +1006,6 @@ def test_watchlists_database_pins_backend_for_multi_query_write_operations(
         ),
     )
     monkeypatch.setattr(watchlists_db.WatchlistsDatabase, "_ensure_schema_for_key", lambda self, backend, db_key: None)
-    monkeypatch.setattr(
-        watchlists_db,
-        "prepare_backend_statement",
-        lambda *_args, **_kwargs: ("INSERT INTO sources", ()),
-    )
 
     db = watchlists_db.WatchlistsDatabase(user_id="1")
 
@@ -1022,9 +1017,42 @@ def test_watchlists_database_pins_backend_for_multi_query_write_operations(
     )
 
     assert source.id == 101
-    old_queries = [query for query, _params, _connection in old_backend.execute_calls]
-    assert old_queries[0] == "INSERT INTO sources"
-    assert any("FROM watchlists" in query for query in old_queries)
-    assert any("FROM sources WHERE id" in query for query in old_queries)
-    assert any("INSERT INTO watchlist_sources" in query for query in old_queries)
+    lookup, insert, membership = old_backend.execute_calls[:3]
+    assert "FROM watchlists" in lookup[0]
+    assert lookup[1] == (201, "1")
+    assert insert[0].startswith("INSERT INTO sources ")
+    assert insert[2] is not None
+    assert membership[0].startswith("INSERT INTO watchlist_sources")
+    assert membership[1] is not None
+    assert membership[1][:2] == (201, source.id)
+    assert membership[2] is insert[2]
+    assert any("FROM sources WHERE id" in query for query, _, _ in old_backend.execute_calls)
     assert new_backend.execute_calls == []
+
+
+def test_analytics_startup_and_rotation_keep_distinct_targets_out_of_logs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The display label can be shared, but different databases still need separate bootstrap."""
+    old = _FakeBackend(label="old")
+    new = _FakeBackend(label="new")
+    old.config.connection_string = "postgresql://diag_user:diag_old@localhost/database?password=diag_query"
+    second_url = "postgresql://diag_user:diag_new@localhost/other?token=diag_value"
+    new.config.connection_string = second_url
+    # Existing tables alone cannot suppress bootstrap for a new database.
+    new.existing_tables.update(analytics_db.AnalyticsDatabase._REQUIRED_BOOTSTRAP_TABLES)
+    monkeypatch.setattr(new, "get_table_info", lambda table, connection: [{"name": "relevance_score_count"}])
+    backends = iter((old, new))
+    monkeypatch.setattr(analytics_db, "get_content_backend", lambda config: next(backends))
+    monkeypatch.setattr(analytics_db.AnalyticsDatabase, "_bootstrapped_backend_targets", set())
+    messages: list[str] = []
+    sink = analytics_db.logger.add(messages.append, format="{message} {extra}")
+    try:
+        db = analytics_db.AnalyticsDatabase(config=configparser.ConfigParser())
+        db._refresh_shared_backend_after_error()
+    finally:
+        analytics_db.logger.remove(sink)
+    assert old.create_tables_calls and new.create_tables_calls
+    assert db.backend.config.connection_string == second_url
+    assert sum("Analytics database initialized" in line and "postgresql" in line for line in messages) == 2
+    assert "diag_" not in "".join(messages)

@@ -165,6 +165,8 @@ class PromptResponse(PromptBase, TimestampMixin, UUIDMixin):
     signature_id: Optional[int]
     version_number: int
     parent_version_id: Optional[int]
+    experiment_uuid: UUID | None = None
+    experiment_variant: Literal["original_examples", "rewrite_examples"] | None = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -194,6 +196,8 @@ class LineageMember(BaseModel):
     version_number: int
     parent_version_id: int | None
     family_uuid: UUID
+    experiment_uuid: UUID | None = None
+    experiment_variant: Literal["original_examples", "rewrite_examples"] | None = None
 
 
 class LineageMetadata(PaginationMetadata):

@@ -45,7 +45,7 @@ def _sqlite_fts_stores_content(conn: sqlite3.Connection) -> bool:
         "SELECT count(*) FROM sqlite_master WHERE type='table' "
         "AND name IN ('media_fts_content', 'keyword_fts_content')"
     ).fetchone()[0]
-    return count == 2
+    return int(count) == 2
 
 
 def ensure_sqlite_media_keyword_fts(db: Any, conn: sqlite3.Connection) -> None:

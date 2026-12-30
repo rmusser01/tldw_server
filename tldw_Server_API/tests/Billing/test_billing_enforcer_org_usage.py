@@ -253,30 +253,8 @@ class _FakeOrgRepo:
         return [{"user_id": 1}, {"user_id": 2}, {"user_id": None}]
 
 
-class _FakeJobManager:
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        pass
-
-    @classmethod
-    def set_rls_context(cls, *, is_admin: bool, domain_allowlist: str, owner_user_id: str) -> None:
-        return None
-
-    @classmethod
-    def clear_rls_context(cls) -> None:
-        return None
-
-    def summarize_by_owner_and_status(self, *, domain: str):
-        assert domain == "embeddings"
-        return [
-            {"owner_user_id": "1", "status": "processing", "count": 2},
-            {"owner_user_id": "2", "status": "processing", "count": 3},
-            {"owner_user_id": "2", "status": "queued", "count": 5},
-            {"owner_user_id": "3", "status": "processing", "count": 1},
-        ]
-
-
 @pytest.mark.asyncio
-async def test_get_concurrent_jobs_sums_embedding_jobs_for_org(monkeypatch):
+async def test_get_concurrent_jobs_sums_embedding_jobs_for_org(monkeypatch, tmp_path):
     """_get_concurrent_jobs should sum processing embeddings jobs across org members."""
 
     async def _fake_get_db_pool():
@@ -293,11 +271,17 @@ async def test_get_concurrent_jobs_sums_embedding_jobs_for_org(monkeypatch):
         _FakeOrgRepo,
         raising=False,
     )
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.Jobs.manager.JobManager",
-        _FakeJobManager,
-        raising=False,
-    )
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+
+    monkeypatch.delenv("JOBS_DB_URL", raising=False)
+    monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "jobs.db"))
+    manager = JobManager()
+    for owner in ("1", "1", "2", "2", "2", "3", "2"):
+        manager.create_job(domain="embeddings", queue="default", job_type="test", payload={}, owner_user_id=owner)
+    for owner in ("1", "1", "2", "2", "2", "3"):
+        assert manager.acquire_next_job(
+            domain="embeddings", queue="default", worker_id="worker", lease_seconds=60, owner_user_id=owner,
+        )
 
     enforcer = BillingEnforcer()
     total = await enforcer._get_concurrent_jobs(org_id=7)

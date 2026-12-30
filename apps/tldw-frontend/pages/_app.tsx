@@ -89,7 +89,8 @@ const PRIMARY_WARM_PREFETCH_ROUTES = [
   "/characters",
   "/dictionaries",
   "/world-books",
-  "/settings"
+  "/settings",
+  "/settings/tldw"
 ] as const
 
 // Secondary warmups for power-user paths; skipped on data saver / very slow networks.

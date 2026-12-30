@@ -24,6 +24,13 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import Response
 from loguru import logger
 
+import tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps as _prompt_studio_deps
+import tldw_Server_API.app.core.LLM_Calls.provider_metadata as _provider_metadata
+import tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_case_generator as _test_case_generator
+import tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_case_io as _test_case_io
+import tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_case_manager as _test_case_manager
+import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
+import tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime as _provider_credential_runtime
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import require_expected_user
 from tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps import (
     PromptStudioDatabase,
@@ -34,11 +41,6 @@ from tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps import (
     get_security_config,
     require_project_access,
 )
-from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
-from tldw_Server_API.app.api.v1.utils.prompt_studio_resource_binding import (
-    authoritative_prompt_project,
-    require_test_cases_in_project,
-)
 
 # Local imports
 from tldw_Server_API.app.api.v1.schemas.prompt_studio_base import (
@@ -46,6 +48,7 @@ from tldw_Server_API.app.api.v1.schemas.prompt_studio_base import (
     StandardResponse,
 )
 from tldw_Server_API.app.api.v1.schemas.prompt_studio_test import (
+    AblationRunDetail,
     ReviewedCaseResponse,
     ReviewedCaseSummary,
     RunTestCasesSimpleRequest,
@@ -59,6 +62,11 @@ from tldw_Server_API.app.api.v1.schemas.prompt_studio_test import (
     TestRunHistoryResponse,
 )
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
+from tldw_Server_API.app.api.v1.utils.prompt_studio_resource_binding import (
+    authoritative_prompt_project,
+    require_test_cases_in_project,
+)
 from tldw_Server_API.app.core.Chat.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import ConflictError, DatabaseError, InputError
 from tldw_Server_API.app.core.exceptions import raise_detached_error
@@ -76,13 +84,6 @@ from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime i
     mark_provider_credential_used,
 )
 from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
-import tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps as _prompt_studio_deps
-import tldw_Server_API.app.core.LLM_Calls.provider_metadata as _provider_metadata
-import tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_case_generator as _test_case_generator
-import tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_case_io as _test_case_io
-import tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_case_manager as _test_case_manager
-import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
-import tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime as _provider_credential_runtime
 
 PROMPT_STUDIO_TEST_CASE_EXCEPTIONS = (
     DatabaseError,
@@ -146,6 +147,56 @@ async def list_test_runs(
         raise map_db_error_to_http(exc, default_detail="Failed to read test run history") from exc
 
 
+def _ablation_run_detail(db: PromptStudioDatabase, row: dict) -> AblationRunDetail:
+    """Disclose a stored answer only when the owning experiment confirms its identity and grade."""
+    from tldw_Server_API.app.core.Prompt_Management.prompt_studio.ablation_evidence import verify_cell
+
+    params = row["model_params"]
+    try:
+        binding = params["ablation"]
+        owner = binding["optimization_uuid"]
+        if not isinstance(owner, str) or not owner:
+            raise ValueError
+        oid = db.bootstrap.optimization_by_uuid(row["project_id"], owner)
+        state = db.get_bootstrap_state(oid) if oid is not None else None
+        if (
+            not state
+            or state.get("version") != 1
+            or state["snapshot"]["protocol"] != "studio_ablation_v1"
+            or state["snapshot"]["preview"]["digest"] != state["preview_digest"]
+            or state["snapshot"]["sources"]["original"]["project_id"] != row["project_id"]
+            or row["scores"]["protocol"] != "studio_ablation_v1"
+        ):
+            raise ValueError
+        case_id, role = row["test_case_id"], binding["variant"]
+        sides = state["sides"]
+        cell = sides[str(case_id)][role]
+        if cell["run_id"] != row["id"] or case_id not in state["snapshot"]["preview"]["held_out_ids"]:
+            raise ValueError
+        seen = {
+            item["run_id"]
+            for key, cells in sides.items()
+            for variant, item in cells.items()
+            if (key, variant) != (str(case_id), role) and item.get("run_id") is not None
+        }
+        verify_cell(db, state, case_id, role, cell, seen, run=row)
+        output_state, limit = params["output_state"], params["output_limit"]
+        if type(limit) is not int or limit <= 0:
+            raise ValueError
+        answer = (row.get("outputs") or {}).get("response")
+        if not isinstance(answer, str) or not answer or len(answer) > limit or output_state == "unavailable":
+            output_state = "unavailable"
+            answer = None
+        return AblationRunDetail(
+            **{**row, "outputs": {"response": answer} if answer is not None else None},
+            ablation=binding,
+            output_state=output_state,
+            output_limit=limit,
+        )
+    except (KeyError, ValueError, TypeError, AttributeError):
+        raise HTTPException(status_code=404, detail="Test run not found") from None
+
+
 @router.get("/runs/{run_id}", response_model=StandardResponse, dependencies=[Depends(require_expected_user)])
 async def get_test_run(
     run_id: int = Path(..., ge=1),
@@ -158,6 +209,12 @@ async def get_test_run(
         if row is None:
             raise HTTPException(status_code=404, detail="Test run not found")
         await _prompt_studio_deps.require_project_access(row["project_id"], user_context=user_context, db=db)
+        params = row.get("model_params")
+        scores = row.get("scores")
+        if (isinstance(params, dict) and "ablation" in params) or (
+            isinstance(scores, dict) and scores.get("protocol") == "studio_ablation_v1"
+        ):
+            return StandardResponse(success=True, data=_ablation_run_detail(db, row))
         return StandardResponse(success=True, data=TestRunHistoryResponse(**row))
     except DatabaseError as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to read test run") from exc
@@ -482,7 +539,7 @@ async def list_test_cases(
         # Get test cases
         family_filter = {}
         if family_prompt_id is not None:
-            source, _ = authoritative_prompt_project(db, family_prompt_id, compatibility_project_id=project_id)
+            source, _project_id = authoritative_prompt_project(db, family_prompt_id, compatibility_project_id=project_id)
             if not source.get("family_uuid"):
                 raise HTTPException(status_code=409, detail="The selected prompt family is unavailable")
             family_filter["family_uuid"] = source["family_uuid"]

@@ -314,6 +314,8 @@ class StudySourceResolver:
                 )
             if expected_chunk_id:
                 raise ValueError(f"Media {media_id} selected chunk {chunk_index} is no longer available")
+            if timestamp_value is None:
+                raise ValueError(f"Media {media_id} has no text evidence for chunk {chunk_index}")
 
         transcript = _clean_text(get_latest_transcription(self.media_db, media_id))
         normalized_locator: dict[str, Any] = {"media_id": media_id}

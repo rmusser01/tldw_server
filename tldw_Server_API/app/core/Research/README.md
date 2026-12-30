@@ -7,7 +7,7 @@ Research implements deep research run orchestration and provider-backed collecti
 - `service.py` is the deep research session service used by `/research/runs`.
 - `jobs.py` enqueues and handles phase jobs for planning, collecting, synthesizing, and packaging.
 - `jobs_worker.py` runs the deep research Jobs worker.
-- `artifact_store.py` writes versioned artifacts and registers them in `ResearchSessionsDB`.
+- `artifact_store.py` writes versioned artifacts and registers them in `ResearchSessionsDB`. Each new version keeps its own file and checksum. Older runs may have several manifest rows pointing to the same unversioned file. Only the last bytes written to that file survive. Reading the latest version preserves those bytes, and subsequent publications use separate files.
 - `broker.py` selects local, academic, and web collection lanes and normalizes source and evidence records.
 - `synthesizer.py` builds deterministic or provider-backed synthesis outputs.
 - Related API surface: `tldw_Server_API/app/api/v1/endpoints/research_runs.py` and `tldw_Server_API/app/api/v1/endpoints/research.py`.
@@ -24,7 +24,7 @@ Research implements deep research run orchestration and provider-backed collecti
 - Write source registries, evidence notes, summaries, outlines, claims, reports, and bundles as versioned artifacts.
 - Synthesize claims with citation, trust, contradiction, and support metadata.
 - Stream reconnect-safe run events through persisted research run events.
-- Package final research output and optionally deliver chat handoff content.
+- Package final research output and optionally deliver chat handoff content. The bundle applies approved source removals and ordering. The source registry keeps the original collection for review.
 
 ## Module Map
 
@@ -74,6 +74,12 @@ Research implements deep research run orchestration and provider-backed collecti
 - Checkpoint approval is blocked while a run is paused, pause-requested, cancel-requested, or cancelled.
 - Provider-backed collection and synthesis fall back to test-mode simulations only when test mode is active.
 
+
+### Chat completion retries
+
+Packaging reserves a single delivery channel per run. If the original chat is missing, deleted or owned by someone else, the run owner receives a deduplicated notification. An owned chat receives one assistant message with a stable owner/run ID and completion metadata in one transaction. A retry verifies that message before recording delivery. A lost receipt cannot switch channels, even if the chat is later restored or deleted.
+
+Packaging retries a reserved delivery once immediately. A persistent storage error or a changed message leaves the handoff reserved for a later explicit retry, without changing the completed research result.
 
 ### Retrying a run deletion
 

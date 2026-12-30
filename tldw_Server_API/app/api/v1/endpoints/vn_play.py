@@ -45,6 +45,7 @@ from tldw_Server_API.app.api.v1.schemas.vn_play_schemas import (
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.VNPlay_DB import VNPlayRepository
+from tldw_Server_API.app.core.VN_Play.adapters import ChatVNPlayTurnAdapter
 from tldw_Server_API.app.core.VN_Play.constants import (
     ERROR_BRANCH_NOT_FOUND,
     ERROR_BRANCH_RESTORE_AMBIGUOUS,
@@ -107,6 +108,7 @@ def _service(
     return VNPlayService(
         repo=VNPlayRepository.initialized(db),
         owner_user_id=owner_user_id,
+        adapter=ChatVNPlayTurnAdapter(),
         visual_identity_service=VisualIdentityService(db, owner_user_id=owner_user_id),
     )
 
@@ -662,7 +664,7 @@ async def confirm_script_generation_request(
     "/sessions/{session_id}/script/generation-requests/{generation_request_id}/cancel",
     response_model=VNPlayScriptActionResponse,
 )
-def cancel_script_generation_request(
+async def cancel_script_generation_request(
     session_id: int,
     generation_request_id: int,
     request: VNPlayGenerationActionRequest,
@@ -670,7 +672,7 @@ def cancel_script_generation_request(
 ) -> VNPlayScriptActionResponse:
     try:
         return VNPlayScriptActionResponse.model_validate(
-            service.cancel_script_generation_request(
+            await service.cancel_script_generation_request(
                 session_id,
                 generation_request_id=generation_request_id,
                 client_scene_version=request.client_scene_version,

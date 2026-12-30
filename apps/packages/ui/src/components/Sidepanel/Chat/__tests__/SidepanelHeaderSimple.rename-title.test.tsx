@@ -4,7 +4,7 @@
  * renaming from that text would rename the server chat to the truncated text.
  */
 import React from "react"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 
 import { SidepanelHeaderSimple } from "../SidepanelHeaderSimple"
@@ -44,6 +44,27 @@ const startEditing = async () => {
 }
 
 describe("SidepanelHeaderSimple title rename", () => {
+  it("keeps the submitted title editable after a failed save", async () => {
+    let finish!: (accepted: boolean) => void
+    const onRenameTitle = vi.fn()
+      .mockImplementationOnce(() => new Promise<boolean>((resolve) => { finish = resolve }))
+      .mockResolvedValueOnce(true)
+    render(<SidepanelHeaderSimple activeTitle="Short chat" onRenameTitle={onRenameTitle} />)
+    const field = await startEditing()
+    fireEvent.change(field, { target: { value: "Unconfirmed title" } })
+    fireEvent.blur(field)
+    fireEvent.blur(field)
+    expect(onRenameTitle).toHaveBeenCalledTimes(1)
+
+    await act(async () => finish(false))
+    expect(screen.getByRole("textbox", { name: "Rename conversation" })).toHaveValue("Unconfirmed title")
+    expect(field).toBeEnabled()
+    fireEvent.change(field, { target: { value: "New title" } })
+    fireEvent.blur(field)
+    await waitFor(() => expect(screen.queryByRole("textbox")).not.toBeInTheDocument())
+    expect(onRenameTitle).toHaveBeenLastCalledWith("New title")
+  })
+
   it("edits the chat's full title, not the truncated label it shows", async () => {
     const onRenameTitle = vi.fn()
     render(

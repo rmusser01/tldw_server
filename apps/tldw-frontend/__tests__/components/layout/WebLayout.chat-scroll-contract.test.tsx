@@ -1,4 +1,5 @@
 import { HistorySelectionProvider, useHistorySelectionContext } from "@/hooks/chat/useHistorySelection";
+import { WorkspaceChatRouteSearchContext } from "@/hooks/chat/useWorkspaceChatCheckpoint";
 // @vitest-environment jsdom
 import React from 'react';
 import { createPortal } from 'react-dom';
@@ -8,7 +9,6 @@ import { QuickChatHelperButton } from '@/components/Common/QuickChatHelper';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { renderToStaticMarkup } from 'react-dom/server';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -728,7 +728,13 @@ describe('WebLayout /chat scroll contract', () => {
     });
   });
 
-  it('shows diagnostics only after a fresh forced check confirms an outage and rechecks on Retry', async () => {
+  it.each([
+    ['/chat', '', 'modal'],
+    ['/chat-workspace', '', 'inline'],
+    ['/chat', '?mode=workspace&workspace=workspace-1', 'inline'],
+  ])('shows corroborated diagnostics and rechecks on Retry on %s%s', async (pathname, search, presentation) => {
+    routerState.location.pathname = pathname;
+    routerState.location.search = search;
     const firstCheck = deferred();
     const retryCheck = deferred();
     connectionState.value.checkOnce = vi
@@ -765,7 +771,7 @@ describe('WebLayout /chat scroll contract', () => {
 
     expect(screen.getByTestId('backend-unavailable-modal')).toHaveAttribute(
       'data-presentation',
-      'modal'
+      presentation
     );
     expect(screen.getByTestId('backend-unavailable-detail')).toHaveTextContent(
       '"method":"GET"'
@@ -872,8 +878,14 @@ describe('WebLayout /chat scroll contract', () => {
     expect(screen.queryByTestId('backend-unavailable-modal')).toBeNull();
   });
 
-  it('uses the non-blocking backend-unreachable presentation on settings routes', async () => {
-    routerState.location.pathname = '/settings/ui';
+  it.each([
+    '/settings',
+    '/settings/ui',
+    '/chat-workspace',
+    '/chat-workspace/',
+    '/chat-workspace/preview',
+  ])('uses the non-blocking backend-unreachable presentation on %s', async (pathname) => {
+    routerState.location.pathname = pathname;
     const check = deferred();
     connectionState.value.checkOnce = vi.fn(() => check.promise);
 
@@ -921,10 +933,20 @@ describe('WebLayout /chat scroll contract', () => {
     expect(latestGateProps).toEqual(
       expect.objectContaining({ presentation: 'inline' })
     );
+    act(() => (latestGateProps.onOpenHealth as () => void)());
+    expect(routerState.navigate).toHaveBeenCalledWith('/settings/health');
+    expect(screen.queryByTestId('backend-unavailable-modal')).toBeNull();
   });
 
-  it('does not treat settings-prefixed non-settings routes as settings routes', async () => {
-    routerState.location.pathname = '/settings-wizard';
+  it.each([
+    '/settings-wizard',
+    '/chat-workspace-other',
+    '/chat-workspaces',
+    '/chat-workspaceother/preview',
+    '/workspace',
+    '/notes',
+  ])('keeps the blocking backend-unreachable presentation on %s', async (pathname) => {
+    routerState.location.pathname = pathname;
     const check = deferred();
     connectionState.value.checkOnce = vi.fn(() => check.promise);
 
@@ -970,23 +992,23 @@ describe('WebLayout /chat scroll contract', () => {
   });
 
   it('marks the /chat route shell as transcript-owned when sticky chat input is active', () => {
-    const html = renderToStaticMarkup(
+    const { container } = render(
       <OptionLayout hideSidebar>
         <div data-testid="chat-route-content">Chat route</div>
       </OptionLayout>
     );
 
-    expect(html).toContain('data-chat-scroll-owner="transcript"');
+    expect(container.innerHTML).toContain('data-chat-scroll-owner="transcript"');
   });
 
   it('removes hidden-header padding from viewport-constrained chat routes', () => {
-    const html = renderToStaticMarkup(
+    const { container } = render(
       <OptionLayout hideHeader hideSidebar>
         <div data-testid="chat-route-content">Chat route</div>
       </OptionLayout>
     );
 
-    expect(html).toContain('data-chat-scroll-owner="transcript"');
+    expect(container.innerHTML).toContain('data-chat-scroll-owner="transcript"');
     for (const className of [
       'items-stretch',
       'justify-start',
@@ -994,9 +1016,9 @@ describe('WebLayout /chat scroll contract', () => {
       'px-0',
       'py-0',
     ]) {
-      expect(html).toContain(className);
+      expect(container.innerHTML).toContain(className);
     }
-    expect(html).not.toContain('px-4 py-10');
+    expect(container.innerHTML).not.toContain('px-4 py-10');
   });
 
   it('does not poll the notification count while the header is hidden', async () => {
@@ -1023,14 +1045,14 @@ describe('WebLayout /chat scroll contract', () => {
   it('passes openResetKey when the shared ChatSidebar feature is enabled', () => {
     featureFlagState.showChatSidebar = true;
 
-    renderToStaticMarkup(
+    render(
       <OptionLayout>
         <div data-testid="chat-route-content">Chat route</div>
       </OptionLayout>
     );
 
-    expect(chatSidebarMockState.props).toHaveLength(1);
-    expect(chatSidebarMockState.props[0]).toEqual(
+    expect(screen.getAllByTestId('chat-sidebar')).toHaveLength(1);
+    expect(chatSidebarMockState.props.at(-1)).toEqual(
       expect.objectContaining({
         collapsed: true,
         openResetKey: expect.any(Number),
@@ -1055,7 +1077,7 @@ describe('WebLayout /chat scroll contract', () => {
     layoutUiState.value.setChatSidebarCollapsed.mockClear();
     fireEvent.click(screen.getByRole('button', { name: 'Select saved conversation' }));
     expect(screen.getByTestId('chat-sidebar')).toBeInTheDocument();
-    expect(layoutUiState.value.setChatSidebarCollapsed).not.toHaveBeenCalledWith(false);
+    expect(layoutUiState.value.setChatSidebarCollapsed).not.toHaveBeenCalled();
   });
 
   it('still closes an open mobile drawer on an ordinary route change', () => {
@@ -1398,18 +1420,12 @@ describe('WebLayout /chat scroll contract', () => {
     const onOpenModelSettings = vi.fn();
     window.addEventListener('tldw:open-model-settings', onOpenModelSettings);
     try {
-      const html = renderToStaticMarkup(
+      const { container } = render(
         <OptionLayout>
           <div>Chat route</div>
         </OptionLayout>
       );
-      expect(html).toContain('h-dvh min-h-0');
-
-      render(
-        <OptionLayout>
-          <div>Chat route</div>
-        </OptionLayout>
-      );
+      expect(container.innerHTML).toContain('h-dvh min-h-0');
       expect(capabilityProbe.paletteProps?.additionalCommands).toBeUndefined();
       capabilityProbe.paletteProps?.onSwitchModel?.();
       expect(onOpenModelSettings).toHaveBeenCalledTimes(1);
@@ -1528,6 +1544,87 @@ vi.mock('@/services/chat-history-selection', () => ({
   captureHistorySnapshot: vi.fn(),
   confirmLegacyHistoryProjection: vi.fn(),
 }));
+
+const workspaceHistoryLocations = [
+  { pathname: '/chat', search: '?mode=workspace&workspace=workspace-1' },
+  { pathname: '/chat/', search: '?mode=workspace&workspace=workspace-1' },
+  { pathname: '/research-workspace', search: '' },
+];
+
+it.each(workspaceHistoryLocations)('shares one fresh H1 controller for $pathname$search without the global bookmark', (location) => {
+  delete (globalThis as any).__tldwOptionShell;
+  Object.assign(routerState.location, location);
+  const bookmarkKey = 'tldw-h1-playground-reference';
+  const bookmark = JSON.stringify({
+    profile_id: 'profile',
+    client_session_id: 'client',
+    owner_key: 'owner',
+    owner_kind: 'native',
+    conversation_id: 'global-conversation',
+  });
+  sessionStorage.setItem(bookmarkKey, bookmark);
+  let controller: unknown;
+  let storedConversation: string | undefined;
+  function Probe() {
+    const current = useHistorySelectionContext();
+    React.useEffect(() => {
+      controller = current?.getReference ?? null;
+      storedConversation = current?.getStoredReference()?.conversation_id;
+    }, [current]);
+    return <output data-testid="workspace-controller">{current ? 'present' : 'absent'}</output>;
+  }
+  try {
+    const view = render(<OptionLayout><Probe /></OptionLayout>);
+    expect(view.getByTestId('header')).toHaveAttribute('data-history-controller', 'present');
+    expect(view.getByTestId('workspace-controller')).toHaveTextContent('present');
+    expect(storedConversation).toBeUndefined();
+    const first = controller;
+    Object.assign(routerState.location, { pathname: '/chat', search: '' });
+    view.rerender(<OptionLayout><Probe /></OptionLayout>);
+    expect(controller).not.toBe(first);
+    expect(storedConversation).toBe('global-conversation');
+    const playground = controller;
+    Object.assign(routerState.location, location);
+    view.rerender(<OptionLayout><Probe /></OptionLayout>);
+    expect(controller).not.toBe(playground);
+    expect(view.getByTestId('workspace-controller')).toHaveTextContent('present');
+    expect(storedConversation).toBeUndefined();
+    expect(sessionStorage.getItem(bookmarkKey)).toBe(bookmark);
+  } finally {
+    cleanup();
+    sessionStorage.removeItem(bookmarkKey);
+    routerState.location.search = '';
+    delete (globalThis as any).__tldwOptionShell;
+  }
+});
+
+it.each(workspaceHistoryLocations)('publishes reactive workspace route search on $pathname$search without replacing H1', ({ pathname, search }) => {
+  delete (globalThis as typeof globalThis & { __tldwOptionShell?: unknown }).__tldwOptionShell;
+  const searchFor = (chatId: string) => {
+    const params = new URLSearchParams(search);
+    params.set('chatId', chatId);
+    return `?${params}`;
+  };
+  routerState.location.pathname = pathname;
+  routerState.location.search = searchFor('chat-B');
+  const seen: unknown[] = [];
+  function Probe() {
+    const search = React.useContext(WorkspaceChatRouteSearchContext);
+    seen.push(useHistorySelectionContext()?.getReference);
+    return <output aria-label="Workspace route search">{search}</output>;
+  }
+  const view = render(<OptionLayout><Probe /></OptionLayout>);
+  expect(screen.getByLabelText('Workspace route search')).toHaveTextContent(searchFor('chat-B'));
+  const first = seen.at(-1);
+  expect(first).toBeTypeOf('function');
+  routerState.location.search = searchFor('chat-C');
+  view.rerender(<OptionLayout><Probe /></OptionLayout>);
+  expect(screen.getByLabelText('Workspace route search')).toHaveTextContent(searchFor('chat-C'));
+  expect(seen.at(-1)).toBe(first);
+  view.unmount();
+  routerState.location.search = '';
+  delete (globalThis as typeof globalThis & { __tldwOptionShell?: unknown }).__tldwOptionShell;
+});
 
 
 const capturePublication = vi.hoisted(() => ({

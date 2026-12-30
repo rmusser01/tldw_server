@@ -225,6 +225,28 @@ const buildSnapshot = (overrides: Record<string, unknown> = {}) => ({
   ...overrides
 })
 
+const buildScheduledTask = () => ({
+  id: "watchlist_job:release",
+  primitive: "watchlist_job",
+  title: "Release monitor",
+  description: "Track releases",
+  status: "scheduled",
+  enabled: true,
+  schedule_summary: "Every morning",
+  timezone: "UTC",
+  next_run_at: "2030-01-02T09:00:00Z",
+  last_run_at: "2030-01-01T09:00:00Z",
+  edit_mode: "external",
+  manage_url: "/watchlists?tab=jobs",
+  source_ref: {
+    job_id: 42,
+    latest_run_id: 101,
+    latest_output_id: 202,
+    result_count: 2,
+    source_label: "Release feed"
+  }
+})
+
 const renderPage = (
   props: Partial<React.ComponentProps<typeof CompanionHomePage>> = {}
 ) =>
@@ -276,6 +298,160 @@ describe("CompanionHomePage (WebUI Control Center + Sidepanel divergence)", () =
     mocks.resetWebHomeLayout.mockResolvedValue(
       DEFAULT_WEB_HOME_LAYOUT.map((c) => ({ ...c }))
     )
+  })
+
+  it("prefers surfaced normalized scheduled-task results in Automation Inbox", async () => {
+    mocks.listScheduledTaskResults.mockResolvedValueOnce({
+      total: 3,
+      limit: 50,
+      offset: 0,
+      has_more: false,
+      items: [
+        {
+          id: "rq-result-42",
+          definition_id: "definition-7",
+          run_id: "run-42",
+          kind: "finding",
+          title: "Possible answer found",
+          summary: "One relevant source matched the open question.",
+          answer: "The latest policy memo mentions the missing constraint.",
+          answer_mode: "generated_answer",
+          confidence: { label: "medium" },
+          source_refs: [
+            {
+              source_id: "media-9",
+              title: "Policy memo",
+              snippet: "Short redacted evidence excerpt",
+              citation_ref: "memo#p4"
+            }
+          ],
+          dedupe_key: "rq:def-7:policy",
+          visibility_destination: { home: true, results: true },
+          review_state: "unread",
+          created_at: "2030-01-03T09:00:00Z",
+          updated_at: "2030-01-03T09:00:00Z"
+        },
+        {
+          id: "rq-result-dismissed",
+          definition_id: "definition-8",
+          run_id: "run-43",
+          kind: "finding",
+          title: "Dismissed answer",
+          summary: "This should stay out of Home after review.",
+          answer: null,
+          answer_mode: "evidence_only",
+          confidence: { label: "low" },
+          source_refs: [],
+          dedupe_key: "rq:def-8:dismissed",
+          visibility_destination: { home: true, results: true },
+          review_state: "dismissed",
+          created_at: "2030-01-03T08:00:00Z",
+          updated_at: "2030-01-03T08:00:00Z"
+        },
+        {
+          id: "rq-result-results-only",
+          definition_id: "definition-9",
+          run_id: "run-44",
+          kind: "finding",
+          title: "Results only answer",
+          summary: "This result should remain on the Scheduled Tasks results tab.",
+          answer: null,
+          answer_mode: "evidence_only",
+          confidence: { label: "medium" },
+          source_refs: [],
+          dedupe_key: "rq:def-9:results-only",
+          visibility_destination: { home: false, results: true },
+          review_state: "unread",
+          created_at: "2030-01-03T07:00:00Z",
+          updated_at: "2030-01-03T07:00:00Z"
+        }
+      ]
+    })
+
+    renderPage({ surface: "sidepanel" })
+
+    expect(await screen.findByRole("heading", { name: "Automation Inbox" })).toBeInTheDocument()
+    expect(await screen.findByRole("link", { name: /Possible answer found/i })).toHaveAttribute(
+      "href",
+      "/scheduled-tasks?tab=results&result_id=rq-result-42"
+    )
+    expect(screen.getByText("New result")).toBeInTheDocument()
+    expect(screen.getByText("Scheduled Tasks")).toBeInTheDocument()
+    expect(screen.queryByText("Dismissed answer")).not.toBeInTheDocument()
+    expect(screen.queryByText("Results only answer")).not.toBeInTheDocument()
+    expect(mocks.listScheduledTaskResults).toHaveBeenCalledWith(
+      { limit: 50, destination: "home" },
+      expect.objectContaining({
+        servicePromptConfig: expect.objectContaining({ expectedUserId: 7 })
+      })
+    )
+  })
+
+  it("keeps Companion Home usable when scheduled-task loading fails", async () => {
+    mocks.listScheduledTasks.mockRejectedValueOnce(new Error("scheduled tasks unavailable"))
+
+    renderPage({ surface: "sidepanel" })
+
+    expect(await screen.findByRole("heading", { name: "Inbox Preview" })).toBeInTheDocument()
+    expect(screen.getByText("Unread reflection")).toBeInTheDocument()
+    expect(screen.getByRole("heading", { name: "Automation Inbox" })).toBeInTheDocument()
+    expect(await screen.findByText("Automation signals unavailable")).toBeInTheDocument()
+  })
+
+  it("surfaces partial automation state when normalized result loading fails", async () => {
+    mocks.listScheduledTasks.mockResolvedValueOnce({
+      items: [buildScheduledTask()],
+      total: 1,
+      partial: false,
+      errors: []
+    })
+    mocks.listScheduledTaskResults.mockRejectedValueOnce(
+      new Error("scheduled task results unavailable")
+    )
+
+    renderPage({ surface: "sidepanel" })
+
+    expect(await screen.findByRole("heading", { name: "Automation Inbox" })).toBeInTheDocument()
+    expect(await screen.findByRole("link", { name: /Release monitor/i })).toHaveAttribute(
+      "href",
+      "/scheduled-tasks?tab=results&result_id=202"
+    )
+    expect(screen.getByText("Partial automation data")).toBeInTheDocument()
+    expect(screen.getByText("Scheduled-task results could not be loaded.")).toBeInTheDocument()
+  })
+
+  it("dedupes notification-derived automation signals against projected task results", async () => {
+    mocks.listScheduledTasks.mockResolvedValueOnce({
+      items: [buildScheduledTask()],
+      total: 1,
+      partial: false,
+      errors: []
+    })
+    mocks.listNotifications.mockResolvedValueOnce({
+      total: 1,
+      items: [
+        {
+          id: 91,
+          kind: "job_completed",
+          title: "Release monitor notification",
+          message: "Output ready",
+          severity: "info",
+          created_at: "2030-01-01T09:05:00Z",
+          link_type: "scheduled_task_result",
+          link_id: "202",
+          source_task_id: "watchlist_job:release",
+          source_task_run_id: "101"
+        }
+      ]
+    })
+
+    renderPage({ surface: "sidepanel" })
+
+    expect(await screen.findByRole("heading", { name: "Automation Inbox" })).toBeInTheDocument()
+    expect(await screen.findAllByRole("link", { name: /Release monitor/i })).toHaveLength(1)
+    expect(mocks.listNotifications).toHaveBeenCalledWith({ limit: 50 }, expect.objectContaining({
+      servicePromptConfig: expect.objectContaining({ expectedUserId: 7 })
+    }))
   })
 
   it("renders the asymmetric WebUI Control Center with Action Center, Continue Working, Companions, Workspace Hub, and System Health", async () => {

@@ -482,14 +482,18 @@ describe.each(surfaces)("$surface Save to Notes in a temporary chat (XP-01)", { 
     expect(within(rendered.container).getByRole("link", { name: "Open note" })).toHaveAttribute("href", "/notes?note=41")
   })
 
-  it("says why a save failed and keeps the answer", async () => {
+  it("gives recovery for an unconfirmed note save and keeps the answer", async () => {
     createNoteMock.mockRejectedValueOnce(new Error("Notes storage is full"))
     renderChat(LiveAnnouncer)
     const assistant = messageCard("assistant")
     openMoreActions(assistant)
     fireEvent.click(within(assistant).getByRole("menuitem", { name: "Save to Notes" }))
-    await waitFor(() => expect(messageApiMock.error).toHaveBeenCalledWith("Notes storage is full"))
-    expect(screen.getByTestId("live-announcer-assertive")).toHaveTextContent("Notes storage is full")
+    await waitFor(() => expect(messageApiMock.error).toHaveBeenCalledWith(
+      "Could not confirm the save to Notes. Check Notes before trying again."
+    ))
+    expect(screen.getByTestId("live-announcer-assertive")).toHaveTextContent(
+      "Could not confirm the save to Notes. Check Notes before trying again."
+    )
     expect(messageApiMock.success).not.toHaveBeenCalled()
     expect(assistant).toHaveTextContent(ANSWER)
   })
@@ -1130,6 +1134,26 @@ describe("TASK-13279 Casual last-reply action reachability", { timeout: 20_000 }
         } finally { copy.mockRestore() }
       })
     }
+
+    it.each(["assistant", "user"] as const)(`${surface} %s overflow keeps the action chosen while it is still opening`, async role => {
+      actionPresentation.userBubble = role === "user"
+      renderChat(OverflowFocusSurface)
+      const trigger = within(messageCard(role)).getByRole("button", { name: "More actions" })
+      trigger.focus()
+      await userEvent.setup().keyboard("{Enter}")
+      const menu = await waitFor(() => {
+        const popup = document.querySelector<HTMLElement>(".ant-popover:not(.ant-popover-hidden)")
+        expect(popup).not.toBeNull()
+        return popup!
+      })
+      const chosen = within(menu).getAllByRole(role === "assistant" ? "menuitem" : "button", { hidden: true })
+        .filter(button => !(button as HTMLButtonElement).disabled)[1]
+      chosen.focus()
+      // The popup reports that it has opened when it becomes visible; focus moves a frame later.
+      await activeMenu()
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 100)) })
+      expect(chosen).toHaveFocus()
+    })
 
     it(`${surface} user Edit deliberately focuses the editor instead of returning to overflow`, async () => {
       const { user, menu } = await openKeyboardMenu(renderChat, "user")

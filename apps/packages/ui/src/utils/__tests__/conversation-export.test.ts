@@ -40,4 +40,12 @@ describe("device chat export (CS-09 follow-up)", () => {
       { id: "a1b", parentId: "u1", role: "assistant", content: "Lisbon.", timestamp: "2026-11-01T09:00:02.000Z", model: "model-b" }
     ])
   })
+
+  it("does not download a device chat after the tab is retired during the read", async () => {
+    let current = true
+    const pending = exportToJSON("h1", () => current)
+    current = false
+    expect(await pending).toBe(false)
+    expect(download.transcript).not.toHaveBeenCalled()
+  })
 })

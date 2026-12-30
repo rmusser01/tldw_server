@@ -9,8 +9,9 @@ import json
 import math
 import sqlite3
 from collections.abc import Awaitable, Callable, Mapping
-from datetime import datetime
-from typing import Any, Optional
+from datetime import datetime, timedelta, timezone
+from time import perf_counter
+from typing import Any, Optional, TypedDict
 
 from loguru import logger
 
@@ -168,11 +169,6 @@ class MCTSOptimizer:
             or scorer_provider_credentials is not None
             or on_scorer_provider_success is not None
         )
-        provider_call_kwargs = (
-            {"provider_credentials": provider_credentials}
-            if provider_credentials is not None
-            else {}
-        )
         scorer_dispatch_state = {"dispatched": False}
         ws_throttle_every = int(params.get("ws_throttle_every") or max(1, int(n_sims // 50) or 1))
         trace_top_k = int(params.get("trace_top_k") or 3)
@@ -200,9 +196,17 @@ class MCTSOptimizer:
 
         # Baseline evaluation
         best_prompt_id = initial_prompt_id
-        baseline_kwargs = dict(provider_call_kwargs)
+        class BaselineOptions(TypedDict, total=False):
+            provider_credentials: ProviderCallCredentials
+            on_provider_success: Callable[[], Awaitable[None]] | None
+            strict_provider_errors: bool
+
+        baseline_kwargs: BaselineOptions = {}
+        if provider_credentials is not None:
+            baseline_kwargs["provider_credentials"] = provider_credentials
         if strict_provider_errors:
-            baseline_kwargs.update(on_provider_success=on_provider_success, strict_provider_errors=True)
+            baseline_kwargs["on_provider_success"] = on_provider_success
+            baseline_kwargs["strict_provider_errors"] = True
         try:
             best_score = await budget.run(
                 self._evaluate_prompt(
@@ -223,7 +227,7 @@ class MCTSOptimizer:
         nodes_created = 0
         edges_created = 0
         parent_ids: set = set()
-        t_start = datetime.utcnow()
+        t_start = perf_counter()
 
         # Error/observability counters
         self._counters = {
@@ -426,7 +430,7 @@ class MCTSOptimizer:
                 logger.info("MCTS early stop: no improvement for {} sims", early_no_improve)
                 break
 
-        duration_ms = (datetime.utcnow() - t_start).total_seconds() * 1000.0
+        duration_ms = (perf_counter() - t_start) * 1000.0
         parents_used = len(parent_ids) or 1
         avg_branching = float(edges_created) / float(parents_used)
 
@@ -1002,7 +1006,7 @@ class MCTSOptimizer:
                 version_number=next_version,
                 parent_version_id=base_prompt["id"],
             )
-            return candidate["id"]
+            return int(candidate["id"])
 
     async def _evaluate_prompt(
         self,
@@ -1220,7 +1224,6 @@ class MCTSOptimizer:
                 except _MCTS_NONCRITICAL_EXCEPTIONS:
                     payload_raw = None
 
-            import datetime
             import json
             if isinstance(payload_raw, str):
                 payload = json.loads(payload_raw)
@@ -1232,7 +1235,7 @@ class MCTSOptimizer:
             expires = payload.get("expires_at") if isinstance(payload, dict) else None
             if expires:
                 try:
-                    if datetime.datetime.fromisoformat(expires) < datetime.datetime.utcnow():
+                    if datetime.fromisoformat(expires) < datetime.now(timezone.utc).replace(tzinfo=None):
                         return None
                 except _MCTS_NONCRITICAL_EXCEPTIONS:
                     pass
@@ -1244,11 +1247,12 @@ class MCTSOptimizer:
         try:
             if not self._durable_cache_supported():
                 return
-            import datetime
             scoped_key = self._scoped_db_cache_key(key)
             if scoped_key is None:
                 return
-            expires_at = (datetime.datetime.utcnow() + datetime.timedelta(seconds=int(ttl_sec))).isoformat()
+            expires_at = (
+                datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(seconds=int(ttl_sec))
+            ).isoformat()
             payload = {"value": value, "expires_at": expires_at}
             self.db._log_sync_event(
                 entity="prompt_studio_cache",

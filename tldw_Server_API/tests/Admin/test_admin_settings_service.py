@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
@@ -119,6 +120,78 @@ async def test_set_risk_weights_merges_existing_sections(admin_settings_env) -> 
 
     assert updated["mfa_adoption"] == {"weight": 9, "cap": 44}
     assert updated["failed_logins"] == {"weight": 4, "cap": 18}
+
+
+@pytest.mark.asyncio
+async def test_partial_risk_weight_edits_preserve_sibling_fields(admin_settings_env):
+    from tldw_Server_API.app.core.AuthNZ.database import reset_db_pool
+
+    await reset_db_pool()
+    try:
+        first = await admin_settings_service.set_risk_weights({"mfa_adoption": {"cap": 19}})
+        assert first["mfa_adoption"] == {"weight": 3, "cap": 19}
+        second = await admin_settings_service.set_risk_weights({"mfa_adoption": {"weight": 12}})
+        assert second["mfa_adoption"] == {"weight": 10, "cap": 19}
+        final = await admin_settings_service.set_risk_weights({"mfa_adoption": {"cap": -1}})
+        assert final["mfa_adoption"] == {"weight": 10, "cap": 0}
+        assert final["api_key_age"] == first["api_key_age"]
+        assert await admin_settings_service.get_risk_weights() == final
+    finally:
+        await reset_db_pool()
+
+
+@pytest.mark.asyncio
+async def test_disjoint_risk_edits_through_independent_sqlite_clients(admin_settings_env, monkeypatch):
+    from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool, reset_db_pool
+
+    await reset_db_pool()
+    first = await get_db_pool()
+    second = DatabasePool(first.settings)
+    await second.initialize()
+    try:
+        assert first.db_path == second.db_path
+
+        async def client_pool():
+            return first if asyncio.current_task().get_name() == "weight" else second
+
+        monkeypatch.setattr(admin_settings_service, "_ensure_admin_settings_table", client_pool)
+        await asyncio.gather(
+            asyncio.create_task(
+                admin_settings_service.set_risk_weights({"failed_logins": {"weight": 8}}), name="weight"
+            ),
+            admin_settings_service.set_risk_weights({"failed_logins": {"cap": 76}, "api_key_age": {"cap": 1}}),
+        )
+        row = await first.fetchone("SELECT value_json FROM admin_settings WHERE setting_key = ?", "security_risk_weights")
+        stored = json.loads(row["value_json"])
+        assert stored["failed_logins"] == {"weight": 8, "cap": 76}
+        assert stored["api_key_age"] == {"weight": 2, "cap": 1}
+    finally:
+        await second.close()
+        await reset_db_pool()
+
+
+@pytest.mark.asyncio
+async def test_risk_weight_endpoint_returns_latest_merged_fields(admin_settings_env):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from tldw_Server_API.app.core.AuthNZ.database import reset_db_pool
+
+    app = FastAPI()
+    app.include_router(admin_settings.router)
+    app.dependency_overrides[admin_settings.get_auth_principal] = lambda: object()
+    await reset_db_pool()
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            url = "/security/risk-weights"
+            initial = await client.post(url, json={"weights": {"mfa_adoption": {"cap": 19}}})
+            assert initial.status_code == 200
+            updated = await client.post(url, json={"weights": {"mfa_adoption": {"weight": 8}}})
+            assert updated.status_code == 200
+            assert updated.json()["weights"]["mfa_adoption"] == {"weight": 8, "cap": 19}
+            assert (await client.get(url)).json() == updated.json()
+    finally:
+        await reset_db_pool()
 
 
 @pytest.mark.asyncio

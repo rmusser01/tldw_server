@@ -9,12 +9,14 @@ import threading
 import time
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from loguru import logger
 
 from tldw_Server_API.app.core.config import settings as app_settings
+from tldw_Server_API.app.core.DB_Management import Sandbox_Volumes_DB as volume_db
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
     configure_sqlite_connection,
 )
@@ -224,12 +226,49 @@ class IdempotencyConflict(Exception):
         self.created_at = created_at
 
 
+def _volume_values(volume: WorkspaceVolume) -> tuple[Any, ...]:
+    """Normalize mutable and keyed volume writes identically on both databases."""
+    now = datetime.now(timezone.utc)
+    return (
+        str(volume.id),
+        str(volume.workspace_id),
+        str(volume.user_id),
+        _coerce_workspace_volume_state(volume.state).value,
+        str(volume.root_id) if volume.root_id is not None else None,
+        str(volume.runtime) if volume.runtime is not None else None,
+        str(volume.display_name) if volume.display_name is not None else None,
+        sanitize_workspace_volume_mount_path(volume.mount_path),
+        json.dumps(sanitize_workspace_volume_diagnostics(volume.diagnostics), ensure_ascii=False),
+        str(volume.idempotency_key) if volume.idempotency_key is not None else None,
+        str(volume.idempotency_fingerprint) if volume.idempotency_fingerprint is not None else None,
+        (volume.created_at or now).isoformat(),
+        now.isoformat(),
+    )
+
+
+def _validate_replay(row: Any, candidate: WorkspaceVolume) -> WorkspaceVolume:
+    saved = _workspace_volume_from_mapping(row)
+    if (
+        candidate.idempotency_fingerprint is not None
+        and candidate.idempotency_fingerprint != saved.idempotency_fingerprint
+    ):
+        created = saved.created_at.timestamp() if saved.created_at is not None else None
+        raise IdempotencyConflict(saved.id, key=candidate.idempotency_key, created_at=created)
+    return saved
+
+
 class ClusterStoreUnavailable(RuntimeError):
     """Raised when cluster store backend is requested but unavailable."""
 
 
 class SandboxStore:
     """Abstract store for runs, idempotency, and usage counters."""
+
+    mode: str
+
+    def check_health(self) -> None:
+        """Raise if the configured store is unavailable without initializing it."""
+        raise NotImplementedError
 
     def check_idempotency(self, endpoint: str, user_id: Any, key: str | None, body: dict[str, Any]) -> dict[str, Any] | None:
         raise NotImplementedError
@@ -314,6 +353,10 @@ class SandboxStore:
     def delete_session(self, session_id: str) -> bool:
         raise NotImplementedError
 
+    def provision_workspace_volume(self, volume: WorkspaceVolume) -> WorkspaceVolume:
+        """Create once per scoped key, returning the existing volume on a matching retry."""
+        raise NotImplementedError
+
     def put_workspace_volume(self, volume: WorkspaceVolume) -> None:
         raise NotImplementedError
 
@@ -390,6 +433,14 @@ class SandboxStore:
         raise NotImplementedError
 
     def delete_vz_session_control(self, session_id: str) -> bool:
+        raise NotImplementedError
+
+    def list_vz_session_controls_with_activity(self) -> list[dict[str, Any]]:
+        """Return repair fields and active run counts from one snapshot."""
+        raise NotImplementedError
+
+    def delete_idle_vz_session_control(self, session_id: str, vm_id: str) -> bool | None:
+        """Return None for active work, False for a missing or replaced VM, True on deletion."""
         raise NotImplementedError
 
     def list_vz_session_controls(self) -> list[dict[str, Any]]:
@@ -542,6 +593,11 @@ class SandboxStore:
 
 
 class InMemoryStore(SandboxStore):
+    mode = "memory"
+
+    def check_health(self) -> None:
+        """An initialized in-process store needs no connectivity check."""
+
     def __init__(self, idem_ttl_sec: int = 600) -> None:
         self.idem_ttl_sec = idem_ttl_sec
         self._idem: dict[tuple[str, str, str], tuple[float, str, dict[str, Any], str]] = {}
@@ -606,6 +662,8 @@ class InMemoryStore(SandboxStore):
 
     def put_run(self, user_id: Any, st: RunStatus) -> None:
         with self._lock:
+            if st.id in self._owners and self._owners[st.id] != self._user_key(user_id):
+                raise PermissionError("Sandbox run owner mismatch")
             self._runs[st.id] = replace(st)
             self._owners[st.id] = self._user_key(user_id)
 
@@ -793,6 +851,9 @@ class InMemoryStore(SandboxStore):
         scope_snapshot_id: str | None = None,
     ) -> None:
         with self._lock:
+            existing = self._sessions.get(str(session_id))
+            if existing is not None and existing["user_id"] != self._user_key(user_id):
+                raise PermissionError("Sandbox session owner mismatch")
             self._sessions[str(session_id)] = {
                 "id": str(session_id),
                 "user_id": self._user_key(user_id),
@@ -853,6 +914,20 @@ class InMemoryStore(SandboxStore):
         with self._lock:
             return self._sessions.pop(str(session_id), None) is not None
 
+    def provision_workspace_volume(self, volume: WorkspaceVolume) -> WorkspaceVolume:
+        with self._lock:
+            if volume.idempotency_key:
+                existing = self.find_workspace_volume_by_idempotency(
+                    user_id=volume.user_id,
+                    workspace_id=volume.workspace_id,
+                    idempotency_key=volume.idempotency_key,
+                    idempotency_fingerprint=volume.idempotency_fingerprint,
+                )
+                if existing is not None:
+                    return existing
+            self.put_workspace_volume(volume)
+            return volume
+
     def put_workspace_volume(self, volume: WorkspaceVolume) -> None:
         now = datetime.now(timezone.utc)
         if volume.created_at is None:
@@ -861,6 +936,9 @@ class InMemoryStore(SandboxStore):
         volume.mount_path = sanitize_workspace_volume_mount_path(volume.mount_path)
         volume.diagnostics = sanitize_workspace_volume_diagnostics(volume.diagnostics)
         with self._lock:
+            existing = self._workspace_volumes.get(str(volume.id))
+            if existing and (existing.user_id, existing.workspace_id) != (volume.user_id, volume.workspace_id):
+                raise PermissionError("Sandbox volume owner or workspace mismatch")
             self._workspace_volumes[str(volume.id)] = volume
 
     def get_workspace_volume(self, volume_id: str) -> WorkspaceVolume | None:
@@ -959,6 +1037,8 @@ class InMemoryStore(SandboxStore):
         now_ts = time.time()
         with self._lock:
             existing = self._acp_sessions.get(str(session_id), {})
+            if existing and existing["user_id"] != self._user_key(user_id):
+                raise PermissionError("Sandbox control owner mismatch")
             created_at = existing.get("created_at", now_ts)
             self._acp_sessions[str(session_id)] = {
                 "id": str(session_id),
@@ -1023,6 +1103,30 @@ class InMemoryStore(SandboxStore):
     def delete_vz_session_control(self, session_id: str) -> bool:
         with self._lock:
             return self._vz_sessions.pop(str(session_id), None) is not None
+
+    def list_vz_session_controls_with_activity(self) -> list[dict[str, Any]]:
+        """Count active work in a single pass over runs under the store lock."""
+        with self._lock:
+            counts = dict.fromkeys(self._vz_sessions, 0)
+            for run in self._runs.values():
+                if run.session_id in counts and run.phase in (RunPhase.queued, RunPhase.starting, RunPhase.running):
+                    counts[run.session_id] += 1
+            return [
+                {"id": sid, "vm_id": row["vm_id"], "template_id": row["template_id"], "active_runs": counts[sid]}
+                for sid, row in self._vz_sessions.items()
+            ]
+
+    def delete_idle_vz_session_control(self, session_id: str, vm_id: str) -> bool | None:
+        """Exclude new runs and VM replacements until the deletion is complete."""
+        with self._lock:
+            if any(
+                run.session_id == session_id and run.phase in (RunPhase.queued, RunPhase.starting, RunPhase.running)
+                for run in self._runs.values()
+            ):
+                return None
+            if self._vz_sessions.get(session_id, {}).get("vm_id") != vm_id:
+                return False
+            return self.delete_vz_session_control(session_id)
 
     def list_vz_session_controls(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -1267,6 +1371,10 @@ class InMemoryStore(SandboxStore):
     # -- Durable run queue (in-memory) ------------------------------------------
     def enqueue_run(self, run_id: str, user_id: str, priority: int = 0) -> None:
         with self._lock:
+            if self._owners.get(str(run_id), str(user_id)) != str(user_id) or any(
+                row["run_id"] == str(run_id) and row["user_id"] != str(user_id) for row in self._run_queue
+            ):
+                raise PermissionError("Sandbox queue owner mismatch")
             self._run_queue.append({
                 "run_id": str(run_id),
                 "user_id": str(user_id),
@@ -1298,15 +1406,17 @@ class InMemoryStore(SandboxStore):
 
 
 class SQLiteStore(SandboxStore):
+    mode = "sqlite"
+
+    def check_health(self) -> None:
+        """Check the existing database without opening a writable connection."""
+        from tldw_Server_API.app.core.DB_Management.Sandbox_Health_DB import check_sqlite
+
+        check_sqlite(self.db_path)
+
     def __init__(self, db_path: str | None = None, idem_ttl_sec: int = 600) -> None:
         self.idem_ttl_sec = idem_ttl_sec
-        if not db_path:
-            try:
-                proj = getattr(app_settings, "PROJECT_ROOT", ".")
-            except _SANDBOX_STORE_NONCRITICAL_EXCEPTIONS:
-                proj = "."
-            db_path = str(Path(str(proj)) / "tmp_dir" / "sandbox" / "meta" / "sandbox_store.db")
-        self.db_path = db_path
+        self.db_path = db_path or _default_store_path()
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._init_db()
@@ -1330,6 +1440,7 @@ class SQLiteStore(SandboxStore):
         with self._conn() as con:
             con.executescript(
                 """
+                BEGIN IMMEDIATE;
                 CREATE TABLE IF NOT EXISTS sandbox_runs (
                     id TEXT PRIMARY KEY,
                     user_id TEXT,
@@ -1441,10 +1552,6 @@ class SQLiteStore(SandboxStore):
                 );
                 CREATE INDEX IF NOT EXISTS idx_workspace_volumes_workspace
                     ON workspace_volumes(workspace_id);
-                DROP INDEX IF EXISTS idx_workspace_volumes_idempotency;
-                CREATE UNIQUE INDEX IF NOT EXISTS idx_workspace_volumes_idempotency
-                    ON workspace_volumes(workspace_id, user_id, idempotency_key)
-                    WHERE idempotency_key IS NOT NULL;
                 """
             )
             # Backfill migrations for older schemas.
@@ -1512,6 +1619,7 @@ class SQLiteStore(SandboxStore):
             _ensure_sqlite_column("workspace_volumes", "diagnostics", "TEXT")
             _ensure_sqlite_column("workspace_volumes", "idempotency_key", "TEXT")
             _ensure_sqlite_column("workspace_volumes", "idempotency_fingerprint", "TEXT")
+            volume_db.migrate_volume_scope(con.cursor(), postgres=False)
 
     def _fp(self, body: dict[str, Any]) -> str:
         """
@@ -1617,14 +1725,37 @@ class SQLiteStore(SandboxStore):
             st (RunStatus): RunStatus object to persist.
         """
         with self._lock, self._conn() as con:
-            con.execute(
+            cur = con.execute(
                 (
-                    "REPLACE INTO sandbox_runs("
+                    "INSERT INTO sandbox_runs("
                     "id,user_id,spec_version,runtime,runtime_version,base_image,"
                     "session_id,persona_id,workspace_id,workspace_group_id,scope_snapshot_id,"
                     "claim_owner,claim_expires_at,backend_id,backend_owner,"
                     "phase,exit_code,started_at,finished_at,message,image_digest,policy_hash,resource_usage"
-                    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+                    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+                    "ON CONFLICT(id) DO UPDATE SET "
+                    "spec_version=excluded.spec_version,"
+                    "runtime=excluded.runtime,"
+                    "runtime_version=excluded.runtime_version,"
+                    "base_image=excluded.base_image,"
+                    "session_id=excluded.session_id,"
+                    "persona_id=excluded.persona_id,"
+                    "workspace_id=excluded.workspace_id,"
+                    "workspace_group_id=excluded.workspace_group_id,"
+                    "scope_snapshot_id=excluded.scope_snapshot_id,"
+                    "claim_owner=excluded.claim_owner,"
+                    "claim_expires_at=excluded.claim_expires_at,"
+                    "backend_id=excluded.backend_id,"
+                    "backend_owner=excluded.backend_owner,"
+                    "phase=excluded.phase,"
+                    "exit_code=excluded.exit_code,"
+                    "started_at=excluded.started_at,"
+                    "finished_at=excluded.finished_at,"
+                    "message=excluded.message,"
+                    "image_digest=excluded.image_digest,"
+                    "policy_hash=excluded.policy_hash,"
+                    "resource_usage=excluded.resource_usage"
+                    " WHERE sandbox_runs.user_id = excluded.user_id"
                 ),
                 (
                     st.id,
@@ -1652,6 +1783,8 @@ class SQLiteStore(SandboxStore):
                     (json.dumps(st.resource_usage) if isinstance(st.resource_usage, dict) else None),
                 ),
             )
+            if cur.rowcount == 0:
+                raise PermissionError("Sandbox record belongs to a different owner or workspace")
 
     def get_run(self, run_id: str) -> RunStatus | None:
         """
@@ -1759,7 +1892,7 @@ class SQLiteStore(SandboxStore):
                 "finished_at=?, claim_owner=NULL, claim_expires_at=NULL WHERE id=? AND phase='queued'",
                 (datetime.utcnow().isoformat(), str(run_id)),
             )
-            return cur.rowcount == 1
+            return bool(cur.rowcount == 1)
 
     def try_claim_run(self, run_id: str, *, worker_id: str, lease_seconds: int = 30) -> RunStatus | None:
         wid = str(worker_id or "").strip()
@@ -1993,14 +2126,13 @@ class SQLiteStore(SandboxStore):
     ) -> None:
         now_ts = time.time()
         with self._lock, self._conn() as con:
-            con.execute(
+            cur = con.execute(
                 (
                     "INSERT INTO sandbox_sessions("
                     "id,user_id,runtime,base_image,cpu_limit,memory_mb,timeout_sec,network_policy,env,labels,trust_level,"
                     "persona_id,workspace_id,workspace_group_id,scope_snapshot_id,expires_at,workspace_path,created_at,updated_at"
                     ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
                     "ON CONFLICT(id) DO UPDATE SET "
-                    "user_id=excluded.user_id,"
                     "runtime=excluded.runtime,"
                     "base_image=excluded.base_image,"
                     "cpu_limit=excluded.cpu_limit,"
@@ -2016,7 +2148,8 @@ class SQLiteStore(SandboxStore):
                     "scope_snapshot_id=excluded.scope_snapshot_id,"
                     "expires_at=excluded.expires_at,"
                     "workspace_path=excluded.workspace_path,"
-                    "updated_at=excluded.updated_at"
+                    "updated_at=excluded.updated_at "
+                    "WHERE sandbox_sessions.user_id = excluded.user_id"
                 ),
                 (
                     str(session_id),
@@ -2040,6 +2173,8 @@ class SQLiteStore(SandboxStore):
                     float(now_ts),
                 ),
             )
+            if cur.rowcount == 0:
+                raise PermissionError("Sandbox record belongs to a different owner or workspace")
 
     def get_session(self, session_id: str) -> dict[str, Any] | None:
         with self._lock, self._conn() as con:
@@ -2116,14 +2251,17 @@ class SQLiteStore(SandboxStore):
                 deleted = 0
             return deleted > 0
 
+    def provision_workspace_volume(self, volume: WorkspaceVolume) -> WorkspaceVolume:
+        if not volume.idempotency_key:
+            self.put_workspace_volume(volume)
+            return volume
+        with self._lock, self._conn() as con, contextlib.closing(con.cursor()) as cur:
+            row = volume_db.provision_volume(cur, _volume_values(volume), postgres=False)
+            return _validate_replay(row, volume)
+
     def put_workspace_volume(self, volume: WorkspaceVolume) -> None:
-        now = datetime.now(timezone.utc)
-        created_at = volume.created_at or now
-        updated_at = now
-        mount_path = sanitize_workspace_volume_mount_path(volume.mount_path)
-        diagnostics = sanitize_workspace_volume_diagnostics(volume.diagnostics)
         with self._lock, self._conn() as con:
-            con.execute(
+            cur = con.execute(
                 (
                     "INSERT INTO workspace_volumes("
                     "id,workspace_id,user_id,state,root_id,runtime,display_name,mount_path,diagnostics,"
@@ -2131,7 +2269,6 @@ class SQLiteStore(SandboxStore):
                     ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) "
                     "ON CONFLICT(id) DO UPDATE SET "
                     "workspace_id=excluded.workspace_id,"
-                    "user_id=excluded.user_id,"
                     "state=excluded.state,"
                     "root_id=excluded.root_id,"
                     "runtime=excluded.runtime,"
@@ -2140,28 +2277,13 @@ class SQLiteStore(SandboxStore):
                     "diagnostics=excluded.diagnostics,"
                     "idempotency_key=excluded.idempotency_key,"
                     "idempotency_fingerprint=excluded.idempotency_fingerprint,"
-                    "updated_at=excluded.updated_at"
+                    "updated_at=excluded.updated_at "
+                    "WHERE workspace_volumes.user_id = excluded.user_id AND workspace_volumes.workspace_id = excluded.workspace_id"
                 ),
-                (
-                    str(volume.id),
-                    str(volume.workspace_id),
-                    self._user_key(volume.user_id),
-                    _coerce_workspace_volume_state(volume.state).value,
-                    (str(volume.root_id) if volume.root_id is not None else None),
-                    (str(volume.runtime) if volume.runtime is not None else None),
-                    (str(volume.display_name) if volume.display_name is not None else None),
-                    mount_path,
-                    json.dumps(diagnostics, ensure_ascii=False),
-                    (str(volume.idempotency_key) if volume.idempotency_key is not None else None),
-                    (
-                        str(volume.idempotency_fingerprint)
-                        if volume.idempotency_fingerprint is not None
-                        else None
-                    ),
-                    created_at.isoformat(),
-                    updated_at.isoformat(),
-                ),
+                _volume_values(volume),
             )
+            if cur.rowcount == 0:
+                raise PermissionError("Sandbox record belongs to a different owner or workspace")
 
     def get_workspace_volume(self, volume_id: str) -> WorkspaceVolume | None:
         with self._lock, self._conn() as con:
@@ -2313,14 +2435,13 @@ class SQLiteStore(SandboxStore):
     ) -> None:
         now_ts = time.time()
         with self._lock, self._conn() as con:
-            con.execute(
+            cur = con.execute(
                 (
                     "INSERT INTO sandbox_acp_sessions("
                     "id,user_id,sandbox_session_id,run_id,ssh_host,ssh_port,ssh_user,ssh_private_key,"
                     "persona_id,workspace_id,workspace_group_id,scope_snapshot_id,created_at,updated_at"
                     ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
                     "ON CONFLICT(id) DO UPDATE SET "
-                    "user_id=excluded.user_id,"
                     "sandbox_session_id=excluded.sandbox_session_id,"
                     "run_id=excluded.run_id,"
                     "ssh_host=excluded.ssh_host,"
@@ -2331,7 +2452,8 @@ class SQLiteStore(SandboxStore):
                     "workspace_id=excluded.workspace_id,"
                     "workspace_group_id=excluded.workspace_group_id,"
                     "scope_snapshot_id=excluded.scope_snapshot_id,"
-                    "updated_at=excluded.updated_at"
+                    "updated_at=excluded.updated_at "
+                    "WHERE sandbox_acp_sessions.user_id = excluded.user_id"
                 ),
                 (
                     str(session_id),
@@ -2350,6 +2472,8 @@ class SQLiteStore(SandboxStore):
                     float(now_ts),
                 ),
             )
+            if cur.rowcount == 0:
+                raise PermissionError("Sandbox record belongs to a different owner or workspace")
 
     def get_acp_session_control(self, session_id: str) -> dict[str, Any] | None:
         with self._lock, self._conn() as con:
@@ -2442,6 +2566,18 @@ class SQLiteStore(SandboxStore):
             except _SANDBOX_STORE_NONCRITICAL_EXCEPTIONS:
                 deleted = 0
             return deleted > 0
+
+    def list_vz_session_controls_with_activity(self) -> list[dict[str, Any]]:
+        from tldw_Server_API.app.core.DB_Management.Sandbox_VZ_DB import list_vz_session_controls_with_activity
+
+        with self._lock, self._conn() as con:
+            return list_vz_session_controls_with_activity(con)
+
+    def delete_idle_vz_session_control(self, session_id: str, vm_id: str) -> bool | None:
+        from tldw_Server_API.app.core.DB_Management.Sandbox_VZ_DB import delete_idle_vz_control_sqlite
+
+        with self._lock, self._conn() as con:
+            return delete_idle_vz_control_sqlite(con, session_id, vm_id)
 
     def list_vz_session_controls(self) -> list[dict[str, Any]]:
         with self._lock, self._conn() as con:
@@ -2777,6 +2913,8 @@ class SQLiteStore(SandboxStore):
     def enqueue_run(self, run_id: str, user_id: str, priority: int = 0) -> None:
         try:
             self._queue_db.enqueue(run_id, user_id, priority)
+        except PermissionError:
+            raise
         except _SANDBOX_STORE_NONCRITICAL_EXCEPTIONS as e:
             logger.debug(f"enqueue_run failed (sqlite): {e}")
 
@@ -2810,6 +2948,14 @@ class PostgresStore(SandboxStore):
     - Stores datetimes as ISO-8601 TEXT for parity with SQLite paths.
     """
 
+    mode = "cluster"
+
+    def check_health(self) -> None:
+        """Check the configured cluster without running schema migrations."""
+        from tldw_Server_API.app.core.DB_Management.Sandbox_Health_DB import check_postgres
+
+        check_postgres(self.dsn)
+
     def __init__(self, dsn: str, idem_ttl_sec: int = 600) -> None:
         self.idem_ttl_sec = int(idem_ttl_sec)
         self.dsn = dsn
@@ -2831,7 +2977,8 @@ class PostgresStore(SandboxStore):
         return psycopg.connect(self.dsn, autocommit=True, row_factory=dict_row)
 
     def _init_db(self) -> None:
-        with self._conn() as con, con.cursor() as cur:
+        with self._conn() as con, con.transaction(), con.cursor() as cur:
+            volume_db.lock_postgres_schema(cur)
             cur.execute(
                 """
                     CREATE TABLE IF NOT EXISTS sandbox_runs (
@@ -2976,18 +3123,13 @@ class PostgresStore(SandboxStore):
             cur.execute(
                 "CREATE INDEX IF NOT EXISTS idx_workspace_volumes_workspace ON workspace_volumes(workspace_id)"
             )
-            cur.execute("DROP INDEX IF EXISTS idx_workspace_volumes_idempotency")
-            cur.execute(
-                "CREATE UNIQUE INDEX IF NOT EXISTS idx_workspace_volumes_idempotency "
-                "ON workspace_volumes(workspace_id, user_id, idempotency_key) WHERE idempotency_key IS NOT NULL"
-            )
             # Migrations: ensure new columns exist
             def _ensure_column(table: str, col: str, coltype: str) -> None:
                 try:
                     cur.execute(
                         """
                             SELECT 1 FROM information_schema.columns
-                            WHERE table_name=%s AND column_name=%s
+                            WHERE table_schema=current_schema() AND table_name=%s AND column_name=%s
                             """,
                         (table, col),
                     )
@@ -3041,6 +3183,7 @@ class PostgresStore(SandboxStore):
             _ensure_column("workspace_volumes", "diagnostics", "JSONB")
             _ensure_column("workspace_volumes", "idempotency_key", "TEXT")
             _ensure_column("workspace_volumes", "idempotency_fingerprint", "TEXT")
+            volume_db.migrate_volume_scope(cur, postgres=True)
 
     def _fp(self, body: dict[str, Any]) -> str:
         try:
@@ -3131,7 +3274,6 @@ class PostgresStore(SandboxStore):
                     )
                     VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                     ON CONFLICT (id) DO UPDATE SET
-                        user_id=EXCLUDED.user_id,
                         spec_version=EXCLUDED.spec_version,
                         runtime=EXCLUDED.runtime,
                         runtime_version=EXCLUDED.runtime_version,
@@ -3153,6 +3295,7 @@ class PostgresStore(SandboxStore):
                         image_digest=EXCLUDED.image_digest,
                         policy_hash=EXCLUDED.policy_hash,
                         resource_usage=EXCLUDED.resource_usage
+                        WHERE sandbox_runs.user_id = excluded.user_id
                     """,
                     (
                         st.id,
@@ -3180,6 +3323,8 @@ class PostgresStore(SandboxStore):
                         (json.dumps(st.resource_usage) if isinstance(st.resource_usage, dict) else None),
                     ),
                 )
+                if cur.rowcount == 0:
+                    raise PermissionError("Sandbox record belongs to a different owner or workspace")
 
     def get_run(self, run_id: str) -> RunStatus | None:
         with self._lock, self._conn() as con, con.cursor() as cur:
@@ -3299,7 +3444,7 @@ class PostgresStore(SandboxStore):
                 "finished_at=%s, claim_owner=NULL, claim_expires_at=NULL WHERE id=%s AND phase='queued'",
                 (datetime.utcnow().isoformat(), str(run_id)),
             )
-            return cur.rowcount == 1
+            return bool(cur.rowcount == 1)
 
     def try_claim_run(self, run_id: str, *, worker_id: str, lease_seconds: int = 30) -> RunStatus | None:
         wid = str(worker_id or "").strip()
@@ -3554,7 +3699,6 @@ class PostgresStore(SandboxStore):
                     )
                     VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                     ON CONFLICT (id) DO UPDATE SET
-                        user_id=EXCLUDED.user_id,
                         runtime=EXCLUDED.runtime,
                         base_image=EXCLUDED.base_image,
                         cpu_limit=EXCLUDED.cpu_limit,
@@ -3571,6 +3715,7 @@ class PostgresStore(SandboxStore):
                         expires_at=EXCLUDED.expires_at,
                         workspace_path=EXCLUDED.workspace_path,
                         updated_at=EXCLUDED.updated_at
+                        WHERE sandbox_sessions.user_id = excluded.user_id
                     """,
                     (
                         str(session_id),
@@ -3594,6 +3739,8 @@ class PostgresStore(SandboxStore):
                         float(now_ts),
                     ),
                 )
+                if cur.rowcount == 0:
+                    raise PermissionError("Sandbox record belongs to a different owner or workspace")
 
     def get_session(self, session_id: str) -> dict[str, Any] | None:
         with self._lock, self._conn() as con, con.cursor() as cur:
@@ -3653,12 +3800,15 @@ class PostgresStore(SandboxStore):
                 deleted = 0
             return deleted > 0
 
+    def provision_workspace_volume(self, volume: WorkspaceVolume) -> WorkspaceVolume:
+        if not volume.idempotency_key:
+            self.put_workspace_volume(volume)
+            return volume
+        with self._lock, self._conn() as con, con.transaction(), con.cursor() as cur:
+            row = volume_db.provision_volume(cur, _volume_values(volume), postgres=True)
+            return _validate_replay(row, volume)
+
     def put_workspace_volume(self, volume: WorkspaceVolume) -> None:
-        now = datetime.now(timezone.utc)
-        created_at = volume.created_at or now
-        updated_at = now
-        mount_path = sanitize_workspace_volume_mount_path(volume.mount_path)
-        diagnostics = sanitize_workspace_volume_diagnostics(volume.diagnostics)
         with self._lock, self._conn() as con, con.cursor() as cur:
             cur.execute(
                 """
@@ -3668,7 +3818,6 @@ class PostgresStore(SandboxStore):
                 ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                 ON CONFLICT(id) DO UPDATE SET
                     workspace_id=EXCLUDED.workspace_id,
-                    user_id=EXCLUDED.user_id,
                     state=EXCLUDED.state,
                     root_id=EXCLUDED.root_id,
                     runtime=EXCLUDED.runtime,
@@ -3678,27 +3827,12 @@ class PostgresStore(SandboxStore):
                     idempotency_key=EXCLUDED.idempotency_key,
                     idempotency_fingerprint=EXCLUDED.idempotency_fingerprint,
                     updated_at=EXCLUDED.updated_at
+                    WHERE workspace_volumes.user_id = excluded.user_id AND workspace_volumes.workspace_id = excluded.workspace_id
                 """,
-                (
-                    str(volume.id),
-                    str(volume.workspace_id),
-                    self._user_key(volume.user_id),
-                    _coerce_workspace_volume_state(volume.state).value,
-                    (str(volume.root_id) if volume.root_id is not None else None),
-                    (str(volume.runtime) if volume.runtime is not None else None),
-                    (str(volume.display_name) if volume.display_name is not None else None),
-                    mount_path,
-                    json.dumps(diagnostics, ensure_ascii=False),
-                    (str(volume.idempotency_key) if volume.idempotency_key is not None else None),
-                    (
-                        str(volume.idempotency_fingerprint)
-                        if volume.idempotency_fingerprint is not None
-                        else None
-                    ),
-                    created_at.isoformat(),
-                    updated_at.isoformat(),
-                ),
+                _volume_values(volume),
             )
+            if cur.rowcount == 0:
+                raise PermissionError("Sandbox record belongs to a different owner or workspace")
 
     def get_workspace_volume(self, volume_id: str) -> WorkspaceVolume | None:
         with self._lock, self._conn() as con, con.cursor() as cur:
@@ -3856,7 +3990,6 @@ class PostgresStore(SandboxStore):
                     )
                     VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                     ON CONFLICT (id) DO UPDATE SET
-                        user_id=EXCLUDED.user_id,
                         sandbox_session_id=EXCLUDED.sandbox_session_id,
                         run_id=EXCLUDED.run_id,
                         ssh_host=EXCLUDED.ssh_host,
@@ -3868,6 +4001,7 @@ class PostgresStore(SandboxStore):
                         workspace_group_id=EXCLUDED.workspace_group_id,
                         scope_snapshot_id=EXCLUDED.scope_snapshot_id,
                         updated_at=EXCLUDED.updated_at
+                        WHERE sandbox_acp_sessions.user_id = excluded.user_id
                     """,
                     (
                         str(session_id),
@@ -3886,6 +4020,8 @@ class PostgresStore(SandboxStore):
                         float(now_ts),
                     ),
                 )
+                if cur.rowcount == 0:
+                    raise PermissionError("Sandbox record belongs to a different owner or workspace")
 
     def get_acp_session_control(self, session_id: str) -> dict[str, Any] | None:
         with self._lock, self._conn() as con, con.cursor() as cur:
@@ -3976,6 +4112,18 @@ class PostgresStore(SandboxStore):
             except _SANDBOX_STORE_NONCRITICAL_EXCEPTIONS:
                 deleted = 0
             return deleted > 0
+
+    def list_vz_session_controls_with_activity(self) -> list[dict[str, Any]]:
+        from tldw_Server_API.app.core.DB_Management.Sandbox_VZ_DB import list_vz_session_controls_with_activity
+
+        with self._lock, self._conn() as con:
+            return list_vz_session_controls_with_activity(con)
+
+    def delete_idle_vz_session_control(self, session_id: str, vm_id: str) -> bool | None:
+        from tldw_Server_API.app.core.DB_Management.Sandbox_VZ_DB import delete_idle_vz_control_postgres
+
+        with self._lock, self._conn() as con:
+            return delete_idle_vz_control_postgres(con, session_id, vm_id)
 
     def list_vz_session_controls(self) -> list[dict[str, Any]]:
         with self._lock, self._conn() as con, con.cursor() as cur:
@@ -4322,6 +4470,8 @@ class PostgresStore(SandboxStore):
     def enqueue_run(self, run_id: str, user_id: str, priority: int = 0) -> None:
         try:
             self._queue_db.enqueue(run_id, user_id, priority)
+        except PermissionError:
+            raise
         except _SANDBOX_STORE_NONCRITICAL_EXCEPTIONS as e:
             logger.debug(f"enqueue_run failed (pg): {e}")
 
@@ -4384,26 +4534,54 @@ def _require_cluster_ready() -> str:
     return dsn
 
 
-def get_store() -> SandboxStore:
-    backend = None
-    try:
-        backend = str(os.getenv("SANDBOX_STORE_BACKEND") or getattr(app_settings, "SANDBOX_STORE_BACKEND", "memory")).strip().lower()
-    except _SANDBOX_STORE_NONCRITICAL_EXCEPTIONS:
-        backend = "memory"
-    if backend == "memory":
-        ttl = int(getattr(app_settings, "SANDBOX_IDEMPOTENCY_TTL_SEC", 600))
+def _default_store_path() -> str:
+    """Resolve the default SQLite location before selecting a cached store."""
+    root = Path(str(getattr(app_settings, "PROJECT_ROOT", ".")))
+    return str(root / "tmp_dir" / "sandbox" / "meta" / "sandbox_store.db")
+
+
+_factory_lock = threading.Lock()
+
+
+@lru_cache(maxsize=1)
+def _configured_store(pid: int, mode: str, location: str, ttl: int) -> SandboxStore:
+    """Own only the active worker configuration. Failed starts never enter the cache."""
+    if mode == "memory":
         return InMemoryStore(idem_ttl_sec=ttl)
-    if backend == "cluster":
-        ttl = int(getattr(app_settings, "SANDBOX_IDEMPOTENCY_TTL_SEC", 600))
-        dsn = _require_cluster_ready()
-        return PostgresStore(dsn=dsn, idem_ttl_sec=ttl)
-    # Default sqlite
+    if mode == "cluster":
+        return PostgresStore(dsn=location, idem_ttl_sec=ttl)
+    return SQLiteStore(db_path=location, idem_ttl_sec=ttl)
+
+
+def clear_store_cache() -> None:
+    """Clear the cached SandboxStore instance (primarily for test isolation)."""
+    with _factory_lock:
+        _configured_store.cache_clear()
+
+
+def get_store() -> SandboxStore:
+    """Reuse the active store across requests and services, including memory volumes."""
+    backend = _configured_backend()
     ttl = int(getattr(app_settings, "SANDBOX_IDEMPOTENCY_TTL_SEC", 600))
+    if backend == "memory":
+        location = ""
+    elif backend == "cluster":
+        location = _require_cluster_ready()
+    else:
+        path = os.getenv("SANDBOX_STORE_DB_PATH") or getattr(app_settings, "SANDBOX_STORE_DB_PATH", None)
+        location = os.path.abspath(path or _default_store_path())
+    # lru_cache alone can run the constructor twice for simultaneous first callers.
+    with _factory_lock:
+        return _configured_store(os.getpid(), backend, location, ttl)
+
+
+def _configured_backend() -> str:
+    """Use the same configuration precedence for discovery and initialization."""
     try:
-        db_path = os.getenv("SANDBOX_STORE_DB_PATH") or getattr(app_settings, "SANDBOX_STORE_DB_PATH", None)
+        value = os.getenv("SANDBOX_STORE_BACKEND") or getattr(app_settings, "SANDBOX_STORE_BACKEND", "memory")
+        return str(value).strip().lower()
     except _SANDBOX_STORE_NONCRITICAL_EXCEPTIONS:
-        db_path = None
-    return SQLiteStore(db_path=db_path, idem_ttl_sec=ttl)
+        return "memory"
 
 
 def get_store_mode() -> str:
@@ -4411,10 +4589,7 @@ def get_store_mode() -> str:
 
     Values: memory | sqlite | cluster | unknown
     """
-    try:
-        backend = str(os.getenv("SANDBOX_STORE_BACKEND") or getattr(app_settings, "SANDBOX_STORE_BACKEND", "memory")).strip().lower()
-    except _SANDBOX_STORE_NONCRITICAL_EXCEPTIONS:
-        backend = "memory"
+    backend = _configured_backend()
     if backend == "cluster":
         _ = _require_cluster_ready()
         return "cluster"

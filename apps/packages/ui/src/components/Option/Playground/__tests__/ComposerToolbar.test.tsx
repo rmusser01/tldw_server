@@ -451,9 +451,11 @@ describe("calm composer", () => {
     expect(onToggleWebSearch).toHaveBeenCalledOnce();
   });
 
-  it("does not offer web search without the server capability", () => {
+  it("can't turn web search on without the server capability, and says why", () => {
     render(<ToolbarHarness optionsExpanded toolsPanel={<RowsPanel hasWebSearch={false} />} />);
-    expect(screen.queryByRole("switch", { name: "Web search" })).toBeNull();
+    const toggle = screen.getByRole("switch", { name: "Web search" });
+    expect(toggle).toBeDisabled();
+    expect(screen.getByText("This server doesn't offer web search")).toBeInTheDocument();
   });
 
   // CC-09: the Pro presets read as named styles, not four bare icons; on a

@@ -8,6 +8,7 @@ import functools
 import re
 from typing import Any, Optional
 
+from jinja2 import Template
 from jinja2.sandbox import SandboxedEnvironment
 from loguru import logger
 from markupsafe import escape as _markup_escape
@@ -27,7 +28,7 @@ _IDENTITY_TEMPLATE_SOURCE = "{{ message_content }}"
 
 
 @functools.lru_cache(maxsize=256)
-def _compile_template(normalized_source: str):
+def _compile_template(normalized_source: str) -> Template:
     """Compile a normalized template inside the sandbox, cached per source string.
 
     The sandbox remains the only Template instantiation path; cached objects
@@ -43,8 +44,8 @@ def _normalize_template_syntax(template_str: str) -> str:
     Converts logical '||' to 'or' and '&&' to 'and' within {{ ... }} or {% ... %} segments.
     Leaves content outside of Jinja blocks untouched.
     """
-    def _norm_block(prefix: str, suffix: str, pattern: re.Pattern, s: str) -> str:
-        def repl(m):
+    def _norm_block(prefix: str, suffix: str, pattern: re.Pattern[str], s: str) -> str:
+        def repl(m: re.Match[str]) -> str:
             inner = m.group(1)
             inner = inner.replace("||", " or ").replace("&&", " and ")
             return f"{prefix} {inner} {suffix}"

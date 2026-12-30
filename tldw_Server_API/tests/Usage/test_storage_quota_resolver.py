@@ -128,13 +128,9 @@ async def test_combined_pool_denial_raises_quota_exceeded(service, monkeypatch: 
     class _PoolRepo:
         """A team pool that is full."""
 
-        async def can_allocate(self, new_bytes, team_id=None, org_id=None):
-            """Refuse."""
-            return False, "team pool full"
-
         async def check_quota_status(self, team_id=None, org_id=None):
             """Report the full pool."""
-            return {"quota_mb": 1, "used_mb": 1.0}
+            return {"has_quota": True, "quota_mb": 1, "used_mb": 1.0, "remaining_mb": 0.0, "at_hard_limit": True}
 
     async def _repo():
         """The full pool repo."""

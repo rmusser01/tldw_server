@@ -7,6 +7,7 @@ import {
   withDefaultDocumentDecision,
 } from "@/services/chat-document-processing";
 import { tldwClient } from "@/services/tldw/TldwApiClient";
+import { describeAttachmentCheckError } from "@/utils/server-error-message";
 
 const toText = (value: unknown, fallback = ""): string =>
   typeof value === "string" && value.trim().length > 0 ? value : fallback;
@@ -51,13 +52,9 @@ export const useFileUpload = ({
     setContextFiles(nextContextFiles);
   };
 
-  const markPreflightFailed = (fileId: string) => {
-    const blockedReason = toText(
-      t(
-        "playground:documentProcessing.preflightFailed",
-        "Document preflight failed. Try again or remove the file.",
-      ),
-      "Document preflight failed. Try again or remove the file.",
+  const markPreflightFailed = (fileId: string, error: unknown) => {
+    const blockedReason = describeAttachmentCheckError(error, (key, options) =>
+      toText(t(key, options), options.defaultValue),
     );
     const nextFiles = uploadedFilesRef.current.map((uploadedFile) =>
       uploadedFile.id === fileId
@@ -97,11 +94,10 @@ export const useFileUpload = ({
         ),
       );
     } catch (error) {
-      console.error("Document preflight failed:", error);
       if (
         uploadedFilesRef.current.some((file) => file.id === uploadedFile.id)
       ) {
-        markPreflightFailed(uploadedFile.id);
+        markPreflightFailed(uploadedFile.id, error);
       }
     }
   };
