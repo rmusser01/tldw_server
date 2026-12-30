@@ -7,8 +7,9 @@ ACP-specific configuration (prompt, cwd, agent_type, etc.).
 """
 from __future__ import annotations
 
+import asyncio
 import json
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -16,6 +17,11 @@ from pydantic import BaseModel, Field
 from apscheduler.triggers.cron import CronTrigger
 from tldw_Server_API.app.services.workflows_scheduler import schedule_tenant_id
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
+
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.DB_Management.Workflows_Scheduler_DB import WorkflowSchedule
+    from tldw_Server_API.app.services.workflows_scheduler import _WFRecurringScheduler
 
 
 router = APIRouter(prefix="/acp/schedules", tags=["acp-schedules"])
@@ -90,6 +96,20 @@ def _get_scheduler():
     """Return the global WorkflowsScheduler instance."""
     from tldw_Server_API.app.services.workflows_scheduler import get_workflows_scheduler
     return get_workflows_scheduler()
+
+
+async def _owned_acp_schedule(
+    svc: _WFRecurringScheduler, schedule_id: str, user: User
+) -> WorkflowSchedule:
+    """Resolve the actor's ACP schedule and check ownership on shared backends."""
+    existing = await asyncio.to_thread(svc.get, schedule_id, user_id=int(user.id))
+    if existing is None or existing.tenant_id != schedule_tenant_id(user):
+        raise HTTPException(status_code=404, detail="Schedule not found")
+    if str(existing.user_id) != str(user.id):
+        raise HTTPException(status_code=403, detail="Not your schedule")
+    if not existing.acp_config_json:
+        raise HTTPException(status_code=400, detail="Schedule is not an ACP schedule")
+    return existing
 
 
 def _validate_cron(cron: str, timezone: str = "UTC") -> None:
@@ -193,7 +213,7 @@ async def create_acp_schedule(
         acp_config_json=acp_config_str,
     )
 
-    s = svc.get(sid)
+    s = await asyncio.to_thread(svc.get, sid, user_id=int(user.id))
     if s is None:
         raise HTTPException(status_code=500, detail="Failed to create schedule")
     return _schedule_to_response(s)
@@ -229,15 +249,7 @@ async def update_acp_schedule(
 ) -> dict[str, Any]:
     """Update an existing ACP schedule."""
     svc = _get_scheduler()
-    existing = svc.get(schedule_id)
-    if existing is None or existing.tenant_id != schedule_tenant_id(user):
-        raise HTTPException(status_code=404, detail="Schedule not found")
-    # Verify it belongs to the current user
-    if str(existing.user_id) != str(user.id):
-        raise HTTPException(status_code=403, detail="Not your schedule")
-    # Verify this is an ACP schedule
-    if not existing.acp_config_json:
-        raise HTTPException(status_code=400, detail="Schedule is not an ACP schedule")
+    existing = await _owned_acp_schedule(svc, schedule_id, user)
 
     update_dict: dict[str, Any] = {}
 
@@ -268,17 +280,16 @@ async def update_acp_schedule(
         current_config.update(new_fields)
         update_dict["acp_config_json"] = json.dumps(current_config)
 
+    updated = existing
     if update_dict:
         from tldw_Server_API.app.services.workflows_scheduler import InvalidScheduleTiming
 
         try:
-            if not svc.update(schedule_id, update_dict, expected=existing):
-                raise HTTPException(status_code=404, detail="Schedule not found")
+            updated = svc.update_existing(existing, update_dict)
         except InvalidScheduleTiming as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    updated = svc.get(schedule_id)
-    if updated is None or (updated.tenant_id, updated.user_id) != (existing.tenant_id, existing.user_id):
+    if updated is None:
         raise HTTPException(status_code=500, detail="Schedule disappeared after update")
     return _schedule_to_response(updated)
 
@@ -290,14 +301,8 @@ async def delete_acp_schedule(
 ) -> ACPScheduleDeleteResponse:
     """Delete an ACP schedule."""
     svc = _get_scheduler()
-    existing = svc.get(schedule_id)
-    if existing is None or existing.tenant_id != schedule_tenant_id(user):
-        raise HTTPException(status_code=404, detail="Schedule not found")
-    if str(existing.user_id) != str(user.id):
-        raise HTTPException(status_code=403, detail="Not your schedule")
-    if not existing.acp_config_json:
-        raise HTTPException(status_code=400, detail="Schedule is not an ACP schedule")
+    existing = await _owned_acp_schedule(svc, schedule_id, user)
 
-    if not svc.delete(schedule_id, expected=existing):
+    if not svc.delete_existing(existing):
         raise HTTPException(status_code=404, detail="Schedule not found")
     return ACPScheduleDeleteResponse(status="deleted", id=schedule_id)

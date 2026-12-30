@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import os
 from typing import Any
 
@@ -18,6 +19,7 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
 )
 from tldw_Server_API.app.core.AuthNZ.permissions import WORKFLOWS_ADMIN
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.DB_Management.Workflows_Scheduler_DB import WorkflowSchedule
 from tldw_Server_API.app.core.Scheduler import SchedulerError
 from tldw_Server_API.app.services.workflows_scheduler import (
     build_schedule_payload,
@@ -276,6 +278,20 @@ async def list_schedules(
     return out
 
 
+async def _visible_schedule(
+    svc: _workflows_scheduler._WFRecurringScheduler, schedule_id: str, current_user: User
+) -> WorkflowSchedule | None:
+    """Only workflow administrators may search across owner stores."""
+    is_admin = _is_scheduler_admin_user(current_user)
+    owner = None if is_admin else int(current_user.id)
+    schedule = await asyncio.to_thread(svc.get, schedule_id, user_id=owner)
+    if schedule is None or schedule.tenant_id != _tenant_id_for_user(current_user):
+        return None
+    if str(current_user.id) != schedule.user_id and not is_admin:
+        raise HTTPException(status_code=403, detail="Forbidden")
+    return schedule
+
+
 @router.get(
     "/{schedule_id}",
     response_model=ScheduleResponse,
@@ -286,12 +302,9 @@ async def get_schedule(
     current_user: User = Depends(get_request_user),
 ):
     svc = _workflows_scheduler.get_workflows_scheduler()
-    s = svc.get(schedule_id)
-    if not s or s.tenant_id != _tenant_id_for_user(current_user):
+    s = await _visible_schedule(svc, schedule_id, current_user)
+    if not s:
         raise HTTPException(status_code=404, detail="Not found")
-    is_admin = _is_scheduler_admin_user(current_user)
-    if str(current_user.id) != s.user_id and not is_admin:
-        raise HTTPException(status_code=403, detail="Forbidden")
     import json
     # Best-effort: compute next_run_at if missing (e.g., freshly created)
     if s.enabled and not s.next_run_at:
@@ -304,11 +317,11 @@ async def get_schedule(
             nxt = trigger.get_next_fire_time(None, now)
             if nxt is not None:
                 try:
-                    svc._get_db(int(s.user_id)).set_history(s.id, expected=s, next_run_at=nxt.isoformat())
+                    db = await asyncio.to_thread(svc._get_db, int(s.user_id))
+                    await asyncio.to_thread(db.set_history, s.id, expected=s, next_run_at=nxt.isoformat())
+                    s.next_run_at = nxt.isoformat()
                 except Exception:
                     logger.debug("Failed to persist computed next_run_at")
-                # Refresh s to reflect persisted value
-                s = svc.get(schedule_id) or s
         except Exception:
             logger.debug("Failed to compute next_run_at from crontab")
     try:
@@ -348,12 +361,9 @@ async def update_schedule(
     current_user: User = Depends(get_request_user),
 ):
     svc = _workflows_scheduler.get_workflows_scheduler()
-    s = svc.get(schedule_id)
-    if not s or s.tenant_id != _tenant_id_for_user(current_user):
+    s = await _visible_schedule(svc, schedule_id, current_user)
+    if not s:
         raise HTTPException(status_code=404, detail="Not found")
-    is_admin = _is_scheduler_admin_user(current_user)
-    if str(current_user.id) != s.user_id and not is_admin:
-        raise HTTPException(status_code=403, detail="Forbidden")
     update: dict[str, Any] = {}
     if body.name is not None:
         update["name"] = body.name
@@ -389,8 +399,7 @@ async def update_schedule(
     if (body.inputs is not None or body.enabled is True) and not getattr(s, "acp_config_json", None):
         inputs = body.inputs if body.inputs is not None else build_schedule_payload(s)["inputs"]
         await _validate_target_or_422(s.workflow_id, inputs, s.tenant_id, s.user_id)
-    ok = svc.update(schedule_id, update, expected=s)
-    return {"ok": bool(ok)}
+    return {"ok": svc.update_existing(s, update) is not None}
 
 
 @router.delete(
@@ -403,13 +412,10 @@ async def delete_schedule(
     current_user: User = Depends(get_request_user),
 ):
     svc = _workflows_scheduler.get_workflows_scheduler()
-    s = svc.get(schedule_id)
-    if not s or s.tenant_id != _tenant_id_for_user(current_user):
+    s = await _visible_schedule(svc, schedule_id, current_user)
+    if not s:
         return {"ok": False}
-    is_admin = _is_scheduler_admin_user(current_user)
-    if str(current_user.id) != s.user_id and not is_admin:
-        raise HTTPException(status_code=403, detail="Forbidden")
-    ok = svc.delete(schedule_id, expected=s)
+    ok = svc.delete_existing(s)
     return {"ok": bool(ok)}
 
 
@@ -423,12 +429,9 @@ async def run_now(
     current_user: User = Depends(get_request_user),
 ):
     svc = _workflows_scheduler.get_workflows_scheduler()
-    s = svc.get(schedule_id)
-    if not s or s.tenant_id != _tenant_id_for_user(current_user):
+    s = await _visible_schedule(svc, schedule_id, current_user)
+    if not s:
         raise HTTPException(status_code=404, detail="Not found")
-    is_admin = _is_scheduler_admin_user(current_user)
-    if str(current_user.id) != s.user_id and not is_admin:
-        raise HTTPException(status_code=403, detail="Forbidden")
     # Submit immediate job to core Scheduler
     if getattr(s, "acp_config_json", None):
         raise HTTPException(status_code=422, detail="ACP schedules cannot run as workflows")
