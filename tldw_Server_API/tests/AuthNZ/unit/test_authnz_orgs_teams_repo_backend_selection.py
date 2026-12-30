@@ -1525,10 +1525,12 @@ async def test_delete_organization_with_provider_secrets_postgres_uses_public_sc
     )
 
     statements = [" ".join(query.lower().split()) for query, _ in conn.execute_calls]
-    assert "delete from public.org_provider_secrets" in statements[0]
-    assert "scope_type = 'org' and scope_id = $1" in statements[0]
+    assert "set_config" in statements[0] and conn.execute_calls[0][1] == ("shared:org:5",)
     assert "delete from public.org_provider_secrets" in statements[1]
-    assert "select id from public.teams where org_id = $1" in statements[1]
+    assert "scope_type = 'org' and scope_id = $1" in statements[1]
+    assert "set_config" in statements[2] and conn.execute_calls[2][1] == ("shared:team:9",)
+    assert "delete from public.org_provider_secrets" in statements[3]
+    assert "select id from public.teams where org_id = $2" in statements[3]
     assert statements[-1].startswith(
         "delete from public.organizations where id = $1"
     )
@@ -1566,8 +1568,9 @@ async def test_delete_team_with_provider_secrets_postgres_backend_selection_uses
 
     assert conn.execute_calls
     statements = [" ".join(query.lower().split()) for query, _ in conn.execute_calls]
-    assert statements[0].startswith("delete from public.org_provider_secrets")
-    assert "scope_type = 'team' and scope_id = $1" in statements[0]
+    assert "set_config" in statements[0] and conn.execute_calls[0][1] == ("shared:team:9",)
+    assert statements[1].startswith("delete from public.org_provider_secrets")
+    assert "scope_type = 'team' and scope_id = $1" in statements[1]
     assert statements[-1].startswith("delete from public.teams where id = $1")
     assert observed[0]["conn"] is conn
     assert observed[0]["context"] is _BOOTSTRAP_MEMBERSHIP_CONTEXT
