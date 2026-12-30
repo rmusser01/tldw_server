@@ -1709,30 +1709,53 @@ def ensure_jobs_tables_pg(db_url: str, *, once: bool = False) -> str:
     _dsn = negotiate_pg_dsn(db_url)
     try:
         key = _jobs_schema_key(_dsn)
-        if once and key in _INSTALLED_JOBS_SCHEMAS:
-            # Checked without the bootstrap lock, so another process's install cannot stall this one.
-            with psycopg.connect(_dsn, autocommit=True) as conn:
-                if _jobs_schema_installed(conn, key):
-                    return db_url
+        try:
+            if once and key in _INSTALLED_JOBS_SCHEMAS:
+                # Checked without the bootstrap lock, so another process's install cannot stall this one.
+                with psycopg.connect(_dsn, autocommit=True) as conn:
+                    if _jobs_schema_installed(conn, key):
+                        return db_url
+            _install_jobs_schema_pg(_dsn, once=once)
+            return db_url
+        except psycopg.OperationalError as e:
+            db_name = _missing_database_name(_dsn, e)
+            if db_name is None:
+                raise
+            missing = e
+        _create_jobs_database(_dsn, db_name, missing)
         _install_jobs_schema_pg(_dsn, once=once)
     except _JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as e:
-        # Attempt to create database if it doesn't exist, then retry
-        msg = str(e)
-        if "does not exist" in msg and "database" in msg:
-            try:
-                base = db_url.rsplit("/", 1)[0] + "/postgres"
-                db_name = db_url.rsplit("/", 1)[1].split("?")[0]
-                with psycopg.connect(base, autocommit=True) as conn2, conn2.cursor() as cur2:
-                    cur2.execute("SELECT 1 FROM pg_database WHERE datname=%s", (db_name,))
-                    if cur2.fetchone() is None:
-                        cur2.execute(psycopg.sql.SQL("CREATE DATABASE {}").format(psycopg.sql.Identifier(db_name)))
-                _install_jobs_schema_pg(_dsn)
-            except _JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as e2:
-                raise RuntimeError(f"Failed to ensure Jobs schema in Postgres: {e2}") from e2
-        else:
-            # Re-raise with context for other errors
-            raise RuntimeError(f"Failed to ensure Jobs schema in Postgres: {e}") from e
+        raise RuntimeError(f"Failed to ensure Jobs schema in Postgres: {e}") from e
     return db_url
+
+
+def _missing_database_name(dsn: str, error: Exception) -> str | None:
+    """Return the database named by ``dsn`` if ``error`` says that it does not exist."""
+    from psycopg.conninfo import conninfo_to_dict
+
+    db_name = conninfo_to_dict(dsn).get("dbname")
+    # ponytail: a failed connection carries no SQLSTATE, so this matches the English message.
+    # A server with another lc_messages still raises the original error.
+    if db_name and f'database "{db_name}" does not exist' in str(error):
+        return str(db_name)
+    return None
+
+
+def _create_jobs_database(dsn: str, db_name: str, missing: Exception) -> None:
+    """Create ``db_name`` on the server of ``dsn``, or raise ``missing`` with the reason as its cause."""
+    import psycopg
+    from psycopg import sql
+    from psycopg.conninfo import make_conninfo
+
+    try:
+        # Replacing only dbname keeps host, sslmode and the other options of the URL.
+        with psycopg.connect(make_conninfo(dsn, dbname="postgres"), autocommit=True) as conn, conn.cursor() as cur:
+            _configure_pg_archive_migration_session(cur, local=False)
+            # Another process may create it first; which error that gives depends on the timing.
+            with contextlib.suppress(psycopg.errors.DuplicateDatabase, psycopg.errors.UniqueViolation):
+                cur.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(db_name)))
+    except psycopg.Error as create_error:
+        raise missing from create_error
 
 
 def _install_jobs_schema_pg(dsn: str, *, once: bool = False) -> None:
