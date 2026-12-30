@@ -4203,6 +4203,23 @@ class VNAssetPacksRepository:
             ).fetchone()
             if referenced:
                 return False
+            cast_rows = conn.execute(
+                "SELECT cast_json FROM vn_asset_packs WHERE id <> ? AND cast_json IS NOT NULL",
+                (pack_id,),
+            ).fetchall()
+            for cast_row in cast_rows:
+                raw_cast = cast_row["cast_json"] if hasattr(cast_row, "keys") else cast_row[0]
+                if not raw_cast:
+                    continue
+                try:
+                    parsed_cast = json.loads(raw_cast)
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(parsed_cast, Mapping) and any(
+                    isinstance(v, int) and not isinstance(v, bool) and v == character_id
+                    for v in (parsed_cast.get("guest"), parsed_cast.get("lead"))
+                ):
+                    return False
             # Deleted cards still occupy their unique name. Free it for retries
             # while preserving the deleted pack's foreign key and sync history.
             store = self.db.character_store
