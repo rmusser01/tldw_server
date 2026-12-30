@@ -25,6 +25,7 @@ Retroactive code review of #5157 and #5156 found Critical security issues in Wor
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+PR #6011 review fixes: hoisted webhook template/JSON/policy helpers out of run_webhook_adapter (<=447 ceiling), deduplicated HTTP_MAX_REDIRECTS read with safe int parse, routed WORKFLOWS_S3_* reads through config_sections/workflows.py (keeping storage.py=4<=8, webhook.py=11<=11), documented the 4 WORKFLOWS_S3_* vars in Docs/Operations/Env_Vars.md, enforced decompressor.eof + raw-deflate prefix buffering in _decompress_stream_bounded, and guarded template/prev handling in run_s3_upload_adapter.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
@@ -35,10 +36,10 @@ Hardened workflows webhook and S3 storage adapters (#5157, #5156): bounded decom
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->

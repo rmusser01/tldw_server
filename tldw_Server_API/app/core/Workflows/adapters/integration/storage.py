@@ -11,7 +11,6 @@ import asyncio
 import atexit
 import contextvars
 import io
-import math
 import os
 import stat
 import threading
@@ -22,6 +21,12 @@ from urllib.parse import unquote
 
 from loguru import logger
 
+from tldw_Server_API.app.core.config_sections.workflows import (
+    s3_connect_timeout,
+    s3_max_attempts,
+    s3_max_download_bytes_raw,
+    s3_read_timeout,
+)
 from tldw_Server_API.app.core.Security.egress import is_url_allowed, is_url_allowed_for_tenant
 from tldw_Server_API.app.core.Workflows.adapters._common import resolve_workflow_file_path, resolve_workflow_file_uri
 from tldw_Server_API.app.core.Workflows.adapters._registry import registry
@@ -39,28 +44,6 @@ class _S3PolicyError(Exception):
     def __init__(self, code: str) -> None:
         super().__init__(code)
         self.code = code
-
-
-def _parse_positive_float_env(name: str, default: float) -> float:
-    raw = os.getenv(name)
-    if raw is None or not raw.strip():
-        return default
-    try:
-        value = float(raw)
-    except (TypeError, ValueError):
-        return default
-    return value if math.isfinite(value) and value > 0 else default
-
-
-def _parse_positive_int_env(name: str, default: int) -> int:
-    raw = os.getenv(name)
-    if raw is None or not raw.strip():
-        return default
-    try:
-        value = int(raw)
-    except (TypeError, ValueError):
-        return default
-    return value if value >= 1 else default
 
 
 def _validate_s3_endpoint_and_credentials(
@@ -110,15 +93,18 @@ def _s3_client(config: dict[str, Any], *, tenant_id: str = "default") -> Any:
         client_kwargs["aws_access_key_id"] = access_key
         client_kwargs["aws_secret_access_key"] = secret_key
 
+    BotocoreConfig: Any
     try:
-        from botocore.config import Config as BotocoreConfig
+        from botocore.config import Config as _BotocoreConfig
+
+        BotocoreConfig = _BotocoreConfig
     except ImportError:
         BotocoreConfig = None
 
     if BotocoreConfig is not None:
-        connect_timeout = _parse_positive_float_env("WORKFLOWS_S3_CONNECT_TIMEOUT", 10.0)
-        read_timeout = _parse_positive_float_env("WORKFLOWS_S3_READ_TIMEOUT", 30.0)
-        max_attempts = _parse_positive_int_env("WORKFLOWS_S3_MAX_ATTEMPTS", 3)
+        connect_timeout = s3_connect_timeout()
+        read_timeout = s3_read_timeout()
+        max_attempts = s3_max_attempts()
         cfg_kwargs: dict[str, Any] = {
             "connect_timeout": connect_timeout,
             "read_timeout": read_timeout,
@@ -135,7 +121,7 @@ def _s3_client(config: dict[str, Any], *, tenant_id: str = "default") -> Any:
 def _resolve_s3_max_download_bytes(config: dict[str, Any]) -> int:
     raw = config.get("max_bytes")
     if raw is None:
-        env_raw = os.getenv("WORKFLOWS_S3_MAX_DOWNLOAD_BYTES")
+        env_raw = s3_max_download_bytes_raw()
         if env_raw is None:
             return _DEFAULT_S3_MAX_DOWNLOAD_BYTES
         raw = env_raw
@@ -210,14 +196,18 @@ async def run_s3_upload_adapter(config: dict[str, Any], context: dict[str, Any])
     inline_content: Any = None
     if source:
         if isinstance(source, str):
-            resolved_source = apply_template_to_string(source, context) or source
+            try:
+                resolved_source = apply_template_to_string(source, context) or source
+            except Exception:  # noqa: BLE001 -- preserve raw template string if rendering fails
+                resolved_source = source
             if not is_file_path and resolved_source.startswith("file://"):
                 resolved_source = "file://" + unquote(resolved_source[len("file://"):])
     else:
         inline_content = config.get("content")
         if inline_content is None:
             prev = context.get("prev") or context.get("last") or {}
-            inline_content = prev.get("content") or prev.get("text") or ""
+            prev_dict = prev if isinstance(prev, dict) else {}
+            inline_content = prev_dict.get("content") or prev_dict.get("text") or ""
 
     ctx_snapshot = {
         "user_id": context.get("user_id") if isinstance(context, dict) else None,

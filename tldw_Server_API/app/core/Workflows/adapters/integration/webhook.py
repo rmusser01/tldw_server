@@ -164,6 +164,7 @@ def _decompress_stream_bounded(
     tried_raw_deflate = False
     max_raw_bytes = max_bytes + max(65536, max_bytes // 10)
     raw_bytes_read = 0
+    initial_raw_chunks = bytearray()
     body = bytearray()
     for raw_chunk in response.iter_raw():
         if not raw_chunk:
@@ -174,6 +175,8 @@ def _decompress_stream_bounded(
         if decompressor.eof:
             # Reject post-EOF trailing bytes instead of accumulating unbounded unused_data.
             return None
+        if not tried_raw_deflate and encoding == "deflate" and not body:
+            initial_raw_chunks.extend(raw_chunk)
         remaining = max_bytes - len(body)
         try:
             out = decompressor.decompress(raw_chunk, remaining + 1)
@@ -181,18 +184,23 @@ def _decompress_stream_bounded(
             if not tried_raw_deflate and encoding == "deflate" and not body:
                 tried_raw_deflate = True
                 decompressor = zlib.decompressobj(-zlib.MAX_WBITS)
-                out = decompressor.decompress(raw_chunk, remaining + 1)
+                out = decompressor.decompress(bytes(initial_raw_chunks), remaining + 1)
+                initial_raw_chunks.clear()
             else:
                 raise
         if len(out) > remaining or decompressor.unconsumed_tail:
             return None
         if decompressor.eof and decompressor.unused_data:
             return None
+        if out and initial_raw_chunks:
+            initial_raw_chunks.clear()
         body.extend(out)
     remaining = max_bytes - len(body)
     flushed = decompressor.flush(min(remaining + 1, 16384))
     if len(flushed) > remaining or decompressor.unconsumed_tail:
         return None
+    if raw_bytes_read > 0 and not decompressor.eof:
+        raise zlib.error("truncated compressed stream")
     body.extend(flushed)
     return bytes(body)
 
@@ -236,6 +244,109 @@ def _read_webhook_body(
     return None
 
 
+def _render_webhook_value(v: Any, context: dict[str, Any]) -> Any:
+    """Render strings via prompt templating; recurse into lists/dicts."""
+    from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string as _tmpl
+
+    if isinstance(v, str):
+        try:
+            return _tmpl(v, context)
+        except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
+            return v
+    if isinstance(v, list):
+        return [_render_webhook_value(x, context) for x in v]
+    if isinstance(v, dict):
+        return {k: _render_webhook_value(val, context) for k, val in v.items()}
+    return v
+
+
+def _resolve_webhook_json_ref(expr: str, context: dict[str, Any]) -> Any:
+    """Resolve a limited JSON reference like 'inputs.qa_samples' or 'prev.response_json.items|pluck:id'."""
+    path = expr
+    pluck_field: str | None = None
+    if "|pluck:" in path:
+        path, tail = path.split("|pluck:", 1)
+        pluck_field = tail.strip()
+    cur: Any = context
+    for part in [p for p in path.strip().split(".") if p]:
+        if isinstance(cur, dict) and part in cur:
+            cur = cur[part]
+        else:
+            try:
+                cur = getattr(cur, part)
+            except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
+                cur = None
+                break
+    if pluck_field and isinstance(cur, list):
+        out = []
+        for item in cur:
+            try:
+                if isinstance(item, dict) and pluck_field in item:
+                    out.append(item[pluck_field])
+            except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
+                continue
+        cur = out
+    return cur
+
+
+def _inject_webhook_json_specials(obj: Any, context: dict[str, Any]) -> Any:
+    """Traverse obj and replace strings starting with 'JSON:' with referenced JSON from context."""
+    if isinstance(obj, str):
+        if obj.strip().lower().startswith("json:"):
+            ref = obj.split(":", 1)[1].strip()
+            return _resolve_webhook_json_ref(ref, context)
+        return obj
+    if isinstance(obj, list):
+        return [_inject_webhook_json_specials(x, context) for x in obj]
+    if isinstance(obj, dict):
+        return {k: _inject_webhook_json_specials(v, context) for k, v in obj.items()}
+    return obj
+
+
+def _normalize_webhook_policy_hosts(entries: Any) -> list[str]:
+    out: list[str] = []
+    if not entries:
+        return out
+    if isinstance(entries, str):
+        entries = [entries]
+    for raw in entries:
+        if raw is None:
+            continue
+        entry = str(raw).strip().lower()
+        if not entry:
+            continue
+        host = ""
+        if "://" in entry:
+            try:
+                host = urlparse(entry).hostname or ""
+            except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
+                host = ""
+        else:
+            if "/" in entry:
+                entry = entry.split("/", 1)[0]
+            host = entry
+        host = host.strip()
+        if host.startswith("*."):
+            host = host[2:]
+        if host.startswith("."):
+            host = host[1:]
+        if host.count(":") == 1 and host.rsplit(":", 1)[-1].isdigit():
+            host = host.rsplit(":", 1)[0]
+        if host:
+            out.append(host)
+    return out
+
+
+def _record_webhook_blocked(url_val: str) -> None:
+    try:
+        host = urlparse(url_val).hostname or ""
+        from tldw_Server_API.app.core.Metrics import increment_counter as _inc
+
+        _inc("workflows_webhook_deliveries_total", labels={"status": "blocked", "host": host})
+    except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
+        pass
+
+
 @registry.register(
     "webhook",
     category="integration",
@@ -269,96 +380,10 @@ async def run_webhook_adapter(config: dict[str, Any], context: dict[str, Any]) -
       - error: str (on failure)
     """
     def _render_value(v: Any) -> Any:
-        """Render strings via prompt templating; recurse into lists/dicts."""
-        from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string as _tmpl
-        if isinstance(v, str):
-            try:
-                return _tmpl(v, context)
-            except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
-                return v
-        if isinstance(v, list):
-            return [_render_value(x) for x in v]
-        if isinstance(v, dict):
-            return {k: _render_value(val) for k, val in v.items()}
-        return v
-
-    def _resolve_json_ref(expr: str) -> Any:
-        """Resolve a limited JSON reference like 'inputs.qa_samples' or 'prev.response_json.items|pluck:id'."""
-        path = expr
-        pluck_field: str | None = None
-        # Support '|pluck:field'
-        if "|pluck:" in path:
-            path, tail = path.split("|pluck:", 1)
-            pluck_field = tail.strip()
-        # Walk dotted path from context root
-        cur: Any = context
-        for part in [p for p in path.strip().split(".") if p]:
-            if isinstance(cur, dict) and part in cur:
-                cur = cur[part]
-            else:
-                try:
-                    cur = getattr(cur, part)
-                except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
-                    cur = None
-                    break
-        # Optional pluck across list of dicts
-        if pluck_field and isinstance(cur, list):
-            out = []
-            for item in cur:
-                try:
-                    if isinstance(item, dict) and pluck_field in item:
-                        out.append(item[pluck_field])
-                except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
-                    continue
-            cur = out
-        return cur
+        return _render_webhook_value(v, context)
 
     def _inject_json_specials(obj: Any) -> Any:
-        """Traverse obj and replace strings starting with 'JSON:' with referenced JSON from context."""
-        if isinstance(obj, str):
-            if obj.strip().lower().startswith("json:"):
-                ref = obj.split(":", 1)[1].strip()
-                return _resolve_json_ref(ref)
-            return obj
-        if isinstance(obj, list):
-            return [_inject_json_specials(x) for x in obj]
-        if isinstance(obj, dict):
-            return {k: _inject_json_specials(v) for k, v in obj.items()}
-        return obj
-
-    def _normalize_policy_hosts(entries: Any) -> list[str]:
-        out: list[str] = []
-        if not entries:
-            return out
-        if isinstance(entries, str):
-            entries = [entries]
-        for raw in entries:
-            if raw is None:
-                continue
-            entry = str(raw).strip().lower()
-            if not entry:
-                continue
-            host = ""
-            if "://" in entry:
-                try:
-                    host = urlparse(entry).hostname or ""
-                except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
-                    host = ""
-            else:
-                # Strip path if present
-                if "/" in entry:
-                    entry = entry.split("/", 1)[0]
-                host = entry
-            host = host.strip()
-            if host.startswith("*."):
-                host = host[2:]
-            if host.startswith("."):
-                host = host[1:]
-            if host.count(":") == 1 and host.rsplit(":", 1)[-1].isdigit():
-                host = host.rsplit(":", 1)[0]
-            if host:
-                out.append(host)
-        return out
+        return _inject_webhook_json_specials(obj, context)
 
     def _resolve_signing_secret(ref: str) -> str | None:
         if not ref:
@@ -379,8 +404,8 @@ async def run_webhook_adapter(config: dict[str, Any], context: dict[str, Any]) -
         policy_cfg = config.get("egress_policy") or config.get("egress") or {}
         if not isinstance(policy_cfg, dict) or not policy_cfg:
             return True, None
-        allowlist = _normalize_policy_hosts(policy_cfg.get("allowlist") or policy_cfg.get("allow") or [])
-        denylist = _normalize_policy_hosts(policy_cfg.get("denylist") or policy_cfg.get("deny") or [])
+        allowlist = _normalize_webhook_policy_hosts(policy_cfg.get("allowlist") or policy_cfg.get("allow") or [])
+        denylist = _normalize_webhook_policy_hosts(policy_cfg.get("denylist") or policy_cfg.get("deny") or [])
         block_private = policy_cfg.get("block_private")
         try:
             from tldw_Server_API.app.core.Security.egress import evaluate_url_policy
@@ -394,13 +419,7 @@ async def run_webhook_adapter(config: dict[str, Any], context: dict[str, Any]) -
         except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
             return False, "policy_error"
 
-    def _record_blocked(url_val: str) -> None:
-        try:
-            host = urlparse(url_val).hostname or ""
-            from tldw_Server_API.app.core.Metrics import increment_counter as _inc
-            _inc("workflows_webhook_deliveries_total", labels={"status": "blocked", "host": host})
-        except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
-            pass
+    _record_blocked = _record_webhook_blocked
 
     from tldw_Server_API.app.core.Evaluations.webhook_manager import WebhookEvent, webhook_manager
 
@@ -558,13 +577,18 @@ async def run_webhook_adapter(config: dict[str, Any], context: dict[str, Any]) -
 
             timeout_val = float(config.get("timeout_seconds") or os.getenv("WORKFLOWS_WEBHOOK_TIMEOUT", "10"))
             follow_redirects = bool(config.get("follow_redirects") or config.get("allow_redirects") or False)
+            try:
+                default_max_redirects = int(os.getenv("HTTP_MAX_REDIRECTS", "5"))
+            except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
+                default_max_redirects = 5
             raw_max_redirects = config.get("max_redirects")
             if raw_max_redirects is None:
-                raw_max_redirects = os.getenv("HTTP_MAX_REDIRECTS", "5")
-            try:
-                max_redirects = int(raw_max_redirects)
-            except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
-                max_redirects = int(os.getenv("HTTP_MAX_REDIRECTS", "5"))
+                max_redirects = default_max_redirects
+            else:
+                try:
+                    max_redirects = int(raw_max_redirects)
+                except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
+                    max_redirects = default_max_redirects
             max_redirects = max(0, max_redirects)
 
             raw_max_bytes = config.get("max_bytes")
