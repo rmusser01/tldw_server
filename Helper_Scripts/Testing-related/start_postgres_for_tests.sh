@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Start a local PostgreSQL container for running integration tests.
-# Default credentials match the test fixtures.
+# Default credentials match the test fixtures. They are public, so the port is published on 127.0.0.1 only.
 
 PG_USER=${PG_USER:-tldw_user}
 PG_PASSWORD=${PG_PASSWORD:-TestPassword123!}
@@ -16,7 +16,7 @@ docker run -d --name "${CONTAINER_NAME}" \
   -e POSTGRES_USER="${PG_USER}" \
   -e POSTGRES_PASSWORD="${PG_PASSWORD}" \
   -e POSTGRES_DB="${PG_DB}" \
-  -p "${PG_PORT}:5432" \
+  -p "127.0.0.1:${PG_PORT}:5432" \
   postgres:18
 
 echo "Waiting for Postgres to become ready..."
