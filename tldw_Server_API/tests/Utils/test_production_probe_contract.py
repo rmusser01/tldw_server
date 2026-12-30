@@ -124,15 +124,26 @@ def test_kubernetes_readiness_is_container_local_and_liveness_stays_public() -> 
     }
 
 
-def test_prometheus_uses_scoped_bearer_credential_file() -> None:
+@pytest.mark.parametrize(
+    ("job_name", "metrics_path"),
+    (("tldw_server", "/api/v1/metrics/text"), ("tldw_mcp", "/api/v1/mcp/metrics/prometheus")),
+)
+def test_prometheus_uses_scoped_bearer_credential_file(job_name: str, metrics_path: str) -> None:
     config = _yaml(PROMETHEUS_CONFIG)
-    job = next(item for item in config["scrape_configs"] if item["job_name"] == "tldw_server")
+    job = next(item for item in config["scrape_configs"] if item["job_name"] == job_name)
 
-    assert job["metrics_path"] == "/api/v1/metrics/text"
+    assert job["metrics_path"] == metrics_path
     assert job["authorization"] == {
         "type": "Bearer",
         "credentials_file": "/run/secrets/tldw_metrics_api_key",
     }
+
+
+def test_prometheus_rule_files_are_valid_yaml() -> None:
+    """Prometheus loads all of them and exits when it cannot read one."""
+    rules = Path("Docs/Operations/monitoring")
+    for path in (rules / "prometheus_alerts_tldw.yml", *sorted((rules / "alerts").iterdir())):
+        assert _yaml(path)["groups"], path
 
 
 def test_monitoring_composes_stage_operator_credential_for_non_root_prometheus() -> None:

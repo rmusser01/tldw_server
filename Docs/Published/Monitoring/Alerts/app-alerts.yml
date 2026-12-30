@@ -96,3 +96,39 @@ groups:
                     params:
                       - 1
               refId: B
+      # LLM cost > 0.5 USD/min for 5 minutes
+      - uid: tldw_app_llm_cost_spike
+        title: LLM cost rate high
+        condition: B
+        for: 5m
+        noDataState: OK
+        execErrState: Error
+        annotations:
+          summary: 'LLM cost > 0.5 USD/min, all providers together'
+        labels:
+          severity: warning
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            model:
+              editorMode: code
+              expr: 60 * sum(rate(llm_cost_dollars[5m]))
+              instant: true
+              interval: ""
+              legendFormat: "usd_per_min"
+              range: false
+              refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 0.5
+              refId: B
