@@ -76,8 +76,10 @@ def _bounded_details(details: dict[str, Any]) -> dict[str, Any]:
 class _FallbackRotatingSink:
     """Fallback isolated file sink used if private loguru._logger internals are unavailable."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path | str) -> None:
+        path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
+        self._fields: dict[str, Any] = {}
         self._handler = logging.handlers.RotatingFileHandler(
             path, maxBytes=100 * 1024 * 1024, backupCount=5, encoding="utf-8"
         )

@@ -782,10 +782,16 @@ return order
             return
         order = client.incr(sequence)
         client.zadd(index, {full_key: order})
-        client.expire(sequence, self.default_ttl)
-        client.expire(index, self.default_ttl)
+        if self.default_ttl > 0:
+            client.expire(sequence, self.default_ttl)
+            client.expire(index, self.default_ttl)
         for old_key in client.zrange(index, 0, -limit - 1):
-            if old_key != full_key:
+            old_key_str = (
+                old_key.decode("utf-8", errors="replace")
+                if isinstance(old_key, (bytes, bytearray))
+                else str(old_key)
+            )
+            if old_key_str != full_key:
                 client.delete(old_key)
                 client.zrem(index, old_key)
 

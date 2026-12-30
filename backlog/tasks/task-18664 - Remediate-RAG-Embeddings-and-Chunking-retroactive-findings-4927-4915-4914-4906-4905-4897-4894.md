@@ -1,5 +1,5 @@
 ---
-id: TASK-17890
+id: TASK-18664
 title: 'Remediate RAG, Embeddings, and Chunking retroactive findings (#4927, #4915,
   #4914, #4906, #4905, #4897, #4894)'
 status: Done
@@ -29,6 +29,7 @@ Fix 15 Important retroactive review findings across RAG evidence accumulation, E
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Verified: 117 passed, 31 skipped across 10 RAG/Embeddings/Chunking pytest suites; ruff 9 files 0 findings; guard_python_suppressions_and_todos.py PASS; mypy --base origin/dev 8 files 0 new findings; bandit 0 new findings.
+Neon review fixes: renumbered TASK-17890 -> TASK-18664 to avoid origin/dev collision, removed 2 stub_injection findings by patching create_sync_redis_client and regex_safety._matcher, moved 2 endpoint monkeypatches to home modules (embeddings_requests._get_redis_client and Audit_DB_Deps.get_audit_service_for_user), normalized Path(path) + initialized self._fields in _FallbackRotatingSink, anchored FakeLoop clock to real loop time with 60s budget, guarded default_ttl > 0 and decoded bytes keys in L3 _trim_writes. Verified 8 passed, 0 endpoint patches, guard=0, ruff=0, TQT=None.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

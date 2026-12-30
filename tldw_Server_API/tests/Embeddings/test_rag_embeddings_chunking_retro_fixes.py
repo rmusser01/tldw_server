@@ -1,4 +1,4 @@
-"""Regression tests for RAG, Embeddings, and Chunking retroactive fixes (TASK-17890)."""
+"""Regression tests for RAG, Embeddings, and Chunking retroactive fixes (TASK-18664)."""
 
 from __future__ import annotations
 
@@ -52,26 +52,27 @@ async def test_evidence_accumulator_preserves_initial_docs_and_stop_reason_deter
     assert res_zero.metadata["stop_reason"] == "time_budget"
     acc._assess_evidence.assert_not_awaited()
 
-    # Deterministic clock that expires right as _assess_evidence returns is_sufficient=True.
-    now = [100.0]
+    # Deterministic clock anchored to the real loop clock that expires right as _assess_evidence returns is_sufficient=True.
+    import asyncio
+
+    real_get_loop = asyncio.get_running_loop
+    base_time = real_get_loop().time()
+    now = [base_time]
 
     class FakeLoop:
         def time(self) -> float:
             return now[0]
 
     fake_loop = FakeLoop()
-    import asyncio
-
-    real_get_loop = asyncio.get_running_loop
     monkeypatch.setattr(asyncio, "get_running_loop", lambda: fake_loop)
     try:
         async def expire_during_assess(_query: str, _docs: list[Document]) -> tuple[bool, str, list[str]]:
-            now[0] = 105.0  # past deadline (100.0 + 1.0)
+            now[0] = base_time + 65.0  # past deadline (base_time + 60.0)
             return True, "complete", []
 
         acc2 = EvidenceAccumulator(max_docs_total=5)
         acc2._assess_evidence = expire_during_assess
-        res_ok = await acc2.accumulate("q", [doc_a], AsyncMock(), time_budget_sec=1.0)
+        res_ok = await acc2.accumulate("q", [doc_a], AsyncMock(), time_budget_sec=60.0)
         assert res_ok.is_sufficient is True
         assert res_ok.sufficiency_reason == "complete"
         assert "stop_reason" not in res_ok.metadata
@@ -224,7 +225,10 @@ async def test_dlq_requeue_invalid_override_and_endpoint_and_non_stub_redis(
     assert non_stub_out.status == "invalid_override"
 
     # Endpoint mapping: invalid_override -> HTTP 400, conflict -> HTTP 409, bulk audit counts invalid_override.
-    monkeypatch.setattr(emb_ep._requests, "_get_redis_client", AsyncMock(return_value=client))
+    monkeypatch.setattr(
+        "tldw_Server_API.app.api.v1.utils.embeddings_requests._get_redis_client",
+        AsyncMock(return_value=client),
+    )
     admin_user = SimpleNamespace(id="1", is_admin=True, role="admin")
 
     monkeypatch.setattr(dlq_requeue, "requeue", AsyncMock(return_value=dlq_requeue.Outcome("invalid_override")))
@@ -252,8 +256,7 @@ async def test_dlq_requeue_invalid_override_and_endpoint_and_non_stub_redis(
 
     monkeypatch.setattr(dlq_requeue, "requeue", AsyncMock(return_value=dlq_requeue.Outcome("invalid_override")))
     monkeypatch.setattr(
-        emb_ep._Audit_DB_Deps,
-        "get_audit_service_for_user",
+        "tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps.get_audit_service_for_user",
         AsyncMock(return_value=FakeAuditSvc()),
     )
     bulk_res = await emb_ep.requeue_dlq_bulk(
@@ -347,7 +350,7 @@ async def test_multi_tier_cache_preflight_legacy_skip_l3_trim_invalidate_and_reg
     # Non-stub Redis client uses atomic _TRIM_LUA.
     eval_calls: list[tuple[object, ...]] = []
 
-    class FakeRealRedis:
+    class RecordingRedis:
         def setex(self, *_args, **_kwargs) -> bool:
             return True
 
@@ -355,10 +358,11 @@ async def test_multi_tier_cache_preflight_legacy_skip_l3_trim_invalidate_and_reg
             eval_calls.append(args)
             return 1
 
-    cache.l3.redis_client = FakeRealRedis()
-    assert cache.l3.set("k_lua", [2.0], ttl=60) is True
+    monkeypatch.setattr(multi_tier_cache, "create_sync_redis_client", lambda **_kw: RecordingRedis())
+    lua_cache = MultiTierCache({"l2_dir": tmp_path / "mt_lua", "max_entries": 2})
+    assert lua_cache.l3.set("k_lua", [2.0], ttl=60) is True
     assert len(eval_calls) == 1
-    assert eval_calls[0][0] == cache.l3._TRIM_LUA
+    assert eval_calls[0][0] == lua_cache.l3._TRIM_LUA
 
     # Policy None/bool checks and thread-safe single instantiation in _ServiceCacheRegistry.
     assert get_multi_tier_cache(SimpleNamespace(enabled=True, ttl_seconds=True, max_size=10)) is None
@@ -415,15 +419,15 @@ def test_regex_safety_search_rule_enforces_cumulative_document_deadline(
     now = [1000.0]
     seen_timeouts: list[float] = []
 
-    class FakeMatcher:
+    class RecordingMatcher:
         def search(self, text: str, timeout: float) -> object:
             seen_timeouts.append(timeout)
             return re.search(r"needle", text)
 
     monkeypatch.setattr(regex_safety, "_timeout_seconds", lambda: 2.0)
     monkeypatch.setattr(regex_safety.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(regex_safety, "_matcher", lambda _pat, _to: RecordingMatcher())
     rule = SearchRule(re.compile(r"needle"))
-    rule.matcher = FakeMatcher()
 
     assert rule.search("contains needle here") is True
     now[0] = 1001.25
