@@ -307,7 +307,6 @@ def test_repair_includes_soft_deleted_legacy_worker_emails(tmp_path, run_cli):
 
 
 def test_resolve_legacy_email_target_canonicalizes_relative_path(tmp_path, monkeypatch):
-    from pathlib import Path
     from tldw_Server_API.app.core.DB_Management.media_db.email_legacy_backfill import (
         resolve_legacy_email_target,
     )

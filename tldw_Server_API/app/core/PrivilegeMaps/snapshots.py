@@ -682,14 +682,17 @@ class PrivilegeSnapshotStore:
             dt = dt.replace(tzinfo=timezone.utc)
         return dt.astimezone(timezone.utc)
 
-    @staticmethod
-    def _to_iso(value: Any) -> str:
+    @classmethod
+    def _to_iso(cls, value: Any) -> str:
         if isinstance(value, datetime):
             if value.tzinfo is None:
                 value = value.replace(tzinfo=timezone.utc)
             return value.astimezone(timezone.utc).isoformat()
         if isinstance(value, str):
-            return value
+            parsed = cls._parse_datetime(value)
+            if parsed is None:
+                raise ValueError("generated_at must be a valid ISO-8601 timestamp")
+            return parsed.isoformat()
         return datetime.now(timezone.utc).isoformat()
 
     @staticmethod

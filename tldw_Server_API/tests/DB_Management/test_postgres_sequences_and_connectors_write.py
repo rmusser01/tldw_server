@@ -78,10 +78,11 @@ async def test_connector_write_preserves_primary_exception_when_savepoint_cleanu
 
 @pytest.mark.asyncio
 async def test_connector_write_rolls_back_on_commit_failure_and_raw_savepoint_cleanup() -> None:
-    rolled_back: list[str] = []
-
     class RawBeginCommitFailsConn:
         in_transaction = False
+
+        def __init__(self) -> None:
+            self.rolled_back: list[str] = []
 
         async def execute(self, sql: str) -> None:
             return None
@@ -90,12 +91,13 @@ async def test_connector_write_rolls_back_on_commit_failure_and_raw_savepoint_cl
             raise OSError("SQLITE_BUSY on commit")
 
         async def rollback(self) -> None:
-            rolled_back.append("commit_rollback")
+            self.rolled_back.append("commit_rollback")
 
+    conn = RawBeginCommitFailsConn()
     with pytest.raises(OSError, match="SQLITE_BUSY on commit"):
-        async with _connector_write(RawBeginCommitFailsConn(), is_postgres=False):
+        async with _connector_write(conn, is_postgres=False):
             pass
-    assert rolled_back == ["commit_rollback"]
+    assert conn.rolled_back == ["commit_rollback"]
 
     class RawSavepointFailsConn:
         in_transaction = True
@@ -111,30 +113,36 @@ async def test_connector_write_rolls_back_on_commit_failure_and_raw_savepoint_cl
 
 @pytest.mark.asyncio
 async def test_execute_binding_upsert_unwraps_acquire_before_unbound_key_short_circuit() -> None:
-    acquired: list[bool] = []
-    executed_on_conn: list[tuple[str, tuple[Any, ...]]] = []
-
-    class FakeConn:
+    class RecordingConn:
         in_transaction = True
 
-        async def execute(self, statement: str, *args: Any) -> None:
-            executed_on_conn.append((statement, args))
+        def __init__(self) -> None:
+            self.executed: list[tuple[str, tuple[Any, ...]]] = []
 
-    class FakePool:
+        async def execute(self, statement: str, *args: Any) -> None:
+            self.executed.append((statement, args))
+
+    class RecordingPool:
+        def __init__(self, conn: RecordingConn) -> None:
+            self.acquired = 0
+            self._conn = conn
+
         @asynccontextmanager
         async def acquire(self):
-            acquired.append(True)
-            yield FakeConn()
+            self.acquired += 1
+            yield self._conn
 
         async def execute(self, statement: str, *args: Any) -> None:
             raise AssertionError("execute must be called on acquired connection, not pool directly")
 
+    conn = RecordingConn()
+    pool = RecordingPool(conn)
     await execute_binding_upsert(
-        FakePool(),
+        pool,
         "INSERT INTO external_items VALUES ($1)",
         123,
         is_postgres=True,
         unbound_key=None,
     )
-    assert acquired == [True]
-    assert executed_on_conn == [("INSERT INTO external_items VALUES ($1)", (123,))]
+    assert pool.acquired == 1
+    assert conn.executed == [("INSERT INTO external_items VALUES ($1)", (123,))]
