@@ -500,7 +500,7 @@ async def test_unreadable_sqlite_file_does_not_hide_healthy_owner(tmp_path, monk
 
 @pytest.mark.asyncio
 async def test_shared_postgres_pool_timeout_keeps_existing_timers(pg_restricted_backend, monkeypatch, tmp_path):
-    from psycopg_pool import PoolTimeout
+    from tldw_Server_API.app.core.DB_Management.backends.base import ConnectionUnavailableError
 
     monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "postgres")
     monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "jobs.db"))
@@ -513,7 +513,7 @@ async def test_shared_postgres_pool_timeout_keeps_existing_timers(pg_restricted_
     try:
 
         def pool_timeout():
-            raise PoolTimeout("shared pool temporarily unavailable")
+            raise ConnectionUnavailableError("shared pool temporarily unavailable")
 
         with monkeypatch.context() as patch:
             patch.setattr(pg_restricted_backend.get_pool(), "get_connection", pool_timeout)

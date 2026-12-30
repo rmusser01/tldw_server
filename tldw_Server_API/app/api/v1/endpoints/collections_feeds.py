@@ -20,7 +20,7 @@ from tldw_Server_API.app.api.v1.schemas.collections_feeds_schemas import (
 )
 from tldw_Server_API.app.api.v1.schemas.pagination import PagePaginationMeta
 from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
-from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
+from tldw_Server_API.app.core.DB_Management.backends.base import ConnectionUnavailableError, DatabaseError
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import JobRow, SourceRow, WatchlistJobChangedError, WatchlistsDatabase
 from tldw_Server_API.app.core.exceptions import APIValidationError, WatchlistSourceConflictError
 from tldw_Server_API.app.core.Personalization import (
@@ -395,6 +395,8 @@ async def create_feed_subscription(
                 raise RuntimeError("feed_binding_not_persisted")
     except WatchlistSourceConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ConnectionUnavailableError as exc:
+        raise HTTPException(status_code=503, detail="database_unavailable") from exc
     except (*_COLLECTIONS_FEEDS_NONCRITICAL_EXCEPTIONS, DatabaseError) as exc:
         logger.error(failure_log)
         raise HTTPException(status_code=400, detail="feed_create_failed") from exc
@@ -561,6 +563,8 @@ async def update_feed_subscription(
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except WatchlistJobChangedError:
             raise HTTPException(status_code=409, detail="job_schedule_changed") from None
+        except ConnectionUnavailableError as exc:
+            raise HTTPException(status_code=503, detail="database_unavailable") from exc
         except (DatabaseError, *_COLLECTIONS_FEEDS_NONCRITICAL_EXCEPTIONS) as exc:
             logger.error("collections_feeds_update_job_failed")
             raise HTTPException(status_code=400, detail="feed_update_failed") from exc
@@ -585,6 +589,8 @@ async def update_feed_subscription(
                 source = db.update_source(feed_id, patch, expected_source=source)
         except WatchlistSourceConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ConnectionUnavailableError as exc:
+            raise HTTPException(status_code=503, detail="database_unavailable") from exc
         except (DatabaseError, *_COLLECTIONS_FEEDS_NONCRITICAL_EXCEPTIONS) as exc:
             logger.error("collections_feeds_update_source_failed")
             raise HTTPException(status_code=400, detail="feed_update_failed") from exc

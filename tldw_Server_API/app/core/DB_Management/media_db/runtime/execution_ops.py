@@ -14,7 +14,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
 from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseError as BackendDatabaseError,
 )
-from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError, wrapper_type
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.execution import (
     close_sqlite_ephemeral,
 )
@@ -224,9 +224,9 @@ def execute_query(
     except BackendDatabaseError as exc:
         if not log_errors:
             logging.error("Redacted backend query failure (error_type={})", exception_type_for_log(exc))
-            raise DatabaseError("Backend query execution failed.") from None
+            raise wrapper_type(exc)("Backend query execution failed.") from None
         logging.error("Backend query execution failed (error_type={})", exception_type_for_log(exc))
-        raise DatabaseError(f"Backend query execution failed: {exc}") from exc  # noqa: TRY003
+        raise wrapper_type(exc)(f"Backend query execution failed: {exc}") from exc
 
 
 def execute_many(
@@ -310,7 +310,7 @@ def execute_many(
         return BackendCursorAdapter(result)
     except BackendDatabaseError as exc:
         logging.error("Backend batch execution failed (error_type={})", exception_type_for_log(exc))
-        raise DatabaseError(f"Backend execute_many failed: {exc}") from exc  # noqa: TRY003
+        raise wrapper_type(exc)(f"Backend execute_many failed: {exc}") from exc
 
 
 __all__ = [

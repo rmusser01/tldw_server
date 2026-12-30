@@ -289,6 +289,7 @@ async def test_public_liveness_never_collects_readiness_snapshot(monkeypatch: py
         ("constructor-error", False),
         ("probe-error", False),
         ("backend-error", False),
+        ("pool-exhausted", False),
     ],
 )
 async def test_healthy_auth_cannot_hide_rejected_postgres_workflows(monkeypatch, case, expected):
@@ -298,7 +299,7 @@ async def test_healthy_auth_cannot_hide_rejected_postgres_workflows(monkeypatch,
     from tldw_Server_API.app.core.AuthNZ import database
     from tldw_Server_API.app.core.Chat import provider_manager
     from tldw_Server_API.app.core.DB_Management import DB_Manager
-    from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseError
+    from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, ConnectionUnavailableError, DatabaseError
     from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsSchemaError
     from tldw_Server_API.app.core.Workflows.engine import WorkflowScheduler
 
@@ -331,6 +332,8 @@ async def test_healthy_auth_cannot_hide_rejected_postgres_workflows(monkeypatch,
                 raise RuntimeError("synthetic-private-probe")
             if case == "backend-error":
                 raise DatabaseError("synthetic-private-backend")
+            if case == "pool-exhausted":
+                raise ConnectionUnavailableError("synthetic-private-pool")
             return {
                 "schema_version": version,
                 "expected_version": None if case in {"unknown", "sqlite"} else 9,
@@ -343,3 +346,6 @@ async def test_healthy_auth_cannot_hide_rejected_postgres_workflows(monkeypatch,
     assert actual.ready is expected  # nosec B101 -- actual canonical admission with healthy AuthNZ.
     assert internal_readiness_payload(actual) == {"status": "ready" if expected else "not_ready"}  # nosec B101 -- public projection preserves refusal.
     assert "synthetic-private" not in json.dumps(operator_readiness_payload(actual))  # nosec B101 -- no raw schema failure leakage.
+    if case in {"backend-error", "pool-exhausted"}:  # An operator must not go looking for a schema problem.
+        expected_reason = "workflows_schema_not_ready" if case == "backend-error" else "workflows_database_unavailable"
+        assert actual.reason == expected_reason  # nosec B101 -- pytest verifies the operator reason.

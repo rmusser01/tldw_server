@@ -7,7 +7,7 @@ from typing import cast
 import pytest
 
 import tldw_Server_API.app.core.DB_Management.backends.postgresql_backend as pg_backend
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, ConnectionUnavailableError, DatabaseConfig
 
 
 class _DummyConn:
@@ -195,6 +195,41 @@ def test_checkout_scope_failure_discards_the_checkout(monkeypatch, failure_type)
             assert (raw.closed, returned) == (True, [raw])
     finally:
         pool.close_all()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("timeout", [None, 0.1], ids=["pool-default", "explicit"])
+@pytest.mark.parametrize("error_name", ["PoolTimeout", "PoolClosed"])
+def test_checkout_failure_is_the_backend_error_without_driver_text(monkeypatch, timeout, error_name):
+    """Callers catch DatabaseError, and its text can reach users: no driver class or message."""
+    psycopg_pool = pytest.importorskip("psycopg_pool")
+
+    def getconn(**_kwargs):
+        raise getattr(psycopg_pool, error_name)("private driver detail")
+
+    monkeypatch.setattr(
+        pg_backend,
+        "psycopg_pool",
+        SimpleNamespace(ConnectionPool=lambda *_args, **_kwargs: SimpleNamespace(getconn=getconn)),
+    )
+    pool = pg_backend.PostgreSQLConnectionPool(DatabaseConfig(backend_type=BackendType.POSTGRESQL))
+
+    logged = []
+    sink = pg_backend.logger.add(
+        lambda message: logged.append((message.record["level"].name, message.record["message"])),
+        level="DEBUG",
+        filter=lambda record: record["function"] == "get_connection",
+    )
+    try:
+        with pytest.raises(ConnectionUnavailableError) as raised:
+            pool.get_connection(timeout=timeout)
+    finally:
+        pg_backend.logger.remove(sink)
+
+    assert str(raised.value) == "PostgreSQL checkout unavailable"
+    assert raised.value.__suppress_context__
+    # A caller that sets a timeout expects it to run out; the pool's own limit is worth a warning.
+    assert logged == [("WARNING" if timeout is None else "DEBUG", f"PostgreSQL checkout failed ({error_name})")]
 
 
 def test_pool_refuses_to_start_without_psycopg_pool(monkeypatch):

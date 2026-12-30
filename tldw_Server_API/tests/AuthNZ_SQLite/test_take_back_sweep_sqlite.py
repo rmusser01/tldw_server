@@ -8,7 +8,6 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import psycopg_pool
 import pytest
 
 from tldw_Server_API.app.core.Audit.unified_audit_service import AuditEventType
@@ -21,7 +20,7 @@ from tldw_Server_API.app.core.AuthNZ.repos.telegram_runtime_repo import Telegram
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.AuthNZ.take_back_sweep import PausedItem, SweepReport, take_back_notice_message
 from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, ConnectionUnavailableError
 from tldw_Server_API.app.core.DB_Management.Meetings_DB import MeetingsDatabase
 from tldw_Server_API.app.core.DB_Management.Scheduled_Tasks_DB import ScheduledTasksDatabase
 from tldw_Server_API.app.core.DB_Management.Workflows_Scheduler_DB import WorkflowsSchedulerDB
@@ -200,7 +199,7 @@ async def test_owner_resumes_a_paused_definition(lock_db, monkeypatch, tmp_path)
     "error",
     [
         StoragePathValidationError("bad user path"),
-        psycopg_pool.PoolTimeout("couldn't get a connection after 30.00 sec"),
+        ConnectionUnavailableError("PostgreSQL checkout unavailable"),
         LookupError("unknown encoding"),  # a type no list of expected store errors would name
     ],
     ids=["path", "postgresql-pool", "unexpected"],

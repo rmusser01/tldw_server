@@ -12,6 +12,7 @@ from tldw_Server_API.app.api.v1.schemas.collections_feeds_schemas import (
     CollectionsFeedCreateRequest,
     CollectionsFeedUpdateRequest,
 )
+from tldw_Server_API.app.core.DB_Management.backends.base import ConnectionUnavailableError
 
 pytestmark = pytest.mark.unit
 
@@ -489,3 +490,32 @@ async def test_url_edit_checks_validated_source_inside_the_chosen_write(monkeypa
     assert write.call_args.kwargs["expected_source"] is source
     (db.update_source if with_job else db.update_feed_and_job).assert_not_called()
     db.set_job_history.assert_not_called()
+
+
+@pytest.mark.parametrize("operation", ["create", "update-source", "update-job"])
+async def test_feed_write_without_a_connection_is_unavailable_not_a_bad_request(monkeypatch, operation):
+    settings = {"collections_origin": collections_feeds.FEED_ORIGIN, "collections_feed_job_id": 9}
+
+    def exhausted(*_args, **_kwargs):
+        raise ConnectionUnavailableError("PostgreSQL checkout unavailable")
+
+    db = SimpleNamespace(
+        ensure_default_watchlist=exhausted, update_source=exhausted, update_feed_and_job=exhausted,
+        get_source=lambda _feed_id: _source_row(settings=settings if operation == "update-job" else None),
+        get_job=lambda _job_id: _job_row(),
+    )
+    user = SimpleNamespace(id=42)
+
+    with pytest.raises(HTTPException) as raised:
+        if operation == "create":
+            await collections_feeds.create_feed_subscription(
+                payload=CollectionsFeedCreateRequest(url="https://example.com/feed.xml", active=False),
+                background_tasks=BackgroundTasks(), current_user=user, db=db,
+            )
+        else:
+            payload = {"name": "Updated"} if operation == "update-source" else {"schedule_expr": "*/15 * * * *"}
+            await collections_feeds.update_feed_subscription(
+                feed_id=7, payload=CollectionsFeedUpdateRequest(**payload), current_user=user, db=db,
+            )
+
+    assert (raised.value.status_code, raised.value.detail) == (503, "database_unavailable")
