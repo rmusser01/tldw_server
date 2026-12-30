@@ -228,8 +228,33 @@ still publishes 8000. These overlays do not change database or Redis ports.
     - `docker compose -f Dockerfiles/docker-compose.yml -f Dockerfiles/docker-compose.embeddings.yml --profile debug up -d`
   - Scale workers: `docker compose -f Dockerfiles/docker-compose.yml -f Dockerfiles/docker-compose.embeddings.yml up -d --scale chunking-workers=3 --scale embedding-workers=2 --scale storage-workers=1 --scale content-workers=1`
   - On a host with an NVIDIA GPU, add `-f Dockerfiles/docker-compose.embeddings-gpu.yml` after the embeddings file; the embedding workers run on the CPU otherwise.
-  - The file publishes no Redis port, because this Redis has no password, and Redis Commander, Prometheus and Grafana on `127.0.0.1` only. `docker-compose.yml` and `docker-compose.host-storage.yml` publish port 6379 themselves.
+  - The file publishes no Redis port, because this Redis has no password, and Redis Commander, Prometheus and Grafana on `127.0.0.1` only. `docker-compose.yml` and `docker-compose.host-storage.yml` publish port 6379 themselves, on `127.0.0.1` only as well.
   - Prometheus reads `tldw_Server_API/Config_Files/prometheus.yml`, or the file at the absolute path in `TLDW_PROMETHEUS_CONFIG`.
+
+## Database ports
+
+`docker-compose.yml`, `docker-compose.host-storage.yml`, `docker-compose.postgres.yml` and `docker-compose.pg.yml`
+publish PostgreSQL (5432), Redis (6379) and PgBouncer (6432) on `127.0.0.1` only. Redis has no password, and the
+fallback PostgreSQL passwords are public. Programs on the Docker host connect to `localhost` as before.
+
+To connect from another machine, use an SSH tunnel, for example for PostgreSQL:
+
+```bash
+ssh -N -L 5432:127.0.0.1:5432 you@docker-host
+```
+
+To publish a port on a private network instead, first set your own password (`POSTGRES_PASSWORD` applies only to a new
+database volume; use `ALTER USER` on an existing one, and give Redis a password too). Then add a compose file with the
+host's private address after the others:
+
+```yaml
+services:
+  postgres:
+    ports:
+      - "192.168.1.10:5432:5432"
+```
+
+Always name the address: Compose adds the port lists up, and a plain `5432:5432` clashes with the `127.0.0.1` one.
 
 ## Images
 

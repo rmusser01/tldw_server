@@ -942,8 +942,8 @@ docker compose -f Dockerfiles/docker-compose.yml -f Dockerfiles/docker-compose.e
 ```
 
 Ports
-- Postgres: 5432
-- Redis: 6379
+- Postgres: 5432 (this machine only)
+- Redis: 6379 (this machine only)
 - Prometheus: 9091 (container listens on 9090; this machine only)
 - Grafana: 3000 (this machine only)
 

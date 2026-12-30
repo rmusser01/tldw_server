@@ -299,6 +299,49 @@ def test_rendered_api_port_publication(
     }
 
 
+_DATABASE_PORTS = {5432, 6379, 6432}  # PostgreSQL, Redis, PgBouncer
+
+
+@pytest.mark.parametrize("path", sorted(Path("Dockerfiles").rglob("*compose*.yml")), ids=lambda path: path.name)
+def test_compose_files_publish_databases_on_loopback_only(path: Path) -> None:
+    """These services have no password or a published fallback one."""
+    services = yaml.safe_load(path.read_text(encoding="utf-8").replace("!reset", ""))["services"]
+    exposed = [
+        (name, port)
+        for name, service in services.items()
+        for port in map(str, service.get("ports") or ())
+        if any(port.split("/")[0].endswith(str(number)) for number in _DATABASE_PORTS)
+        and not port.startswith("127.0.0.1:")
+    ]
+    _require_equal(exposed, [], f"{path} publishes a database beyond this machine")
+
+
+@pytest.mark.parametrize(
+    ("files", "expected"),
+    [
+        (["docker-compose.yml"], {5432, 6379}),
+        (["docker-compose.host-storage.yml"], {5432, 6379}),
+        (["docker-compose.postgres.yml"], {5432}),
+        (["docker-compose.pg.yml"], {5432, 6432}),
+        (["docker-compose.yml", "docker-compose.postgres.yml"], {5432, 6379}),
+        (["docker-compose.yml", "docker-compose.pg.yml"], {5432, 6379, 6432}),
+    ],
+    ids=["base", "host", "standalone", "pgvector", "base-standalone", "base-pgvector"],
+)
+def test_rendered_database_ports_are_published_once_on_loopback(
+    docker_compose_cli: str, tmp_path: Path, files: list[str], expected: set[int]
+) -> None:
+    """Compose adds port lists up: two files that bind one port to different addresses cannot start together."""
+    services = _render_services(docker_compose_cli, tmp_path, files)
+    published = sorted(
+        (port.get("host_ip"), port["published"], port["target"])
+        for service in services.values()
+        for port in service.get("ports") or ()
+        if port["target"] in _DATABASE_PORTS
+    )
+    _require_equal(published, [("127.0.0.1", str(port), port) for port in sorted(expected)], "Published ports")
+
+
 @pytest.mark.parametrize(
     ("files", "service_name", "source"),
     [
