@@ -207,6 +207,7 @@ async def test_failed_fork_bootstrap_update_rolls_back_and_retries(tmp_path):
 
 def test_acp_audit_db_hot_cache_lock_prevents_concurrent_purge_mutation(tmp_path):
     import threading
+
     from tldw_Server_API.app.core.DB_Management.ACP_Audit_DB import ACPAuditDB
 
     audit_db = ACPAuditDB(db_path=str(tmp_path / "audit.db"))
@@ -254,22 +255,42 @@ def test_acp_audit_db_hot_cache_lock_prevents_concurrent_purge_mutation(tmp_path
 @pytest.mark.asyncio
 async def test_finish_cancelled_preserves_cancelled_error_when_close_session_fails(tmp_path, monkeypatch):
     import asyncio
-    from types import SimpleNamespace
+    import threading
 
     db = ACPSessionsDB(db_path=str(tmp_path / "cancel_close.db"))
     store = ACPSessionStore(db=db)
+    entered, release = threading.Event(), threading.Event()
     closed_ids: list[str] = []
+    real_register = db.register_session
+
+    def blocking_register(*args, **kwargs):
+        entered.set()
+        release.wait(timeout=5)
+        return real_register(*args, **kwargs)
 
     async def failing_close_session(session_id: str):
         closed_ids.append(session_id)
         raise sqlite3.OperationalError("database is locked")
 
+    monkeypatch.setattr(db, "register_session", blocking_register)
     monkeypatch.setattr(store, "close_session", failing_close_session)
     try:
-        worker = asyncio.create_task(asyncio.sleep(0, result=SimpleNamespace(session_id="orphan-1")))
-        await worker
-        # Must swallow close_session OperationalError cleanly without raising out of _finish_cancelled
-        await store._finish_cancelled(worker, creates_session=True)
+        task = asyncio.create_task(
+            store.register_session(
+                session_id="orphan-1",
+                user_id=7,
+                agent_type="codex",
+                name="Cancelled Session",
+                cwd="/tmp/project",
+            )
+        )
+        assert await asyncio.to_thread(entered.wait, 5)
+        task.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
         assert closed_ids == ["orphan-1"]
+        assert db.get_session("orphan-1") is not None
     finally:
+        release.set()
         db.close()

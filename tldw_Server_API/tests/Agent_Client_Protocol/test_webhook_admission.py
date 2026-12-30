@@ -239,12 +239,10 @@ def test_invalid_webhook_limits_retain_the_default(monkeypatch, value):
     assert webhook_max_per_minute() == 60
 
 
-@pytest.mark.asyncio
-async def test_webhook_handles_concurrent_trigger_delete_and_sqlite_errors(trigger_store, monkeypatch):
+def _create_ephemeral_github_trigger(mgr):
     import hashlib
     import hmac
 
-    mgr = acp_triggers._get_trigger_manager()
     secret = secrets.token_hex()
     trigger_id = mgr.create_trigger(
         name="ephemeral",
@@ -254,6 +252,13 @@ async def test_webhook_handles_concurrent_trigger_delete_and_sqlite_errors(trigg
     )
     body = b'{"action":"opened"}'
     sig = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    return trigger_id, body, sig
+
+
+@pytest.mark.asyncio
+async def test_webhook_blank_delivery_header_and_concurrent_trigger_delete(trigger_store, monkeypatch):
+    mgr = acp_triggers._get_trigger_manager()
+    trigger_id, body, sig = _create_ephemeral_github_trigger(mgr)
 
     # Whitespace-only X-GitHub-Delivery falls back to signature hash instead of collapsing blank IDs
     h_blank = mgr._delivery_hash("github", {"x-github-delivery": "   ", "x-hub-signature-256": sig})
@@ -265,8 +270,6 @@ async def test_webhook_handles_concurrent_trigger_delete_and_sqlite_errors(trigg
         assert db.claim_webhook_delivery("deleted-trigger", h_missing, max_per_minute=5).status == "missing"
 
     monkeypatch.setenv("ACP_WEBHOOK_MAX_PER_MINUTE", "10")
-
-    # End-to-end handle_webhook path: concurrent delete (claim.status == "missing") -> trigger_not_found
     real_claim = mgr._db.claim_webhook_delivery
     monkeypatch.setattr(
         mgr._db,
@@ -280,7 +283,13 @@ async def test_webhook_handles_concurrent_trigger_delete_and_sqlite_errors(trigg
     )
     assert res_missing == {"error": "trigger_not_found", "status": "rejected"}
 
-    # End-to-end handle_webhook path: claim sqlite3.OperationalError -> submission_pending
+
+@pytest.mark.asyncio
+async def test_webhook_locked_claim_returns_submission_pending(trigger_store, monkeypatch):
+    mgr = acp_triggers._get_trigger_manager()
+    trigger_id, body, sig = _create_ephemeral_github_trigger(mgr)
+    monkeypatch.setenv("ACP_WEBHOOK_MAX_PER_MINUTE", "10")
+
     def locked_claim(*args, **kwargs):
         raise sqlite3.OperationalError("database is locked")
 
@@ -292,17 +301,27 @@ async def test_webhook_handles_concurrent_trigger_delete_and_sqlite_errors(trigg
     )
     assert res_claim_locked == {"error": "submission_pending", "status": "error"}
 
-    monkeypatch.setattr(mgr._db, "claim_webhook_delivery", real_claim)
 
-    # finish_webhook_delivery sqlite3.OperationalError in finally must not mask submission_failed
-    async def fail_submit(*args, **kwargs):
-        raise RuntimeError("scheduler down")
+@pytest.mark.asyncio
+async def test_webhook_locked_finish_preserves_failed_and_pending_outcomes(trigger_store, monkeypatch):
+    mgr = acp_triggers._get_trigger_manager()
+    trigger_id, body, sig = _create_ephemeral_github_trigger(mgr)
+    monkeypatch.setenv("ACP_WEBHOOK_MAX_PER_MINUTE", "10")
+
+    submit_outcome: list[str] = ["fail"]
+
+    async def scripted_submit(*args, **kwargs):
+        if submit_outcome[0] == "fail":
+            raise RuntimeError("scheduler down")
+        return "task-ok"
 
     def locked_finish(*args, **kwargs):
         raise sqlite3.OperationalError("database is locked")
 
-    monkeypatch.setattr(mgr, "_submit_acp_run", fail_submit)
+    monkeypatch.setattr(mgr, "_submit_acp_run", scripted_submit)
     monkeypatch.setattr(mgr._db, "finish_webhook_delivery", locked_finish)
+
+    # finish_webhook_delivery sqlite3.OperationalError in finally must not mask submission_failed
     res_fail = await mgr.handle_webhook(
         trigger_id,
         body,
@@ -311,10 +330,7 @@ async def test_webhook_handles_concurrent_trigger_delete_and_sqlite_errors(trigg
     assert res_fail == {"error": "submission_failed", "status": "error"}
 
     # On successful submission, locked finish returns submission_pending (HTTP 503) rather than 500
-    async def ok_submit(*args, **kwargs):
-        return "task-ok"
-
-    monkeypatch.setattr(mgr, "_submit_acp_run", ok_submit)
+    submit_outcome[0] = "ok"
     res_pending = await mgr.handle_webhook(
         trigger_id,
         body,
