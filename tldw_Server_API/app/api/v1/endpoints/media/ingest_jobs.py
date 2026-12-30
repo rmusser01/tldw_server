@@ -40,10 +40,10 @@ from tldw_Server_API.app.api.v1.schemas.pagination import OffsetPaginationMeta
 from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_CREATE
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
+from tldw_Server_API.app.core.Ingestion_Media_Processing import staged_upload
 from tldw_Server_API.app.core.Ingestion_Media_Processing.staged_upload import (
     bound_upload_source,
     cleanup_cancelled_upload,
-    upload_staging_directory,
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.job_progress import PDF_SAVE_PROGRESS_PERCENT
 from tldw_Server_API.app.core.Jobs.manager import JobCancellationTooLate, JobManager, MediaUploadConflict
@@ -885,7 +885,7 @@ async def submit_media_ingest_jobs(
             planned_item_id = planned_item_values[0] if single_upload and planned_item_values else None
             try:
                 upload_uuid = uuid4()
-                temp_dir = upload_staging_directory(upload_uuid)
+                temp_dir = staged_upload.upload_staging_directory(upload_uuid)
                 temp_dir.mkdir(mode=0o700)
                 temp_dir_path = str(temp_dir)
                 saved_files, file_errors = await _input_sourcing.save_uploaded_files(

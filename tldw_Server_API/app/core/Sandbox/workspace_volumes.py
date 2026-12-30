@@ -23,6 +23,7 @@ class WorkspaceVolumeBinding:
     state: str
     display_name: str | None = None
     reason_code: str | None = None
+    root_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -59,16 +60,6 @@ class SandboxWorkspaceVolumeService:
             display_name=_optional_text(display_name),
             requested_runtime=runtime,
         )
-        if key:
-            existing = self.store.find_workspace_volume_by_idempotency(
-                user_id=user_key,
-                workspace_id=workspace_key,
-                idempotency_key=key,
-                idempotency_fingerprint=fingerprint,
-            )
-            if existing is not None:
-                return existing
-
         volume = WorkspaceVolume(
             id=f"wsv_{uuid.uuid4().hex}",
             workspace_id=workspace_key,
@@ -90,8 +81,7 @@ class SandboxWorkspaceVolumeService:
             created_at=datetime.now(timezone.utc),
             updated_at=datetime.now(timezone.utc),
         )
-        self.store.put_workspace_volume(volume)
-        return volume
+        return self.store.provision_workspace_volume(volume)
 
     def validate_workspace_volume(
         self,
@@ -118,6 +108,7 @@ class SandboxWorkspaceVolumeService:
             state=volume.state.value,
             display_name=volume.display_name,
             reason_code=_reason_code(volume),
+            root_id=volume.root_id,
         )
 
     def resolve_workspace_volume_mount(
