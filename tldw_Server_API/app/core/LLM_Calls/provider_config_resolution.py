@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import os
+from collections.abc import Callable
 from configparser import ConfigParser
 from dataclasses import dataclass
 from typing import Optional
@@ -175,10 +176,14 @@ def valid_provider_api_key(value: Optional[str]) -> Optional[str]:
     return trimmed
 
 
-def first_env_provider_value(env_keys: tuple[str, ...]) -> Optional[str]:
+def first_env_provider_value(
+    env_keys: tuple[str, ...],
+    *,
+    validator: Callable[[str | None], str | None] = valid_provider_config_value,
+) -> str | None:
     """Return the first non-placeholder value from the requested environment keys."""
     for env_key in env_keys:
-        value = valid_provider_config_value(os.getenv(env_key))
+        value = validator(os.getenv(env_key))
         if value:
             return value
     return None
@@ -186,11 +191,7 @@ def first_env_provider_value(env_keys: tuple[str, ...]) -> Optional[str]:
 
 def _first_env_provider_api_key(env_keys: tuple[str, ...]) -> str | None:
     """Return the first usable API key from the requested environment keys."""
-    for env_key in env_keys:
-        value = valid_provider_api_key(os.getenv(env_key))
-        if value:
-            return value
-    return None
+    return first_env_provider_value(env_keys, validator=valid_provider_api_key)
 
 
 def provider_config_value(
@@ -269,22 +270,23 @@ def resolve_provider_endpoint_url(
 
 
 def valid_provider_model_value(value: str | None) -> str | None:
-    """Return a model config value only when at least one comma-delimited token is valid."""
+    """Return only valid comma-delimited model tokens, or None if none are valid."""
     trimmed = valid_provider_config_value(value)
     if not trimmed:
         return None
-    if not any(valid_provider_config_value(part) for part in trimmed.split(",")):
+    valid_parts = [
+        valid_part
+        for part in trimmed.split(",")
+        if (valid_part := valid_provider_config_value(part))
+    ]
+    if not valid_parts:
         return None
-    return trimmed
+    return ", ".join(valid_parts)
 
 
 def _first_env_provider_model_value(env_keys: tuple[str, ...]) -> str | None:
     """Return the first env model list containing at least one valid model token."""
-    for env_key in env_keys:
-        value = valid_provider_model_value(os.getenv(env_key))
-        if value:
-            return value
-    return None
+    return first_env_provider_value(env_keys, validator=valid_provider_model_value)
 
 
 def resolve_provider_model_value(

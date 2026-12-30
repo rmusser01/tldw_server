@@ -229,9 +229,14 @@ def test_mlx_model_path_env_overrides_config_and_rejects_placeholders(
     parser = configparser.ConfigParser()
     parser["MLX"] = {"mlx_model_path": "config/model"}
 
-    # Env takes precedence over config.txt when valid.
+    # Env takes precedence over config.txt when valid; mixed lists strip placeholder entries.
     monkeypatch.setenv("MLX_MODEL_PATH", "env/model")
     assert resolve_provider_model_value("mlx", parser, "MLX", "mlx_model_path") == "env/model"
+    monkeypatch.setenv("MLX_MODEL_PATH", "mlx-community/Qwen2.5-7B, PLACEHOLDER, , env/model")
+    assert (
+        resolve_provider_model_value("mlx", parser, "MLX", "mlx_model_path")
+        == "mlx-community/Qwen2.5-7B, env/model"
+    )
 
     # Placeholder and empty comma-only env values fall back to config.txt (and never register as configured if empty).
     for invalid_env in ("<YOUR_MODEL>", "PLACEHOLDER", "YOUR_MODEL", " , , "):
@@ -413,8 +418,12 @@ async def test_bounded_daemon_drain_under_anyio_cancel_scope_does_not_busy_spin(
         shield_calls += 1
         return orig_shield(arg)
 
+    completed = False
+
     async def _slow_worker() -> str:
+        nonlocal completed
         await asyncio.sleep(0.05)
+        completed = True
         return "done"
 
     monkeypatch.setattr(bounded_daemon.asyncio, "shield", _counting_shield)
@@ -423,5 +432,6 @@ async def test_bounded_daemon_drain_under_anyio_cancel_scope_does_not_busy_spin(
         with pytest.raises(asyncio.CancelledError):
             await bounded_daemon.await_owned_worker(_slow_worker())
 
-    # With CancelScope(shield=True), draining waits once instead of busy-spinning thousands of times.
-    assert shield_calls <= 4
+    # With CancelScope(shield=True), draining waits for worker completion without busy-spinning.
+    assert completed is True
+    assert 1 <= shield_calls <= 4

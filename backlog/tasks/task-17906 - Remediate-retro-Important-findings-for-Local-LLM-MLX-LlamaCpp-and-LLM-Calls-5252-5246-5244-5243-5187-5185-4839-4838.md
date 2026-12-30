@@ -34,6 +34,7 @@ Remediate 17 live retroactive code-review Important findings across 8 Local LLM,
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Pre-push review (825ab645) fixed all 3 Important + 3 Minor items: anthropic_messages.py:806 nullable-usage break guard, provider_config_resolution.py + service_capabilities.py empty-comma-token and PLACEHOLDER parity, llamacpp_config_service.py NUL-byte ValueError + probe finally cleanup, llamacpp_supervisor_service.py snapshot cleanup + redundant update removal, strengthened regression tests (131/131 pytest passed).
+Neon review fixes: parameterized first_env_provider_value with validator so _first_env_provider_api_key and _first_env_provider_model_value delegate without extra os.getenv reads (env_read_ratchet <=2), filtered placeholder tokens from mixed comma-delimited lists in valid_provider_model_value (+test), moved Path(candidate).expanduser() inside _resolve_for_compare guard, closed unstarted stdout/stderr pipes in _probe_binary finally, asserted worker completion in AnyIO drain test. Verified 9 passed, env_read_ratchet, guard=0, ruff=0, TQT=None.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

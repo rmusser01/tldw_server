@@ -416,9 +416,13 @@ def _probe_binary(path: Path, flag: str, deadline: float, warnings: list[str]) -
         daemon=True,
     )
     timed_out = False
+    started_out = False
+    started_err = False
     try:
         t_out.start()
+        started_out = True
         t_err.start()
+        started_err = True
         try:
             proc.wait(timeout=max(0.01, deadline - time.monotonic()))
         except subprocess.TimeoutExpired:
@@ -448,6 +452,10 @@ def _probe_binary(path: Path, flag: str, deadline: float, warnings: list[str]) -
             for reader in (t_out, t_err):
                 if reader.is_alive():
                     reader.join(timeout=0.2)
+        if not started_out and proc.stdout is not None:
+            proc.stdout.close()
+        if not started_err and proc.stderr is not None:
+            proc.stderr.close()
 
     stdout_text = b"".join(stdout_chunks).decode("utf-8", errors="replace").strip()
     stderr_text = b"".join(stderr_chunks).decode("utf-8", errors="replace").strip()
@@ -547,7 +555,7 @@ def _matches_saved_or_active_executable(path: Path, llm_manager: Any | None) -> 
     if active_executable:
         candidates.append(str(active_executable))
 
-    return any(requested == _resolve_for_compare(Path(candidate).expanduser()) for candidate in candidates)
+    return any(requested == _resolve_for_compare(Path(candidate)) for candidate in candidates)
 
 
 def _resolve_for_compare(path: Path) -> str | None:
