@@ -12,6 +12,8 @@ Shared fixtures for Resource_Governance tests.
 import os
 import pytest
 
+from tldw_Server_API.tests.helpers.pg_env import url_host
+
 # Re-export AuthNZ Postgres fixtures so Resource_Governance tests that rely on
 # database-backed policy/admin helpers can use the same infrastructure as the
 # AuthNZ suites.
@@ -35,7 +37,7 @@ def rg_test_purge_env(monkeypatch):
         user = os.getenv("TEST_DB_USER") or os.getenv("POSTGRES_USER", "tldw_user")
         pwd = os.getenv("TEST_DB_PASSWORD") or os.getenv("POSTGRES_PASSWORD", "TestPassword123!")
         db = os.getenv("TEST_DB_NAME") or os.getenv("POSTGRES_DB", "tldw_test")
-        dsn = f"postgresql://{user}:{pwd}@{host}:{port}/{db}"
+        dsn = f"postgresql://{user}:{pwd}@{url_host(host)}:{port}/{db}"
         monkeypatch.setenv("TEST_DATABASE_URL", dsn)
 
 

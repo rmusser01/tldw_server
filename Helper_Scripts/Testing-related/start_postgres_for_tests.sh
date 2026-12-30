@@ -20,12 +20,19 @@ docker run -d --name "${CONTAINER_NAME}" \
   postgres:18
 
 echo "Waiting for Postgres to become ready..."
-for i in {1..30}; do
-  if docker exec "${CONTAINER_NAME}" pg_isready -U "${PG_USER}" >/dev/null 2>&1; then
+ready=
+for i in {1..60}; do
+  # Over TCP: on first start the image runs a temporary server that listens on its socket only.
+  if docker exec "${CONTAINER_NAME}" pg_isready -h 127.0.0.1 -U "${PG_USER}" >/dev/null 2>&1; then
+    ready=1
     break
   fi
   sleep 1
 done
+if [ -z "${ready}" ]; then
+  echo "Error: Postgres did not become ready in time; see: docker logs ${CONTAINER_NAME}" >&2
+  exit 1
+fi
 
 echo "Postgres ready. Example env to run tests:"
 echo "  export TEST_DATABASE_URL=postgresql://${PG_USER}:${PG_PASSWORD}@localhost:${PG_PORT}/${PG_DB}"
