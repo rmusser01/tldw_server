@@ -456,24 +456,19 @@ class MFAService:
         Returns:
             Dictionary with MFA status information
         """
-        if not self._initialized:
-            await self.initialize()
-
         try:
-            repo = self._get_repo()
-            row = await repo.get_mfa_status_row(user_id)
-
-            if row:
-                enabled_raw = row.get("two_factor_enabled")
-                has_secret_raw = row.get("has_secret")
-                has_backup_raw = row.get("has_backup_codes")
-                enabled = bool(enabled_raw)
-                return {
-                    "enabled": enabled,
-                    "has_secret": bool(has_secret_raw),
-                    "has_backup_codes": bool(has_backup_raw),
-                    "method": "totp" if enabled else None,
-                }
+            if not self._initialized:
+                await self.initialize()
+            row = await self._get_repo().get_mfa_status_row(user_id)
+            if not row or row.get("two_factor_enabled") not in (0, 1):
+                raise DatabaseError("MFA status unavailable")
+            enabled = bool(row["two_factor_enabled"])
+            return {
+                "enabled": enabled,
+                "has_secret": bool(row.get("has_secret")),
+                "has_backup_codes": bool(row.get("has_backup_codes")),
+                "method": "totp" if enabled else None,
+            }
 
         except DatabaseError:
             logger.error("Failed to get MFA status")
@@ -485,13 +480,9 @@ class MFAService:
             )
             if strict:
                 raise DatabaseError("Failed to get MFA status") from None
-            # This method is used for read-only status introspection. On
-            # unexpected failures we intentionally fall back to a "MFA
-            # disabled" snapshot instead of propagating the error, so that
-            # dashboard/profile views are not blocked by transient MFA
-            # backend issues.
 
         return {
+            "available": False,
             "enabled": False,
             "has_secret": False,
             "has_backup_codes": False,

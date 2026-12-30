@@ -154,6 +154,7 @@ class AdminMfaRequirementResponse(BaseModel):
 
     user_id: int
     require_mfa: bool
+    mfa_required: bool = Field(description="Sign-in requires MFA through enrollment or admin policy")
     message: str
 
     model_config = ConfigDict(from_attributes=True)

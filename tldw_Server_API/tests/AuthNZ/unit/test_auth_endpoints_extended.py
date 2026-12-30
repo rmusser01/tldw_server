@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import time
@@ -969,6 +970,8 @@ async def test_login_returns_mfa_challenge_when_enabled(monkeypatch):
     import tldw_Server_API.app.api.v1.endpoints.auth as auth
 
     class _StubMFA:
+        def supports_backend(self):
+            return True
         async def get_user_mfa_status(self, user_id: int, *, strict: bool = False):
             return {"enabled": True}
 
@@ -1082,7 +1085,9 @@ class _MFALoginSessionManager:
 
     async def create_session(self, **kwargs):
         self.created_calls.append(kwargs)
-        return {"session_id": 56}
+        access, refresh = kwargs["token_factory"](56)
+        await self.update_session_tokens(session_id=56, access_token=access, refresh_token=refresh)
+        return {"session_id": 56, "access_token": access, "refresh_token": refresh}
 
     @asynccontextmanager
     async def revoke_on_failure(self, session_id, user_id):
@@ -1236,7 +1241,7 @@ async def test_mfa_login_completes_tokens(monkeypatch, legacy_payload):
 
 
 @pytest.mark.asyncio
-async def test_mfa_login_guards_the_placeholder_session_against_a_failed_token_update(monkeypatch):
+async def test_mfa_login_requires_a_new_challenge_after_failed_publication(monkeypatch):
     auth = _patch_mfa_login(monkeypatch)
     session_manager = _MFALoginSessionManager()
     token = "mfa-session-token"
@@ -1250,7 +1255,11 @@ async def test_mfa_login_guards_the_placeholder_session_against_a_failed_token_u
     with pytest.raises(auth.HTTPException) as exc:
         await _submit_mfa_login(auth, session_manager, _MFALoginLimiter(), token)
     assert exc.value.status_code == 500
-    assert session_manager.revoked == [(56, 5)]
+    assert not session_manager.revoked
+    with pytest.raises(auth.HTTPException) as retry:
+        await _submit_mfa_login(auth, session_manager, _MFALoginLimiter(), token)
+    assert retry.value.status_code == 400
+    assert len(session_manager.created_calls) == 1
 
 
 @pytest.mark.asyncio
@@ -1261,18 +1270,33 @@ async def test_mfa_login_is_single_use(monkeypatch):
     payload = json.dumps({"user_id": 5})
     session_manager.ephemeral[auth._mfa_login_cache_key(token)] = payload
 
+    barrier = asyncio.Barrier(2)
+
     async def _read_before_either_consumed(key: str):
+        await asyncio.wait_for(barrier.wait(), timeout=5)
         return payload
 
-    # Two submits that both read the challenge before either consumed it.
     session_manager.get_ephemeral_value = _read_before_either_consumed
+    results = await asyncio.gather(
+        *(_submit_mfa_login(auth, session_manager, _MFALoginLimiter(), token) for _ in range(2)),
+        return_exceptions=True,
+    )
+    assert [r.status_code for r in results if isinstance(r, auth.HTTPException)] == [400]
+    assert [r.access_token for r in results if not isinstance(r, BaseException)] == ["ACCESS"]
+    assert len(session_manager.created_calls) == 1
 
-    first = await _submit_mfa_login(auth, session_manager, _MFALoginLimiter(), token)
-    assert first.access_token == "ACCESS"
+
+@pytest.mark.asyncio
+async def test_mfa_login_answers_503_when_the_mfa_status_cannot_be_read(monkeypatch):
+    auth = _patch_mfa_login(monkeypatch, status_error=RuntimeError("mfa store down"))
+    session_manager = _MFALoginSessionManager()
+    token = "mfa-session-token"
+    session_manager.ephemeral[auth._mfa_login_cache_key(token)] = json.dumps({"user_id": 5})
+
     with pytest.raises(auth.HTTPException) as exc:
         await _submit_mfa_login(auth, session_manager, _MFALoginLimiter(), token)
-    assert exc.value.status_code == 400
-    assert len(session_manager.created_calls) == 1
+    assert exc.value.status_code == 503
+    assert not session_manager.created_calls
 
 
 @pytest.mark.asyncio

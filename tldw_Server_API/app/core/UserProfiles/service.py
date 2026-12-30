@@ -839,7 +839,7 @@ class UserProfileService:
             logger.debug("BYOK metadata unavailable for user {}: {}", user_id, exc)
 
         return {
-            "mfa_enabled": bool(mfa_status.get("enabled", False)),
+            "mfa_enabled": mfa_status.get("enabled") if mfa_status.get("available", True) else None,
             "active_sessions": len(sessions),
             "api_keys": [
                 {

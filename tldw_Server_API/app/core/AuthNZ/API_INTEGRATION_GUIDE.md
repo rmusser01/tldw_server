@@ -342,7 +342,29 @@ export const useAuth = () => {
 
 ## MFA Integration
 
-With MFA on, `POST /api/v1/auth/login` and the SSO callback (`GET /api/v1/auth/federation/{provider_slug}/callback`) both answer `202` with a `session_token`; send it with the code to `POST /api/v1/auth/mfa/login` to get the tokens.
+With MFA on, `POST /api/v1/auth/login` and the SSO callback (`GET /api/v1/auth/federation/{provider_slug}/callback`) both answer `202` with a short-lived `session_token`; send it with the code to `POST /api/v1/auth/mfa/login` to get the tokens.
+
+In multi-user mode on SQLite or PostgreSQL, submit the password as form data.
+A 200 response contains tokens. A 202 response contains a short-lived
+`session_token`. If it includes `enrollment`, display the QR code and backup
+codes once and ask for the first authenticator code. Keep this data out of logs.
+For an enrolled account, ask for an authenticator or unused backup code.
+
+Send the challenge and code to `POST /auth/mfa/login`. A wrong code leaves
+the challenge usable until expiration, subject to the account's attempt limit.
+A successful check consumes it once. Start again with the password if the
+challenge expired, another request already used it, or session storage failed.
+An MFA status outage returns 503. Retry later. The profile reports
+`security.mfa_enabled` as null while the status is unknown.
+
+The admin response distinguishes the stored `require_mfa` flag from
+`mfa_required`, which also reflects enrollment. Clearing the flag leaves
+existing factors in place. Email links cannot enroll a required account.
+Use password sign-in to complete setup.
+
+A pending challenge uses no live session slot. Session creation, signing,
+token storage and any cap eviction commit together. Redis and sign-in alerts
+see only committed sessions. A failed transaction leaves prior sessions intact.
 
 ### Setting Up MFA
 
@@ -904,11 +926,13 @@ def test_complete_auth_flow():
     assert logout_response.status_code == 200
 
     # 6. Login with MFA
-    login_mfa_response = await auth_client.post("/auth/login", json={
-        "username": "testuser",
-        "password": "TestPass123!",
-        "mfa_token": totp.now()
-    })
+    challenge = await auth_client.post(
+        "/auth/login", data={"username": "testuser", "password": "TestPass123!"}
+    )
+    assert challenge.status_code == 202
+    login_mfa_response = await auth_client.post(
+        "/auth/mfa/login", json={"session_token": challenge.json()["session_token"], "mfa_token": totp.now()}
+    )
     assert login_mfa_response.status_code == 200
 
 @pytest.mark.asyncio

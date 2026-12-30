@@ -442,7 +442,12 @@ def _get_mfa_login_ttl_seconds() -> int:
 async def _mfa_enabled_or_503(user_id: int) -> bool:
     """Whether the user has MFA on; a read that fails refuses the sign-in instead of skipping the second factor."""
     try:
-        return bool((await _get_mfa_service().get_user_mfa_status(user_id, strict=True))["enabled"])
+        if not await _is_mfa_backend_supported():
+            raise DatabaseError("MFA backend unavailable")
+        decision = (await _get_mfa_service().get_user_mfa_status(user_id, strict=True))["enabled"]
+        if not isinstance(decision, bool):
+            raise DatabaseError("Unknown MFA status")
+        return decision
     except Exception as exc:
         logger.error("Sign-in: the MFA status of user {} could not be read ({})", user_id, type(exc).__name__)
         raise HTTPException(
@@ -562,6 +567,44 @@ async def _safe_audit_log_login_event(
         )
 
 
+async def _create_signed_session(
+    request: Request,
+    user: Mapping[str, Any],
+    jwt_service: JWTService,
+    session_manager: SessionManager,
+    settings: Settings,
+    credential_checked_at: int | None = None,
+) -> tuple[int, str, str]:
+    """Resolve claims before taking the session write lock. Only local signing runs under it."""
+    user_id = int(user["id"])
+    username = str(user.get("username") or "")
+    if settings.AUTH_MODE == "multi_user":
+        await _ensure_user_org_membership(user_id, user.get("username"))
+    scope = await _build_scope_claims(user_id)
+
+    def sign(session_id: int) -> tuple[str, str]:
+        claims = {**scope, "session_id": session_id}
+        access = jwt_service.create_access_token(
+            user_id=user_id,
+            username=username,
+            role=str(user.get("role") or settings.DEFAULT_USER_ROLE),
+            additional_claims=claims,
+        )
+        refresh = jwt_service.create_refresh_token(user_id=user_id, username=username, additional_claims=claims)
+        return access, refresh
+
+    session = await session_manager.create_session(
+        user_id=user_id,
+        token_factory=sign,
+        ip_address=_auth_request_client_ip(request),
+        user_agent=request.headers.get("User-Agent", "Unknown"),
+        device_id=request_device_id(request),
+        alert_new_sign_in=True,
+        credential_checked_at=credential_checked_at,
+    )
+    return int(session["session_id"]), session["access_token"], session["refresh_token"]
+
+
 async def _issue_multi_user_tokens(
     *,
     request: Request,
@@ -578,43 +621,10 @@ async def _issue_multi_user_tokens(
     client_ip = _auth_request_client_ip(request)
     user_agent = request.headers.get("User-Agent", "Unknown")
 
-    temp_access = f"temp_access_{secrets.token_urlsafe(16)}"
-    temp_refresh = f"temp_refresh_{secrets.token_urlsafe(16)}"
-    temp_session_info = await session_manager.create_session(
-        user_id=user_id,
-        access_token=temp_access,
-        refresh_token=temp_refresh,
-        ip_address=client_ip,
-        user_agent=user_agent,
-        device_id=request_device_id(request),
-        alert_new_sign_in=True,
-        credential_checked_at=credential_checked_at,
+    session_id, access_token, refresh_token = await _create_signed_session(
+        request, user, jwt_service, session_manager, settings, credential_checked_at
     )
-    session_id = int(temp_session_info["session_id"])
-
     async with session_manager.revoke_on_failure(session_id, user_id):
-        if settings.AUTH_MODE == "multi_user":
-            await _ensure_user_org_membership(user_id, user.get("username"))
-
-        scope_claims = await _build_scope_claims(user_id)
-        add_claims = dict(scope_claims)
-        add_claims["session_id"] = session_id
-        access_token = jwt_service.create_access_token(
-            user_id=user_id,
-            username=username,
-            role=str(user.get("role") or settings.DEFAULT_USER_ROLE),
-            additional_claims=add_claims,
-        )
-        refresh_token = jwt_service.create_refresh_token(
-            user_id=user_id,
-            username=username,
-            additional_claims=add_claims,
-        )
-        await session_manager.update_session_tokens(
-            session_id=session_id,
-            access_token=access_token,
-            refresh_token=refresh_token,
-        )
         await _auth_service.update_user_last_login(db, user_id)
     await _safe_audit_log_login_event(
         user_id=user_id,
@@ -2108,52 +2118,9 @@ async def login(
                 _finalize_login_diag(request, response)
             return challenge
         else:
-            # For multi-user mode, create a temporary session first
-            # Use unique placeholders to avoid duplicate token hash constraints
-            temp_access = f"temp_access_{secrets.token_urlsafe(16)}"
-            temp_refresh = f"temp_refresh_{secrets.token_urlsafe(16)}"
-            temp_session_info = await session_manager.create_session(
-                user_id=user['id'],
-                access_token=temp_access,  # Will update with actual token
-                refresh_token=temp_refresh,  # Will update with actual token
-                ip_address=client_ip,
-                user_agent=user_agent,
-                device_id=request_device_id(request),
-                alert_new_sign_in=True,
-                credential_checked_at=credential_checked_at,
+            _, access_token, refresh_token = await _create_signed_session(
+                request, user, jwt_service, session_manager, settings, credential_checked_at
             )
-
-            session_id = temp_session_info['session_id']
-
-            # Ensure org membership before issuing tokens (so claims include org_id)
-            async with session_manager.revoke_on_failure(session_id, int(user["id"])):
-                if settings.AUTH_MODE == "multi_user":
-                    await _ensure_user_org_membership(int(user["id"]), user.get("username"))
-
-                # Create JWT tokens with session_id
-                scope_claims = await _build_scope_claims(int(user["id"]))
-                add_claims = dict(scope_claims)
-                add_claims["session_id"] = session_id
-                access_token = jwt_service.create_access_token(
-                    user_id=user['id'],
-                    username=user['username'],
-                    role=user['role'],
-                    additional_claims=add_claims
-                )
-
-                refresh_token = jwt_service.create_refresh_token(
-                    user_id=user['id'],
-                    username=user['username'],
-                    additional_claims=add_claims
-                )
-
-                # Update session with actual tokens
-                await session_manager.update_session_tokens(
-                    session_id=session_id,
-                    access_token=access_token,
-                    refresh_token=refresh_token
-                )
-
 
         # Update last login time
         await _auth_service.update_user_last_login(db, int(user['id']), datetime.utcnow())
@@ -3608,47 +3575,13 @@ async def verify_magic_link(
     except _AUTH_NONCRITICAL_EXCEPTIONS as exc:
         logger.debug("Magic link verification: failed to mark user verified: {}", exc)
 
-    if settings.AUTH_MODE == "multi_user":
-        await _ensure_user_org_membership(int(user["id"]), user.get("username"))
-
-    # Create a session and issue tokens (similar to login flow)
-    user_agent = request.headers.get("User-Agent", "Unknown")
-    temp_access = f"temp_access_{secrets.token_urlsafe(16)}"
-    temp_refresh = f"temp_refresh_{secrets.token_urlsafe(16)}"
-    temp_session_info = await session_manager.create_session(
-        user_id=user["id"],
-        access_token=temp_access,
-        refresh_token=temp_refresh,
-        ip_address=_auth_request_client_ip(request),
-        user_agent=user_agent,
-        device_id=request_device_id(request),
-        alert_new_sign_in=True,
+    session_id, access_token, refresh_token = await _create_signed_session(
+        request, user, jwt_service, session_manager, settings
     )
-    session_id = temp_session_info["session_id"]
-
     async with session_manager.revoke_on_failure(session_id, int(user["id"])):
         # A take-back that committed since the check above moved the email; this session is revoked.
         if not await magic_link_email_current(int(user["id"]), payload):
             raise HTTPException(status_code=400, detail="Invalid magic link token")
-        scope_claims = await _build_scope_claims(int(user["id"]))
-        add_claims = dict(scope_claims)
-        add_claims["session_id"] = session_id
-        access_token = jwt_service.create_access_token(
-            user_id=user["id"],
-            username=user["username"],
-            role=user["role"],
-            additional_claims=add_claims,
-        )
-        refresh_token = jwt_service.create_refresh_token(
-            user_id=user["id"],
-            username=user["username"],
-            additional_claims=add_claims,
-        )
-        await session_manager.update_session_tokens(
-            session_id=session_id,
-            access_token=access_token,
-            refresh_token=refresh_token,
-        )
         await _auth_service.update_user_last_login(db, int(user["id"]), datetime.utcnow())
 
     return TokenResponse(
@@ -4117,7 +4050,7 @@ async def mfa_login(
 
         # Single use: the atomic consume lets one completion through. A wrong code
         # (rejected above) leaves the challenge usable until it expires.
-        if not await session_manager.consume_ephemeral_value(cache_key):
+        if await session_manager.consume_ephemeral_value(cache_key) != payload_raw:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="MFA session expired or invalid",
@@ -4163,7 +4096,7 @@ async def mfa_login(
         log_histogram("auth_login_duration", time.perf_counter() - start_time)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to complete MFA login",
+            detail="Failed to complete MFA login. Start sign-in again.",
         ) from e
 
 

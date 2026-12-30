@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -133,6 +135,7 @@ class AuthnzSessionsRepo:
         refresh_jti: str | None,
         max_live_sessions: int,
         credential_checked_at: int | None = None,
+        finalize: Callable[[Any, int], Awaitable[None]] | None = None,
     ) -> tuple[int, list[dict[str, Any]]]:
         """
         Insert a session, first revoking live sessions so at most ``max_live_sessions`` remain.
@@ -255,6 +258,9 @@ class AuthnzSessionsRepo:
                     access_jti=access_jti,
                     refresh_jti=refresh_jti,
                 )
+                # The ID is part of both JWTs. Bind them before committing the row or any eviction.
+                if finalize is not None:
+                    await finalize(conn, new_id)
                 return new_id, evicted
         except AccountSecurityLockedError:
             raise  # a refusal, not a persistence failure
@@ -1227,6 +1233,7 @@ class AuthnzSessionsRepo:
         refresh_expires_at: datetime | None,
         encrypted_access_token: str,
         encrypted_refresh_token: str,
+        conn: Any | None = None,
     ) -> int | None:
         """
         Update a newly created session with finalized token hashes and encrypted tokens.
@@ -1237,7 +1244,8 @@ class AuthnzSessionsRepo:
         update is then a no-op, so a cap-evicted row is never given real tokens).
         """
         try:
-            async with self.db_pool.transaction() as conn:
+            transaction = self.db_pool.transaction() if conn is None else nullcontext(conn)
+            async with transaction as conn:
                 session_row: Any | None = None
 
                 if self._is_postgres_backend():

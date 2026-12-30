@@ -9,7 +9,7 @@ import pytest
 from jose import jwt as jose_jwt
 
 from tldw_Server_API.app.core.AuthNZ import identity_write_limits
-from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+from tldw_Server_API.app.core.AuthNZ.database import get_db_pool, reset_db_pool
 from tldw_Server_API.app.core.AuthNZ.jwt_service import get_jwt_service
 from tldw_Server_API.app.core.AuthNZ.repos.mfa_repo import AuthnzMfaRepo, MFAAlreadySetError
 from tldw_Server_API.app.core.AuthNZ.repos.sessions_repo import AuthnzSessionsRepo
@@ -66,15 +66,17 @@ async def test_wrong_mfa_codes_count_across_the_link_and_mfa_login(two_user_clie
     assert await pool.fetchval("SELECT count(*) FROM token_blacklist WHERE jti = ?", jti) == 0
 
 
-async def _require_mfa(ctx, user_id: int) -> None:
+async def _require_mfa(ctx, user_id: int, *, required: bool = True) -> None:
     """Flag ``user_id`` through the admin route, signed in as bob, whom this makes an admin."""
     await AuthnzUsersRepo(await get_db_pool()).assign_role_if_missing(user_id=ctx.bob_id, role_name="admin")
     r = ctx.client.post(
         f"/api/v1/admin/users/{user_id}/mfa/require",
-        json={"require_mfa": True, "reason": "team security policy", "admin_password": ctx.password},
+        json={"require_mfa": required, "reason": "team security policy", "admin_password": ctx.password},
         headers=bearer(login(ctx.client, "bob", ctx.password)),
     )
     assert r.status_code == 200, r.text
+    assert r.json()["require_mfa"] is required
+    assert r.json()["mfa_required"] is True
 
 
 def _sign_in(ctx):
@@ -190,3 +192,58 @@ async def test_a_link_to_an_account_that_must_enrol_is_refused_unspent(two_user_
     jti = jose_jwt.get_unverified_claims(link)["jti"]
     pool = await get_db_pool()
     assert await pool.fetchval("SELECT count(*) FROM token_blacklist WHERE jti = ?", jti) == 0
+@pytest.mark.parametrize("state", ["missing", "unknown", "probe"])
+async def test_inconclusive_mfa_state_is_unavailable(two_user_client, monkeypatch, state):
+    from tldw_Server_API.app.core.AuthNZ.mfa_service import MFAService, get_mfa_service
+
+    async def incomplete(self, user_id):
+        return None if state == "missing" else {"two_factor_enabled": None}
+
+    def unavailable(self):
+        raise OSError("fixture failure")
+
+    ctx = two_user_client
+    repo = AuthnzSessionsRepo(await get_db_pool())
+    before = await repo.get_active_sessions_for_user(ctx.alice_id)
+    if state == "probe":
+        monkeypatch.setattr(MFAService, "supports_backend", unavailable)
+    else:
+        monkeypatch.setattr(AuthnzMfaRepo, "get_mfa_status_row", incomplete)
+        status = await get_mfa_service().get_user_mfa_status(ctx.alice_id)
+        assert status["available"] is False
+    response = _sign_in(ctx)
+    assert (response.status_code, response.json()) == (503, {"detail": "Sign-in is temporarily unavailable"})
+    assert await AuthnzSessionsRepo(await get_db_pool()).get_active_sessions_for_user(ctx.alice_id) == before
+
+
+async def test_removing_admin_requirement_keeps_enrolled_factor_after_restart(two_user_client):
+    ctx = two_user_client
+    await _require_mfa(ctx, ctx.alice_id)
+    await reset_db_pool()
+    challenge = _sign_in(ctx).json()
+    secret = challenge["enrollment"]["secret"]
+    assert _complete(ctx, challenge["session_token"], pyotp.TOTP(secret).now()).status_code == 200
+    await _require_mfa(ctx, ctx.alice_id, required=False)
+    await reset_db_pool()
+    response = _sign_in(ctx)
+    assert response.status_code == 202
+    assert not response.json().get("enrollment")
+
+
+async def test_profile_reports_unknown_when_mfa_is_unavailable(two_user_client, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.api.v1.schemas.user_profile_schemas import UserProfileSecurity
+    from tldw_Server_API.app.core.UserProfiles.service import UserProfileService
+
+    async def unavailable(self, user_id):
+        raise OSError("fixture failure")
+
+    monkeypatch.setattr(AuthnzMfaRepo, "get_mfa_status_row", unavailable)
+    sessions, keys = AsyncMock(), AsyncMock()
+    sessions.get_user_sessions.return_value = []
+    keys.list_user_keys.return_value = []
+    security = await UserProfileService(await get_db_pool()).build_security(
+        user_id=two_user_client.alice_id, session_manager=sessions, api_key_manager=keys
+    )
+    assert UserProfileSecurity.model_validate(security).mfa_enabled is None
