@@ -16,6 +16,7 @@ from fastapi import FastAPI
 
 from tldw_Server_API.app.api.v1.endpoints.evaluations import evaluations_unified as routes
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
+from tldw_Server_API.app.core.Evaluations import unified_evaluation_service
 from tldw_Server_API.app.core.Evaluations import user_rate_limiter as admission
 from tldw_Server_API.app.core.Evaluations.user_rate_limiter import RateLimitConfig, UserRateLimiter, UserTier
 
@@ -187,7 +188,7 @@ async def test_mounted_admission_reports_effective_source_and_honors_daily_cap(
     service = AsyncMock()
     service.evaluate_propositions.return_value = {"evaluation_id": "score", "results": {}}
     monkeypatch.setattr(
-        routes._unified_evaluation_service, "get_unified_evaluation_service_for_user", lambda uid: service
+        unified_evaluation_service, "get_unified_evaluation_service_for_user", lambda uid: service
     )
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         data = {"extracted": ["a test claim"], "reference": ["a test claim"], "method": "jaccard"}

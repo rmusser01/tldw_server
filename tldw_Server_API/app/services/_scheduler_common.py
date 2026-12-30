@@ -8,10 +8,10 @@ shared TTL cache for that directory enumeration.
 
 from __future__ import annotations
 
+import time
 from contextvars import ContextVar
 from pathlib import Path
 from stat import S_ISDIR
-import time
 
 _ENUMERATE_TTL_SECONDS = 60.0
 _enumeration_cache: dict[str, tuple[float, list[int]]] = {}

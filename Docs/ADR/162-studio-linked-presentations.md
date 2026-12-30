@@ -10,7 +10,7 @@
 
 **Related task** TASK-12464.16.7 and Chatbook TASK-1602.16.7
 
-**Related plan** [Studio file exchange](../API/sync-v2.md#research-studio-files)
+**Related plan** [Studio file exchange](https://github.com/rmusser01/tldw_server/blob/dev/Docs/API/sync-v2.md#research-studio-files)
 
 ## Decision
 

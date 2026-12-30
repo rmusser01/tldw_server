@@ -1,4 +1,5 @@
 import React from "react"
+import { MemoryRouter } from "react-router-dom"
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { CollectionsPlaygroundPage } from "../../index"
@@ -101,7 +102,7 @@ function switchTab(name: string) {
   fireEvent.click(screen.getByRole("tab", { name }))
 }
 function mountImport() {
-  const page = render(<CollectionsPlaygroundPage />)
+  const page = render(<CollectionsPlaygroundPage />, { wrapper: MemoryRouter })
   switchTab("Import/Export")
   return page
 }

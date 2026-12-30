@@ -323,6 +323,20 @@ def prepare_voice_sample(input_path, output_path, target_sr=24000):
     return len(audio) / target_sr  # Return duration
 ```
 
+### Reference conversion
+
+The shared reference processor accepts base64 text or decoded audio bytes. It
+validates duration and optional quality on the decoded waveform before
+resampling. A compatible mono 16-bit PCM WAV can pass through unchanged.
+When conversion is enabled, a missing converter, a failed command or an
+invalid output WAV is a preparation error. The adapter stops before synthesis.
+Only disable conversion when the caller supplies compatible input.
+
+VibeVoice checks the full reference against the 3–30 second input range
+before keeping up to 10 seconds at 24 kHz. Async callers perform validation
+and conversion on a worker thread. Restart the worker after changing codecs
+so it discovers the new tools.
+
 ### Quality Validation
 
 ```python

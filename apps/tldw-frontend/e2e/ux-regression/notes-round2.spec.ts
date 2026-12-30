@@ -43,7 +43,7 @@ test.describe("Notes round 2", () => {
     await expect(editor).toHaveValue(body)
     await authedPage.getByTestId("notes-input-mode-wysiwyg").click()
 
-    await expect(authedPage.getByText(/This note stays in Markdown/)).toBeVisible()
+    await expect(authedPage.locator("#tldw-portal-root").getByText(/This note stays in Markdown/)).toBeVisible()
     await expect(authedPage.getByTestId("notes-wysiwyg-editor")).toHaveCount(0)
     await editor.click()
     await editor.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(el.value.length, el.value.length))
@@ -123,8 +123,8 @@ test.describe("Notes round 2", () => {
     await warmBackendOnce(createSeedApi(request))
 
     await authedPage.goto("/chat")
-    await authedPage.getByRole("button", { name: "Open Notes Dock" }).first().click()
-    const dock = authedPage.getByRole("dialog", { name: "Notes Dock" })
+    await authedPage.getByRole("button", { name: "Quick note", exact: true }).click()
+    const dock = authedPage.getByRole("dialog", { name: "Quick note", exact: true })
     await dock.getByRole("button", { name: "New note" }).click()
     await dock.getByRole("textbox", { name: "Note title" }).fill(generateTestId("uxr-r2-dock"))
     const body = dock.getByPlaceholder("Jot down notes, ideas, or observations...")

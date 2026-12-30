@@ -1,8 +1,8 @@
 # Workspace Tool Profile Binding
 
-**Status:** Draft for owner review. No runtime activation.
+**Status:** Architecture accepted 2026-12-15; implementation details subject to review. No runtime activation.
 **Tracking:** TASK-13246, [#1922](https://github.com/rmusser01/tldw_server/issues/1922), and [#2950](https://github.com/rmusser01/tldw_server/issues/2950).
-**ADR check:** ADR required: yes. [Proposed ADR-121](../ADR/121-workspace-tool-profile-admission.md) records the new authority, persistence, and revocation boundary.
+**ADR check:** ADR required: yes. [Accepted ADR-121](../ADR/121-workspace-tool-profile-admission.md) records the new authority, persistence, and revocation boundary.
 
 ## Reference Behavior
 
@@ -53,4 +53,4 @@ Do not activate persisted bindings in a mixed-version fleet that can execute Wor
 | Live changes | Move and move-back during a turn without approval, stale interactive approval, bind/clear during an in-flight turn, lost authority, disable/re-enable, re-scope/re-scope back, profile deletion/recreation, and temporary lookup failure/recovery. Preserved Persona identity and receipt history never restore stale authority. |
 | Compatibility | Old-client wire guard, unbound/global and standalone behavior, null assistant/default behavior, no remote profile import, and stable redacted errors. Run affected Workspace, Chat, Persona, MCP Hub resolver/approval, Docs, and touched-code Bandit checks. Record comparable server and Chatbook cases rather than equating their IDs. |
 
-Before runtime work, approve or revise the proposed owner-controlled personal binding, live edits within the baseline, sticky revocation, and first dispatch scope. Then specify the exact route, revision model, gates, migration, and tests in the implementation plan. TASK-13248 starts after a usable binding exists. TASK-13247 still needs a deliberate normal/RAG startup and retrieval review, with no silent plain-chat fallback when the selected Persona is unavailable.
+Before runtime activation, satisfy the [production recovery requirements](2026-12-10-conversation-tool-preference-reader.md#production-recovery-requirements) and specify the exact route, revision model, gates, migration, and tests in the implementation plan. TASK-13248 starts after a usable binding exists. TASK-13247 still needs a deliberate normal/RAG startup and retrieval review, with no silent plain-chat fallback when the selected Persona is unavailable.

@@ -558,7 +558,7 @@ def process_dictionary_entries(
                 finally:
                     entry.max_replacements = original_max
                 if count > 0:
-                    over_budget = bool(token_budget) and count_tokens(new_text) > token_budget
+                    over_budget = token_budget is not None and token_budget != 0 and count_tokens(new_text) > token_budget
                     if not (over_budget and reject_over_budget):
                         if accept_replacement is not None and not accept_replacement(entry, count):
                             continue
@@ -1128,8 +1128,8 @@ class ChatDictionaryService:
                 name=name,
                 description=description,
                 category=category,
-                tags=tags,
-                included_dictionary_ids=included_dictionary_ids,
+                tags=[] if tags is None else tags,
+                included_dictionary_ids=[] if included_dictionary_ids is None else included_dictionary_ids,
                 default_token_budget=default_token_budget,
             )
         except ValueError as exc:

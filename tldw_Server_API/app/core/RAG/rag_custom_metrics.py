@@ -26,10 +26,10 @@ except Exception:
     _RAG_METRICS_EMBEDDINGS_AVAILABLE = False
     async def _embeddings_unavailable(*args, **kwargs):
         raise RuntimeError("Embeddings backend unavailable; install required dependencies")
-    create_embeddings_batch_async = _embeddings_unavailable  # type: ignore[assignment]
-    def _resolve_model_and_provider(*args, **kwargs):  # type: ignore[misc]
+    create_embeddings_batch_async = _embeddings_unavailable
+    def _resolve_model_and_provider(model: str | None, provider: str | None) -> tuple[str, str]:
         raise RuntimeError("Embeddings backend unavailable; install required dependencies")
-    def get_embedding_config():  # type: ignore[misc]
+    def get_embedding_config() -> dict[str, Any]:
         return {"embedding_config": {"default_model_id": ""}}
 
 

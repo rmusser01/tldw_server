@@ -8,12 +8,13 @@ import copy
 import inspect
 import json as _json
 import os
+import threading
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import lru_cache, partial
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from fastapi import HTTPException
 from loguru import logger
@@ -31,6 +32,7 @@ from tldw_Server_API.app.core.exceptions import (
     raise_detached_error,
 )
 from tldw_Server_API.app.core.LLM_Calls import adapter_registry as _adapter_registry
+from tldw_Server_API.app.core.LLM_Calls import bounded_daemon
 from tldw_Server_API.app.core.LLM_Calls.anthropic_model_ids import canonical_anthropic_model_id
 from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import (
     SYNC_ADAPTER_CALL_POOL,
@@ -92,6 +94,22 @@ _INLINE_MODEL_PROVIDER_NAMES = frozenset(
     for provider_name in _adapter_registry.ChatProviderRegistry.DEFAULT_ADAPTERS
 )
 _NAMESPACED_MODEL_PROVIDERS = {"openrouter", "huggingface", "novita", "poe", "together"}
+# Same budget as the Chat stream cleanup timeout; aclose() waits at most this long on an unstarted close.
+_EAGER_STREAM_CLOSE_TIMEOUT_SECONDS = 0.05
+# Mirrors the Chat module's non-critical stream exceptions without importing Chat.
+_EAGER_STREAM_CLOSE_NONCRITICAL_EXCEPTIONS = (
+    ChatAPIError,
+    OSError,
+    ValueError,
+    TypeError,
+    KeyError,
+    RuntimeError,
+    AttributeError,
+    ConnectionError,
+    TimeoutError,
+    asyncio.TimeoutError,
+    _json.JSONDecodeError,
+)
 
 
 def resolve_provider_api_key(
@@ -102,10 +120,10 @@ def resolve_provider_api_key(
 ) -> tuple[str | None, dict[str, Any]]:
     """
     Resolve a provider's API key: the LLM provider override store first, then env and config through
-    `config_llm_providers.get_api_keys()`. Returns `(normalized_key, debug_info)`.
+    `config_llm_providers.get_api_keys(provider=...)`. Returns `(normalized_key, debug_info)`.
     """
     # prefer_module_keys_in_tests is accepted for its existing callers and has no effect.
-    provider_key = (provider or "").strip().lower()
+    provider_key = canonical_provider_name(provider)
     debug_info: dict[str, Any] = {
         "provider": provider_key or provider,
         "selected_source": "missing",
@@ -116,7 +134,7 @@ def resolve_provider_api_key(
     }
 
     try:
-        dynamic_keys = config_llm_providers.get_api_keys() or {}
+        dynamic_keys = config_llm_providers.get_api_keys(provider=provider_key) or {}
     except _GATEWAY_NONCRITICAL_EXCEPTIONS as _err:
         # API key loading errors should be visible in production
         logger.warning("resolve_provider_api_key failed to load dynamic keys: {}", exception_summary(_err))
@@ -149,12 +167,8 @@ def resolve_provider_api_key(
         raw_value = override_value
         debug_info["selected_source"] = "override"
     elif raw_value is not None:
-        env_var = (
-            f"{provider_key.upper().replace('.', '_').replace('-', '_')}_API_KEY"
-            if provider_key
-            else None
-        )
-        debug_info["selected_source"] = "env" if env_var and os.getenv(env_var) is not None else "config"
+        env_names = config_llm_providers.PROVIDER_KEY_ENV_NAMES.get(provider_key, ())
+        debug_info["selected_source"] = "env" if any(name in os.environ for name in env_names) else "config"
 
     debug_info["raw_value_provided"] = raw_value is not None
     debug_info["raw_value_was_empty"] = isinstance(raw_value, str) and raw_value.strip() == ""
@@ -1053,15 +1067,47 @@ async def _map_async_stream_egress_errors(
                 await close()
 
 
+async def _close_unstarted_source_bounded(source: Any) -> None:
+    """Close an unstarted sync provider stream off-loop, waiting at most the bounded timeout."""
+    close_fn = getattr(source, "close", None)
+    if not callable(close_fn):
+        return
+    deadline = time.monotonic() + _EAGER_STREAM_CLOSE_TIMEOUT_SECONDS
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            logger.warning("Unstarted sync stream close skipped: daemon capacity remained exhausted")
+            return
+        try:
+            await bounded_daemon.await_bounded_daemon_with_timeout(
+                close_fn,
+                pool=bounded_daemon.STREAM_CLEANUP_DAEMON_POOL,
+                name="llm-gateway-eager-stream-admission-close",
+                timeout_seconds=remaining,
+                timeout_message="Unstarted sync stream close exceeded bounded timeout",
+            )
+            return
+        except DaemonCapacityError:
+            await asyncio.sleep(0)
+        except TimeoutError:
+            logger.debug("Unstarted sync stream close exceeded bounded timeout")
+            return
+        except _EAGER_STREAM_CLOSE_NONCRITICAL_EXCEPTIONS as close_error:
+            logger.debug(
+                "Unstarted sync stream close failed stream_type={} error_type={}",
+                type(source).__name__,
+                type(close_error).__name__,
+            )
+            return
+
+
 async def _bridge_eager_sync_stream(provider: str, source: Iterable[Any]) -> AsyncIterator[Any]:
     """Give the async caller ownership of an already-open synchronous provider stream."""
-    from tldw_Server_API.app.core.Chat.streaming_utils import close_unstarted_sync_stream_bounded
-
     async def owned() -> AsyncIterator[Any]:
         try:
             yield None
         except BaseException:
-            await close_unstarted_sync_stream_bounded(source)
+            await _close_unstarted_source_bounded(source)
             raise
         bridge = wrap_sync_stream(source)
         try:
@@ -1272,6 +1318,10 @@ class GatewayCall:
     stream: bool
     user_id: int | None  # current_llm_user_id() when the gateway was entered; never the client's OpenAI "user" field
     is_async: bool = False  # gateway entry mode, independent of the provider transport
+    _split_hooks: tuple[_HookPair, ...] | None = field(default=None, init=False, repr=False, compare=False)
+    if TYPE_CHECKING:
+        # Absence at runtime tells the hooks to resolve the policy on the first call.
+        _moderation_policy: object = field(init=False, repr=False, compare=False)
 
 
 PreCallHook = Callable[[GatewayCall], Any]
@@ -1279,6 +1329,7 @@ PostCallHook = Callable[[GatewayCall, Any], Any]
 
 _HookPair = tuple[PreCallHook | None, PostCallHook | None]
 _POLICY_HOOKS: list[_HookPair] = []
+_HOOK_WRITE_LOCK = threading.RLock()
 
 
 def add_policy_hooks(
@@ -1323,11 +1374,30 @@ def add_policy_hooks(
     - ``llm_surface`` is read from the call's kwargs and is never part of the adapter request.
     """
     entry = (pre_call, post_call)
-    _POLICY_HOOKS.append(entry)
+    with _HOOK_WRITE_LOCK:
+        _POLICY_HOOKS.append(entry)
+    return _hook_remover(entry)
+
+
+def replace_policy_hooks(
+    previous: _HookPair, *, pre_call: PreCallHook | None = None, post_call: PostCallHook | None = None
+) -> Callable[[], None]:
+    """Replace one pair in registration order without a gap in gateway snapshots."""
+    entry = (pre_call, post_call)
+    with _HOOK_WRITE_LOCK:
+        _POLICY_HOOKS[_POLICY_HOOKS.index(previous)] = entry
+    return _hook_remover(entry)
+
+
+def _hook_remover(entry: _HookPair) -> Callable[[], None]:
+    """A stale remover must not remove a later registration of the same hooks."""
 
     def remove() -> None:
-        with contextlib.suppress(ValueError):
-            _POLICY_HOOKS.remove(entry)
+        with _HOOK_WRITE_LOCK:
+            for index, current in enumerate(_POLICY_HOOKS):
+                if current is entry:
+                    del _POLICY_HOOKS[index]
+                    break
 
     return remove
 
@@ -1371,13 +1441,16 @@ async def _async_hook_value(value: Any) -> Any:
 
 def run_policy_pre_hooks(call: GatewayCall) -> None:
     """Run the registered pre-call hooks on ``call`` (sync), for a caller outside the gateway entries."""
-    for pre_call in _pre_call_hooks(tuple(_POLICY_HOOKS)):
+    call._split_hooks = tuple(_POLICY_HOOKS)
+    for pre_call in _pre_call_hooks(call._split_hooks):
         _sync_hook_value(pre_call, pre_call(call))
 
 
 def run_policy_post_hooks(call: GatewayCall, result: Any) -> Any:
     """Run the registered post-call hooks on ``result`` (sync) and return the last value."""
-    for post_call in _post_call_hooks(tuple(_POLICY_HOOKS)):
+    hooks = call._split_hooks if call._split_hooks is not None else tuple(_POLICY_HOOKS)
+    call._split_hooks = None  # A later post-only invocation takes a fresh snapshot.
+    for post_call in _post_call_hooks(hooks):
         result = _sync_hook_value(post_call, post_call(call, result))
     return result
 

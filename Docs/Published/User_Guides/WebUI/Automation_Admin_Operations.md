@@ -16,6 +16,10 @@ Use these pages when you want recurring work, integrations, server operations, t
 | `/skills` | Advanced self-hosted | Inspect or manage skill-facing surfaces. | Skill discovery, capability review. |
 | `/notifications` | WebUI | View notification inbox and alert state. | Background job notices, task alerts. |
 
+### Watchlists Updates
+
+In **Updates**, use **Description rows** to show up to two, three, four, or five lines of each article description in the feed list. The choice is saved in your browser. Hover over or focus an article to preview up to 500 words of the collected text, or the feed summary if only a summary is available. Press Escape to dismiss the preview or open the article to continue reading in the reader pane.
+
 ### Recurring Question results
 
 For RAG-backed runs started with `POST /api/v1/scheduled-tasks/definitions/{id}/runs`,

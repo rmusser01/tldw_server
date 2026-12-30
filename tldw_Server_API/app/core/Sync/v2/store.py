@@ -9,9 +9,11 @@ from dataclasses import dataclass, field, replace
 from time import monotonic_ns
 from typing import Any, Literal
 
+from tldw_Server_API.app.core.DB_Management import Sync_DB
 from tldw_Server_API.app.core.DB_Management.Sync_DB import (
     PersonalContextHistoryShredReceipt,
     SyncDatabase,
+    SyncRestoreCandidateRange,
     SyncRetentionAcknowledgments,
 )
 
@@ -1054,7 +1056,8 @@ class SyncV2Store:
         resolved_by_device_id: str | None,
         resolution_action: str,
         resolution_notes: str | None,
-    ) -> SyncEnvelope:
+        validate_only: bool = False,
+    ) -> SyncEnvelope | None:
         if self._connection is None:
             raise SyncStoreError("Sync conflict resolution requires a dataset guard")
         from .notes_provenance import expand_provenance_tombstone
@@ -1077,6 +1080,7 @@ class SyncV2Store:
         return self.db.insert_claimed_conflict_resolution_envelope(
             envelope,
             mutation_group=plan,
+            validate_only=validate_only,
             conflict_id=conflict_id,
             dataset_id=dataset_id,
             resolved_by_device_id=resolved_by_device_id,
@@ -1445,6 +1449,26 @@ class SyncV2Store:
     def get_notes_first_link_frontier(self, dataset_id: str) -> int:
         return self.db.get_notes_first_link_frontier(dataset_id, connection=self._connection)
 
+    def summarize_diagnostic_domains(self, dataset_id: str) -> dict[SyncDomain, dict[str, int]]:
+        """Return complete domain aggregates for an authorized diagnostics request."""
+        return self.db.summarize_diagnostic_domains(dataset_id, connection=self._connection)
+
+    def diagnostic_attachment_registry_heads(self, dataset_id: str, *, limit: int) -> list[tuple[str, int, str]]:
+        """Read a bounded v2 registry page and classify parent tombstones in bulk."""
+        return self.db.diagnostic_attachment_registry_heads(dataset_id, limit=limit, connection=self._connection)
+
+    def attachment_projection_counts(self, dataset_id: str) -> dict[str, int]:
+        """Read projection totals without loading the last attachment payload."""
+        return self.db.attachment_projection_counts(dataset_id, connection=self._connection)
+
+    def attachment_projection_samples(self, dataset_id: str, *, limit: int) -> list[dict[str, Any]]:
+        """Read only the identifiers needed for projection repair samples."""
+        return self.db.attachment_projection_samples(dataset_id, limit=limit, connection=self._connection)
+
+    def attachment_conflict_samples(self, dataset_id: str, *, limit: int) -> list[dict[str, Any]]:
+        """Read only the identifiers needed for conflict samples."""
+        return self.db.attachment_conflict_samples(dataset_id, limit=limit, connection=self._connection)
+
     def summarize_domain_envelopes(
         self,
         dataset_id: str,
@@ -1554,6 +1578,54 @@ class SyncV2Store:
             dataset_id,
             client_envelope_id,
             connection=self._connection,
+        )
+
+    def restore_candidate_ranges(
+        self, dataset_id: str, versions: Mapping[SyncDomain, Sequence[int]],
+    ) -> dict[SyncDomain, SyncRestoreCandidateRange]:
+        return self.db.restore_candidate_ranges(dataset_id, versions, connection=self._connection)
+
+    def list_restore_object_heads(
+        self, dataset_id: str, versions: Mapping[SyncDomain, Sequence[int]], object_ids: set[str], *, limit: int,
+    ) -> list[SyncEnvelope]:
+        return self.db.list_restore_object_heads(
+            dataset_id, versions, object_ids, limit=limit, connection=self._connection,
+        )
+
+    def restore_object_states(
+        self, dataset_id: str, identities: Sequence[tuple[SyncDomain, str]],
+    ) -> dict[tuple[SyncDomain, str], SyncObjectState]:
+        return self.db.restore_object_states(dataset_id, identities, connection=self._connection)
+
+    def list_restore_attachment_heads(
+        self,
+        dataset_id: str,
+        adapter_versions: Sequence[int],
+        selected_object_ids: set[str],
+        selected_attachment_ids: set[str],
+    ) -> list[SyncEnvelope]:
+        """Read the latest visible attachment references in the requested selection."""
+        from tldw_Server_API.app.core.DB_Management.sync_restore_attachments import list_restore_attachment_heads
+
+        return list_restore_attachment_heads(
+            self.db, dataset_id, adapter_versions, selected_object_ids,
+            selected_attachment_ids, connection=self._connection,
+        )
+
+    def restore_attachment_statuses(
+        self,
+        dataset_id: str,
+        *,
+        dataset_owner: str,
+        blob_owner: str | None,
+        requests: Sequence[tuple[str, str, int | None]],
+    ) -> dict[tuple[str, str, int | None], str]:
+        """Resolve selected attachment availability in one batch."""
+        from tldw_Server_API.app.core.DB_Management.sync_restore_attachments import restore_attachment_statuses
+
+        return restore_attachment_statuses(
+            self.db, dataset_id, dataset_owner=dataset_owner, blob_owner=blob_owner,
+            requests=requests, connection=self._connection,
         )
 
     def get_object_state(
@@ -1752,11 +1824,14 @@ class SyncV2Store:
         *,
         since_cursor: int = 0,
         limit: int = 1000,
+        domains: Sequence[SyncDomain] | None = None,
     ) -> list[SyncEnvelope]:
         return self.db.list_accepted_envelopes_for_replay(
             dataset_id,
             since_cursor=since_cursor,
             limit=limit,
+            domains=domains,
+            connection=self._connection,
         )
 
     def update_device_cursor(self, cursor: SyncDeviceCursor) -> SyncDeviceCursor:
@@ -1834,6 +1909,19 @@ class SyncV2Store:
             connection=self._connection,
         )
 
+    def resolution_attempt_digest(self, conflict_id: str) -> str | None:
+        return self.db.resolution_attempt_digest(conflict_id, connection=self._connection)
+
+    def reserve_conflict_resolution_envelope(
+        self, conflict: SyncConflict, envelope: SyncEnvelopeCreate, existing: SyncEnvelope | None,
+    ) -> None:
+        if self._connection is None:
+            raise SyncStoreError("Sync conflict resolution requires a dataset guard")
+        self.db.reserve_conflict_resolution_envelope(conflict, envelope, existing, connection=self._connection)
+
+    def release_unused_resolution_reservation(self, conflict_id: str, attempt: Sync_DB.SyncResolutionAttempt) -> None:
+        self.db.release_unused_resolution_reservation(conflict_id, attempt, connection=self._connection)
+
     def claim_conflict_resolution(
         self,
         conflict_id: str,
@@ -1842,6 +1930,8 @@ class SyncV2Store:
         resolved_by_device_id: str | None = None,
         resolution_action: str | None = None,
         resolution_notes: str | None = None,
+        attempt: Sync_DB.SyncResolutionAttempt | None = None,
+        bind_legacy: bool = False,
     ) -> SyncConflict:
         return self.db.claim_conflict_resolution(
             conflict_id,
@@ -1849,6 +1939,8 @@ class SyncV2Store:
             resolved_by_device_id=resolved_by_device_id,
             resolution_action=resolution_action,
             resolution_notes=resolution_notes,
+            attempt=attempt,
+            bind_legacy=bind_legacy,
             connection=self._connection,
         )
 
@@ -1967,6 +2059,7 @@ class SyncV2Store:
         resolved_by_device_id: str | None = None,
         resolution_action: str | None = None,
         resolution_notes: str | None = None,
+        attempt: Sync_DB.SyncResolutionAttempt | None = None,
     ) -> SyncConflict:
         return self.db.resolve_conflict(
             conflict_id,
@@ -1977,6 +2070,7 @@ class SyncV2Store:
             resolved_by_device_id=resolved_by_device_id,
             resolution_action=resolution_action,
             resolution_notes=resolution_notes,
+            attempt=attempt,
             connection=self._connection,
         )
 
@@ -2251,8 +2345,13 @@ class SyncV2Store:
     ) -> SyncBlobUploadSession:
         return self.db.cancel_blob_upload_session(upload_id, dataset_id=dataset_id)
 
-    def record_blob_chunk(self, chunk: SyncBlobChunkCreate) -> SyncBlobChunk:
-        return self.db.record_blob_chunk(chunk)
+    def record_blob_chunk(
+        self,
+        chunk: SyncBlobChunkCreate,
+        *,
+        publish: Callable[[bool], None] | None = None,
+    ) -> SyncBlobChunk:
+        return self.db.record_blob_chunk(chunk, publish=publish)
 
     def get_blob_chunk(
         self,
@@ -2295,7 +2394,8 @@ class SyncV2Store:
         )
 
     def product_blob_binding(self, **binding) -> SyncBlobObject | None:
-        return self.db.product_blob_binding(**binding, connection=self._connection)
+        blob: SyncBlobObject | None = self.db.product_blob_binding(**binding, connection=self._connection)
+        return blob
 
     def get_blob_object(
         self,

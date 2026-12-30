@@ -22,6 +22,7 @@ const playgroundBasics: TutorialDefinition = {
   steps: [
     {
       target: '[data-testid="model-selector"], [data-testid="chat-input"]',
+      pointTarget: '[data-testid="model-selector"]',
       titleKey: "tutorials:playground.basics.modelTitle",
       titleFallback: "Choose a Model",
       contentKey: "tutorials:playground.basics.modelContent",
@@ -51,15 +52,19 @@ const playgroundBasics: TutorialDefinition = {
     {
       target:
         '[data-testid="composer-options-toggle"], [data-testid="chat-input"]',
+      pointTarget: '[data-testid="composer-options-toggle"]',
       titleKey: "tutorials:playground.basics.customizeTitle",
       titleFallback: "Customize Responses",
       contentKey: "tutorials:playground.basics.customizeContent",
       contentFallback:
-        "Tools holds what this chat uses: Sources, Web search, Instructions, Character, Style and Model tools, plus Interactive response for your next message. Create reusable instructions in the Prompts workspace.",
+        "Tools holds what this chat uses: Sources, Web search, Instructions, Character, Style and Model tools, plus Interactive answer for your next message. Create reusable instructions in the Prompts workspace.",
       placement: "bottom"
     },
     {
       target: '[data-testid="chat-input"]',
+      pointTarget:
+        '[data-testid="new-chat-button"], [data-testid="chat-sidebar-new-chat"]',
+      pointHelp: { key: "common:shortcuts.newChat", fallback: "Start new chat" },
       titleKey: "tutorials:playground.basics.newChatTitle",
       titleFallback: "Start Fresh",
       contentKey: "tutorials:playground.basics.newChatContentV2",

@@ -5,6 +5,7 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 import tomllib
+import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
 CONTAINERS = ("Dockerfile.worker", "Dockerfile.audio_gpu_worker", "Dockerfile.prod")
@@ -81,3 +82,23 @@ def test_production_image_installs_the_kitten_tts_extra() -> None:
 def test_production_image_prepares_a_runtime_kitten_tts_cache() -> None:
     dockerfile = (ROOT / "Dockerfiles" / "Dockerfile.prod").read_text()
     assert "install -d -o appuser -g appuser /app/cache/kitten_tts" in dockerfile
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("stage", ("chunking", "embedding", "storage", "content"))
+def test_embeddings_compose_mounts_package_config_and_shared_storage(stage: str) -> None:
+    """Each worker must see the checkout at the editable install's package path."""
+    compose = ROOT / "Dockerfiles" / "docker-compose.embeddings.yml"
+    service = yaml.safe_load(compose.read_text())["services"][f"{stage}-workers"]
+    mounts = {target: source for source, target, *_ in (volume.split(":") for volume in service["volumes"])}
+    assert "/app" not in mounts
+    package = (compose.parent / mounts["/app/tldw_Server_API"]).resolve()
+    config = (compose.parent / mounts["/app/Config_Files"]).resolve()
+    assert package == ROOT / "tldw_Server_API"
+    assert config == package / "Config_Files"
+    assert (config / "config.txt").is_file()
+    assert (config / ".env.example").is_file()
+    assert mounts["/app/Databases"] == "app-data"
+    assert mounts["/app/Databases/user_databases"] == "chroma-data"
+    if stage == "embedding":
+        assert (compose.parent / mounts["/app/Models"]).resolve() == ROOT / "models"

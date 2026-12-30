@@ -21,7 +21,7 @@ import { deriveSingleUserApiKeyCredentialScope } from "@/services/chat-surface-s
 import { resolveHistorySelection, selectionDigest } from "@/utils/history-selection"
 
 const mocks = vi.hoisted(() => ({
-  openButtons: [] as React.MouseEventHandler<HTMLButtonElement>[],
+  openButtons: [] as (() => void)[],
   bookmarks: new Map<string, any>(),
   saveBookmark: vi.fn<() => Promise<void>>(async () => {}),
   configChanged: null as null | (() => void),
@@ -40,6 +40,8 @@ const mocks = vi.hoisted(() => ({
   bindLocal: vi.fn(),
   link: vi.fn(),
   recoveries: vi.fn<(...args: any[]) => Promise<any[]>>(async () => []),
+  inspectRecovery: vi.fn(),
+  saveRecovery: vi.fn(),
   dismissRecovery: vi.fn<(...args: any[]) => Promise<boolean>>(async () => true)
 }))
 vi.mock("@/components/Common/Button", async (original) => {
@@ -47,9 +49,10 @@ vi.mock("@/components/Common/Button", async (original) => {
     await original<typeof import("@/components/Common/Button")>()
   const React = await import("react")
   return {
-    Button: React.forwardRef<HTMLButtonElement, React.ComponentPropsWithoutRef<typeof Button>>((props, ref) => {
+    Button: React.forwardRef<HTMLButtonElement, import("react").ComponentPropsWithoutRef<typeof Button>>((props, ref) => {
+      // Replay the saved action itself; it does not consume the click event.
       if (props.children === "Open saved reply" && props.onClick)
-        mocks.openButtons.push(props.onClick)
+        mocks.openButtons.push(props.onClick as () => void)
       return React.createElement(Button, { ...props, ref })
     })
   }
@@ -65,6 +68,7 @@ vi.mock("@/db/dexie/history-selection", async (original) => ({
   loadHistoryTurnRecoveries: (...args: any[]) => mocks.recoveries(...args),
   dismissHistoryTurnRecovery: (...args: any[]) =>
     mocks.dismissRecovery(...args),
+  saveHistoryTurnRecovery: (...args: any[]) => mocks.saveRecovery(...args),
   loadHistoryBookmark: async (scope: any, owner: any) =>
     mocks.bookmarks.get(
       JSON.stringify([
@@ -88,6 +92,9 @@ vi.mock("@/db/dexie/history-selection", async (original) => ({
   },
   getLocalHistoryOwner: (id: string) => mocks.localOwner(id),
   bindUnboundLocalHistory: (...args: any[]) => mocks.bindLocal(...args)
+}))
+vi.mock("@/services/history-durable-turn", () => ({
+  inspectHistoryDurableRecovery: (...args: any[]) => mocks.inspectRecovery(...args)
 }))
 vi.mock("@/services/chat-history-selection", async (original) => ({
   readNativeHistoryVersion: (...args: unknown[]) => mocks.historyVersion(...args),
@@ -195,6 +202,8 @@ beforeEach(() => {
   mocks.updateForkSettings.mockReset().mockResolvedValue(null)
   mocks.confirm.mockClear()
   mocks.recoveries.mockReset().mockResolvedValue([])
+  mocks.inspectRecovery.mockReset()
+  mocks.saveRecovery.mockReset().mockResolvedValue(undefined)
   mocks.dismissRecovery.mockReset().mockResolvedValue(true)
   mocks.configChanged = null
   controllers = {}
@@ -1407,6 +1416,85 @@ it("does not re-commit consumers when a load starts with nothing to clear", () =
   expect(commits).toBe(before)
 })
 
+const inspectionEntry = (view: HistoryViewSelectionV1, operation_id: string) => {
+  const request_context_digest = "a".repeat(64)
+  const resolved = resolveHistorySelection(snapshot, view, "send", request_context_digest)
+  if (resolved.status !== "ready") throw new Error(resolved.status)
+  return {
+    scope: { profile_id: "profile", client_session_id: "original" },
+    turn: {
+      operation_id, persistence: "server" as const, owner_key: view.owner_key,
+      conversation_id: view.conversation_id, logical_user_message_id: "12409645-7bce-4cba-b03b-bc4b0b27cc68",
+      origin_view: { ...view, view_session_id: "original-view" }, finalized_selection: resolved.selection,
+      input_text: "Question", input_images: [], result_text: "", state: "unknown" as const, created_at: 1,
+      selection_digest: resolved.selection.selection_digest, request_context_digest
+    }
+  }
+}
+
+it("inspection completes only its known committed operation and grants no cursor follow lease", async () => {
+  const hook = renderHook(() => useHistorySelection())
+  await act(async () => { await hook.result.current.loadConversation({ serverChatId: "chat" }) })
+  const originalOwner = hook.result.current.owner
+  if (originalOwner?.kind !== "native") throw new Error("fixture_native_owner_missing")
+  expect(originalOwner.owner_key).toBeUndefined()
+  const entry = inspectionEntry(hook.result.current.view!, "inspected")
+  mocks.inspectRecovery.mockResolvedValue({ ...entry.turn, observed_result: { result_message_id: "known" } })
+  const view = hook.result.current.view
+  await act(async () => { await hook.result.current.inspectRecovery(entry) })
+  expect(mocks.inspectRecovery).toHaveBeenCalledWith(
+    { ...originalOwner, owner_key: "owner" },
+    entry.turn,
+    expect.any(AbortSignal)
+  )
+  expect(mocks.saveRecovery).toHaveBeenCalledWith(entry.scope, entry.turn.origin_view, expect.objectContaining({ operation_id: "inspected" }))
+  expect(mocks.dismissRecovery).toHaveBeenCalledWith(entry.scope, entry.turn.origin_view, "inspected", "completed",
+    { signal: expect.any(AbortSignal), validate_lease: expect.any(Function) })
+  expect(hook.result.current.view).toBe(view)
+  expect(hook.result.current.owner).toBe(originalOwner)
+})
+
+it.each(["profile", "owner", "conversation", "origin owner", "origin conversation"])("inspection rejects a foreign %s without reading or saving", async field => {
+  const hook = renderHook(() => useHistorySelection())
+  await act(async () => { await hook.result.current.loadConversation({ serverChatId: "chat" }) })
+  const entry = inspectionEntry(hook.result.current.view!, "foreign")
+  if (field === "profile") entry.scope.profile_id = "foreign"
+  if (field === "owner") entry.turn.owner_key = "foreign"
+  if (field === "conversation") entry.turn.conversation_id = "foreign"
+  if (field === "origin owner") entry.turn.origin_view = { ...entry.turn.origin_view, owner_key: "foreign" }
+  if (field === "origin conversation") entry.turn.origin_view = { ...entry.turn.origin_view, conversation_id: "foreign" }
+  await act(async () => { await hook.result.current.inspectRecovery(entry) })
+  expect(mocks.inspectRecovery).not.toHaveBeenCalled()
+  expect(mocks.saveRecovery).not.toHaveBeenCalled()
+})
+
+it("inspection resolving after account invalidation cannot write or complete recovery", async () => {
+  mocks.saveRecovery.mockClear()
+  mocks.dismissRecovery.mockClear()
+  const hook = renderHook(() => useHistorySelection())
+  await act(async () => { await hook.result.current.loadConversation({ serverChatId: "chat" }) })
+  const entry = inspectionEntry(hook.result.current.view!, "old")
+  let resolve!: (value: any) => void
+  mocks.inspectRecovery.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+  let reading!: Promise<void>
+  act(() => { reading = hook.result.current.inspectRecovery(entry) })
+  act(() => mocks.configChanged!())
+  await act(async () => { resolve({ ...entry.turn, observed_result: { result_message_id: "known" } }); await reading })
+  expect(mocks.saveRecovery).not.toHaveBeenCalled()
+  expect(mocks.dismissRecovery).not.toHaveBeenCalled()
+})
+
+it("inspection keeps the original cursor and surfaces an uncommitted completion", async () => {
+  const hook = renderHook(() => useHistorySelection())
+  await act(async () => { await hook.result.current.loadConversation({ serverChatId: "chat" }) })
+  const view = hook.result.current.view!
+  const entry = inspectionEntry(view, "uncommitted")
+  mocks.inspectRecovery.mockResolvedValue({ ...entry.turn, observed_result: { result_message_id: "known" } })
+  mocks.dismissRecovery.mockResolvedValueOnce(false)
+  await act(async () => { await hook.result.current.inspectRecovery(entry) })
+  expect(hook.result.current.recoveryError).toBe("recovery_dismissal_not_committed")
+  expect(hook.result.current.view).toBe(view)
+})
 
 it("following an edit result refuses a retired editor before capture", async () => {
   const { result } = renderHook(() => useHistorySelection())
@@ -1738,14 +1826,14 @@ it("a retained rendered recovery callback refuses an actual same-ID H1 refresh b
   const refreshed = controller.view
   mocks.capture.mockClear()
   await act(async () => {
-    retained(undefined)
+    retained()
     await Promise.resolve()
   })
   expect(mocks.capture).not.toHaveBeenCalled()
   expect(mocks.dismissRecovery).not.toHaveBeenCalled()
   expect(controller.view).toBe(refreshed)
   await act(async () => {
-    mocks.openButtons.at(-1)!(undefined)
+    mocks.openButtons.at(-1)!()
     await Promise.resolve()
   })
   await waitFor(() => expect(mocks.dismissRecovery).toHaveBeenCalledOnce())

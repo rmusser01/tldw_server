@@ -14,6 +14,7 @@ Ported from RAGnarok-AI's concurrent evaluation pattern, adapted for tldw_server
 from __future__ import annotations
 
 import asyncio
+import inspect
 from collections.abc import Awaitable
 from dataclasses import dataclass, field
 from typing import Any, Callable, TypeVar
@@ -94,7 +95,8 @@ async def run_batch(
         func: Async function to apply to each item.
         max_concurrency: Maximum concurrent tasks. Defaults to 5.
         fail_fast: If True, cancel remaining tasks on first error.
-        on_progress: Optional callback(completed, total) called after each item.
+        on_progress: Optional callback(completed, total) after each success.
+            Notification failures are logged and do not affect the batch.
 
     Returns:
         BatchResult with ordered results and any errors.
@@ -112,75 +114,65 @@ async def run_batch(
         )
         print(f"Embedded {result.completed}/{result.total} documents")
     """
-    if max_concurrency < 1:
-        max_concurrency = 1
+    async def process(_index: int, item: Any) -> T:
+        return await func(item)
 
+    return await run_batch_indexed(items, process, max_concurrency, fail_fast, on_progress)
+
+
+async def run_batch_indexed(
+    items: list[Any],
+    func: Callable[[int, Any], Awaitable[T]],
+    max_concurrency: int = 5,
+    fail_fast: bool = False,
+    on_progress: Callable[[int, int], Any] | None = None,
+) -> BatchResult:
+    """Run a batch with the original zero-based index passed to each worker.
+
+    A work failure can stop queued items. Already-running items finish normally.
+    Progress is observational and runs only after a successful result is stored.
+    """
     total = len(items)
-    if total == 0:
-        return BatchResult(total=0, completed=0)
-
-    semaphore = asyncio.Semaphore(max_concurrency)
-    cancel_event = asyncio.Event()
-    results_dict: dict[int, Any] = {}
+    semaphore = asyncio.Semaphore(max(1, max_concurrency))
+    cancelled = False
+    results: dict[int, T] = {}
     errors: list[tuple[int, Exception]] = []
-    completed_count = 0
-    lock = asyncio.Lock()
 
     async def process_item(index: int, item: Any) -> None:
-        nonlocal completed_count
-
-        if cancel_event.is_set():
-            return
-
+        nonlocal cancelled
         async with semaphore:
-            if cancel_event.is_set():
+            if cancelled:
                 return
-
             try:
-                result = await func(item)
-                results_dict[index] = result
-
-                async with lock:
-                    completed_count += 1
-                    current = completed_count
-
-                if on_progress:
-                    callback_result = on_progress(current, total)
-                    if asyncio.iscoroutine(callback_result):
-                        await callback_result
-
-            except Exception as e:
-                async with lock:
-                    errors.append((index, e))
-
+                value = await func(index, item)
+            except Exception as exc:
+                errors.append((index, exc))
                 if fail_fast:
-                    cancel_event.set()
-                    logger.warning(
-                        f"Batch item {index} failed (fail_fast=True), "
-                        "cancelling remaining"
-                    )
+                    cancelled = True
+                    logger.warning(f"Batch item {index} failed (fail_fast=True), cancelling remaining")
                 else:
                     logger.warning(f"Batch item {index} failed")
+                return
 
-    # Create and run tasks
-    tasks = [
-        asyncio.create_task(process_item(i, item))
-        for i, item in enumerate(items)
-    ]
-    await asyncio.gather(*tasks, return_exceptions=True)
+            # No suspension between storing a success and taking its progress count.
+            results[index] = value
+            if on_progress is not None:
+                try:
+                    notification = on_progress(len(results), total)
+                    if inspect.isawaitable(notification):
+                        await notification
+                except Exception:  # noqa: BLE001 - a failed observer cannot invalidate completed work
+                    logger.warning("Batch progress notification failed for item {}", index)
 
-    # Build ordered results
-    ordered_results = [
-        results_dict[i]
-        for i in range(total)
-        if i in results_dict
-    ]
-
+    await asyncio.gather(
+        *(process_item(index, item) for index, item in enumerate(items)),
+        return_exceptions=True,
+    )
     return BatchResult(
-        results=ordered_results,
-        results_by_index=results_dict,
+        results=[results[i] for i in range(total) if i in results],
+        results_by_index=results,
         errors=errors,
         total=total,
-        completed=completed_count,
-        cancelled=cancel_event.is_set(),
+        completed=len(results),
+        cancelled=cancelled,
     )

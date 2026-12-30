@@ -85,7 +85,9 @@ describe("CompareToggle activation and model constraints", () => {
       />
     )
 
-    await user.click(screen.getByRole("button", { name: "Compare" }))
+    const compare = screen.getByRole("button", { name: "Compare" })
+    expect(compare.parentElement).toHaveClass("text-caption")
+    await user.click(compare)
     expect(onToggle).toHaveBeenCalledTimes(1)
   })
 
@@ -111,6 +113,9 @@ describe("CompareToggle activation and model constraints", () => {
       />
     )
 
+    expect(
+      screen.getByText("Selected models").closest(".space-y-3")
+    ).toHaveClass("text-caption")
     await user.selectOptions(screen.getByLabelText("Add a model..."), "model-b")
     expect(onAddModel).toHaveBeenCalledWith("model-b")
 

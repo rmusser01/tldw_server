@@ -501,11 +501,19 @@ def test_nonowner_removes_render_atomically_after_owner_migration(migrated_colle
         type_="presentation_render", title="Private title", format_="webm", job_id=7,
         storage_path=f"deck-uuid-v1-{token}.webm", idempotency_key=key, metadata_json='{"caption":"private"}',
     )
+    from psycopg import errors
+
     with scoped_context(user_id=1):
         assert db.delete_output_artifact(artifact.id, hard=True)
         assert db.get_removed_presentation_render_token(key) == token
+        assert serving_backend.execute("SELECT user_id FROM removed_presentation_renders").rows == [{"user_id": "1"}]
     with scoped_context(user_id=2):
         assert other.get_removed_presentation_render_token(key) is None
+        assert not serving_backend.execute("SELECT * FROM removed_presentation_renders").rows
+        with pytest.raises(errors.InsufficientPrivilege), serving_backend.transaction() as conn:
+            conn.execute("INSERT INTO removed_presentation_renders VALUES ('1', 'different', '')")
+    with scoped_context(user_id=None):
+        assert not serving_backend.execute("SELECT * FROM removed_presentation_renders").rows
     assert owner.execute("SELECT * FROM removed_presentation_renders").rows == [
         {"user_id": "1", "render_key": key, "file_token": token}
     ]
@@ -516,6 +524,8 @@ def test_nonowner_removes_render_atomically_after_owner_migration(migrated_colle
     [
         ("DROP TABLE public.audio_studio_idempotency_keys",),
         ("ALTER TABLE public.outputs DISABLE TRIGGER record_removed_presentation_render",),
+        ("ALTER TABLE public.removed_presentation_renders NO FORCE ROW LEVEL SECURITY",),
+        ("CREATE POLICY unexpected ON public.removed_presentation_renders USING (true)",),
         ("ALTER TABLE public.user_notifications DROP COLUMN delivery_status",),
         ("ALTER TABLE public.audiobook_projects DROP COLUMN project_id",),
         ("ALTER TABLE public.audiobook_projects DROP COLUMN project_id_checked_at",),
@@ -545,6 +555,8 @@ def test_nonowner_removes_render_atomically_after_owner_migration(migrated_colle
     ids=[
         "late-table",
         "disabled-render-removal-trigger",
+        "unforced-render-removals",
+        "unexpected-render-policy",
         "backfill-column",
         "project-column",
         "project-repair-revision",
@@ -682,6 +694,35 @@ def test_plan_ledger_isolates_serving_role_reads_and_writes(migrated_collections
                 conn.execute(change_owner, ("99", str(user_id)))
     with scoped_context(user_id=None), backend.transaction() as conn:
         assert conn.execute(select_owners).fetchall() == []
+
+
+def test_watchlist_versions_follow_the_authenticated_serving_owner(migrated_collections_serving):
+    from psycopg import errors
+
+    _, backend, _ = migrated_collections_serving
+    for owner in (1, 2):
+        with scoped_context(user_id=owner):
+            db = CollectionsDatabase.from_backend(owner, backend)
+            assert db.allocate_watchlist_output_version(9) == 1
+            assert backend.execute("SELECT user_id FROM watchlist_output_versions").rows == [{"user_id": str(owner)}]
+    with scoped_context(user_id=1), pytest.raises(errors.InsufficientPrivilege), backend.transaction() as conn:
+        conn.execute("INSERT INTO watchlist_output_versions VALUES ('2', 99, 1)")
+
+
+@pytest.mark.parametrize("drift", ["grant", "trigger", "policy"])
+def test_watchlist_allocator_requires_migrated_serving_catalog(migrated_collections_serving, drift):
+    from psycopg import sql
+
+    owner, serving, _ = migrated_collections_serving
+    with owner.transaction() as conn:
+        if drift == "grant":
+            conn.execute(sql.SQL("REVOKE UPDATE ON public.watchlist_output_versions FROM {}").format(sql.Identifier(serving.config.pg_user)))
+        elif drift == "trigger":
+            conn.execute("ALTER TABLE public.outputs DISABLE TRIGGER record_watchlist_output_version")
+        else:
+            conn.execute("ALTER TABLE public.watchlist_output_versions NO FORCE ROW LEVEL SECURITY")
+    with pytest.raises(DatabaseError, match="owner migration"):
+        CollectionsDatabase.from_backend(1, serving)
 
 
 def test_plan_policy_upgrade_preserves_preexisting_bindings(migrated_collections_serving):
@@ -1103,6 +1144,7 @@ async def test_export_job_failure_cleans_its_temp_file_under_rls(owner_backgroun
     monkeypatch.setattr(CollectionsDatabase, "update_file_artifact_export", lose_race)
     job = {
         "job_type": "file_artifact_export",
+        "owner_user_id": str(export_owner_id),
         "payload": {"file_id": row.id, "user_id": str(export_owner_id), "export_format": "csv"},
     }
     result = await _handle_export_job(job)
@@ -1110,3 +1152,25 @@ async def test_export_job_failure_cleans_its_temp_file_under_rls(owner_backgroun
     assert result["skipped"] is True  # nosec B101
     assert list(outputs.glob("file_*")) == []  # nosec B101
     assert _owner_rows("file_artifact_export_cleanup", export_owner_id, serving) == []  # nosec B101
+
+
+def test_postgres_multi_user_templates_exclude_old_directory_imports(collections_backend, monkeypatch):
+    """Filtering must precede paging and default selection on the native backend."""
+    from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+
+    mode = get_settings()
+    monkeypatch.setattr(mode, "AUTH_MODE", "single_user")
+    db = CollectionsDatabase.from_backend("1", collections_backend)
+    owned = db.create_output_template("owned", "summary", "md", "owner", None, True)
+    old = db.create_output_template(
+        "legacy", "summary", "md", "legacy", None, True,
+        metadata_json='{"seeded_from": "watchlists_templates"}',
+    )
+    monkeypatch.setattr(mode, "AUTH_MODE", "multi_user")
+    assert db.get_default_output_template_by_type("summary") == owned
+    assert db.list_output_templates(q="legacy", limit=1, offset=0) == ([], 0)
+    with pytest.raises(KeyError):
+        db.update_output_template(old.id, {"body": "changed"})
+    assert not db.delete_output_template(old.id)
+    monkeypatch.setattr(mode, "AUTH_MODE", "single_user")
+    assert db.get_output_template(old.id) == old

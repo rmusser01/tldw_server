@@ -309,7 +309,7 @@ const NotesManagerOverlays: React.FC<NotesManagerOverlaysProps> = ({
                     <div className="flex items-center justify-between gap-2">
                       <div className="min-w-0">
                         <div className="truncate text-sm text-text">{item.keyword}</div>
-                        <div className="text-[11px] text-text-muted">
+                        <div className="text-caption text-text-muted">
                           {t("option:notesSearch.keywordManagerUsage", {
                             defaultValue: "{{count}} linked notes",
                             count: item.noteCount,
@@ -581,11 +581,11 @@ const NotesManagerOverlays: React.FC<NotesManagerOverlaysProps> = ({
                 data-testid={`notes-import-file-${file.fileName.toLowerCase().replace(/[^a-z0-9_-]/g, "_")}`}
               >
                 <div className="truncate text-sm text-text">{file.fileName}</div>
-                <div className="text-[11px] text-text-muted">
+                <div className="text-caption text-text-muted">
                   {`${file.format.toUpperCase()} · ${file.detectedNotes} note${file.detectedNotes === 1 ? "" : "s"} detected`}
                 </div>
                 {file.parseError && (
-                  <div className="mt-1 text-[11px] text-warn">
+                  <div className="mt-1 text-caption text-warn">
                     {file.parseError}
                     <span className="block mt-0.5 text-text-muted">
                       {t("option:notesSearch.importParseErrorHint", {
@@ -613,7 +613,7 @@ const NotesManagerOverlays: React.FC<NotesManagerOverlaysProps> = ({
       >
         <div className="space-y-4 text-sm text-text" data-testid="notes-shortcuts-modal">
           <div>
-            <div className="text-[11px] uppercase tracking-[0.08em] text-text-muted mb-1">
+            <div className="text-label uppercase text-text-muted mb-1">
               {t("option:notesSearch.shortcutGroupGeneral", { defaultValue: "General" })}
             </div>
             <div className="space-y-1">
@@ -628,7 +628,7 @@ const NotesManagerOverlays: React.FC<NotesManagerOverlaysProps> = ({
             </div>
           </div>
           <div>
-            <div className="text-[11px] uppercase tracking-[0.08em] text-text-muted mb-1">
+            <div className="text-label uppercase text-text-muted mb-1">
               {t("option:notesSearch.shortcutGroupList", { defaultValue: "Notes list" })}
             </div>
             <div className="space-y-1">
@@ -642,7 +642,7 @@ const NotesManagerOverlays: React.FC<NotesManagerOverlaysProps> = ({
             </div>
           </div>
           <div>
-            <div className="text-[11px] uppercase tracking-[0.08em] text-text-muted mb-1">
+            <div className="text-label uppercase text-text-muted mb-1">
               {t("option:notesSearch.shortcutGroupEditing", { defaultValue: "Editing" })}
             </div>
             <div className="space-y-1">
@@ -652,7 +652,7 @@ const NotesManagerOverlays: React.FC<NotesManagerOverlaysProps> = ({
             </div>
           </div>
           <div>
-            <div className="text-[11px] uppercase tracking-[0.08em] text-text-muted mb-1">
+            <div className="text-label uppercase text-text-muted mb-1">
               {t("option:notesSearch.shortcutGroupSearch", { defaultValue: "Search" })}
             </div>
             <div className="space-y-1">

@@ -3,6 +3,7 @@ import React from "react"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
+import { UndoOutcomeError } from "@/utils/server-error-message"
 import { InlineUndoBanner, useInlineUndo, type InlineUndoOffer } from ".."
 
 vi.mock("react-i18next", () => ({
@@ -200,6 +201,26 @@ describe("InlineUndoBanner", () => {
     )
     expect(screen.getByRole("button", { name: "Undo" })).not.toHaveAttribute("aria-disabled", "true")
     expect(screen.getByRole("status")).toHaveTextContent('Moved "Plan" to Trash.')
+  })
+
+  it("replaces earlier recovery with the current failed retry guidance", async () => {
+    const { show } = renderHost()
+    const review = "Check what was restored before trying again."
+    const permission = "Your account does not have permission for this action."
+    show(offer({
+      message: "Restored 1 of 2 chats.",
+      recoveryMessage: review,
+      onUndo: async () => { throw new UndoOutcomeError(permission) }
+    }))
+
+    const status = screen.getByRole("status")
+    expect(status).toHaveTextContent(review)
+    const undo = screen.getByRole("button", { name: "Undo" })
+    fireEvent.click(undo)
+
+    await waitFor(() => expect(status).toHaveTextContent(`Restored 1 of 2 chats. ${permission}`))
+    expect(status).not.toHaveTextContent(review)
+    expect(undo).toHaveAccessibleDescription(`Restored 1 of 2 chats. ${permission}`)
   })
 
   it("announces the outcome message an Undo returns", async () => {

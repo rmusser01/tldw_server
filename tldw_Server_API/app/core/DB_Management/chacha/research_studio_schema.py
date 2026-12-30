@@ -103,7 +103,7 @@ def history_statements(postgres: bool) -> tuple[str, ...]:
     return _protected(ddl, _HISTORY_TABLES, postgres)
 
 
-def _protected(ddl, tables, postgres):
+def _protected(ddl: list[str], tables: tuple[str, ...], postgres: bool) -> tuple[str, ...]:
     if postgres:
         tenant = "owner_id = NULLIF(current_setting('app.current_user_id', true), '')"
         for table in tables:

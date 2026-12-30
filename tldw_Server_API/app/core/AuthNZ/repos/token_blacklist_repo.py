@@ -8,6 +8,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
+from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import affected_rows
 from tldw_Server_API.app.core.AuthNZ.repos.datetime_utils import _strip_tzinfo
 from tldw_Server_API.app.core.DB_Management.backends.postgresql_locks import acquire_schema_lock
 
@@ -179,7 +180,7 @@ class AuthnzTokenBlacklistRepo:
                 revoked_by,
                 ip_address,
             )
-            return status == "INSERT 0 1"
+            return bool(status == "INSERT 0 1")
         sql = """
             INSERT OR IGNORE INTO token_blacklist
             (jti, user_id, token_type, expires_at, reason, revoked_by, ip_address)
@@ -199,7 +200,7 @@ class AuthnzTokenBlacklistRepo:
             cursor = await conn.execute(
                 sql, (jti, None, token_type, expires_at.isoformat(), reason, revoked_by, ip_address)
             )
-        return cursor.rowcount == 1
+        return bool(cursor.rowcount == 1)
 
     async def get_active_expiry_for_jti(
         self, jti: str, now: datetime
@@ -275,11 +276,11 @@ class AuthnzTokenBlacklistRepo:
             async with self.db_pool.transaction() as conn:
                 if self._is_postgres_backend():
                     now_param = _strip_tzinfo(now)
-                    rows = await conn.fetch(
-                        "DELETE FROM token_blacklist WHERE expires_at < $1 RETURNING id",
+                    result = await conn.execute(
+                        "DELETE FROM token_blacklist WHERE expires_at < $1",
                         now_param,
                     )
-                    return len(rows or [])
+                    return affected_rows(result)
 
                 cursor = await conn.execute(
                     "DELETE FROM token_blacklist WHERE expires_at < ?",

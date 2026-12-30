@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
 from collections.abc import Awaitable, Callable
+from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any, Literal, Protocol
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
@@ -15,9 +15,6 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     get_password_service_dep,
 )
 from tldw_Server_API.app.api.v1.schemas.admin_schemas import AdminPrivilegedActionRequest
-from tldw_Server_API.app.api.v1.utils.pagination import (
-    build_offset_pagination_meta,
-)
 from tldw_Server_API.app.api.v1.schemas.user_keys import (
     AdminUserKeysResponse,
     ByokUsagePage,
@@ -30,9 +27,12 @@ from tldw_Server_API.app.api.v1.schemas.user_keys import (
     SharedProviderKeyTestResponse,
     SharedProviderKeyUpsertRequest,
 )
+from tldw_Server_API.app.api.v1.utils.pagination import (
+    build_offset_pagination_meta,
+)
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
-from tldw_Server_API.app.core.AuthNZ.repos.usage_repo import AuthnzUsageRepo
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.AuthNZ.repos.usage_repo import AuthnzUsageRepo
 from tldw_Server_API.app.core.exceptions import (
     ByokValidationActiveRunError,
     ByokValidationDisabledError,
@@ -42,10 +42,10 @@ from tldw_Server_API.app.core.Provider_Credentials.repos.byok_validation_runs_re
     AuthnzByokValidationRunsRepo,
 )
 from tldw_Server_API.app.services import admin_byok_service, admin_scope_service
-from tldw_Server_API.app.services.admin_guardrails_service import step_up_transaction, verify_privileged_action
 from tldw_Server_API.app.services.admin_byok_validation_service import (
     AdminByokValidationService,
 )
+from tldw_Server_API.app.services.admin_guardrails_service import step_up_transaction, verify_privileged_action
 
 router = APIRouter()
 
@@ -233,7 +233,6 @@ async def admin_delete_shared_byok_key(
 async def admin_create_byok_validation_run(
     payload: ByokValidationRunCreateRequest,
     principal: AuthPrincipal = Depends(get_auth_principal),
-    repo: AuthnzByokValidationRunsRepo = Depends(_get_byok_validation_runs_repo),
     service: AdminByokValidationServiceProtocol = Depends(get_admin_byok_validation_service),
     enqueue_run: Callable[[dict[str, Any]], Awaitable[str]] = Depends(get_byok_validation_job_enqueuer),
 ) -> ByokValidationRunItem:
@@ -258,7 +257,7 @@ async def admin_create_byok_validation_run(
     try:
         await enqueue_run(item)
     except Exception as exc:
-        await repo.mark_failed(str(item["id"]), error_message="enqueue_failed")
+        # Jobs may have committed before the error. Leave the run for worker reconciliation.
         raise HTTPException(status_code=503, detail="byok_validation_enqueue_failed") from exc
     return ByokValidationRunItem(**item)
 

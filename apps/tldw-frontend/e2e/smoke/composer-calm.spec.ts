@@ -114,7 +114,7 @@ for (const viewport of [
       const rowControls = [
         ['sources', 'Sources', 'knowledge-search-toggle'],
         ['webSearch', 'Web search', 'web-search-toggle'],
-        ['interactive', 'Interactive response', 'openui-request-mode-toggle'],
+        ['interactive', 'Interactive answer', 'openui-request-mode-toggle'],
       ] as const;
       const relatedRows = [
         [model, page.getByTestId('dictation-button')],

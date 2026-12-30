@@ -1,5 +1,5 @@
 import React from "react"
-import { fireEvent, render, screen } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { ConfigProvider } from "antd"
 import { describe, expect, it, vi } from "vitest"
 
@@ -28,12 +28,18 @@ const props = (overrides: Partial<React.ComponentProps<typeof CompareToggle>> = 
   ...overrides
 })
 
-const renderToggle = (overrides: Partial<React.ComponentProps<typeof CompareToggle>> = {}) =>
-  render(
-    <ConfigProvider theme={{ token: { motion: false } }}>
-      <CompareToggle {...props(overrides)} />
-    </ConfigProvider>
-  )
+const tree = (overrides: Partial<React.ComponentProps<typeof CompareToggle>> = {}) => (
+  <ConfigProvider theme={{ token: { motion: false } }}>
+    <CompareToggle {...props(overrides)} />
+  </ConfigProvider>
+)
+
+const renderToggle = (overrides: Partial<React.ComponentProps<typeof CompareToggle>> = {}) => render(tree(overrides))
+
+const addModelsShown = () => {
+  const popover = document.querySelector(".ant-popover")
+  return Boolean(popover && !popover.classList.contains("ant-popover-hidden"))
+}
 
 describe("CompareToggle compact and auto-open", () => {
   it("shows a compact Compare pill that opens Add models", async () => {
@@ -46,8 +52,17 @@ describe("CompareToggle compact and auto-open", () => {
   })
 
   it("opens Add models when started from the picker", async () => {
-    renderToggle({ autoOpenAddModels: true })
+    renderToggle({ openAddModelsRequest: 1 })
     expect(await screen.findByText("Selected models")).toBeInTheDocument()
+  })
+
+  it("opens Add models again when asked while Compare is on", async () => {
+    const onOpenSettings = vi.fn()
+    const view = renderToggle({ compact: true, openAddModelsRequest: 1, onOpenSettings })
+    fireEvent.click(await screen.findByRole("button", { name: "More settings" }))
+    await waitFor(() => expect(addModelsShown()).toBe(false))
+    view.rerender(tree({ compact: true, openAddModelsRequest: 2, onOpenSettings }))
+    await waitFor(() => expect(addModelsShown()).toBe(true))
   })
 
   it("keeps today's controls without the new props", () => {

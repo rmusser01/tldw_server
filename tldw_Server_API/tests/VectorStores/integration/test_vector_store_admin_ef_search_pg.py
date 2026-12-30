@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 # even when running this file or subtree directly.
 pytest_plugins = ["tldw_Server_API.tests.helpers.pgvector"]
 
+from tldw_Server_API.app.api.v1.API_Deps import vector_store_deps
 from tldw_Server_API.app.main import app
 from tldw_Server_API.app.core.RAG.rag_service.vector_stores.base import VectorStoreConfig, VectorStoreType
 from tldw_Server_API.app.core.RAG.rag_service.vector_stores.pgvector_adapter import PGVectorAdapter
@@ -14,9 +15,7 @@ pytestmark = pytest.mark.pg_integration
 
 
 def test_admin_set_ef_search_persists_within_session(pgvector_dsn, monkeypatch, admin_user):
-
-
-     # Create a single adapter instance to be returned on each call
+    # Create a single adapter instance to be returned on each call
     cfg = VectorStoreConfig(
         store_type=VectorStoreType.PGVECTOR,
         connection_params={"dsn": pgvector_dsn},
@@ -25,13 +24,11 @@ def test_admin_set_ef_search_persists_within_session(pgvector_dsn, monkeypatch, 
     )
     adapter = PGVectorAdapter(cfg)
 
-    # Patch endpoint helper to reuse the same adapter object
-    from tldw_Server_API.app.api.v1.endpoints import vector_stores_openai as mod
-
+    # Patch the adapter dependency to reuse the same adapter object
     async def _fake_get_adapter_for_user(_user, _dim):
         return adapter
 
-    monkeypatch.setattr(mod, "_get_adapter_for_user", _fake_get_adapter_for_user)
+    monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", _fake_get_adapter_for_user)
 
     client = TestClient(app)
 

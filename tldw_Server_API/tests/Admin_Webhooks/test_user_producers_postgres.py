@@ -1,5 +1,4 @@
-# The imported fixture must retain its name for pytest discovery.
-# ruff: noqa: F401, F811
+# ruff: noqa: F401, F811 -- pytest discovers imported fixtures and injects them by parameter name.
 
 from __future__ import annotations
 
@@ -208,6 +207,12 @@ async def test_postgres_registration_captures_user_and_delivery_atomically(
     )
     assert event is not None and event["source_command_id"] == COMMAND_ID
     assert delivery is not None and int(delivery["webhook_id"]) == webhook_id
+    audit_rows = await pg_repo.pool.fetchall(
+        "SELECT details FROM audit_logs WHERE action = 'user_registered' AND user_id = ?",
+        result["user_id"],
+    )
+    assert len(audit_rows) == 1
+    assert json.loads(audit_rows[0]["details"])["request_id"] == event["source_request_id"] == "postgres-create-request"
     body = json.loads(
         ring.decrypt_event_body(
             event_id=event["id"],
@@ -320,5 +325,7 @@ async def test_postgres_deactivation_captures_user_and_delivery_atomically(
         "actor_id": actor_id,
         "target_user_id": target_id,
         "reason": "Support case 123",
+        "request_id": "postgres-delete-request",
     }
+    assert event["source_request_id"] == "postgres-delete-request"
     assert len(emitted) == 1

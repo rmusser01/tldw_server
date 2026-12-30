@@ -192,13 +192,14 @@ describe('shared UI boundary rules', () => {
     ['components importing entries', 'packages/ui/src/components/Seed.tsx', 'import { Prompt } from "~/entries/shared/route-leave-prompt"\nexport default Prompt', 'no-restricted-imports'],
     ['routes importing background-proxy', 'packages/ui/src/routes/seed.tsx', 'import { bgRequest } from "@/services/background-proxy"\nexport default bgRequest', 'no-restricted-imports'],
     ['hooks importing background-proxy lazily', 'packages/ui/src/hooks/useLazy.ts', 'export const load = () => import("../services/background-proxy")', 'no-restricted-syntax'],
-    ['a component hard-coding /api/v1/', 'packages/ui/src/components/Seed.tsx', 'export const url = (base: string) => `${base}/api/v1/media`', 'no-restricted-syntax'],
-    ['an API path cast as any', 'packages/ui/src/services/seed.ts', 'export const path = (id: string) => `/api/v1/notes/${id}` as any', 'no-restricted-syntax'],
-    ['an absolute API URL cast as any', 'packages/ui/src/utils/seed.ts', 'export const url = (base: string) => `${base}/api/v1/notes/search` as any', 'no-restricted-syntax'],
-    ['an API path double-cast to any', 'packages/ui/src/store/seed.ts', 'export const path = "/api/v1/media" as unknown as any', 'no-restricted-syntax'],
-    ['an API path asserted <any>', 'packages/ui/src/services/assert.ts', 'export const path = <any>"/api/v1/media"', 'no-restricted-syntax']
-  ])('rejects %s', async (_name, file, source, ruleId) => {
-    expect(await lintSeeds({ [file]: source })).toEqual([[ruleId]])
+    ['a component hard-coding /api/v1/', 'packages/ui/src/components/Seed.tsx', 'export const url = (base: string) => `${base}/api/v1/media`', ['no-restricted-syntax']],
+    ['an API path cast as any', 'packages/ui/src/services/seed.ts', 'export const path = (id: string) => `/api/v1/notes/${id}` as any', ['@typescript-eslint/no-explicit-any', 'no-restricted-syntax']],
+    ['an absolute API URL cast as any', 'packages/ui/src/utils/seed.ts', 'export const url = (base: string) => `${base}/api/v1/notes/search` as any', ['@typescript-eslint/no-explicit-any', 'no-restricted-syntax']],
+    ['an API path double-cast to any', 'packages/ui/src/store/seed.ts', 'export const path = "/api/v1/media" as unknown as any', ['@typescript-eslint/no-explicit-any', 'no-restricted-syntax']],
+    ['an API path asserted <any>', 'packages/ui/src/services/assert.ts', 'export const path = <any>"/api/v1/media"', ['@typescript-eslint/no-explicit-any', 'no-restricted-syntax']]
+  ])('rejects %s', async (_name, file, source, expectedRuleIds) => {
+    const [actual] = await lintSeeds({ [file]: source })
+    expect(actual.sort()).toEqual(Array.isArray(expectedRuleIds) ? expectedRuleIds : [expectedRuleIds])
   })
   it('leaves tests, services, prose and type-level paths alone', async () => {
     const results = await lintSeeds({
@@ -244,5 +245,64 @@ describe('shared UI boundary rules', () => {
   it('freezes only files that still exist', () => {
     expect(frozenUiFilePaths).toHaveLength(5)
     expect(frozenUiFilePaths.filter((file) => !existsSync(path.resolve('..', file)))).toEqual([])
+  })
+})
+
+describe('Track B ratcheted hooks, no-explicit-any, and monolith auto-shrink ceilings', () => {
+  const setStateInEffect =
+    "import { useEffect, useState } from 'react'; export default function Example() { const [x, setX] = useState(0); useEffect(() => { setX(1); }, []); return <div>{x}</div> }"
+  const immutability =
+    'export default function Example({ obj }: { obj: { a: number } }) { obj.a = 1; return <div>{obj.a}</div> }'
+  const refsInRender =
+    "import { useRef } from 'react'; export default function Example() { const r = useRef(0); return <div>{r.current}</div> }"
+  const explicitAny = 'export default function Example({ v }: { v: any }) { return <div>{v}</div> }'
+
+  it.each([
+    ['react-hooks/set-state-in-effect', setStateInEffect],
+    ['react-hooks/immutability', immutability],
+    ['react-hooks/refs', refsInRender],
+    ['@typescript-eslint/no-explicit-any', explicitAny]
+  ])('rejects un-suppressed %s in both scopes and allows frozen legacy count', async (ruleId, source) => {
+    const unfrozen = await checkSharedHooks(fixture(source))
+    expect(unfrozen.failures.filter((f) => f.ruleId === ruleId)).toHaveLength(2)
+
+    const frozen = await checkSharedHooks(
+      fixture(source, '', {
+        'packages/ui/src/Example.tsx': { [ruleId]: { count: 1 } },
+        'tldw-frontend/pages/Example.tsx': { [ruleId]: { count: 1 } }
+      })
+    )
+    expect(frozen.failures).toEqual([])
+    expect(frozen.suppressedCount).toBe(2)
+  })
+
+  it('requires -- <reason> when disabling ratcheted hook or explicit-any rules inline', async () => {
+    const withoutReason = await checkSharedHooks(
+      fixture(`// eslint-disable-next-line @typescript-eslint/no-explicit-any\n${explicitAny}`)
+    )
+    expect(
+      withoutReason.failures.filter((f) => f.message.includes('disabled without a reason'))
+    ).toHaveLength(2)
+
+    const withReason = await checkSharedHooks(
+      fixture(`// eslint-disable-next-line @typescript-eslint/no-explicit-any -- legacy bridge, TASK-1\n${explicitAny}`)
+    )
+    expect(withReason.failures).toEqual([])
+  })
+
+  it('rejects a stale frozenUiFiles ceiling when a monolith has shrunk', async () => {
+    const file = 'packages/ui/src/routes/sidepanel-chat.tsx'
+    const options = fixture(valid)
+    mkdirSync(path.join(options.appsRoot, 'packages/ui/src/routes'), { recursive: true })
+    writeFileSync(path.join(options.appsRoot, file), 'export function Small() {\n  return <div />\n}\n')
+    const { failures } = await checkSharedHooks(options)
+    expect(failures).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          ruleId: 'max-lines',
+          message: expect.stringContaining('Stale monolith ceiling')
+        })
+      ])
+    )
   })
 })

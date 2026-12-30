@@ -27,9 +27,8 @@ Note: DB metrics are available when the corresponding operations use the instrum
 - `llm_tokens_used_total{provider,model,type}`: Counter of tokens by type `prompt|completion`.
 - `llm_request_duration_seconds{provider,model}`: Histogram of call latency.
 - `llm_cost_dollars{provider,model}`: Counter of cumulative cost (USD).
-- `llm_cost_dollars_by_user{provider,model,user_id}`: Cost counter labeled by user.
+- `llm_usage_failures_total{stage}` counts failures preparing a usage row (`prepare`), acquiring the database pool (`pool`), saving the row (`write`) or updating the optional daily ledger (`ledger`). Ledger failures can occur after the usage row was saved.
 - `llm_cost_dollars_by_operation{provider,model,operation}`: Cost counter labeled by operation, e.g., `chat|embeddings|tts|stt`.
-- `llm_tokens_used_total_by_user{provider,model,type,user_id}`: Tokens labeled by user.
 - `llm_tokens_used_total_by_operation{provider,model,type,operation}`: Tokens labeled by operation.
 
 Example PromQL:
@@ -38,10 +37,11 @@ Example PromQL:
 - Today’s total cost (00:00 → now): set panel Relative time to `Today` and use `sum(increase(llm_cost_dollars[$__range]))`
 - Today’s total tokens (00:00 → now): set Relative time to `Today` and use `sum(increase(llm_tokens_used_total[$__range]))`
 - Today’s cost by provider: panel Relative time `Today`, `topk(10, sum by (provider) (increase(llm_cost_dollars[$__range])))`
-- Top users by cost (range): `topk(5, sum by (user_id) (increase(llm_cost_dollars_by_user[$__range])))`
-- Top users by tokens (range): `topk(5, sum by (user_id) (increase(llm_tokens_used_total_by_user[$__range])))`
+- Count accounting failures by stage with `sum by (stage) (increase(llm_usage_failures_total[5m]))`
 - Cost rate by operation: `sum by (operation) (rate(llm_cost_dollars_by_operation[$__rate_interval]))`
 - Token rate by operation: `sum by (operation,type) (rate(llm_tokens_used_total_by_operation[$__rate_interval]))`
+
+For individual usage, authorized admins can query `GET /api/v1/admin/llm-usage?user_id=42` or `GET /api/v1/admin/llm-usage/top-spenders`. Cost and token counters omit user labels and can include calls whose usage rows failed to save.
 
 ## RAG
 - `rag_queries_total{pipeline,status}`: Counter of RAG queries.

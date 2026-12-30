@@ -271,6 +271,7 @@ export const collectionsMethods = {
     origin?: string
     job_id?: number
     run_id?: number
+    signal?: AbortSignal
   }): Promise<any> {
     const query = new URLSearchParams()
     if (params?.page) query.set("page", String(params.page))
@@ -292,7 +293,12 @@ export const collectionsMethods = {
     if (params?.run_id !== undefined) query.set("run_id", String(params.run_id))
     const qs = query.toString()
     const path = `/api/v1/items${qs ? `?${qs}` : ""}` as const
-    const data = await bgRequest<any>({ path, method: "GET" })
+    const data = await bgRequest<any>({
+      path,
+      method: "GET",
+      // An owned refresh must not join an earlier GET for the same filters.
+      ...(params?.signal ? { abortSignal: params.signal } : {})
+    })
     const items = Array.isArray(data?.items)
       ? data.items.map((item: any) => ({
           ...item,

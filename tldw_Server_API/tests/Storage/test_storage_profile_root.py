@@ -68,6 +68,19 @@ def test_environment_override_rebinds_effective_root(monkeypatch, tmp_path):
 
 
 @pytest.mark.unit
+def test_quota_scan_resolves_override_independently_of_backend_validation(monkeypatch, tmp_path):
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+
+    root = tmp_path / "quota-root"
+    monkeypatch.setenv("FILE_STORAGE_PATH", f"  {root}  ")
+    assert Storage.media_storage_root() == DatabasePaths.resolve_file_storage_root() == root
+    monkeypatch.setattr(config, "settings", config.LazySettings(lambda: {"storage_backend": "unsupported"}))
+    assert Storage.media_storage_root() == root
+    with pytest.raises(ValueError, match="Unknown storage backend"):
+        DatabasePaths.resolve_file_storage_root()
+
+
+@pytest.mark.unit
 def test_unsupported_backend_stays_rejected_after_cache_is_warm(monkeypatch):
     Storage.get_storage_backend()
     monkeypatch.setattr(config, "settings", config.LazySettings(lambda: {"storage_backend": "unsupported"}))
