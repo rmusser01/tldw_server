@@ -249,7 +249,6 @@ async def list_schedules(
         user_filter = str(current_user.id)
     rows = svc.list(tenant_id=tenant_id, user_id=user_filter, limit=limit, offset=offset)
     out: list[ScheduleResponse] = []
-    import json
     for r in rows:
         try:
             inputs = json.loads(r.inputs_json or "{}")
@@ -307,7 +306,6 @@ async def get_schedule(
     s = await _visible_schedule(svc, schedule_id, current_user)
     if not s:
         raise HTTPException(status_code=404, detail="Not found")
-    import json
     # Best-effort: compute next_run_at if missing (e.g., freshly created)
     if s.enabled and not s.next_run_at:
         try:

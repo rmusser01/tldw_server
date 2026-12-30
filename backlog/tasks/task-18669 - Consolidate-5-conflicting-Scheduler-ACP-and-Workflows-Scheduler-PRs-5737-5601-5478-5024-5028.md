@@ -28,6 +28,7 @@ Wave 4 high-priority rollup consolidating five conflicting PRs sharing workflows
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Code review follow-up: handle concurrent deletion of previously-run schedule in RecurringSkip.claim (treat current is None as RecurringScheduleChanged instead of RecurringOverlap), add regression test, remove redundant local json imports in scheduler_workflows.py, sort imports in test_acp_run_controls.py. Verified: 60 passed (test_recurring_skip_lifetime, test_schedule_owner_reads, test_acp_run_controls), guard=0, ruff=36/0, TQT=None.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

@@ -85,7 +85,7 @@ class RecurringSkip:
             if current and json.loads(current)["task_id"] == task.id:
                 # Confirming a skip here could lose the slot if the winner never publishes.
                 raise SchedulerError("Concurrent dispatch of the same occurrence needs a receipt")
-            if current == expected:
+            if current is None or current == expected:
                 latest = await asyncio.to_thread(self.db.get_schedule, self.schedule_id)
                 same_scope = latest is not None and (
                     self.expected_schedule is None

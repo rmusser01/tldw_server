@@ -396,3 +396,42 @@ async def test_concurrent_disable_or_mode_switch_does_not_record_false_overlap(
         race.setattr(WorkflowsSchedulerDB, "replace_skip_claim", mutate_before_claim)
         assert await fire(True, scheduled_for=slot) is expected_result
     assert schedules.get_schedule("daily").last_status == expected_status
+
+
+async def test_concurrent_delete_of_previously_run_schedule_raises_schedule_changed_not_overlap(
+    stores, monkeypatch
+):
+    """Deleting a schedule that already holds a completed skip_claim must not misclassify as overlap."""
+    register, fire, core, schedules, _ = stores
+    register(acp=True)
+    first_slot = datetime(2026, 11, 1, 9, tzinfo=timezone.utc)
+    assert await fire(True, scheduled_for=first_slot) is None
+    first_task = await core.backend.dequeue_atomic("acp", "runner")
+    assert first_task is not None
+    assert await core.backend.ack(first_task.id, {"ok": True}, lease_id=first_task.lease_id, worker_id="runner")
+    assert schedules.get_skip_claim("daily") is not None
+
+    second_slot = datetime(2026, 11, 1, 10, tzinfo=timezone.utc)
+    replace = WorkflowsSchedulerDB.replace_skip_claim
+    orig_set_history = WorkflowsSchedulerDB.set_history
+    recorded_statuses: list[str | None] = []
+    deleted = False
+
+    def delete_before_claim(db, schedule_id, expected, claim, *, expected_schedule=None):
+        nonlocal deleted
+        assert expected is not None
+        deleted = db.delete_schedule(schedule_id)
+        return replace(db, schedule_id, expected, claim, expected_schedule=expected_schedule)
+
+    def track_history(db, schedule_id, *args, **kwargs):
+        recorded_statuses.append(kwargs.get("last_status"))
+        return orig_set_history(db, schedule_id, *args, **kwargs)
+
+    with monkeypatch.context() as race:
+        race.setattr(WorkflowsSchedulerDB, "replace_skip_claim", delete_before_claim)
+        race.setattr(WorkflowsSchedulerDB, "set_history", track_history)
+        assert await fire(True, scheduled_for=second_slot) is None
+    assert deleted is True
+    assert "skipped_overlap" not in recorded_statuses
+    assert schedules.get_schedule("daily") is None
+    assert await core.backend.dequeue_atomic("acp", "runner") is None
