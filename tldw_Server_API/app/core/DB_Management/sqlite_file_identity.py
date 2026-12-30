@@ -38,7 +38,7 @@ def sqlite_file_identity(backend: DatabaseBackend) -> tuple[str, int, int] | Non
         return None
     if not hasattr(_seen, "handles"):
         _seen.handles = WeakKeyDictionary()
-    previous: tuple[int, tuple[str, int, int]] | None = _seen.handles.get(pool)
+    previous: tuple[int, tuple[str, int, int]] | None = _seen.handles.get(pool) or pool.opened_file_identity()
     connection = pool.get_connection()
     if previous and previous[0] == id(connection):
         try:

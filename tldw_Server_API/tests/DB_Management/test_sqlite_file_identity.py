@@ -59,3 +59,23 @@ def test_private_and_named_memory_have_no_file_identity(target: str) -> None:
         assert sqlite_file_identity(backend) is None
     finally:
         backend.get_pool().close_all()
+
+
+def test_stale_handle_opened_before_first_identity_check_is_detached(tmp_path: Path) -> None:
+    """A pooled connection opened prior to the first sqlite_file_identity call is retired if replaced."""
+    path = tmp_path / "preopened.db"
+    backend = SQLiteBackend(DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(path)))
+    pool = backend.get_pool()
+    try:
+        stale = pool.get_connection()
+        original_ino = path.stat().st_ino
+        replacement = tmp_path / "replacement.db"
+        replacement.touch()
+        replacement.replace(path)
+        identity = sqlite_file_identity(backend)
+        assert identity is not None
+        assert identity[2] == path.stat().st_ino
+        assert identity[2] != original_ino
+        assert pool.get_connection() is not stale
+    finally:
+        pool.close_all()

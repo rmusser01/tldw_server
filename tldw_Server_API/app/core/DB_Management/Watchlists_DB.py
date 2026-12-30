@@ -833,7 +833,7 @@ class WatchlistsDatabase:
                 self._ensure_schema_deduplicated()
             finally:
                 self._local.backend_pin = previous
-            if db_key:
+            if backend.backend_type == BackendType.POSTGRESQL and db_key:
                 self._schema_init_keys.add(db_key)
 
     def _watchlists_schema_present(self) -> bool:
@@ -847,7 +847,8 @@ class WatchlistsDatabase:
             SELECT sources.last_success_at, scrape_jobs.watchlist_id, scraped_items.queued_for_briefing
             FROM sources, watchlists, scrape_jobs, scraped_items, feed_websub_subscriptions,
                  deleted_jobs, watchlist_defaults, watchlist_undo_conflicts,
-                 watchlist_identity_highwater, watchlist_legacy_source_ids
+                 watchlist_identity_highwater, watchlist_legacy_source_ids,
+                 watchlist_schedule_retirements
             UNION ALL SELECT 1, 1, 1 FROM watchlist_item_saved_views
                 INDEXED BY ux_watchlist_item_saved_views_default WHERE is_default <> 0
             UNION ALL SELECT 1, 1, 1 FROM watchlist_output_presets
@@ -1709,21 +1710,21 @@ class WatchlistsDatabase:
                 PRIMARY KEY (user_id, source_id)
             );
             CREATE INDEX IF NOT EXISTS idx_deleted_sources_expires ON deleted_sources(expires_at);
-
             CREATE TABLE IF NOT EXISTS deleted_jobs (
-                user_id TEXT NOT NULL,
-                job_id INTEGER NOT NULL,
-                payload_json TEXT NOT NULL,
-                deleted_at TEXT NOT NULL,
-                expires_at TEXT NOT NULL,
+                user_id TEXT NOT NULL, job_id INTEGER NOT NULL, payload_json TEXT NOT NULL,
+                deleted_at TEXT NOT NULL, expires_at TEXT NOT NULL,
                 PRIMARY KEY (user_id, job_id)
             );
             CREATE INDEX IF NOT EXISTS idx_deleted_jobs_expires ON deleted_jobs(expires_at);
             """
-        backend.create_tables(ddl + _WATCHLIST_RETIREMENT_RLS_DDL if postgres else ddl)
+        self._finalize_schema_upgrades(ddl, postgres)
+
+    def _finalize_schema_upgrades(self, ddl: str, postgres: bool) -> None:
+        self.backend.create_tables(ddl + _WATCHLIST_RETIREMENT_RLS_DDL if postgres else ddl)
         # Only mark the upgrade complete after every required column and index
         # is present. A failed discovery or ALTER must be retried next time.
         watchlist_id_type = "BIGINT" if postgres else "INTEGER"
+        add_clause = "ADD COLUMN IF NOT EXISTS" if postgres else "ADD COLUMN"
         upgrades = {
             "scrape_jobs": {
                 "wf_schedule_id": "TEXT",
@@ -1743,7 +1744,7 @@ class WatchlistsDatabase:
             existing = {row["name"] for row in self.backend.get_table_info(table)}
             for column, definition in columns.items():
                 if column not in existing:
-                    self.backend.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}", ())  # nosec B608
+                    self.backend.execute(f"ALTER TABLE {table} {add_clause} {column} {definition}", ())  # nosec B608 - static table/column upgrade map
         self.backend.execute(
             "CREATE INDEX IF NOT EXISTS idx_jobs_user_watchlist ON scrape_jobs(user_id, watchlist_id)", ()
         )
