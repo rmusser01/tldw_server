@@ -14,11 +14,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
-from contextlib import contextmanager
-from typing import Any, Generator
-
-from loguru import logger
-
+from typing import Any
 
 # ---------------------------------------------------------------------------
 # SQLite implementation
@@ -158,12 +154,7 @@ class PostgresRunQueueDB:
             if not row:
                 return None
             if isinstance(row, dict):
-                return {
-                    "run_id": row["run_id"],
-                    "user_id": row["user_id"],
-                    "priority": int(row["priority"]),
-                    "enqueued_at": str(row["enqueued_at"]),
-                }
+                row = (row["run_id"], row["user_id"], row["priority"], row["enqueued_at"])
             return {
                 "run_id": row[0],
                 "user_id": row[1],

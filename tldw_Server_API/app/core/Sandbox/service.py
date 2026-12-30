@@ -12,9 +12,11 @@ import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import fields
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from loguru import logger
 
@@ -209,7 +211,7 @@ class SandboxService:
         self.policy = policy or SandboxPolicy(cfg)
         self._orch = SandboxOrchestrator(self.policy)
         self._supported_specs = list(self.policy.cfg.supported_spec_versions or ["1.0"])
-        self._claim_worker_id = f"sandbox-worker-{os.getpid()}-{id(self)}"
+        self._claim_worker_id = f"sandbox-worker-{uuid4().hex}"
         self._bg_executor_lock = threading.RLock()
         self._bg_executor: ThreadPoolExecutor | None = None
         self._bg_executor_workers = 0
@@ -739,12 +741,10 @@ class SandboxService:
                 return None
             now_monotonic = time.monotonic()
             if now_monotonic >= next_renew:
-                with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
-                    self._orch.renew_run_claim(
-                        run_id,
-                        worker_id=self._claim_worker_id,
-                        lease_seconds=lease_seconds,
-                    )
+                if not self._orch.renew_run_claim(
+                    run_id, worker_id=self._claim_worker_id, lease_seconds=lease_seconds
+                ):
+                    return None
                 next_renew = now_monotonic + renew_interval
             time.sleep(0.05)
 
@@ -760,6 +760,8 @@ class SandboxService:
         status = self._orch.get_run(run_id)
         if status is None or status.phase not in (RunPhase.starting, RunPhase.running):
             raise RuntimeError("sandbox_execution_no_longer_active")
+        if status.claim_owner and status.claim_owner != self._claim_worker_id:
+            raise RuntimeError("sandbox_execution_claim_lost")
         expected_backend_id: str | None = None
         if status.runtime == RuntimeType.docker:
             expected_backend_id = f"tldw-sbx-{run_id}"
@@ -770,11 +772,19 @@ class SandboxService:
         else:
             status.backend_id = None
         status.backend_owner = self._backend_host_identity()
-        self._orch.update_run(run_id, status)
+        if self._orch.update_run(run_id, status) is False:
+            before_launch = self._orch.get_run(run_id)
+            if (
+                before_launch and before_launch.claim_owner == status.claim_owner
+                and before_launch.message == "cancellation_requested"
+            ):
+                self._confirm_stop(before_launch, "canceled_by_user")
+            raise RuntimeError("sandbox_execution_no_longer_active")
         persisted = self._orch.get_run(run_id)
         if (
             persisted is None
             or persisted.phase not in (RunPhase.starting, RunPhase.running)
+            or persisted.claim_owner != status.claim_owner
             or persisted.backend_id != expected_backend_id
             or persisted.backend_owner != status.backend_owner
         ):
@@ -782,19 +792,34 @@ class SandboxService:
         lease_seconds = self._effective_claim_lease_seconds()
         heartbeat_interval = max(0.1, min(10.0, float(lease_seconds) / 3.0))
         stop = threading.Event()
+        lost = threading.Event()
 
         def _heartbeat() -> None:
             while not stop.wait(heartbeat_interval):
                 try:
-                    ok = self._orch.renew_run_claim(
-                        run_id,
-                        worker_id=self._claim_worker_id,
-                        lease_seconds=lease_seconds,
-                    )
+                    current = self._orch.get_run(run_id)
+                    if current is not None and current.phase not in (RunPhase.starting, RunPhase.running):
+                        return
+                    if not lost.is_set() and (
+                        current is None or current.claim_owner != status.claim_owner
+                        or not self._orch.renew_run_claim(
+                            run_id, worker_id=self._claim_worker_id, lease_seconds=lease_seconds
+                        )
+                    ):
+                        lost.set()
                 except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS:
-                    ok = False
-                if not ok:
-                    break
+                    current = None
+                    lost.set()
+                pending = current is not None and current.message == "cancellation_requested"
+                if stop.is_set() or not (pending or lost.is_set()):
+                    continue
+                # Never stop a different generation. Keep trying while termination is uncertain.
+                if current and current.claim_owner not in (None, status.claim_owner):
+                    return
+                target = current or status
+                if self._stop_backend(target):
+                    self._confirm_stop(target, "canceled_by_user" if pending else "execution_lease_lost")
+                    return
 
         hb = threading.Thread(target=_heartbeat, daemon=True)
         hb.start()
@@ -803,7 +828,8 @@ class SandboxService:
             if current is None or current.phase not in (RunPhase.starting, RunPhase.running):
                 raise RuntimeError("sandbox_execution_no_longer_active")
             current.backend_id = backend_id
-            self._orch.update_run(run_id, current)
+            if current.claim_owner != status.claim_owner or self._orch.update_run(run_id, current) is False:
+                raise RuntimeError("sandbox_execution_no_longer_active")
             saved = self._orch.get_run(run_id)
             if saved is None or saved.backend_id != backend_id:
                 raise RuntimeError("sandbox_backend_identity_not_persisted")
@@ -811,13 +837,24 @@ class SandboxService:
         if spec is not None:
             spec.on_backend_started = _backend_started
         try:
-            return fn()
+            result = fn()
+        except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS:
+            if not lost.is_set():
+                raise
+            # The runtime may still be alive. An exception cannot certify its exit.
+            logger.warning("Sandbox runner lost contact after lease loss for {}", run_id)
+            return self._orch.get_run(run_id) or status
         finally:
             if spec is not None:
                 spec.on_backend_started = None
             stop.set()
             with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
                 hb.join(timeout=0.1)
+        if lost.is_set() and isinstance(result, RunStatus):
+            if result.phase in (RunPhase.completed, RunPhase.failed, RunPhase.killed, RunPhase.timed_out):
+                self._confirm_stop(status, "execution_lease_lost")
+            return self._orch.get_run(run_id) or status
+        return result
 
     @staticmethod
     def _backend_host_identity() -> str:
@@ -825,6 +862,53 @@ class SandboxService:
         host, context = docker_endpoint_identity()
         value = f"{socket.gethostname()}:{host}:{context}"
         return hashlib.sha256(value.encode()).hexdigest()
+
+    def _save_result(self, status: RunStatus, *, runner_exited: bool = False) -> bool:
+        """Publish only the winning transition and return durable state to late callers."""
+        if self._orch.update_run(status.id, status) is not False:
+            return True
+        current = self._orch.get_run(status.id)
+        if current is None:
+            raise RuntimeError("sandbox_execution_status_unavailable")
+        if (
+            runner_exited
+            and current.phase in (RunPhase.starting, RunPhase.running)
+            and current.claim_owner == status.claim_owner
+        ):
+            # The runner exited before the heartbeat could confirm the pending stop or lost lease.
+            reason = (
+                "canceled_by_user"
+                if current.message == "cancellation_requested"
+                else "execution_lease_lost"
+            )
+            self._confirm_stop(current, reason)
+            current = self._orch.get_run(status.id) or current
+        for field in fields(RunStatus):
+            setattr(status, field.name, getattr(current, field.name))
+        return False
+
+    def _publish_runner_result(self, status: RunStatus, real: RunStatus) -> bool:
+        """Commit the terminal transition before publishing its artifacts or audit event."""
+        status.phase = real.phase
+        status.exit_code = real.exit_code
+        status.started_at = real.started_at or status.started_at
+        status.finished_at = real.finished_at
+        status.message = real.message
+        status.image_digest = real.image_digest
+        status.runtime_version = getattr(real, "runtime_version", None) or status.runtime_version
+        status.resource_usage = getattr(real, "resource_usage", None) or status.resource_usage
+        terminal = status.phase in (RunPhase.completed, RunPhase.failed, RunPhase.killed, RunPhase.timed_out)
+        if terminal:
+            status.started_at = status.started_at or datetime.utcnow()
+            status.finished_at = status.finished_at or datetime.utcnow()
+            if status.phase == RunPhase.completed and status.exit_code is None:
+                status.exit_code = 0
+        if not self._save_result(status, runner_exited=terminal) or not terminal:
+            return False
+        artifacts = getattr(real, "artifacts", None)
+        if status.phase != RunPhase.killed and artifacts:
+            self._orch.store_artifacts(status.id, artifacts)
+        return True
 
     def _mark_run_failed(
         self,
@@ -840,9 +924,10 @@ class SandboxService:
                 status.started_at = now
             status.finished_at = now
             status.exit_code = None
-            self._orch.update_run(status.id, status)
+            if not self._save_result(status):
+                return
         except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS:
-            pass
+            return
         with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
             get_hub().publish_event(status.id, "end", {"exit_code": None, "reason": reason})
 
@@ -875,17 +960,9 @@ class SandboxService:
                 status.phase = RunPhase.failed
                 status.message = policy_failed_reason
                 status.finished_at = datetime.utcnow()
-                self._orch.update_run(status.id, status)
+                self._save_result(status)
                 return status
-            real.id = status.id
-            status.phase = real.phase
-            status.exit_code = real.exit_code
-            status.started_at = real.started_at
-            status.finished_at = real.finished_at
-            status.message = real.message
-            status.image_digest = real.image_digest
-            status.runtime_version = real.runtime_version
-            self._orch.update_run(status.id, status)
+            self._publish_runner_result(status, real)
             return status
         except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS:
             self._mark_run_failed(status, reason=failed_reason)
@@ -2016,6 +2093,18 @@ class SandboxService:
         # Validate requested spec version
         self._validate_spec_version(spec_version)
 
+        replayed = False
+
+        def _on_replay() -> None:
+            nonlocal replayed
+            replayed = True
+
+        def _enqueue(candidate: RunSpec) -> RunStatus:
+            return self._orch.enqueue_run(
+                user_id=user_id, spec=candidate, spec_version=spec_version, idem_key=idem_key, body=raw_body,
+                **({"on_replay": _on_replay} if idem_key else {}),
+            )
+
         def _prepare_spec_for_enqueue(candidate: RunSpec) -> RunSpec:
             runtime_preflights = self._collect_runtime_preflights(network_policy="deny_all")
             firecracker_preflight = runtime_preflights.get(RuntimeType.firecracker)
@@ -2048,11 +2137,11 @@ class SandboxService:
                 if not spec.base_image:
                     raise ValueError("session_base_image_required")
                 spec = _prepare_spec_for_enqueue(spec)
-                status = self._orch.enqueue_run(user_id=user_id, spec=spec, spec_version=spec_version, idem_key=idem_key, body=raw_body)
+                status = _enqueue(spec)
         else:
             spec = _prepare_spec_for_enqueue(spec)
-            status = self._orch.enqueue_run(user_id=user_id, spec=spec, spec_version=spec_version, idem_key=idem_key, body=raw_body)
-        if status.phase != RunPhase.queued:
+            status = _enqueue(spec)
+        if replayed or status.phase != RunPhase.queued:
             # A newly created run is always queued. Any later phase came from
             # an idempotent replay and must not schedule another execution.
             return status
@@ -2129,26 +2218,8 @@ class SandboxService:
                             real = self._run_with_claim_lease(
                                 status.id, lambda: dr.start_run(status.id, spec, ws), spec=spec,
                             )
-                            real.id = status.id
-                            # Merge results
-                            status.phase = real.phase
-                            status.exit_code = real.exit_code
-                            status.started_at = real.started_at
-                            status.finished_at = real.finished_at
-                            status.message = real.message
-                            status.image_digest = real.image_digest
-                            # Attach resource usage if produced by runner
-                            try:
-                                if getattr(real, "resource_usage", None):
-                                    status.resource_usage = real.resource_usage  # type: ignore[assignment]
-                            except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS:
-                                pass
-                            if real.artifacts:
-                                self._orch.store_artifacts(status.id, real.artifacts)
-                            try:
-                                self._orch.update_run(status.id, status)  # type: ignore[attr-defined]
-                            except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS as _e:
-                                logger.debug(f"sandbox: update_run(completed) skipped: {_e}")
+                            if not self._publish_runner_result(status, real):
+                                return
                             if status.phase in (RunPhase.completed, RunPhase.failed, RunPhase.killed, RunPhase.timed_out):
                                 with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
                                     get_hub().publish_event(status.id, "end", {"exit_code": status.exit_code})
@@ -2184,21 +2255,8 @@ class SandboxService:
                     real = self._run_with_claim_lease(
                         status.id, lambda: dr.start_run(status.id, spec, ws), spec=spec,
                     )
-                    real.id = status.id
-                    status.phase = real.phase
-                    status.exit_code = real.exit_code
-                    status.started_at = real.started_at
-                    status.finished_at = real.finished_at
-                    status.message = real.message
-                    status.image_digest = real.image_digest
-                    try:
-                        if getattr(real, "resource_usage", None):
-                            status.resource_usage = real.resource_usage  # type: ignore[assignment]
-                    except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS:
-                        pass
-                    if real.artifacts:
-                        self._orch.store_artifacts(status.id, real.artifacts)
-                    self._orch.update_run(status.id, status)
+                    if not self._publish_runner_result(status, real):
+                        return status
                     # Audit completion (sync path)
                     with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
                         self._audit_run_completion(user_id=user_id, run_id=status.id, status=status, spec_version=spec_version, session_id=spec.session_id, spec=spec)
@@ -2226,22 +2284,8 @@ class SandboxService:
                             real = self._run_with_claim_lease(
                                 status.id, lambda: fr.start_run(status.id, spec, ws), spec=spec,
                             )
-                            real.id = status.id
-                            status.phase = real.phase
-                            status.exit_code = real.exit_code
-                            status.started_at = real.started_at
-                            status.finished_at = real.finished_at
-                            status.message = real.message
-                            status.image_digest = real.image_digest
-                            status.runtime_version = real.runtime_version
-                            try:
-                                if getattr(real, "resource_usage", None):
-                                    status.resource_usage = real.resource_usage  # type: ignore[assignment]
-                            except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS:
-                                pass
-                            if real.artifacts:
-                                self._orch.store_artifacts(status.id, real.artifacts)
-                            self._orch.update_run(status.id, status)
+                            if not self._publish_runner_result(status, real):
+                                return
                             with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
                                 self._audit_run_completion(user_id=user_id, run_id=status.id, status=status, spec_version=spec_version, session_id=spec.session_id, spec=spec)
                         except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS as e:
@@ -2263,22 +2307,8 @@ class SandboxService:
                     real = self._run_with_claim_lease(
                         status.id, lambda: fr.start_run(status.id, spec, ws), spec=spec,
                     )
-                    real.id = status.id
-                    status.phase = real.phase
-                    status.exit_code = real.exit_code
-                    status.started_at = real.started_at
-                    status.finished_at = real.finished_at
-                    status.message = real.message
-                    status.image_digest = real.image_digest
-                    status.runtime_version = real.runtime_version
-                    try:
-                        if getattr(real, "resource_usage", None):
-                            status.resource_usage = real.resource_usage  # type: ignore[assignment]
-                    except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS:
-                        pass
-                    if real.artifacts:
-                        self._orch.store_artifacts(status.id, real.artifacts)
-                    self._orch.update_run(status.id, status)
+                    if not self._publish_runner_result(status, real):
+                        return status
                     with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
                         self._audit_run_completion(user_id=user_id, run_id=status.id, status=status, spec_version=spec_version, session_id=spec.session_id, spec=spec)
             except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS as e:
@@ -2287,7 +2317,8 @@ class SandboxService:
                     status.phase = RunPhase.failed
                     status.message = "firecracker_failed"
                     status.finished_at = datetime.utcnow()
-                    self._orch.update_run(status.id, status)
+                    if not self._save_result(status):
+                        return status
                     with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
                         get_hub().publish_event(status.id, "end", {"exit_code": status.exit_code, "reason": "firecracker_failed"})
                 except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS:
@@ -2313,22 +2344,8 @@ class SandboxService:
                                 status.id,
                                 lambda: self._start_lima_run_with_execution_preflight(status.id, spec, ws), spec=spec,
                             )
-                            real.id = status.id
-                            status.phase = real.phase
-                            status.exit_code = real.exit_code
-                            status.started_at = real.started_at
-                            status.finished_at = real.finished_at
-                            status.message = real.message
-                            status.image_digest = real.image_digest
-                            status.runtime_version = real.runtime_version
-                            try:
-                                if getattr(real, "resource_usage", None):
-                                    status.resource_usage = real.resource_usage
-                            except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS:
-                                pass
-                            if real.artifacts:
-                                self._orch.store_artifacts(status.id, real.artifacts)
-                            self._orch.update_run(status.id, status)
+                            if not self._publish_runner_result(status, real):
+                                return
                             with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
                                 self._audit_run_completion(user_id=user_id, run_id=status.id, status=status, spec_version=spec_version, session_id=spec.session_id, spec=spec)
                         except (SandboxPolicy.RuntimeUnavailable, SandboxPolicy.PolicyUnsupported) as e:
@@ -2337,7 +2354,8 @@ class SandboxService:
                                 status.phase = RunPhase.failed
                                 status.message = "lima_policy_failed"
                                 status.finished_at = datetime.utcnow()
-                                self._orch.update_run(status.id, status)
+                                if not self._save_result(status):
+                                    return
                                 with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
                                     get_hub().publish_event(status.id, "end", {"exit_code": status.exit_code, "reason": "lima_policy_failed"})
                             except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS:
@@ -2367,26 +2385,13 @@ class SandboxService:
                         status.phase = RunPhase.failed
                         status.message = "lima_policy_failed"
                         status.finished_at = datetime.utcnow()
-                        self._orch.update_run(status.id, status)
+                        if not self._save_result(status):
+                            return status
                         with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
                             get_hub().publish_event(status.id, "end", {"exit_code": status.exit_code, "reason": "lima_policy_failed"})
                         return status
-                    real.id = status.id
-                    status.phase = real.phase
-                    status.exit_code = real.exit_code
-                    status.started_at = real.started_at
-                    status.finished_at = real.finished_at
-                    status.message = real.message
-                    status.image_digest = real.image_digest
-                    status.runtime_version = real.runtime_version
-                    try:
-                        if getattr(real, "resource_usage", None):
-                            status.resource_usage = real.resource_usage
-                    except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS:
-                        pass
-                    if real.artifacts:
-                        self._orch.store_artifacts(status.id, real.artifacts)
-                    self._orch.update_run(status.id, status)
+                    if not self._publish_runner_result(status, real):
+                        return status
                     with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
                         self._audit_run_completion(user_id=user_id, run_id=status.id, status=status, spec_version=spec_version, session_id=spec.session_id, spec=spec)
             except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS as e:
@@ -2395,7 +2400,8 @@ class SandboxService:
                     status.phase = RunPhase.failed
                     status.message = "lima_failed"
                     status.finished_at = datetime.utcnow()
-                    self._orch.update_run(status.id, status)
+                    if not self._save_result(status):
+                        return status
                     with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
                         get_hub().publish_event(status.id, "end", {"exit_code": status.exit_code, "reason": "lima_failed"})
                 except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS:
@@ -2465,12 +2471,7 @@ class SandboxService:
                 status.finished_at = now
             if status.exit_code is None and status.phase == RunPhase.completed:
                 status.exit_code = 0
-        if background_worker is None:
-            try:
-                self._orch.update_run(status.id, status)
-            except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS as _e:
-                logger.debug(f"sandbox: update_run(final) skipped: {_e}")
-        else:
+        if background_worker is not None:
             run_id = status.id
             with self._bg_executor_lock:
                 if run_id in self._background_pending_run_ids:
@@ -2536,10 +2537,18 @@ class SandboxService:
         st = self._orch.get_run(run_id)
         if st is None or st.phase not in (RunPhase.starting, RunPhase.running):
             return False
+        if st.claim_owner and not self._orch.request_run_cancellation(run_id):
+            return False
         if st.backend_owner and st.backend_owner != self._backend_host_identity():
             return False
         with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
             get_hub().publish_event(run_id, "cancellation_requested", {})
+        return self._stop_backend(st) and self._confirm_stop(st, "canceled_by_user")
+
+    @staticmethod
+    def _stop_backend(st: RunStatus) -> bool:
+        """Ask the local runtime for evidence of termination."""
+        run_id = st.id
         cancelled = False
         try:
             if st.runtime == RuntimeType.docker:
@@ -2565,24 +2574,31 @@ class SandboxService:
         except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS as e:
             logger.debug(f"cancel_run failed: {e}")
             cancelled = False
-        if not cancelled:
-            return False
-        # Update status
+        return bool(cancelled)
+
+    def _confirm_stop(self, st: RunStatus, reason: str) -> bool:
+        """Release capacity only once the backend has stopped."""
+        run_id = st.id
         try:
             st.phase = RunPhase.killed
-            st.message = "canceled_by_user"
+            st.message = reason
             st.finished_at = datetime.utcnow()
             st.exit_code = None
-            self._orch.update_run(run_id, st)
+            if st.claim_owner:
+                accepted = self._orch.update_run(run_id, st, confirmed_stop=True)
+            else:
+                accepted = self._orch.update_run(run_id, st)
             saved = self._orch.get_run(run_id)
             if saved is None or saved.phase != RunPhase.killed:
                 return False
         except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS:
             return False
+        if accepted is False:
+            return True
         # Ensure WS end event is sent even if runner didn't publish
         with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
             get_hub().publish_event(run_id, "end", {"exit_code": None, "canceled": True})
-        return bool(cancelled)
+        return True
 
     # -----------------
     # Snapshot Operations
