@@ -203,6 +203,9 @@
   "composer_documentPreflightFailed": {
     "message": "Document preflight failed. Try again or remove the file."
   },
+  "composer_fileReadRetry": {
+    "message": "Choose the file again to retry."
+  },
   "notification_ingestSent": {
     "message": "Sent to tldw server"
   },

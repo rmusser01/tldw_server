@@ -309,3 +309,21 @@ def test_changed_authenticated_owner_with_colliding_run_ids_cannot_open_original
         "X-TLDW-Expected-User-ID": str(context.owners["alice"]["id"])})
     assert response.status_code == 412, response.text  # nosec B101 - pytest contract
     assert "Private Bob instructions" not in response.text  # nosec B101 - pytest contract
+
+
+def test_ablation_requires_authentication_and_preserves_answer_ownership(history_accounts, monkeypatch):
+    """Replay the Studio contract with real JWTs and deny a second account."""
+    from tldw_Server_API.app.api.v1.endpoints.prompt_studio import prompt_studio_optimization
+    from tldw_Server_API.tests.prompt_studio.integration.test_ablation_contract import OPT, replay
+
+    client = history_accounts.client
+    if not any(route.path == OPT + "/ablation/preview" for route in iter_served_routes(client.app.routes)):
+        client.app.include_router(prompt_studio_optimization.router)
+    assert client.get(OPT + "/get/1").status_code == 401
+    owner = str(history_accounts.owners["alice"]["id"])
+    result = replay(client, history_accounts.db, monkeypatch, owner, history_accounts.headers)
+    other = history_accounts.owners["bob"]["headers"]
+    for path in (f"{OPT}/get/{result['record']['id']}", f"{ROOT}/test-cases/runs/{result['runs'][0]['id']}"):
+        response = client.get(path, headers=other)
+        assert response.status_code in (403, 404)
+        assert "rewrite_examples for" not in response.text

@@ -598,6 +598,31 @@ describe("Service Prompt migration and runtime snapshots", () => {
     expect(hosted.config).not.toHaveProperty("accessToken")
   })
 
+  it("verifies a self-hosted principal through the profile even when legacy identity is disabled", async () => {
+    const multiUserConfig = {
+      ...config,
+      authMode: "multi-user" as const,
+      accessToken: jwtForUser(84)
+    }
+    mocks.ensureConfig.mockResolvedValue(multiUserConfig)
+    const legacyDisabled = Object.assign(new Error("Legacy identity disabled"), { status: 410 })
+    mocks.getCurrentUser.mockRejectedValue(legacyDisabled)
+    mocks.bgRequest.mockImplementation(async ({ path }: { path: string }) => {
+      if (path !== "/api/v1/users/me/profile") throw legacyDisabled
+      return { user: { id: 84, is_active: true } }
+    })
+
+    await expect(resolveServicePromptScope({ verifyBrowserPrincipal: true })).resolves.toMatchObject({
+      config: targetConfig(multiUserConfig),
+      userId: 84,
+      clientPrincipalVerified: true
+    })
+    expect(mocks.bgRequest.mock.calls).toEqual([
+      [{ path: "/api/v1/users/me/profile", method: "GET" }]
+    ])
+    expect(mocks.getCurrentUser).not.toHaveBeenCalled()
+  })
+
   it("marks a missing authenticated user with a stable scope error code", async () => {
     mocks.ensureConfig.mockResolvedValue({
       ...config,

@@ -1,7 +1,8 @@
 import React from "react"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import commonEn from "@/assets/locale/en/common.json"
+import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import { Header } from "../Header"
 
 const listConversationShareLinksMock = vi.fn()
@@ -11,18 +12,24 @@ const setHeaderShortcutsExpandedMock = vi.fn().mockResolvedValue(undefined)
 const toggleDarkModeMock = vi.fn()
 const setSelectedCharacterMock = vi.fn()
 const navigateMock = vi.fn()
+const shareScope = vi.hoisted(() => ({
+  owner: { saving: false, controller: new AbortController() },
+  requestScope: { config: { serverUrl: "http://chat.test", authMode: "multi-user" }, userId: "owner" },
+  isCurrent: vi.fn(() => true)
+}))
 const mockT = vi.fn(
   (
     key: string,
-    fallback?: string,
+    fallback?: string | { defaultValue?: string },
     values?: Record<string, unknown>
   ) => {
     if (key === "common:loading.title") return commonEn.loading.title
-    if (!fallback) return key
-    if (!values) return fallback
+    const template = typeof fallback === "string" ? fallback : fallback?.defaultValue
+    if (!template) return key
+    if (!values) return template
     return Object.entries(values).reduce((acc, [name, value]) => {
       return acc.replaceAll(`{{${name}}}`, String(value))
-    }, fallback)
+    }, template)
   }
 )
 
@@ -61,8 +68,8 @@ vi.mock("antd", () => ({
       {children}
     </button>
   ),
-  Input: ({ value, onChange, placeholder }: any) => (
-    <input value={value} onChange={onChange} placeholder={placeholder} />
+  Input: ({ value, onChange, placeholder, readOnly, onFocus }: any) => (
+    <input value={value} onChange={onChange} placeholder={placeholder} readOnly={readOnly} onFocus={onFocus} />
   ),
   InputNumber: ({ value, onChange }: any) => (
     <input
@@ -87,6 +94,22 @@ vi.mock("@/hooks/useSelectedCharacter", () => ({
 
 vi.mock("~/hooks/useMessageOption", () => ({
   useMessageOption: () => messageOptionState
+}))
+
+vi.mock("@/hooks/useActiveChatTitle", () => ({
+  useActiveChatTitle: () => ({ title: "Saved chat", owner: shareScope.owner, isCurrent: shareScope.isCurrent, ready: true, renameTitle: vi.fn() })
+}))
+
+vi.mock("@/hooks/useChatDraftOwner", () => ({
+  useVerifiedChatOwner: () => ({ requestScope: shareScope.requestScope, isCurrent: shareScope.isCurrent })
+}))
+
+vi.mock("@/services/service-prompts", () => ({
+  loadServicePromptSnapshot: async (_ids: string[], { signal }: { signal: AbortSignal }) => ({
+    requestScope: shareScope.requestScope,
+    scopeSignal: signal,
+    release: vi.fn()
+  })
 }))
 
 vi.mock("@/db", () => ({
@@ -135,6 +158,11 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
 describe("Header share links integration", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    listConversationShareLinksMock.mockReset()
+    createConversationShareLinkMock.mockReset()
+    revokeConversationShareLinkMock.mockReset()
+    shareScope.isCurrent.mockReset().mockReturnValue(true)
+    messageOptionState.serverChatId = "server-chat-1"
     Object.defineProperty(navigator, "clipboard", {
       value: {
         writeText: vi.fn().mockResolvedValue(undefined)
@@ -171,7 +199,7 @@ describe("Header share links integration", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open share modal" }))
 
     await waitFor(() => {
-      expect(listConversationShareLinksMock).toHaveBeenCalledWith("server-chat-1")
+      expect(listConversationShareLinksMock).toHaveBeenCalledWith("server-chat-1", expect.objectContaining({ requestScope: shareScope.requestScope }))
     })
     await waitFor(() => {
       expect(screen.getByTestId("header-share-status")).toHaveTextContent(
@@ -189,7 +217,7 @@ describe("Header share links integration", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open share modal" }))
 
     await waitFor(() => {
-      expect(listConversationShareLinksMock).toHaveBeenCalledWith("server-chat-1")
+      expect(listConversationShareLinksMock).toHaveBeenCalledWith("server-chat-1", expect.objectContaining({ requestScope: shareScope.requestScope }))
     })
     await waitFor(() => {
       expect(screen.getByText(commonEn.loading.title)).toBeInTheDocument()
@@ -254,7 +282,8 @@ describe("Header share links integration", () => {
         expect.objectContaining({
           permission: "view",
           ttl_seconds: 7200
-        })
+        }),
+        expect.objectContaining({ requestScope: shareScope.requestScope })
       )
     })
 
@@ -267,9 +296,143 @@ describe("Header share links integration", () => {
     await waitFor(() => {
       expect(revokeConversationShareLinkMock).toHaveBeenCalledWith(
         "server-chat-1",
-        "new-link"
+        "new-link",
+        expect.objectContaining({ requestScope: shareScope.requestScope })
       )
     })
+  })
+
+  const created = {
+    share_id: "confirmed-link",
+    permission: "view",
+    created_at: "2026-02-20T11:00:00.000Z",
+    expires_at: "2126-02-20T11:00:00.000Z",
+    token: "test-link-token",
+    share_path: "/knowledge/shared/confirmed-link"
+  }
+  const link = { ...created, id: created.share_id, revoked_at: null }
+
+  it("keeps the confirmed link available when clipboard access and refresh fail", async () => {
+    let saved = false
+    listConversationShareLinksMock.mockImplementation(async () => {
+      if (saved) throw Object.assign(new Error("private refresh detail"), { status: 503 })
+      return { conversation_id: "server-chat-1", links: [] }
+    })
+    createConversationShareLinkMock.mockImplementation(async () => {
+      saved = true
+      return created
+    })
+    vi.mocked(navigator.clipboard.writeText).mockRejectedValueOnce(new DOMException("Permission denied", "NotAllowedError"))
+
+    render(<Header />)
+    fireEvent.click(screen.getByRole("button", { name: "Open share modal" }))
+    fireEvent.click(screen.getByTestId("chat-share-create-button"))
+
+    expect(await screen.findByText("Share link created. Select the link below to copy it manually.")).toBeInTheDocument()
+    expect(screen.getByRole("textbox", { name: "Share link to copy" })).toHaveValue(`${window.location.origin}${created.share_path}`)
+    expect(screen.getByTestId("chat-share-copy-confirmed-link")).toBeEnabled()
+    expect(screen.queryByText("Unable to create a share link.")).not.toBeInTheDocument()
+  })
+
+  it("keeps a confirmed revoke visible when a refresh fails", async () => {
+    let revoked = false
+    listConversationShareLinksMock.mockImplementation(async () => {
+      if (revoked) throw Object.assign(new Error("private refresh detail"), { status: 503 })
+      return { conversation_id: "server-chat-1", links: [link] }
+    })
+    revokeConversationShareLinkMock.mockImplementation(async () => {
+      revoked = true
+      return { success: true, share_id: link.id }
+    })
+
+    render(<Header />)
+    fireEvent.click(screen.getByRole("button", { name: "Open share modal" }))
+    fireEvent.click(await screen.findByTestId("chat-share-revoke-confirmed-link"))
+
+    expect(await screen.findByText("Revoked")).toBeInTheDocument()
+    expect(screen.getByTestId("chat-share-copy-confirmed-link")).toBeDisabled()
+    expect(await screen.findByText("Could not load share links. Try again.")).toBeInTheDocument()
+  })
+
+  it("offers shared recovery and an explicit retry for a refused list request", async () => {
+    listConversationShareLinksMock.mockRejectedValue(Object.assign(new Error("private session detail"), { status: 401 }))
+    render(<Header />)
+    fireEvent.click(screen.getByRole("button", { name: "Open share modal" }))
+
+    expect(await screen.findByText("Could not load share links. Sign in again or check your API key in Settings.")).toBeInTheDocument()
+    expect(screen.queryByText("No share links yet for this conversation.")).not.toBeInTheDocument()
+    listConversationShareLinksMock.mockResolvedValue({ conversation_id: "server-chat-1", links: [link] })
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+    expect(await screen.findByTestId("chat-share-copy-confirmed-link")).toBeEnabled()
+  })
+
+  it("asks the user to check the list after an unconfirmed create", async () => {
+    listConversationShareLinksMock.mockResolvedValue({ conversation_id: "server-chat-1", links: [] })
+    createConversationShareLinkMock.mockRejectedValue(Object.assign(new Error("private timeout detail"), { status: 504 }))
+    render(<Header />)
+    fireEvent.click(screen.getByRole("button", { name: "Open share modal" }))
+    fireEvent.click(screen.getByTestId("chat-share-create-button"))
+
+    expect(await screen.findByText("Could not confirm that a share link was created. Refresh the share links and check what changed before trying again.")).toBeInTheDocument()
+    expect(createConversationShareLinkMock).toHaveBeenCalledOnce()
+  })
+
+  it("retains the active link and explains the scope refusal on revoke", async () => {
+    listConversationShareLinksMock.mockResolvedValue({ conversation_id: "server-chat-1", links: [link] })
+    revokeConversationShareLinkMock.mockRejectedValue(createServicePromptScopeChangedError())
+    render(<Header />)
+    fireEvent.click(screen.getByRole("button", { name: "Open share modal" }))
+    fireEvent.click(await screen.findByTestId("chat-share-revoke-confirmed-link"))
+
+    expect(await screen.findByText("Could not confirm that the share link was revoked. The active server or account changed. Reopen the page and try again.")).toBeInTheDocument()
+    expect(screen.getByTestId("chat-share-copy-confirmed-link")).toBeEnabled()
+    expect(revokeConversationShareLinkMock).toHaveBeenCalledOnce()
+  })
+
+  it("keeps the latest list when the first request finishes after opening the modal", async () => {
+    let finish!: (value: { conversation_id: string; links: [] }) => void
+    listConversationShareLinksMock
+      .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+      .mockResolvedValue({ conversation_id: "server-chat-1", links: [link] })
+    render(<Header />)
+    await waitFor(() => expect(listConversationShareLinksMock).toHaveBeenCalledOnce())
+    fireEvent.click(screen.getByRole("button", { name: "Open share modal" }))
+    expect(await screen.findByTestId("chat-share-copy-confirmed-link")).toBeEnabled()
+
+    await act(async () => finish({ conversation_id: "server-chat-1", links: [] }))
+    expect(screen.getByTestId("chat-share-copy-confirmed-link")).toBeEnabled()
+  })
+
+  it("keeps a late created link out of the next chat and clipboard", async () => {
+    let finish!: (value: typeof created) => void
+    listConversationShareLinksMock.mockImplementation(async (id) => ({ conversation_id: id, links: [] }))
+    createConversationShareLinkMock.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+    const view = render(<Header />)
+    fireEvent.click(screen.getByRole("button", { name: "Open share modal" }))
+    fireEvent.click(screen.getByTestId("chat-share-create-button"))
+    await waitFor(() => expect(createConversationShareLinkMock).toHaveBeenCalled())
+    messageOptionState.serverChatId = "server-chat-2"
+    view.rerender(<Header />)
+    await act(async () => finish(created))
+
+    expect(screen.queryByTestId("chat-share-modal")).not.toBeInTheDocument()
+    expect(navigator.clipboard.writeText).not.toHaveBeenCalled()
+    expect(screen.queryByTestId("chat-share-copy-confirmed-link")).not.toBeInTheDocument()
+  })
+
+  it("does not copy a created link when the verified owner has retired", async () => {
+    let finish!: (value: typeof created) => void
+    listConversationShareLinksMock.mockResolvedValue({ conversation_id: "server-chat-1", links: [] })
+    createConversationShareLinkMock.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+    render(<Header />)
+    fireEvent.click(screen.getByRole("button", { name: "Open share modal" }))
+    fireEvent.click(screen.getByTestId("chat-share-create-button"))
+    await waitFor(() => expect(createConversationShareLinkMock).toHaveBeenCalled())
+
+    shareScope.isCurrent.mockReturnValue(false)
+    await act(async () => finish(created))
+    expect(navigator.clipboard.writeText).not.toHaveBeenCalled()
+    expect(screen.queryByTestId("chat-share-copy-confirmed-link")).not.toBeInTheDocument()
   })
 
   it("shows read-only role scope and opens workflow automation shortcut", async () => {

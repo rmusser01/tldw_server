@@ -28,6 +28,7 @@ from tldw_Server_API.app.core.AuthNZ.sqlite_profile_version_schema import (
     validate_sqlite_profile_version_readiness,
 )
 from tldw_Server_API.app.core.config_sections.redis import redis_url_env
+from tldw_Server_API.app.core.DB_Management.authnz_router_analytics import ensure_router_time_indexes
 from tldw_Server_API.app.core.DB_Management.authnz_session_schema import (
     create_sqlite_sessions_table,
     ensure_sqlite_session_last_activity,
@@ -2680,6 +2681,7 @@ def migration_015_create_llm_usage_tables(conn: sqlite3.Connection) -> None:
 
     # Helpful indexes for common queries
     conn.execute("CREATE INDEX IF NOT EXISTS idx_llm_usage_log_ts ON llm_usage_log(ts)")
+    ensure_router_time_indexes(conn)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_llm_usage_log_user ON llm_usage_log(user_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_llm_usage_log_user_ts ON llm_usage_log(user_id, ts)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_llm_usage_log_provider_model ON llm_usage_log(provider, model)")
@@ -6593,7 +6595,16 @@ def get_authnz_migrations() -> list[Migration]:
         Migration(111, "Retain revocable recipient share links", migration_111_create_share_library_links),
         Migration(112, "Index users.previous_email for the previous-address lookups", migration_112_add_users_previous_email_index),
         Migration(113, "Track MCP Hub permission profile revisions", migration_113_mcp_permission_profile_revisions),
+        Migration(114, "Keep revoked workspace shares and canonical sharing settings", migration_114_sharing_keys, foreign_keys_off=True),
     ]
+
+
+def migration_114_sharing_keys(conn: sqlite3.Connection) -> None:
+    """Retain revoked share IDs and deduplicate settings before constraining null scopes."""
+    from .share_library_schema import migrate_sharing_keys
+
+    with _rebuild_sqlite_table(conn):
+        migrate_sharing_keys(conn)
 
 
 def migration_113_mcp_permission_profile_revisions(conn: sqlite3.Connection) -> None:
@@ -7096,10 +7107,16 @@ def ensure_authnz_tables(db_path: Path) -> None:
     else:
         logger.debug("AuthNZ tables are up to date")
 
+    from .share_library_schema import SHARING_CATALOG_SQL, validate_sqlite_sharing_schema
+
     with sqlite3.connect(db_path) as conn:
         conn.execute(USAGE_ROLLUP_RETENTION_DDL)
+        validate_sqlite_sharing_schema(dict(conn.execute(SHARING_CATALOG_SQL)))
         validate_sqlite_profile_version_readiness(conn)
         validate_sqlite_profile_candidate_schema(conn)
+        # Existing ledgers already ran the original usage-table migration.
+        if _sqlite_table_exists(conn, "llm_usage_log"):
+            ensure_router_time_indexes(conn)
 
 
 #

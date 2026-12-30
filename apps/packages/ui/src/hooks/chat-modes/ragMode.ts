@@ -28,12 +28,16 @@ import {
 } from "./chatModePipeline"
 import { appendSystemPromptSuffix } from "@/utils/output-formatting-guide"
 import type { ChatSubmitResult } from "@/hooks/chat/chat-action-utils"
+import { isAbortLikeError } from "@/hooks/chat/abort-turn-cleanup"
 import {
   loadServicePromptSnapshot,
   renderServicePromptPart,
   type ServicePromptSnapshot
 } from "@/services/service-prompts"
 import { isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
+import type { ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts"
+import type { ChatTurnIdentity } from "@/services/tldw/TldwApiClient"
+import { projectHistoryDurableSources } from "@/services/history-durable-turn"
 
 const RAG_STRING_ARRAY_KEYS = new Set([
   "sources",
@@ -202,6 +206,12 @@ interface RagDocumentMetadata {
 }
 
 interface RagDocument {
+  id?: string | number
+  source_id?: string | number
+  chunk_id?: string | number
+  revision_id?: string | number
+  content_hash?: string
+  score?: number
   content?: string
   text?: string
   chunk?: string
@@ -230,6 +240,8 @@ type RagSourceEntry = {
 }
 
 type RagModeParams = HistoryChatModeParams & {
+  tldwTurn?: ChatTurnIdentity
+  conversationId?: string
   selectedModel: string
   useOCR: boolean
   selectedKnowledge: Knowledge | null
@@ -268,23 +280,27 @@ type RagModeParams = HistoryChatModeParams & {
   historyForModel?: ChatHistory
   regenerateFromMessage?: Message
   servicePromptSnapshot?: ServicePromptSnapshot
+  requestScope?: ServicePromptRequestScope
 }
 
 type PreparedRagRetrieval = {
   query: string
   context: string
   source: RagSourceEntry[]
+  citationSources?: RagSourceEntry[]
   rawResponse?: RagResponse
 }
 
 const selectedSourceRetrievalCache = new WeakMap<object, PreparedRagRetrieval>()
 
-const selectedMediaIds = (ctx: ChatModeContext<RagModeParams>) =>
+type RagMediaSelection = Pick<RagModeParams, "historyTurn" | "ragMediaIds">
+
+const selectedMediaIds = (ctx: RagMediaSelection) =>
   ctx.historyTurn?.owner.kind === "native" && ctx.historyTurn.owner.documentTarget
     ? [ctx.historyTurn.owner.documentTarget.mediaId]
     : ctx.ragMediaIds
 
-const hasSelectedMediaSources = (ctx: ChatModeContext<RagModeParams>) => Boolean(selectedMediaIds(ctx)?.length)
+const hasSelectedMediaSources = (ctx: RagMediaSelection) => Boolean(selectedMediaIds(ctx)?.length)
 
 const getRagDocuments = (ragRes: RagResponse | null | undefined) => {
   const docs = ragRes?.results || ragRes?.documents || ragRes?.docs || []
@@ -477,41 +493,24 @@ const prepareRagRetrieval = async (
   const ragRes = (await tldwClient.ragSearch(query, ragOptions)) as RagResponse
   ctx.assertPreparationCurrent?.()
   const docs = getRagDocuments(ragRes)
-  const context = formatDocs(
-    docs.map((doc) => {
-      const rawDoc = doc as unknown as Record<string, unknown>
-      const mergedMeta: Record<string, unknown> = {
-        ...(doc.metadata || {}),
-        ...(rawDoc.id != null ? { source_id: (doc.metadata as Record<string, unknown>)?.source_id ?? rawDoc.id } : {}),
-        ...(rawDoc.source_id != null ? { source_id: rawDoc.source_id } : {}),
-        ...(rawDoc.chunk_id != null ? { chunk_id: rawDoc.chunk_id } : {}),
-        ...(rawDoc.revision_id != null ? { revision_id: rawDoc.revision_id } : {}),
-        ...(rawDoc.content_hash != null ? { content_hash: rawDoc.content_hash } : {})
-      }
-      return {
-        pageContent: doc.content || doc.text || doc.chunk || "",
-        metadata: mergedMeta
-      }
-    })
-  )
-  const source = docs.map((doc) => {
-    const rawDoc = doc as unknown as Record<string, unknown>
-    const docMeta: Record<string, unknown> = {
-      ...(doc.metadata || {}),
-      ...(rawDoc.id != null ? { id: rawDoc.id } : {}),
-      ...(rawDoc.source_id != null ? { source_id: rawDoc.source_id } : {}),
-      ...(rawDoc.chunk_id != null ? { chunk_id: rawDoc.chunk_id } : {}),
-      ...(rawDoc.revision_id != null ? { revision_id: rawDoc.revision_id } : {}),
-      ...(rawDoc.content_hash != null ? { content_hash: rawDoc.content_hash } : {}),
-      ...(typeof rawDoc.score === "number" ? { score: rawDoc.score } : {})
+  const rawSources = docs.map((doc) => {
+    const sourceId = doc.source_id ?? doc.metadata?.source_id ?? doc.id
+    const identity = {
+      ...(typeof sourceId === "string" || typeof sourceId === "number"
+        ? { source_id: String(sourceId) } : {}),
+      ...(doc.chunk_id != null ? { chunk_id: String(doc.chunk_id) } : {}),
+      ...(doc.revision_id != null ? { revision_id: String(doc.revision_id) } : {}),
+      ...(doc.content_hash != null ? { content_hash: String(doc.content_hash) } : {}),
+      ...(typeof doc.score === "number" ? { score: doc.score } : {})
+    }
+    const metadata: RagDocumentMetadata = {
+      ...doc.metadata,
+      ...(doc.id != null ? { id: doc.id } : {}),
+      ...identity
     }
     return {
-      ...(rawDoc.id != null ? { id: String(rawDoc.id) } : {}),
-      ...(rawDoc.source_id != null ? { source_id: String(rawDoc.source_id) } : {}),
-      ...(rawDoc.chunk_id != null ? { chunk_id: String(rawDoc.chunk_id) } : {}),
-      ...(rawDoc.revision_id != null ? { revision_id: String(rawDoc.revision_id) } : {}),
-      ...(rawDoc.content_hash != null ? { content_hash: String(rawDoc.content_hash) } : {}),
-      ...(typeof rawDoc.score === "number" ? { score: rawDoc.score } : {}),
+      ...(doc.id != null ? { id: String(doc.id) } : {}),
+      ...identity,
       name:
         getMetadataString(doc.metadata, "title") ||
         getMetadataString(doc.metadata, "source") ||
@@ -524,13 +523,22 @@ const prepareRagRetrieval = async (
       mode: "rag" as const,
       url: getMetadataString(doc.metadata, "url"),
       pageContent: doc.content || doc.text || doc.chunk || "",
-      metadata: docMeta
+      metadata
     }
   })
+  const durable = ctx.historyTurn?.serverOwned && rawSources.length > 0
+  const source = durable
+    ? [...projectHistoryDurableSources(rawSources.map(({ name, type, mode, url, pageContent, metadata }) => {
+        // Revision provenance is for citation verification, not the strict H1 receipt schema.
+        const { id: _id, revision_id: _revision, content_hash: _hash, version: _version, ...durableMetadata } = metadata
+        return { name, type, mode, url, pageContent, metadata: durableMetadata }
+      }))] as RagSourceEntry[]
+    : rawSources
   return {
     query,
-    context,
+    context: formatDocs(rawSources),
     source,
+    ...(durable ? { citationSources: rawSources } : {}),
     rawResponse: ragRes
   }
 }
@@ -584,7 +592,11 @@ const ragModeDefinition: ChatModeDefinition<RagModeParams> = {
       )
     } catch (error) {
       ctx.assertPreparationCurrent?.()
-      if (ctx.signal.aborted || isRequestConfigScopeChangedError(error)) {
+      if (
+        ctx.signal.aborted || isAbortLikeError(error) ||
+        isRequestConfigScopeChangedError(error) ||
+        typeof (error as { status?: unknown })?.status === "number"
+      ) {
         throw error
       }
       return buildSelectedSourceGroundingResponse(
@@ -605,6 +617,7 @@ const ragModeDefinition: ChatModeDefinition<RagModeParams> = {
 
     let context = ""
     let source: RagSourceEntry[] = []
+    let citationSources: RagSourceEntry[] | undefined
     let rawRagResponse: Record<string, unknown> | null = null
     try {
       const cachedRetrieval = selectedSourceRetrievalCache.get(ctx)
@@ -616,6 +629,7 @@ const ragModeDefinition: ChatModeDefinition<RagModeParams> = {
       ctx.assertPreparationCurrent?.()
       context = retrieval.context
       source = retrieval.source
+      citationSources = retrieval.citationSources
       rawRagResponse =
         retrieval.rawResponse && typeof retrieval.rawResponse === "object"
           ? (retrieval.rawResponse as unknown as Record<string, unknown>)
@@ -632,6 +646,7 @@ const ragModeDefinition: ChatModeDefinition<RagModeParams> = {
       console.error("tldw ragSearch failed, continuing without context", e)
       context = ""
       source = []
+      citationSources = undefined
       rawRagResponse = null
     }
 
@@ -660,7 +675,7 @@ const ragModeDefinition: ChatModeDefinition<RagModeParams> = {
 
     const parsedTarget = parseProviderQualifiedModelSelection(ctx.selectedModel)
     let applicationChatHistory = generateHistory(
-      ctx.historyForModel ?? ctx.history,
+      ctx.historyTurn?.serverOwned ? [] : ctx.historyForModel ?? ctx.history,
       ctx.selectedModel,
       {
         targetProvider: parsedTarget.provider,
@@ -680,6 +695,7 @@ const ragModeDefinition: ChatModeDefinition<RagModeParams> = {
       chatHistory: applicationChatHistory,
       humanMessage,
       sources: source,
+      ...(citationSources ? { citationSources } : {}),
       rawRagResponse
     }
   }
@@ -695,15 +711,19 @@ export const ragMode = async (
   params: RagModeParams
 ): Promise<ChatSubmitResult> => {
   console.log("Using ragMode")
+  if (params.historySelection && params.tldwTurn &&
+      (isRegenerate || image || !hasSelectedMediaSources(params) || params.actorSettings?.isEnabled))
+    throw new Error("unsupported_history_action_context")
   const historyPreparation = params.historySelection
     ? params.historyPreparation ?? captureNormalChatPreparation(params)
     : undefined
+  const requestScope = params.requestScope ?? params.actorSceneSend?.requestScope
   const ownsServicePromptSnapshot = !params.servicePromptSnapshot
   const servicePromptSnapshot =
     params.servicePromptSnapshot ??
     (await loadServicePromptSnapshot(
       ["chat.rag.answer", "chat.rag.question_rewrite"],
-      { signal, requestScope: params.actorSceneSend?.requestScope }
+      { signal, ...(requestScope ? { requestScope } : {}) }
     ))
   const scopeInvalidatedSignal = servicePromptSnapshot.scopeInvalidatedSignal
   try {

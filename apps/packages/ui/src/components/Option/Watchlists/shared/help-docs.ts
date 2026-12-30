@@ -31,7 +31,7 @@ export const WATCHLISTS_ISSUE_REPORT_URL =
   "https://github.com/rmusser01/tldw_server/issues/new"
 
 export const WATCHLISTS_TAB_HELP_DOCS: Record<WatchlistsTabHelpKey, string> = {
-  overview: "https://github.com/rmusser01/tldw_server/blob/main/Docs/Product/Watchlists/Watchlist_PRD.md",
+  overview: "https://github.com/rmusser01/tldw_server/blob/main/Docs/API-related/Watchlists_API.md#overview",
   sources: "https://github.com/rmusser01/tldw_server/blob/main/Docs/API/Watchlists_Filters_OPML.md",
   jobs: "https://github.com/rmusser01/tldw_server/blob/main/Docs/API-related/Watchlists_API.md#jobs",
   runs: "https://github.com/rmusser01/tldw_server/blob/main/Docs/API-related/Watchlists_API.md#runs",
@@ -39,7 +39,7 @@ export const WATCHLISTS_TAB_HELP_DOCS: Record<WatchlistsTabHelpKey, string> = {
   alerts: "https://github.com/rmusser01/tldw_server/blob/main/Docs/API-related/Watchlists_API.md#content-alert-rules",
   outputs: "https://github.com/rmusser01/tldw_server/blob/main/Docs/API-related/Watchlists_API.md#outputs",
   templates: "https://github.com/rmusser01/tldw_server/blob/main/Docs/API-related/Watchlists_API.md#templates",
-  settings: "https://github.com/rmusser01/tldw_server/blob/main/Docs/Monitoring/WATCHLISTS_ERROR_PREVENTION_POLICY_2026_02_18.md"
+  settings: "https://github.com/rmusser01/tldw_server/blob/main/Docs/API-related/Watchlists_API.md#settings"
 }
 
 export const isValidWatchlistsHelpDocUrl = (value: string): boolean => {

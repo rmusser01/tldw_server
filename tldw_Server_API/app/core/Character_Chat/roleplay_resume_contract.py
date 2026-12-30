@@ -6,6 +6,7 @@ from collections.abc import Callable
 from typing import Any, NamedTuple
 
 from tldw_Server_API.app.core.Character_Chat.roleplay_resume_schemas import RoleplayResumeFenceV1
+from tldw_Server_API.app.core.exception_types import RoleplayResumeConflictError as RoleplayResumeConflictError
 
 ROLEPLAY_RESUME_CONTRACT_VERSION = 1
 MAX_ROLEPLAY_PROMPT_BYTES = 32 * 1024 * 1024
@@ -15,18 +16,6 @@ ROLEPLAY_RESUME_FEATURES = (
     "idempotent_user_append",
     "nonstream_assistant_persist",
 )
-
-
-class RoleplayResumeConflictError(ValueError):
-    """A definitive no-write refusal of the original protected operation."""
-
-    def __init__(self, code: str) -> None:
-        super().__init__(code)
-        self.code = code
-
-    def to_detail(self) -> dict[str, str]:
-        """Expose the bounded reason, never private behavior or another owner's state."""
-        return {"status": "resume_conflict", "code": self.code}
 
 
 class RoleplayResumeHistory(NamedTuple):

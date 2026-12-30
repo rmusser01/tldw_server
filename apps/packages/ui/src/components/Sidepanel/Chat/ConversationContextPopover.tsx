@@ -23,12 +23,14 @@ import {
   summarizeConversationContextPieces
 } from "./conversation-context-utils"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
+import { isExplicitRequestCancellation } from "@/services/request-events"
 import { normalizeConversationContextIdList } from "@/services/conversation-context/conversationContextSettings"
 import type {
   ConversationContextComposition,
   ConversationContextSelection
 } from "@/types/conversation-context"
 import type { ConversationContextCompositionStatus } from "@/hooks/chat/useConversationContextComposition"
+import { formatServerRequestErrorToast } from "@/utils/server-error-message"
 
 export type ConversationContextAssetOption = {
   id: number
@@ -175,10 +177,36 @@ export const ConversationContextPopover: React.FC<
     ConversationContextAssetOption[]
   >([])
   const [assetOptionsLoading, setAssetOptionsLoading] = React.useState(false)
-  const [assetOptionsError, setAssetOptionsError] = React.useState<
-    string | null
+  // The side-panel shell remounts for each account. Within it, feedback follows the chat.
+  const contextScope = React.useMemo(() => ({ chatId }), [chatId])
+  const [assetOptionsFailure, setAssetOptionsFailure] = React.useState<
+    { scope: typeof contextScope; error: unknown } | null
   >(null)
-  const [saving, setSaving] = React.useState(false)
+  const [assetSave, setAssetSave] = React.useState<
+    | { scope: typeof contextScope; status: "saving" }
+    | { scope: typeof contextScope; status: "failed"; error: unknown }
+    | null
+  >(null)
+  const currentAssetSave = assetSave?.scope === contextScope ? assetSave : null
+  const saving = currentAssetSave?.status === "saving"
+  const assetOptionsErrorText = currentAssetSave?.status === "failed"
+    ? formatServerRequestErrorToast(
+        currentAssetSave.error,
+        t("common:requestError.contextSelectionUnconfirmed", "Could not confirm the context changes."),
+        t,
+        "reviewContextSelection",
+        { connectionRecovery: "reviewContextSelection" }
+      )
+    : assetOptionsFailure?.scope === contextScope
+      ? formatServerRequestErrorToast(
+          assetOptionsFailure.error,
+          t("common:requestError.contextOptionsLoadFailed", "Could not load context options."),
+          t
+        )
+      : null
+  const assetOptionsError = assetOptionsErrorText
+    ? <span role="alert">{assetOptionsErrorText}</span>
+    : null
   const [assistantSelectOpenRequest, setAssistantSelectOpenRequest] =
     React.useState<{
       id: number
@@ -258,7 +286,7 @@ export const ConversationContextPopover: React.FC<
     if (worldBookOptions && dictionaryOptions) return
     let cancelled = false
     setAssetOptionsLoading(true)
-    setAssetOptionsError(null)
+    setAssetOptionsFailure(null)
 
     const load = async () => {
       try {
@@ -289,10 +317,8 @@ export const ConversationContextPopover: React.FC<
           )
         }
       } catch (error) {
-        if (!cancelled) {
-          setAssetOptionsError(
-            error instanceof Error ? error.message : String(error)
-          )
+        if (!cancelled && !isExplicitRequestCancellation(error)) {
+          setAssetOptionsFailure({ scope: contextScope, error })
         }
       } finally {
         if (!cancelled) setAssetOptionsLoading(false)
@@ -304,7 +330,7 @@ export const ConversationContextPopover: React.FC<
     return () => {
       cancelled = true
     }
-  }, [dictionaryOptions, open, worldBookOptions])
+  }, [contextScope, dictionaryOptions, open, worldBookOptions])
 
   const saveAssetSelection = React.useCallback(
     async (
@@ -314,18 +340,22 @@ export const ConversationContextPopover: React.FC<
       >
     ) => {
       if (!canEditAssets || !saveSelection) return
-      setSaving(true)
+      const pending = { scope: contextScope, status: "saving" } as const
+      setAssetSave(pending)
       try {
         await saveSelection(nextSelection)
       } catch (error) {
-        setAssetOptionsError(
-          error instanceof Error ? error.message : String(error)
-        )
-      } finally {
-        setSaving(false)
+        setAssetSave((current) => {
+          if (current !== pending) return current
+          return isExplicitRequestCancellation(error)
+            ? null
+            : { scope: contextScope, status: "failed", error }
+        })
+        return
       }
+      setAssetSave((current) => current === pending ? null : current)
     },
-    [canEditAssets, saveSelection]
+    [canEditAssets, contextScope, saveSelection]
   )
 
   const handleWorldBookToggle = React.useCallback(

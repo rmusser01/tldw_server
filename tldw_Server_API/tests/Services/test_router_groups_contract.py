@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import ast
 import builtins
+import os
 import sys
 from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
 from typing import Callable
@@ -291,6 +293,24 @@ MINIMAL_TAIL_ROUTER_DEFINITION_DATA = (
         "",
     ),
 )
+
+
+@pytest.fixture
+def enabled_media_audio_routes(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Keep resolution contracts independent of other suites' route disables."""
+    from tldw_Server_API.app.core.config import _route_toggle_policy
+
+    enabled_routes = os.environ.get("ROUTES_ENABLE", "")
+    try:
+        with monkeypatch.context() as route_env:
+            route_env.setenv(
+                "ROUTES_ENABLE",
+                ",".join((enabled_routes, "media", "audio", "audio-websocket")),
+            )
+            _route_toggle_policy.cache_clear()
+            yield
+    finally:
+        _route_toggle_policy.cache_clear()
 
 
 def _main_source_text() -> str:
@@ -1716,6 +1736,11 @@ def test_iter_core_router_specs_populates_expected_specs(monkeypatch: pytest.Mon
     )
     _install_fake_router_module(
         monkeypatch,
+        "tldw_Server_API.app.api.v1.endpoints.sync_chat_h4",
+        path="/sync/v2/chat/consent",
+    )
+    _install_fake_router_module(
+        monkeypatch,
         "tldw_Server_API.app.api.v1.endpoints.tools",
         path="/tools",
     )
@@ -1836,8 +1861,13 @@ def test_iter_core_router_specs_populates_expected_specs(monkeypatch: pytest.Mon
     assert by_key["consent"].tags == ("consent",)
     assert by_key["setup"].prefix == "/api/v1"
     assert by_key["setup"].tags == ("setup",)
-    assert by_key["sync"].prefix == "/api/v1/sync"
-    assert by_key["sync"].tags == ("sync",)
+    # Both routers share the sync toggle and mount at different prefixes.
+    assert by_first_path["/send"].prefix == "/api/v1/sync"
+    assert by_first_path["/send"].tags == ("sync",)
+    assert by_first_path["/send"].route_key == "sync"
+    assert by_first_path["/sync/v2/chat/consent"].prefix == "/api/v1"
+    assert by_first_path["/sync/v2/chat/consent"].tags == ("sync-v2-chat-h4",)
+    assert by_first_path["/sync/v2/chat/consent"].route_key == "sync"
     assert by_key["tools"].prefix == "/api/v1"
     assert by_key["tools"].tags == ("tools",)
     assert by_key["tools"].default_stable is False
@@ -6121,6 +6151,7 @@ def test_iter_minimal_optional_router_specs_defers_media_attr_lookup(
     assert access_count == {f"{module_name}.router": 1}
 
 
+@pytest.mark.usefixtures("enabled_media_audio_routes")
 def test_iter_minimal_optional_router_specs_skips_media_missing_import_failures(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -6165,6 +6196,7 @@ def test_iter_minimal_optional_router_specs_skips_media_missing_import_failures(
     assert "missing during import" in skip_message
 
 
+@pytest.mark.usefixtures("enabled_media_audio_routes")
 def test_iter_minimal_optional_router_specs_skips_media_missing_attribute_failures(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -6192,6 +6224,7 @@ def test_iter_minimal_optional_router_specs_skips_media_missing_attribute_failur
     assert f"{module_name}.router" in skip_message
 
 
+@pytest.mark.usefixtures("enabled_media_audio_routes")
 @pytest.mark.parametrize(
     ("exception_type", "message"),
     (
@@ -10767,6 +10800,7 @@ def test_iter_minimal_optional_router_specs_defers_audio_router_attr_lookup(
     }
 
 
+@pytest.mark.usefixtures("enabled_media_audio_routes")
 def test_iter_minimal_optional_router_specs_skips_audio_router_missing_import_failures(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -10824,6 +10858,7 @@ def test_iter_minimal_optional_router_specs_skips_audio_router_missing_import_fa
     )
 
 
+@pytest.mark.usefixtures("enabled_media_audio_routes")
 def test_iter_minimal_optional_router_specs_skips_audio_router_missing_attribute_failures(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -10863,6 +10898,7 @@ def test_iter_minimal_optional_router_specs_skips_audio_router_missing_attribute
     )
 
 
+@pytest.mark.usefixtures("enabled_media_audio_routes")
 @pytest.mark.parametrize(
     ("exception_type", "message"),
     (

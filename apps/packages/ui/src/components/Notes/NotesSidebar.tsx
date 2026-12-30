@@ -103,6 +103,8 @@ export interface NotesSidebarProps {
   selectedMoodboardId: number | null
   selectedMoodboard: MoodboardSummary | null
   isMoodboardsFetching: boolean
+  moodboardListError: string | null
+  retryMoodboards: () => void
   moodboardTotalPages: number
   moodboardCanGoPrev: boolean
   moodboardCanGoNext: boolean
@@ -271,6 +273,8 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
   selectedMoodboardId,
   selectedMoodboard,
   isMoodboardsFetching,
+  moodboardListError,
+  retryMoodboards,
   moodboardTotalPages,
   moodboardCanGoPrev,
   moodboardCanGoNext,
@@ -373,6 +377,8 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
 }) => {
   const { t } = useTranslation(['option', 'common'])
   const controlsRef = React.useRef<HTMLDivElement>(null)
+  const timelineGroups = React.useRef(new Map<string, HTMLElement>())
+  const jumpToMonth = t('option:notesSearch.timelineJumpToMonth', { defaultValue: 'Jump to month' })
   const { overflows: controlsOverflow, moreBelow: controlsHaveMoreBelow } = useHasContentBelow(controlsRef)
   const showMoreControls = React.useCallback(() => {
     const controls = controlsRef.current
@@ -465,11 +471,13 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
       data-testid="notes-list-error-state"
       role="alert"
     >
-      <div className="font-medium">
-        {t('option:notesSearch.listErrorTitle', {
-          defaultValue: 'Could not load notes'
-        })}
-      </div>
+      {(listMode !== 'active' || listViewMode !== 'moodboard') && (
+        <div className="font-medium">
+          {t('option:notesSearch.listErrorTitle', {
+            defaultValue: 'Could not load notes'
+          })}
+        </div>
+      )}
       <div className="mt-1 text-text-muted">
         <NotesListErrorMessage
           message={listErrorMessage}
@@ -1097,10 +1105,27 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
 
           {undoBanner}
 
+          {listMode === 'active' && listViewMode === 'timeline' && !listErrorState && timelineSections.length > 1 && (
+            <div className="shrink-0 px-3 pt-2">
+              <Select<string>
+                className="w-full"
+                aria-label={jumpToMonth}
+                placeholder={jumpToMonth}
+                value={null}
+                options={timelineSections.map(({ key, label }) => ({ value: key, label }))}
+                onSelect={(key) => {
+                  const group = timelineGroups.current.get(key)
+                  group?.querySelector('h3')?.focus({ preventScroll: true })
+                  group?.scrollIntoView?.({ block: 'start' })
+                }}
+              />
+            </div>
+          )}
+
           {/* Notes List Section */}
           <div className="min-h-[240px] flex-1 overflow-y-auto" data-testid="notes-sidebar-results">
             {listMode === 'active' && listViewMode === 'timeline' ? (
-              <div className="h-full overflow-y-auto px-3 py-3" data-testid="notes-timeline-view">
+              <div className="h-full overflow-y-auto scroll-pt-8 px-3 py-3" data-testid="notes-timeline-view">
                 {/* Heads the date groups' h3s in the outline (AX-14). */}
                 <h2 className="sr-only">
                   {t('option:notesSearch.resultsLabel', { defaultValue: 'Results' })}
@@ -1127,8 +1152,15 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                 ) : !listErrorState ? (
                   <div className="space-y-4">
                     {timelineSections.map((section) => (
-                      <section key={section.key} data-testid={`notes-timeline-group-${section.key}`}>
-                        <h3 className="mb-2 text-label uppercase text-text-muted">
+                      <section
+                        key={section.key}
+                        ref={(node) => {
+                          if (node) timelineGroups.current.set(section.key, node)
+                          else timelineGroups.current.delete(section.key)
+                        }}
+                        data-testid={`notes-timeline-group-${section.key}`}
+                      >
+                        <h3 tabIndex={-1} className="sticky top-0 z-10 bg-surface py-2 text-label uppercase text-text-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus">
                           {section.label}
                         </h3>
                         <div className="space-y-2">
@@ -1196,6 +1228,8 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                   selectedMoodboardId={selectedMoodboardId}
                   selectedMoodboard={selectedMoodboard}
                   isMoodboardsFetching={isMoodboardsFetching}
+                  moodboardListError={moodboardListError}
+                  retryMoodboards={retryMoodboards}
                   openNoteId={selectedId}
                   openNoteInCollection={
                     selectedId != null &&
@@ -1213,7 +1247,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                 />
                 {listErrorState ? (
                   listErrorState
-                ) : selectedMoodboard == null ? (
+                ) : selectedMoodboard == null && (isMoodboardsFetching || moodboardListError) ? null : selectedMoodboard == null ? (
                   <div
                     className="space-y-3 rounded-md border border-dashed border-border bg-surface2 px-3 py-4 text-sm text-text-muted"
                     data-testid="notes-moodboard-empty-selection"

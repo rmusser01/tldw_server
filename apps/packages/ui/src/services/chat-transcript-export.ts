@@ -7,8 +7,10 @@
  * all, and the Markdown export shows the chat's newest path (CM-N2).
  */
 import { fetchAllServerChatMessages } from "@/hooks/chat/useServerChatLoader"
+import { isExplicitRequestCancellation } from "@/services/request-events"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import type { ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts"
+import { isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import type { ChatScope } from "@/types/chat-scope"
 import type { ServerChatMessage } from "@/services/tldw/TldwApiClient"
 import {
@@ -35,6 +37,13 @@ export type ServerChatExportOptions = {
   scope?: ChatScope
   requestScope?: ServicePromptRequestScope
   signal?: AbortSignal
+  /** Whether the initiating account and conversation can still receive an export. */
+  isCurrent?: () => boolean
+}
+
+const assertChatExportCurrent = ({ signal, isCurrent }: ServerChatExportOptions) => {
+  signal?.throwIfAborted()
+  if (isCurrent?.() === false) throw new DOMException("Chat export canceled", "AbortError")
 }
 
 const text = (value: unknown) => (typeof value === "string" && value.trim() ? value : undefined)
@@ -59,19 +68,28 @@ const transcriptMessage = (message: ServerChatMessage): TranscriptMessage => {
 
 export const readServerChatTranscript = async (
   chatId: string,
-  { title, scope, requestScope, signal }: ServerChatExportOptions = {}
+  options: ServerChatExportOptions = {}
 ): Promise<ChatTranscript> => {
-  const options = { scope, requestScope, signal }
+  const { title, scope, requestScope, signal } = options
+  const requestOptions = { scope, requestScope, signal }
+  assertChatExportCurrent(options)
   const [chat, listed] = await Promise.all([
-    // The title and dates are optional; the messages are not.
-    tldwClient.getChat(chatId, options).catch(() => null),
+    // An ordinary metadata read failure can use the title displayed by the caller.
+    tldwClient.getChat(chatId, requestOptions).catch((error: unknown) => {
+      if (isRequestConfigScopeChangedError(error) || isExplicitRequestCancellation(error)) throw error
+      return null
+    }),
     fetchAllServerChatMessages(
-      (page) =>
-        tldwClient.listChatMessages(
+      async (page) => {
+        assertChatExportCurrent(options)
+        const messages = await tldwClient.listChatMessages(
           chatId,
           { limit: page.limit, offset: page.offset, include_deleted: "false", include_metadata: "true" },
-          { ...options, signal: page.signal }
-        ),
+          { ...requestOptions, signal: page.signal }
+        )
+        assertChatExportCurrent(options)
+        return messages
+      },
       { signal }
     ).catch((error: unknown) => {
       if (error instanceof Error && /pagination limit/i.test(error.message)) throw new ChatExportTooLargeError()
@@ -97,7 +115,9 @@ export const readServerChatTranscript = async (
 export const exportServerChat = async (
   chatId: string,
   format: TranscriptFormat,
-  options?: ServerChatExportOptions
+  options: ServerChatExportOptions = {}
 ) => {
-  downloadTranscript(await readServerChatTranscript(chatId, options), format)
+  const transcript = await readServerChatTranscript(chatId, options)
+  assertChatExportCurrent(options)
+  downloadTranscript(transcript, format)
 }

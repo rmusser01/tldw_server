@@ -139,6 +139,7 @@ async def run_checked_async(
     timeout: float,
     check: bool = True,
     capture_output: bool = True,
+    discard_output: bool = False,
 ) -> subprocess.CompletedProcess[bytes]:
     """Await an external command without blocking the event loop.
 
@@ -150,11 +151,17 @@ async def run_checked_async(
     - ``subprocess.CalledProcessError`` on a non-zero exit when ``check`` is set
     - ``subprocess.TimeoutExpired`` when the command outlives ``timeout``
 
+    With discard_output, connect both streams to the null device. This
+    takes precedence over capture_output and bounds memory when callers
+    do not consume diagnostics.
+
     Workflow adapters are awaited on the API event loop, so a blocking
     ``subprocess.run`` here stalls every concurrent request for the duration of
     the command.
     """
     pipe = asyncio.subprocess.PIPE if capture_output else None
+    if discard_output:
+        pipe = asyncio.subprocess.DEVNULL
     proc = await asyncio.create_subprocess_exec(*cmd, stdout=pipe, stderr=pipe)
 
     try:

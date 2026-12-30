@@ -296,3 +296,25 @@ def test_batch_rejects_nonboolean_save_before_running_judge(cli, tmp_path):
     assert result.exit_code != 0
     assert "boolean" in json.loads(output.read_text())[0]["error"]
     assert not calls
+
+
+def test_parallel_batch_history_matches_ordered_report(cli, tmp_path):
+    invoke, _, _, database = cli
+    source = tmp_path / "batch.jsonl"
+    source.write_text(
+        "".join(
+            json.dumps({"type": kind, "text": "text", "query": "question", "context": "context", "response": str(n)})
+            + "\n"
+            for n, kind in enumerate(["rag", "quality"] * 3)
+        ),
+        encoding="utf-8",
+    )
+    result = invoke(
+        ["batch", str(source), "--provider", "ollama", "--model", "local-judge", "--parallel", "3", "--format", "json"]
+    )
+    assert result.exit_code == 0, result.output
+    rows = json.loads(result.stdout)
+    assert [row["evaluation_type"] for row in rows] == ["rag", "quality"] * 3
+    with closing(sqlite3.connect(database)) as conn:
+        ids = {key for (key,) in conn.execute("SELECT evaluation_id FROM internal_evaluations")}
+    assert len(ids) == 6 and ids == {row["evaluation_id"] for row in rows}

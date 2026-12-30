@@ -3,6 +3,12 @@ repos:
     rev: v4.6.0
     hooks:
       - id: check-yaml
+        exclude: ^Dockerfiles/docker-compose\.proxy(-nginx)?\.yml$
+      - id: check-yaml
+        name: Check YAML syntax for Compose overlays with !reset
+        # Parse tags without constructing values. Profile tests check the actual Compose merge.
+        files: ^Dockerfiles/docker-compose\.proxy(-nginx)?\.yml$
+        args: [--unsafe]
       - id: check-toml
       - id: end-of-file-fixer
         # ESLint writes this file without a final newline on every --suppress-all/--prune-suppressions.
@@ -34,6 +40,13 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+        stages: [pre-commit, pre-push]
+      - id: guard-python-suppressions-and-todos
+        name: Guard against unreasoned Python suppressions and unreferenced TODOs (TASK-16446)
+        entry: python3 Helper_Scripts/checks/guard_python_suppressions_and_todos.py --staged
+        language: system
+        files: ^(?:tldw_Server_API|Helper_Scripts)/.*\.py$
+        pass_filenames: false
         stages: [pre-commit, pre-push]
       - id: python-syntax-check
         name: Python syntax check (py_compile)

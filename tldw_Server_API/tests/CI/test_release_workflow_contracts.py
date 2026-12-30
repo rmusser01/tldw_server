@@ -278,6 +278,25 @@ def test_container_backend_smoke_uses_the_built_image_and_isolated_imports() -> 
     assert not smoke.get("continue-on-error", False)
 
 
+@pytest.mark.parametrize(
+    ("worker", "step_name"),
+    [
+        ("worker", "Smoke embedding worker commands"),
+        ("audio-worker", "Smoke audio worker command"),
+    ],
+)
+def test_worker_startup_smoke_uses_the_loaded_matrix_image(worker: str, step_name: str) -> None:
+    """Exercise worker startup on the runner that already built the corresponding image."""
+    steps = _load(".github/workflows/container-build-check.yml")["jobs"]["build"]["steps"]
+    build = _get_step(steps, "Build container images")
+    smoke = _get_step(steps, step_name)
+    assert steps.index(smoke) > steps.index(build)
+    assert smoke["if"] == f"matrix.name == '{worker}'"
+    assert smoke["env"]["IMAGE_REF"] == build["with"]["tags"]
+    assert smoke["timeout-minutes"] > 0
+    assert not smoke.get("continue-on-error", False)
+
+
 def test_frontend_required_enforces_shared_hooks_and_preserves_full_lint() -> None:
     """Shared UI must reach the hook gate even though frontend lint runs locally."""
     workflow = _load(".github/workflows/frontend-required.yml")

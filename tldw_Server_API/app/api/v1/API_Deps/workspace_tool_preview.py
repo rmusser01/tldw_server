@@ -139,7 +139,7 @@ def _published_resources(request: Request, owner_id: str) -> _PreviewResources |
     if runtime is None or runtime.shutting_down or server is None or not server.initialized:
         return None
     protocol = server.protocol
-    if server.shutdown_event.is_set() or not protocol.module_registry.workspace_publication_available:
+    if server.shutdown_event.is_set() or not getattr(protocol.module_registry, "workspace_publication_available", False):
         return None
     owned = [db for db in runtime.cached_instances() if db.owner_user_id == owner_id]
     if len(owned) != 1:
@@ -195,8 +195,9 @@ async def serve_workspace_tool_preview_ingress(request: Request) -> JSONResponse
                 return _error(401, "preview_authentication_required")
             await verify_jwt_and_fetch_user(request, token=bearer)
         except HTTPException as exc:
-            code = exc.detail.get("code") if isinstance(exc.detail, dict) else None
-            if (exc.status_code, code) in ((401, "session_replaced"), (423, ACCOUNT_LOCKED_CODE)):
+            detail: object = exc.detail
+            code = detail.get("code") if isinstance(detail, dict) else None
+            if isinstance(code, str) and (exc.status_code, code) in ((401, "session_replaced"), (423, ACCOUNT_LOCKED_CODE)):
                 return _error(exc.status_code, code, auth_signal=True)
             if exc.status_code == 401:
                 return _error(401, "preview_authentication_required")
@@ -387,10 +388,12 @@ async def _read_verified_preview(
         if entries is None:
             return _error(404, "preview_unavailable")
         response = WorkspaceToolPreviewResponse(tools=[
-            WorkspaceToolPreviewItem(
-                name=entry.name, disposition=entry.disposition,
-                max_calls_per_turn=entry.max_calls_per_turn, requires_confirmation=entry.requires_confirmation,
-            ) for entry in entries
+            WorkspaceToolPreviewItem.model_validate({
+                "name": entry.name,
+                "disposition": entry.disposition,
+                "max_calls_per_turn": entry.max_calls_per_turn,
+                "requires_confirmation": entry.requires_confirmation,
+            }) for entry in entries
         ])
     except (CharactersRAGDBError, OSError, RuntimeError, TypeError, ValueError, WorkspacePreviewReadUnavailable):
         return _error(503, "preview_service_unavailable")

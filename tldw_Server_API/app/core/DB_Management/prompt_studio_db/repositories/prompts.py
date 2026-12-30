@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 import re
 import uuid
 from typing import Any, Optional
@@ -19,6 +20,17 @@ from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories.lineag
 )
 from tldw_Server_API.app.core.DB_Management.Prompts_DB import ConflictError, DatabaseError, InputError
 from tldw_Server_API.app.core.DB_Management.retry_policy import run_with_contention_retry
+
+
+def experiment_identity(prompt: dict) -> dict:
+    """Expose the provenance of experimental versions without their training answers."""
+    examples = prompt.get("few_shot_examples")
+    if not isinstance(examples, list):
+        return {}
+    for item in examples:
+        if isinstance(item, dict) and item.get("variant") in ("original_examples", "rewrite_examples"):
+            return {"experiment_variant": item["variant"], "experiment_uuid": item.get("optimization_uuid")}
+    return {}
 
 
 class PromptsRepository:
@@ -163,7 +175,10 @@ class PromptsRepository:
         """
         if not include_deleted:
             query += " AND p.deleted = FALSE"
-        return self._get_one(query, prompt_id)
+        row = self._get_one(query, prompt_id)
+        if row:
+            row.update(experiment_identity(row))
+        return row
 
     def list(
         self,
@@ -189,6 +204,9 @@ class PromptsRepository:
             total_row = count_cursor.fetchone()
             cursor = db._execute(list_sql, (project_id, per_page, (page - 1) * per_page))
             rows = [db._row_to_dict(cursor, row) for row in cursor.fetchall() if row]
+            for prompt in rows:
+                if identity := experiment_identity(prompt):
+                    prompt.update(identity, few_shot_examples=None)
             return (int(total_row[0]) if total_row and total_row[0] is not None else 0), rows
 
         try:
@@ -207,7 +225,7 @@ class PromptsRepository:
 
     def list_family(
         self, project_id: int, family_uuid: str, *, page: int = 1, per_page: int = 20
-    ) -> tuple[list[dict[str, Any]], int]:
+    ) -> tuple[builtins.list[dict[str, Any]], int]:
         """Return live version summaries in immutable insertion order."""
         if page < 1 or per_page < 1:
             raise InputError("Page and per_page must be positive.")
@@ -217,11 +235,16 @@ class PromptsRepository:
         try:
             count = db._execute("SELECT COUNT(*)" + where, params).fetchone()[0]
             cursor = db._execute(
-                "SELECT id, uuid, name, version_number, parent_version_id, family_uuid"
-                + where + " ORDER BY id LIMIT ? OFFSET ?",
+                "SELECT id, uuid, name, version_number, parent_version_id, family_uuid, few_shot_examples"
+                + where
+                + " ORDER BY id LIMIT ? OFFSET ?",
                 (*params, per_page, (page - 1) * per_page),
             )
-            return [db._row_to_dict(cursor, row) for row in cursor.fetchall()], int(count)
+            rows = [db._row_to_dict(cursor, row) for row in cursor.fetchall()]
+            for row in rows:
+                row.update(experiment_identity(row))
+                row.pop("few_shot_examples", None)
+            return rows, int(count)
         except DB_ERRORS as exc:
             raise DatabaseError("Failed to list the Prompt Studio family") from exc
 
@@ -235,7 +258,7 @@ class PromptsRepository:
                 " WHERE id = ? AND deleted = FALSE RETURNING uuid"
             )
 
-        def _delete() -> Optional[str]:
+        def _delete() -> str | None:
             with db._write_lock, db.transaction() as conn:
                 if hard_delete:
                     # Detach nullable foreign keys without ON DELETE SET NULL before hard deletion.
@@ -252,12 +275,13 @@ class PromptsRepository:
                 row = db._cursor_exec(conn, sql, (prompt_id,)).fetchone()
                 if not row:
                     return None
-                return row["uuid"] if isinstance(row, dict) else row[0]
+                prompt_uuid: str | None = row["uuid"] if isinstance(row, dict) else row[0]
+                return prompt_uuid
 
         try:
             prompt_uuid = run_with_contention_retry(_delete)
         except DB_ERRORS as exc:
-            raise DatabaseError(f"Failed to delete prompt {prompt_id}: {exc}") from exc  # noqa: TRY003
+            raise DatabaseError(f"Failed to delete prompt {prompt_id}: {exc}") from exc
         if prompt_uuid is None:
             return False
         db._log_sync_event("prompt_studio_prompt", prompt_uuid, "delete", {"hard": hard_delete})

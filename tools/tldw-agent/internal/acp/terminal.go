@@ -3,14 +3,13 @@ package acp
 import (
 	"context"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"runtime"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/tldw/tldw-agent/internal/config"
 	"github.com/tldw/tldw-agent/internal/mcp/tools"
@@ -21,6 +20,8 @@ type TerminalManager struct {
 	config    *config.Config
 	session   *workspace.Session
 	commands  []tools.Command
+	ctx       context.Context
+	cancel    context.CancelFunc
 	mu        sync.Mutex
 	terminals map[string]*terminalProcess
 	nextID    int64
@@ -40,6 +41,7 @@ type cappedBuffer struct {
 	mu        sync.Mutex
 	buf       []byte
 	limit     int
+	head      int // Index of the oldest byte once the buffer fills.
 	truncated bool
 }
 
@@ -47,27 +49,46 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	b.buf = append(b.buf, p...)
-	if b.limit > 0 && len(b.buf) > b.limit {
-		over := len(b.buf) - b.limit
-		b.buf = append([]byte{}, b.buf[over:]...)
-		b.truncated = true
+	n := len(p)
+	if n >= b.limit {
+		b.truncated = b.truncated || len(b.buf) > 0 || n > b.limit
+		b.buf = append(b.buf[:0], p[n-b.limit:]...)
+		b.head = 0
+		return n, nil
 	}
 
-	return len(p), nil
+	// Grow on demand until the cap, then overwrite just the displaced bytes.
+	fill := min(n, b.limit-len(b.buf))
+	b.buf = append(b.buf, p[:fill]...)
+	p = p[fill:]
+	if len(p) > 0 {
+		b.truncated = true
+		written := copy(b.buf[b.head:], p)
+		copy(b.buf, p[written:])
+		b.head = (b.head + len(p)) % b.limit
+	}
+	return n, nil
 }
 
-func (b *cappedBuffer) Snapshot() ([]byte, bool) {
+func (b *cappedBuffer) Snapshot() (string, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return append([]byte{}, b.buf...), b.truncated
+	var tail strings.Builder
+	tail.Grow(len(b.buf))
+	tail.Write(b.buf[b.head:])
+	tail.Write(b.buf[:b.head])
+	// Decode after joining both segments. A rune can straddle the wrap point.
+	return strings.ToValidUTF8(tail.String(), ""), b.truncated
 }
 
 func NewTerminalManager(cfg *config.Config, session *workspace.Session) *TerminalManager {
 	commands := append([]tools.Command{}, tools.DefaultCommands()...)
 	commands = append(commands, cfg.Execution.CustomCommands...)
 
+	ctx, cancel := context.WithCancel(context.Background())
 	return &TerminalManager{
+		ctx:       ctx,
+		cancel:    cancel,
 		config:    cfg,
 		session:   session,
 		commands:  commands,
@@ -110,36 +131,38 @@ func (m *TerminalManager) Create(command string, args []string, cwd string, outp
 	}
 
 	limit := m.config.Execution.MaxOutputBytes
-	if outputLimit > 0 && outputLimit < limit {
-		limit = outputLimit
-	}
 	if limit <= 0 {
 		limit = 1024 * 1024
 	}
+	if outputLimit > 0 && outputLimit < limit {
+		limit = outputLimit
+	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	// A concurrent Close either prevents the start or joins the registered child.
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.ctx.Err() != nil {
+		return "", fmt.Errorf("terminal manager closed")
+	}
+
+	ctx, cancel := context.WithCancel(m.ctx)
 	cmd := buildShellCommand(ctx, m.config.Execution.Shell, fullCmd)
 	cmd.Dir = absCwd
 	cmd.Env = append(os.Environ(), cmdDef.Env...)
+	configureTerminalProcess(cmd)
 
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		cancel()
-		return "", fmt.Errorf("stdout pipe: %w", err)
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		cancel()
-		return "", fmt.Errorf("stderr pipe: %w", err)
-	}
-
+	// os/exec owns the output pipe and joins the copier in Wait. Bound the
+	// drain if a detached descendant holds an inherited descriptor open.
+	buffer := &cappedBuffer{limit: limit}
+	cmd.Stdout, cmd.Stderr = buffer, buffer
+	cmd.WaitDelay = 2 * time.Second
 	if err := cmd.Start(); err != nil {
 		cancel()
 		return "", fmt.Errorf("start command: %w", err)
 	}
 
-	termID := fmt.Sprintf("term_%d", atomic.AddInt64(&m.nextID, 1))
-	buffer := &cappedBuffer{limit: limit}
+	m.nextID++
+	termID := fmt.Sprintf("term_%d", m.nextID)
 	proc := &terminalProcess{
 		id:     termID,
 		cmd:    cmd,
@@ -147,29 +170,38 @@ func (m *TerminalManager) Create(command string, args []string, cwd string, outp
 		output: buffer,
 		done:   make(chan struct{}),
 	}
-
-	go streamOutput(buffer, stdout)
-	go streamOutput(buffer, stderr)
-
-	go func() {
-		err := cmd.Wait()
-		if err != nil {
-			_ = err
-		}
-		code := cmd.ProcessState.ExitCode()
-		proc.exitCode = &code
-		if status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-			s := status.Signal().String()
-			proc.signal = &s
-		}
-		close(proc.done)
-	}()
-
-	m.mu.Lock()
 	m.terminals[termID] = proc
-	m.mu.Unlock()
-
+	go proc.wait()
 	return termID, nil
+}
+
+func (p *terminalProcess) wait() {
+	defer close(p.done)
+	defer p.cancel()
+	// Non-zero exits are normal terminal results, including signal exits.
+	_ = p.cmd.Wait()
+	state := p.cmd.ProcessState
+	if state == nil {
+		return
+	}
+	code := state.ExitCode()
+	p.exitCode = &code
+	if status, ok := state.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+		signal := status.Signal().String()
+		p.signal = &signal
+	}
+}
+
+// Close cancels every terminal in this session and joins all output copying.
+// The child waiters do not acquire m.mu, so concurrent callers join the same teardown.
+func (m *TerminalManager) Close() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.cancel()
+	for id, proc := range m.terminals {
+		<-proc.done
+		delete(m.terminals, id)
+	}
 }
 
 func (m *TerminalManager) Output(terminalID string) (string, bool, *TerminalExitStatus, error) {
@@ -178,7 +210,6 @@ func (m *TerminalManager) Output(terminalID string) (string, bool, *TerminalExit
 		return "", false, nil, fmt.Errorf("terminal not found")
 	}
 
-	data, truncated := proc.output.Snapshot()
 	var exitStatus *TerminalExitStatus
 	select {
 	case <-proc.done:
@@ -186,7 +217,9 @@ func (m *TerminalManager) Output(terminalID string) (string, bool, *TerminalExit
 	default:
 	}
 
-	return string(data), truncated, exitStatus, nil
+	// A reported exit must always include the final output bytes.
+	data, truncated := proc.output.Snapshot()
+	return data, truncated, exitStatus, nil
 }
 
 func (m *TerminalManager) WaitForExit(terminalID string) (*TerminalExitStatus, error) {
@@ -214,23 +247,20 @@ func (m *TerminalManager) Kill(terminalID string) error {
 	}
 
 	proc.cancel()
-	if proc.cmd.Process != nil {
-		return proc.cmd.Process.Kill()
-	}
 	return nil
 }
 
 func (m *TerminalManager) Release(terminalID string) error {
 	proc := m.get(terminalID)
 	if proc == nil {
-		return fmt.Errorf("terminal not found")
+		return nil
 	}
-	_ = m.Kill(terminalID)
+	proc.cancel()
+	<-proc.done
 
 	m.mu.Lock()
 	delete(m.terminals, terminalID)
 	m.mu.Unlock()
-
 	return nil
 }
 
@@ -299,10 +329,6 @@ func buildShellCommand(ctx context.Context, shell, command string) *exec.Cmd {
 		shell = "sh"
 	}
 	return exec.CommandContext(ctx, shell, "-c", command)
-}
-
-func streamOutput(buffer *cappedBuffer, r io.Reader) {
-	_, _ = io.Copy(buffer, r)
 }
 
 func containsShellMeta(s string) bool {

@@ -64,7 +64,7 @@ def test_partial_quote_is_not_verified_or_counted(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("behavior", ["ask", "decline"])
+@pytest.mark.parametrize("behavior", ["ask", "decline", "continue"])
 @pytest.mark.parametrize("agentic", [False, True], ids=["standard", "agentic"])
 @pytest.mark.parametrize("clipped", [False, True])
 async def test_pipeline_uses_real_citation_mapping_before_strict_action(monkeypatch, behavior, agentic, clipped):
@@ -103,8 +103,10 @@ async def test_pipeline_uses_real_citation_mapping_before_strict_action(monkeypa
         assert result.metadata["quote_citations"]["quotes"] == [{"text": "silver bells", "citations": []}]
     if behavior == "ask":
         assert answer in result.generated_answer and "clarify" in result.generated_answer
-    else:
+    elif behavior == "decline":
         assert answer not in result.generated_answer and "Insufficient evidence" in result.generated_answer
+    else:
+        assert result.generated_answer == answer
 
 
 def test_verified_source_claim_cannot_cover_unrelated_or_unexamined_answer_sentences():

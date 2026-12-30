@@ -1,7 +1,15 @@
+"""Router analytics from the AuthNZ usage ledger.
+
+Success rates count HTTP 2xx and 3xx responses over all requests. HTTP 4xx
+responses count as errors but still establish reachability for online metrics.
+An unknown status contributes only to the denominator. SQLite windows preserve
+the inclusive second precision of datetime(ts), including offset conversion.
+"""
+
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, TypeGuard
 
 from fastapi import HTTPException
 from loguru import logger
@@ -19,28 +27,37 @@ from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
     RouterAnalyticsLogResponse,
     RouterAnalyticsLogRow,
     RouterAnalyticsLogSummary,
+    RouterAnalyticsMetaOption,
+    RouterAnalyticsMetaResponse,
     RouterAnalyticsModelRow,
     RouterAnalyticsModelsResponse,
     RouterAnalyticsModelsSummary,
-    RouterAnalyticsMetaOption,
-    RouterAnalyticsMetaResponse,
-    RouterAnalyticsQuotaMetric,
     RouterAnalyticsNetworkResponse,
     RouterAnalyticsNetworkSummary,
-    RouterAnalyticsQuotaResponse,
-    RouterAnalyticsQuotaRow,
-    RouterAnalyticsQuotaSummary,
     RouterAnalyticsProviderRow,
     RouterAnalyticsProvidersResponse,
     RouterAnalyticsProvidersSummary,
+    RouterAnalyticsQuotaMetric,
+    RouterAnalyticsQuotaResponse,
+    RouterAnalyticsQuotaRow,
+    RouterAnalyticsQuotaSummary,
     RouterAnalyticsRange,
     RouterAnalyticsSeriesPoint,
     RouterAnalyticsStatusKpis,
     RouterAnalyticsStatusResponse,
 )
+from tldw_Server_API.app.core.AuthNZ.admin_usage_reads import report_columns
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.DB_Management.authnz_router_analytics import SQLITE_EVENT_TIME_FILTER
 from tldw_Server_API.app.services import admin_scope_service
+
+# A redirect is a non-error response. A 4xx proves reachability only.
+# Missing or zero statuses stay in request totals without implying a response.
+_SUCCESS_COUNT = "SUM(CASE WHEN status BETWEEN 200 AND 399 THEN 1 ELSE 0 END) AS successes"
+_REACHABLE = "status BETWEEN 100 AND 499"
+_ONLINE = f"MAX(CASE WHEN {_REACHABLE} THEN 1 ELSE 0 END) AS online"
+
 
 _ADMIN_ROUTER_ANALYTICS_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -83,7 +100,7 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _is_db_pool_object(db: Any) -> bool:
+def _is_db_pool_object(db: Any) -> TypeGuard[DatabasePool]:
     return isinstance(db, DatabasePool)
 
 
@@ -227,6 +244,8 @@ def _bucket_expression(*, is_pg: bool, granularity: RouterAnalyticsGranularity) 
 
 
 async def _fetch_rows(db: Any, sql: str, params: list[Any]) -> list[Any]:
+    if _is_db_pool_object(db):
+        return await db.fetch(sql, tuple(params))
     if callable(getattr(db, "fetch", None)):
         return await db.fetch(sql, *params)
     cur = await db.execute(sql, params)
@@ -234,6 +253,8 @@ async def _fetch_rows(db: Any, sql: str, params: list[Any]) -> list[Any]:
 
 
 async def _fetch_value(db: Any, sql: str, params: list[Any]) -> Any:
+    if _is_db_pool_object(db):
+        return await db.fetchval(sql, tuple(params))
     if callable(getattr(db, "fetchval", None)):
         return await db.fetchval(sql, *params)
     cur = await db.execute(sql, params)
@@ -289,6 +310,8 @@ def _build_usage_where_clause(
         conditions.append(f"ts <= ${len(params) + 1}")
         params.append(_to_db_ts(end, is_pg=True))
     else:
+        # The guard also selects the partial datetime(ts) expression indexes.
+        conditions.append(SQLITE_EVENT_TIME_FILTER)
         conditions.append("datetime(ts) >= datetime(?)")
         params.append(_to_db_ts(start, is_pg=False))
         conditions.append("datetime(ts) <= datetime(?)")
@@ -337,7 +360,7 @@ def _build_status_data_window(
 
 def _build_quota_metric(used: float, limit_value: Any) -> RouterAnalyticsQuotaMetric | None:
     limit = _as_float(limit_value, None)
-    if limit is None or limit <= 0:
+    if limit is None or limit < 0:
         return None
     used_val = float(used or 0.0)
     utilization_pct = (used_val / float(limit)) * 100.0 if limit > 0 else None
@@ -352,7 +375,7 @@ def _build_quota_metric(used: float, limit_value: Any) -> RouterAnalyticsQuotaMe
 def _has_budget_values(*values: Any) -> bool:
     for value in values:
         as_float = _as_float(value, None)
-        if as_float is not None and as_float > 0:
+        if as_float is not None and as_float >= 0:
             return True
     return False
 
@@ -410,7 +433,7 @@ async def get_router_analytics_status(
             provider_summary_sql = (  # nosec B608
                 "SELECT "  # nosec B608
                 "COUNT(DISTINCT COALESCE(NULLIF(TRIM(provider), ''), 'unknown')) AS providers_available, "
-                "COUNT(DISTINCT CASE WHEN status < 500 THEN COALESCE(NULLIF(TRIM(provider), ''), 'unknown') END) AS providers_online "
+                f"COUNT(DISTINCT CASE WHEN {_REACHABLE} THEN COALESCE(NULLIF(TRIM(provider), ''), 'unknown') END) AS providers_online "
                 f"FROM llm_usage_log{join_clause}{where_clause}"
             )
         else:
@@ -428,7 +451,7 @@ async def get_router_analytics_status(
             provider_summary_sql = (  # nosec B608
                 "SELECT "  # nosec B608
                 "COUNT(DISTINCT COALESCE(NULLIF(TRIM(provider), ''), 'unknown')) AS providers_available, "
-                "COUNT(DISTINCT CASE WHEN status < 500 THEN COALESCE(NULLIF(TRIM(provider), ''), 'unknown') END) AS providers_online "
+                f"COUNT(DISTINCT CASE WHEN {_REACHABLE} THEN COALESCE(NULLIF(TRIM(provider), ''), 'unknown') END) AS providers_online "
                 f"FROM llm_usage_log{join_clause}{where_clause}"
             )
 
@@ -530,7 +553,6 @@ async def _fetch_breakdown_rows(
     where_clause: str,
     params: list[Any],
     dimension_expr: str,
-    dimension_name: str,
     limit: int,
 ) -> list[RouterAnalyticsBreakdownRow]:
     if is_pg:
@@ -560,49 +582,7 @@ async def _fetch_breakdown_rows(
             "GROUP BY 1 ORDER BY requests DESC, key ASC LIMIT ?"
         )
 
-    try:
-        rows = await _fetch_rows(db, sql, [*params, limit])
-    except _ADMIN_ROUTER_ANALYTICS_NONCRITICAL_EXCEPTIONS as exc:
-        logger.debug("Router analytics breakdown fallback for {} due to query error: {}", dimension_name, exc)
-        if is_pg:
-            fallback_sql = (  # nosec B608
-                "SELECT "  # nosec B608
-                "COUNT(*) AS requests, "
-                "COALESCE(SUM(prompt_tokens),0) AS prompt_tokens, "
-                "COALESCE(SUM(completion_tokens),0) AS completion_tokens, "
-                "COALESCE(SUM(total_tokens),0) AS total_tokens, "
-                "SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END) AS errors, "
-                "AVG(latency_ms)::float AS avg_latency_ms "
-                f"FROM llm_usage_log{join_clause}{where_clause}"
-            )
-        else:
-            fallback_sql = (  # nosec B608
-                "SELECT "  # nosec B608
-                "COUNT(*) AS requests, "
-                "IFNULL(SUM(prompt_tokens),0) AS prompt_tokens, "
-                "IFNULL(SUM(completion_tokens),0) AS completion_tokens, "
-                "IFNULL(SUM(total_tokens),0) AS total_tokens, "
-                "SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END) AS errors, "
-                "AVG(latency_ms) AS avg_latency_ms "
-                f"FROM llm_usage_log{join_clause}{where_clause}"
-            )
-        fallback_rows = await _fetch_rows(db, fallback_sql, params)
-        fallback_row = fallback_rows[0] if fallback_rows else None
-        fallback_requests = _as_int(_row_value(fallback_row, "requests", 0, 0))
-        if fallback_requests <= 0:
-            return []
-        return [
-            RouterAnalyticsBreakdownRow(
-                key="unknown",
-                label="unknown",
-                requests=fallback_requests,
-                prompt_tokens=_as_int(_row_value(fallback_row, "prompt_tokens", 1, 0)),
-                completion_tokens=_as_int(_row_value(fallback_row, "completion_tokens", 2, 0)),
-                total_tokens=_as_int(_row_value(fallback_row, "total_tokens", 3, 0)),
-                errors=_as_int(_row_value(fallback_row, "errors", 4, 0)),
-                avg_latency_ms=_as_float(_row_value(fallback_row, "avg_latency_ms", 5, None), None),
-            )
-        ]
+    rows = await _fetch_rows(db, sql, [*params, limit])
 
     out: list[RouterAnalyticsBreakdownRow] = []
     for row in rows:
@@ -619,6 +599,18 @@ async def _fetch_breakdown_rows(
             )
         )
     return out
+
+
+_ROUTER_DIMENSIONS = ("token_name", "user_agent", "conversation_id", "remote_ip")
+
+
+def _dimension(columns: set[str], name: str) -> str:
+    """Preserve available dimensions and group missing ones as unknown."""
+    if name not in _ROUTER_DIMENSIONS:
+        raise ValueError("Unsupported router dimension")
+    if name not in columns:
+        return "CAST('unknown' AS TEXT)"
+    return f"COALESCE(NULLIF(TRIM({name}), ''), 'unknown')"
 
 
 async def get_router_analytics_status_breakdowns(
@@ -651,6 +643,7 @@ async def get_router_analytics_status_breakdowns(
             )
 
         is_pg = _is_postgres_connection(db)
+        columns = await report_columns(db, is_pg, "llm_usage_log")
         join_clause, where_clause, params = _build_usage_where_clause(
             is_pg=is_pg,
             start=window_start,
@@ -664,9 +657,9 @@ async def get_router_analytics_status_breakdowns(
         dimensions: dict[str, str] = {
             "providers": "COALESCE(NULLIF(TRIM(provider), ''), 'unknown')",
             "models": "COALESCE(NULLIF(TRIM(model), ''), 'unknown')",
-            "token_names": "COALESCE(NULLIF(TRIM(token_name), ''), 'unknown')",  # nosec B105
-            "remote_ips": "COALESCE(NULLIF(TRIM(remote_ip), ''), 'unknown')",
-            "user_agents": "COALESCE(NULLIF(TRIM(user_agent), ''), 'unknown')",
+            "token_names": _dimension(columns, "token_name"),
+            "remote_ips": _dimension(columns, "remote_ip"),
+            "user_agents": _dimension(columns, "user_agent"),
         }
 
         providers = await _fetch_breakdown_rows(
@@ -676,7 +669,6 @@ async def get_router_analytics_status_breakdowns(
             where_clause=where_clause,
             params=params,
             dimension_expr=dimensions["providers"],
-            dimension_name="providers",
             limit=50,
         )
         models = await _fetch_breakdown_rows(
@@ -686,7 +678,6 @@ async def get_router_analytics_status_breakdowns(
             where_clause=where_clause,
             params=params,
             dimension_expr=dimensions["models"],
-            dimension_name="models",
             limit=50,
         )
         token_names = await _fetch_breakdown_rows(
@@ -696,7 +687,6 @@ async def get_router_analytics_status_breakdowns(
             where_clause=where_clause,
             params=params,
             dimension_expr=dimensions["token_names"],
-            dimension_name="token_names",
             limit=50,
         )
         remote_ips = await _fetch_breakdown_rows(
@@ -706,7 +696,6 @@ async def get_router_analytics_status_breakdowns(
             where_clause=where_clause,
             params=params,
             dimension_expr=dimensions["remote_ips"],
-            dimension_name="remote_ips",
             limit=50,
         )
         user_agents = await _fetch_breakdown_rows(
@@ -716,7 +705,6 @@ async def get_router_analytics_status_breakdowns(
             where_clause=where_clause,
             params=params,
             dimension_expr=dimensions["user_agents"],
-            dimension_name="user_agents",
             limit=50,
         )
 
@@ -743,40 +731,20 @@ async def _fetch_quota_key_metadata(
     if not key_ids:
         return {}
 
-    try:
-        if is_pg:
-            sql = (
-                "SELECT id, "
-                "COALESCE(NULLIF(TRIM(name), ''), CONCAT('key-', id::text)) AS token_name, "
-                "llm_budget_day_tokens, llm_budget_month_tokens, llm_budget_day_usd, llm_budget_month_usd "
-                "FROM api_keys WHERE id = ANY($1)"
-            )
-            rows = await _fetch_rows(db, sql, [key_ids])
-        else:
-            placeholders = ",".join("?" for _ in key_ids)
-            sql = (  # nosec B608
-                "SELECT id, "  # nosec B608
-                "COALESCE(NULLIF(TRIM(name), ''), 'unknown') AS token_name, "
-                "llm_budget_day_tokens, llm_budget_month_tokens, llm_budget_day_usd, llm_budget_month_usd "
-                f"FROM api_keys WHERE id IN ({placeholders})"
-            )
-            rows = await _fetch_rows(db, sql, key_ids)
-    except _ADMIN_ROUTER_ANALYTICS_NONCRITICAL_EXCEPTIONS as exc:
-        logger.debug("Router analytics quota key metadata fallback due to query error: {}", exc)
-        if is_pg:
-            fallback_sql = (
-                "SELECT id, "
-                "COALESCE(NULLIF(TRIM(name), ''), CONCAT('key-', id::text)) AS token_name "
-                "FROM api_keys WHERE id = ANY($1)"
-            )
-            rows = await _fetch_rows(db, fallback_sql, [key_ids])
-        else:
-            placeholders = ",".join("?" for _ in key_ids)
-            fallback_sql = (  # nosec B608
-                "SELECT id, COALESCE(NULLIF(TRIM(name), ''), 'unknown') AS token_name "  # nosec B608
-                f"FROM api_keys WHERE id IN ({placeholders})"
-            )
-            rows = await _fetch_rows(db, fallback_sql, key_ids)
+    columns = await report_columns(db, is_pg, "api_keys")
+    budgets = ("llm_budget_day_tokens", "llm_budget_month_tokens", "llm_budget_day_usd", "llm_budget_month_usd")
+    projection = ", ".join(name if name in columns else f"NULL AS {name}" for name in budgets)
+    key_label = "COALESCE(NULLIF(TRIM(name), ''), 'unknown')" if "name" in columns else "'unknown'"
+    if is_pg:
+        if "name" in columns:
+            key_label = "COALESCE(NULLIF(TRIM(name), ''), CONCAT('key-', id::text))"
+        predicate = "id = ANY($1)"
+        params: list[Any] = [key_ids]
+    else:
+        predicate = "id IN (" + ",".join("?" for _ in key_ids) + ")"
+        params = key_ids
+    sql = f"SELECT id, {key_label} AS token_name, {projection} FROM api_keys WHERE {predicate}"  # nosec B608
+    rows = await _fetch_rows(db, sql, params)
 
     out: dict[int, dict[str, Any]] = {}
     for row in rows:
@@ -804,6 +772,8 @@ async def get_router_analytics_quota(
     token_id: int | None,
     granularity: RouterAnalyticsGranularity | None,
 ) -> RouterAnalyticsQuotaResponse:
+    from tldw_Server_API.app.core.DB_Management.router_quota import key_budget_query, scoped_key_filter
+
     _ = granularity  # reserved for future bucketing variants
     try:
         org_ids = await _resolve_admin_org_scope(principal, org_id)
@@ -820,6 +790,7 @@ async def get_router_analytics_quota(
             )
 
         is_pg = _is_postgres_connection(db)
+        columns = await report_columns(db, is_pg, "llm_usage_log")
 
         range_join_clause, range_where_clause, range_params = _build_usage_where_clause(
             is_pg=is_pg,
@@ -828,14 +799,20 @@ async def get_router_analytics_quota(
             provider=provider,
             model=model,
             token_id=token_id,
-            org_ids=org_ids,
+            org_ids=None,
         )
+        if org_ids is not None:
+            range_where_clause += scoped_key_filter(is_pg, org_ids, range_params)
         range_where_clause = f"{range_where_clause} AND llm_usage_log.key_id IS NOT NULL"
 
+        token_expression = (
+            "COALESCE(NULLIF(TRIM(MAX(llm_usage_log.token_name)), ''), 'unknown')"
+            if "token_name" in columns else "'unknown'"
+        )
         if is_pg:
             range_sql = (  # nosec B608
                 "SELECT llm_usage_log.key_id AS key_id, "  # nosec B608
-                "COALESCE(NULLIF(TRIM(MAX(llm_usage_log.token_name)), ''), 'unknown') AS token_name, "
+                f"{token_expression} AS token_name, "
                 "COUNT(*) AS requests, "
                 "COALESCE(SUM(llm_usage_log.total_tokens),0) AS total_tokens, "
                 "COALESCE(SUM(llm_usage_log.total_cost_usd),0)::float AS total_cost_usd, "
@@ -848,7 +825,7 @@ async def get_router_analytics_quota(
         else:
             range_sql = (  # nosec B608
                 "SELECT llm_usage_log.key_id AS key_id, "  # nosec B608
-                "COALESCE(NULLIF(TRIM(MAX(llm_usage_log.token_name)), ''), 'unknown') AS token_name, "
+                f"{token_expression} AS token_name, "
                 "COUNT(*) AS requests, "
                 "IFNULL(SUM(llm_usage_log.total_tokens),0) AS total_tokens, "
                 "IFNULL(SUM(llm_usage_log.total_cost_usd),0.0) AS total_cost_usd, "
@@ -884,44 +861,9 @@ async def get_router_analytics_quota(
                 data_window=data_window,
             )
 
-        day_start = window_end.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
-        month_start = window_end.astimezone(timezone.utc) - timedelta(days=30)
-
-        month_join_clause, month_where_clause, month_params = _build_usage_where_clause(
-            is_pg=is_pg,
-            start=month_start,
-            end=window_end,
-            provider=provider,
-            model=model,
-            token_id=token_id,
-            org_ids=org_ids,
-        )
-        month_where_clause = f"{month_where_clause} AND llm_usage_log.key_id IS NOT NULL"
-
-        if is_pg:
-            day_start_placeholder = f"${len(month_params) + 1}"
-            month_sql = (  # nosec B608
-                "SELECT llm_usage_log.key_id AS key_id, "  # nosec B608
-                "COALESCE(SUM(llm_usage_log.total_tokens),0) AS month_tokens, "
-                f"COALESCE(SUM(CASE WHEN llm_usage_log.ts >= {day_start_placeholder} THEN llm_usage_log.total_tokens ELSE 0 END),0) AS day_tokens, "
-                "COALESCE(SUM(llm_usage_log.total_cost_usd),0)::float AS month_usd, "
-                f"COALESCE(SUM(CASE WHEN llm_usage_log.ts >= {day_start_placeholder} THEN llm_usage_log.total_cost_usd ELSE 0 END),0)::float AS day_usd "
-                f"FROM llm_usage_log{month_join_clause}{month_where_clause} "
-                "GROUP BY llm_usage_log.key_id"
-            )
-            month_rows = await _fetch_rows(db, month_sql, [*month_params, _to_db_ts(day_start, is_pg=True)])
-        else:
-            month_sql = (  # nosec B608
-                "SELECT llm_usage_log.key_id AS key_id, "  # nosec B608
-                "IFNULL(SUM(llm_usage_log.total_tokens),0) AS month_tokens, "
-                "IFNULL(SUM(CASE WHEN datetime(llm_usage_log.ts) >= datetime(?) THEN llm_usage_log.total_tokens ELSE 0 END),0) AS day_tokens, "
-                "IFNULL(SUM(llm_usage_log.total_cost_usd),0.0) AS month_usd, "
-                "IFNULL(SUM(CASE WHEN datetime(llm_usage_log.ts) >= datetime(?) THEN llm_usage_log.total_cost_usd ELSE 0 END),0.0) AS day_usd "
-                f"FROM llm_usage_log{month_join_clause}{month_where_clause} "
-                "GROUP BY llm_usage_log.key_id"
-            )
-            day_ts = _to_db_ts(day_start, is_pg=False)
-            month_rows = await _fetch_rows(db, month_sql, [day_ts, day_ts, *month_params])
+        key_ids = sorted(range_usage)
+        month_sql, month_params = key_budget_query(is_pg, key_ids, window_end)
+        month_rows = await _fetch_rows(db, month_sql, month_params)
 
         month_usage: dict[int, dict[str, float]] = {}
         for row in month_rows:
@@ -935,7 +877,6 @@ async def get_router_analytics_quota(
                 "day_usd": float(_as_float(_row_value(row, "day_usd", 4, 0.0), 0.0) or 0.0),
             }
 
-        key_ids = sorted(range_usage.keys())
         key_meta = await _fetch_quota_key_metadata(db=db, is_pg=is_pg, key_ids=key_ids)
 
         items: list[RouterAnalyticsQuotaRow] = []
@@ -1057,7 +998,7 @@ async def get_router_analytics_providers(
             summary_sql = (  # nosec B608
                 "SELECT "  # nosec B608
                 "COUNT(DISTINCT COALESCE(NULLIF(TRIM(provider), ''), 'unknown')) AS providers_total, "
-                "COUNT(DISTINCT CASE WHEN status < 500 THEN COALESCE(NULLIF(TRIM(provider), ''), 'unknown') END) AS providers_online, "
+                f"COUNT(DISTINCT CASE WHEN {_REACHABLE} THEN COALESCE(NULLIF(TRIM(provider), ''), 'unknown') END) AS providers_online, "
                 "COALESCE(SUM(CASE WHEN status >= 500 THEN 1 ELSE 0 END),0) AS failover_events "
                 f"FROM llm_usage_log{join_clause}{where_clause}"
             )
@@ -1071,7 +1012,7 @@ async def get_router_analytics_providers(
                 "COALESCE(SUM(total_cost_usd),0)::float AS total_cost_usd, "
                 "AVG(latency_ms)::float AS avg_latency_ms, "
                 "COALESCE(SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END),0) AS errors, "
-                "COALESCE(SUM(CASE WHEN status < 500 THEN 1 ELSE 0 END),0) AS successes "
+                f"{_SUCCESS_COUNT}, {_ONLINE} "
                 f"FROM llm_usage_log{join_clause}{where_clause} "
                 "GROUP BY 1 "
                 "ORDER BY requests DESC, provider ASC "
@@ -1081,7 +1022,7 @@ async def get_router_analytics_providers(
             summary_sql = (  # nosec B608
                 "SELECT "  # nosec B608
                 "COUNT(DISTINCT COALESCE(NULLIF(TRIM(provider), ''), 'unknown')) AS providers_total, "
-                "COUNT(DISTINCT CASE WHEN status < 500 THEN COALESCE(NULLIF(TRIM(provider), ''), 'unknown') END) AS providers_online, "
+                f"COUNT(DISTINCT CASE WHEN {_REACHABLE} THEN COALESCE(NULLIF(TRIM(provider), ''), 'unknown') END) AS providers_online, "
                 "IFNULL(SUM(CASE WHEN status >= 500 THEN 1 ELSE 0 END),0) AS failover_events "
                 f"FROM llm_usage_log{join_clause}{where_clause}"
             )
@@ -1095,7 +1036,7 @@ async def get_router_analytics_providers(
                 "IFNULL(SUM(total_cost_usd),0.0) AS total_cost_usd, "
                 "AVG(latency_ms) AS avg_latency_ms, "
                 "IFNULL(SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END),0) AS errors, "
-                "IFNULL(SUM(CASE WHEN status < 500 THEN 1 ELSE 0 END),0) AS successes "
+                f"{_SUCCESS_COUNT}, {_ONLINE} "
                 f"FROM llm_usage_log{join_clause}{where_clause} "
                 "GROUP BY 1 "
                 "ORDER BY requests DESC, provider ASC "
@@ -1126,7 +1067,7 @@ async def get_router_analytics_providers(
                     avg_latency_ms=_as_float(_row_value(row, "avg_latency_ms", 6, None), None),
                     errors=_as_int(_row_value(row, "errors", 7, 0)),
                     success_rate_pct=success_rate_pct,
-                    online=successes > 0,
+                    online=bool(_row_value(row, "online", 9, 0)),
                 )
             )
 
@@ -1174,6 +1115,7 @@ async def get_router_analytics_access(
             )
 
         is_pg = _is_postgres_connection(db)
+        columns = await report_columns(db, is_pg, "llm_usage_log")
         join_clause, where_clause, params = _build_usage_where_clause(
             is_pg=is_pg,
             start=window_start,
@@ -1190,8 +1132,7 @@ async def get_router_analytics_access(
             join_clause=join_clause,
             where_clause=where_clause,
             params=params,
-            dimension_expr="COALESCE(NULLIF(TRIM(token_name), ''), 'unknown')",  # nosec B105
-            dimension_name="token_names",
+            dimension_expr=_dimension(columns, "token_name"),
             limit=100,
         )
         remote_ips = await _fetch_breakdown_rows(
@@ -1200,8 +1141,7 @@ async def get_router_analytics_access(
             join_clause=join_clause,
             where_clause=where_clause,
             params=params,
-            dimension_expr="COALESCE(NULLIF(TRIM(remote_ip), ''), 'unknown')",
-            dimension_name="remote_ips",
+            dimension_expr=_dimension(columns, "remote_ip"),
             limit=100,
         )
         user_agents = await _fetch_breakdown_rows(
@@ -1210,8 +1150,7 @@ async def get_router_analytics_access(
             join_clause=join_clause,
             where_clause=where_clause,
             params=params,
-            dimension_expr="COALESCE(NULLIF(TRIM(user_agent), ''), 'unknown')",
-            dimension_name="user_agents",
+            dimension_expr=_dimension(columns, "user_agent"),
             limit=100,
         )
 
@@ -1268,6 +1207,7 @@ async def get_router_analytics_network(
             )
 
         is_pg = _is_postgres_connection(db)
+        columns = await report_columns(db, is_pg, "llm_usage_log")
         join_clause, where_clause, params = _build_usage_where_clause(
             is_pg=is_pg,
             start=window_start,
@@ -1281,7 +1221,7 @@ async def get_router_analytics_network(
         if is_pg:
             summary_sql = (  # nosec B608
                 "SELECT "  # nosec B608
-                "COUNT(DISTINCT COALESCE(NULLIF(TRIM(remote_ip), ''), 'unknown')) AS remote_ips_total, "
+                f"COUNT(DISTINCT {_dimension(columns, 'remote_ip')}) AS remote_ips_total, "
                 "COUNT(DISTINCT COALESCE(NULLIF(TRIM(endpoint), ''), 'unknown')) AS endpoints_total, "
                 "COUNT(DISTINCT COALESCE(NULLIF(TRIM(operation), ''), 'unknown')) AS operations_total, "
                 "COALESCE(SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END),0) AS error_requests "
@@ -1290,7 +1230,7 @@ async def get_router_analytics_network(
         else:
             summary_sql = (  # nosec B608
                 "SELECT "  # nosec B608
-                "COUNT(DISTINCT COALESCE(NULLIF(TRIM(remote_ip), ''), 'unknown')) AS remote_ips_total, "
+                f"COUNT(DISTINCT {_dimension(columns, 'remote_ip')}) AS remote_ips_total, "
                 "COUNT(DISTINCT COALESCE(NULLIF(TRIM(endpoint), ''), 'unknown')) AS endpoints_total, "
                 "COUNT(DISTINCT COALESCE(NULLIF(TRIM(operation), ''), 'unknown')) AS operations_total, "
                 "IFNULL(SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END),0) AS error_requests "
@@ -1306,8 +1246,7 @@ async def get_router_analytics_network(
             join_clause=join_clause,
             where_clause=where_clause,
             params=params,
-            dimension_expr="COALESCE(NULLIF(TRIM(remote_ip), ''), 'unknown')",
-            dimension_name="remote_ips",
+            dimension_expr=_dimension(columns, "remote_ip"),
             limit=100,
         )
         endpoints = await _fetch_breakdown_rows(
@@ -1317,7 +1256,6 @@ async def get_router_analytics_network(
             where_clause=where_clause,
             params=params,
             dimension_expr="COALESCE(NULLIF(TRIM(endpoint), ''), 'unknown')",
-            dimension_name="endpoints",
             limit=100,
         )
         operations = await _fetch_breakdown_rows(
@@ -1327,7 +1265,6 @@ async def get_router_analytics_network(
             where_clause=where_clause,
             params=params,
             dimension_expr="COALESCE(NULLIF(TRIM(operation), ''), 'unknown')",
-            dimension_name="operations",
             limit=100,
         )
 
@@ -1390,7 +1327,7 @@ async def get_router_analytics_models(
             summary_sql = (  # nosec B608
                 "SELECT "  # nosec B608
                 "COUNT(DISTINCT COALESCE(NULLIF(TRIM(model), ''), 'unknown')) AS models_total, "
-                "COUNT(DISTINCT CASE WHEN status < 500 THEN COALESCE(NULLIF(TRIM(model), ''), 'unknown') END) AS models_online, "
+                f"COUNT(DISTINCT CASE WHEN {_REACHABLE} THEN COALESCE(NULLIF(TRIM(model), ''), 'unknown') END) AS models_online, "
                 "COUNT(DISTINCT COALESCE(NULLIF(TRIM(provider), ''), 'unknown')) AS providers_total, "
                 "COALESCE(SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END),0) AS error_requests "
                 f"FROM llm_usage_log{join_clause}{where_clause}"
@@ -1406,7 +1343,7 @@ async def get_router_analytics_models(
                 "COALESCE(SUM(total_cost_usd),0)::float AS total_cost_usd, "
                 "AVG(latency_ms)::float AS avg_latency_ms, "
                 "COALESCE(SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END),0) AS errors, "
-                "COALESCE(SUM(CASE WHEN status < 500 THEN 1 ELSE 0 END),0) AS successes "
+                f"{_SUCCESS_COUNT}, {_ONLINE} "
                 f"FROM llm_usage_log{join_clause}{where_clause} "
                 "GROUP BY 1,2 "
                 "ORDER BY requests DESC, model ASC, provider ASC "
@@ -1416,7 +1353,7 @@ async def get_router_analytics_models(
             summary_sql = (  # nosec B608
                 "SELECT "  # nosec B608
                 "COUNT(DISTINCT COALESCE(NULLIF(TRIM(model), ''), 'unknown')) AS models_total, "
-                "COUNT(DISTINCT CASE WHEN status < 500 THEN COALESCE(NULLIF(TRIM(model), ''), 'unknown') END) AS models_online, "
+                f"COUNT(DISTINCT CASE WHEN {_REACHABLE} THEN COALESCE(NULLIF(TRIM(model), ''), 'unknown') END) AS models_online, "
                 "COUNT(DISTINCT COALESCE(NULLIF(TRIM(provider), ''), 'unknown')) AS providers_total, "
                 "IFNULL(SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END),0) AS error_requests "
                 f"FROM llm_usage_log{join_clause}{where_clause}"
@@ -1432,7 +1369,7 @@ async def get_router_analytics_models(
                 "IFNULL(SUM(total_cost_usd),0.0) AS total_cost_usd, "
                 "AVG(latency_ms) AS avg_latency_ms, "
                 "IFNULL(SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END),0) AS errors, "
-                "IFNULL(SUM(CASE WHEN status < 500 THEN 1 ELSE 0 END),0) AS successes "
+                f"{_SUCCESS_COUNT}, {_ONLINE} "
                 f"FROM llm_usage_log{join_clause}{where_clause} "
                 "GROUP BY 1,2 "
                 "ORDER BY requests DESC, model ASC, provider ASC "
@@ -1460,7 +1397,7 @@ async def get_router_analytics_models(
                     avg_latency_ms=_as_float(_row_value(row, "avg_latency_ms", 7, None), None),
                     errors=_as_int(_row_value(row, "errors", 8, 0)),
                     success_rate_pct=success_rate_pct,
-                    online=successes > 0,
+                    online=bool(_row_value(row, "online", 10, 0)),
                 )
             )
 
@@ -1507,6 +1444,7 @@ async def get_router_analytics_conversations(
             )
 
         is_pg = _is_postgres_connection(db)
+        columns = await report_columns(db, is_pg, "llm_usage_log")
         join_clause, where_clause, params = _build_usage_where_clause(
             is_pg=is_pg,
             start=window_start,
@@ -1517,12 +1455,12 @@ async def get_router_analytics_conversations(
             org_ids=org_ids,
         )
 
-        conversation_expr = "COALESCE(NULLIF(TRIM(conversation_id), ''), 'unknown')"
+        conversation_expr = _dimension(columns, "conversation_id")
         if is_pg:
             summary_sql = (  # nosec B608
                 "SELECT "  # nosec B608
                 f"COUNT(DISTINCT {conversation_expr}) AS conversations_total, "
-                f"COUNT(DISTINCT CASE WHEN status < 500 THEN {conversation_expr} END) AS active_conversations, "
+                f"COUNT(DISTINCT CASE WHEN {_REACHABLE} THEN {conversation_expr} END) AS active_conversations, "
                 f"COALESCE(COUNT(*)::float / NULLIF(COUNT(DISTINCT {conversation_expr}), 0), 0)::float AS avg_requests_per_conversation, "
                 "COALESCE(SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END),0) AS error_requests "
                 f"FROM llm_usage_log{join_clause}{where_clause}"
@@ -1537,7 +1475,7 @@ async def get_router_analytics_conversations(
                 "COALESCE(SUM(total_cost_usd),0)::float AS total_cost_usd, "
                 "AVG(latency_ms)::float AS avg_latency_ms, "
                 "COALESCE(SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END),0) AS errors, "
-                "COALESCE(SUM(CASE WHEN status < 500 THEN 1 ELSE 0 END),0) AS successes, "
+                f"{_SUCCESS_COUNT}, "
                 "MAX(ts) AS last_seen_at "
                 f"FROM llm_usage_log{join_clause}{where_clause} "
                 "GROUP BY 1 "
@@ -1548,7 +1486,7 @@ async def get_router_analytics_conversations(
             summary_sql = (  # nosec B608
                 "SELECT "  # nosec B608
                 f"COUNT(DISTINCT {conversation_expr}) AS conversations_total, "
-                f"COUNT(DISTINCT CASE WHEN status < 500 THEN {conversation_expr} END) AS active_conversations, "
+                f"COUNT(DISTINCT CASE WHEN {_REACHABLE} THEN {conversation_expr} END) AS active_conversations, "
                 f"CASE WHEN COUNT(DISTINCT {conversation_expr}) = 0 THEN 0.0 "
                 f"ELSE (COUNT(*) * 1.0 / COUNT(DISTINCT {conversation_expr})) END AS avg_requests_per_conversation, "
                 "IFNULL(SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END),0) AS error_requests "
@@ -1564,7 +1502,7 @@ async def get_router_analytics_conversations(
                 "IFNULL(SUM(total_cost_usd),0.0) AS total_cost_usd, "
                 "AVG(latency_ms) AS avg_latency_ms, "
                 "IFNULL(SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END),0) AS errors, "
-                "IFNULL(SUM(CASE WHEN status < 500 THEN 1 ELSE 0 END),0) AS successes, "
+                f"{_SUCCESS_COUNT}, "
                 "MAX(ts) AS last_seen_at "
                 f"FROM llm_usage_log{join_clause}{where_clause} "
                 "GROUP BY 1 "
@@ -1648,6 +1586,7 @@ async def get_router_analytics_log(
             )
 
         is_pg = _is_postgres_connection(db)
+        columns = await report_columns(db, is_pg, "llm_usage_log")
         join_clause, where_clause, params = _build_usage_where_clause(
             is_pg=is_pg,
             start=window_start,
@@ -1670,10 +1609,10 @@ async def get_router_analytics_log(
             items_sql = (  # nosec B608
                 "SELECT "  # nosec B608
                 "ts, request_id, "
-                "COALESCE(NULLIF(TRIM(conversation_id), ''), 'unknown') AS conversation_id, "
+                f"{_dimension(columns, 'conversation_id')} AS conversation_id, "
                 "COALESCE(NULLIF(TRIM(provider), ''), 'unknown') AS provider, "
                 "COALESCE(NULLIF(TRIM(model), ''), 'unknown') AS model, "
-                "COALESCE(NULLIF(TRIM(token_name), ''), 'unknown') AS token_name, "
+                f"{_dimension(columns, 'token_name')} AS token_name, "
                 "COALESCE(NULLIF(TRIM(endpoint), ''), 'unknown') AS endpoint, "
                 "COALESCE(NULLIF(TRIM(operation), ''), 'unknown') AS operation, "
                 "status, latency_ms, "
@@ -1681,8 +1620,8 @@ async def get_router_analytics_log(
                 "COALESCE(completion_tokens,0) AS completion_tokens, "
                 "COALESCE(total_tokens,0) AS total_tokens, "
                 "COALESCE(total_cost_usd,0)::float AS total_cost_usd, "
-                "COALESCE(NULLIF(TRIM(remote_ip), ''), 'unknown') AS remote_ip, "
-                "COALESCE(NULLIF(TRIM(user_agent), ''), 'unknown') AS user_agent, "
+                f"{_dimension(columns, 'remote_ip')} AS remote_ip, "
+                f"{_dimension(columns, 'user_agent')} AS user_agent, "
                 "COALESCE(estimated::int, 0) AS estimated "
                 f"FROM llm_usage_log{join_clause}{where_clause} "
                 "ORDER BY ts DESC, id DESC "
@@ -1700,10 +1639,10 @@ async def get_router_analytics_log(
             items_sql = (  # nosec B608
                 "SELECT "  # nosec B608
                 "ts, request_id, "
-                "COALESCE(NULLIF(TRIM(conversation_id), ''), 'unknown') AS conversation_id, "
+                f"{_dimension(columns, 'conversation_id')} AS conversation_id, "
                 "COALESCE(NULLIF(TRIM(provider), ''), 'unknown') AS provider, "
                 "COALESCE(NULLIF(TRIM(model), ''), 'unknown') AS model, "
-                "COALESCE(NULLIF(TRIM(token_name), ''), 'unknown') AS token_name, "
+                f"{_dimension(columns, 'token_name')} AS token_name, "
                 "COALESCE(NULLIF(TRIM(endpoint), ''), 'unknown') AS endpoint, "
                 "COALESCE(NULLIF(TRIM(operation), ''), 'unknown') AS operation, "
                 "status, latency_ms, "
@@ -1711,8 +1650,8 @@ async def get_router_analytics_log(
                 "IFNULL(completion_tokens,0) AS completion_tokens, "
                 "IFNULL(total_tokens,0) AS total_tokens, "
                 "IFNULL(total_cost_usd,0.0) AS total_cost_usd, "
-                "COALESCE(NULLIF(TRIM(remote_ip), ''), 'unknown') AS remote_ip, "
-                "COALESCE(NULLIF(TRIM(user_agent), ''), 'unknown') AS user_agent, "
+                f"{_dimension(columns, 'remote_ip')} AS remote_ip, "
+                f"{_dimension(columns, 'user_agent')} AS user_agent, "
                 "IFNULL(estimated,0) AS estimated "
                 f"FROM llm_usage_log{join_clause}{where_clause} "
                 "ORDER BY datetime(ts) DESC, id DESC "
@@ -1722,60 +1661,9 @@ async def get_router_analytics_log(
         summary_rows = await _fetch_rows(db, summary_sql, params)
         summary_row = summary_rows[0] if summary_rows else None
 
-        partial = False
-        warnings: list[str] = []
-        try:
-            item_rows = await _fetch_rows(db, items_sql, params)
-        except _ADMIN_ROUTER_ANALYTICS_NONCRITICAL_EXCEPTIONS as exc:
-            # Backward-compatible fallback for pre-054 schemas missing router dimension columns.
-            logger.debug("Router analytics log items fallback due to legacy schema query error: {}", exc)
-            partial = True
-            warnings.append("legacy_llm_usage_log_schema_missing_router_dimensions")
-            if is_pg:
-                fallback_items_sql = (  # nosec B608
-                    "SELECT "  # nosec B608
-                    "ts, request_id, "
-                    "'unknown' AS conversation_id, "
-                    "COALESCE(NULLIF(TRIM(provider), ''), 'unknown') AS provider, "
-                    "COALESCE(NULLIF(TRIM(model), ''), 'unknown') AS model, "
-                    "'unknown' AS token_name, "
-                    "COALESCE(NULLIF(TRIM(endpoint), ''), 'unknown') AS endpoint, "
-                    "COALESCE(NULLIF(TRIM(operation), ''), 'unknown') AS operation, "
-                    "status, latency_ms, "
-                    "COALESCE(prompt_tokens,0) AS prompt_tokens, "
-                    "COALESCE(completion_tokens,0) AS completion_tokens, "
-                    "COALESCE(total_tokens,0) AS total_tokens, "
-                    "COALESCE(total_cost_usd,0)::float AS total_cost_usd, "
-                    "'unknown' AS remote_ip, "
-                    "'unknown' AS user_agent, "
-                    "COALESCE(estimated::int, 0) AS estimated "
-                    f"FROM llm_usage_log{join_clause}{where_clause} "
-                    "ORDER BY ts DESC, id DESC "
-                    "LIMIT 200"
-                )
-            else:
-                fallback_items_sql = (  # nosec B608
-                    "SELECT "  # nosec B608
-                    "ts, request_id, "
-                    "'unknown' AS conversation_id, "
-                    "COALESCE(NULLIF(TRIM(provider), ''), 'unknown') AS provider, "
-                    "COALESCE(NULLIF(TRIM(model), ''), 'unknown') AS model, "
-                    "'unknown' AS token_name, "
-                    "COALESCE(NULLIF(TRIM(endpoint), ''), 'unknown') AS endpoint, "
-                    "COALESCE(NULLIF(TRIM(operation), ''), 'unknown') AS operation, "
-                    "status, latency_ms, "
-                    "IFNULL(prompt_tokens,0) AS prompt_tokens, "
-                    "IFNULL(completion_tokens,0) AS completion_tokens, "
-                    "IFNULL(total_tokens,0) AS total_tokens, "
-                    "IFNULL(total_cost_usd,0.0) AS total_cost_usd, "
-                    "'unknown' AS remote_ip, "
-                    "'unknown' AS user_agent, "
-                    "IFNULL(estimated,0) AS estimated "
-                    f"FROM llm_usage_log{join_clause}{where_clause} "
-                    "ORDER BY datetime(ts) DESC, id DESC "
-                    "LIMIT 200"
-                )
-            item_rows = await _fetch_rows(db, fallback_items_sql, params)
+        partial = not columns.issuperset(_ROUTER_DIMENSIONS)
+        warnings = ["legacy_llm_usage_log_schema_missing_router_dimensions"] if partial else []
+        item_rows = await _fetch_rows(db, items_sql, params)
 
         items: list[RouterAnalyticsLogRow] = []
         for row in item_rows:
@@ -1869,7 +1757,8 @@ async def _fetch_meta_token_options(
         else " WHERE llm_usage_log.key_id IS NOT NULL"
     )
 
-    try:
+    columns = await report_columns(db, is_pg, "llm_usage_log")
+    if "token_name" in columns and "name" in await report_columns(db, is_pg, "api_keys"):
         if is_pg:
             limit_placeholder = f"${len(params) + 1}"
             sql = (
@@ -1900,8 +1789,6 @@ async def _fetch_meta_token_options(
             label = _as_text(_row_value(row, "label", 1, f"key-{key_id}"), f"key-{key_id}")
             options.append(RouterAnalyticsMetaOption(value=str(key_id), label=label, key_id=key_id))
         return options
-    except _ADMIN_ROUTER_ANALYTICS_NONCRITICAL_EXCEPTIONS as exc:
-        logger.debug("Router analytics meta token names fallback due to query error: {}", exc)
 
     if is_pg:
         limit_placeholder = f"${len(params) + 1}"

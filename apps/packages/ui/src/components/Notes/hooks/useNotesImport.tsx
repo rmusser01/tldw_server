@@ -1,6 +1,9 @@
 import React from 'react'
+import { isCancelledError } from '@tanstack/react-query'
 import type { MessageInstance } from 'antd/es/message/interface'
 import { bgRequest } from '@/services/background-proxy'
+import { isExplicitRequestCancellation } from '@/services/request-events'
+import { formatServerRequestErrorToast } from '@/utils/server-error-message'
 import type {
   ImportDuplicateStrategy,
   PendingImportFile,
@@ -16,7 +19,7 @@ export interface UseNotesImportDeps {
   message: MessageInstance
   t: (key: string, opts?: Record<string, any>) => string
   listMode: 'active' | 'trash'
-  refetch: () => Promise<any>
+  refetch: (options?: { throwOnError?: boolean }) => Promise<unknown>
 }
 
 export function useNotesImport(deps: UseNotesImportDeps) {
@@ -133,9 +136,20 @@ export function useNotesImport(deps: UseNotesImportDeps) {
       }
 
       closeImportModal()
-      await refetch()
-    } catch (error: any) {
-      message.error(String(error?.message || 'Import failed'))
+      try {
+        await refetch({ throwOnError: true })
+      } catch (error) {
+        if (!isCancelledError(error) && !isExplicitRequestCancellation(error)) {
+          message.warning(t('option:notesSearch.requestErrors.refreshAfterImport', {
+            defaultValue: 'Import finished. Reload Notes to see the latest list.'
+          }))
+        }
+      }
+    } catch (error) {
+      const summary = t('option:notesSearch.requestErrors.importNotes', {
+        defaultValue: 'Could not import notes.'
+      })
+      message.error(formatServerRequestErrorToast(error, summary, t))
     } finally {
       setImportSubmitting(false)
     }
