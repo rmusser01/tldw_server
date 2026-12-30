@@ -255,9 +255,12 @@ class FirstRunStateStore:
             return state
 
     def _save_unlocked(self, state: FirstRunState) -> FirstRunState:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        state.updated_at = _now()
-        self._atomic_write(self.path, state.model_dump_json(indent=2).encode("utf-8"))
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            state.updated_at = _now()
+            self._atomic_write(self.path, state.model_dump_json(indent=2).encode("utf-8"))
+        except OSError as exc:
+            raise FirstRunStateReadError("first_run_state_unavailable") from exc
         return state
 
     @staticmethod
@@ -313,6 +316,8 @@ class FirstRunStateStore:
                         continue
                 except FileNotFoundError:
                     continue
+                except OSError as marker_exc:
+                    raise FirstRunStateReadError("first_run_state_unavailable") from marker_exc
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError("first_run_state_lock_timeout") from exc
@@ -321,16 +326,24 @@ class FirstRunStateStore:
                 raise FirstRunStateReadError("first_run_state_unavailable") from exc
 
         token = uuid4().hex
-        identity = os.fstat(fd)
+        try:
+            identity = os.fstat(fd)
+        except OSError as exc:
+            with suppress(OSError):
+                os.close(fd)
+            raise FirstRunStateReadError("first_run_state_unavailable") from exc
         published = False
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                # Omitting wall-clock age lets legacy POSIX writers honor the live PID.
-                json.dump({"pid": os.getpid(), "native_writer_token": token}, handle)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    # Omitting wall-clock age lets legacy POSIX writers honor the live PID.
+                    json.dump({"pid": os.getpid(), "native_writer_token": token}, handle)
+            except OSError as exc:
+                raise FirstRunStateReadError("first_run_state_unavailable") from exc
             published = True
             yield
         finally:
-            with suppress(FileNotFoundError):
+            with suppress(OSError):
                 if os.path.samestat(identity, marker.stat()) and (
                     not published or self._read_lock_metadata(marker).get("native_writer_token") == token
                 ):

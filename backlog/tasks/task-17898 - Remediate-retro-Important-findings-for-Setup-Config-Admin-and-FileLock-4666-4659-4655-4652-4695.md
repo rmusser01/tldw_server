@@ -29,6 +29,7 @@ Batch remediation of 7 live Important findings from retroactive Carbon code revi
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+PR #6042 review fixes: wrapped remaining OSError paths in FirstRunStateStore._save_unlocked and _writer_marker into FirstRunStateReadError (consistent 503 mapping), and patched FirstRunStateStore._atomic_write directly in test_setup_config_lock_retro_fixes.py.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

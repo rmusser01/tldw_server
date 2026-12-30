@@ -180,10 +180,12 @@ async def test_run_first_run_store_call_maps_timeout_lock_and_recovery_oserror_t
     state_path.write_text("{corrupt-json", encoding="utf-8")
     monkeypatch.setattr(setup_ep, "FIRST_RUN_STATE_PATH", state_path)
 
+    from tldw_Server_API.app.core.Setup.first_run_state import FirstRunStateStore
+
     def failing_atomic_write(*_args, **_kwargs):
         raise PermissionError(errno.EACCES, "cannot write quarantine")
 
-    monkeypatch.setattr(setup_ep.FirstRunStateStore, "_atomic_write", staticmethod(failing_atomic_write))
+    monkeypatch.setattr(FirstRunStateStore, "_atomic_write", staticmethod(failing_atomic_write))
     with pytest.raises(HTTPException) as exc_info:
         await setup_ep._run_first_run_store_call(lambda store: store.load())
     assert exc_info.value.status_code == 503
