@@ -6,10 +6,10 @@ const TAG_SETTLE_MS = 300
 type NotesGraphFiltersProps = {
   tagOptions: string[]
   tag: string | null
-  linkedOnly: boolean
+  minimumConnections: number
+  onMinimumConnectionsChange: (minimum: number) => void
   orphansOnly?: boolean
   onTagChange: (tag: string | null) => void
-  onLinkedOnlyChange: (linkedOnly: boolean) => void
   onOrphansOnlyChange?: (orphansOnly: boolean) => void
 }
 
@@ -21,14 +21,16 @@ type NotesGraphFiltersProps = {
 const NotesGraphFilters: React.FC<NotesGraphFiltersProps> = ({
   tagOptions,
   tag,
-  linkedOnly,
+  minimumConnections,
+  onMinimumConnectionsChange,
   orphansOnly = false,
   onTagChange,
-  onLinkedOnlyChange,
   onOrphansOnlyChange
 }) => {
   const { t } = useTranslation(["option"])
   const tagLabel = t("option:notesSearch.graphFilterTag", { defaultValue: "Tag" })
+  const connectionsHintId = React.useId()
+  const linkedOnly = minimumConnections > 0
   // A native select fires change on every arrow key; wait for the reader to
   // settle before refetching the graph (NL-11 review).
   const [pendingTag, setPendingTag] = React.useState<string | null | undefined>(
@@ -83,7 +85,7 @@ const NotesGraphFilters: React.FC<NotesGraphFiltersProps> = ({
           checked={linkedOnly}
           onChange={() => {
             const next = !linkedOnly
-            onLinkedOnlyChange(next)
+            onMinimumConnectionsChange(next ? 1 : 0)
             if (next && orphansOnly) onOrphansOnlyChange?.(false)
           }}
         />
@@ -91,6 +93,20 @@ const NotesGraphFilters: React.FC<NotesGraphFiltersProps> = ({
           defaultValue: "Linked notes only"
         })}
       </label>
+      {linkedOnly && (
+        <label className="flex min-w-0 flex-col gap-1 text-label text-text">
+          {t("option:notesSearch.graphMinimumConnections", { defaultValue: "Minimum connections" })}
+          <select
+            aria-describedby={minimumConnections > 1 ? connectionsHintId : undefined}
+            className="h-8 border border-border bg-bg px-2 text-sm text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+            value={minimumConnections}
+            onChange={(event) => onMinimumConnectionsChange(Number(event.target.value))}>
+            {[1, 2, 3, 5, 10].map((minimum) => (
+              <option key={minimum} value={minimum}>{minimum}</option>
+            ))}
+          </select>
+        </label>
+      )}
       {onOrphansOnlyChange && (
         <label className="flex h-9 items-center gap-2 whitespace-nowrap text-sm text-text">
           <input
@@ -99,7 +115,7 @@ const NotesGraphFilters: React.FC<NotesGraphFiltersProps> = ({
             onChange={() => {
               const next = !orphansOnly
               onOrphansOnlyChange(next)
-              if (next && linkedOnly) onLinkedOnlyChange(false)
+              if (next && linkedOnly) onMinimumConnectionsChange(0)
             }}
             data-testid="notes-graph-filter-orphans"
           />
@@ -107,6 +123,13 @@ const NotesGraphFilters: React.FC<NotesGraphFiltersProps> = ({
             defaultValue: "Unlinked notes only"
           })}
         </label>
+      )}
+      {minimumConnections > 1 && (
+        <p className="basis-full text-caption text-text-muted" id={connectionsHintId}>
+          {t("option:notesSearch.graphMinimumConnectionsHint", {
+            defaultValue: "Counts distinct notes connected by visible link types in the loaded graph. Focused and selected notes stay visible."
+          })}
+        </p>
       )}
     </fieldset>
   )

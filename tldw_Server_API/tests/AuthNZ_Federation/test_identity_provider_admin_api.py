@@ -235,6 +235,7 @@ def test_identity_provider_dry_run_reports_email_link_action_when_policy_allows(
             },
             "claims": {
                 "sub": "external-user-123",
+                "email_verified": True,
                 "email": "alice@example.com",
             },
         },
@@ -278,6 +279,7 @@ def test_identity_provider_dry_run_reports_email_collision_when_linking_disabled
             },
             "claims": {
                 "sub": "external-user-456",
+                "email_verified": True,
                 "email": "bob@example.com",
             },
         },

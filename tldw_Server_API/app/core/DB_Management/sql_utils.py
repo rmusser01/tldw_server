@@ -4,6 +4,16 @@ from __future__ import annotations
 
 import sqlite3
 
+# Matches str.strip(), including Unicode separator characters, for both SQL dialects.
+STRIP_CHARS = "\t\n\v\f\r\x1c\x1d\x1e\x1f \x85\xa0\u1680" + "".join(
+    chr(code) for code in range(0x2000, 0x200B)
+) + "\u2028\u2029\u202f\u205f\u3000"
+
+
+def normalized_text_key(value: object) -> str:
+    """Lowercase and collapse Unicode whitespace identically in Python and SQLite."""
+    return " ".join(str(value or "").strip().lower().split())
+
 
 def execute_sqlite_script(conn: sqlite3.Connection, sql: str) -> None:
     """Execute a script, keeping compound triggers and any caller transaction intact."""

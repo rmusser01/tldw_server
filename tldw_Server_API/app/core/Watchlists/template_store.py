@@ -51,6 +51,8 @@ class TemplateRecord:
     composer_schema_version: str | None = None
     composer_sync_hash: str | None = None
     composer_sync_status: str | None = None
+    is_published: bool = False
+    read_only: bool = False
 
 
 @dataclass
@@ -673,7 +675,14 @@ def published_templates() -> list[TemplateRecord]:
 def _published_record(name: str) -> TemplateRecord:
     fmt, content, description = _PUBLISHED_TEMPLATES[name]
     return TemplateRecord(
-        name, fmt, content, description, "2026-12-12T00:00:00+00:00", available_versions=[1]
+        name,
+        fmt,
+        content,
+        description,
+        "2026-12-12T00:00:00+00:00",
+        available_versions=[1],
+        is_published=True,
+        read_only=not is_single_user_mode(),
     )
 
 

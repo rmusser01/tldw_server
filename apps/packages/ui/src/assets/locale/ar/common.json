@@ -1038,5 +1038,12 @@
     "failed": "تعذّر علينا تأكيد الرد المُتابَع. تم الاحتفاظ بتبادلك الأصلي ومسودتك. أعد تحميل هذه الدردشة وتحقّق من الرد المحفوظ قبل المحاولة مرة أخرى."
   },
   "saveToNotesUnavailable": "الملاحظات غير متاحة على هذا الخادم.",
-  "openNote": "فتح الملاحظة"
+  "openNote": "فتح الملاحظة",
+  "active": "Active",
+  "all": "All",
+  "archived": "Archived",
+  "filter": "Filter",
+  "paused": "Paused",
+  "remove": "Remove",
+  "resume": "Resume"
 }
