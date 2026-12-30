@@ -18,7 +18,7 @@ from loguru import logger
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from tldw_Server_API.app.core.AuthNZ.bearer_only_ingress import bearer_only_ingress_path
-from tldw_Server_API.app.core.AuthNZ.crypto_utils import derive_hmac_key
+from tldw_Server_API.app.core.AuthNZ.crypto_utils import derive_hmac_key, prepare_current_hmac_keys
 from tldw_Server_API.app.core.AuthNZ.exceptions import SessionError, UserRegistrationException
 from tldw_Server_API.app.core.AuthNZ.ip_allowlist import resolve_client_ip
 
@@ -371,6 +371,8 @@ class CSRFProtectionMiddleware(BaseHTTPMiddleware):
         if self.token_manager.should_protect(request):
             if get_settings().CSRF_BIND_TO_USER:
                 user_id = await self._resolve_user_id(request)
+                if user_id is not None:
+                    await prepare_current_hmac_keys()
             else:
                 try:
                     user_id = getattr(request.state, 'user_id', None)
@@ -422,6 +424,7 @@ class CSRFProtectionMiddleware(BaseHTTPMiddleware):
             except AttributeError:
                 bound_user_id = None
             if bound_user_id is not None:
+                await prepare_current_hmac_keys()
                 try:
                     token_valid = self.token_manager.validate_token(
                         cookie_token or "", cookie_token or "", bound_user_id

@@ -623,6 +623,7 @@ def store_claims(
             "chunk_hash": chunk_hashes[hash_key],
             "uuid": claim_uuid,
         })
+    inserted: int = 0
     try:
         rows = apply_review_rules(db=db, claims=rows)
         for row in rows:
@@ -634,11 +635,8 @@ def store_claims(
                         "review_group": row.get("review_group"),
                     }
                 )
-        inserted: int = db.upsert_claims(rows)
+        # Read the owner first: a failed read after the save would report saved claims as lost.
         if assignments:
-            from tldw_Server_API.app.core.Claims_Extraction.claims_notifications import (
-                record_review_assignment_notifications,
-            )
             owner_row = db.execute_query(
                 "SELECT owner_user_id, client_id FROM Media WHERE id = ?",
                 (int(media_id),),
@@ -660,6 +658,11 @@ def store_claims(
                         client_id = None
             if owner_user_id is None:
                 owner_user_id = client_id or db.client_id
+        inserted = db.upsert_claims(rows)
+        if assignments:
+            from tldw_Server_API.app.core.Claims_Extraction.claims_notifications import (
+                record_review_assignment_notifications,
+            )
             try:
                 notification_ids = record_review_assignment_notifications(
                     db=db,
@@ -697,5 +700,6 @@ def store_claims(
                     )
         return inserted
     except _CLAIMS_STORE_EXCEPTIONS as e:  # pragma: no cover
-        logger.error(f"Failed to store claims for media_id={media_id}: {e}")
-        return 0
+        logger.error(f"Failed while storing claims for media_id={media_id}: {type(e).__name__}")
+        # Still 0 unless the save succeeded; a later failure must not report the claims as lost.
+        return inserted
