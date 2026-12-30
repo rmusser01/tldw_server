@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -44,13 +45,24 @@ def ensure_sqlite_template_names(db: Any, conn: Any) -> None:
         if obsolete:
             path = Path(db.db_path_str)
             owner = path.parent.name
+            main_row = next(
+                (row for row in conn.execute("PRAGMA database_list").fetchall() if row[1] == "main"),
+                None,
+            )
+            expected_user_db: Path | None = None
             if (
                 path.name == DatabasePaths.MEDIA_DB_NAME
                 and owner.isascii()
                 and owner.isdecimal()
                 and not owner.startswith("0")
-                and path == Path(conn.execute("PRAGMA database_list").fetchone()[2])
-                and path == DatabasePaths.resolve_user_base_directory(owner) / DatabasePaths.MEDIA_DB_NAME
+            ):
+                with suppress(OSError, ValueError):
+                    expected_user_db = DatabasePaths.resolve_user_base_directory(owner) / DatabasePaths.MEDIA_DB_NAME
+            if (
+                main_row is not None
+                and expected_user_db is not None
+                and path == Path(main_row[2])
+                and path == expected_user_db
             ):
                 conn.execute(
                     "UPDATE ChunkingTemplates SET user_id = ? "
@@ -65,11 +77,12 @@ def ensure_sqlite_template_names(db: Any, conn: Any) -> None:
             conn.execute("DROP INDEX IF EXISTS idx_unique_template_name")
         if _MIGRATION_005 in obsolete:
             conn.execute("DROP INDEX IF EXISTS idx_template_name_not_deleted")
-    except Exception:
-        conn.execute("ROLLBACK TO template_names")
-        raise
-    finally:
         conn.execute("RELEASE template_names")
+    except Exception:
+        with suppress(Exception):
+            conn.execute("ROLLBACK TO template_names")
+            conn.execute("RELEASE template_names")
+        raise
 
 
 def ensure_postgres_template_names(db: Any, conn: Any, *, validate_only: bool = False) -> None:
@@ -78,6 +91,7 @@ def ensure_postgres_template_names(db: Any, conn: Any, *, validate_only: bool = 
 
     backend = db.backend
     if not validate_only:
+        backend.execute("LOCK TABLE public.chunkingtemplates IN ACCESS EXCLUSIVE MODE", connection=conn)
         for statement in _INDEXES.values():
             backend.execute(_create_if_missing(statement), connection=conn)
 

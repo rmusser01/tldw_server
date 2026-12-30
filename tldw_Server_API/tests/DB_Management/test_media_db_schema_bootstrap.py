@@ -1507,7 +1507,6 @@ def test_ensure_sqlite_post_core_structures_runs_followup_ensures(monkeypatch) -
     )
 
     receipt_checks = []
-    monkeypatch.setattr(sqlite_helpers_module, "ensure_sqlite_claims_delivery_receipts", lambda *args: receipt_checks.append(args))
     calls: list[object] = []
     audio_presets_sql = "CREATE TABLE IF NOT EXISTS audio_presets (id INTEGER PRIMARY KEY);"
 
@@ -1529,22 +1528,13 @@ def test_ensure_sqlite_post_core_structures_runs_followup_ensures(monkeypatch) -
         _ensure_sqlite_email_schema=lambda value: calls.append(("email_schema", value)),
     )
 
-    monkeypatch.setattr(
-        sqlite_helpers_module,
-        "ensure_sqlite_fts_structures",
-        lambda value, connection: calls.append(("fts", value, connection)),
-    )
-    monkeypatch.setattr(
-        sqlite_helpers_module,
-        "ensure_sqlite_document_workspace_schema",
-        lambda connection: calls.append(("document_workspace", connection)),
-        raising=False,
-    )
-
-    monkeypatch.setattr(
-        sqlite_helpers_module, "ensure_sqlite_template_names",
-        lambda value, connection: calls.append(("template_names", value, connection)),
-    )
+    for attr, stub in (
+        ("ensure_sqlite_claims_delivery_receipts", lambda *args: receipt_checks.append(args)),
+        ("ensure_sqlite_fts_structures", lambda value, connection: calls.append(("fts", value, connection))),
+        ("ensure_sqlite_document_workspace_schema", lambda connection: calls.append(("document_workspace", connection))),
+        ("ensure_sqlite_template_names", lambda value, connection: calls.append(("template_names", value, connection))),
+    ):
+        monkeypatch.setattr(sqlite_helpers_module, attr, stub, raising=False)
     sqlite_helpers_module.ensure_sqlite_post_core_structures(db, conn)
     assert receipt_checks == [(db, conn)]
 

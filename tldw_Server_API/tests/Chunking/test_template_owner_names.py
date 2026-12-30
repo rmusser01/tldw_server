@@ -21,10 +21,20 @@ CUSTOM = {"name": "letters", "template": CONFIG}
 PUBLIC = "shared-catalog"
 
 
+@pytest.fixture(autouse=True)
+def _clear_fallback_templates():
+    saved = dict(routes._FALLBACK_TEMPLATES)
+    routes._FALLBACK_TEMPLATES.clear()
+    try:
+        yield
+    finally:
+        routes._FALLBACK_TEMPLATES.clear()
+        routes._FALLBACK_TEMPLATES.update(saved)
+
+
 @pytest.fixture(params=["sqlite", pytest.param("postgres", marks=pytest.mark.postgres), "fallback"])
 def catalog(request, tmp_path, monkeypatch):
     monkeypatch.setenv("CHUNKING_TEMPLATES_FALLBACK_ENABLED", "1")
-    monkeypatch.setattr(routes, "_FALLBACK_TEMPLATES", {})
     if request.param == "fallback":
         routes._FALLBACK_TEMPLATES["catalog"] = {
             PUBLIC: {
@@ -93,7 +103,6 @@ def test_same_name_is_private_and_builtins_stay_reserved(catalog):
 
 
 def test_native_miss_cannot_use_stale_fallback_and_disabled_mode_refuses_missing_adapter(tmp_path, monkeypatch):
-    monkeypatch.setattr(routes, "_FALLBACK_TEMPLATES", {})
     monkeypatch.setenv("CHUNKING_TEMPLATES_FALLBACK_ENABLED", "1")
     with client(object(), 11) as limited:
         assert limited.post(PATH, json=CUSTOM).status_code == 201
