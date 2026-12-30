@@ -588,7 +588,7 @@ class VNPolicyProfileStore:
                 return list(cached[2]), list(cached[3])
             await self.initialize()
             generation = self._visible_summaries_cache_generation
-            policy, generation_profiles = await self.list_visible_profile_summaries()
+            policy, generation_profiles = await self._fetch_visible_profile_summaries()
             post_token = self._pool_token()
             if (
                 post_token is not None
@@ -602,9 +602,8 @@ class VNPolicyProfileStore:
                 )
             return policy, generation_profiles
 
-    async def list_visible_profile_summaries(self) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
-        """Read all enabled policy and generation IDs and names in one snapshot, without definitions."""
-        await self.initialize()
+    async def _fetch_visible_profile_summaries(self) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+        """Read all enabled policy and generation IDs and names in one snapshot, assuming initialized."""
         if self.db_pool is None:
             raise RuntimeError("VN profile store initialization did not provide a database pool")
         rows = await self.db_pool.fetchall("""
@@ -621,6 +620,11 @@ class VNPolicyProfileStore:
             profiles = policy if row["kind"] == "policy" else generation
             profiles.append((row["profile_id"], row["display_name"]))
         return policy, generation
+
+    async def list_visible_profile_summaries(self) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+        """Read all enabled policy and generation IDs and names in one snapshot, without definitions."""
+        await self.initialize()
+        return await self._fetch_visible_profile_summaries()
 
     async def list_policy_profiles(
         self,

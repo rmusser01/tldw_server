@@ -287,7 +287,6 @@ route_map:
     llamacpp: core.default
     mcp-catalogs-scope: mcp.default
     resource-governor: core.default
-    vn-capabilities: core.default
   by_path:
     "/health": health.default
     "/metrics": core.default

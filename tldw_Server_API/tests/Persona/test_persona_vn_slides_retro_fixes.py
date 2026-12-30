@@ -356,10 +356,10 @@ async def test_vn_capabilities_summary_cache_avoids_repeated_db_reads_and_invali
 
 
 def test_resource_governor_policies_include_vn_capabilities_route_map() -> None:
-    cfg_path = Path("tldw_Server_API/Config_Files/resource_governor_policies.yaml")
+    cfg_path = Path(__file__).resolve().parents[2] / "Config_Files" / "resource_governor_policies.yaml"
     data = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
     route_map = data["route_map"]
-    assert route_map["by_tag"].get("vn-capabilities") == "core.default"
+    assert "vn-capabilities" not in route_map["by_tag"]
     assert route_map["by_path"].get("/api/v1/vn/vn-capabilities*") == "core.default"
 
 
@@ -386,7 +386,7 @@ def test_iter_target_packs_uses_keyset_pagination_without_skipping_under_concurr
         seen: list[str] = []
         after_id: str | None = None
         while True:
-            page = db.list_persona_visual_pack_summaries_keyset(
+            page = db.persona_state_store.list_persona_visual_pack_summaries_keyset(
                 persona_id=pid, user_id="u1", after_id=after_id, limit=2
             )
             if not page:
@@ -508,18 +508,29 @@ async def test_pg_find_live_session_skips_malformed_json_and_persona_db_call_is_
         == "good-match"
     )
 
-    quiescent_called = False
-    orig_quiescent = persona_ep.run_quiescent_operation
+    import asyncio
+    import threading
 
-    async def _wrapped_quiescent(coro: Any) -> Any:
-        nonlocal quiescent_called
-        quiescent_called = True
-        return await orig_quiescent(coro)
+    entered = threading.Event()
+    release = threading.Event()
+    completed = False
 
-    monkeypatch.setattr(persona_ep, "run_quiescent_operation", _wrapped_quiescent)
-    result = await persona_ep._run_persona_db_call(lambda x: x + 1, 41)
-    assert result == 42
-    assert quiescent_called is True
+    def _blocking_db_work(x: int) -> int:
+        nonlocal completed
+        entered.set()
+        release.wait(timeout=5.0)
+        completed = True
+        return x + 1
+
+    task = asyncio.create_task(persona_ep._run_persona_db_call(_blocking_db_work, 41))
+    assert await asyncio.to_thread(entered.wait, 5.0)
+    task.cancel()
+    await asyncio.sleep(0.02)
+    assert completed is False
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert completed is True
 
 
 # --- #5044: VN_Assets importer rejects bool/float count & VNAssetPacks_DB.create_slot validates when item_limit=None ---

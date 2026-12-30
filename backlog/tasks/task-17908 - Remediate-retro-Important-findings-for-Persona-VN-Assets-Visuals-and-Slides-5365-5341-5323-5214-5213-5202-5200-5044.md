@@ -33,6 +33,7 @@ Remediate 14 live Important code review findings across 8 retroactively reviewed
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Pre-push review (fdebe35b) fixed all 1 Critical + 5 Important + 3 Minor items: updated test_slides_api.py::test_slides_chat_history_empty_and_overflow for clamped server limits, added lock+generation guard and SQLite inode token to VNPolicyProfileStore cache, added ASCII-digit guard in VNPackImporter._create_slot, tested non-index-0 cold starter lookup, added #5365 concurrent publish race + file cleanup test, mutated last_modified between keyset pages in #5323 test, updated RG route_map pattern to /api/v1/vn/vn-capabilities*. 49/49 targeted + existing tests passed.
+Neon review fixes: removed shadowed by_tag.vn-capabilities entry (passes rg_route_map_lint), removed list_persona_visual_pack_summaries_keyset delegation from CharactersRAGDB and probed db.persona_state_store directly in preview.py (passes surface & delegated_callers ratchets), hoisted single live_claims import in persona_state_store.py (0 new upward imports), extracted _fetch_visible_profile_summaries in VNPolicy_DB to avoid double initialize() on cache miss, replaced persona_ep endpoint monkeypatch with real cancellation-drain test and resolved YAML path via __file__. Verified pytest, 0 endpoint patches, guard=0, ruff=0, TQT=None.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

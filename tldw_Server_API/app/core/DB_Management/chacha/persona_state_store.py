@@ -4630,50 +4630,49 @@ class PersonaStateStore:
         if idempotency_key is None:
             match = "activity_surface = ?"
             params.append(surface)
-        elif self.backend_type == BackendType.POSTGRESQL:
+        else:
             from tldw_Server_API.app.core.Persona.live_claims import (
                 LIVE_CONTROL_PREFS_KEY,
                 creation_key_digest,
             )
 
             expected_digest = creation_key_digest(surface, idempotency_key)
-            rows = self.execute_query(
-                "SELECT id, activity_surface, preferences_json FROM persona_sessions "
-                "WHERE user_id = ? AND persona_id = ? "
-                "AND deleted = FALSE AND status IN ('active', 'paused') "
-                "ORDER BY last_modified DESC, id ASC",
-                (user_id, persona_id),
-            ).fetchall()
-            for row in rows:
-                raw_prefs = row["preferences_json"]
-                if not isinstance(raw_prefs, str) or not raw_prefs.strip():
-                    continue
-                try:
-                    prefs = json.loads(raw_prefs)
-                except (TypeError, ValueError):
-                    continue
-                if not isinstance(prefs, dict):
-                    continue
-                live = prefs.get(LIVE_CONTROL_PREFS_KEY)
-                if not isinstance(live, dict):
-                    continue
-                digests = live.get("create_key_digests")
-                if isinstance(digests, list):
-                    if any(isinstance(item, str) and item == expected_digest for item in digests):
+            if self.backend_type == BackendType.POSTGRESQL:
+                rows = self.execute_query(
+                    "SELECT id, activity_surface, preferences_json FROM persona_sessions "
+                    "WHERE user_id = ? AND persona_id = ? "
+                    "AND deleted = FALSE AND status IN ('active', 'paused') "
+                    "ORDER BY last_modified DESC, id ASC",
+                    (user_id, persona_id),
+                ).fetchall()
+                for row in rows:
+                    raw_prefs = row["preferences_json"]
+                    if not isinstance(raw_prefs, str) or not raw_prefs.strip():
+                        continue
+                    try:
+                        prefs = json.loads(raw_prefs)
+                    except (TypeError, ValueError):
+                        continue
+                    if not isinstance(prefs, dict):
+                        continue
+                    live = prefs.get(LIVE_CONTROL_PREFS_KEY)
+                    if not isinstance(live, dict):
+                        continue
+                    digests = live.get("create_key_digests")
+                    if isinstance(digests, list):
+                        if any(isinstance(item, str) and item == expected_digest for item in digests):
+                            return str(row["id"])
+                        continue
+                    legacy_key = live.get("create_idempotency_key")
+                    if (
+                        row["activity_surface"] == surface
+                        and isinstance(legacy_key, str)
+                        and legacy_key == idempotency_key
+                    ):
                         return str(row["id"])
-                    continue
-                legacy_key = live.get("create_idempotency_key")
-                if (
-                    row["activity_surface"] == surface
-                    and isinstance(legacy_key, str)
-                    and legacy_key == idempotency_key
-                ):
-                    return str(row["id"])
-            return None
-        else:
-            from tldw_Server_API.app.core.Persona.live_claims import creation_key_digest
+                return None
 
-            params.extend((creation_key_digest(surface, idempotency_key), surface, idempotency_key))
+            params.extend((expected_digest, surface, idempotency_key))
             # Mirror creation_claims: an array, even an empty one, supersedes
             # the legacy scalar. Match exact JSON strings on both backends.
             match = """

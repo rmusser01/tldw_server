@@ -641,7 +641,8 @@ _REPLACEABLE_TARGET_PACK_STATUSES = frozenset({"draft", "review", "failed"})
 def iter_target_packs(db: Any, *, persona_id: str, user_id: str) -> Iterator[Mapping[str, Any]]:
     """Scan the scoped inventory with keyset pagination for preview and commit."""
     page_size = 100
-    keyset_lister = getattr(db, "list_persona_visual_pack_summaries_keyset", None)
+    store = getattr(db, "persona_state_store", None)
+    keyset_lister = getattr(store, "list_persona_visual_pack_summaries_keyset", None)
     if callable(keyset_lister):
         after_id: str | None = None
         while True:
