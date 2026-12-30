@@ -205,3 +205,19 @@ async def test_managed_schedule_edits_use_owner_store_and_preserve_watchlist_con
     saved = owners.db.get_schedule(sid)
     assert (saved.name, saved.cron, saved.managed_watchlist_job_id) == ("Breakfast", "0 9 * * *", 9)
     assert owners.svc.delete(sid, user_id=33, managed_watchlist_job_id=9)
+
+
+async def test_acp_deleted_before_update_returns_404(owners, monkeypatch) -> None:
+    """When a competing delete wins before the write, PUT returns 404 instead of 500."""
+    created = await owners.client.post(ACP, json={"name": "Test", "cron": "0 9 * * *", "prompt": "hi"})
+    sid = created.json()["id"]
+    update = owners.db.update_schedule
+
+    def remove_then_update(schedule_id, patch, *, expected=None):
+        owners.db.delete_schedule(schedule_id)
+        return update(schedule_id, patch, expected=expected)
+
+    monkeypatch.setattr(owners.db, "update_schedule", remove_then_update)
+    response = await owners.client.put(f"{ACP}/{sid}", json={"name": "Changed"})
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Schedule not found"

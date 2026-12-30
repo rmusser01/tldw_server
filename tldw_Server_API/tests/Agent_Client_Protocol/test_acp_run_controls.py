@@ -206,3 +206,38 @@ async def test_schedules_preserve_deployment_sandbox_and_reject_bad_configs(monk
         assert payload["prompt"] == "scheduled"
     else:
         svc._core_scheduler.submit.assert_not_awaited()
+
+
+async def test_workflow_schedule_patch_enforces_acp_run_controls(monkeypatch):
+    """PATCH /api/v1/scheduler/workflows/{id} cannot bypass ACP run-control validation."""
+    from tldw_Server_API.app.api.v1.endpoints import scheduler_workflows
+
+    svc = Mock()
+    user = SimpleNamespace(id=1, roles=[], permissions=[], tenant_id="default")
+    schedule = SimpleNamespace(
+        id="daily",
+        name="daily",
+        cron="0 0 * * *",
+        enabled=False,
+        timezone="UTC",
+        workflow_id=None,
+        managed_watchlist_job_id=None,
+        tenant_id="default",
+        user_id="1",
+        acp_config_json='{"model":"old","prompt":"hello"}',
+    )
+    svc.get.return_value = schedule
+    svc.update_existing.return_value = schedule
+    monkeypatch.setattr("tldw_Server_API.app.services.workflows_scheduler.get_workflows_scheduler", lambda: svc)
+
+    with pytest.raises(HTTPException, match="unsupported_model"):
+        await scheduler_workflows.update_schedule(
+            "daily", scheduler_workflows.ScheduleUpdateRequest(enabled=True), user
+        )
+    svc.update_existing.assert_not_called()
+
+    result = await scheduler_workflows.update_schedule(
+        "daily", scheduler_workflows.ScheduleUpdateRequest(enabled=False), user
+    )
+    assert result == {"ok": True}
+    svc.update_existing.assert_called_once_with(schedule, {"enabled": False})

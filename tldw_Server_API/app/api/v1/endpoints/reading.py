@@ -1684,7 +1684,10 @@ async def update_reading_digest_schedule(
         patch["filters"] = filters_payload
     if not patch:
         return _digest_schedule_response(schedule)
-    updated = svc.update_existing(schedule, patch)
+    try:
+        updated = svc.update_existing(schedule, patch)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="reading_digest_schedule_not_found") from exc
     return _digest_schedule_response(updated)
 
 

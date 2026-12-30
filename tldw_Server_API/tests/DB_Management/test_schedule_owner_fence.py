@@ -36,6 +36,10 @@ def test_stale_write(schedules, change):
     stale = replace(row, **change)
     assert not schedules.update_schedule("a", {"name": "wrong"}, expected=stale)
     assert not schedules.delete_schedule("a", expected=stale)
+    assert not schedules.replace_skip_claim("a", None, '{"task_id":"wrong"}', expected_schedule=stale)
+    assert schedules.replace_skip_claim("a", None, '{"task_id":"right"}', expected_schedule=row)
+    assert schedules.get_skip_claim("a", expected_schedule=stale) is None
+    assert schedules.get_skip_claim("a", expected_schedule=row) == '{"task_id":"right"}'
     schedules.set_history("a", expected=stale, last_status="queued")
     assert schedules.get_schedule("a").last_status == row.last_status
     assert schedules.get_schedule("a").name == "a"

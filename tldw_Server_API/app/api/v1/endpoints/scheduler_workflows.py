@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from typing import Any
 
@@ -10,6 +11,7 @@ from pydantic import BaseModel, Field, field_validator
 
 import tldw_Server_API.app.core.Scheduler as _Scheduler
 import tldw_Server_API.app.services.workflows_scheduler as _workflows_scheduler
+from tldw_Server_API.app.api.v1.API_Deps.acp_run_controls import validate_run_controls
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequirePermission,
     TokenScopeGuard,
@@ -396,10 +398,24 @@ async def update_schedule(
         key in update for key in ("cron", "timezone", "enabled", "inputs")
     ):
         raise HTTPException(status_code=409, detail="edit_managed_schedule_in_watchlists")
-    if (body.inputs is not None or body.enabled is True) and not getattr(s, "acp_config_json", None):
+    if getattr(s, "acp_config_json", None):
+        effective_enabled = s.enabled if body.enabled is None else body.enabled
+        if effective_enabled and update:
+            try:
+                raw = s.acp_config_json
+                parsed = json.loads(raw) if isinstance(raw, str) else raw
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail="invalid_acp_config") from exc
+            if not isinstance(parsed, dict):
+                raise HTTPException(status_code=422, detail="invalid_acp_config")
+            validate_run_controls(parsed)
+    elif body.inputs is not None or body.enabled is True:
         inputs = body.inputs if body.inputs is not None else build_schedule_payload(s)["inputs"]
         await _validate_target_or_422(s.workflow_id, inputs, s.tenant_id, s.user_id)
-    return {"ok": svc.update_existing(s, update) is not None}
+    try:
+        return {"ok": svc.update_existing(s, update) is not None}
+    except _workflows_scheduler.ScheduleDisappearedAfterUpdate:
+        return {"ok": False}
 
 
 @router.delete(

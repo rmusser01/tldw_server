@@ -62,7 +62,11 @@ from tldw_Server_API.app.core.Scheduler.handlers import (
 from tldw_Server_API.app.core.Scheduler.handlers import (
     workflows as workflow_handler,
 )
-from tldw_Server_API.app.core.Scheduler.recurring_skip import RecurringOverlap, RecurringSkip
+from tldw_Server_API.app.core.Scheduler.recurring_skip import (
+    RecurringOverlap,
+    RecurringScheduleChanged,
+    RecurringSkip,
+)
 from tldw_Server_API.app.core.testing import env_flag_enabled
 from tldw_Server_API.app.services._scheduler_common import enumerate_user_ids_with_status_cached
 from tldw_Server_API.app.services.recurring_schedule_inventory import ScheduleStoreInventory
@@ -97,6 +101,10 @@ _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS = (
 
 class InvalidScheduleTarget(ValueError):
     """A recurring schedule cannot deliver a runnable task to its worker."""
+
+
+class ScheduleDisappearedAfterUpdate(RuntimeError):
+    """A schedule update succeeded, but the row disappeared or changed scope before timer sync."""
 
 
 def _is_saved_target(workflow_id: int, tenant_id: str, user_id: str) -> bool:
@@ -933,7 +941,7 @@ class _WFRecurringScheduler:
             if expected_cron is not None and not await self._may_submit_cron():
                 return False
             task_id = await self._core_scheduler.submit(
-                recurring_skip=RecurringSkip(db, s.id) if (s.concurrency_mode or "skip").lower() == "skip" else None,
+                recurring_skip=RecurringSkip(db, s.id, expected_schedule=s) if (s.concurrency_mode or "skip").lower() == "skip" else None,
                 handler="acp_run",
                 payload=payload,
                 queue_name="acp",
@@ -944,8 +952,19 @@ class _WFRecurringScheduler:
                 db.set_history(schedule_id, expected=s, last_status="queued")
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Workflows scheduler: failed to set queued status for ACP schedule {schedule_id}: {e}")
+        except RecurringScheduleChanged:
+            return None
         except RecurringOverlap:
-            await asyncio.to_thread(db.set_history, schedule_id, expected=s, last_status="skipped_overlap")
+            try:
+                await asyncio.to_thread(
+                    db.set_history,
+                    schedule_id,
+                    expected=s,
+                    last_status="skipped_overlap",
+                    next_run_at=_next_run_iso(s, self._aps),
+                )
+            except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
+                logger.debug(f"Workflows scheduler: failed to set overlap status for ACP schedule {schedule_id}: {e}")
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
             logger.warning(f"Failed to submit scheduled acp_run: {e}")
             try:
@@ -1007,7 +1026,15 @@ class _WFRecurringScheduler:
         try:
             await validate_schedule_target(s.workflow_id, payload["inputs"], s.tenant_id, str(owner_user_id))
         except InvalidScheduleTarget:
-            db.set_history(schedule_id, expected=s, last_status="skipped_invalid_target", next_run_at=_next_run_iso(s, self._aps))
+            try:
+                db.set_history(
+                    schedule_id,
+                    expected=s,
+                    last_status="skipped_invalid_target",
+                    next_run_at=_next_run_iso(s, self._aps),
+                )
+            except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
+                logger.debug(f"Workflows scheduler: failed to set invalid-target status for {schedule_id}: {e}")
             return None
         # Record last_run_at and pending status
         try:
@@ -1076,7 +1103,7 @@ class _WFRecurringScheduler:
             if expected_cron is not None and not await self._may_submit_cron():
                 return False
             task_id = await self._core_scheduler.submit(
-                recurring_skip=RecurringSkip(db, s.id) if (s.concurrency_mode or "skip").lower() == "skip" else None,
+                recurring_skip=RecurringSkip(db, s.id, expected_schedule=s) if (s.concurrency_mode or "skip").lower() == "skip" else None,
                 handler=handler_name,
                 payload=payload,
                 queue_name=queue_name,
@@ -1087,8 +1114,19 @@ class _WFRecurringScheduler:
                 db.set_history(schedule_id, expected=s, last_status="queued")
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Workflows scheduler: failed to set queued status for {schedule_id}: {e}")
+        except RecurringScheduleChanged:
+            return None
         except RecurringOverlap:
-            await asyncio.to_thread(db.set_history, schedule_id, expected=s, last_status="skipped_overlap")
+            try:
+                await asyncio.to_thread(
+                    db.set_history,
+                    schedule_id,
+                    expected=s,
+                    last_status="skipped_overlap",
+                    next_run_at=_next_run_iso(s, self._aps),
+                )
+            except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
+                logger.debug(f"Workflows scheduler: failed to set overlap status for {schedule_id}: {e}")
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
             logger.warning(f"Failed to submit scheduled workflow: {e}")
             try:
@@ -1158,7 +1196,12 @@ class _WFRecurringScheduler:
     ) -> bool:
         """Update a schedule only while it keeps the owner and tenant that were read."""
         schedule = self._schedule_for_mutation(schedule_id, user_id, expected)
-        return schedule is not None and self.update_existing(schedule, update) is not None
+        if schedule is None:
+            return False
+        try:
+            return self.update_existing(schedule, update) is not None
+        except ScheduleDisappearedAfterUpdate:
+            return False
 
     def update_existing(self, schedule: WorkflowSchedule, update: dict[str, Any]) -> WorkflowSchedule | None:
         """Apply a patch to an already authorized row and return the saved timer state."""
@@ -1177,7 +1220,7 @@ class _WFRecurringScheduler:
         self._note_schedule_change(schedule_id)
         saved = db.get_schedule(schedule_id)
         if saved is None or (saved.tenant_id, saved.user_id) != (schedule.tenant_id, schedule.user_id):
-            return None
+            raise ScheduleDisappearedAfterUpdate(schedule_id)
         if saved.enabled:
             if saved.acp_config_json:
                 self._add_acp_job(saved, int(saved.user_id))

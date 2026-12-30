@@ -406,27 +406,39 @@ class WorkflowsSchedulerDB:
         with self.backend.transaction() as conn:
             self.backend.execute(sql, params, connection=conn)
 
-    def get_skip_claim(self, schedule_id: str) -> str | None:
+    def get_skip_claim(
+        self, schedule_id: str, *, expected_schedule: WorkflowSchedule | None = None
+    ) -> str | None:
         """Read the private execution receipt without exposing it in schedule payloads."""
-        with self.backend.transaction() as conn:
-            result = self.backend.execute(
-                "SELECT skip_claim FROM workflow_schedules WHERE id = ?", (schedule_id,), connection=conn
-            )
+        sql = "SELECT skip_claim FROM workflow_schedules WHERE id = ?"
+        params: list[Any] = [schedule_id]
+        if expected_schedule is not None:
+            sql += " AND tenant_id = ? AND user_id = ?"
+            params.extend((expected_schedule.tenant_id, expected_schedule.user_id))
+        result = self._read_schedules(sql, tuple(params))
         rows = self._rows(result)
         return rows[0]["skip_claim"] if rows else None
 
-    def replace_skip_claim(self, schedule_id: str, expected: str | None, claim: str) -> bool:
+    def replace_skip_claim(
+        self,
+        schedule_id: str,
+        expected: str | None,
+        claim: str,
+        *,
+        expected_schedule: WorkflowSchedule | None = None,
+    ) -> bool:
         """Claim a skip-mode schedule only if no other dispatcher has advanced it."""
+        sql = (
+            "UPDATE workflow_schedules SET skip_claim = ? "
+            "WHERE id = ? AND enabled AND LOWER(concurrency_mode) = 'skip' "
+            "AND COALESCE(skip_claim, '') = ?"
+        )
+        params: list[Any] = [claim, schedule_id, expected or ""]
+        if expected_schedule is not None:
+            sql += " AND tenant_id = ? AND user_id = ?"
+            params.extend((expected_schedule.tenant_id, expected_schedule.user_id))
         with self.backend.transaction() as conn:
-            result = self.backend.execute(
-                """
-                UPDATE workflow_schedules SET skip_claim = ?
-                WHERE id = ? AND enabled AND LOWER(concurrency_mode) = 'skip'
-                  AND COALESCE(skip_claim, '') = ?
-                """,
-                (claim, schedule_id, expected or ""),
-                connection=conn,
-            )
+            result = self.backend.execute(sql, tuple(params), connection=conn)
             return result.rowcount == 1
 
     def update_schedule(self, id: str, update: dict[str, Any], *, expected: WorkflowSchedule | None = None) -> bool:

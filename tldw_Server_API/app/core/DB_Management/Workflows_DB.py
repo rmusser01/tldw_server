@@ -2484,7 +2484,7 @@ class WorkflowsDatabase:
             return
         conn = self._acquire_sqlite()
         try:
-            with conn:
+            with self._sqlite_conn_guard(conn), conn:
                 conn.execute(query, params)
         finally:
             self._release_sqlite(conn)

@@ -14,7 +14,7 @@ from .base import Task, TaskStatus
 from .base.exceptions import SchedulerError
 
 if TYPE_CHECKING:
-    from ..DB_Management.Workflows_Scheduler_DB import WorkflowsSchedulerDB
+    from ..DB_Management.Workflows_Scheduler_DB import WorkflowSchedule, WorkflowsSchedulerDB
     from .base.queue_backend import QueueBackend
     from .base.registry import TaskRegistry
 
@@ -27,6 +27,10 @@ _skip_run_id: ContextVar[str | None] = ContextVar("scheduler_skip_run_id", defau
 
 class RecurringOverlap(SchedulerError):
     """Another occurrence owns this schedule."""
+
+
+class RecurringScheduleChanged(SchedulerError):
+    """The schedule was deleted, reassigned, or disabled before skip admission."""
 
 
 def current_skip_run_id() -> str | None:
@@ -50,10 +54,13 @@ class RecurringSkip:
 
     db: WorkflowsSchedulerDB
     schedule_id: str
+    expected_schedule: WorkflowSchedule | None = None
 
     async def claim(self, backend: QueueBackend, task: Task) -> None:
         """Reject a live predecessor and arbitrate simultaneous fires with one conditional update."""
-        expected = await asyncio.to_thread(self.db.get_skip_claim, self.schedule_id)
+        expected = await asyncio.to_thread(
+            self.db.get_skip_claim, self.schedule_id, expected_schedule=self.expected_schedule
+        )
         if expected:
             previous = json.loads(expected)
             # The first publisher may have stopped before inserting the task.
@@ -65,11 +72,29 @@ class RecurringSkip:
             "workflow": task.handler == "workflow_run",
             "reserved_at": datetime.now(timezone.utc).isoformat(),
         })
-        if not await asyncio.to_thread(self.db.replace_skip_claim, self.schedule_id, expected, receipt):
-            current = await asyncio.to_thread(self.db.get_skip_claim, self.schedule_id)
+        if not await asyncio.to_thread(
+            self.db.replace_skip_claim,
+            self.schedule_id,
+            expected,
+            receipt,
+            expected_schedule=self.expected_schedule,
+        ):
+            current = await asyncio.to_thread(
+                self.db.get_skip_claim, self.schedule_id, expected_schedule=self.expected_schedule
+            )
             if current and json.loads(current)["task_id"] == task.id:
                 # Confirming a skip here could lose the slot if the winner never publishes.
                 raise SchedulerError("Concurrent dispatch of the same occurrence needs a receipt")
+            if current == expected:
+                latest = await asyncio.to_thread(self.db.get_schedule, self.schedule_id)
+                same_scope = latest is not None and (
+                    self.expected_schedule is None
+                    or (latest.tenant_id, latest.user_id)
+                    == (self.expected_schedule.tenant_id, self.expected_schedule.user_id)
+                )
+                if same_scope and latest is not None and latest.enabled and (latest.concurrency_mode or "skip").lower() != "skip":
+                    raise SchedulerError("Schedule switched out of skip mode during admission")
+                raise RecurringScheduleChanged("Schedule is no longer active for skip admission")
             raise RecurringOverlap("Schedule changed during admission")
         task.metadata["recurring_skip"] = True
 

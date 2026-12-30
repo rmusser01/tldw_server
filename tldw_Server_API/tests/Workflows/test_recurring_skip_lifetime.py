@@ -362,8 +362,8 @@ async def test_unpublished_same_slot_race_cannot_confirm_a_skip(stores, monkeypa
     slot = datetime(2026, 11, 1, 9, tzinfo=timezone.utc)
     replace = WorkflowsSchedulerDB.replace_skip_claim
 
-    def interrupted_replica(db, schedule_id, expected, claim):
-        assert replace(db, schedule_id, expected, claim)
+    def interrupted_replica(db, schedule_id, expected, claim, *, expected_schedule=None):
+        assert replace(db, schedule_id, expected, claim, expected_schedule=expected_schedule)
         return False
 
     with monkeypatch.context() as replica:
@@ -373,3 +373,26 @@ async def test_unpublished_same_slot_race_cannot_confirm_a_skip(stores, monkeypa
     await fire(True, scheduled_for=slot)
     assert await core.backend.dequeue_atomic("acp", "runner") is not None
     assert await core.backend.dequeue_atomic("acp", "runner") is None
+
+
+@pytest.mark.parametrize(("mutation", "expected_result", "expected_status"), [
+    ({"enabled": False}, None, "pending"),
+    ({"concurrency_mode": "queue"}, False, "error"),
+])
+async def test_concurrent_disable_or_mode_switch_does_not_record_false_overlap(
+    stores, monkeypatch, mutation, expected_result, expected_status
+):
+    """Disabling or switching to queue mode mid-claim must never misreport skipped_overlap."""
+    register, fire, _core, schedules, _ = stores
+    register(acp=True)
+    slot = datetime(2026, 11, 1, 10, tzinfo=timezone.utc)
+    replace = WorkflowsSchedulerDB.replace_skip_claim
+
+    def mutate_before_claim(db, schedule_id, expected, claim, *, expected_schedule=None):
+        db.update_schedule(schedule_id, mutation)
+        return replace(db, schedule_id, expected, claim, expected_schedule=expected_schedule)
+
+    with monkeypatch.context() as race:
+        race.setattr(WorkflowsSchedulerDB, "replace_skip_claim", mutate_before_claim)
+        assert await fire(True, scheduled_for=slot) is expected_result
+    assert schedules.get_schedule("daily").last_status == expected_status

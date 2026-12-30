@@ -291,15 +291,20 @@ async def update_acp_schedule(
 
     updated = existing
     if update_dict:
-        from tldw_Server_API.app.services.workflows_scheduler import InvalidScheduleTiming
+        from tldw_Server_API.app.services.workflows_scheduler import (
+            InvalidScheduleTiming,
+            ScheduleDisappearedAfterUpdate,
+        )
 
         try:
             updated = svc.update_existing(existing, update_dict)
         except InvalidScheduleTiming as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except ScheduleDisappearedAfterUpdate as exc:
+            raise HTTPException(status_code=500, detail="Schedule disappeared after update") from exc
 
     if updated is None:
-        raise HTTPException(status_code=500, detail="Schedule disappeared after update")
+        raise HTTPException(status_code=404, detail="Schedule not found")
     return _schedule_to_response(updated)
 
 
