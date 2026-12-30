@@ -749,7 +749,7 @@ def test_postgres_identity_lookup_is_read_only_and_fails_closed_on_ambiguity(
         ("domain", "other"),
         ("queue", "other"),
         ("job_type", "other"),
-        ("payload", {"delivery_id": str(uuid4())}),
+        ("payload", {"delivery_id": "abcdef12-3456-4789-8abc-def012345678"}),
         ("owner_user_id", "owner-1"),
         ("project_id", 1),
         ("batch_group", "batch-1"),

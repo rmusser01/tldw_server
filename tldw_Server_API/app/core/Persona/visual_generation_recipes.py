@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -19,7 +20,6 @@ from tldw_Server_API.app.core.Persona.visual_starter_fixtures import (
     LEGACY_PERSONA_VISUAL_STARTER_PACK_ID,
     PersonaVisualStarterPack,
 )
-
 
 MAX_PERSONA_VISUAL_GENERATION_PROMPT_LENGTH = 4000
 MAX_PERSONA_VISUAL_GENERATION_REQUEST_ID_LENGTH = 120
@@ -64,7 +64,7 @@ def build_persona_visual_recipe_generation_intent(
     recipe_output: str | None,
     user_prompt: str,
     request_id: str,
-    starter_packs: tuple[PersonaVisualStarterPack, ...] = DEFAULT_PERSONA_VISUAL_STARTER_PACKS,
+    starter_packs: Sequence[PersonaVisualStarterPack] = DEFAULT_PERSONA_VISUAL_STARTER_PACKS,
 ) -> PersonaVisualRecipeGenerationIntent | None:
     """Validate optional recipe fields and return effective prompt metadata."""
     starter_id = str(starter_pack_id or "").strip()
@@ -114,15 +114,18 @@ def build_persona_visual_recipe_generation_intent(
 def _starter_by_id(
     starter_pack_id: str,
     *,
-    starter_packs: tuple[PersonaVisualStarterPack, ...],
+    starter_packs: Sequence[PersonaVisualStarterPack],
 ) -> PersonaVisualStarterPack:
     starter_id = str(starter_pack_id or "").strip()
     if starter_id == LEGACY_PERSONA_VISUAL_STARTER_PACK_ID:
         starter_id = DEFAULT_PERSONA_VISUAL_STARTER_PACK_ID
-    for starter in starter_packs:
-        if starter.id == starter_id:
-            return starter
-    raise PersonaVisualRecipeGenerationError("starter_pack_not_found")
+    if starter_packs is DEFAULT_PERSONA_VISUAL_STARTER_PACKS:
+        starter = DEFAULT_PERSONA_VISUAL_STARTER_PACKS.get(starter_id)
+    else:
+        starter = next((pack for pack in starter_packs if pack.id == starter_id), None)
+    if starter is None:
+        raise PersonaVisualRecipeGenerationError("starter_pack_not_found")
+    return starter
 
 
 def _compose_effective_prompt(

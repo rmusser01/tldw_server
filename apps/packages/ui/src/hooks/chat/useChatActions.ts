@@ -1,5 +1,5 @@
 import { updateImageEventSyncMetadataForPayload } from "./useImageEventSync"
-import { isSavedRoleplayConversation } from "@/hooks/chat/roleplay-resume-source"
+import { captureRoleplayDraft, isSavedRoleplayConversation, shouldResumeRoleplay } from "@/hooks/chat/roleplay-resume-source"
 import type { NativeHistoryEditResend, NativeHistoryRegenerate, HistoryEditAndSendBoundary, HistoryRegenerateBoundary } from "@/types/chat-modes"
 import { isStoppedNativeSettingsRead, NativeHistoryRoleplaySendError, nativeCharacterPreflightMessage, nativeHistoryFailureSourceGuard, nativeSettingsDraftRestoreGuard } from "./native-character-preflight"
 import { createContinueSavedReply, reportContinueRequestFailure, savedReplyActionFeedback } from "./native-history-continue"
@@ -3837,19 +3837,19 @@ export const useChatActions = ({
            String(serverChatCharacterId) !== String(selectedCharacter?.id ?? routingSelectedAssistant?.id)))
         throw new Error("native_history_saved_character_required")
       if (
-        !selectedDurableTurn && isSavedRoleplayConversation(historySelection) &&
+        !selectedDurableTurn && shouldResumeRoleplay(historySelection, "playground", {
+          model: effectiveSelectedModel,
+          currentModel: getEffectiveSelectedModel(),
+          apiProvider: currentChatModelSettings?.apiProvider
+        }) &&
         !greetingSeed &&
         !historyEditResend &&
         !historyRegenerate &&
         !historyServerExistingInput &&
         !isRegenerate
       ) {
-        const resumeSource = captureChatDraftSource(
-          () =>
-            commandSessionIsCurrent() &&
-            useStoreMessageOption.getState().chatDraftRevision ===
-              renderedDraftRevision
-        )
+        const resumeSource =
+          captureRoleplayDraft(commandSessionIsCurrent, renderedDraftRevision)
         // Saved roleplay owns its captured history, independent of the live scene.
         preparationSourceIsCurrent = () =>
           resumeSource.isCurrent() &&

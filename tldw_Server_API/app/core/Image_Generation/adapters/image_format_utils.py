@@ -10,9 +10,11 @@ from typing import Any
 
 from tldw_Server_API.app.core.http_client import (
     DEFAULT_MAX_REDIRECTS,
+    RetryPolicy,
     _resolve_redirect_url,
     _validate_egress_or_raise,
     create_client,
+    fetch,
 )
 from tldw_Server_API.app.core.Image_Generation.capabilities import ResolvedReferenceImage
 from tldw_Server_API.app.core.Image_Generation.exceptions import ImageGenerationError
@@ -195,12 +197,31 @@ def fetch_image_bytes(
     url: str,
     *,
     timeout: int | float,
+    deadline: float | None = None,
     headers: dict[str, Any] | None = None,
     cookies: dict[str, Any] | None = None,
     max_bytes: int | None = None,
 ) -> tuple[bytes, str]:
     current_url = url
     try:
+        if deadline is not None:
+            # The shared client bounds redirects and body reads by wall time.
+            # As in the stream path, a failed result download is not retried.
+            response = fetch(
+                method="GET",
+                url=current_url,
+                headers=headers,
+                cookies=cookies,
+                timeout=timeout,
+                deadline=deadline,
+                max_response_bytes=max_bytes,
+                retry=RetryPolicy(attempts=1),
+            )
+            if response.status_code >= 400:
+                raise ImageGenerationError(f"image fetch failed with status {response.status_code}")
+            _reject_declared_oversize(response.headers, max_bytes)
+            content_type = response.headers.get("content-type") or "application/octet-stream"
+            return response.content, content_type.split(";", 1)[0].strip().lower()
         with create_client(timeout=timeout) as client:
             for _redirect_count in range(DEFAULT_MAX_REDIRECTS + 1):
                 _validate_egress_or_raise(current_url)
@@ -229,9 +250,7 @@ def fetch_image_bytes(
                     _reject_declared_oversize(headers_obj, max_bytes)
                     content = _read_stream_with_limit(response.iter_bytes(), max_bytes)
                     content_type = (
-                        headers_obj.get("content-type")
-                        or headers_obj.get("Content-Type")
-                        or "application/octet-stream"
+                        headers_obj.get("content-type") or headers_obj.get("Content-Type") or "application/octet-stream"
                     )
                     return content, content_type.split(";", 1)[0].strip().lower()
             raise ImageGenerationError("image fetch failed: too many redirects")

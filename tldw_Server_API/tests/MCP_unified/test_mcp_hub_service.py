@@ -684,7 +684,10 @@ async def test_service_audits_slot_binding_with_privilege_metadata(tmp_path, mon
 
 
 @pytest.mark.asyncio
-async def test_service_rejects_binding_managed_secret_ref_from_different_scope(tmp_path, monkeypatch, fresh_services) -> None:
+@pytest.mark.parametrize("target", ["org", "team", "own-team"])
+async def test_service_rejects_binding_managed_secret_ref_from_different_scope(
+    tmp_path, monkeypatch, fresh_services, target
+) -> None:
     from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
     from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
     from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import AuthnzOrgsTeamsRepo
@@ -710,10 +713,14 @@ async def test_service_rejects_binding_managed_secret_ref_from_different_scope(t
     await repo.ensure_tables()
     svc = McpHubService(repo=repo)
 
+    parent = secret_org if target == "own-team" else profile_org
+    owner = parent if target == "org" else await orgs.create_team(
+        org_id=int(parent["id"]), name="Readers", slug="readers"
+    )
     profile = await repo.create_permission_profile(
         name="External Docs",
-        owner_scope_type="org",
-        owner_scope_id=int(profile_org["id"]),
+        owner_scope_type="org" if target == "org" else "team",
+        owner_scope_id=int(owner["id"]),
         mode="custom",
         policy_document={"capabilities": ["network.external"]},
         actor_id=actor_id,
@@ -737,7 +744,16 @@ async def test_service_rejects_binding_managed_secret_ref_from_different_scope(t
         updated_by=actor_id,
     )
 
-    with pytest.raises(BadRequestError, match="different owner scope"):
+    if target == "own-team":
+        row = await svc.upsert_profile_credential_binding(
+            profile_id=int(profile["id"]),
+            external_server_id="docs",
+            managed_secret_ref_id=int(managed_ref["id"]),
+            actor_id=actor_id,
+        )
+        assert row["credential_ref"] == f"managed_secret_ref:{managed_ref['id']}"
+        return
+    with pytest.raises(BadRequestError, match="scope"):
         await svc.upsert_profile_credential_binding(
             profile_id=int(profile["id"]),
             external_server_id="docs",

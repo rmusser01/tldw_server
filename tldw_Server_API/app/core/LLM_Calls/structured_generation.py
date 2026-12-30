@@ -86,21 +86,51 @@ def _load_provider_capabilities(provider: str) -> dict[str, Any]:
     return {}
 
 
-def _extract_supported_response_format_types(provider_capabilities: Mapping[str, Any]) -> set[str]:
-    """Collect normalized structured-output modes from provider capabilities."""
+def _supported_response_formats(
+    provider: str, model: str | None, provider_capabilities: Mapping[str, Any] | None
+) -> set[str]:
+    """Respect adapter constraints and distinguish unknown models from explicit denials."""
 
-    supported_types: set[str] = set()
+    capabilities = provider_capabilities if provider_capabilities is not None else _load_provider_capabilities(provider)
+    # A format list is exhaustive, including an explicitly empty list.
+    formats: set[str] | None = None
     for key in ("response_format_types", "supported_response_format_types"):
-        raw_value = provider_capabilities.get(key)
-        if isinstance(raw_value, (list, tuple, set)):
-            supported_types |= {str(item).strip().lower() for item in raw_value if str(item).strip()}
-    if provider_capabilities.get("supports_json_object") is True:
-        supported_types.add("json_object")
-    if provider_capabilities.get("supports_json_schema") is True:
-        supported_types.add("json_schema")
-    if not supported_types:
-        supported_types = {"json_object"}
-    return supported_types
+        value = capabilities.get(key)
+        if isinstance(value, (list, tuple, set)):
+            if formats is None:
+                formats = set()
+            formats.update(str(item).strip().lower() for item in value if str(item).strip())
+    if formats is not None:
+        return formats
+
+    model_caps: Mapping[str, Any] = {}
+    if model:
+        from tldw_Server_API.app.core.LLM_Calls.model_metadata import get_model_metadata
+        from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
+
+        metadata = get_model_metadata(
+            canonical_provider_name(provider), model.strip(), include_default_capabilities=False
+        )
+        model_caps = metadata["capabilities"]
+
+    # A single boolean speaks only for its own mode. Generic JSON support
+    # never implies native schemas, even on a provider that supports both.
+    # Model-catalog ``json_mode: False`` entries are conservative placeholders
+    # on non-OpenAI providers whose adapters support ``json_object``, so only
+    # adapter capabilities or explicit ``supports_json_object`` deny object mode.
+    schema_support = capabilities.get("supports_json_schema", model_caps.get("supports_json_schema"))
+    model_object_support = model_caps.get("supports_json_object")
+    if model_object_support is None and model_caps.get("json_mode") is True:
+        model_object_support = True
+    object_support = capabilities.get(
+        "supports_json_object", capabilities.get("json_mode", model_object_support)
+    )
+    supported = set()
+    if schema_support is True:
+        supported.add("json_schema")
+    if object_support is True or (object_support is None and schema_support is not True):
+        supported.add("json_object")
+    return supported
 
 
 def _normalize_requested_response_format(requested: Mapping[str, Any]) -> dict[str, Any]:
@@ -133,6 +163,7 @@ def negotiate_structured_response_mode(
     *,
     provider: str,
     requested: Mapping[str, Any],
+    model: str | None = None,
     provider_capabilities: Mapping[str, Any] | None = None,
     allowed_fields: set[str] | None = None,
 ) -> StructuredModeDecision:
@@ -152,8 +183,7 @@ def negotiate_structured_response_mode(
             f"Provider '{provider}' does not allow response_format in requests."
         )
 
-    capabilities = dict(provider_capabilities or _load_provider_capabilities(provider))
-    supported_types = _extract_supported_response_format_types(capabilities)
+    supported_types = _supported_response_formats(provider, model, provider_capabilities)
     requested_type = normalized_request["type"]
 
     if requested_type == "json_schema":
@@ -188,6 +218,7 @@ def resolve_structured_response_format(
     provider: str,
     *,
     schema_name: str,
+    model: str | None = None,
     json_schema: Mapping[str, Any] | None = None,
     provider_capabilities: Mapping[str, Any] | None = None,
     allowed_fields: set[str] | None = None,
@@ -209,6 +240,7 @@ def resolve_structured_response_format(
         decision = negotiate_structured_response_mode(
             provider=provider,
             requested=requested,
+            model=model,
             provider_capabilities=provider_capabilities,
             allowed_fields=allowed_fields,
         )

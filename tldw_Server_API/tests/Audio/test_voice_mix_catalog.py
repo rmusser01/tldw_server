@@ -13,6 +13,7 @@ from tldw_Server_API.app.api.v1.endpoints.audio.audio import router as audio_rou
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+from tldw_Server_API.app.core.TTS import kokoro_starter_mixes
 from tldw_Server_API.app.core.TTS.tts_service_v2 import TTSServiceV2
 
 _VOICES = {"kokoro": [{"id": "af_nicole"}, {"id": "af_aoede"}], "openai": [{"id": "alloy"}]}
@@ -42,10 +43,10 @@ def client(monkeypatch, tmp_path: Path):
     db.create_audio_preset(user_id="1", kind="voice_mix", name="Grace", config=_MIX_CONFIG)
     monkeypatch.setattr(DatabasePaths, "get_media_db_path", staticmethod(lambda _uid: db_path))
 
-    async def _list_voices(self):
-        return {k: list(v) for k, v in _VOICES.items()}
+    async def _capabilities(self):
+        return {k: {"voices": list(v)} for k, v in _VOICES.items()}
 
-    monkeypatch.setattr(TTSServiceV2, "list_voices", _list_voices)
+    monkeypatch.setattr(TTSServiceV2, "get_capabilities", _capabilities)
     current = [1]
 
     async def _user():
@@ -96,14 +97,14 @@ def test_no_kokoro_means_no_mix_entries(client, monkeypatch):
 def test_user_mix_lookup_failure_falls_back_to_starters(client, monkeypatch):
     from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
 
-    real = audio_tts.mix_catalog_entries
+    real = kokoro_starter_mixes.mix_catalog_entries
 
     def _boom(user_id, ids):
         if user_id is not None:
             raise DatabaseError("no such table: audio_presets")
         return real(None, ids)
 
-    monkeypatch.setattr(audio_tts, "mix_catalog_entries", _boom)
+    monkeypatch.setattr(kokoro_starter_mixes, "mix_catalog_entries", _boom)
     kokoro = client.get("/api/v1/audio/voices/catalog?provider=kokoro").json()["kokoro"]
     assert "mix:starter-grace" in [v["id"] for v in kokoro]
     assert not _user_mixes(kokoro)
@@ -120,14 +121,14 @@ async def test_with_kokoro_mixes_does_not_mutate_input():
 def test_catalog_falls_back_to_starters_when_user_db_is_unreadable(client, monkeypatch):
     import sqlite3
 
-    real = audio_tts.mix_catalog_entries
+    real = kokoro_starter_mixes.mix_catalog_entries
 
     def _boom(user_id, ids):
         if user_id is not None:
             raise sqlite3.DatabaseError("file is not a database")
         return real(user_id, ids)
 
-    monkeypatch.setattr(audio_tts, "mix_catalog_entries", _boom)
+    monkeypatch.setattr(kokoro_starter_mixes, "mix_catalog_entries", _boom)
     resp = client.get("/api/v1/audio/voices/catalog?provider=kokoro")
     assert resp.status_code == 200
     kokoro = resp.json()["kokoro"]

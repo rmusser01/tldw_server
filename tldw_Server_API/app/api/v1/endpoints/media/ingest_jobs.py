@@ -40,10 +40,10 @@ from tldw_Server_API.app.api.v1.schemas.pagination import OffsetPaginationMeta
 from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_CREATE
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
+from tldw_Server_API.app.core.Ingestion_Media_Processing import staged_upload
 from tldw_Server_API.app.core.Ingestion_Media_Processing.staged_upload import (
     bound_upload_source,
     cleanup_cancelled_upload,
-    upload_staging_directory,
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.job_progress import PDF_SAVE_PROGRESS_PERCENT
 from tldw_Server_API.app.core.Jobs.manager import JobCancellationTooLate, JobManager, MediaUploadConflict
@@ -419,6 +419,31 @@ def _resolve_media_ingest_queue(form_data: AddMediaForm) -> str:
     return heavy_queue
 
 
+class _UnconfirmedUpload(RuntimeError):
+    """Jobs may own this upload, so neither remove it nor mark its item failed."""
+
+
+def _recover_upload_admission(
+    jm: JobManager, job_uuid: UUID, owner: str, payload: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Only this request's server-issued UUID can transfer ownership of its new file."""
+    try:
+        row = jm.get_job_or_archived_by_uuid(str(job_uuid), domain="media_ingest", owner_user_id=owner)
+    except Exception as exc:
+        raise _UnconfirmedUpload from exc
+    if row is None:
+        return None
+    stored = _normalize_payload(row.get("payload"))
+    if (
+        row.get("archived")
+        or str(row.get("owner_user_id")) != owner
+        or stored.get("batch_id") != payload["batch_id"]
+        or bound_upload_source(row, stored) != Path(payload["source"])
+    ):
+        raise _UnconfirmedUpload
+    return row
+
+
 def _create_media_ingest_job(
     *,
     jm: JobManager,
@@ -466,6 +491,14 @@ def _create_media_ingest_job(
             status.HTTP_429_TOO_MANY_REQUESTS if "concurrent job limit" in normalized else status.HTTP_400_BAD_REQUEST
         )
         raise HTTPException(status_code=status_code, detail=message) from exc
+    except Exception:
+        if job_uuid is None:
+            raise
+        # A commit can succeed before the Jobs facade returns its acknowledgement.
+        recovered = _recover_upload_admission(jm, job_uuid, str(current_user.id), payload)
+        if recovered is None:
+            raise
+        return recovered
 
 
 def _owned_upload_batch_id(user: User, upload_batch_id: UUID4) -> str:
@@ -852,7 +885,7 @@ async def submit_media_ingest_jobs(
             planned_item_id = planned_item_values[0] if single_upload and planned_item_values else None
             try:
                 upload_uuid = uuid4()
-                temp_dir = upload_staging_directory(upload_uuid)
+                temp_dir = staged_upload.upload_staging_directory(upload_uuid)
                 temp_dir.mkdir(mode=0o700)
                 temp_dir_path = str(temp_dir)
                 saved_files, file_errors = await _input_sourcing.save_uploaded_files(
@@ -934,6 +967,10 @@ async def submit_media_ingest_jobs(
                         idempotency_key=payload.get("idempotency_key"),
                     )
                 )
+            except _UnconfirmedUpload:
+                temp_dir_path = None
+                logger.warning("Retaining staging for unconfirmed media upload {}", upload_uuid)
+                errors.append("Could not confirm upload submission")
             except HTTPException as exc:
                 # A conflicting retry may refer to a job that already owns the collection item.
                 if exc.status_code != 409:

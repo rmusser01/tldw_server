@@ -28,7 +28,7 @@ Items: {{ item_count }}{% if has_groups %} | Groups: {{ group_count }}{% endif %
 > {{ group.summary }}
 
 {% endif %}
-{% for item in group.items %}
+{% for item in group["items"] %}
 
 ### {{ item.title }}
 

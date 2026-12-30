@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.endpoints.media import listing
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.media_db import api
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.rows import BackendCursorAdapter
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.session import MediaDbSession
@@ -168,7 +169,7 @@ async def test_keyword_read_yields_event_loop_and_isolates_request_connection(su
     app = FastAPI()
     app.include_router(listing.router, prefix="/api/v1/media")
     app.dependency_overrides[listing.get_media_db_for_user] = lambda: session
-    original = listing._api.search_keywords
+    original = api.search_keywords
     started, release = asyncio.Event(), Event()
     loop = asyncio.get_running_loop()
     worker_transactions = []
@@ -192,7 +193,7 @@ async def test_keyword_read_yields_event_loop_and_isolates_request_connection(su
             raise RuntimeError("The event loop could not advance while the keyword read was active")
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(listing._api, "search_keywords", gated_read)
+    monkeypatch.setattr(api, "search_keywords", gated_read)
     request_connection = object()
     token = db._persistent_conn_var.set(request_connection)
     try:
@@ -221,13 +222,13 @@ async def test_keyword_read_keeps_private_or_caller_owned_transaction(storage, w
     db = MediaDatabase(db_path=path, client_id="13516")
     handle = MediaDbSession(path, "13516", db) if wrapped else db
     threads = []
-    original = listing._api.search_keywords
+    original = api.search_keywords
 
     def trace_thread(*args, **kwargs):
         threads.append(get_ident())
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(listing._api, "search_keywords", trace_thread)
+    monkeypatch.setattr(api, "search_keywords", trace_thread)
     try:
         db.add_keyword("Visible")
         with pytest.raises(InterruptedError), db.transaction() as conn:
@@ -274,7 +275,7 @@ def test_keyword_suggestions_through_limited_postgres_encoding(pg_database_confi
                 needle = query.lower()
                 expected = [name for name in ordered if needle in name.lower()]
                 expected.sort(key=lambda name: not name.lower().startswith(needle))
-                assert listing._api.search_keywords(db, query) == expected, query  # nosec B101
+                assert api.search_keywords(db, query) == expected, query  # nosec B101
     finally:
         db.close_connection()
         backend.get_pool().close_all()
@@ -288,13 +289,13 @@ async def test_wrapped_keyword_read_preserves_uncommitted_changes(suggestion_db,
     session = MediaDbSession(str(db.db_path_str), "13516", db)
     db.add_keyword("Visible")
     reader_threads = []
-    original = listing._api.search_keywords
+    original = api.search_keywords
 
     def trace_thread(*args, **kwargs):
         reader_threads.append(get_ident())
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(listing._api, "search_keywords", trace_thread)
+    monkeypatch.setattr(api, "search_keywords", trace_thread)
     with pytest.raises(InterruptedError), session.transaction() as conn:
         conn.execute("""
             UPDATE Keywords SET version=version+1, keyword='VisiblePending',
@@ -317,10 +318,10 @@ def test_limited_client_returns_full_unicode_keyword_display(pg_database_config,
         ordered = db.fetch_all_keywords()
         with db.read_transaction() as conn:
             conn.execute("SELECT set_config('client_encoding', 'LATIN1', true)")
-            assert listing._api.search_keywords(db, "", limit=2) == ordered[:2]  # nosec B101
-            assert listing._api.search_keywords(db, "i", limit=1) == ["İberia"]  # nosec B101
+            assert api.search_keywords(db, "", limit=2) == ordered[:2]  # nosec B101
+            assert api.search_keywords(db, "i", limit=1) == ["İberia"]  # nosec B101
             expected = sorted(ordered, key=lambda name: not name.lower().startswith("i"))
-            assert listing._api.search_keywords(db, "i", limit=3) == expected  # nosec B101
+            assert api.search_keywords(db, "i", limit=3) == expected  # nosec B101
     finally:
         db.close_connection()
         backend.get_pool().close_all()

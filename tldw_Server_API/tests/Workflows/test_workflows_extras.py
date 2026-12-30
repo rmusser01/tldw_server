@@ -607,7 +607,7 @@ async def test_ws_peer_disconnect_finishes_without_asgi_exception(client_with_wf
     async def disconnected_transport(self, payload):
         raise WebSocketDisconnect(close_code)
 
-    monkeypatch.setattr(wf_mod.WebSocketStream, "send_json", disconnected_transport)
+    monkeypatch.setattr("tldw_Server_API.app.core.Streaming.streams.WebSocketStream.send_json", disconnected_transport)
     records = []
     sink = wf_mod.logger.add(
         lambda message: records.append(message.record),

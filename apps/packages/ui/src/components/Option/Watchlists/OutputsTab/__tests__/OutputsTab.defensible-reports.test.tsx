@@ -221,6 +221,39 @@ describe("OutputsTab defensible reports UI", () => {
     expect(await screen.findByText("Builder for Healthcare ransomware")).toBeInTheDocument()
   })
 
+  it("filters reports by Type (All/Written/Audio) and title search and offers inline audio play", async () => {
+    mocks.fetchWatchlistOutputsMock.mockResolvedValue({
+      items: [
+        buildOutput({ id: 18, title: "CTI Evidence Report", format: "md", type: "briefing" }),
+        buildOutput({ id: 19, title: "Morning Audio Brief", format: "mp3", type: "tts_audio" })
+      ],
+      total: 2,
+      has_more: false
+    })
+
+    render(<OutputsTab />)
+
+    expect(await screen.findByText("CTI Evidence Report")).toBeInTheDocument()
+    expect(screen.getByText("Morning Audio Brief")).toBeInTheDocument()
+    expect(screen.getByTestId("watchlists-output-inline-play-19")).toBeInTheDocument()
+    expect(screen.queryByTestId("watchlists-output-inline-play-18")).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("watchlists-outputs-type-audio"))
+    expect(screen.queryByText("CTI Evidence Report")).not.toBeInTheDocument()
+    expect(screen.getByText("Morning Audio Brief")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("watchlists-outputs-type-written"))
+    expect(screen.getByText("CTI Evidence Report")).toBeInTheDocument()
+    expect(screen.queryByText("Morning Audio Brief")).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("watchlists-outputs-type-all"))
+    fireEvent.change(screen.getByTestId("watchlists-outputs-search"), {
+      target: { value: "Audio" }
+    })
+    expect(screen.queryByText("CTI Evidence Report")).not.toBeInTheDocument()
+    expect(screen.getByText("Morning Audio Brief")).toBeInTheDocument()
+  })
+
   it("keeps evidence access tied to the selected output preview", async () => {
     const openOutputPreview = vi.fn()
     mocks.storeStateRef.current = baseState({
@@ -229,7 +262,7 @@ describe("OutputsTab defensible reports UI", () => {
 
     render(<OutputsTab />)
 
-    fireEvent.click(await screen.findByRole("button", { name: "Preview" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Preview CTI Evidence Report" }))
     expect(openOutputPreview).toHaveBeenCalledWith(18)
   })
 })

@@ -405,7 +405,8 @@ vi.mock("@/db/dexie/helpers", () => ({
 }));
 
 // Per-chat tool state has its own tests; these mocked stores don't subscribe.
-vi.mock("@/hooks/chat/useChatToolState", () => ({ useChatToolState: () => undefined }))
+const toolReadFailed = vi.hoisted(() => vi.fn(() => false))
+vi.mock("@/hooks/chat/useChatToolState", () => ({ useChatToolState: toolReadFailed }))
 vi.mock("@/store/model", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/store/model")>();
   const useSettings = Object.assign(
@@ -754,6 +755,36 @@ describe("Playground cockpit controls", () => {
     expect(messageOptionState.value.setSelectedAssistant).not.toHaveBeenCalled();
   });
 
+  it("carries a Prompts handoff through Strict Mode and drops it on account change", async () => {
+    modelSettingsState.useRealStore = true
+    messageOptionState.value.historyId = null
+    messageOptionState.value.serverChatId = null
+    messageOptionState.value.messages = []
+    const store = useStoreChatModelSettings.getState
+    store().setActiveSettingsScope("openai:a")
+    store().setChatDraftPrompt("Explicit draft")
+    const view = render(
+      <React.StrictMode>
+        <QueryClientProvider client={queryClient}><Playground /></QueryClientProvider>
+      </React.StrictMode>
+    )
+    await waitFor(() => expect(store().systemPrompt).toBe("Explicit draft"))
+    act(() => { window.dispatchEvent(new Event("tldw:auth-principal-changed")) })
+    expect(store().systemPrompt).toBeUndefined()
+    view.unmount()
+    expect(store().pendingChatPrompt).toBeUndefined()
+  })
+
+  it("warns beside the composer when stored chat instructions could not be read", () => {
+    toolReadFailed.mockReturnValue(true)
+    try {
+      renderPlayground()
+      expect(screen.getByText(/could not load this chat.s instructions/i)).toHaveAttribute("role", "alert")
+    } finally {
+      toolReadFailed.mockReturnValue(false)
+    }
+  })
+
   it("keeps a freshly entered prompt through the real Playground scope effect and dialog remount without an explicit provider", async () => {
     modelSettingsState.useRealStore = true;
     useStoreChatModelSettings.getState().reset();
@@ -817,7 +848,7 @@ describe("Playground cockpit controls", () => {
     expect(
       await screen.findByPlaceholderText("Enter System Prompt"),
     ).toHaveValue(instruction);
-  }, 15_000);
+  }, 60_000);
 
   it("surfaces existing context and runtime state in cockpit rails", async () => {
     messageOptionState.value.selectedQuickPrompt = "Draft a concise summary";

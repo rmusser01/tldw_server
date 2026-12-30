@@ -184,7 +184,7 @@ def _metrics_set_gauge(name: str, value: float, labels: dict[str, str]) -> None:
         # Backward-compat alias with dots
         alias = name.replace('_', '.') if '_' in name else name
         for metric_name in (canonical, alias):
-            with contextlib.suppress(_AUDIO_QUOTA_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_AUDIO_QUOTA_NONCRITICAL_EXCEPTIONS):
                 reg.register_metric(
                     MetricDefinition(
                         name=metric_name,
@@ -215,7 +215,7 @@ def _metrics_increment(name: str, labels: dict[str, str]) -> None:
         canonical = name
         alias = name.replace('_', '.') if '_' in name else name
         for metric_name in (canonical, alias):
-            with contextlib.suppress(_AUDIO_QUOTA_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_AUDIO_QUOTA_NONCRITICAL_EXCEPTIONS):
                 reg.register_metric(
                     MetricDefinition(
                         name=metric_name,
@@ -449,6 +449,8 @@ async def _get_daily_ledger() -> ResourceDailyLedger | None:
 async def _backfill_audio_usage_daily_to_ledger(ledger: ResourceDailyLedger, now: datetime) -> None:
     """Copy missing legacy charges in pages; committed operation IDs survive retries."""
     pool = ledger.db_pool
+    if pool is None:
+        raise RuntimeError("Audio usage ledger database is not initialized")
     day = now.date()
     if pool.pool:
         # The legacy store is optional on PostgreSQL and serving roles may lack DDL rights.

@@ -479,6 +479,13 @@ describe("PlaygroundMessage routing fallback integration", () => {
     expect(moodBadge).toHaveTextContent("Mood: neutral")
   })
 
+  it("skips mood inference when the visual tool returned no state", () => {
+    storageOverrides.set("chatShowMoodBadge", true)
+    render(<PlaygroundMessage {...baseProps} visualToolActive />)
+    expect(detectCharacterMoodMock).not.toHaveBeenCalled()
+    expect(screen.queryByTestId("message-mood-indicator")).toBeNull()
+  })
+
   it("formats hyphenated mood labels in the badge", () => {
     storageOverrides.set("chatShowMoodBadge", true)
 

@@ -1,4 +1,5 @@
 import React, { startTransition } from 'react';
+import Head from 'next/head';
 import Link from 'next/link';
 import { useRouter } from 'next/router';
 import { trackRouteAliasRedirect } from '@/utils/route-alias-telemetry';
@@ -104,6 +105,9 @@ export const RouteRedirect: React.FC<RouteRedirectProps> = ({
 
   return (
     <div className="flex min-h-[60vh] w-full items-center justify-center px-6">
+      <Head>
+        <title>Redirecting | tldw</title>
+      </Head>
       <div
         className="w-full max-w-lg rounded-xl border border-border bg-surface p-6 text-center shadow-sm"
         role="status"

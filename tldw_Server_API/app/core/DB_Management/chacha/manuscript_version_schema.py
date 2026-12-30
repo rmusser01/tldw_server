@@ -26,7 +26,7 @@ def _installed(row: Any) -> bool:
     return True
 
 
-def _install(execute: Callable[[str], Any], *, postgres: bool) -> None:
+def install_manuscript_versions(execute: Callable[[str], Any], *, postgres: bool) -> None:
     """Create missing storage and retain the historical key, foreign key and indexes."""
     timestamp = "TIMESTAMPTZ" if postgres else "TIMESTAMP"
     execute(f"""CREATE TABLE IF NOT EXISTS manuscript_versions (
@@ -58,7 +58,7 @@ def ensure_manuscript_version_schema(db: CharactersRAGDB) -> None:
             return
         with db.transaction() as conn:
             if not _installed(conn.execute(query, (_SCHEMA,)).fetchone()):
-                _install(conn.execute, postgres=False)
+                install_manuscript_versions(conn.execute, postgres=False)
                 conn.execute("INSERT INTO db_schema_version(schema_name,version) VALUES (?,?)", (_SCHEMA, _VERSION))
         return
 
@@ -88,7 +88,7 @@ def ensure_manuscript_version_schema(db: CharactersRAGDB) -> None:
                 "USING created_at AT TIME ZONE 'UTC'",
                 connection=conn,
             )
-        _install(lambda stmt: backend.execute(stmt, connection=conn), postgres=True)
+        install_manuscript_versions(lambda stmt: backend.execute(stmt, connection=conn), postgres=True)
         backend.execute(
             "INSERT INTO db_schema_version(schema_name,version) VALUES (%s,%s)", (_SCHEMA, _VERSION), connection=conn
         )

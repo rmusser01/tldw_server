@@ -26,6 +26,7 @@ def _backfill_evaluations(conn: sqlite3.Connection, table: str) -> None:
     def optional(name: str, fallback: str = "NULL") -> str:
         return f"legacy.{name}" if name in columns else fallback
 
+    values: tuple[str, ...]
     if table == "evaluations":
         identity = "legacy.id"
         targets = (

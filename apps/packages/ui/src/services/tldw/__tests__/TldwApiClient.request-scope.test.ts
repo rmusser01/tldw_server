@@ -461,6 +461,21 @@ describe("TldwApiClient captured request scope", () => {
     )
   })
 
+  it("sends a visual offer only in the native stream header", async () => {
+    mocks.bgStream.mockImplementation(async function* () { yield '{"choices":[]}' })
+    const body = {
+      model: "gpt-4o-mini", messages: [],
+      tldw_history_selection_v1: { version: 1 } as import("@/types/history-selection").HistorySelectionV1
+    }
+    const visualOffer = JSON.stringify({ version: 1, states: ["curious"] })
+    for await (const _chunk of new TldwApiClient().streamChatCompletion(body, { requestScope, visualOffer })) {
+      // consume the stream
+    }
+    const sent = mocks.bgStream.mock.calls.at(-1)?.[0]
+    expect(sent.headers["X-Tldw-Visual-Offer"]).toBe(visualOffer)
+    expect(sent.body).toEqual({ ...body, stream: true })
+  })
+
   it("does not replay scoped RAG POSTs and keeps scope out of JSON", async () => {
     mocks.bgRequest.mockRejectedValueOnce(
       Object.assign(new Error("reranker unavailable"), { status: 500 })

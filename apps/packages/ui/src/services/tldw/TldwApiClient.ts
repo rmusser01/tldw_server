@@ -1044,6 +1044,7 @@ export type ChatCompletionRequestOptions = {
 }
 
 export type ChatCompletionStreamOptions = ChatCompletionRequestOptions & {
+  visualOffer?: string
   onDispatch?: () => void
   streamIdleTimeoutMs?: number
 }

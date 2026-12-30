@@ -3,6 +3,7 @@
 #
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import numpy as np
@@ -21,8 +22,17 @@ from tldw_Server_API.app.core.TTS.tts_exceptions import (
     TTSModelNotFoundError,
 )
 
-
 pytestmark = pytest.mark.unit
+
+
+def _completed_child(stdout: bytes):
+    """Return a successful CLI result with real asyncio pipes."""
+    output = asyncio.StreamReader()
+    output.feed_data(stdout)
+    output.feed_eof()
+    diagnostics = asyncio.StreamReader()
+    diagnostics.feed_eof()
+    return SimpleNamespace(stdout=output, stderr=diagnostics, returncode=0, wait=AsyncMock(return_value=0))
 
 
 def _make_wav_bytes(*, sample_rate: int = 24000, channels: int = 1) -> bytes:
@@ -143,15 +153,9 @@ async def test_non_streaming_generation_uses_provider_voice_path_and_stdout_for_
     stdout_pcm = np.array([0.0, 0.5, -0.5], dtype=np.float32).tobytes()
     captured: dict[str, tuple[str, ...]] = {}
 
-    class _FakeProcess:
-        returncode = 0
-
-        async def communicate(self):
-            return stdout_pcm, b""
-
     async def _fake_create_subprocess_exec(*cmd, **kwargs):
         captured["cmd"] = tuple(str(part) for part in cmd)
-        return _FakeProcess()
+        return _completed_child(stdout_pcm)
 
     monkeypatch.setattr(
         "tldw_Server_API.app.core.TTS.adapters.pocket_tts_cpp_adapter.asyncio.create_subprocess_exec",
@@ -192,14 +196,8 @@ async def test_non_streaming_generation_failure_log_sanitizes_exception_text(tmp
     voice_path.write_bytes(_make_wav_bytes())
     raw_marker = "RAW_POCKET_TTS_CPP_GENERATION_SECRET_MARKER token=secret"
 
-    class _FakeProcess:
-        returncode = 0
-
-        async def communicate(self):
-            return b"pcm", b""
-
     async def _fake_create_subprocess_exec(*cmd, **kwargs):
-        return _FakeProcess()
+        return _completed_child(b"pcm")
 
     async def _fake_convert_stdout_audio(stdout: bytes, target_format: AudioFormat) -> bytes:
         raise RuntimeError(raw_marker)
@@ -288,18 +286,11 @@ async def test_non_streaming_generation_normalizes_file_output_to_requested_form
     target_bytes = b"normalized-" + target_format.value.encode("utf-8")
     wav_bytes = _make_wav_bytes()
 
-    class _FakeProcess:
-        returncode = 0
-
-        async def communicate(self):
-            output_path = Path(str(recorded["output_path"]))
-            output_path.write_bytes(wav_bytes)
-            return b"", b""
-
     async def _fake_create_subprocess_exec(*cmd, **kwargs):
         recorded["cmd"] = tuple(str(part) for part in cmd)
         recorded["output_path"] = cmd[-1]
-        return _FakeProcess()
+        Path(str(recorded["output_path"])).write_bytes(wav_bytes)
+        return _completed_child(b"")
 
     async def _fake_convert_format(input_path: Path, output_path: Path, target_format_arg: str, **kwargs):
         recorded["convert"] = (Path(input_path), Path(output_path), target_format_arg, kwargs)
@@ -511,7 +502,7 @@ async def test_cli_streaming_probe_fallback_log_sanitizes_exception_text(tmp_pat
         pocket_tts_cpp_mod.logger.remove(sink_id)
 
     assert supported is False
-    assert adapter._cli_streaming_supported is False
+    assert adapter._cli_streaming_supported is None
     rendered_logs = "\n".join(messages)
     assert "PocketTTS.cpp CLI streaming probe failed" in rendered_logs
     assert "RAW_POCKET_TTS_CPP_PROBE_SECRET_MARKER" not in rendered_logs

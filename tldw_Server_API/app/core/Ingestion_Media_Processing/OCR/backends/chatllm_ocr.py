@@ -11,22 +11,33 @@ from threading import RLock
 from typing import Any
 from urllib.parse import urlparse
 
+from tldw_Server_API.app.core.config_sections.ocr import ocr_cli_timeout
 from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.base import OCRBackend
+from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.cli import run_ocr_command, timed_out_page
+from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.output_decoders import (
+    extract_message_content as _extract_message_content,
+)
+from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.output_decoders import (
+    extract_text_from_json as _extract_text_from_json,
+)
+from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.output_decoders import (
+    parse_cli_json as _parse_cli_json,
+)
 from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.runtime_support import (
     cleanup_managed_process,
     get_managed_process_record,
+    managed_process_generation,
     managed_process_running,
-    register_managed_process,
     render_argv_template,
-    terminate_process,
+    start_managed_process,
     wait_for_managed_http_ready,
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.types import (
     OCRResult,
     normalize_ocr_format,
 )
-from tldw_Server_API.app.core.Utils.Utils import logging
 from tldw_Server_API.app.core.Utils.coercion import env_bool
+from tldw_Server_API.app.core.Utils.Utils import logging
 
 _CHATLLM_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     AttributeError,
@@ -120,76 +131,6 @@ def _resolve_prompt(prompt_preset: str | None, output_format: str | None) -> str
 
 def _structured_preset_requested(prompt_preset: str | None) -> bool:
     return (prompt_preset or "").strip().lower() in {"spotting", "json"}
-
-
-def _extract_message_content(payload: dict[str, Any]) -> str:
-    choices = payload.get("choices")
-    if not isinstance(choices, list) or not choices:
-        return ""
-
-    first_choice = choices[0]
-    if not isinstance(first_choice, dict):
-        return str(first_choice or "")
-
-    message = first_choice.get("message", {})
-    if not isinstance(message, dict):
-        return str(message or "")
-
-    content = message.get("content", "")
-    if isinstance(content, list):
-        pieces: list[str] = []
-        for item in content:
-            if isinstance(item, dict) and item.get("type") == "text":
-                pieces.append(str(item.get("text", "")))
-            elif isinstance(item, str):
-                pieces.append(item)
-        return "\n".join(piece for piece in pieces if piece)
-    if isinstance(content, str):
-        return content
-    return str(content or "")
-
-
-def _extract_text_from_json(payload: Any) -> str:
-    if isinstance(payload, dict):
-        for key in ("text", "markdown", "content", "output"):
-            value = payload.get(key)
-            if isinstance(value, str) and value:
-                return value
-        blocks = payload.get("blocks")
-        if isinstance(blocks, list):
-            block_text = [
-                str(block.get("text", "")).strip()
-                for block in blocks
-                if isinstance(block, dict) and str(block.get("text", "")).strip()
-            ]
-            if block_text:
-                return "\n".join(block_text)
-    if isinstance(payload, list):
-        items = [str(item).strip() for item in payload if str(item).strip()]
-        return "\n".join(items)
-    if isinstance(payload, str):
-        return payload
-    return ""
-
-
-def _parse_cli_json(stdout: str) -> Any | None:
-    text = stdout.strip()
-    if not text:
-        return None
-    try:
-        return json.loads(text)
-    except (TypeError, ValueError, json.JSONDecodeError):
-        pass
-
-    for line in reversed(text.splitlines()):
-        candidate = line.strip()
-        if not candidate:
-            continue
-        try:
-            return json.loads(candidate)
-        except (TypeError, ValueError, json.JSONDecodeError):
-            continue
-    return None
 
 
 def _resolve_remote_url() -> str:
@@ -333,6 +274,7 @@ def _ocr_via_remote(image_bytes: bytes, prompt: str) -> str:
 
 
 def _ensure_managed_runtime() -> tuple[str, int]:
+    generation = managed_process_generation()
     with _MANAGED_LIFECYCLE_LOCK:
         timeout_total = _startup_timeout_seconds()
         record = get_managed_process_record(ChatLLMOCRBackend.name)
@@ -360,25 +302,14 @@ def _ensure_managed_runtime() -> tuple[str, int]:
             host=host,
             port=port,
         )]
-        process = subprocess.Popen(  # nosec B603
+        return start_managed_process(
+            ChatLLMOCRBackend.name,
             command,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            stdin=subprocess.DEVNULL,
-            start_new_session=True,
+            host=host,
+            port=port,
+            generation=generation,
+            ready=lambda: _wait_for_healthcheck(timeout_total),
         )
-        if _wait_for_healthcheck(timeout_total):
-            register_managed_process(
-                ChatLLMOCRBackend.name,
-                process,
-                host=host,
-                port=port,
-                argv=command,
-            )
-            return host, port
-
-        terminate_process(process)
-        raise RuntimeError(f"managed OCR runtime did not become ready at {host}:{port}")
 
 
 def _ocr_via_managed(image_bytes: bytes, prompt: str) -> str:
@@ -414,13 +345,7 @@ def _ocr_via_cli(image_bytes: bytes, prompt: str) -> str:
             host=None,
             port=None,
         )]
-        completed = subprocess.run(  # nosec B603
-            command,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=_env_int("CHATLLM_OCR_TIMEOUT_SEC", 60),
-        )
+        completed = run_ocr_command(command, timeout=ocr_cli_timeout("chatllm"))
     return completed.stdout or ""
 
 
@@ -507,6 +432,10 @@ class ChatLLMOCRBackend(OCRBackend):
             else:
                 logging.warning("ChatLLM OCR mode is unsupported.")
                 return OCRResult(text="", format=fmt, meta={"backend": self.name, "mode": mode})
+        except subprocess.TimeoutExpired as exc:
+            result = timed_out_page(self.name, exc.timeout, mode=mode)
+            result.format = fmt
+            return result
         except _CHATLLM_NONCRITICAL_EXCEPTIONS as exc:
             if mode == "managed" and isinstance(exc, RuntimeError):
                 raise

@@ -29,12 +29,14 @@ export type ChatWorkspaceAssistantSource =
 export type ChatWorkspaceRuntimeStatus = {
   backendAvailable: boolean
   workspaceReady: boolean
+  hasModelSelected: boolean
   connectionMode?: "live" | "demo" | "bypass"
   streaming: boolean
   sending?: boolean
   historyLoading?: boolean
   historyLoadError?: string | null
   sendError?: string | null
+  sendRecovery?: "unknown" | "review" | null
 }
 
 export const getChatWorkspaceRuntimeLabel = ({
@@ -45,7 +47,9 @@ export const getChatWorkspaceRuntimeLabel = ({
   sending,
   historyLoading,
   historyLoadError,
-  sendError
+  sendError,
+  sendRecovery,
+  hasModelSelected
 }: ChatWorkspaceRuntimeStatus): string => {
   if (connectionMode === "demo") return "Demo mode - not live"
   if (connectionMode === "bypass") return "Offline bypass - not verified"
@@ -55,7 +59,9 @@ export const getChatWorkspaceRuntimeLabel = ({
   if (historyLoadError) return "Chat history unavailable"
   if (streaming) return "Streaming"
   if (sending) return "Sending"
-  if (sendError) return "Send failed"
+  if (sendRecovery === "review") return "Review saved outcome"
+  if (sendRecovery === "unknown" || sendError) return "Send failed"
+  if (!hasModelSelected) return "Select a model"
   return getDesignSystemState("ready").label
 }
 
@@ -64,7 +70,6 @@ export type ChatWorkspaceRuntimeState = Omit<
   "workspaceReady"
 > & {
   selectedModelLabel: string
-  hasModelSelected: boolean
   selectedPersonaLabel: string | null
   assistantSource: ChatWorkspaceAssistantSource
   workspaceAssistantDegradedReason?: WorkspaceAssistantDefaultDegradedReason | null
