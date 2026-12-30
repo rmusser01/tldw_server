@@ -3135,16 +3135,13 @@ def get_chat_analytics(
                 detail=f"Date range exceeds maximum of {ANALYTICS_MAX_RANGE_DAYS} days",
             )
 
-        grouped_rows, total = await await_owned_worker(
-            asyncio.to_thread(
-                db.conversation_store.get_conversation_analytics_page,
-                client_id=str(current_user.id),
-                start_date=start_dt.isoformat(),
-                end_date=end_dt.isoformat(),
-                group_expr=bucket_granularity,
-                limit=limit,
-                offset=offset,
-            )
+        grouped_rows, total = db.conversation_store.get_conversation_analytics_page(
+            client_id=str(current_user.id),
+            start_date=start_dt.isoformat(),
+            end_date=end_dt.isoformat(),
+            group_expr=bucket_granularity,
+            limit=limit,
+            offset=offset,
         )
         bucket_items = [
             ChatAnalyticsBucket(

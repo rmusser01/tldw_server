@@ -10,6 +10,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
+from tldw_Server_API.app.api.v1.API_Deps import ChaCha_Notes_DB_Deps
 from tldw_Server_API.app.api.v1.endpoints import chat
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import (
     ChaChaOperationMiddleware,
@@ -42,7 +43,7 @@ async def test_conversation_routes_keep_one_worker_per_request(
         owner_calls.append((user_id, client_id))
         return db
 
-    monkeypatch.setattr(chat._ChaCha_Notes_DB_Deps, "get_chacha_db_for_user_id", resolve_owner)
+    monkeypatch.setattr(ChaCha_Notes_DB_Deps, "get_chacha_db_for_user_id", resolve_owner)
     checkout = db._get_thread_connection
     threads: set[int] = set()
     beats: list[bool] = []
@@ -98,6 +99,8 @@ async def test_conversation_routes_keep_one_worker_per_request(
             assert (await request("GET", rag))["rag_context"]["search_query"] == "test"
             await request("GET", f"/chat/conversations/{cid}/messages-with-context")
             await request("GET", f"/chat/conversations/{cid}/citations")
+            missing = await client.get("/chat/conversations/does-not-exist")
+            assert missing.status_code == 404
     finally:
         db.close_all_connections()
 
@@ -110,6 +113,7 @@ async def test_request_cancellation_drains_the_database_worker(
     loop = asyncio.get_running_loop()
     entered = asyncio.Event()
     resume = threading.Event()
+    worker_finished = threading.Event()
     observations: list[bool] = []
     db = CharactersRAGDB(tmp_path / "analytics.db", client_id="1")
 
@@ -120,6 +124,7 @@ async def test_request_cancellation_drains_the_database_worker(
             loop.call_soon_threadsafe(entered.set)
             if resume.wait(timeout=5):
                 observations.append(current_operation_is_open())
+            worker_finished.set()
         return checkout()
 
     monkeypatch.setattr(db, "_get_thread_connection", paused_checkout)
@@ -135,10 +140,14 @@ async def test_request_cancellation_drains_the_database_worker(
                 await asyncio.wait_for(entered.wait(), timeout=5)
                 pending.cancel()
                 await asyncio.sleep(0)
+                assert not pending.done()
             finally:
                 resume.set()
             with pytest.raises(asyncio.CancelledError):
                 await pending
+            assert pending.cancelled()
+            assert worker_finished.is_set()
             assert observations == [True]
+            assert not current_operation_is_open()
     finally:
         db.close_all_connections()
