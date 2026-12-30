@@ -1767,20 +1767,36 @@ class WatchlistsDatabase:
 
     def _ensure_postgres_feed_predicate_function(self) -> None:
         """Create the permanent PG < 16 JSONB feed-marker helper once at schema init."""
-        with contextlib.suppress(*_WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS):
-            self.backend.execute(
-                """
-                CREATE OR REPLACE FUNCTION watchlists_is_feed(settings TEXT)
-                RETURNS BOOLEAN LANGUAGE plpgsql IMMUTABLE STRICT AS $$
-                DECLARE parsed JSONB;
-                BEGIN
-                    parsed := settings::jsonb;
-                    RETURN parsed ->> 'collections_origin' = 'feed'
-                        OR parsed #>> '{collections,origin}' = 'feed';
-                EXCEPTION WHEN data_exception THEN RETURN FALSE;
-                END; $$
-                """,
-                (),
+        try:
+            with self.backend.transaction() as conn:
+                info = getattr(conn, "info", None)
+                server_version = getattr(info, "server_version", None)
+                if isinstance(server_version, int) and server_version >= 160000:
+                    return
+                self.backend.execute(
+                    """
+                    DO $$
+                    BEGIN
+                        CREATE OR REPLACE FUNCTION watchlists_is_feed(settings TEXT)
+                        RETURNS BOOLEAN LANGUAGE plpgsql IMMUTABLE STRICT AS $fn$
+                        DECLARE parsed JSONB;
+                        BEGIN
+                            parsed := settings::jsonb;
+                            RETURN parsed ->> 'collections_origin' = 'feed'
+                                OR parsed #>> '{collections,origin}' = 'feed';
+                        EXCEPTION WHEN data_exception THEN RETURN FALSE;
+                        END; $fn$;
+                    EXCEPTION WHEN unique_violation THEN
+                        NULL;
+                    END; $$;
+                    """,
+                    (),
+                    connection=conn,
+                )
+        except (*_WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS, _DatabaseError) as exc:
+            logger.warning(
+                "Skipping watchlists_is_feed helper creation error_type={}",
+                type(exc).__name__,
             )
 
     def _ensure_legacy_columns(self) -> None:

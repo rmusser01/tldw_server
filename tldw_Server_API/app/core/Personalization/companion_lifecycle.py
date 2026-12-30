@@ -50,10 +50,11 @@ def _resolve_personalization_db(
 def resolve_collections_owner_user_id(user_id: str | int) -> str:
     """Use canonical logical user_id on PostgreSQL; use numeric storage user_id on SQLite."""
     from tldw_Server_API.app.core.config import load_comprehensive_config
-    from tldw_Server_API.app.core.DB_Management.content_backend import get_content_backend
+    from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+    from tldw_Server_API.app.core.DB_Management.content_backend import load_content_db_settings
 
     normalized = str(user_id)
-    if get_content_backend(load_comprehensive_config()) is not None:
+    if load_content_db_settings(load_comprehensive_config()).backend_type == BackendType.POSTGRESQL:
         return normalized
     return resolve_existing_companion_storage_user_id(normalized)
 
@@ -207,4 +208,5 @@ __all__ = [
     "COMPANION_LIFECYCLE_SCOPES",
     "purge_companion_scope",
     "rebuild_companion_scope",
+    "resolve_collections_owner_user_id",
 ]

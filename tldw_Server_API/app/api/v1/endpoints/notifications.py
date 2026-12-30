@@ -112,6 +112,9 @@ def _notification_to_response(
     )
 
 
+_NOTIFICATIONS_STREAM_MAX_CONSECUTIVE_ERRORS = 3
+
+
 def _stream_int_env(key: str, default: int, *, min_value: int, max_value: int) -> int:
     raw = os.getenv(key)
     if raw is None or str(raw).strip() == "":
@@ -414,7 +417,7 @@ async def stream_notifications(
     poll_interval_s = _stream_float_env("NOTIFICATIONS_STREAM_POLL_SEC", 1.0, min_value=0.01)
     send_timeout_s = _stream_float_env("NOTIFICATIONS_STREAM_SEND_TIMEOUT_SEC", 1.0, min_value=0.05)
     heartbeat_interval_s = _stream_float_env("NOTIFICATIONS_STREAM_HEARTBEAT_SEC", 10.0, min_value=0.05)
-    max_consecutive_errors = _stream_int_env("NOTIFICATIONS_STREAM_MAX_CONSECUTIVE_ERRORS", 3, min_value=1, max_value=100)
+    max_consecutive_errors = _NOTIFICATIONS_STREAM_MAX_CONSECUTIVE_ERRORS
     max_duration_s = _stream_float_env("NOTIFICATIONS_STREAM_MAX_DURATION_SEC", 0.0, min_value=0.0)
     if max_duration_s <= 0:
         max_duration_s = None

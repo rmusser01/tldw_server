@@ -28,6 +28,7 @@ Remediate live retroactive code-review Important findings from PRs #5441, #5043,
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no (targeted bugfixes, indexes, error mapping, and tests inside existing module contracts). Verified 85 passed / 7 PG-skipped pytest, ruff 0 new, mypy 0 new, Bandit 0 HIGH/MED, static_lint_suite 117/117, suppression guard passed, 0 touched ratchet hits.
+Neon review fixes: merged origin/dev and updated Guardian test USER_DB_BASE_DIR setup, replaced undocumented NOTIFICATIONS_STREAM_MAX_CONSECUTIVE_ERRORS env read with constant (clears env_read and env_vars_docs ratchets), patched CollectionsDatabase directly (0 endpoint monkeypatches), constructed WatchlistsDatabase directly (clears TQT stub_injection), hardened _ensure_postgres_feed_predicate_function against PG >= 16 and DatabaseError/unique_violation, avoided live PG pool creation in resolve_collections_owner_user_id and exported it in __all__, guarded bool in VNAssetPacks_DB cast_json check, updated test_notifications_sse and test_personalization_endpoints for new signatures/error hooks, and added SSE timeout and suppressed-reflection tests.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

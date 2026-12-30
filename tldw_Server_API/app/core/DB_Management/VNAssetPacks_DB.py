@@ -4215,8 +4215,9 @@ class VNAssetPacksRepository:
                     parsed_cast = json.loads(raw_cast)
                 except (TypeError, ValueError):
                     continue
-                if isinstance(parsed_cast, Mapping) and (
-                    parsed_cast.get("guest") == character_id or parsed_cast.get("lead") == character_id
+                if isinstance(parsed_cast, Mapping) and any(
+                    isinstance(v, int) and not isinstance(v, bool) and v == character_id
+                    for v in (parsed_cast.get("guest"), parsed_cast.get("lead"))
                 ):
                     return False
             # Deleted cards still occupy their unique name. Free it for retries
