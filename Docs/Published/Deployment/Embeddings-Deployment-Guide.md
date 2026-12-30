@@ -260,7 +260,7 @@ Advanced constants like batch size, cache TTL, and connection pool are code-leve
 
 ### Provider Configuration (model definitions)
 
-The API image keeps downloaded models in `/app/models`. The shipped API compose files mount `models-data` there
+The API image keeps downloaded embedding models in `/app/models`. The shipped API compose files mount `models-data` there
 (`docker-data/models` with `docker-compose.host-storage.yml`), so they survive recreating the container. The production
 file and a plain `docker run` do not: mount a volume at `/app/models` yourself, or models are downloaded again.
 

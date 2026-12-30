@@ -43,7 +43,7 @@ overlay.
 
 - Default quickstart persistence uses Docker named volumes, not repo-local folders.
 - `app-data` backs `/app/Databases`, which includes the default SQLite AuthNZ DB, per-user databases, first-run marker files, vector stores, and filesystem-backed uploads such as `Databases/user_files`.
-- `models-data` backs `/app/models`, where local embedding, reranking, speech and transcription models are downloaded. It survives recreating the container and holds nothing that cannot be downloaded again. `docker-compose.production.yml` has no such volume, so its API downloads local models again after it is recreated.
+- `models-data` backs `/app/models`, where local embedding models, FlashRank and Whisper are downloaded. It survives recreating the container and holds nothing that cannot be downloaded again. `docker-compose.production.yml` has no such volume, so its API downloads these again after it is recreated. Models that use another cache (Parakeet, cross-encoder rerankers and KittenTTS) are still downloaded again with every file.
 - No nested named volume is mounted under /app/Databases/user_databases. The legacy `docker-compose.yml` is the exception: it keeps that folder in `chroma-data`. Stay with the file you started with, or the per-user databases will seem to be missing.
 - `postgres_data` and `redis_data` back the bundled Postgres and Redis services.
 - In the single-user profiles, the container keeps its private bootstrap configuration in `/app/Databases/.single-user.env` on the application data volume. Retain that volume across restarts and container recreation to keep the generated API key. The host-storage profile keeps the same file at `docker-data/app/.single-user.env`. Protect backups as credentials.
@@ -69,7 +69,8 @@ overlay.
 ### Permission denied under `/app/Databases/user_databases`
 
 Images before TASK-18705 had no `user_databases` folder, so Docker created `docker-compose.yml`'s `chroma-data` volume as
-root and the API (uid 10001) could not store anything in it. Rebuild the image and recreate the container:
+root and the API (uid 10001) could not store anything in it or did not start. Rebuild the image and recreate the
+container. In both commands below, use the same `-f` files, `--env-file` and exported variables as you normally do:
 
 ```sh
 docker compose -f Dockerfiles/docker-compose.yml up -d --build
@@ -82,6 +83,9 @@ worker running as root has written to. If the error stays, change the owner in p
 docker compose -f Dockerfiles/docker-compose.yml run --rm --no-deps --user root --entrypoint chown app \
   -R appuser:appuser /app/Databases/user_databases
 ```
+
+The workers of `docker-compose.embeddings.yml` run as root and mount the same volume. While you use them, the error can
+return for a user whose first document a worker has embedded; repeat the command then.
 
 ### Existing PostgreSQL 18 volumes
 
