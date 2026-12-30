@@ -30,6 +30,7 @@ Fix 9 Important retroactive review findings across Skills reconciliation/updates
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Addressed all pre-push review findings: resolved registered module_id by instance identity in external_federation_module.py, switched dry_run pre-sanitization gate in security.py to is_write=False so argument-dependent read calls pass while unauthorized callers still get 403 before sanitization, reused _read_skill_file_map in _validate_remaining_bundle_utf8, attached shared_scan discard callback unconditionally, and upgraded tests to exercise real production wiring. Verified 27/27 targeted pytest, ruff, mypy, guard, and Bandit 0.
+Neon review fixes: extracted _precheck_dry_run_permissions and _sanitize_and_snapshot_tool_args on ToolExecutionSecurity (check_tool_call <= 300 lines), prechecked dry-run permissions with real is_write for standard BaseModule subclasses, skipped refresh_module_registries when unregistered, cleaned up runtime executor in test try/finally. Verified 21 passed (test_skills_mcp_chacha_retro_fixes.py + test_named_dry_run.py), guard=0, ruff=0, TQT=None.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

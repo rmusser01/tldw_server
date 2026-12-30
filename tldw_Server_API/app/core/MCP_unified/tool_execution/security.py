@@ -1940,6 +1940,59 @@ class ToolExecutionSecurity:
             return str(policy_document_payload.get("path_scope_mode") or "").strip()
         return ""
 
+    async def _precheck_dry_run_permissions(
+        self,
+        *,
+        context: RequestContext,
+        module: BaseModule,
+        module_id: str | None,
+        tool_name: str,
+        tool_def: dict[str, Any] | None,
+        within_effective_policy: bool,
+        has_module_permission: Callable[..., Awaitable[bool]],
+        has_tool_permission: Callable[..., Awaitable[bool]],
+    ) -> tuple[bool, bool, bool]:
+        """Authorize dry-run calls before argument sanitization to avoid 422-vs-403 probing."""
+        module_allowed = await has_module_permission(context, module_id)
+        if not module_allowed or not within_effective_policy or tool_def is None:
+            raise PermissionError("Tool unavailable")
+        uses_default_write_check = module.__class__.is_write_tool_call is BaseModule.is_write_tool_call
+        prechecked_is_write = (
+            self.resolve_write_classification(
+                module,
+                tool_name,
+                {},
+                tool_def,
+                fallback_to_name_heuristic=True,
+            )
+            if uses_default_write_check
+            else False
+        )
+        prechecked_tool_allowed = await has_tool_permission(
+            context,
+            tool_name,
+            is_write=prechecked_is_write,
+        )
+        if not prechecked_tool_allowed:
+            raise PermissionError("Tool unavailable")
+        return module_allowed, prechecked_tool_allowed, prechecked_is_write
+
+    def _sanitize_and_snapshot_tool_args(
+        self,
+        module: BaseModule,
+        tool_args: dict[str, Any],
+        tool_name: str,
+    ) -> tuple[Any, Any]:
+        sanitized = self.harden_and_sanitize_tool_arguments(module, tool_args, tool_name=tool_name)
+        try:
+            snapshot = self.build_canonical_snapshot(sanitized, max_bytes=ARGUMENTS_MAX_BYTES)
+            decoded = decode_canonical_json(snapshot.encoded, max_bytes=ARGUMENTS_MAX_BYTES)
+        except (TypeError, ValueError, UnicodeError) as exc:
+            raise InvalidParamsException(
+                "Tool arguments must contain only valid JSON values"
+            ) from exc
+        return decoded, snapshot
+
     async def check_tool_call(
         self,
         params: dict[str, Any],
@@ -2049,37 +2102,21 @@ class ToolExecutionSecurity:
             self.has_tool_permission,
         )
         module_allowed: bool | None = None
-        prechecked_read_tool_allowed: bool | None = None
-        # On dry_run, enforce visibility and baseline (non-write) authorization BEFORE
-        # sanitizing arguments so unauthorized callers cannot probe tool existence via
-        # 422 vs 403, while allowing argument-dependent read calls (e.g. notes.tasks.list
-        # with reconcile_limit=0) to reach argument-aware write classification.
+        prechecked_tool_allowed: bool | None = None
+        prechecked_is_write: bool | None = None
         if dry_run:
-            module_allowed = await has_module_permission(context, module_id)
-            if not module_allowed or not within_effective_policy or tool_def is None:
-                raise PermissionError("Tool unavailable")
-            prechecked_read_tool_allowed = await has_tool_permission(
-                context,
-                tool_name,
-                is_write=False,
+            module_allowed, prechecked_tool_allowed, prechecked_is_write = await self._precheck_dry_run_permissions(
+                context=context,
+                module=module,
+                module_id=module_id,
+                tool_name=tool_name,
+                tool_def=tool_def,
+                within_effective_policy=within_effective_policy,
+                has_module_permission=has_module_permission,
+                has_tool_permission=has_tool_permission,
             )
-            if not prechecked_read_tool_allowed:
-                raise PermissionError("Tool unavailable")
 
-        tool_args = self.harden_and_sanitize_tool_arguments(module, tool_args, tool_name=tool_name)
-        try:
-            arguments_snapshot = self.build_canonical_snapshot(
-                tool_args,
-                max_bytes=ARGUMENTS_MAX_BYTES,
-            )
-            tool_args = decode_canonical_json(
-                arguments_snapshot.encoded,
-                max_bytes=ARGUMENTS_MAX_BYTES,
-            )
-        except (TypeError, ValueError, UnicodeError) as exc:
-            raise InvalidParamsException(
-                "Tool arguments must contain only valid JSON values"
-            ) from exc
+        tool_args, arguments_snapshot = self._sanitize_and_snapshot_tool_args(module, tool_args, tool_name)
 
         # Determine write-capable status from sanitized arguments.
         is_write = self.resolve_write_classification(
@@ -2092,8 +2129,8 @@ class ToolExecutionSecurity:
 
         if module_allowed is None:
             module_allowed = await has_module_permission(context, module_id)
-        if prechecked_read_tool_allowed is not None and not is_write:
-            tool_allowed = prechecked_read_tool_allowed
+        if prechecked_tool_allowed is not None and is_write == prechecked_is_write:
+            tool_allowed = prechecked_tool_allowed
         else:
             tool_allowed = await has_tool_permission(context, tool_name, is_write=is_write)
 

@@ -220,18 +220,22 @@ async def test_chacha_runtime_finish_disposes_retired_instance_outside_cache_loc
         finish_init_barrier.wait(2.0)
         return MagicMock(name="retired-db")
 
-    with runtime._cache_lock:
-        runtime._start_init("k1", slow_factory, user_id=1)
+    try:
+        with runtime._cache_lock:
+            runtime._start_init("k1", slow_factory, user_id=1)
 
-    assert start_init_barrier.wait(2.0)
-    # Simulate intervening shutdown retiring the generation before worker finishes.
-    with runtime._cache_lock:
-        runtime._initializations.clear()
-    finish_init_barrier.set()
+        assert start_init_barrier.wait(2.0)
+        # Simulate intervening shutdown retiring the generation before worker finishes.
+        with runtime._cache_lock:
+            runtime._initializations.clear()
+        finish_init_barrier.set()
 
-    assert disposed_event.wait(2.0)
-    assert lock_state_in_dispose == [True]
-    runtime.shutdown()
+        assert disposed_event.wait(2.0)
+        assert lock_state_in_dispose == [True]
+    finally:
+        finish_init_barrier.set()
+        runtime.shutdown()
+        runtime.shutdown_executor(wait=True)
 
 
 async def test_mcp_dry_run_denies_unauthorized_before_sanitizing_and_forwards_idempotency_key() -> None:
@@ -291,19 +295,28 @@ async def test_mcp_dry_run_denies_unauthorized_before_sanitizing_and_forwards_id
         )
     assert sanitize_called is False
 
-    # Read-only caller: argument-dependent read call (is_write=False) passes dry_run,
-    # whereas write-classified arguments (is_write=True) are denied with Tool unavailable.
+    # Read-only caller on an argument-dependent module: read args (is_write=False) pass dry_run,
+    # whereas write-classified args (is_write=True) are denied with Tool unavailable.
+    class _ArgDependentModule(_DummyModule):
+        def is_write_tool_call(
+            self,
+            tool_name: str,
+            arguments: dict[str, object] | None = None,
+            tool_def: dict[str, object] | None = None,
+        ) -> bool:
+            return (arguments or {}).get("reconcile_limit", 25) != 0
+
+    arg_module = _ArgDependentModule(ModuleConfig(name="secret"))
+    registry.find_module_for_tool = AsyncMock(return_value=arg_module)
     security.harden_and_sanitize_tool_arguments = lambda _m, args, **_kw: dict(args)
     security.build_canonical_snapshot = lambda args, **_kw: SimpleNamespace(
         encoded=__import__("json").dumps(args).encode("utf-8")
     )
-    security.resolve_write_classification = lambda _m, _n, args, *_a, **_kw: args.get("reconcile_limit", 25) != 0
+    security.resolve_write_classification = (
+        lambda mod, name, args, tdef=None, **_kw: mod.is_write_tool_call(name, args, tdef)
+    )
     security.has_tool_permission = AsyncMock(side_effect=lambda _ctx, _name, *, is_write=False: not is_write)
     security.dependencies = SimpleNamespace(config_provider=lambda: SimpleNamespace(validate_input_schema=False))
-    security.validate_idempotency_key = lambda *_a, **_kw: None
-    security.check_tool_rate_limit = AsyncMock(return_value=None)
-    security.check_tool_budget = AsyncMock(return_value=None)
-    security._evaluate_approval_policy = AsyncMock(return_value=None)
 
     # Read-only args must NOT fail at the pre-sanitization write gate.
     await security.check_tool_call(

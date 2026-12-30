@@ -227,9 +227,10 @@ class ExternalFederationModule(BaseModule):
                     all_modules = await registry.get_all_modules()
                     module_id = next(
                         (mid for mid, candidate in all_modules.items() if candidate is self),
-                        "external_federation",
+                        None,
                     )
-                    await registry.refresh_module_registries(module_id)
+                    if module_id is not None:
+                        await registry.refresh_module_registries(module_id)
                 except Exception as exc:  # noqa: BLE001 - best-effort index refresh after discovery cache invalidation
                     logger.debug(
                         "Skipping module registry refresh after external.tools.refresh ({})",
