@@ -72,8 +72,7 @@ class RecurringCronExecutor(AsyncIOExecutor):
         trigger = job.trigger
         if isinstance(trigger, RecurringCronTrigger):
             following = trigger.get_next_fire_time(last, last.astimezone(timezone.utc) + timedelta(microseconds=1))
-            if following is not None:
-                self.confirm(job, trigger.nominal_time(expected), trigger.nominal_time(following))
+            self.confirm(job, trigger.nominal_time(expected), trigger.nominal_time(following) if following else None)
 
     def _do_submit_job(self, job, run_times):
         # APScheduler updates job.next_run_time just after this call. The start
