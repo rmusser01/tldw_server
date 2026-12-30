@@ -332,6 +332,7 @@ def test_shared_preparation_bounds_replaced_structured_error(monkeypatch, fallba
     state = call_state.NonStreamCall()
     state.structured_request_context = None
     state.selected_provider = "openai"
+    state.model = "gpt-4o"
     state.cleaned_args = {"messages_payload": []}
 
     with pytest.raises(HTTPException) as exc_info:
@@ -516,9 +517,6 @@ async def test_fallback_dispatch_renegotiates_and_validates_the_original_schema(
     payload = {"answer": "ok"}
     content = json.dumps(payload)
 
-    def capabilities(provider):
-        return {"response_format_types": ["json_schema" if provider == "openai" else "json_object"]}
-
     def primary_call():
         raise _certified_pre_dispatch(ChatProviderError(provider="openrouter"))
 
@@ -527,12 +525,12 @@ async def test_fallback_dispatch_renegotiates_and_validates_the_original_schema(
             {
                 "api_endpoint": provider,
                 "messages_payload": [],
-                "model": "gpt-fallback",
+                "model": "gpt-4o",
                 "response_format": {"type": "json_object"},
                 "_structured_requested_response_format": stale_format,
                 "streaming": streaming,
             },
-            "gpt-fallback",
+            "gpt-4o",
         )
 
     async def fallback_call(**args):
@@ -546,7 +544,6 @@ async def test_fallback_dispatch_renegotiates_and_validates_the_original_schema(
             chat_service.sse_done(),
         ))
 
-    monkeypatch.setattr(structured_generation, "_load_provider_capabilities", capabilities)
     monkeypatch.setattr(_usage_tracker, "log_llm_usage", AsyncMock(return_value=None))
     monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
     monkeypatch.setattr(_gateway, "perform_chat_api_call_async", fallback_call)
@@ -6101,13 +6098,17 @@ async def test_hung_async_fallback_refresh_cannot_escape_factory_deadline(monkey
             llm_call_func=initial_factory,
             refresh_provider_params=hung_refresh,
             moderation_getter=lambda: _DummyModeration(),
-            provider_factory_timeout=0.02,
+            provider_factory_timeout=0.5,
         )
     )
     try:
-        await asyncio.wait_for(refresh_started.wait(), timeout=1.0)
+        # Allow time to schedule the factory threads on a busy worker. The
+        # provider deadline must fire by itself, before the test watchdog.
+        await asyncio.wait_for(refresh_started.wait(), timeout=3.0)
+        done, _ = await asyncio.wait({task}, timeout=3.0)
+        assert task in done
         with pytest.raises(asyncio.TimeoutError):
-            await asyncio.wait_for(task, timeout=1.0)
+            task.result()
         assert not release_refresh.is_set()
         assert not fallback_started.is_set()
     finally:

@@ -61,7 +61,8 @@ export function shapeWebuiBuildEnv(profile, env = process.env) {
     nextEnv.NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE = "advanced"
   }
 
-  validateNetworkingConfig(nextEnv)
+  // Both profiles emit browser bundles. Next sets NODE_ENV only after this wrapper runs.
+  validateNetworkingConfig({ ...nextEnv, NODE_ENV: "production" })
   return nextEnv
 }
 
