@@ -134,7 +134,7 @@ async def test_manager_membership_precheck_preserves_busy_outcome(monkeypatch, s
     async def busy_members(*_args, **_kwargs):
         raise _busy_failure(failure_type)
 
-    monkeypatch.setattr(routes, f"list_{scope}_members", busy_members)
+    monkeypatch.setattr(routes, f"get_{scope}_member", busy_members)
     monkeypatch.setenv("AUTHNZ_SQLITE_LOCK_RETRY_AFTER_SECONDS", "11")
     principal = AuthPrincipal(kind="user", user_id=7, roles=["user"])
     with pytest.raises(HTTPException) as exc:
@@ -158,7 +158,7 @@ async def test_unbacked_claims_are_rejected_before_provider_or_storage(
 
     monkeypatch.setattr(routes, "test_provider_credentials", forbidden_side_effect)
     monkeypatch.setattr(routes, "_get_shared_byok_repo", forbidden_side_effect)
-    monkeypatch.setattr(routes, f"list_{scope}_members", forbidden_side_effect)
+    monkeypatch.setattr(routes, f"get_{scope}_member", forbidden_side_effect)
     principal = AuthPrincipal(kind="service", user_id=user_id, roles=["admin"], permissions=["*"])
     with pytest.raises(HTTPException) as exc:
         await _invoke(scope, operation, principal)

@@ -96,7 +96,7 @@ export const BackendUnavailableModalGate: React.FC<
       title={title}
       open={Boolean(backendUnavailableDetail) && !fatalBackendRecoveryActive}
       onCancel={onClose}
-      maskClosable={false}
+      mask={{ closable: false }}
       destroyOnHidden
       footer={[
         <Button key="dismiss" onClick={onClose}>

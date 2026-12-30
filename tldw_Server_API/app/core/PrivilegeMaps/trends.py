@@ -5,11 +5,18 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import lru_cache
+from itertools import batched
 from typing import Any
 
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
+from tldw_Server_API.app.core.DB_Management.privilege_trend_history import (
+    BASELINE_BATCH_SIZE,
+    SNAPSHOT_BATCH_SIZE,
+    baseline_sql,
+    snapshot_upsert_sql,
+)
 from tldw_Server_API.app.core.PrivilegeMaps.db_utils import execute_transaction_sql
 
 
@@ -47,74 +54,32 @@ class PrivilegeTrendStore:
         org_bucket = self._normalize_bucket(org_id, default="__global__")
         timestamp = self._to_iso(generated_at)
 
+        # PostgreSQL cannot update a conflict key twice in one INSERT. Keep
+        # the last normalized value, as sequential replacements did.
+        rows: dict[str, tuple[Any, ...]] = {}
+        for bucket in buckets:
+            key = str(bucket.get("key") or "").strip()
+            if not key:
+                continue
+            metadata = {k: v for k, v in bucket.items() if k not in {"key", "users", "endpoints", "scopes"}}
+            rows[key] = (
+                scope,
+                group_by,
+                key,
+                team_bucket,
+                org_bucket,
+                timestamp,
+                int(bucket.get("users") or 0),
+                int(bucket.get("endpoints") or 0),
+                int(bucket.get("scopes") or 0),
+                catalog_version,
+                json.dumps(metadata, default=str) if metadata else None,
+            )
+
         async with pool.transaction() as conn:
-            for bucket in buckets:
-                key = str(bucket.get("key") or "").strip()
-                if not key:
-                    continue
-                users = int(bucket.get("users") or 0)
-                endpoints = int(bucket.get("endpoints") or 0)
-                scopes = int(bucket.get("scopes") or 0)
-                metadata = {
-                    k: v
-                    for k, v in bucket.items()
-                    if k not in {"key", "users", "endpoints", "scopes"}
-                }
-                metadata_json = json.dumps(metadata, default=str) if metadata else None
-                # Deduplicate exact timestamp snapshots for same bucket.
-                await execute_transaction_sql(
-                    pool,
-                    conn,
-                    """
-                    DELETE FROM privilege_trend_history
-                    WHERE scope = ?
-                      AND group_by = ?
-                      AND bucket_key = ?
-                      AND team_bucket = ?
-                      AND org_bucket = ?
-                      AND generated_at = ?
-                    """,
-                    (
-                        scope,
-                        group_by,
-                        key,
-                        team_bucket,
-                        org_bucket,
-                        timestamp,
-                    ),
-                )
-                await execute_transaction_sql(
-                    pool,
-                    conn,
-                    """
-                    INSERT INTO privilege_trend_history (
-                        scope,
-                        group_by,
-                        bucket_key,
-                        team_bucket,
-                        org_bucket,
-                        generated_at,
-                        users,
-                        endpoints,
-                        scopes,
-                        catalog_version,
-                        metadata_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        scope,
-                        group_by,
-                        key,
-                        team_bucket,
-                        org_bucket,
-                        timestamp,
-                        users,
-                        endpoints,
-                        scopes,
-                        catalog_version,
-                        metadata_json,
-                    ),
-                )
+            for batch in batched(rows.values(), SNAPSHOT_BATCH_SIZE):
+                params = tuple(value for row in batch for value in row)
+                await execute_transaction_sql(pool, conn, snapshot_upsert_sql(len(batch)), params)
 
     async def compute_trends(
         self,
@@ -136,17 +101,24 @@ class PrivilegeTrendStore:
         window_start_iso = self._to_iso(window_start)
         window_end_iso = self._to_iso(window_end)
 
+        baselines = {}
+        for keys in batched(bucket_counts, BASELINE_BATCH_SIZE):
+            rows = await pool.fetchall(
+                baseline_sql(len(keys)),
+                (window_start_iso, window_start_iso, scope, group_by, team_bucket, org_bucket, *keys),
+            )
+            for row in rows:
+                record = self._row_to_dict(row)
+                baselines[record["bucket_key"]] = TrendBaseline(
+                    users=int(record["users"]),
+                    endpoints=int(record["endpoints"]),
+                    scopes=int(record["scopes"]),
+                    generated_at=self._parse_datetime(record["generated_at"]),
+                )
+
         trends: list[dict[str, Any]] = []
         for key, counts in bucket_counts.items():
-            baseline = await self._baseline_for_bucket(
-                pool=pool,
-                scope=scope,
-                group_by=group_by,
-                bucket_key=key,
-                team_bucket=team_bucket,
-                org_bucket=org_bucket,
-                window_start_iso=window_start_iso,
-            )
+            baseline = baselines.get(key)
             if baseline is None:
                 baseline = TrendBaseline(users=0, endpoints=0, scopes=0, generated_at=None)
             delta_users = int(counts.get("users", 0)) - baseline.users
@@ -165,75 +137,6 @@ class PrivilegeTrendStore:
                 }
             )
         return trends
-
-    async def _baseline_for_bucket(
-        self,
-        *,
-        pool: DatabasePool,
-        scope: str,
-        group_by: str,
-        bucket_key: str,
-        team_bucket: str,
-        org_bucket: str,
-        window_start_iso: str,
-    ) -> TrendBaseline | None:
-        # Prefer most recent record at or before window start.
-        row = await pool.fetchone(
-            """
-            SELECT users, endpoints, scopes, generated_at
-            FROM privilege_trend_history
-            WHERE scope = ?
-              AND group_by = ?
-              AND bucket_key = ?
-              AND team_bucket = ?
-              AND org_bucket = ?
-              AND generated_at <= ?
-            ORDER BY generated_at DESC
-            LIMIT 1
-            """,
-            (
-                scope,
-                group_by,
-                bucket_key,
-                team_bucket,
-                org_bucket,
-                window_start_iso,
-            ),
-        )
-        if not row:
-            # Fallback: earliest record after the window start.
-            row = await pool.fetchone(
-                """
-                SELECT users, endpoints, scopes, generated_at
-                FROM privilege_trend_history
-                WHERE scope = ?
-                  AND group_by = ?
-                  AND bucket_key = ?
-                  AND team_bucket = ?
-                  AND org_bucket = ?
-                  AND generated_at > ?
-                ORDER BY generated_at ASC
-                LIMIT 1
-                """,
-                (
-                    scope,
-                    group_by,
-                    bucket_key,
-                    team_bucket,
-                    org_bucket,
-                    window_start_iso,
-                ),
-            )
-            if not row:
-                return None
-        record = self._row_to_dict(row)
-        generated_at = self._parse_datetime(record.get("generated_at"))
-        return TrendBaseline(
-            users=int(record.get("users") or 0),
-            endpoints=int(record.get("endpoints") or 0),
-            scopes=int(record.get("scopes") or 0),
-            generated_at=generated_at,
-        )
 
     async def purge_older_than(self, *, cutoff: datetime) -> int:
         """Remove history entries older than the supplied cutoff."""
@@ -304,9 +207,9 @@ class PrivilegeTrendStore:
         if isinstance(row, dict):
             return row
         if hasattr(row, "keys"):
-            return {key: row[key] for key in row}
+            return dict(row)
         if hasattr(row, "_mapping"):
-            return dict(row._mapping)  # type: ignore[attr-defined]
+            return dict(row._mapping)
         return {}
 
     @staticmethod

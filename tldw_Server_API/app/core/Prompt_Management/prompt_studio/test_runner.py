@@ -42,7 +42,7 @@ from .optimization_budget import (
     OptimizationBudgetExhausted,
     OptimizationTokenBudget,
     check_provider_budget,
-    reported_tokens,
+    measured_totals,
 )
 from .program_evaluator import ProgramEvaluator
 from .prompt_executor import PromptExecutor
@@ -313,6 +313,7 @@ class TestRunner:
         prompt_request = None
         tokens_used = None
         usage = {}
+        cost_estimate = None
         budget = check_provider_budget()
         try:
             signature = None
@@ -328,7 +329,7 @@ class TestRunner:
                 {"role": "user", "content": prompt_request.get("prompt", "")}
             ]
 
-            async def _dispatch_and_extract() -> tuple[str, int | None]:
+            async def _dispatch_and_extract() -> tuple[str, int | None, float | None]:
                 adapter_kwargs: dict[str, Any] = {
                     "provider": provider,
                     "model": model,
@@ -361,12 +362,12 @@ class TestRunner:
                     exhaustion_message="Prompt Studio adapter capacity is exhausted",
                 )
                 text = self._extract_response_text(response)
-                tokens = reported_tokens(provider, response)
+                tokens, cost = measured_totals(provider, response)
                 if budget is not None:
                     budget.estimate_unreported(tokens, text)
-                return text, tokens
+                return text, tokens, cost
 
-            response_text, tokens_used = await await_owned_worker(
+            response_text, tokens_used, cost_estimate = await await_owned_worker(
                 _dispatch_and_extract(),
                 on_cancel_success=on_provider_success,
             )
@@ -459,6 +460,7 @@ class TestRunner:
                 **({"scores": review_scores} if review_scores else {}),
                 execution_time_ms=execution_time_ms,
                 tokens_used=tokens_used,
+                cost_estimate=cost_estimate,
                 client_id=self.db.client_id,
             )
             if ablation_binding is None:
@@ -477,6 +479,7 @@ class TestRunner:
             "model": stored_run.get("model_name", model) if stored_run else model,
             "execution_time_ms": execution_time_ms,
             "tokens_used": tokens_used,
+            "cost_estimate": cost_estimate,
             **({"usage": usage} if ablation_binding is not None else {}),
             **(
                 {"grading_failed": True, "success": False}
@@ -809,6 +812,7 @@ class TestRunner:
             scores=scores_payload,
             execution_time_ms=result.get("execution_time_ms"),
             tokens_used=result.get("tokens_used"),
+            cost_estimate=result.get("cost_estimate"),
             client_id=self.db.client_id,
         )
 
