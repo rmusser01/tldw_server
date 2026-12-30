@@ -775,6 +775,30 @@ def test_build_call_params_excludes_research_context() -> None:
     assert "research_context" not in params
 
 
+@pytest.mark.parametrize(
+    ("resolved_model", "expected_mode"),
+    [(None, "json_schema"), ("gpt-3.5-turbo", "json_object")],
+)
+def test_structured_format_uses_resolved_model_before_snapshot_default(
+    resolved_model: str | None, expected_mode: str
+) -> None:
+    requested = {"type": "json_schema", "json_schema": {"name": "answer", "schema": {"type": "object"}}}
+    params = build_call_params_from_request(
+        request_data=ChatCompletionRequest(
+            messages=[{"role": "user", "content": "Return JSON"}], response_format=requested
+        ),
+        target_api_provider="openai",
+        provider_api_key=None,
+        templated_llm_payload=[],
+        final_system_message=None,
+        resolved_model=resolved_model,
+        app_config={"openai_api": {"model": "gpt-6-luna"}},
+    )
+
+    assert params["response_format"]["type"] == expected_mode
+    assert params["_structured_requested_response_format"] == requested
+
+
 @pytest.mark.unit
 def test_build_call_params_negotiates_structured_response_format(
     monkeypatch: pytest.MonkeyPatch,
