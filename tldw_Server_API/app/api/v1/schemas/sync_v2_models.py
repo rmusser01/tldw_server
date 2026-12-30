@@ -2204,8 +2204,19 @@ class SyncPushRequest(BaseModel):
     personal_context_exchange: PersonalContextExchangeProof | None = None
 
     @model_validator(mode="after")
-    def _validate_personal_context_authority(self) -> SyncPushRequest:
-        """Reserve home authority metadata for internal server publication only."""
+    def _validate_last_known_cursor_and_authority(self) -> SyncPushRequest:
+        """Normalize legacy last_known_cursor and reserve home authority metadata for server publication."""
+
+        if self.last_known_cursor is not None:
+            raw_cursor = self.last_known_cursor.strip()
+            if raw_cursor:
+                if not (raw_cursor.isascii() and raw_cursor.isdigit()):
+                    raise ValueError("last_known_cursor must be a non-negative integer cursor")
+                parsed_cursor = int(raw_cursor)
+                if self.base_server_cursor is None:
+                    self.base_server_cursor = parsed_cursor
+                elif self.base_server_cursor != parsed_cursor:
+                    raise ValueError("last_known_cursor conflicts with base_server_cursor")
 
         for envelope in self.envelopes:
             authority = envelope.authority

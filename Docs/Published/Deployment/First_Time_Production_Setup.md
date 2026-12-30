@@ -112,9 +112,9 @@ curl -s -H "X-API-KEY: $SINGLE_USER_API_KEY" http://127.0.0.1:8000/api/v1/llm/pr
 Media test (small file)
 ```bash
 curl -s -H "X-API-KEY: $SINGLE_USER_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"url":"https://example.com/sample.pdf"}' \
-  http://127.0.0.1:8000/api/v1/media/add | jq .status
+  -F "media_type=pdf" \
+  -F "urls=https://example.com/sample.pdf" \
+  http://127.0.0.1:8000/api/v1/media/add | jq .
 ```
 
 ## 7) Production checklist (summary)

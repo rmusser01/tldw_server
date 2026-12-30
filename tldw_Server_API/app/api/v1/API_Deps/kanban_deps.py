@@ -591,14 +591,15 @@ def kanban_rate_limit(action: str) -> Callable:
                 f"Rate limit exceeded for user {user_id} on action {action}: "
                 f"{info['limit']}/{info['window_seconds']}s"
             )
+            retry_after = max(1, int(info["reset"]) - int(time.time()))
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail=f"Rate limit exceeded. Try again in {info['reset'] - int(time.time())} seconds.",
+                detail=f"Rate limit exceeded. Try again in {retry_after} seconds.",
                 headers={
                     "X-RateLimit-Limit": str(info["limit"]),
                     "X-RateLimit-Remaining": str(info["remaining"]),
                     "X-RateLimit-Reset": str(info["reset"]),
-                    "Retry-After": str(info["reset"] - int(time.time())),
+                    "Retry-After": str(retry_after),
                 },
             )
 

@@ -9,6 +9,7 @@ from urllib.parse import unquote
 from lxml.etree import _Element
 from lxml.html import document_fromstring
 
+from tldw_Server_API.app.core.exceptions import NetworkError
 from tldw_Server_API.app.core.http_client import fetch
 from tldw_Server_API.app.core.Utils.Utils import logging
 from tldw_Server_API.app.core.Web_Scraping.search_support import (
@@ -68,6 +69,23 @@ def search_web_duckduckgo(
     for _ in range(5):
         response = fetch(method="POST", url=ddg_url, data=payload, headers=headers, timeout=10.0)
         try:
+            status_code = getattr(response, "status_code", None)
+            if status_code is not None:
+                code = int(status_code)
+                if code == 202 or code < 200 or code >= 300:
+                    if results:
+                        logging.warning(
+                            "DuckDuckGo pagination stopped on HTTP %s after collecting %d results",
+                            code,
+                            len(results),
+                        )
+                        return results
+                    if code == 202:
+                        raise NetworkError(
+                            "DuckDuckGo search blocked by bot challenge (HTTP 202)",
+                            status_code=code,
+                        )
+                    raise NetworkError(f"DuckDuckGo search HTTP {code}", status_code=code)
             resp_content = response.content
         finally:
             _close_response(response)

@@ -196,7 +196,8 @@ class AuthnzLLMProviderOverridesRepo:
             return folded
         except Exception as exc:
             logger.bind(error_type=type(exc).__name__).error(
-                "AuthnzLLMProviderOverridesRepo.list_overrides failed"
+                "AuthnzLLMProviderOverridesRepo.list_overrides failed (error_type={})",
+                type(exc).__name__,
             )
             raise
 

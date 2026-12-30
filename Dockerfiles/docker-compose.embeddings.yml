@@ -168,7 +168,7 @@ services:
     image: prom/prometheus:latest
     container_name: tldw-prometheus
     volumes:
-      - ../Config_Files/prometheus.yml:/etc/prometheus/prometheus.yml
+      - ../tldw_Server_API/Config_Files/prometheus.yml:/etc/prometheus/prometheus.yml
       - prometheus-data:/prometheus
     command:
       - '--config.file=/etc/prometheus/prometheus.yml'

@@ -766,8 +766,15 @@ class UserRateLimiter:
                 "X-RateLimit-Tier": config.tier.value,
                 "X-RateLimit-Limit": str(minute_metadata.get("limit", 0)),
                 "X-RateLimit-Remaining": str(minute_metadata.get("requests_remaining", 0)),
-                # Align reset with computed remaining seconds in current window
-                "X-RateLimit-Reset": str(int(time.time()) + int(minute_metadata.get("reset_seconds", 60))),
+                # Align reset with computed remaining seconds in current window (clamped >= 1s)
+                "X-RateLimit-Reset": str(
+                    int(time.time())
+                    + (
+                        max(1, int(minute_metadata["reset_seconds"]))
+                        if minute_metadata.get("reset_seconds") is not None
+                        else 60
+                    )
+                ),
                 "X-RateLimit-Daily-Limit": str(config.evaluations_per_day),
                 "X-RateLimit-Daily-Remaining": str(daily_metadata.get("evaluations_remaining", 0)),
                 "X-RateLimit-Tokens-Remaining": str(daily_metadata.get("tokens_remaining", 0)),

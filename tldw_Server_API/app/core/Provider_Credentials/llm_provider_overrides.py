@@ -1228,11 +1228,17 @@ async def refresh_llm_provider_overrides(
         except asyncio.CancelledError:
             try:
                 _complete_override_refresh_failure(generation)
-            except LLMProviderOverridesRefreshError:
-                pass
+            except LLMProviderOverridesRefreshError as exc:
+                logger.debug(
+                    "Override refresh cancellation completed with refresh error (error_type={})",
+                    type(exc).__name__,
+                )
             raise
-        except Exception:
-            logger.warning("Failed to load provider overrides")
+        except Exception as exc:
+            logger.warning(
+                "Failed to load provider overrides (error_type={})",
+                type(exc).__name__,
+            )
             load_failed = True
         if load_failed:
             return _complete_override_refresh_failure(generation)
@@ -1243,8 +1249,11 @@ async def refresh_llm_provider_overrides(
             for row in fold_provider_credential_rows(rows):
                 override = _parse_override_row(row)
                 overrides[override.provider] = override
-        except Exception:
-            logger.warning("Failed to parse provider override row")
+        except Exception as exc:
+            logger.warning(
+                "Failed to parse provider override row (error_type={})",
+                type(exc).__name__,
+            )
             parse_failed = True
         if parse_failed:
             return _complete_override_refresh_failure(generation)

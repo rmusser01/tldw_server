@@ -559,7 +559,7 @@ async def run_audio_jobs_worker(stop_event: asyncio.Event | None = None) -> None
                         )
                     next_type = "audio_store"
                 elif jtype == "audio_store":
-                    # Placeholder: integration to store into DB or export artifacts
+                    logger.debug("Audio job {}: finalizing terminal audio_store stage", job["id"])
                     next_type = None
                 else:
                     ok = False

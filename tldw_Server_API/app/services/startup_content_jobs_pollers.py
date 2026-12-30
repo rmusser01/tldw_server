@@ -47,6 +47,7 @@ _STANDALONE_VALIDATION_POOL_ATTR = "standalone_html_validation_pool"
 _STANDALONE_VALIDATION_POOL_LOCK_ATTR = "standalone_html_validation_pool_lock"
 _STANDALONE_VALIDATION_POOL_WORKER_OWNED_ATTR = "standalone_html_validation_pool_worker_owned"
 _STANDALONE_TRANSPORT_CONTEXT_ATTR = "standalone_html_transport_context"
+_STANDALONE_CLOSED_ERROR_TYPE_ATTR = "standalone_html_last_closed_error_type"
 
 
 @dataclass
@@ -1601,6 +1602,9 @@ async def _build_standalone_html_generation_runtime(
                 load_comprehensive_config(),
             )
 
+        app_state = getattr(getattr(_context, "app", None), "state", None)
+        if app_state is not None:
+            setattr(app_state, _STANDALONE_CLOSED_ERROR_TYPE_ATTR, None)
         return _StandaloneHtmlGenerationRuntime(
             reconciler=reconciler,
             local_only=False,
@@ -1615,10 +1619,31 @@ async def _build_standalone_html_generation_runtime(
             config_epoch=config_epoch,
         )
     except Exception as exc:  # noqa: BLE001 - never expose key/config/store details
-        logger.warning(
-            "Standalone HTML generation remains closed; error_type={}",
-            type(exc).__name__,
+        error_type = type(exc).__name__
+        app_state = getattr(getattr(_context, "app", None), "state", None)
+        prev_error_type = (
+            getattr(app_state, _STANDALONE_CLOSED_ERROR_TYPE_ATTR, None)
+            if app_state is not None
+            else None
         )
+        if app_state is not None:
+            setattr(app_state, _STANDALONE_CLOSED_ERROR_TYPE_ATTR, error_type)
+        hint = (
+            " (configure SLIDES_STANDALONE_HMAC_KEYS_JSON to enable)"
+            if error_type == "DigestKeyConfigError"
+            else ""
+        )
+        if error_type != prev_error_type:
+            logger.warning(
+                "Standalone HTML generation remains closed; error_type={}{}",
+                error_type,
+                hint,
+            )
+        else:
+            logger.debug(
+                "Standalone HTML generation still closed; error_type={}",
+                error_type,
+            )
         return _local_only_standalone_runtime(
             job_manager=job_manager,
             base_dir=base_dir,
