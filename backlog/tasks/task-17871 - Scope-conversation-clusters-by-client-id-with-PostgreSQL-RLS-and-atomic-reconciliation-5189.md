@@ -27,6 +27,7 @@ Retroactive review of PR #5189 found Critical cross-tenant cluster metadata corr
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+PR #6012 review fixes: updated schema version pins (111/105) in test_pr3071_catalog_reconciliation.py, removed f-string in pg_rls_policies.py (clears Bandit B608) and scoped to current_schema(), converted PG v110->v111 conversation_clusters migration to in-place ALTER/PK-swap preserving OID & role GRANTs with single-tenant title/centroid backfill and pg_has_role ownership check, enforced unconditional client_id filter in assign_cluster_to_conversations, and moved _UNSET_TOPIC_LABEL below imports.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
@@ -37,10 +38,10 @@ Fixed #5189 Critical cross-tenant conversation_clusters metadata corruption unde
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->

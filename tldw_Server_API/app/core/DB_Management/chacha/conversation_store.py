@@ -36,8 +36,6 @@ from tldw_Server_API.app.core.DB_Management.chacha.schema_sql import (
     RETIRED_SYNC_PLACEHOLDER_ASSISTANT_ID,
     RETIRED_SYNC_PLACEHOLDER_ASSISTANT_KIND,
 )
-
-_UNSET_TOPIC_LABEL: Any = object()
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     _CHACHA_NONCRITICAL_EXCEPTIONS,
     BackendType,
@@ -49,6 +47,8 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
 )
 from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
 from tldw_Server_API.app.core.exceptions import ConversationSettingsTargetMissing
+
+_UNSET_TOPIC_LABEL: Any = object()
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.chacha.context import ChaChaContext
@@ -1755,6 +1755,7 @@ class ConversationStore:
         if not unique_ids:
             return 0
         normalized_cluster_id = self._ctx.normalize_nullable_text(cluster_id)
+        owner = self._ctx.client_id if client_id is None else client_id
         deleted_false = "FALSE" if self._ctx.backend_type == BackendType.POSTGRESQL else "0"
         now = self._ctx.utc_now_iso()
         chunk_size = 200 if expected_cluster_ids is not None else 500
@@ -1765,12 +1766,9 @@ class ConversationStore:
             sql = (
                 "UPDATE conversations "
                 "SET cluster_id = ?, version = version + 1, last_modified = ? "
-                f"WHERE id IN ({placeholders}) AND deleted = {deleted_false}"  # nosec B608 - placeholders only; values bound
+                f"WHERE id IN ({placeholders}) AND deleted = {deleted_false} AND client_id = ?"  # nosec B608 - placeholders only; values bound
             )
-            params: list[Any] = [normalized_cluster_id, now, *chunk]
-            if client_id is not None:
-                sql += " AND client_id = ?"
-                params.append(client_id)
+            params: list[Any] = [normalized_cluster_id, now, *chunk, owner]
             if scope_type is not None:
                 sql += " AND scope_type = ?"
                 params.append(scope_type)

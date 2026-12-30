@@ -239,7 +239,7 @@ def _assert_union_catalog(database):
         version = (
             database._get_schema_version_postgres(connection) if postgres else database._get_db_version(connection)
         )
-        assert version == (110 if postgres else 104)
+        assert version == (111 if postgres else 105)
         for table, column in (
             ("notes", "pinned_at"),
             ("conversations", "pinned_at"),
@@ -601,7 +601,7 @@ def test_published_v93_postgres_reviews_upgrade_and_write(db_factory, collided_c
 
     upgraded = db_factory()
     with upgraded.transaction() as connection:
-        assert upgraded._get_schema_version_postgres(connection) == 110
+        assert upgraded._get_schema_version_postgres(connection) == 111
         columns = connection.execute(
             "SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns "
             "WHERE table_schema = current_schema() AND table_name = 'flashcard_reviews' "

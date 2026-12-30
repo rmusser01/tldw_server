@@ -665,10 +665,10 @@ def build_core_chat_rls_sql() -> list[str]:
     )
 
     add(
-        f"""
+        """
         DO $conversation_clusters_rls$
         BEGIN
-          IF to_regclass('conversation_clusters') IS NULL THEN RETURN; END IF;
+          IF to_regclass(format('%I.conversation_clusters', current_schema())) IS NULL THEN RETURN; END IF;
           IF NOT EXISTS (
             SELECT 1 FROM information_schema.columns
             WHERE table_schema = current_schema()
@@ -680,8 +680,8 @@ def build_core_chat_rls_sql() -> list[str]:
           EXECUTE 'DROP POLICY IF EXISTS conversation_clusters_tenant_isolation ON conversation_clusters';
           EXECUTE $policy$
             CREATE POLICY conversation_clusters_tenant_isolation ON conversation_clusters
-              USING ({tenant})
-              WITH CHECK ({tenant})
+              USING (client_id = current_setting('app.current_user_id', true))
+              WITH CHECK (client_id = current_setting('app.current_user_id', true))
           $policy$;
         END
         $conversation_clusters_rls$;

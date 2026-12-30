@@ -2872,36 +2872,44 @@ def _migrate_from_v110_to_v111_postgres(ctx, conn: Any) -> None:
             unforced_conversations = False
             conv_state = ctx.backend.execute(
                 """
-                SELECT relforcerowsecurity, relowner = current_user::regrole AS is_owner
+                SELECT relforcerowsecurity, pg_has_role(current_user, relowner, 'MEMBER') AS is_owner
                   FROM pg_class
-                 WHERE oid = to_regclass('conversations')
+                 WHERE oid = to_regclass(format('%I.conversations', current_schema()))
                 """,
                 connection=conn,
             ).first
             if conv_state and conv_state["relforcerowsecurity"] and conv_state["is_owner"]:
                 ctx.backend.execute("ALTER TABLE conversations NO FORCE ROW LEVEL SECURITY", connection=conn)
                 unforced_conversations = True
-            ctx.backend.execute("DROP TABLE IF EXISTS conversation_clusters_legacy_v110", connection=conn)
-            ctx.backend.execute(
-                "ALTER TABLE conversation_clusters RENAME TO conversation_clusters_legacy_v110",
-                connection=conn,
-            )
+            # Migrate in place to preserve table OID and existing role GRANTs.
             ctx.backend.execute(
                 """
-                CREATE TABLE conversation_clusters(
-                  client_id TEXT NOT NULL,
-                  cluster_id TEXT NOT NULL,
-                  title TEXT,
-                  centroid TEXT,
-                  size INTEGER NOT NULL DEFAULT 0,
-                  created_at TIMESTAMP NOT NULL DEFAULT NOW(),
-                  updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
-                  PRIMARY KEY (client_id, cluster_id)
-                )
+                DO $drop_cc_pk$
+                DECLARE
+                  pk_name text;
+                BEGIN
+                  SELECT conname INTO pk_name
+                    FROM pg_constraint
+                   WHERE conrelid = to_regclass(format('%I.conversation_clusters', current_schema()))
+                     AND contype = 'p';
+                  IF pk_name IS NOT NULL THEN
+                    EXECUTE format(
+                      'ALTER TABLE %I.conversation_clusters DROP CONSTRAINT %I',
+                      current_schema(),
+                      pk_name
+                    );
+                  END IF;
+                END
+                $drop_cc_pk$;
                 """,
                 connection=conn,
             )
+            ctx.backend.execute(
+                "ALTER TABLE conversation_clusters ADD COLUMN IF NOT EXISTS client_id TEXT",
+                connection=conn,
+            )
             # Backfill only provably owned clusters on shared multi-tenant PostgreSQL.
+            # Copy title/centroid only when a single tenant references the legacy cluster_id.
             ctx.backend.execute(
                 """
                 INSERT INTO conversation_clusters
@@ -2909,20 +2917,42 @@ def _migrate_from_v110_to_v111_postgres(ctx, conn: Any) -> None:
                 SELECT
                   c.client_id,
                   cc.cluster_id,
-                  cc.title,
-                  cc.centroid,
+                  CASE WHEN owner_counts.tenant_count = 1 THEN cc.title ELSE NULL END,
+                  CASE WHEN owner_counts.tenant_count = 1 THEN cc.centroid ELSE NULL END,
                   SUM(CASE WHEN c.deleted = FALSE AND c.scope_type = 'global' THEN 1 ELSE 0 END)::INTEGER,
                   cc.created_at,
                   cc.updated_at
-                FROM conversation_clusters_legacy_v110 cc
+                FROM conversation_clusters cc
+                JOIN (
+                  SELECT cluster_id, COUNT(DISTINCT client_id) AS tenant_count
+                    FROM conversations
+                   WHERE client_id IS NOT NULL AND client_id <> '' AND cluster_id IS NOT NULL
+                   GROUP BY cluster_id
+                ) owner_counts ON owner_counts.cluster_id = cc.cluster_id
                 JOIN conversations c ON c.cluster_id = cc.cluster_id
-                WHERE c.client_id IS NOT NULL AND c.client_id <> ''
-                GROUP BY c.client_id, cc.cluster_id, cc.title, cc.centroid, cc.created_at, cc.updated_at
-                ON CONFLICT (client_id, cluster_id) DO NOTHING
+                WHERE cc.client_id IS NULL
+                  AND c.client_id IS NOT NULL
+                  AND c.client_id <> ''
+                GROUP BY
+                  c.client_id,
+                  cc.cluster_id,
+                  cc.title,
+                  cc.centroid,
+                  cc.created_at,
+                  cc.updated_at,
+                  owner_counts.tenant_count
                 """,
                 connection=conn,
             )
-            ctx.backend.execute("DROP TABLE conversation_clusters_legacy_v110", connection=conn)
+            ctx.backend.execute("DELETE FROM conversation_clusters WHERE client_id IS NULL", connection=conn)
+            ctx.backend.execute(
+                "ALTER TABLE conversation_clusters ALTER COLUMN client_id SET NOT NULL",
+                connection=conn,
+            )
+            ctx.backend.execute(
+                "ALTER TABLE conversation_clusters ADD PRIMARY KEY (client_id, cluster_id)",
+                connection=conn,
+            )
             if unforced_conversations:
                 ctx.backend.execute("ALTER TABLE conversations FORCE ROW LEVEL SECURITY", connection=conn)
 
