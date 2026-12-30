@@ -6,6 +6,7 @@ import type { useMessageOption } from "@/hooks/useMessageOption"
 import type { Message } from "@/store/option"
 import type { MessageRecoveryAction } from "@/components/Common/Playground/Message"
 import type { HistorySelectionController } from "@/hooks/chat/useHistorySelection"
+import type { EffectiveWorkspaceAssistantDefault } from "@/types/workspace"
 import type { ChatWorkspaceRuntimeState, StagedWorkspaceSource } from "../types"
 
 type SubmitPayload = Parameters<ReturnType<typeof useMessageOption>["onSubmit"]>[0]
@@ -483,19 +484,107 @@ it("transitions unknown recovery to review when admission is verified and clears
   expect(screen.queryByRole("alert")).not.toBeInTheDocument()
 })
 
+it("clears Turn 2+ sendError when ownerKey switches away from the failed recovery", async () => {
+  state.conversationId = "chat-A"
+  state.messages = [{ id: "prior-user", isBot: false, message: "Earlier turn", name: "You", sources: [] }]
+  state.recoveries = []
+  state.onSubmit.mockImplementationOnce(async (request: SubmitPayload) => {
+    const durable = request.requestOverrides?.tldwTurn
+    if (!durable || typeof durable !== "object" || !("user_message_id" in durable) ||
+      typeof durable.user_message_id !== "string") throw new Error("Expected durable turn ID")
+    state.recoveries = [{
+      turn: {
+        ...turn,
+        state: "unknown",
+        admission: undefined,
+        input_text: request.message,
+        logical_user_message_id: durable.user_message_id
+      }
+    }]
+    return { status: "failed", errorMessage: "Response outcome unknown" }
+  })
+  const { rerender } = render(<RuntimeSurface />)
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "Follow-up turn" } })
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }))
+  await screen.findByRole("alert")
+  expectRailStatus("Send failed")
+
+  state.ownerKey = "native-B"
+  rerender(<RuntimeSurface />)
+  await waitFor(() => expectRailStatus("Ready"))
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+})
+
+it("preserves a new sendError when repreparing and resending the same logical turn ID clears the old recovery", async () => {
+  state.conversationId = "chat-A"
+  state.messages = [{ id: "prior-user", isBot: false, message: "Earlier turn", name: "You", sources: [] }]
+  state.recoveries = []
+  let activeTurnId = ""
+  state.onSubmit.mockImplementationOnce(async (request: SubmitPayload) => {
+    const durable = request.requestOverrides?.tldwTurn
+    if (!durable || typeof durable !== "object" || !("user_message_id" in durable) ||
+      typeof durable.user_message_id !== "string") throw new Error("Expected durable turn ID")
+    activeTurnId = durable.user_message_id
+    state.recoveries = [{
+      turn: {
+        ...turn,
+        state: "unknown",
+        admission,
+        input_text: request.message,
+        logical_user_message_id: activeTurnId
+      }
+    }]
+    return { status: "failed", errorMessage: "Response outcome unknown" }
+  })
+  const { rerender } = render(<RuntimeSurface />)
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "Follow-up turn" } })
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }))
+  await screen.findByRole("alert")
+  rerender(<RuntimeSurface />)
+  await waitFor(() => expectRailStatus("Review saved outcome"))
+
+  fireEvent.click(screen.getByRole("button", { name: "Reprepare input" }))
+  expect(screen.getByRole("textbox")).toHaveValue("Follow-up turn")
+  state.onSubmit.mockImplementationOnce(async (request: SubmitPayload) => {
+    expect(request.requestOverrides?.tldwTurn).toEqual({ user_message_id: activeTurnId })
+    state.recoveries = []
+    return {
+      status: "failed",
+      errorMessage: "stale_selection",
+      recoveryMessage: "Refresh conversation history before sending again."
+    }
+  })
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }))
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Refresh conversation history before sending again."
+  )
+  rerender(<RuntimeSurface />)
+  await waitFor(() =>
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Refresh conversation history before sending again."
+    )
+  )
+  expectRailStatus("Send failed")
+})
+
 it("directs inherited workspace persona refusals to Research Workspace and avoids leaking raw preflight codes", async () => {
-  const inheritedDefault = {
-    status: "available" as const,
-    assistantKind: "persona" as const,
+  const inheritedDefault: EffectiveWorkspaceAssistantDefault = {
+    status: "available",
+    source: "workspace",
+    assistantKind: "persona",
     assistantId: "persona-1",
-    assistantName: "Research Guide",
+    label: "Research Guide",
     personaMemoryMode: null,
     degradedReason: null
   }
   state.selectedAssistant = { kind: "persona", id: "persona-1", name: "Research Guide" }
   state.selectedAssistantSource = "workspace"
   state.recoveries = []
-  state.onSubmit.mockResolvedValueOnce({ status: "failed", errorMessage: "native_history_persona_unsupported" })
+  state.onSubmit.mockResolvedValueOnce({
+    status: "failed",
+    errorMessage: "native_history_persona_unsupported",
+    recoveryMessage: "Persona conversations are not supported in native history."
+  })
   const { rerender } = render(<WorkspaceChatPanel {...props} effectiveAssistantDefault={inheritedDefault} />)
   fireEvent.change(screen.getByRole("textbox"), { target: { value: "Inherited persona test" } })
   fireEvent.click(screen.getByRole("button", { name: "Send message" }))

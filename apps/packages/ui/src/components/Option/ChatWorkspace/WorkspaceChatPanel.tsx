@@ -493,22 +493,17 @@ export const WorkspaceChatPanel = ({
       : null
 
   React.useEffect(() => {
-    const expectedKey =
-      !temporaryChat && lastInputId && serverChatId && recoveryReference?.owner_key
-        ? `${recoveryReference.owner_key}:${serverChatId}:${lastInputId}`
-        : null
+    if (isSending) return
     if (activeRecoveryKey) {
       observedRecoveryKeyRef.current = activeRecoveryKey
       return
     }
-    if (expectedKey && observedRecoveryKeyRef.current === expectedKey) {
+    if (observedRecoveryKeyRef.current) {
       observedRecoveryKeyRef.current = null
       setSendError(null)
       setFailedTurn(null)
-    } else if (!expectedKey) {
-      observedRecoveryKeyRef.current = null
     }
-  }, [activeRecoveryKey, lastInputId, recoveryReference?.owner_key, serverChatId, temporaryChat])
+  }, [activeRecoveryKey, isSending])
 
   React.useEffect(() => {
     onRuntimeStateChange?.({
@@ -625,6 +620,7 @@ export const WorkspaceChatPanel = ({
         }
       }
       activeTurnRef.current = attempt
+      observedRecoveryKeyRef.current = null
       setLastInputId(attempt.request.requestOverrides.tldwTurn?.user_message_id ?? null)
       setPreparationPending(true)
       setSettledAttempt(null)
