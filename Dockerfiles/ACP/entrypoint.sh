@@ -141,6 +141,12 @@ if [ "${PORT_CHECK_PERFORMED}" = true ] && [ "${PORT_BOUND}" != true ]; then
   exit 1
 fi
 
+# Report only the public half on the run's stdout before handing it to the agent.
+if [ "${ACP_SSH_REPORT_HOST_KEY:-}" = 1 ]; then
+  host_public_key="$(ssh-keygen -y -f "${HOST_KEY}" | awk '{print $1, $2}')"
+  printf 'TLDW_ACP_SSH_HOST_KEY %s\n' "${host_public_key}"
+fi
+
 tmp_cfg="$(mktemp)"
 cleanup_tmp_cfg() {
   rm -f "${tmp_cfg}"

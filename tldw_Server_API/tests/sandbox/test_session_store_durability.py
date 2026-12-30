@@ -1037,6 +1037,7 @@ def test_acp_control_metadata_roundtrips_across_store_instances(monkeypatch, tmp
         ssh_port=4122,
         ssh_user="acp",
         ssh_private_key="PRIVATE-KEY",
+        ssh_host_public_key="run-1-pin",
         persona_id="persona-1",
         workspace_id="workspace-1",
         workspace_group_id="wg-1",
@@ -1050,6 +1051,7 @@ def test_acp_control_metadata_roundtrips_across_store_instances(monkeypatch, tmp
     assert row.get("sandbox_session_id") == "sandbox-session-1"
     assert row.get("run_id") == "run-1"
     assert row.get("ssh_user") == "acp"
+    assert row.get("ssh_host_public_key") == "run-1-pin"
     assert row.get("persona_id") == "persona-1"
     assert row.get("workspace_id") == "workspace-1"
     assert row.get("workspace_group_id") == "wg-1"
