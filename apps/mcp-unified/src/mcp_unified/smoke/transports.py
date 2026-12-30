@@ -1307,7 +1307,7 @@ async def _read_bounded_response_body(
     decompressor = zlib.decompressobj(wbits)
     body = bytearray()
     raw_bytes = 0
-    max_raw_bytes = max_bytes + 1024
+    max_raw_bytes = max_bytes + max(1024, max_bytes // 64)
     try:
         async for raw_chunk in response.aiter_raw():
             if not raw_chunk:
@@ -1327,6 +1327,13 @@ async def _read_bounded_response_body(
             raise McpSmokeTransportError(
                 "transport_invalid_encoding",
                 f"{transport_name} transport received truncated {encodings[0]} response body",
+                method=method,
+                status_code=response.status_code,
+            )
+        if decompressor.unused_data:
+            raise McpSmokeTransportError(
+                "transport_invalid_encoding",
+                f"{transport_name} transport received trailing data after {encodings[0]} response body",
                 method=method,
                 status_code=response.status_code,
             )

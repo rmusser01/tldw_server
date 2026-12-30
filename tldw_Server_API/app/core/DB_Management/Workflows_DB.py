@@ -1888,38 +1888,7 @@ class WorkflowsDatabase:
             pass
 
         # Artifacts table (v0.2)
-        cur.execute(
-            """
-            CREATE TABLE IF NOT EXISTS workflow_artifacts (
-                artifact_id TEXT PRIMARY KEY,
-                tenant_id TEXT NOT NULL,
-                run_id TEXT NOT NULL,
-                step_run_id TEXT,
-                type TEXT,
-                uri TEXT,
-                canonical_path TEXT,
-                size_bytes INTEGER,
-                mime_type TEXT,
-                checksum_sha256 TEXT,
-                encryption TEXT,
-                owned_by TEXT,
-                metadata_json TEXT,
-                created_at TEXT NOT NULL,
-                FOREIGN KEY(run_id) REFERENCES workflow_runs(run_id) ON DELETE CASCADE
-            );
-            """
-        )
-        try:
-            art_cols = {row[1] for row in cur.execute("PRAGMA table_info(workflow_artifacts)").fetchall()}
-            if "canonical_path" not in art_cols:
-                cur.execute("ALTER TABLE workflow_artifacts ADD COLUMN canonical_path TEXT")
-        except _WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS:
-            pass
-        cur.execute(
-            "CREATE INDEX IF NOT EXISTS idx_workflow_artifacts_canonical_path ON workflow_artifacts(canonical_path)"
-        )
-        cur.execute("CREATE INDEX IF NOT EXISTS idx_workflow_artifacts_uri ON workflow_artifacts(uri)")
-        self._sqlite_connection.commit()
+        self._ensure_workflow_artifacts_schema_sqlite(cur)
 
         cur.execute(
             """
@@ -1957,6 +1926,40 @@ class WorkflowsDatabase:
         )
         if applied_version < self._CURRENT_SCHEMA_VERSION:
             self._set_sqlite_schema_version(self._CURRENT_SCHEMA_VERSION)
+
+    def _ensure_workflow_artifacts_schema_sqlite(self, cur: sqlite3.Cursor) -> None:
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS workflow_artifacts (
+                artifact_id TEXT PRIMARY KEY,
+                tenant_id TEXT NOT NULL,
+                run_id TEXT NOT NULL,
+                step_run_id TEXT,
+                type TEXT,
+                uri TEXT,
+                canonical_path TEXT,
+                size_bytes INTEGER,
+                mime_type TEXT,
+                checksum_sha256 TEXT,
+                encryption TEXT,
+                owned_by TEXT,
+                metadata_json TEXT,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY(run_id) REFERENCES workflow_runs(run_id) ON DELETE CASCADE
+            );
+            """
+        )
+        try:
+            art_cols = {row[1] for row in cur.execute("PRAGMA table_info(workflow_artifacts)").fetchall()}
+            if "canonical_path" not in art_cols:
+                cur.execute("ALTER TABLE workflow_artifacts ADD COLUMN canonical_path TEXT")
+        except _WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS:
+            pass
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_workflow_artifacts_canonical_path ON workflow_artifacts(canonical_path)"
+        )
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_workflow_artifacts_uri ON workflow_artifacts(uri)")
+        self._sqlite_connection.commit()
 
     # ---------- Definitions ----------
 

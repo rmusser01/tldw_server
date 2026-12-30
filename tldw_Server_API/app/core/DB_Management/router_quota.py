@@ -3,9 +3,23 @@
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from tldw_Server_API.app.core.AuthNZ.repos.usage_day_ranges import SQLITE_UTC_DAY
 
-_SQLITE_UTC_DAY_L = SQLITE_UTC_DAY.replace("ts", "l.ts")
+def sqlite_utc_day_expr(column: str = "ts") -> str:
+    """Return a SQLite UTC calendar-day expression safe for fractional seconds.
+
+    SQLite's date functions can round fractional seconds into the next UTC day.
+    Offsets are minute-granular, so dropping only fractional digits before
+    applying the offset preserves day membership, including 23:59:59.999999.
+    """
+    return f"""
+    DATE(CASE WHEN substr({column}, 20, 1) = '.'
+              THEN substr({column}, 1, 19) || ltrim(substr({column}, 21), '0123456789')
+              ELSE {column} END)
+"""
+
+
+SQLITE_UTC_DAY = sqlite_utc_day_expr("ts")
+_SQLITE_UTC_DAY_L = sqlite_utc_day_expr("l.ts")
 
 
 def scoped_key_filter(is_pg: bool, org_ids: list[int], params: list[Any]) -> str:

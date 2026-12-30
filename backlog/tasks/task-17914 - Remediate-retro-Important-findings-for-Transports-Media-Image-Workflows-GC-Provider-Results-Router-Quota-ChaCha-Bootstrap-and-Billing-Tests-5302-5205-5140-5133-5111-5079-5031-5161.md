@@ -37,6 +37,7 @@ Domain-batched remediation of live Important findings from retroactive /requesti
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Neon review fixes: inverted SQLITE_UTC_DAY into DB_Management/router_quota.py with sqlite_utc_day_expr (clears layering/DB_Management import ratchets), extracted _ensure_workflow_artifacts_schema_sqlite and _allocate_ingest_step_dirs (clears function size ratchets), cleared ruff F401/I001 and TQT stub_injection/tautology_suspect, guarded empty choices in auto_boundary_assistant._extract_llm_response_text, added proportional max_raw_bytes and unused_data rejection in smoke clients, scrubbed URL query params in image_operation logs, shared cross-origin redirect auth stripping in image_format_utils, and added SQLite rotation/fractional-UTC-day execution test.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

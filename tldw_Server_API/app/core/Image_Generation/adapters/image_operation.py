@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from typing import Any
 
 from loguru import logger
 
 from tldw_Server_API.app.core.Image_Generation.exceptions import ImageGenerationError
+
+_URL_QUERY_RE = re.compile(r"(\bhttps?://[^\s?#]+)\?[^\s\"'<>]*")
+
+
+def _scrub_exc_urls(exc: BaseException) -> str:
+    return _URL_QUERY_RE.sub(r"\1?<redacted>", str(exc))
 
 
 class ImageOperation:
@@ -42,7 +49,7 @@ class ImageOperation:
             data = fetch(timeout=timeout, deadline=self.deadline, max_response_bytes=json_limit, **kwargs)
         except Exception as exc:
             self.remaining()
-            logger.warning("{} {}: {}: {}", self.provider, failure, type(exc).__name__, exc)
+            logger.warning("{} {}: {}: {}", self.provider, failure, type(exc).__name__, _scrub_exc_urls(exc))
             raise ImageGenerationError(f"{self.provider} {failure}") from exc
         self.remaining()
         return data

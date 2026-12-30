@@ -113,7 +113,7 @@ async def _read_bounded_llm_body(response: httpx.Response, *, max_bytes: int) ->
     decompressor = zlib.decompressobj(wbits)
     body = bytearray()
     raw_bytes = 0
-    max_raw_bytes = max_bytes + 1024
+    max_raw_bytes = max_bytes + max(1024, max_bytes // 64)
     try:
         async for raw_chunk in response.aiter_raw():
             if not raw_chunk:
@@ -134,6 +134,8 @@ async def _read_bounded_llm_body(response: httpx.Response, *, max_bytes: int) ->
         body.extend(tail)
         if not decompressor.eof:
             raise ValueError(f"truncated {encodings[0]} real LLM response body")
+        if decompressor.unused_data:
+            raise ValueError(f"trailing data after {encodings[0]} real LLM response body")
     except zlib.error as exc:
         raise ValueError(f"invalid {encodings[0]} real LLM response body") from exc
     return body

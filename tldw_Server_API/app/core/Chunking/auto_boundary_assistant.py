@@ -613,6 +613,8 @@ def _extract_llm_response_text(raw_response: Any) -> str:
     if extracted is not None:
         return extracted
     if isinstance(raw_response, dict):
+        if "choices" in raw_response:
+            return ""
         for key in ("content", "text"):
             value = raw_response.get(key)
             if isinstance(value, str):

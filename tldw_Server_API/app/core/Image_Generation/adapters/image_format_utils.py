@@ -238,26 +238,9 @@ def fetch_image_bytes(
                         next_url = _resolve_redirect_url(str(getattr(response, "url", current_url)), str(location))
                         if not next_url:
                             raise ImageGenerationError("image fetch failed: invalid redirect")
-                        prev_parts = urlsplit(current_url)
-                        next_parts = urlsplit(next_url)
-                        prev_origin = (
-                            prev_parts.scheme.lower(),
-                            (prev_parts.hostname or "").lower(),
-                            prev_parts.port,
+                        hop_headers, hop_cookies = _strip_cross_origin_redirect_auth(
+                            current_url, next_url, hop_headers, hop_cookies
                         )
-                        next_origin = (
-                            next_parts.scheme.lower(),
-                            (next_parts.hostname or "").lower(),
-                            next_parts.port,
-                        )
-                        if prev_origin != next_origin:
-                            if hop_headers:
-                                hop_headers = {
-                                    k: v
-                                    for k, v in hop_headers.items()
-                                    if k.lower() not in {"authorization", "cookie", "proxy-authorization"}
-                                }
-                            hop_cookies = None
                         current_url = next_url
                         continue
                     if status >= 400:
@@ -290,6 +273,8 @@ def fetch_image_bytes(
             )
             return response.content, content_type.split(";", 1)[0].strip().lower()
         with create_client(timeout=timeout) as client:
+            hop_headers = dict(headers) if headers else None
+            hop_cookies = cookies
             for _redirect_count in range(DEFAULT_MAX_REDIRECTS + 1):
                 if url_validator is not None:
                     url_validator(current_url)
@@ -297,8 +282,8 @@ def fetch_image_bytes(
                 with client.stream(
                     "GET",
                     current_url,
-                    headers=headers,
-                    cookies=cookies,
+                    headers=hop_headers,
+                    cookies=hop_cookies,
                     timeout=timeout,
                     follow_redirects=False,
                 ) as response:
@@ -310,6 +295,9 @@ def fetch_image_bytes(
                         next_url = _resolve_redirect_url(str(getattr(response, "url", current_url)), str(location))
                         if not next_url:
                             raise ImageGenerationError("image fetch failed: invalid redirect")
+                        hop_headers, hop_cookies = _strip_cross_origin_redirect_auth(
+                            current_url, next_url, hop_headers, hop_cookies
+                        )
                         current_url = next_url
                         continue
                     if status >= 400:
@@ -343,6 +331,35 @@ def _enforce_base64_encoded_limit(encoded: str, max_bytes: int | None) -> None:
     max_encoded_chars = ((limit + 2) // 3) * 4
     if len(encoded.strip()) > max_encoded_chars:
         raise ImageGenerationError("image content too large")
+
+
+def _strip_cross_origin_redirect_auth(
+    prev_url: str,
+    next_url: str,
+    hop_headers: dict[str, str] | None,
+    hop_cookies: Any,
+) -> tuple[dict[str, str] | None, Any]:
+    prev_parts = urlsplit(prev_url)
+    next_parts = urlsplit(next_url)
+    prev_origin = (
+        prev_parts.scheme.lower(),
+        (prev_parts.hostname or "").lower(),
+        prev_parts.port,
+    )
+    next_origin = (
+        next_parts.scheme.lower(),
+        (next_parts.hostname or "").lower(),
+        next_parts.port,
+    )
+    if prev_origin != next_origin:
+        if hop_headers:
+            hop_headers = {
+                k: v
+                for k, v in hop_headers.items()
+                if k.lower() not in {"authorization", "cookie", "proxy-authorization"}
+            }
+        hop_cookies = None
+    return hop_headers, hop_cookies
 
 
 def _reject_declared_oversize(headers: Any, max_bytes: int | None) -> None:

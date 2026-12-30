@@ -3,24 +3,29 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 import gc
 import gzip
-import sqlite3
-from datetime import datetime, timezone
 from pathlib import Path
+import sqlite3
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 
-from mcp_unified.federation.process_policy import StdioProcessPolicy, StdioProcessPolicyViolation, validate_stdio_process_policy
+from mcp_unified.federation.process_policy import (
+    StdioProcessPolicy,
+    StdioProcessPolicyViolation,
+    validate_stdio_process_policy,
+)
 from mcp_unified.federation.stdio_transport import StdioExternalTransport
 from mcp_unified.smoke.exceptions import McpSmokeTransportError
 from mcp_unified.smoke.real_llm import InvalidCompletionError, call_openai_compatible
 from mcp_unified.smoke.transports import LiveHttpTransport, LiveWebSocketTransport
 from tldw_Server_API.app.core.Chat.document_generator import DocumentGeneratorService
+from tldw_Server_API.app.core.Chunking.auto_boundary_assistant import _extract_llm_response_text
 from tldw_Server_API.app.core.DB_Management.chacha import schema_bootstrap, sqlite_schema
 from tldw_Server_API.app.core.DB_Management.router_quota import key_budget_query, rotation_lineage_query
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
@@ -98,6 +103,7 @@ def test_chacha_unlocked_preflight_falls_through_on_file_change_race(
 def test_provider_results_normalizes_empty_and_sse_block_lists() -> None:
     assert extract_response_content({"choices": [{"message": {"content": ""}}]}) is None
     assert extract_response_content({"choices": [{"message": {"content": [{"type": "text", "text": ""}]}}]}) is None
+    assert _extract_llm_response_text({"choices": [{"message": {"content": ""}}]}) == ""
 
     sse_frame = 'data: {"choices":[{"delta":{"content":[{"type":"text","text":"hello"},{"type":"image_url","url":"x"}]}}]}\n\n'
     text, err, done = _extract_text_from_upstream_sse(sse_frame)
@@ -165,6 +171,23 @@ async def test_smoke_http_and_real_llm_bound_gzip_bomb_and_catch_recursion_error
     finally:
         await client2.aclose()
 
+    trailing_gzip = gzip.compress(b'{"ok": true}') + b"trailing-garbage"
+
+    def _trailing_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-encoding": "gzip"}, stream=_ChunkedAsyncStream(trailing_gzip))
+
+    client3 = httpx.AsyncClient(transport=httpx.MockTransport(_trailing_handler))
+    try:
+        transport3 = LiveHttpTransport("http://example.test/mcp", response_max_bytes=1024)
+        transport3._client = client3
+        with pytest.raises(McpSmokeTransportError) as exc_trailing:
+            await transport3.request({"jsonrpc": "2.0", "id": 2, "method": "ping"})
+        assert exc_trailing.value.reason_code == "transport_invalid_encoding"
+        with pytest.raises(ValueError, match="trailing data"):
+            await call_openai_compatible(api_key="k", prompt="hi", base_url="http://example.test", http_client=client3)
+    finally:
+        await client3.aclose()
+
 
 # --- PR #5133: Stdio cleanup task tracking & WebSocket future retrieval ---
 
@@ -216,7 +239,9 @@ async def test_websocket_transports_do_not_leak_unretrieved_future_exceptions() 
         fut = loop.create_future()
         ws_transport._pending[1] = fut
         ws_transport._fail_pending(McpSmokeTransportError("transport_closed", "closed"))
+        assert fut.done() and isinstance(fut.exception(), McpSmokeTransportError)
         ws_transport._discard_pending([1], [fut])
+        assert ws_transport._pending == {}
 
         adapter = object.__new__(WebSocketExternalMCPAdapter)
         adapter._pending = {}
@@ -226,15 +251,15 @@ async def test_websocket_transports_do_not_leak_unretrieved_future_exceptions() 
         adapter.server_id = "s1"
         adapter.server_config = SimpleNamespace(timeouts=SimpleNamespace(request_seconds=1.0))
 
-        class _FailingWS:
-            async def send(self, _data: str) -> None:
-                adapter._fail_pending(RuntimeError("disconnect"))
-                raise RuntimeError("send failed")
+        async def _failing_send(_data: str) -> None:
+            adapter._fail_pending(RuntimeError("disconnect"))
+            raise RuntimeError("send failed")
 
-        adapter._ws = _FailingWS()
+        adapter._ws = SimpleNamespace(send=_failing_send)  # type: ignore[assignment]  # test stub socket
         adapter._ensure_connected = AsyncMock(return_value=adapter._ws)
         with pytest.raises(RuntimeError, match="send failed"):
             await adapter._jsonrpc_request("tools/list", {})
+        assert adapter._pending == {}
 
         del fut
         gc.collect()
@@ -332,6 +357,64 @@ def test_router_quota_query_sargable_and_no_api_keys_join() -> None:
 
     with pytest.raises(ValueError, match="non-empty"):
         key_budget_query(False, [], now)
+
+    conn = sqlite3.connect(":memory:")
+    conn.execute(
+        """
+        CREATE TABLE api_keys (
+            id INTEGER PRIMARY KEY,
+            user_id INTEGER NOT NULL,
+            is_virtual INTEGER NOT NULL,
+            status TEXT NOT NULL,
+            rotated_from INTEGER,
+            rotated_to INTEGER
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE llm_usage_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            key_id INTEGER NOT NULL,
+            ts TEXT NOT NULL,
+            total_tokens INTEGER NOT NULL,
+            total_cost_usd REAL NOT NULL
+        )
+        """
+    )
+    # Multi-hop reciprocal chain: 8 -> 9 -> 10, plus broken chain 20 -> 19 (non-reciprocal).
+    conn.executemany(
+        "INSERT INTO api_keys(id, user_id, is_virtual, status, rotated_from, rotated_to) VALUES (?, ?, ?, ?, ?, ?)",
+        [
+            (8, 1, 1, "rotated", None, 9),
+            (9, 1, 1, "rotated", 8, 10),
+            (10, 1, 1, "active", 9, None),
+            (19, 1, 1, "rotated", None, None),
+            (20, 1, 1, "active", 19, None),
+        ],
+    )
+    conn.executemany(
+        "INSERT INTO llm_usage_log(key_id, ts, total_tokens, total_cost_usd) VALUES (?, ?, ?, ?)",
+        [
+            (8, "2026-06-14T23:59:59.999999+00:00", 100, 0.10),
+            (9, "2026-06-15T00:00:00.000001+00:00", 200, 0.20),
+            (10, "2026-06-15T23:59:59.999999+00:00", 300, 0.30),
+        ],
+    )
+    rows = conn.execute(lin_sql, lin_params).fetchall()
+    assert sorted(r[0] for r in rows) == [8, 9, 10]
+    assert rows[0][1] == 8
+
+    broken_sql, broken_params = rotation_lineage_query(False, 20, 19)
+    broken_rows = conn.execute(broken_sql, broken_params).fetchall()
+    assert broken_rows == [(20, None)]
+
+    bud_sql, bud_params = key_budget_query(False, [8, 9, 10], datetime(2026, 6, 15, 23, 59, 59))
+    bud_rows = {r[0]: r[1:] for r in conn.execute(bud_sql, bud_params).fetchall()}
+    assert bud_rows[8][0] == 100 and (bud_rows[8][1] or 0) == 0
+    assert bud_rows[9][0] == 200 and bud_rows[9][1] == 200
+    assert (bud_rows[10][0] or 0) == 0 and bud_rows[10][1] == 300
+    conn.close()
 
 
 # --- PR #5031: workflow artifact GC multi-source workdir, canonical_path aliases, retained outcome ---
