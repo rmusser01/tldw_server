@@ -206,6 +206,10 @@ class MCPConfig(BaseSettings):
     jwt_access_token_expire_minutes: int = Field(default=30, validation_alias="MCP_JWT_ACCESS_EXPIRE")
     jwt_refresh_token_expire_days: int = Field(default=7, validation_alias="MCP_JWT_REFRESH_EXPIRE")
 
+    # Shared governance policy defaults for MCP tools and ACP runners.
+    governance_db_path: str = Field(default="Databases/governance.db", validation_alias="MCP_GOVERNANCE_DB_PATH")
+    governance_fallback_mode: str = Field(default="warn_only", validation_alias="MCP_GOVERNANCE_FALLBACK_MODE")
+
     # Protocol validation & policy
     validate_input_schema: bool = Field(default=True, validation_alias="MCP_VALIDATE_INPUT_SCHEMA")
     disable_write_tools: bool = Field(default=False, validation_alias="MCP_DISABLE_WRITE_TOOLS")
@@ -517,6 +521,7 @@ class MCPConfig(BaseSettings):
             format=_fmt_template,
             level=self.log_level,
             colorize=False,
+            diagnose=False,
         )
         _MCP_LOGGER_HANDLER_IDS.add(handler_id)
 
@@ -529,6 +534,7 @@ class MCPConfig(BaseSettings):
                 rotation=self.log_rotation,
                 retention=self.log_retention,
                 compression="zip",
+                diagnose=False,
             )
             _MCP_LOGGER_HANDLER_IDS.add(handler_id)
 
@@ -542,6 +548,7 @@ class MCPConfig(BaseSettings):
                 rotation="1 day",
                 retention="90 days",
                 compression="zip",
+                diagnose=False,
             )
             _MCP_LOGGER_HANDLER_IDS.add(handler_id)
 
