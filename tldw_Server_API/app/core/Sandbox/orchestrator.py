@@ -886,21 +886,11 @@ class SandboxOrchestrator:
             return {"scanned_users": 0, "corrected_users": 0, "corrected_bytes": 0, "disk_users": 0}
 
         usage_users = listed_owners.copy()
-        offset = 0
-        page_size = 500
-        while True:
-            try:
-                rows = self._store.list_usage(limit=page_size, offset=offset, sort_desc=False)
-            except _ARTIFACT_ERRORS as exc:
-                logger.warning("Sandbox usage enumeration incomplete ({})", type(exc).__name__)
-                break
-            for row in rows:
-                uid = str(row.get("user_id") or "").strip()
-                if uid:
-                    usage_users.add(uid)
-            if len(rows) < page_size:
-                break
-            offset += page_size
+        try:
+            usage_users.update(uid.strip() for uid in self._store.usage_owner_ids() if uid.strip())
+        except _ARTIFACT_ERRORS as exc:
+            # Owners with stored bytes but no artifact directory stay uncorrected until the next pass.
+            logger.warning("Sandbox usage enumeration incomplete ({})", type(exc).__name__)
 
         corrected_users = 0
         corrected_bytes = 0

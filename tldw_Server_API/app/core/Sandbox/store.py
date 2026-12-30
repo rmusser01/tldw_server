@@ -620,6 +620,10 @@ class SandboxStore:
         raise NotImplementedError
 
     # Admin: Usage aggregates per user
+    def usage_owner_ids(self) -> set[str]:
+        """Return run and artifact owners without reading log usage."""
+        raise NotImplementedError
+
     def list_usage(
         self,
         *,
@@ -1529,31 +1533,40 @@ class InMemoryStore(SandboxStore):
         offset: int = 0,
         sort_desc: bool = True,
     ) -> list[dict]:
-        # Aggregate runs_count and log_bytes from runs; artifact_bytes from _user_bytes
         with self._lock:
-            users = set(self._owners.values())
+            users = self.usage_owner_ids()
             if user_id:
-                users = {u for u in users if u == user_id}
-            items: list[dict] = []
-            for uid in sorted(users):
-                runs = [r for r_id, r in self._runs.items() if self._owners.get(r_id) == uid]
-                runs_count = len(runs)
-                log_bytes = 0
-                for st in runs:
-                    try:
-                        if st.resource_usage and isinstance(st.resource_usage.get("log_bytes"), int):
-                            log_bytes += int(st.resource_usage.get("log_bytes") or 0)
-                    except _SANDBOX_STORE_NONCRITICAL_EXCEPTIONS:
-                        continue
-                art_bytes = int(self._user_bytes.get(uid, 0))
-                items.append({
+                users.intersection_update({user_id})
+            page = sorted(users, reverse=sort_desc)[offset: offset + limit]
+            items: dict[str, dict[str, Any]] = {
+                uid: {
                     "user_id": uid,
-                    "runs_count": int(runs_count),
-                    "log_bytes": int(log_bytes),
-                    "artifact_bytes": int(art_bytes),
-                })
-        items.sort(key=lambda r: r.get("user_id") or "", reverse=bool(sort_desc))
-        return items[offset: offset + limit]
+                    "runs_count": 0,
+                    "log_bytes": 0,
+                    "artifact_bytes": int(self._user_bytes.get(uid, 0)),
+                }
+                for uid in page
+            }
+            if not items:
+                return []
+            for run_id, status in self._runs.items():
+                owner = self._owners.get(run_id)
+                if owner is None:
+                    continue
+                item = items.get(owner)
+                if item is None:
+                    continue
+                item["runs_count"] += 1
+                usage = status.resource_usage
+                value = usage.get("log_bytes") if isinstance(usage, dict) else None
+                if isinstance(value, int):
+                    item["log_bytes"] += value
+            return list(items.values())
+
+    def usage_owner_ids(self) -> set[str]:
+        """Include artifact-only owners even after their last run disappears."""
+        with self._lock:
+            return {owner for owner in self._owners.values() if owner} | set(self._user_bytes)
 
     # -- Durable run queue (in-memory) ------------------------------------------
     def enqueue_run(self, run_id: str, user_id: str, priority: int = 0) -> None:
@@ -1620,7 +1633,8 @@ class InMemoryStore(SandboxStore):
         *,
         user_id: str | None = None,
     ) -> int:
-        return len(self.list_usage(user_id=user_id, limit=10**9, offset=0, sort_desc=True))
+        owners = self.usage_owner_ids()
+        return int(user_id in owners) if user_id else len(owners)
 
 
 class _SQLSandboxStore(SandboxStore):
@@ -1868,6 +1882,9 @@ class SQLiteStore(_SQLSandboxStore):
             _ensure_sqlite_column("sandbox_runs", "backend_owner", "TEXT")
             _ensure_sqlite_column("sandbox_runs", "claim_owner", "TEXT")
             _ensure_sqlite_column("sandbox_runs", "claim_expires_at", "TEXT")
+            from tldw_Server_API.app.core.DB_Management.Sandbox_Usage_DB import ensure_usage_index
+
+            ensure_usage_index(con)
             _ensure_sqlite_column("sandbox_sessions", "cpu_limit", "REAL")
             _ensure_sqlite_column("sandbox_sessions", "memory_mb", "INTEGER")
             _ensure_sqlite_column("sandbox_sessions", "timeout_sec", "INTEGER")
@@ -3148,46 +3165,17 @@ class SQLiteStore(_SQLSandboxStore):
         offset: int = 0,
         sort_desc: bool = True,
     ) -> list[dict]:
-        # Aggregate in Python to avoid JSON1 dependence
+        from tldw_Server_API.app.core.DB_Management.Sandbox_Usage_DB import list_usage
+
         with self._lock, self._conn() as con:
-            # Gather artifact bytes per user
-            art: dict[str, int] = {}
-            cur = con.execute("SELECT user_id, artifact_bytes FROM sandbox_usage")
-            for row in cur.fetchall():
-                u = row["user_id"]
-                if user_id and u != user_id:
-                    continue
-                art[u] = int(row["artifact_bytes"]) if row["artifact_bytes"] is not None else 0
-            # Gather runs and log_bytes from runs table
-            cur2 = con.execute("SELECT user_id, resource_usage FROM sandbox_runs")
-            agg: dict[str, dict] = {}
-            for row in cur2.fetchall():
-                u = row["user_id"]
-                if not u:
-                    continue
-                if user_id and u != user_id:
-                    continue
-                rs = agg.setdefault(u, {"runs_count": 0, "log_bytes": 0})
-                rs["runs_count"] += 1
-                try:
-                    import json as _json
-                    ru = _json.loads(row["resource_usage"]) if row["resource_usage"] else None
-                    if ru and isinstance(ru.get("log_bytes"), int):
-                        rs["log_bytes"] += int(ru.get("log_bytes") or 0)
-                except _SANDBOX_STORE_NONCRITICAL_EXCEPTIONS:
-                    pass
-            # Build items
-            users = set(art.keys()) | set(agg.keys())
-            items: list[dict] = []
-            for u in users:
-                items.append({
-                    "user_id": u,
-                    "runs_count": int((agg.get(u) or {}).get("runs_count", 0)),
-                    "log_bytes": int((agg.get(u) or {}).get("log_bytes", 0)),
-                    "artifact_bytes": int(art.get(u, 0)),
-                })
-        items.sort(key=lambda r: r.get("user_id") or "", reverse=bool(sort_desc))
-        return items[offset: offset + limit]
+            return list_usage(con, user_id, limit, offset, sort_desc)
+
+    def usage_owner_ids(self) -> set[str]:
+        """Read the distinct owners without transferring run details."""
+        from tldw_Server_API.app.core.DB_Management.Sandbox_Usage_DB import usage_owner_ids
+
+        with self._lock, self._conn() as con:
+            return usage_owner_ids(con)
 
     # -- Durable run queue (SQLite) — delegated to DB_Management -----------------
     def enqueue_run(self, run_id: str, user_id: str, priority: int = 0) -> None:
@@ -3220,7 +3208,10 @@ class SQLiteStore(_SQLSandboxStore):
         *,
         user_id: str | None = None,
     ) -> int:
-        return len(self.list_usage(user_id=user_id, limit=10**9, offset=0, sort_desc=True))
+        from tldw_Server_API.app.core.DB_Management.Sandbox_Usage_DB import count_usage
+
+        with self._lock, self._conn() as con:
+            return count_usage(con, user_id)
 
 
 class PostgresStore(_SQLSandboxStore):
@@ -3437,6 +3428,9 @@ class PostgresStore(_SQLSandboxStore):
             _ensure_column("sandbox_runs", "backend_owner", "TEXT")
             _ensure_column("sandbox_runs", "claim_owner", "TEXT")
             _ensure_column("sandbox_runs", "claim_expires_at", "TEXT")
+            from tldw_Server_API.app.core.DB_Management.Sandbox_Usage_DB import ensure_usage_index
+
+            ensure_usage_index(cur)
             _ensure_column("sandbox_sessions", "cpu_limit", "DOUBLE PRECISION")
             _ensure_column("sandbox_sessions", "memory_mb", "INTEGER")
             _ensure_column("sandbox_sessions", "timeout_sec", "INTEGER")
@@ -4715,39 +4709,17 @@ class PostgresStore(_SQLSandboxStore):
         offset: int = 0,
         sort_desc: bool = True,
     ) -> list[dict]:
-        with self._lock, self._conn() as con, con.cursor() as cur:
-            cur.execute("SELECT user_id, artifact_bytes FROM sandbox_usage")
-            usage_rows = {r.get("user_id"): int(r.get("artifact_bytes") or 0) for r in (cur.fetchall() or [])}
-            cur.execute("SELECT user_id, resource_usage FROM sandbox_runs")
-            agg: dict[str, dict] = {}
-            for row in cur.fetchall() or []:
-                u = row.get("user_id")
-                if not u:
-                    continue
-                if user_id and u != user_id:
-                    continue
-                rs = agg.setdefault(u, {"runs_count": 0, "log_bytes": 0})
-                rs["runs_count"] += 1
-                try:
-                    ru = row.get("resource_usage")
-                    if isinstance(ru, str):
-                        ru = json.loads(ru)
-                    if ru and isinstance(ru.get("log_bytes"), int):
-                        rs["log_bytes"] += int(ru.get("log_bytes") or 0)
-                except _SANDBOX_STORE_NONCRITICAL_EXCEPTIONS:
-                    pass
-            users = set(usage_rows.keys()) | set(agg.keys())
-            items: list[dict] = []
-            for u in sorted(users, reverse=bool(sort_desc)):
-                if user_id and u != user_id:
-                    continue
-                items.append({
-                    "user_id": u,
-                    "runs_count": int((agg.get(u) or {}).get("runs_count", 0)),
-                    "log_bytes": int((agg.get(u) or {}).get("log_bytes", 0)),
-                    "artifact_bytes": int(usage_rows.get(u, 0)),
-                })
-            return items[offset: offset + limit]
+        from tldw_Server_API.app.core.DB_Management.Sandbox_Usage_DB import list_usage
+
+        with self._lock, self._conn() as con:
+            return list_usage(con, user_id, limit, offset, sort_desc)
+
+    def usage_owner_ids(self) -> set[str]:
+        """Read the distinct owners without transferring run details."""
+        from tldw_Server_API.app.core.DB_Management.Sandbox_Usage_DB import usage_owner_ids
+
+        with self._lock, self._conn() as con:
+            return usage_owner_ids(con)
 
     # -- Durable run queue (Postgres) — delegated to DB_Management ----------------
     def enqueue_run(self, run_id: str, user_id: str, priority: int = 0) -> None:
@@ -4780,7 +4752,10 @@ class PostgresStore(_SQLSandboxStore):
         *,
         user_id: str | None = None,
     ) -> int:
-        return len(self.list_usage(user_id=user_id, limit=10**9, offset=0, sort_desc=True))
+        from tldw_Server_API.app.core.DB_Management.Sandbox_Usage_DB import count_usage
+
+        with self._lock, self._conn() as con:
+            return count_usage(con, user_id)
 
 
 def _resolve_pg_dsn() -> str | None:
