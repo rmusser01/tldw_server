@@ -113,6 +113,9 @@ def _verify_webhook_cert_pins(
     except (ValueError, AttributeError, TypeError):
         ctx.minimum_version = ssl.TLSVersion.TLSv1_2
 
+    if not addresses:
+        raise ValueError("Webhook hostname could not be resolved")
+
     connect_deadline = time.monotonic() + pin_timeout()
     try:
         sock = http_client._first_connected(

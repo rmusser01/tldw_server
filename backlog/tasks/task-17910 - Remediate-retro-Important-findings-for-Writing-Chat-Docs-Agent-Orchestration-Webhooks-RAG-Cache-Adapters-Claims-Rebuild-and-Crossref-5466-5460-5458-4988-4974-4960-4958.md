@@ -36,6 +36,7 @@ Domain-batched remediation of live Important findings from retroactive /requesti
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Pre-push review (8fb1f76f) 5 Important + 1 Minor findings addressed & re-verified: 103 passed, 27 skipped (PG/live), 0 failed; ruff 12 files 0 new; mypy 10 files 0 new; static_lint_suite 117/117; zero hits in function_size and endpoint_monkeypatch ratchets.
+Neon review fixes: backed dispatch_run cancel-before-bind test with real OrchestrationDB in tmp_path (clears tautology_suspect=2), added reserve_manager_media_generation(manager) in media_vector_publication.py and wired rag_cache._delete_chroma_media_vectors_fenced to reserve from manager.media_publication_database() (+in-memory test), offloaded _validate_analysis_overrides via asyncio.to_thread in writing_manuscripts.py async routes, moved env_flag_enabled import above _ORIGINAL_PROVIDER_CREDENTIAL_RUNTIME in chat_documents.py, used Mapping and clarified best-effort comment in chromadb_adapter.py, guarded empty addresses in _verify_webhook_cert_pins. Verified 7 passed, guard=0, ruff=0, TQT=None.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

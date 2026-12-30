@@ -40,18 +40,17 @@ def _delete_chroma_media_vectors_fenced(
     media_id: int,
 ) -> bool:
     """Fence native Chroma media deletion through ADR-123 media_vector_publication."""
-    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
     from tldw_Server_API.app.core.DB_Management.media_vector_publication import (
         replace_media_vectors,
-        reserve_media_generation,
+        reserve_manager_media_generation,
     )
 
+    _ = user_id
     manager = getattr(adapter, "manager", None)
     if manager is None or not hasattr(manager, "media_publication_database"):
         return False
 
-    cfg = {"USER_DB_BASE_DIR": str(DatabasePaths.get_user_db_base_dir())}
-    generation = reserve_media_generation(user_id, cfg)
+    generation = reserve_manager_media_generation(manager)
     replace_media_vectors(
         manager,
         media_id,

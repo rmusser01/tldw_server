@@ -326,9 +326,14 @@ def test_chroma_and_pgvector_and_rag_cache_delete_hardening(
         "tldw_Server_API.app.core.DB_Management.db_path_utils.DatabasePaths.get_user_db_base_dir",
         lambda: tmp_path,
     )
+    from tldw_Server_API.app.core.DB_Management.media_vector_publication import (
+        _initialize,
+        reserve_manager_media_generation as real_reserve_manager_media_generation,
+    )
+
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.DB_Management.media_vector_publication.reserve_media_generation",
-        lambda _uid, _cfg: 99,
+        "tldw_Server_API.app.core.DB_Management.media_vector_publication.reserve_manager_media_generation",
+        lambda _mgr: 99,
     )
     monkeypatch.setattr(
         "tldw_Server_API.app.core.DB_Management.media_vector_publication.replace_media_vectors",
@@ -341,50 +346,45 @@ def test_chroma_and_pgvector_and_rag_cache_delete_hardening(
     asyncio.run(rag_cache.delete_media_vectors(cast(Any, SimpleNamespace(id="u_indexed")), media_id=88))
     assert fenced_calls == [(88, 99, [])]
 
+    # 5. reserve_manager_media_generation uses the manager's own publication DB (e.g. in-memory) without touching disk.
+    import sqlite3
+
+    mem_conn = sqlite3.connect(":memory:")
+    try:
+        _initialize(mem_conn)
+        mem_conn.execute("UPDATE sequence SET value = 5 WHERE id = 1")
+        mem_conn.commit()
+
+        @contextmanager
+        def _mem_pub_db():
+            yield mem_conn
+
+        mem_mgr = SimpleNamespace(media_publication_database=_mem_pub_db)
+        assert real_reserve_manager_media_generation(mem_mgr) == 6
+        assert real_reserve_manager_media_generation(mem_mgr) == 7
+    finally:
+        mem_conn.close()
+
 
 # --- #5458: agent_orchestration.dispatch_run passes run.session_id on failed dispatch before bind ---
 
 
 def test_agent_orchestration_dispatch_cancel_before_bind_passes_none_session_id(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
-    recorded_finish: list[tuple[int, str | None, bool]] = []
-    closed_sessions: list[str] = []
+    from tldw_Server_API.app.core.DB_Management.Orchestration_DB import OrchestrationDB
 
-    task_obj = SimpleNamespace(
-        id=10,
-        project_id=1,
-        dependency_id=None,
-        reviewer_agent_type=None,
-        review_count=0,
-        status="pending",
-    )
-    unbound_run = SimpleNamespace(id=55, agent_type="codex", session_id=None)
+    db = OrchestrationDB(user_id=1, db_dir=tmp_path)
+    project = db.create_project("demo")
+    task = db.create_task(project.id, "Cancel before bind", agent_type="codex")
 
-    class _FakeDB:
-        def get_task(self, _tid: int) -> Any:
-            return task_obj
+    def _cancel_on_bind(_rid: int, _sid: str) -> Any:
+        raise asyncio.CancelledError()
 
-        def check_dependency_ready(self, _tid: int) -> bool:
-            return True
+    monkeypatch.setattr(db, "update_run_session_id", _cancel_on_bind)
 
-        def has_running_run(self, _tid: int) -> bool:
-            return False
-
-        def get_project(self, _pid: int) -> Any:
-            return None
-
-        def begin_dispatch(self, *_a: Any, **_kw: Any) -> tuple[Any, Any]:
-            return task_obj, unbound_run
-
-        def update_run_session_id(self, _rid: int, _sid: str) -> Any:
-            raise asyncio.CancelledError()
-
-        def finish_dispatch(self, run_id: int, *, error: str | None = None, discard_unbound: bool = False) -> Any:
-            recorded_finish.append((run_id, error, discard_unbound))
-            return task_obj
-
-    class _FakeStore:
+    class _RunnerSessionStore:
         async def check_session_quota(self, _uid: int) -> None:
             return None
 
@@ -394,33 +394,40 @@ def test_agent_orchestration_dispatch_cancel_before_bind_passes_none_session_id(
         async def close_session(self, _sid: str) -> None:
             return None
 
-    class _FakeClient:
+    class _RecordingRunnerClient:
+        def __init__(self) -> None:
+            self.closed_sessions: list[str] = []
+
         async def create_session(self, *_a: Any, **_kw: Any) -> str:
             return "sess-created-but-unbound"
 
         async def close_session(self, session_id: str) -> None:
-            closed_sessions.append(session_id)
+            self.closed_sessions.append(session_id)
 
+    runner_client = _RecordingRunnerClient()
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db",
-        lambda _uid: _FakeDB(),
+        lambda _uid: db,
     )
     monkeypatch.setattr(
         "tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store",
-        lambda: asyncio.sleep(0, result=_FakeStore()),
+        lambda: asyncio.sleep(0, result=_RunnerSessionStore()),
     )
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Agent_Client_Protocol.runner_client.get_runner_client",
-        lambda: asyncio.sleep(0, result=_FakeClient()),
+        lambda: asyncio.sleep(0, result=runner_client),
     )
 
     payload = agent_orchestration.RunDispatchRequest(agent_type="codex")
     user = SimpleNamespace(id=1, username="tester")
     with pytest.raises(asyncio.CancelledError):
-        asyncio.run(agent_orchestration.dispatch_run(10, payload, user=cast(Any, user), canonical_db=cast(Any, None)))
+        asyncio.run(agent_orchestration.dispatch_run(task.id, payload, user=cast(Any, user), canonical_db=cast(Any, None)))
 
-    assert recorded_finish == [(55, agent_orchestration.SESSION_CREATE_CANCELLED, True)]
-    assert closed_sessions == ["sess-created-but-unbound"]
+    assert db.list_runs(task.id) == []
+    updated_task = db.get_task(task.id)
+    assert updated_task is not None
+    assert updated_task.status != "in_progress"
+    assert runner_client.closed_sessions == ["sess-created-but-unbound"]
 
 
 # --- #5460: DocumentGeneratorService.cancel_job propagates DB/runtime errors (route returns 500, not 404) ---

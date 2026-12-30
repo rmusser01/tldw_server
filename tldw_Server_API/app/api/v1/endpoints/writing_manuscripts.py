@@ -1,6 +1,7 @@
 """Manuscript management API endpoints (projects, parts, chapters, scenes)."""
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 from collections.abc import Sequence
@@ -2221,7 +2222,8 @@ async def review_selected_text_annotation(
             int(current_user.id),
             "writing.manuscripts.annotations.review",
         )
-        provider_override, model_override = _validate_analysis_overrides(
+        provider_override, model_override = await asyncio.to_thread(
+            _validate_analysis_overrides,
             provider=payload.provider,
             model=payload.model,
         )
@@ -2281,7 +2283,8 @@ async def review_scene_annotations(
             int(current_user.id),
             "writing.manuscripts.annotations.review",
         )
-        provider_override, model_override = _validate_analysis_overrides(
+        provider_override, model_override = await asyncio.to_thread(
+            _validate_analysis_overrides,
             provider=payload.provider,
             model=payload.model,
         )
@@ -2696,7 +2699,11 @@ async def _analyze_manuscript(
 
     try:
         await _enforce_rate_limit(rate_limiter, int(current_user.id), "writing.manuscripts.analyze")
-        provider, model = _validate_analysis_overrides(provider=payload.provider, model=payload.model)
+        provider, model = await asyncio.to_thread(
+            _validate_analysis_overrides,
+            provider=payload.provider,
+            model=payload.model,
+        )
         helper = _get_helper(db)
         context = helper.get_analysis_context(scope_type, scope_id)
         if context is None:

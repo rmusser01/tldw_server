@@ -78,6 +78,7 @@ from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import
 from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
     ProviderCredentialRuntime,
 )
+from tldw_Server_API.app.core.testing import env_flag_enabled
 
 _ORIGINAL_PROVIDER_CREDENTIAL_RUNTIME = ProviderCredentialRuntime
 
@@ -86,7 +87,6 @@ def _resolve_credential_runtime_cls() -> type[ProviderCredentialRuntime]:
     if ProviderCredentialRuntime is not _ORIGINAL_PROVIDER_CREDENTIAL_RUNTIME:
         return ProviderCredentialRuntime
     return _provider_credential_runtime_mod.ProviderCredentialRuntime
-from tldw_Server_API.app.core.testing import env_flag_enabled
 
 router = APIRouter()
 MAX_GENERATED_DOCUMENTS_OFFSET = 10_000

@@ -72,6 +72,12 @@ def reserve_media_generation(user_id, config) -> int:
         return int(db.execute("UPDATE sequence SET value=value+1 WHERE id=1 RETURNING value").fetchone()[0])
 
 
+def reserve_manager_media_generation(manager) -> int:
+    """Assign a monotonic generation from *manager*'s own publication database (persistent or in-memory)."""
+    with manager.media_publication_database() as db, db:
+        return int(db.execute("UPDATE sequence SET value=value+1 WHERE id=1 RETURNING value").fetchone()[0])
+
+
 @contextmanager
 def media_status_current(user_id, config, media_id: int, generation: int):
     """Serialize an external readiness projection with successful publication receipts."""

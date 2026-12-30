@@ -6,7 +6,7 @@ the existing ChromaDBManager functionality.
 """
 
 import asyncio
-from collections.abc import Sequence, Sized
+from collections.abc import Mapping, Sequence, Sized
 from typing import Any, Literal, Optional, TypedDict, cast
 
 from loguru import logger
@@ -244,8 +244,8 @@ class ChromaDBAdapter(VectorStoreAdapter):
             from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import _use_in_memory
 
             emb_cfg = self.config.connection_params.get("embedding_config", {})
-            chroma_settings = emb_cfg.get("chroma_client_settings", {}) if isinstance(emb_cfg, dict) else {}
-            in_memory = _use_in_memory(chroma_settings if isinstance(chroma_settings, dict) else {})
+            chroma_settings = emb_cfg.get("chroma_client_settings", {}) if isinstance(emb_cfg, Mapping) else {}
+            in_memory = _use_in_memory(dict(chroma_settings) if isinstance(chroma_settings, Mapping) else {})
             if not in_memory:
                 chroma_root = DatabasePaths.resolve_user_chroma_directory(self.config.user_id)
                 if not (chroma_root / "chroma.sqlite3").is_file():
@@ -257,7 +257,7 @@ class ChromaDBAdapter(VectorStoreAdapter):
                 collection = manager.client.get_collection(name=collection_name)
             except (KeyError, ValueError):
                 return 0
-            except Exception as exc:  # noqa: BLE001 -- Chroma NotFoundError is backend-specific; re-raise storage errors
+            except Exception as exc:  # noqa: BLE001 -- Chroma NotFoundError is backend-specific; let outer best-effort block log storage errors
                 exc_name = type(exc).__name__
                 msg = str(exc).lower()
                 if "notfound" in exc_name.lower() or "does not exist" in msg:
