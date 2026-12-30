@@ -10,6 +10,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
+import anyio
 from loguru import logger
 
 from tldw_Server_API.app.core.Agent_Client_Protocol.rpc_client import ACPResponseError, ACPTransportError
@@ -103,10 +104,11 @@ async def _run(payload: dict[str, Any], *, scheduled: bool) -> dict[str, Any]:
             try:
                 result = await runner.prompt(session_id, prompt)
             finally:
-                try:
-                    await runner.close_session(session_id)
-                except Exception:
-                    logger.warning("Failed to close temporary ACP runner session")
+                with anyio.CancelScope(shield=True):
+                    try:
+                        await runner.close_session(session_id)
+                    except Exception:
+                        logger.warning("Failed to close temporary ACP runner session")
 
         usage = result.get("usage", {}) if isinstance(result, dict) else {}
         duration_ms = int((time.monotonic() - start) * 1000)

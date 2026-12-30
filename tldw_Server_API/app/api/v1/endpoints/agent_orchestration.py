@@ -22,7 +22,10 @@ import tldw_Server_API.app.core.Agent_Orchestration.db_factory as _db_factory
 from tldw_Server_API.app.api.v1.API_Deps.acp_admission import admit_acp_sessions
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import TokenScopeGuard, User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
-from tldw_Server_API.app.core.Agent_Client_Protocol.session_capacity import SessionQuotaExceeded
+from tldw_Server_API.app.core.Agent_Client_Protocol.session_capacity import (
+    SessionAdmissionUnavailable,
+    SessionQuotaExceeded,
+)
 from tldw_Server_API.app.core.Agent_Orchestration.artifact_promotion import (
     ACPArtifactPromotionResult,
 )
@@ -1949,6 +1952,7 @@ async def _dispatch_admitted(
     client = None
     admission = None
     previous = task
+    session_registered = False
     try:
         from tldw_Server_API.app.core.Agent_Client_Protocol.runner_client import get_runner_client
 
@@ -1967,13 +1971,9 @@ async def _dispatch_admitted(
             user_id=user.id,
             session_env=session_env_param,
         )
-        try:
-            run = await _run_sync(lambda: db.update_run_session_id(run.id, session_id))
-        except (InvalidTransitionError, OrchestrationNotFoundError):
-            await _close_acp_session_safely(client, session_id, registered=False)
-            raise
 
-        # Register in session store
+        # Register in session store before binding session_id on the run so an admission
+        # refusal can still release the unbound dispatch claim cleanly.
         try:
             await store.register_session(
                 reservation_id=token,
@@ -1984,6 +1984,7 @@ async def _dispatch_admitted(
                 cwd=effective_cwd,
                 enforce_quota=True,
             )
+            session_registered = True
         except SessionQuotaExceeded as exc:
             raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, detail=exc.detail) from exc
         except HTTPException:
@@ -1995,7 +1996,7 @@ async def _dispatch_admitted(
         try:
             run = await _run_sync(lambda: db.update_run_session_id(run.id, session_id))
         except (InvalidTransitionError, OrchestrationNotFoundError):
-            await _close_acp_session_safely(client, session_id)
+            await _close_acp_session_safely(client, session_id, registered=session_registered)
             raise
 
     except asyncio.CancelledError:
@@ -2008,16 +2009,29 @@ async def _dispatch_admitted(
         except (OrchestrationNotFoundError, InvalidTransitionError):
             pass
         finally:
-            await _close_acp_session_safely(client, session_id)
+            await _close_acp_session_safely(client, session_id, registered=session_registered)
         raise
+    except SessionAdmissionUnavailable as exc:
+        try:
+            await _close_acp_session_safely(client, session_id, registered=session_registered)
+        finally:
+            if run is not None:
+                if not session_registered:
+                    await _run_sync(lambda: db.release_dispatch_claim(run.id, previous))
+                else:
+                    await _finish_failed_dispatch(db, user, run.id, session_id, SESSION_CREATE_FAILED)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
     except HTTPException as exc:
         if run is not None and exc.status_code in (status.HTTP_403_FORBIDDEN, status.HTTP_429_TOO_MANY_REQUESTS):
             try:
-                await _close_acp_session_safely(client, session_id, registered=False)
+                await _close_acp_session_safely(client, session_id, registered=session_registered)
             finally:
                 await _run_sync(lambda: db.release_dispatch_claim(run.id, previous))
         elif run is not None:
-            await _close_acp_session_safely(client, session_id)
+            await _close_acp_session_safely(client, session_id, registered=session_registered)
             await _finish_failed_dispatch(db, user, run.id, session_id, SESSION_CREATE_FAILED)
         raise
     except OrchestrationNotFoundError as exc:
@@ -2030,7 +2044,7 @@ async def _dispatch_admitted(
         raise HTTPException(status_code=status_code, detail=detail) from exc
     except Exception as exc:
         logger.exception("Failed to create ACP session")
-        await _close_acp_session_safely(client, session_id, registered=False)
+        await _close_acp_session_safely(client, session_id, registered=session_registered)
         if run is not None:
             await _finish_failed_dispatch(db, user, run.id, session_id, SESSION_CREATE_FAILED)
         raise HTTPException(

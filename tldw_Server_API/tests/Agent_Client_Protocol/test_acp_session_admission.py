@@ -406,3 +406,27 @@ async def test_lost_lease_uncancels_owner_and_preserves_external_cancellation(sy
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(owner_task, 5)
     monkeypatch.setattr(system.db, "renew_session_slots", real_renew)
+
+
+@pytest.mark.asyncio
+async def test_late_register_quota_rejection_releases_unbound_dispatch_claim(system, monkeypatch):
+    from tldw_Server_API.app.core.Agent_Client_Protocol.session_capacity import SessionQuotaExceeded
+    from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import SessionQuotaExceeded as DbQuotaExceeded
+
+    assert SessionQuotaExceeded is DbQuotaExceeded
+
+    t = system.task()
+    original_status = t.status
+
+    async def reject_register(*_args, **_kwargs):
+        raise DbQuotaExceeded({"message": "quota exceeded", "current": 1, "limit": 1})
+
+    monkeypatch.setattr(system.store, "register_session", reject_register)
+    with pytest.raises(HTTPException) as exc_info:
+        await system.dispatch(t)
+    assert exc_info.value.status_code == 429
+    refreshed = system.tasks.get_task(t.id)
+    assert refreshed is not None
+    assert refreshed.status == original_status
+    assert system.tasks.list_runs(t.id) == []
+    system.runner.close_session.assert_awaited_once_with("remote")

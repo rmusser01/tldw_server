@@ -456,7 +456,7 @@ def _ensure_config_template_unique_index(conn: sqlite3.Connection) -> None:
     )
 
 
-class SessionQuotaExceeded(Exception):
+class SessionQuotaExceeded(RuntimeError):
     """The final session slot was taken before this registration acquired its write lock."""
 
     def __init__(self, detail: dict[str, Any]) -> None:
@@ -477,6 +477,7 @@ class ACPSessionsDB:
                 )
         self._db_path = os.path.abspath(db_path)
         self._conn_local = threading.local()
+        self._open_conns: set[sqlite3.Connection] = set()
         self._initialized = False
         self._init_lock = threading.Lock()
 
@@ -492,13 +493,25 @@ class ACPSessionsDB:
             conn = open_versioned_sqlite_connection(self._db_path, "ACP sessions", _SCHEMA_VERSION)
             conn.create_function("acp_session_expired", 5, _session_expired, deterministic=True)
             self._conn_local.conn = conn
+            with self._init_lock:
+                self._open_conns.add(conn)
         self._ensure_schema()
         return conn
 
     @contextmanager
-    def _transaction(self) -> Iterator[sqlite3.Connection]:
+    def _transaction(self, *, immediate: bool = False) -> Iterator[sqlite3.Connection]:
         """Commit this operation on its own, or nest it in the caller's transaction."""
         conn = self._get_conn()
+        if immediate and not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield conn
+                conn.execute("COMMIT")
+            except BaseException:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
+            return
         conn.execute("SAVEPOINT acp_session_operation")
         try:
             yield conn
@@ -966,7 +979,7 @@ class ACPSessionsDB:
         reservation_id: str | None = None,
     ) -> dict[str, Any]:
         """Insert a new session record and return it as a dict."""
-        with self._transaction() as conn:
+        with self._transaction(immediate=bool(enforce_quota or reservation_id is not None)) as conn:
             if reservation_id is not None:
                 self._consume_session_slot(conn, user_id, reservation_id)
             elif enforce_quota:
@@ -1782,8 +1795,8 @@ class ACPSessionsDB:
         """Serialize admission across processes without holding a write lock over runner I/O."""
         if slots < 1:
             raise ValueError("A reservation needs at least one slot")
-        with self._transaction() as conn:
-            # The first statement takes SQLite's writer lock *before* counting.
+        with self._transaction(immediate=True) as conn:
+            # Acquire SQLite's writer lock up front so quota checks cannot race.
             conn.execute("DELETE FROM session_reservations WHERE expires_at <= unixepoch()")
             denied = self.check_session_quota(user_id, slots)
             if denied:
@@ -2845,8 +2858,22 @@ class ACPSessionsDB:
         """Close the thread-local connection."""
         conn: sqlite3.Connection | None = getattr(self._conn_local, "conn", None)
         if conn is not None:
+            with self._init_lock:
+                self._open_conns.discard(conn)
             try:
                 conn.close()
             except sqlite3.Error:
                 pass
             self._conn_local.conn = None
+
+    def close_all(self) -> None:
+        """Close all connections opened on this instance across worker threads."""
+        with self._init_lock:
+            conns = list(self._open_conns)
+            self._open_conns.clear()
+        for conn in conns:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+        self._conn_local.conn = None
