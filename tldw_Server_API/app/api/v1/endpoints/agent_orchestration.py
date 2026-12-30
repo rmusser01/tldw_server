@@ -88,7 +88,9 @@ async def _run_sync(fn: Any) -> Any:
     return await loop.run_in_executor(None, fn)
 
 
-async def _close_acp_session_safely(client: Any, session_id: str | None) -> None:
+async def _close_acp_session_safely(
+    client: Any, session_id: str | None, *, registered: bool = True,
+) -> None:
     """Best-effort cleanup for sessions created before orchestration failure."""
     if not session_id:
         return
@@ -101,6 +103,8 @@ async def _close_acp_session_safely(client: Any, session_id: str | None) -> None
             await result
     except Exception:
         logger.warning("Failed to close orchestration ACP session after dispatch failure")
+        return
+    if not registered:
         return
     try:
         from tldw_Server_API.app.services.admin_acp_sessions_service import get_acp_session_store
@@ -229,12 +233,13 @@ async def _finish_failed_dispatch(
 
 async def _apply_review_attempt(
     db: OrchestrationDB, task: AgentTask, approved: bool, feedback: str, reviewer: str | None,
+    *, run_id: int | None = None,
 ) -> AgentTask:
     """Commit a decision to the review generation observed by the route."""
     try:
         reviewed: AgentTask = await _run_sync(
             lambda: db.submit_review(
-                task.id, approved, feedback, reviewer=reviewer, expected_review_count=task.review_count
+                task.id, approved, feedback, reviewer=reviewer, expected_review_count=task.review_count, run_id=run_id
             )
         )
         return reviewed
@@ -472,14 +477,9 @@ def _run_failure_context(
     return None
 
 
-def _review_decision_for_run(run: Any, reviews: list[dict[str, Any]]) -> dict[str, Any] | None:
-    agent_type = getattr(run, "agent_type", None)
-    if not agent_type:
+def _review_decision_for_run(review: dict[str, Any] | None) -> dict[str, Any] | None:
+    if review is None:
         return None
-    matching = [review for review in reviews if str(review.get("reviewer") or "") == str(agent_type)]
-    if not matching:
-        return None
-    review = matching[-1]
     feedback = _coerce_preview_text(review.get("feedback"))
     if len(feedback) > _RUN_HISTORY_PREVIEW_LIMIT:
         feedback = f"{feedback[:_RUN_HISTORY_PREVIEW_LIMIT]}..."
@@ -677,7 +677,7 @@ def _redact_task_review_payloads(reviews: list[Any]) -> list[dict[str, Any]]:
 
 async def _enrich_task_runs(
     runs: list[Any],
-    reviews: list[dict[str, Any]],
+    reviews_by_run: dict[int, dict[str, Any]],
     *,
     user_id: int,
     run_summary_mode: RunSummaryMode = _RUN_SUMMARY_MODE_FULL,
@@ -744,7 +744,7 @@ async def _enrich_task_runs(
             run=run,
             diagnostics=history.get("diagnostics", []),
         )
-        run_dict["review_decision"] = _review_decision_for_run(run, reviews)
+        run_dict["review_decision"] = _review_decision_for_run(reviews_by_run.get(run.id))
         if use_redacted_summaries:
             run_dict = _redact_run_summary_payload(run_dict)
         enriched.append(run_dict)
@@ -1826,7 +1826,7 @@ async def get_task(
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
     runs = await _run_sync(lambda: db.list_runs(task_id))
-    reviews = await _run_sync(lambda: db.list_reviews(task_id))
+    reviews, reviews_by_run = await _run_sync(lambda: db.review_history(task_id))
     d = task.to_dict()
     project = await _run_sync(lambda: db.get_project(task.project_id))
     if project and project.workspace_id:
@@ -1835,7 +1835,7 @@ async def get_task(
     d["reviews"] = _redact_task_review_payloads(reviews) if run_summary_mode == _RUN_SUMMARY_MODE_REDACTED else reviews
     d["runs"] = await _enrich_task_runs(
         runs,
-        reviews,
+        reviews_by_run,
         user_id=_user_id_int(user),
         run_summary_mode=run_summary_mode,
     )
@@ -1921,8 +1921,10 @@ async def dispatch_run(
     run = None
     client = None
     admission = None
+    previous = task
     try:
         from tldw_Server_API.app.core.Agent_Client_Protocol.runner_client import get_runner_client
+        from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import SessionQuotaExceeded
         from tldw_Server_API.app.services.admin_acp_sessions_service import get_acp_session_store
 
         # Quota check
@@ -1935,7 +1937,7 @@ async def dispatch_run(
             )
 
         admission = asyncio.create_task(
-            _run_sync(lambda: db.begin_dispatch(task_id, agent_type=payload.agent_type))
+            _run_sync(lambda: db.begin_dispatch(task_id, agent_type=payload.agent_type, expected_task=previous))
         )
         task, run = await asyncio.shield(admission)
         agent_type = run.agent_type
@@ -1948,13 +1950,7 @@ async def dispatch_run(
             user_id=user.id,
             session_env=session_env_param,
         )
-        try:
-            run = await _run_sync(lambda: db.update_run_session_id(run.id, session_id))
-        except (InvalidTransitionError, OrchestrationNotFoundError):
-            await _close_acp_session_safely(client, session_id)
-            raise
-
-        # Register in session store
+        # Keep the run provisional until the active-session slot is granted.
         try:
             await store.register_session(
                 session_id=session_id,
@@ -1962,9 +1958,20 @@ async def dispatch_run(
                 agent_type=agent_type or "custom",
                 name=f"orchestration-task-{task_id}",
                 cwd=effective_cwd,
+                enforce_quota=True,
             )
+        except SessionQuotaExceeded as exc:
+            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, detail=exc.detail) from exc
+        except HTTPException:
+            raise
         except Exception:
             logger.warning("Failed to register orchestration ACP session")
+
+        try:
+            run = await _run_sync(lambda: db.update_run_session_id(run.id, session_id))
+        except (InvalidTransitionError, OrchestrationNotFoundError):
+            await _close_acp_session_safely(client, session_id)
+            raise
 
     except asyncio.CancelledError:
         # The SQLite write may have committed while the awaiting request was cancelled.
@@ -1978,8 +1985,13 @@ async def dispatch_run(
         finally:
             await _close_acp_session_safely(client, session_id)
         raise
-    except HTTPException:
-        if run is not None:
+    except HTTPException as exc:
+        if run is not None and exc.status_code in (status.HTTP_403_FORBIDDEN, status.HTTP_429_TOO_MANY_REQUESTS):
+            try:
+                await _close_acp_session_safely(client, session_id, registered=False)
+            finally:
+                await _run_sync(lambda: db.release_dispatch_claim(run.id, previous))
+        elif run is not None:
             await _close_acp_session_safely(client, session_id)
             await _finish_failed_dispatch(db, user, run.id, session_id, SESSION_CREATE_FAILED)
         raise
@@ -2169,7 +2181,8 @@ async def dispatch_run(
             review_decision_for_promotion = review_decision
             review_run_for_promotion = review_run
             task = await _apply_review_attempt(
-                db, task, review_decision.approved, review_decision.feedback, task.reviewer_agent_type
+                db, task, review_decision.approved, review_decision.feedback, task.reviewer_agent_type,
+                run_id=review_run.id,
             )
             _record_orchestration_audit_event(
                 action="orchestration_review_decision",
