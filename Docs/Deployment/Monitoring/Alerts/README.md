@@ -7,9 +7,9 @@ How to enable
 - Ensure your Prometheus datasource UID is `prometheus` (rules reference it).
 
 Included files
-- `app-alerts.yml` - App/API alerts (HTTP 5xx ratio, high p95 latency)
-- `mcp-alerts.yml` - MCP Unified alerts (p95 latency, rate limit spikes)
-- `rag-alerts.yml` - RAG reranker alerts (LLM timeouts, exceptions, budget exhaustions)
+- `app-alerts.yml` - App/API alerts (HTTP 5xx ratio, high p95 latency, LLM cost rate)
+- `mcp-alerts.yml` - MCP Unified alerts (p95 latency, rate limit spikes, connection errors)
+- `rag-alerts.yml` - RAG alerts (LLM reranker timeouts, exceptions, budget exhaustions; cache hit ratio)
 - `rag-slo-alerts.yml` - RAG SLOs (p95 latency, faithfulness ratio, burn-rate)
 
 Notes
@@ -18,7 +18,8 @@ Notes
 - If you don’t see rules, check Grafana logs for provisioning errors.
 - Grafana starts with a rule it cannot evaluate and then raises an error or a false alarm for it. In an expression, write another step as `$A` in `math` and as `A` in `threshold`, give each `threshold` one entry under `conditions` with an `evaluator`, and use instant queries. End with a `threshold`: Grafana treats NaN, which an idle histogram or a 0/0 ratio gives, as firing.
 - The rules set `noDataState: OK`, because the app exports a counter only after its first event. They therefore stay quiet when Prometheus cannot scrape the app; alert on `up == 0` for that. When Grafana cannot query Prometheus at all, `execErrState: Error` raises a `DatasourceError` alert; without it every rule would fire under its own name.
-- The MCP metrics are only on `/api/v1/mcp/metrics/prometheus`, which needs its own scrape job; see `../Metrics_Cheatsheet.md`.
+- The MCP metrics are only on `/api/v1/mcp/metrics/prometheus`. The shipped Prometheus configurations scrape it as a second job, but besides the login the API needs `MCP_ALLOWED_IPS` with the address of Prometheus in its environment, or it answers 403; see `../Metrics_Cheatsheet.md`.
+- Each API worker process counts for itself, and a scrape reaches any one of them. With more than one (`UVICORN_WORKERS`, 4 in `docker-compose.yml`) the rates are wrong and rules can fire without a cause, most easily the LLM cost rule. Run one worker where you rely on these rules.
 
 Recommended PromQL (examples)
 - HTTP 5xx ratio (5m): `sum(rate(http_requests_total{status=~"5.."}[5m])) / sum(rate(http_requests_total[5m]))`

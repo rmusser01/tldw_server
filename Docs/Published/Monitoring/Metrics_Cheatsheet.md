@@ -90,7 +90,9 @@ Bounded label policy:
 Cardinality notes:
 - Unknown provider/model values are bucketed to `other`; raw request model IDs are intentionally not exposed on `audio_stt_*`.
 - `audio_stt_queue_wait_seconds` and `audio_stt_streaming_token_latency_seconds` are registered in the current rollout but may remain idle on deployments or code paths that do not yet compute those timings.
-- The in-memory cumulative registry also enforces `METRICS_CUMULATIVE_SERIES_MAX_PER_METRIC` as a hard cap for new label sets.
+- `METRICS_CUMULATIVE_SERIES_MAX_PER_METRIC` defaults to 10,000 label sets per metric. For gauges, the first admitted series retain their current values until registry reset. At capacity, new label sets are dropped and existing ones continue to update. A nonpositive setting removes the cap.
+- Prometheus and OpenTelemetry export current gauges even after their samples leave the rolling history. History and statistics still use only retained samples.
+- Histogram instruments supply their declared boundaries and units to OpenTelemetry. An explicit aggregation view on an externally configured provider can override the suggested boundaries. Prometheus bucket counts are cumulative and SDK readers report individual bucket counts.
 - Production target from the STT PRD: total active series across `audio_stt_*` should stay below `1000` per environment.
 
 Example PromQL:
@@ -221,6 +223,7 @@ Notes:
   - Security: access is enforced via authentication and the `system.logs` permission on the AuthPrincipal; the endpoint can be safely exposed to Prometheus scrapers that authenticate with a suitably privileged principal, though restricting network exposure or using an authing proxy remains recommended for defense in depth.
   - If Prometheus client is not installed, the endpoint returns a placeholder comment.
   - Migration note: existing Prometheus scrapers must authenticate using a principal that holds the `system.logs` permission (for example, via an API key or JWT with that claim). Without this permission, the endpoint returns `403 Forbidden` and no metrics are exposed.
+  - Like every MCP route it accepts only the addresses in `MCP_ALLOWED_IPS` (default `127.0.0.1,::1`) and answers `403 Client IP not allowed` to others, also to a Prometheus container. Set it in the API's environment to the loopback addresses plus the address of Prometheus, for example `MCP_ALLOWED_IPS=127.0.0.1,::1,172.18.0.9`; a container keeps its address only if you give it a fixed one (`ipv4_address`). The API then refuses to start without its own `MCP_JWT_SECRET` and `MCP_API_KEY_SALT` (at least 32 characters each); the app container generates them on its first run. Avoid the whole Docker subnet: clients that come through a published port or a reverse proxy can have an address in it, so they would all pass. MCP tools and metrics still need a login, but the MCP status, health and catalog routes do not. Behind a proxy set `MCP_TRUST_X_FORWARDED=true` and `MCP_TRUSTED_PROXY_IPS`, so that the API checks the client's own address.
 
 ## Grafana Provisioning
 
@@ -266,6 +269,8 @@ Note: If your Prometheus datasource UID is not `prometheus`, update dashboards v
 Copy alert rules to a mounted path, e.g., `/etc/grafana/provisioning/alerting`:
 - `Docs/Deployment/Monitoring/Alerts/app-alerts.yml`
 - `Docs/Deployment/Monitoring/Alerts/mcp-alerts.yml`
+- `Docs/Deployment/Monitoring/Alerts/rag-alerts.yml`
+- `Docs/Deployment/Monitoring/Alerts/rag-slo-alerts.yml`
 
 Grafana auto-discovers `.yml` rules under the alerting directory on startup.
 

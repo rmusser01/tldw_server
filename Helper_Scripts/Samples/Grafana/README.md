@@ -5,10 +5,11 @@ This folder contains provisioning examples for Grafana so it can auto-load a Pro
 - Provisioning files:
   - `provisioning/datasources/prometheus.yml`
   - `provisioning/dashboards/dashboards.yml`
+- Alert rules: `Docs/Deployment/Monitoring/Alerts`, see its `README.md`. Mount that folder at `/etc/grafana/provisioning/alerting`.
 
 Dashboards to load (copy your dashboard JSON exports into `/var/lib/grafana/dashboards` in your Grafana container/host):
 - Keep dashboard JSONs in a mounted folder (for example `Docs/Deployment/Monitoring`), then update `provisioning/dashboards/dashboards.yml` to point at that path.
-- This repo provides provisioning scaffolding and alert examples; dashboard JSON payloads are environment-specific and should be generated/exported from your Grafana setup.
+- This repo provides provisioning scaffolding; dashboard JSON payloads are environment-specific and should be generated/exported from your Grafana setup.
 
 Docker Compose snippet:
 
@@ -24,6 +25,7 @@ services:
     volumes:
       - ./Helper_Scripts/Samples/Grafana/provisioning/datasources:/etc/grafana/provisioning/datasources
       - ./Helper_Scripts/Samples/Grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards
+      - ./Docs/Deployment/Monitoring/Alerts:/etc/grafana/provisioning/alerting
       - ./Docs/Deployment/Monitoring:/var/lib/grafana/dashboards
 ```
 
