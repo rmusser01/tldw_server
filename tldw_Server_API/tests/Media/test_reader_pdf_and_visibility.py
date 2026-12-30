@@ -50,13 +50,35 @@ def stored_pdf(reader, tmp_path, monkeypatch):
     monkeypatch.setattr(Storage, "get_storage_backend", lambda: storage)
     retrieved = []
     retrieve = storage.retrieve
+    retrieve_stream = storage.retrieve_stream
+
+    class _TrackedStream:
+        def __init__(self, inner):
+            self._inner = inner
+            self.closed = False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            return await self._inner.__anext__()
+
+        async def aclose(self):
+            self.closed = True
+            await self._inner.aclose()
 
     async def keep_handle(key):
         handle = await retrieve(key)
         retrieved.append(handle)
         return handle
 
+    def keep_stream(key):
+        tracked = _TrackedStream(retrieve_stream(key))
+        retrieved.append(tracked)
+        return tracked
+
     monkeypatch.setattr(storage, "retrieve", keep_handle)
+    monkeypatch.setattr(storage, "retrieve_stream", keep_stream)
 
     def save(data):
         media_id, _, _ = db.add_media_with_keywords(

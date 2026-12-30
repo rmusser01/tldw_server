@@ -70,9 +70,11 @@ async def _read_bounded_original(storage: Any, path: str, *, limit: int) -> Bina
                 async for chunk in stream:
                     total += len(chunk)
                     if total > limit:
-                        buffer.close()
                         raise OriginalTooLarge(limit)
                     buffer.write(chunk)
+            except BaseException:
+                buffer.close()
+                raise
             finally:
                 aclose = getattr(stream, "aclose", None)
                 if callable(aclose):

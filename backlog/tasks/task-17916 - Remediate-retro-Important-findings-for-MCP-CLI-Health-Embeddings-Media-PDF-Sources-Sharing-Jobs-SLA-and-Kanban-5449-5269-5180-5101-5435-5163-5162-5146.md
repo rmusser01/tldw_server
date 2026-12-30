@@ -30,6 +30,7 @@ Remediate live retroactive code-review Important findings across 8 zero-conflict
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Neon review fixes: fixed 6 existing Media/Kanban tests for get_size/retrieve_stream and list_lists_with_counts, removed unused MagicMock (ruff F401), cleared TQT tautology_suspect with returned row/param assertions, applied default monotonic deadline in GoogleEmbeddingsAdapter.aembed and recomputed retry deadline in _post_embedding, closed BytesIO on stream exceptions in media_pdf_original, and added regression tests for Google deadlines, sharing worker_connection_scope, WorkspaceStore archived bool, shared media_sink touch_existing, and Kanban archived parent counts.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

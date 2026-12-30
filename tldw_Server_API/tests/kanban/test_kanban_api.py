@@ -510,7 +510,7 @@ def test_list_list_db_error_is_sanitized(client_with_kanban_db, monkeypatch):
     def _raise_db_error(*args, **kwargs):
         raise KanbanDBError("sqlite driver exploded while listing lists")
 
-    monkeypatch.setattr(db, "list_lists", _raise_db_error)
+    monkeypatch.setattr(db, "list_lists_with_counts", _raise_db_error)
 
     response = client.get(f"/api/v1/kanban/boards/{board['id']}/lists")
 

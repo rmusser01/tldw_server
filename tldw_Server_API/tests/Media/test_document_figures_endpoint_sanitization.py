@@ -120,6 +120,9 @@ class _FailingStorage:
     async def exists(self, _storage_path: str) -> bool:
         raise StorageError("figures storage leaked /private/tmp/document-figures-storage")
 
+    async def get_size(self, _storage_path: str) -> int:
+        raise StorageError("figures storage leaked /private/tmp/document-figures-storage")
+
 
 class _WorkingStorage:
     async def exists(self, _storage_path: str) -> bool:

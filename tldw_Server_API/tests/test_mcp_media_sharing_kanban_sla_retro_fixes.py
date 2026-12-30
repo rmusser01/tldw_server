@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-import errno
-import os
-import sqlite3
 from datetime import datetime, timezone
+import errno
 from io import BytesIO
+import os
 from pathlib import Path
+import sqlite3
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -138,6 +138,63 @@ async def test_google_embeddings_aembed_rejects_none_input() -> None:
     with pytest.raises(EmbeddingsUpstreamError) as exc_info:
         await adapter.aembed({"input": None, "api_key": "k"})
     assert exc_info.value.status_code == 400
+
+    # single=True with size > 1 still steps by 1.
+    reqs = list(
+        GoogleEmbeddingsAdapter._requests(
+            ["a", "b", "c"], model_resource="models/text-embedding-004", size=50, single=True
+        )
+    )
+    assert len(reqs) == 3 and all(method == "embedContent" and expected == 1 for method, _p, expected in reqs)
+
+
+@pytest.mark.asyncio
+async def test_google_embeddings_aembed_and_embed_enforce_monotonic_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tldw_Server_API.app.core.LLM_Calls.providers import google_embeddings_adapter as ga
+    from tldw_Server_API.app.core.LLM_Calls.providers.base import EmbeddingsUpstreamError
+
+    adapter = ga.GoogleEmbeddingsAdapter()
+    clock = [100.0]
+    monkeypatch.setattr(ga.time, "monotonic", lambda: clock[0])
+    seen_timeouts: list[float] = []
+
+    async def _fake_post(req: dict[str, object], **kw: object) -> dict[str, object]:
+        seen_timeouts.append(float(req["timeout"]))  # type: ignore[arg-type]  # numeric timeout
+        clock[0] += 35.0
+        payload = kw["payload"]
+        count = len(payload["requests"])  # type: ignore[index]  # batch payload
+        return {"embeddings": [{"values": [0.1]} for _ in range(count)]}
+
+    monkeypatch.setattr(ga, "post_embeddings_json", _fake_post)
+    # Default 60s aggregate deadline when timeout is omitted: 2nd chunk gets 25s, 3rd expires.
+    with pytest.raises(EmbeddingsUpstreamError) as exc_info:
+        await adapter.aembed({"input": ["x"] * 205, "api_key": "k", "max_batch_size": 100})
+    assert exc_info.value.status_code == 504
+    assert seen_timeouts == [60.0, 25.0]
+
+    # Sync _post_embedding recomputes remaining timeout before 401 fallback retry.
+    clock[0] = 200.0
+    sync_timeouts: list[float] = []
+
+    def _fake_fetch(**kw: object) -> SimpleNamespace:
+        sync_timeouts.append(float(kw["timeout"]))  # type: ignore[arg-type]  # numeric timeout
+        clock[0] += 4.0
+        return SimpleNamespace(status_code=401 if len(sync_timeouts) == 1 else 200)
+
+    monkeypatch.setattr(ga._http_client, "fetch", _fake_fetch)
+    resp = adapter._post_embedding(
+        url="https://custom.example/v1beta/models/m:embedContent",
+        headers={"Content-Type": "application/json"},
+        payload={},
+        api_key="k",
+        allow_query_key_fallback=True,
+        timeout=10.0,
+        deadline=210.0,
+    )
+    assert resp.status_code == 200
+    assert sync_timeouts == [10.0, 6.0]
 
 
 # --- PR #5101: Original PDF imported_media/, StorageError propagation, and bounded read ---
@@ -298,6 +355,26 @@ def test_kanban_get_card_counts_respects_parent_archive_and_include_deleted() ->
     assert lists_del[0]["card_count"] == 1
     assert db.get_card_counts_for_list_ids([lst["id"]], board_id=board["id"], include_deleted=False) == {lst["id"]: 0}
 
+    # Archived parent list/board hides counts unless include_archived=True.
+    board2 = db.create_board(name="B2", client_id="c2")
+    lst2 = db.create_list(board_id=board2["id"], name="L2", client_id="c2")
+    db.create_card(list_id=lst2["id"], title="C2", client_id="c2")
+    db.archive_list(lst2["id"], archive=True)
+    assert db.get_card_counts_for_list_ids([lst2["id"]], board_id=board2["id"], include_archived=False) == {
+        lst2["id"]: 0
+    }
+    assert db.get_card_counts_for_list_ids([lst2["id"]], board_id=board2["id"], include_archived=True) == {
+        lst2["id"]: 1
+    }
+    db.archive_list(lst2["id"], archive=False)
+    db.archive_board(board2["id"], archive=True)
+    assert db.get_card_counts_for_list_ids([lst2["id"]], board_id=board2["id"], include_archived=False) == {
+        lst2["id"]: 0
+    }
+    assert db.get_card_counts_for_list_ids([lst2["id"]], board_id=board2["id"], include_archived=True) == {
+        lst2["id"]: 1
+    }
+
 
 @pytest.mark.asyncio
 async def test_real_filesystem_storage_bounded_stream_and_navigation_user_id(
@@ -354,6 +431,93 @@ def test_media_sink_filename_containing_already_exists_does_not_false_positive(
     )
     assert res == {"action": "created", "media_id": 42}
 
+    # shared=True without source_id passes touch_existing=False and raises IngestionSourceUrlOccupiedError on collision.
+    from tldw_Server_API.app.core.Ingestion_Sources.sinks.media_sink import IngestionSourceUrlOccupiedError
+
+    shared_calls: list[dict[str, object]] = []
+    shared_repo = SimpleNamespace(
+        add_media_with_keywords=lambda **kw: (shared_calls.append(kw) or (99, "u", "Media 'doc.md' already exists"))
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Ingestion_Sources.sinks.media_sink.get_media_repository",
+        lambda _db: shared_repo,
+    )
+    with pytest.raises(IngestionSourceUrlOccupiedError):
+        apply_media_change(
+            object(),
+            binding={"media_id": 99},
+            change={"relative_path": "doc.md", "text": "updated", "shared_media_binding": True},
+            policy="canonical",
+        )
+    assert shared_calls and shared_calls[0].get("touch_existing") is False
+
+
+def test_sharing_worker_scope_and_workspace_inbox_archived_bool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from contextlib import contextmanager
+
+    from tldw_Server_API.app.api.v1.endpoints import sharing as sharing_ep
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+
+    scope_entered = False
+
+    @contextmanager
+    def _worker_scope():
+        nonlocal scope_entered
+        scope_entered = True
+        yield
+
+    fake_media_db = SimpleNamespace(worker_connection_scope=_worker_scope)
+
+    @contextmanager
+    def _managed_owner_db(_uid: int):
+        yield fake_media_db
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.api.v1.API_Deps.jobs_deps.try_get_job_manager",
+        lambda: None,
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.api.v1.API_Deps.DB_Deps.managed_media_db_for_owner",
+        _managed_owner_db,
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Workspaces.job_status.list_recent_workspace_source_ingest_jobs",
+        lambda *_a, **_kw: [],
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Workspaces.status_projection.build_source_status_projection",
+        lambda **_kw: {"sources": [{"status": "ready"}]},
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Workspaces.source_preview.build_workspace_source_preview",
+        lambda **_kw: {"state": "ready", "content_available": True, "preview_mode": "excerpt", "snippets": []},
+    )
+
+    ctx = SimpleNamespace(owner_user_id=7, workspace_id="ws-1")
+    out = sharing_ep._build_recipient_source_preview(
+        context=ctx,  # type: ignore[arg-type]  # stub context
+        source={"id": "src-1", "title": "Doc"},
+        max_chars=100,
+        chunk_limit=5,
+        chunk_index=None,
+    )
+    assert scope_entered is True
+    assert out["source_id"] == "src-1"
+    assert out["state"] == "ready"
+
+    db = CharactersRAGDB(db_path=str(tmp_path / "chacha.db"), client_id="c1")
+    try:
+        ws = db.workspace_store.upsert_workspace("ws-inbox-1", "W1", description="d", archived=False)
+        entries = db.workspace_store.get_workspace_inbox_entries([ws["id"]])
+        assert len(entries) == 1
+        assert entries[0]["id"] == ws["id"]
+        assert type(entries[0]["archived"]) is bool
+        assert entries[0]["archived"] is False
+    finally:
+        db.close_connection()
+
 
 def test_jobs_sla_postgres_wraps_cursor_in_pg_transaction() -> None:
     from contextlib import contextmanager
@@ -361,13 +525,16 @@ def test_jobs_sla_postgres_wraps_cursor_in_pg_transaction() -> None:
     from tldw_Server_API.app.core.DB_Management.jobs_sla_repository import list_sla_breach_candidates
 
     events: list[str] = []
+    executed_params: list[tuple[object, ...]] = []
+    sample_row = {"id": 99, "domain": "d", "queue": "q", "job_type": "t", "status": "queued"}
 
     class _FakeCursor:
-        def execute(self, _sql: str, _params: tuple[object, ...]) -> None:
+        def execute(self, _sql: str, params: tuple[object, ...]) -> None:
             events.append("execute")
+            executed_params.append(params)
 
         def __iter__(self):
-            return iter([])
+            return iter([sample_row])
 
     class _FakeManager:
         backend = "postgres"
@@ -387,11 +554,14 @@ def test_jobs_sla_postgres_wraps_cursor_in_pg_transaction() -> None:
             yield _FakeCursor()
             events.append("cur_exit")
 
-    list_sla_breach_candidates(
+    now = datetime(2026, 1, 10, 2, 0, 0, tzinfo=timezone.utc)
+    rows = list_sla_breach_candidates(
         _FakeManager(),  # type: ignore[arg-type]  # test stub manager
-        now=datetime(2026, 1, 10, 2, 0, 0, tzinfo=timezone.utc),
+        now=now,
         domain=None,
         queue=None,
         job_type=None,
     )
+    assert rows == [sample_row]
+    assert executed_params and now in executed_params[0]
     assert events == ["tx_enter", "cur_enter", "execute", "cur_exit", "tx_exit", "close"]

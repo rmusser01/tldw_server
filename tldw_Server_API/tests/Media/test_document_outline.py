@@ -232,6 +232,7 @@ class TestDocumentOutlineEndpoint:
             "mime_type": "application/pdf",
         }
         mock_storage.exists.return_value = False
+        mock_storage.get_size.side_effect = FileNotFoundError("missing original")
 
         app.dependency_overrides[get_request_user] = lambda: mock_user
         app.dependency_overrides[get_media_db_for_user] = lambda: mock_db

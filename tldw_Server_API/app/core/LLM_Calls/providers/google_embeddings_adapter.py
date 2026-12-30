@@ -70,6 +70,7 @@ class GoogleEmbeddingsAdapter(EmbeddingsProvider):
         api_key: object,
         allow_query_key_fallback: bool,
         timeout: float,
+        deadline: float | None = None,
     ) -> Any:
         """Post once with header auth and optionally retry a custom endpoint on 401/403.
 
@@ -79,13 +80,20 @@ class GoogleEmbeddingsAdapter(EmbeddingsProvider):
         options = {"timeout": timeout, "allow_redirects": False, "retry": _http_client.RetryPolicy(attempts=1)}
         response = _http_client.fetch(method="POST", url=url, headers=headers, json=payload, **options)
         if allow_query_key_fallback and getattr(response, "status_code", None) in {401, 403}:
+            retry_timeout = timeout
+            if deadline is not None:
+                retry_timeout = deadline - time.monotonic()
+                if retry_timeout <= 0:
+                    raise TimeoutError("Google embeddings request deadline exceeded")
             response = _http_client.fetch(
                 method="POST",
                 url=url,
                 params={"key": str(api_key)},
                 headers={"Content-Type": "application/json"},
                 json=payload,
-                **options,
+                timeout=retry_timeout,
+                allow_redirects=False,
+                retry=_http_client.RetryPolicy(attempts=1),
             )
         return response
 
@@ -191,6 +199,7 @@ class GoogleEmbeddingsAdapter(EmbeddingsProvider):
                     api_key=api_key,
                     allow_query_key_fallback=allow_query_key_fallback,
                     timeout=remaining,
+                    deadline=deadline,
                 )
                 if getattr(resp, "status_code", None) in EMBEDDING_REDIRECT_STATUS_CODES:
                     raise RuntimeError("Embedding provider redirected the request")
@@ -229,14 +238,17 @@ class GoogleEmbeddingsAdapter(EmbeddingsProvider):
             raise EmbeddingsUpstreamError(400, str(exc)) from None
         base = str(request.get("base_url") or "https://generativelanguage.googleapis.com/v1beta").rstrip("/")
         raw_timeout = request.get("timeout")
+        default_timeout = float(self.capabilities().get("default_timeout_seconds", 60.0))
         deadline: float | None = None
-        if raw_timeout is not None:
+        if raw_timeout is None:
+            parsed_timeout = default_timeout
+        else:
             try:
                 parsed_timeout = float(raw_timeout)
             except (TypeError, ValueError):
-                parsed_timeout = 60.0
-            if parsed_timeout > 0:
-                deadline = time.monotonic() + parsed_timeout
+                parsed_timeout = default_timeout
+        if parsed_timeout > 0:
+            deadline = time.monotonic() + parsed_timeout
         rows: list[dict[str, Any]] = []
         for method, payload, expected in self._requests(
             texts,

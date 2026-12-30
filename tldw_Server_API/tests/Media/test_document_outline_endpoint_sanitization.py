@@ -103,6 +103,9 @@ class _FailingStorage:
     async def exists(self, _storage_path: str) -> bool:
         raise StorageError("outline storage leaked /private/tmp/document-outline-storage")
 
+    async def get_size(self, _storage_path: str) -> int:
+        raise StorageError("outline storage leaked /private/tmp/document-outline-storage")
+
 
 class _WorkingStorage:
     async def exists(self, _storage_path: str) -> bool:
