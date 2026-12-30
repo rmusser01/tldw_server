@@ -38,7 +38,7 @@ const renderPanel = (
     isFetching: false,
     demoEnabled: false,
     capsLoading: false,
-    capabilities: { hasNotes: true } as any,
+    capabilities: { hasNotes: true } as React.ComponentProps<typeof NotesListPanel>["capabilities"],
     notes: [],
     total: 0,
     page: 1,
@@ -73,7 +73,8 @@ describe("NotesListPanel stage 46 list states", () => {
   it("renders first-time empty state separately from filtered no-results state", async () => {
     renderPanel({ hasActiveFilters: false })
 
-    expect(await screen.findByText("No notes yet")).toBeInTheDocument()
+    // The first empty state loads NotesListPanelEmptyStates through React.lazy.
+    expect(await screen.findByText("No notes yet", {}, { timeout: 5000 })).toBeInTheDocument()
     expect(screen.queryByText("No notes match your filters")).not.toBeInTheDocument()
   })
 

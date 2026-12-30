@@ -218,7 +218,7 @@ def _count_row_total(row: Any) -> int:
 
 
 def _utcnow_iso() -> str:
-    return datetime.utcnow().replace(tzinfo=timezone.utc).isoformat()
+    return datetime.now(timezone.utc).isoformat()
 
 
 def _output_instant(value: object) -> datetime | None:
@@ -1781,6 +1781,7 @@ def _create_collection_content_tables(backend: DatabaseBackend) -> None:
 class CollectionsDatabase:
     """Adapter for Collections tables stored in the per-user Media DB."""
 
+    OUTPUT_PURGE_PAGE_SIZE = 250
     _bootstrapped_backend_targets: set[str] = set()
 
     def __init__(
@@ -2488,6 +2489,326 @@ class CollectionsDatabase:
             "CREATE INDEX IF NOT EXISTS idx_audiobook_settings_id ON audiobook_projects(user_id, settings_project_key, id)"
         )
 
+    @staticmethod
+    def _audio_studio_ddl_postgres() -> str:
+        """Audio Studio DDL tail, appended verbatim to the schema DDL."""
+        return """CREATE TABLE IF NOT EXISTS audio_studio_projects (
+                id BIGSERIAL PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                project_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                workflow TEXT NOT NULL,
+                status TEXT NOT NULL,
+                settings_json TEXT NOT NULL DEFAULT '{}',
+                current_revision_id TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                archived_at TEXT,
+                deleted BOOLEAN NOT NULL DEFAULT FALSE,
+                deleted_at TEXT,
+                retention_until TEXT
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_projects_user_project_id
+                ON audio_studio_projects(user_id, project_id);
+            CREATE INDEX IF NOT EXISTS idx_audio_studio_projects_user_updated
+                ON audio_studio_projects(user_id, updated_at DESC);
+
+            CREATE TABLE IF NOT EXISTS audio_studio_project_revisions (
+                id BIGSERIAL PRIMARY KEY,
+                revision_id TEXT NOT NULL,
+                project_row_id BIGINT NOT NULL,
+                user_id TEXT NOT NULL,
+                parent_revision_id TEXT,
+                mutation_kind TEXT NOT NULL,
+                resource_kind TEXT NOT NULL,
+                resource_id TEXT NOT NULL,
+                content_hash TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_revisions_user_revision_id
+                ON audio_studio_project_revisions(user_id, revision_id);
+            CREATE INDEX IF NOT EXISTS idx_audio_studio_revisions_project
+                ON audio_studio_project_revisions(project_row_id, created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS audio_studio_sections (
+                id BIGSERIAL PRIMARY KEY,
+                project_row_id BIGINT NOT NULL,
+                section_id TEXT NOT NULL,
+                workflow TEXT NOT NULL,
+                title TEXT,
+                body_text TEXT,
+                speaker_id TEXT,
+                order_index INTEGER NOT NULL,
+                settings_json TEXT NOT NULL DEFAULT '{}',
+                current_revision_id TEXT,
+                archived_at TEXT,
+                deleted BOOLEAN NOT NULL DEFAULT FALSE,
+                deleted_at TEXT
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_sections_project_section
+                ON audio_studio_sections(project_row_id, section_id);
+
+            CREATE TABLE IF NOT EXISTS audio_studio_tracks (
+                id BIGSERIAL PRIMARY KEY,
+                project_row_id BIGINT NOT NULL,
+                track_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                order_index INTEGER NOT NULL,
+                muted BOOLEAN NOT NULL DEFAULT FALSE,
+                solo BOOLEAN NOT NULL DEFAULT FALSE,
+                volume DOUBLE PRECISION NOT NULL DEFAULT 1.0,
+                settings_json TEXT NOT NULL DEFAULT '{}',
+                current_revision_id TEXT,
+                archived_at TEXT,
+                deleted BOOLEAN NOT NULL DEFAULT FALSE,
+                deleted_at TEXT
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_tracks_project_track
+                ON audio_studio_tracks(project_row_id, track_id);
+
+            CREATE TABLE IF NOT EXISTS audio_studio_clips (
+                id BIGSERIAL PRIMARY KEY,
+                project_row_id BIGINT NOT NULL,
+                clip_id TEXT NOT NULL,
+                section_id TEXT,
+                track_id TEXT NOT NULL,
+                title TEXT,
+                clip_type TEXT NOT NULL,
+                start_ms BIGINT NOT NULL DEFAULT 0,
+                duration_ms BIGINT,
+                volume DOUBLE PRECISION NOT NULL DEFAULT 1.0,
+                fade_in_ms BIGINT NOT NULL DEFAULT 0,
+                fade_out_ms BIGINT NOT NULL DEFAULT 0,
+                muted BOOLEAN NOT NULL DEFAULT FALSE,
+                artifact_id TEXT,
+                settings_json TEXT NOT NULL DEFAULT '{}',
+                current_revision_id TEXT,
+                archived_at TEXT,
+                deleted BOOLEAN NOT NULL DEFAULT FALSE,
+                deleted_at TEXT
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_clips_project_clip
+                ON audio_studio_clips(project_row_id, clip_id);
+
+            CREATE TABLE IF NOT EXISTS audio_studio_artifacts (
+                id BIGSERIAL PRIMARY KEY,
+                project_row_id BIGINT NOT NULL,
+                artifact_id TEXT NOT NULL,
+                artifact_type TEXT NOT NULL,
+                provider TEXT,
+                output_id BIGINT,
+                storage_path TEXT,
+                mime_type TEXT,
+                size_bytes BIGINT,
+                source_resource_kind TEXT,
+                source_resource_id TEXT,
+                source_revision_id TEXT,
+                content_hash TEXT NOT NULL,
+                metadata_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                archived_at TEXT,
+                deleted BOOLEAN NOT NULL DEFAULT FALSE,
+                deleted_at TEXT
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_artifacts_project_artifact
+                ON audio_studio_artifacts(project_row_id, artifact_id);
+
+            CREATE TABLE IF NOT EXISTS audio_studio_generation_jobs (
+                id BIGSERIAL PRIMARY KEY,
+                project_row_id BIGINT NOT NULL,
+                job_id TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                operation TEXT NOT NULL,
+                target_resource_kind TEXT NOT NULL,
+                target_resource_id TEXT NOT NULL,
+                target_revision_id TEXT NOT NULL,
+                idempotency_key TEXT,
+                status TEXT NOT NULL,
+                request_json TEXT NOT NULL,
+                result_json TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_generation_jobs_project_job
+                ON audio_studio_generation_jobs(project_row_id, job_id);
+            CREATE INDEX IF NOT EXISTS idx_audio_studio_generation_jobs_project_status
+                ON audio_studio_generation_jobs(project_row_id, status);
+
+            CREATE TABLE IF NOT EXISTS audio_studio_idempotency_keys (
+                namespace TEXT NOT NULL,
+                key TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                project_row_id BIGINT,
+                request_hash TEXT NOT NULL,
+                response_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (namespace, key, user_id)
+            );
+            """
+
+    @staticmethod
+    def _audio_studio_ddl_sqlite() -> str:
+        """Audio Studio DDL tail, appended verbatim to the schema DDL."""
+        return """CREATE TABLE IF NOT EXISTS audio_studio_projects (
+                id INTEGER PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                project_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                workflow TEXT NOT NULL,
+                status TEXT NOT NULL,
+                settings_json TEXT NOT NULL DEFAULT '{}',
+                current_revision_id TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                archived_at TEXT,
+                deleted INTEGER NOT NULL DEFAULT 0,
+                deleted_at TEXT,
+                retention_until TEXT
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_projects_user_project_id
+                ON audio_studio_projects(user_id, project_id);
+            CREATE INDEX IF NOT EXISTS idx_audio_studio_projects_user_updated
+                ON audio_studio_projects(user_id, updated_at DESC);
+
+            CREATE TABLE IF NOT EXISTS audio_studio_project_revisions (
+                id INTEGER PRIMARY KEY,
+                revision_id TEXT NOT NULL,
+                project_row_id INTEGER NOT NULL,
+                user_id TEXT NOT NULL,
+                parent_revision_id TEXT,
+                mutation_kind TEXT NOT NULL,
+                resource_kind TEXT NOT NULL,
+                resource_id TEXT NOT NULL,
+                content_hash TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_revisions_user_revision_id
+                ON audio_studio_project_revisions(user_id, revision_id);
+            CREATE INDEX IF NOT EXISTS idx_audio_studio_revisions_project
+                ON audio_studio_project_revisions(project_row_id, created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS audio_studio_sections (
+                id INTEGER PRIMARY KEY,
+                project_row_id INTEGER NOT NULL,
+                section_id TEXT NOT NULL,
+                workflow TEXT NOT NULL,
+                title TEXT,
+                body_text TEXT,
+                speaker_id TEXT,
+                order_index INTEGER NOT NULL,
+                settings_json TEXT NOT NULL DEFAULT '{}',
+                current_revision_id TEXT,
+                archived_at TEXT,
+                deleted INTEGER NOT NULL DEFAULT 0,
+                deleted_at TEXT
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_sections_project_section
+                ON audio_studio_sections(project_row_id, section_id);
+
+            CREATE TABLE IF NOT EXISTS audio_studio_tracks (
+                id INTEGER PRIMARY KEY,
+                project_row_id INTEGER NOT NULL,
+                track_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                order_index INTEGER NOT NULL,
+                muted INTEGER NOT NULL DEFAULT 0,
+                solo INTEGER NOT NULL DEFAULT 0,
+                volume REAL NOT NULL DEFAULT 1.0,
+                settings_json TEXT NOT NULL DEFAULT '{}',
+                current_revision_id TEXT,
+                archived_at TEXT,
+                deleted INTEGER NOT NULL DEFAULT 0,
+                deleted_at TEXT
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_tracks_project_track
+                ON audio_studio_tracks(project_row_id, track_id);
+
+            CREATE TABLE IF NOT EXISTS audio_studio_clips (
+                id INTEGER PRIMARY KEY,
+                project_row_id INTEGER NOT NULL,
+                clip_id TEXT NOT NULL,
+                section_id TEXT,
+                track_id TEXT NOT NULL,
+                title TEXT,
+                clip_type TEXT NOT NULL,
+                start_ms INTEGER NOT NULL DEFAULT 0,
+                duration_ms INTEGER,
+                volume REAL NOT NULL DEFAULT 1.0,
+                fade_in_ms INTEGER NOT NULL DEFAULT 0,
+                fade_out_ms INTEGER NOT NULL DEFAULT 0,
+                muted INTEGER NOT NULL DEFAULT 0,
+                artifact_id TEXT,
+                settings_json TEXT NOT NULL DEFAULT '{}',
+                current_revision_id TEXT,
+                archived_at TEXT,
+                deleted INTEGER NOT NULL DEFAULT 0,
+                deleted_at TEXT
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_clips_project_clip
+                ON audio_studio_clips(project_row_id, clip_id);
+
+            CREATE TABLE IF NOT EXISTS audio_studio_artifacts (
+                id INTEGER PRIMARY KEY,
+                project_row_id INTEGER NOT NULL,
+                artifact_id TEXT NOT NULL,
+                artifact_type TEXT NOT NULL,
+                provider TEXT,
+                output_id INTEGER,
+                storage_path TEXT,
+                mime_type TEXT,
+                size_bytes INTEGER,
+                source_resource_kind TEXT,
+                source_resource_id TEXT,
+                source_revision_id TEXT,
+                content_hash TEXT NOT NULL,
+                metadata_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                archived_at TEXT,
+                deleted INTEGER NOT NULL DEFAULT 0,
+                deleted_at TEXT
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_artifacts_project_artifact
+                ON audio_studio_artifacts(project_row_id, artifact_id);
+
+            CREATE TABLE IF NOT EXISTS audio_studio_generation_jobs (
+                id INTEGER PRIMARY KEY,
+                project_row_id INTEGER NOT NULL,
+                job_id TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                operation TEXT NOT NULL,
+                target_resource_kind TEXT NOT NULL,
+                target_resource_id TEXT NOT NULL,
+                target_revision_id TEXT NOT NULL,
+                idempotency_key TEXT,
+                status TEXT NOT NULL,
+                request_json TEXT NOT NULL,
+                result_json TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_generation_jobs_project_job
+                ON audio_studio_generation_jobs(project_row_id, job_id);
+            CREATE INDEX IF NOT EXISTS idx_audio_studio_generation_jobs_project_status
+                ON audio_studio_generation_jobs(project_row_id, status);
+
+            CREATE TABLE IF NOT EXISTS audio_studio_idempotency_keys (
+                namespace TEXT NOT NULL,
+                key TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                project_row_id INTEGER,
+                request_hash TEXT NOT NULL,
+                response_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (namespace, key, user_id)
+            );
+            """
+
     def _create_schema_tables(self) -> None:
         if self.backend.backend_type == BackendType.POSTGRESQL:
             ddl = """
@@ -2739,162 +3060,7 @@ class CollectionsDatabase:
                 updated_at TEXT NOT NULL
             );
 
-            CREATE TABLE IF NOT EXISTS audio_studio_projects (
-                id BIGSERIAL PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                project_id TEXT NOT NULL,
-                title TEXT NOT NULL,
-                workflow TEXT NOT NULL,
-                status TEXT NOT NULL,
-                settings_json TEXT NOT NULL DEFAULT '{}',
-                current_revision_id TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                archived_at TEXT,
-                deleted BOOLEAN NOT NULL DEFAULT FALSE,
-                deleted_at TEXT,
-                retention_until TEXT
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_projects_user_project_id
-                ON audio_studio_projects(user_id, project_id);
-            CREATE INDEX IF NOT EXISTS idx_audio_studio_projects_user_updated
-                ON audio_studio_projects(user_id, updated_at DESC);
-
-            CREATE TABLE IF NOT EXISTS audio_studio_project_revisions (
-                id BIGSERIAL PRIMARY KEY,
-                revision_id TEXT NOT NULL,
-                project_row_id BIGINT NOT NULL,
-                user_id TEXT NOT NULL,
-                parent_revision_id TEXT,
-                mutation_kind TEXT NOT NULL,
-                resource_kind TEXT NOT NULL,
-                resource_id TEXT NOT NULL,
-                content_hash TEXT NOT NULL,
-                payload_json TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_revisions_user_revision_id
-                ON audio_studio_project_revisions(user_id, revision_id);
-            CREATE INDEX IF NOT EXISTS idx_audio_studio_revisions_project
-                ON audio_studio_project_revisions(project_row_id, created_at DESC);
-
-            CREATE TABLE IF NOT EXISTS audio_studio_sections (
-                id BIGSERIAL PRIMARY KEY,
-                project_row_id BIGINT NOT NULL,
-                section_id TEXT NOT NULL,
-                workflow TEXT NOT NULL,
-                title TEXT,
-                body_text TEXT,
-                speaker_id TEXT,
-                order_index INTEGER NOT NULL,
-                settings_json TEXT NOT NULL DEFAULT '{}',
-                current_revision_id TEXT,
-                archived_at TEXT,
-                deleted BOOLEAN NOT NULL DEFAULT FALSE,
-                deleted_at TEXT
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_sections_project_section
-                ON audio_studio_sections(project_row_id, section_id);
-
-            CREATE TABLE IF NOT EXISTS audio_studio_tracks (
-                id BIGSERIAL PRIMARY KEY,
-                project_row_id BIGINT NOT NULL,
-                track_id TEXT NOT NULL,
-                name TEXT NOT NULL,
-                kind TEXT NOT NULL,
-                order_index INTEGER NOT NULL,
-                muted BOOLEAN NOT NULL DEFAULT FALSE,
-                solo BOOLEAN NOT NULL DEFAULT FALSE,
-                volume DOUBLE PRECISION NOT NULL DEFAULT 1.0,
-                settings_json TEXT NOT NULL DEFAULT '{}',
-                current_revision_id TEXT,
-                archived_at TEXT,
-                deleted BOOLEAN NOT NULL DEFAULT FALSE,
-                deleted_at TEXT
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_tracks_project_track
-                ON audio_studio_tracks(project_row_id, track_id);
-
-            CREATE TABLE IF NOT EXISTS audio_studio_clips (
-                id BIGSERIAL PRIMARY KEY,
-                project_row_id BIGINT NOT NULL,
-                clip_id TEXT NOT NULL,
-                section_id TEXT,
-                track_id TEXT NOT NULL,
-                title TEXT,
-                clip_type TEXT NOT NULL,
-                start_ms BIGINT NOT NULL DEFAULT 0,
-                duration_ms BIGINT,
-                volume DOUBLE PRECISION NOT NULL DEFAULT 1.0,
-                fade_in_ms BIGINT NOT NULL DEFAULT 0,
-                fade_out_ms BIGINT NOT NULL DEFAULT 0,
-                muted BOOLEAN NOT NULL DEFAULT FALSE,
-                artifact_id TEXT,
-                settings_json TEXT NOT NULL DEFAULT '{}',
-                current_revision_id TEXT,
-                archived_at TEXT,
-                deleted BOOLEAN NOT NULL DEFAULT FALSE,
-                deleted_at TEXT
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_clips_project_clip
-                ON audio_studio_clips(project_row_id, clip_id);
-
-            CREATE TABLE IF NOT EXISTS audio_studio_artifacts (
-                id BIGSERIAL PRIMARY KEY,
-                project_row_id BIGINT NOT NULL,
-                artifact_id TEXT NOT NULL,
-                artifact_type TEXT NOT NULL,
-                provider TEXT,
-                output_id BIGINT,
-                storage_path TEXT,
-                mime_type TEXT,
-                size_bytes BIGINT,
-                source_resource_kind TEXT,
-                source_resource_id TEXT,
-                source_revision_id TEXT,
-                content_hash TEXT NOT NULL,
-                metadata_json TEXT NOT NULL DEFAULT '{}',
-                created_at TEXT NOT NULL,
-                archived_at TEXT,
-                deleted BOOLEAN NOT NULL DEFAULT FALSE,
-                deleted_at TEXT
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_artifacts_project_artifact
-                ON audio_studio_artifacts(project_row_id, artifact_id);
-
-            CREATE TABLE IF NOT EXISTS audio_studio_generation_jobs (
-                id BIGSERIAL PRIMARY KEY,
-                project_row_id BIGINT NOT NULL,
-                job_id TEXT NOT NULL,
-                provider TEXT NOT NULL,
-                operation TEXT NOT NULL,
-                target_resource_kind TEXT NOT NULL,
-                target_resource_id TEXT NOT NULL,
-                target_revision_id TEXT NOT NULL,
-                idempotency_key TEXT,
-                status TEXT NOT NULL,
-                request_json TEXT NOT NULL,
-                result_json TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_generation_jobs_project_job
-                ON audio_studio_generation_jobs(project_row_id, job_id);
-            CREATE INDEX IF NOT EXISTS idx_audio_studio_generation_jobs_project_status
-                ON audio_studio_generation_jobs(project_row_id, status);
-
-            CREATE TABLE IF NOT EXISTS audio_studio_idempotency_keys (
-                namespace TEXT NOT NULL,
-                key TEXT NOT NULL,
-                user_id TEXT NOT NULL,
-                project_row_id BIGINT,
-                request_hash TEXT NOT NULL,
-                response_json TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                PRIMARY KEY (namespace, key, user_id)
-            );
-            """
+            """ + self._audio_studio_ddl_postgres()
         else:
             ddl = """
             CREATE TABLE IF NOT EXISTS output_templates (
@@ -3145,162 +3311,7 @@ class CollectionsDatabase:
                 updated_at TEXT NOT NULL
             );
 
-            CREATE TABLE IF NOT EXISTS audio_studio_projects (
-                id INTEGER PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                project_id TEXT NOT NULL,
-                title TEXT NOT NULL,
-                workflow TEXT NOT NULL,
-                status TEXT NOT NULL,
-                settings_json TEXT NOT NULL DEFAULT '{}',
-                current_revision_id TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                archived_at TEXT,
-                deleted INTEGER NOT NULL DEFAULT 0,
-                deleted_at TEXT,
-                retention_until TEXT
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_projects_user_project_id
-                ON audio_studio_projects(user_id, project_id);
-            CREATE INDEX IF NOT EXISTS idx_audio_studio_projects_user_updated
-                ON audio_studio_projects(user_id, updated_at DESC);
-
-            CREATE TABLE IF NOT EXISTS audio_studio_project_revisions (
-                id INTEGER PRIMARY KEY,
-                revision_id TEXT NOT NULL,
-                project_row_id INTEGER NOT NULL,
-                user_id TEXT NOT NULL,
-                parent_revision_id TEXT,
-                mutation_kind TEXT NOT NULL,
-                resource_kind TEXT NOT NULL,
-                resource_id TEXT NOT NULL,
-                content_hash TEXT NOT NULL,
-                payload_json TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_revisions_user_revision_id
-                ON audio_studio_project_revisions(user_id, revision_id);
-            CREATE INDEX IF NOT EXISTS idx_audio_studio_revisions_project
-                ON audio_studio_project_revisions(project_row_id, created_at DESC);
-
-            CREATE TABLE IF NOT EXISTS audio_studio_sections (
-                id INTEGER PRIMARY KEY,
-                project_row_id INTEGER NOT NULL,
-                section_id TEXT NOT NULL,
-                workflow TEXT NOT NULL,
-                title TEXT,
-                body_text TEXT,
-                speaker_id TEXT,
-                order_index INTEGER NOT NULL,
-                settings_json TEXT NOT NULL DEFAULT '{}',
-                current_revision_id TEXT,
-                archived_at TEXT,
-                deleted INTEGER NOT NULL DEFAULT 0,
-                deleted_at TEXT
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_sections_project_section
-                ON audio_studio_sections(project_row_id, section_id);
-
-            CREATE TABLE IF NOT EXISTS audio_studio_tracks (
-                id INTEGER PRIMARY KEY,
-                project_row_id INTEGER NOT NULL,
-                track_id TEXT NOT NULL,
-                name TEXT NOT NULL,
-                kind TEXT NOT NULL,
-                order_index INTEGER NOT NULL,
-                muted INTEGER NOT NULL DEFAULT 0,
-                solo INTEGER NOT NULL DEFAULT 0,
-                volume REAL NOT NULL DEFAULT 1.0,
-                settings_json TEXT NOT NULL DEFAULT '{}',
-                current_revision_id TEXT,
-                archived_at TEXT,
-                deleted INTEGER NOT NULL DEFAULT 0,
-                deleted_at TEXT
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_tracks_project_track
-                ON audio_studio_tracks(project_row_id, track_id);
-
-            CREATE TABLE IF NOT EXISTS audio_studio_clips (
-                id INTEGER PRIMARY KEY,
-                project_row_id INTEGER NOT NULL,
-                clip_id TEXT NOT NULL,
-                section_id TEXT,
-                track_id TEXT NOT NULL,
-                title TEXT,
-                clip_type TEXT NOT NULL,
-                start_ms INTEGER NOT NULL DEFAULT 0,
-                duration_ms INTEGER,
-                volume REAL NOT NULL DEFAULT 1.0,
-                fade_in_ms INTEGER NOT NULL DEFAULT 0,
-                fade_out_ms INTEGER NOT NULL DEFAULT 0,
-                muted INTEGER NOT NULL DEFAULT 0,
-                artifact_id TEXT,
-                settings_json TEXT NOT NULL DEFAULT '{}',
-                current_revision_id TEXT,
-                archived_at TEXT,
-                deleted INTEGER NOT NULL DEFAULT 0,
-                deleted_at TEXT
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_clips_project_clip
-                ON audio_studio_clips(project_row_id, clip_id);
-
-            CREATE TABLE IF NOT EXISTS audio_studio_artifacts (
-                id INTEGER PRIMARY KEY,
-                project_row_id INTEGER NOT NULL,
-                artifact_id TEXT NOT NULL,
-                artifact_type TEXT NOT NULL,
-                provider TEXT,
-                output_id INTEGER,
-                storage_path TEXT,
-                mime_type TEXT,
-                size_bytes INTEGER,
-                source_resource_kind TEXT,
-                source_resource_id TEXT,
-                source_revision_id TEXT,
-                content_hash TEXT NOT NULL,
-                metadata_json TEXT NOT NULL DEFAULT '{}',
-                created_at TEXT NOT NULL,
-                archived_at TEXT,
-                deleted INTEGER NOT NULL DEFAULT 0,
-                deleted_at TEXT
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_artifacts_project_artifact
-                ON audio_studio_artifacts(project_row_id, artifact_id);
-
-            CREATE TABLE IF NOT EXISTS audio_studio_generation_jobs (
-                id INTEGER PRIMARY KEY,
-                project_row_id INTEGER NOT NULL,
-                job_id TEXT NOT NULL,
-                provider TEXT NOT NULL,
-                operation TEXT NOT NULL,
-                target_resource_kind TEXT NOT NULL,
-                target_resource_id TEXT NOT NULL,
-                target_revision_id TEXT NOT NULL,
-                idempotency_key TEXT,
-                status TEXT NOT NULL,
-                request_json TEXT NOT NULL,
-                result_json TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_generation_jobs_project_job
-                ON audio_studio_generation_jobs(project_row_id, job_id);
-            CREATE INDEX IF NOT EXISTS idx_audio_studio_generation_jobs_project_status
-                ON audio_studio_generation_jobs(project_row_id, status);
-
-            CREATE TABLE IF NOT EXISTS audio_studio_idempotency_keys (
-                namespace TEXT NOT NULL,
-                key TEXT NOT NULL,
-                user_id TEXT NOT NULL,
-                project_row_id INTEGER,
-                request_hash TEXT NOT NULL,
-                response_json TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                PRIMARY KEY (namespace, key, user_id)
-            );
-            """
+            """ + self._audio_studio_ddl_sqlite()
         try:
             backend = self.backend
             if backend.backend_type == BackendType.POSTGRESQL:
@@ -6053,6 +6064,7 @@ class CollectionsDatabase:
         context_after: str | None = None,
         state: str = "active",
     ) -> HighlightRow:
+        self.get_content_item(item_id)
         now = _utcnow_iso()
         q = (
             "INSERT INTO reading_highlights (user_id, item_id, quote, start_offset, end_offset, color, note, created_at, "
@@ -9898,7 +9910,10 @@ class CollectionsDatabase:
             "INSERT INTO reminder_task_runs ("
             "task_id, user_id, scheduled_for, job_id, run_slot_utc, run_slot_key, status, error, "
             "created_at, started_at, completed_at"
-            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            ") SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? "
+            # Deleted tasks deliberately retain skipped runs. A foreign task must
+            # never reserve the (task_id, run_slot_key) slot of its real owner.
+            "WHERE NOT EXISTS (SELECT 1 FROM reminder_tasks WHERE id = ? AND user_id <> ?) "
             "ON CONFLICT(task_id, run_slot_key) DO NOTHING"
         )
         params = (
@@ -9913,6 +9928,8 @@ class CollectionsDatabase:
             now,
             started_at,
             completed_at,
+            task_id,
+            self.user_id,
         )
         self.backend.execute(q, params, connection=connection)
         return self.get_reminder_task_run_by_slot(task_id=task_id, run_slot_key=run_slot_key, connection=connection)
@@ -10715,7 +10732,7 @@ class CollectionsDatabase:
             f"AND {column} IS NOT NULL AND (substr({column}, 5, 1) <> '-' OR substr({column}, 8, 1) <> '-' "
             f"OR substr({column}, 1, 10) COLLATE {collation} <= ?)"
         )
-        page_size = 250
+        page_size = self.OUTPUT_PURGE_PAGE_SIZE
         after_id = None
         while True:
             params: tuple = (self.user_id, last_local_day)
@@ -10731,13 +10748,17 @@ class CollectionsDatabase:
                 return
             after_id = rows[-1]["id"]
 
+    def iter_due_output_paths(
+        self, *, now_iso: str, soft_deleted_grace_days: int | None = None,
+    ) -> Generator[tuple[int, str], None, None]:
+        """Stream expired retention or aged deletions in ascending owner-local ID order."""
+        for batch in self._due_output_batches(self.backend, now_iso, soft_deleted_grace_days):
+            for row in batch:
+                yield int(row["id"]), row["storage_path"]
+
     def list_due_output_paths(self, *, now_iso: str, soft_deleted_grace_days: int | None = None) -> dict[int, str]:
-        """List retained outputs due by now, or aged soft deletions when given a grace period."""
-        return {
-            int(row["id"]): row["storage_path"]
-            for batch in self._due_output_batches(self.backend, now_iso, soft_deleted_grace_days)
-            for row in batch
-        }
+        """Materialize due paths for callers requiring a mapping."""
+        return dict(self.iter_due_output_paths(now_iso=now_iso, soft_deleted_grace_days=soft_deleted_grace_days))
 
     def _delete_due_outputs(self, backend: DatabaseBackend, now: str, grace_days: int | None) -> int:
         """Delete each page only while the selected owner, status and original deadline still apply."""

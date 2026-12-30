@@ -9,7 +9,7 @@ import React from "react"
 import { useTranslation } from "react-i18next"
 
 import NotesGraphLegend from "./NotesGraphLegend"
-import { NOTES_GRAPH_EDGE_LABEL_LIMIT } from "./notes-graph-view"
+import { graphTagPositions, NOTES_GRAPH_EDGE_LABEL_LIMIT } from "./notes-graph-view"
 import type { ProvisionalNotesGraphOverlay } from "./hooks/useNotesGraphSuggestions"
 import type { NotesGraphLayout } from "./hooks/useNotesGraphWorkspace"
 import {
@@ -18,6 +18,9 @@ import {
 } from "./notes-manager-utils"
 
 cytoscape.use(dagre)
+
+// At 1.4× the graph's 10px node names render at 14 CSS pixels.
+const NODE_LABEL_ZOOM = 1.4
 
 export type NotesGraphCanvasHandle = {
   zoomIn: () => void
@@ -37,6 +40,13 @@ type NotesGraphCanvasProps = {
   onSelectNode: (nodeId: string) => void
   onSelectEdge?: (edgeId: string) => void
   onSelectProvisional?: () => void
+}
+
+// Let Cytoscape measure the entire layout before clamping the zoom floor.
+const FIT_MIN_ZOOM = 0.0001
+
+const applyZoomFloor = (cy: Core) => {
+  cy.minZoom(Math.min(0.2, cy.zoom()))
 }
 
 const layoutOptions = (layout: NotesGraphLayout) =>
@@ -129,9 +139,15 @@ const NotesGraphCanvas = React.forwardRef<
         },
         zoomOut: () => {
           const cy = cyRef.current
-          if (cy) cy.zoom(Math.max(0.2, cy.zoom() / 1.2))
+          if (cy) cy.zoom(cy.zoom() / 1.2)
         },
-        fit: () => cyRef.current?.fit(undefined, 40),
+        fit: () => {
+          const cy = cyRef.current
+          if (!cy) return
+          cy.minZoom(FIT_MIN_ZOOM)
+          cy.fit(undefined, 40)
+          applyZoomFloor(cy)
+        },
         focusNode: (nodeId) => {
           const cy = cyRef.current
           if (!cy) return
@@ -286,7 +302,7 @@ const NotesGraphCanvas = React.forwardRef<
           },
           {
             selector:
-              "node.graph-label-visible, node.graph-label-hovered, node:selected",
+              "node.graph-label-visible, node.graph-label-hovered, node.graph-label-zoomed, node:selected",
             style: { label: "data(label)" }
           },
           {
@@ -346,7 +362,9 @@ const NotesGraphCanvas = React.forwardRef<
             }
           }
         ] as cytoscape.StylesheetJson,
-        layout: layoutOptions(layout) as cytoscape.LayoutOptions,
+        layout: layout === "tags"
+          ? { name: "preset", positions: graphTagPositions(graph, drawnNodeIds), animate: false }
+          : layoutOptions(layout) as cytoscape.LayoutOptions,
         minZoom: 0.2,
         maxZoom: 2,
         wheelSensitivity: 0.2,
@@ -383,8 +401,21 @@ const NotesGraphCanvas = React.forwardRef<
         event.target.removeClass("graph-label-hovered")
       )
       syncNodeState(cy)
+      cy.minZoom(FIT_MIN_ZOOM)
       cy.fit(undefined, 40)
+      if (!compactNodeLabels) {
+        let labelsShown = false
+        const syncZoomLabels = () => {
+          const show = cy.zoom() >= NODE_LABEL_ZOOM
+          if (show === labelsShown) return
+          labelsShown = show
+          cy.nodes().toggleClass("graph-label-zoomed", show)
+        }
+        syncZoomLabels()
+        cy.on("zoom", syncZoomLabels)
+      }
       cyRef.current = cy
+      applyZoomFloor(cy)
 
       return () => {
         cy.destroy()
@@ -392,6 +423,7 @@ const NotesGraphCanvas = React.forwardRef<
       }
     }, [
       graph,
+      compactNodeLabels,
       language,
       layout,
       provisionalOverlays,
