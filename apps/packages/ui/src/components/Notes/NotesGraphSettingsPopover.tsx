@@ -11,7 +11,8 @@ const LAYOUT_OPTIONS: Array<{ value: NotesGraphLayout; defaultLabel: string }> =
   { value: "dagre", defaultLabel: "Tree" },
   { value: "circle", defaultLabel: "Circle" },
   { value: "grid", defaultLabel: "Grid" },
-  { value: "concentric", defaultLabel: "Rings" }
+  { value: "concentric", defaultLabel: "Rings" },
+  { value: "tags", defaultLabel: "By tag" }
 ]
 
 const fieldClassName = "flex flex-col gap-1 text-xs text-text-muted"

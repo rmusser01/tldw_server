@@ -160,7 +160,7 @@ async def test_max_instance_skip_requires_current_cron_lease(retained, shutdown)
     scheduler._core_scheduler = SimpleNamespace(leader_election=leadership)
     scheduler._schedule_sources = {}
     scheduler._confirmations = set()
-    schedule = SimpleNamespace(cron="* * * * *", timezone="UTC", acp_config_json=None)
+    schedule = SimpleNamespace(cron="* * * * *", timezone="UTC", acp_config_json=None, tenant_id="default")
     store = Mock()
     store.get_schedule.return_value = schedule
     scheduler._get_db = Mock(return_value=store)

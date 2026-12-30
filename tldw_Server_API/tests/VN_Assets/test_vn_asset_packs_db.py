@@ -2315,3 +2315,63 @@ def test_latest_completed_import_provenance_by_pack_ids_uses_latest_completed_ro
     assert set(provenance) == {int(pack["id"])}
     assert provenance[int(pack["id"])]["job_id"] == "newer-completed"
     assert provenance[int(pack["id"])]["trust_mode"] == "untrusted_import"
+
+
+@pytest.mark.parametrize(("size", "batches"), [(0, 0), (21, 1), (501, 2)])
+def test_matrix_batches_reads_in_creation_order(
+    chacha_db: CharactersRAGDB, size: int, batches: int
+) -> None:
+    repo = VNAssetPacksRepository.initialized(chacha_db)
+    character = chacha_db.add_character_card({"name": "Batch test"})
+    pack = repo.create_pack(owner_user_id=42, primary_character_id=character, title="Matrix")
+    specs = [{"asset_type": "background", "slot_key": f"bg.{i}", "variant_count": 1} for i in range(size)]
+    if specs:
+        specs[0].update(asset_type="depth_companion", depends_on_slot_key="bg.2")
+    statements: list[str] = []
+    conn = chacha_db.get_connection()
+    conn.set_trace_callback(statements.append)
+    try:
+        slots = repo.create_slots_for_matrix(pack_id=pack["id"], slot_specs=specs)
+    finally:
+        conn.set_trace_callback(None)
+    reads = [s for s in statements if s.lstrip().upper().startswith("SELECT") and "vn_asset_slots" in s]
+    assert len(reads) == 2 * batches
+    expected = [s["slot_key"] for s in specs[1:] + specs[:1]]
+    assert [s["slot_key"] for s in slots] == expected
+    if slots:
+        assert slots[-1]["depends_on_slot_id"] == slots[1]["id"]
+    assert repo.existing_slot_keys(pack["id"], expected + ["missing"]) == set(expected)
+
+
+@pytest.mark.parametrize("error", ["duplicate", "existing", "unresolved"])
+def test_matrix_rejection_leaves_existing_slots_intact(chacha_db: CharactersRAGDB, error: str) -> None:
+    repo = VNAssetPacksRepository.initialized(chacha_db)
+    character = chacha_db.add_character_card({"name": "Failed matrix"})
+    pack = repo.create_pack(owner_user_id=42, primary_character_id=character, title="Matrix")
+    initial = {"asset_type": "background", "slot_key": "old", "variant_count": 1}
+    original = repo.create_slots_for_matrix(pack_id=pack["id"], slot_specs=[initial])
+    new = dict(initial, slot_key="new")
+    conflict = {
+        "duplicate": new,
+        "existing": initial,
+        "unresolved": dict(initial, slot_key="child", depends_on_slot_key="missing"),
+    }[error]
+    reason = "dependent_slot_not_found" if error == "unresolved" else "slot_already_exists"
+    with pytest.raises(ValueError, match=reason):
+        repo.create_slots_for_matrix(pack_id=pack["id"], slot_specs=[new, conflict])
+    assert repo.list_slots(pack["id"]) == original
+
+
+def test_matrix_missing_readback_rolls_back_other_inserts(chacha_db: CharactersRAGDB) -> None:
+    repo = VNAssetPacksRepository.initialized(chacha_db)
+    character = chacha_db.add_character_card({"name": "Readback"})
+    pack = repo.create_pack(owner_user_id=42, primary_character_id=character, title="Matrix")
+    chacha_db.get_connection().execute(
+        """CREATE TEMP TRIGGER drop_second_slot AFTER INSERT ON vn_asset_slots
+           WHEN NEW.slot_key = 'second'
+           BEGIN DELETE FROM vn_asset_slots WHERE id = NEW.id; END"""
+    )
+    specs = [{"asset_type": "background", "slot_key": key} for key in ("first", "second")]
+    with pytest.raises(RuntimeError, match="created_slot_not_found"):
+        repo.create_slots_for_matrix(pack_id=pack["id"], slot_specs=specs)
+    assert repo.list_slots(pack["id"]) == []
