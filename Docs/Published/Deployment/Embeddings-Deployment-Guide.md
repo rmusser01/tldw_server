@@ -221,7 +221,7 @@ The embedding workers run on the CPU. On a host with an NVIDIA GPU and the NVIDI
 
 Downloaded models stay in the checkout's `models/` directory. Redis has no password, so the embeddings file publishes
 no port for it; use `docker compose ... exec redis redis-cli` to look inside. `docker-compose.yml` and
-`docker-compose.host-storage.yml` publish port 6379 themselves.
+`docker-compose.host-storage.yml` publish port 6379 themselves, on `127.0.0.1` only as well.
 
 #### Without compose
 

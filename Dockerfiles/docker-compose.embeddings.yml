@@ -44,7 +44,7 @@ services:
       start_period: 5m  # the workers wait for it; a slow first start must not count as a failure
 
   # Redis for job queues and caching. It has no password, so this file publishes no port for it. docker-compose.yml and
-  # docker-compose.host-storage.yml publish 6379 themselves.
+  # docker-compose.host-storage.yml publish 6379 on 127.0.0.1 themselves.
   redis:
     image: redis:7-alpine
     container_name: tldw-redis
