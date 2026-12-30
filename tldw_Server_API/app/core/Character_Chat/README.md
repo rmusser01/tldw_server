@@ -1,6 +1,6 @@
 # Character_Chat Core Module
 
-Last updated: 2026-06-01
+Last updated: 2026-12-14
 
 `tldw_Server_API/app/core/Character_Chat/` contains the core helpers used by Character Cards, character-backed chat sessions, world books, chat dictionaries, prompt assembly, and character-chat rate/size guardrails.
 
@@ -75,9 +75,15 @@ Key files:
 5. Provider dispatch happens outside this module through shared chat provider helpers.
 6. Non-streaming completion responses may persist user and assistant turns through the character chat helpers. Streaming responses are returned as SSE and require a follow-up persist call if the assistant text should be saved.
 
+Exemplar scoring keeps valid indexed scores and embeds the turn with only the missing exemplar IDs, once per distinct ID in candidate order. A failed fallback leaves the index hits available. Maximal marginal relevance (MMR) updates each remaining candidate’s highest similarity against the newest selection, retaining input order on ties.
+
+The `lcs` diagnostic reports the best normalized longest common subsequence across selected exemplars. After excluding approved catchphrases and stopwords, it compares the first 512 tokens on each side and divides by the longer of the two compared lengths. Empty comparisons score zero. The `ioo` and `ior` overlap metrics still use all filtered tokens.
+
 Persistence flows through `tldw_Server_API/app/core/DB_Management/ChaChaNotes_DB.py`, primarily via `CharactersRAGDB`. Important data families include `character_cards`, `character_exemplars`, `conversations`, `messages`, message metadata, conversation settings, world books, world-book entries, character/world-book attachments, chat dictionaries, dictionary entries, dictionary activity, and dictionary revisions.
 
 The history loader in `Character_Chat_Lib_facade.py` accepts provider messages and legacy `history.internal` pairs. It joins structured content blocks in list order. A block with no recognized content is preserved as JSON in place, and recognized tool arguments are serialized once.
+
+After a nonempty history import succeeds, the loader refreshes conversation metadata and schedules topic tagging once for the database owner. Empty or failed imports skip both steps. Live posts keep their normal per-message updates. The background dispatcher runs at most four workers per process and serializes work for each owner and database. Repeated requests during a pass leave one follow-up per conversation for tagging or per client filter for clustering. The normal minimum of three new messages still applies to automatic tagging.
 
 ## Character Card Import And Export
 

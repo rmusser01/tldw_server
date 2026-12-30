@@ -1098,7 +1098,7 @@ def record_stream_http_error(cst: StreamCall, he, local_signal_kind) -> None:
     )
     cst.error_payload = _public_stream_error_payload(cst, he)
     if (
-        he.status_code == _fastapi.status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+        he.status_code == _fastapi.status.HTTP_413_CONTENT_TOO_LARGE
         and local_signal_kind == "prompt_cost_guardrail"
         and isinstance(he.detail, dict)
         and he.detail.get("code") == "prompt_cost_guardrail_block"
@@ -1123,7 +1123,7 @@ def build_stream_error_response(cst: StreamCall, he, local_signal_kind) -> None:
         },
     )
     if (
-        he.status_code == _fastapi.status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+        he.status_code == _fastapi.status.HTTP_413_CONTENT_TOO_LARGE
         and local_signal_kind == "prompt_cost_guardrail"
     ):
         _mark_trusted_local_chat_signal(cst.response, "prompt_cost_guardrail")

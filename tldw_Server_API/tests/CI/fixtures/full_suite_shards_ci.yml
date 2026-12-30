@@ -1,0 +1,206 @@
+# A small copy of ci.yml's full-suite layout for test_full_suite_shards.py: two Linux jobs, a job
+# that anchors its rows for an alias job, and two release jobs sharing env and steps anchors.
+name: CI fixture
+
+on:
+  workflow_dispatch:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Lint
+        run: |
+          mkdir -p "$RESULTS_DIR"
+          echo lint
+
+  shard-coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check shard coverage
+        # Helper_Scripts/ci/shard_coverage_baseline.txt; shrink it over time.
+        run: python Helper_Scripts/ci/check_shard_coverage.py --ci-file .github/workflows/ci.yml
+
+  job-a:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          # common comment: the shared rows start here.
+          - name: common
+            paths: &common_paths >-
+              tldw_Server_API/tests/Common
+              tldw_Server_API/tests/Shared/test_one.py::TestOne
+          - name: docs-two
+            paths: >-
+              tldw_Server_API/tests/Docs              tldw_Server_API/tests/performance
+          - name: repeat-shard
+            postgres_image: pgvector/pgvector:pg18
+            paths: >-
+              tldw_Server_API/tests/Repeat
+              tldw_Server_API/tests/Repeat
+          - name: order-shard
+            paths: >-
+              tldw_Server_API/tests/Order/test_o1.py
+              tldw_Server_API/tests/Order/test_o2.py
+          - name: acp-like
+            paths: >-
+              tldw_Server_API/tests/Acp
+    env:
+      SHARD_NAME: ${{ matrix.shard.name }}
+      TEST_PATHS: ${{ matrix.shard.paths }}
+      RESULTS_DIR: results-a
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: ${{ contains(matrix.shard.paths, 'tldw_Server_API/tests/Docs') && '0' || '1' }}
+      - name: Run shard tests
+        shell: bash
+        run: |
+          mkdir -p "$RESULTS_DIR"
+          export DATABASE_URL="sqlite:///./Databases/users.db"
+          set +e
+          # TEST_PATHS is a matrix-provided list of pytest path arguments.
+          # shellcheck disable=SC2086
+          pytest -q \
+            $TEST_PATHS \
+            --junit-xml="$RESULTS_DIR/a.xml"
+          rc=$?
+          exit $rc
+
+  job-b:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          - name: common
+            paths: *common_paths
+          - name: docs-two
+            paths: >-
+              tldw_Server_API/tests/Docs tldw_Server_API/tests/performance
+          - name: repeat-shard
+            paths: >-
+              tldw_Server_API/tests/Repeat
+          - name: order-shard
+            paths: >-
+              tldw_Server_API/tests/Order/test_o2.py
+              tldw_Server_API/tests/Order/test_o1.py
+          - name: acp-like
+            paths: >-
+              tldw_Server_API/tests/Acp/test_one.py
+              tldw_Server_API/tests/Acp/test_two.py
+              tldw_Server_API/tests/Acp/test_three.py
+    env:
+      SHARD_NAME: ${{ matrix.shard.name }}
+      TEST_PATHS: ${{ matrix.shard.paths }}
+      RESULTS_DIR: results-b
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: ${{ contains(matrix.shard.paths, 'tldw_Server_API/tests/Docs') && '0' || '1' }}
+      - name: Run shard tests
+        shell: bash
+        run: |
+          mkdir -p "$RESULTS_DIR"
+          set +e
+          # TEST_PATHS is a matrix-provided list of pytest path arguments.
+          # shellcheck disable=SC2086
+          pytest -q $TEST_PATHS
+          exit $?
+
+  job-c:
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: &native_os_shards
+          - name: common
+            paths: *common_paths
+          - name: repeat-shard
+            paths: >-
+              tldw_Server_API/tests/Repeat
+          - name: acp-like
+            paths: >-
+              tldw_Server_API/tests/Acp/test_one.py
+              tldw_Server_API/tests/Acp/test_two.py
+              tldw_Server_API/tests/Acp/test_three.py
+          - name: native-only
+            paths: >-
+              tldw_Server_API/tests/Native
+    env:
+      SHARD_NAME: ${{ matrix.shard.name }}
+      TEST_PATHS: ${{ matrix.shard.paths }}
+      RESULTS_DIR: results-c
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Run OS shard tests
+        shell: bash
+        run: |
+          mkdir -p "$RESULTS_DIR"
+          # TEST_PATHS is a matrix-provided list of pytest path arguments.
+          # shellcheck disable=SC2086
+          python Helper_Scripts/ci/native_pytest.py -q $TEST_PATHS
+      - name: Run legacy-free tests
+        shell: bash
+        run: |
+          mkdir -p "$RESULTS_DIR"
+          python Helper_Scripts/ci/native_pytest.py -q tldw_Server_API/tests/LegacyFree
+
+  job-d:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: *native_os_shards
+    env:
+      SHARD_NAME: ${{ matrix.shard.name }}
+      TEST_PATHS: ${{ matrix.shard.paths }}
+      RESULTS_DIR: results-d
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Run OS shard tests
+        shell: bash
+        run: |
+          mkdir -p "$RESULTS_DIR"
+          EXTRA_PYTEST_ARGS=()
+          # TEST_PATHS is a matrix-provided list of pytest path arguments.
+          # shellcheck disable=SC2086
+          python Helper_Scripts/ci/native_pytest.py -q $TEST_PATHS "${EXTRA_PYTEST_ARGS[@]}"
+
+  job-e:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest]
+        shard: *native_os_shards
+    env: &release_os_env
+      SHARD_NAME: ${{ matrix.shard.name }}
+      TEST_PATHS: ${{ matrix.shard.paths }}
+      RESULTS_DIR: results-${{ matrix.os }}
+    steps: &release_os_steps
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Run release OS shard tests
+        shell: bash
+        run: |
+          mkdir -p "$RESULTS_DIR"
+          # TEST_PATHS is a matrix-provided list of pytest path arguments.
+          # shellcheck disable=SC2086
+          python Helper_Scripts/ci/native_pytest.py -q $TEST_PATHS
+
+  job-f:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest]
+        shard: *native_os_shards
+    env: *release_os_env
+    steps: *release_os_steps

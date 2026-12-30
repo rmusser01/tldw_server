@@ -95,14 +95,25 @@ _snapshot_lock = Lock()
 def _read_replacement_snapshot(path: Path, _identity: tuple[int, ...]) -> dict[str, str]:
     """Decode a file once per version. Only return copies to callers."""
     content = path.read_text(encoding="utf-8")
-    if content.lstrip().startswith("{"):
+    is_json_file = path.suffix.lower() == ".json"
+    if is_json_file or content.lstrip().startswith("{"):
         try:
             data = json.loads(content)
-        except json.JSONDecodeError:
-            # A literal replacement key may itself start with a brace.
+        except json.JSONDecodeError as exc:
+            if is_json_file:
+                logger.warning(
+                    "Invalid JSON in custom vocabulary file path={} error_type={}",
+                    path,
+                    type(exc).__name__,
+                )
+                return {}
+            # A literal replacement key in a non-JSON text file may itself start with a brace.
             data = None
         if isinstance(data, dict):
             return {key: str(value) for key, value in data.items() if key and value != ""}
+        if is_json_file:
+            logger.warning("Custom vocabulary JSON file must contain an object mapping path={}", path)
+            return {}
 
     items: dict[str, str] = {}
     for line in content.splitlines():
