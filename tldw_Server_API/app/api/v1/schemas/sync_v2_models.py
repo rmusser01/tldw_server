@@ -2210,14 +2210,13 @@ class SyncPushRequest(BaseModel):
         if self.last_known_cursor is not None:
             raw_cursor = self.last_known_cursor.strip()
             if raw_cursor:
-                try:
-                    parsed_cursor = int(raw_cursor)
-                except ValueError as exc:
-                    raise ValueError("last_known_cursor must be a non-negative integer cursor") from exc
-                if parsed_cursor < 0:
+                if not (raw_cursor.isascii() and raw_cursor.isdigit()):
                     raise ValueError("last_known_cursor must be a non-negative integer cursor")
+                parsed_cursor = int(raw_cursor)
                 if self.base_server_cursor is None:
                     self.base_server_cursor = parsed_cursor
+                elif self.base_server_cursor != parsed_cursor:
+                    raise ValueError("last_known_cursor conflicts with base_server_cursor")
 
         for envelope in self.envelopes:
             authority = envelope.authority

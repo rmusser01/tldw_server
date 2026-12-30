@@ -433,8 +433,9 @@ async def test_maintenance_schedulers_start_and_stop_new_workers(
     media_started.clear()
     media_exited.clear()
 
-    enabled_keys = {"INGESTION_SOURCES_SCHEDULER_ENABLED", "MEDIA_FILES_CLEANUP_ENABLED"}
-    monkeypatch.setattr(maint, "_env_enabled", lambda key: key in enabled_keys)
+    monkeypatch.setattr(maint, "_env_enabled", lambda _key: False)
+    monkeypatch.setenv("INGESTION_SOURCES_SCHEDULER_ENABLED", "true")
+    monkeypatch.setenv("MEDIA_FILES_CLEANUP_ENABLED", "true")
 
     app = FastAPI()
     inventory = WorkerInventory(app)
@@ -537,14 +538,12 @@ async def test_create_embeddings_abtest_rejects_run_immediately_without_persisti
     fake_db = MagicMock()
     fake_svc = SimpleNamespace(db=fake_db)
     monkeypatch.setattr(
-        abtest_ep._unified_evaluation_service,
-        "get_unified_evaluation_service_for_user",
+        "tldw_Server_API.app.core.Evaluations.unified_evaluation_service.get_unified_evaluation_service_for_user",
         lambda _uid: fake_svc,
     )
     audit_mock = AsyncMock()
     monkeypatch.setattr(
-        abtest_ep._audit_adapter,
-        "log_evaluation_created_async",
+        "tldw_Server_API.app.core.Evaluations.audit_adapter.log_evaluation_created_async",
         audit_mock,
     )
 
@@ -589,6 +588,7 @@ async def test_create_embeddings_abtest_rejects_run_immediately_without_persisti
 @pytest.mark.asyncio
 async def test_reprocess_media_wires_force_regenerate_embeddings(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     from fastapi import BackgroundTasks
 
@@ -607,13 +607,22 @@ async def test_reprocess_media_wires_force_regenerate_embeddings(
         "filename": "doc.txt",
         "content": "Some media body text for embedding regeneration.",
     }
-    monkeypatch.setattr(reprocess_ep, "reserve_media_generation", lambda *_a, **_kw: 99)
-    monkeypatch.setattr(reprocess_ep, "unimplemented_provider_message", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Embeddings.media_embeddings._user_embedding_config",
+        lambda: {
+            "USER_DB_BASE_DIR": str(tmp_path),
+            "embedding_provider": "openai",
+            "embedding_model": "text-embedding-3-small",
+        },
+    )
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Embeddings.provider_runtime._refuse_admin_denied_provider",
         lambda *_a, **_kw: None,
     )
-    monkeypatch.setattr(reprocess_ep._rag_cache, "invalidate_rag_caches", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.api.v1.utils.rag_cache.invalidate_rag_caches",
+        lambda *_a, **_kw: None,
+    )
 
     bg = BackgroundTasks()
     payload = ReprocessMediaRequest(
@@ -687,6 +696,19 @@ def test_batch_evaluation_computes_real_aggregate_metrics() -> None:
         assert f"{excluded}_min" not in agg
         assert f"{excluded}_max" not in agg
 
+    # Duplicate key appearing in both metrics map and top-level item_results is counted once per item.
+    dedup_agg = _compute_batch_aggregate_metrics(
+        [
+            {"status": "completed", "results": {"overall_score": 0.2, "metrics": {"overall_score": 0.8}}},
+            {"status": "completed", "results": {"overall_score": 0.4}},
+        ],
+        total_items=2,
+        successful=2,
+    )
+    assert math.isclose(dedup_agg["overall_score_mean"], 0.6, rel_tol=1e-5)
+    assert math.isclose(dedup_agg["overall_score_min"], 0.4, rel_tol=1e-5)
+    assert math.isclose(dedup_agg["overall_score_max"], 0.8, rel_tol=1e-5)
+
 
 def test_sync_v2_push_honors_last_known_cursor_when_base_server_cursor_unset() -> None:
     from tldw_Server_API.app.api.v1.endpoints.sync import push_sync_v2_envelopes
@@ -726,7 +748,7 @@ def test_sync_v2_push_honors_last_known_cursor_when_base_server_cursor_unset() -
     assert captured["base_server_cursor"] == 17
 
 
-@pytest.mark.parametrize("bad_cursor", ["-1", "not-an-int", "1.5"])
+@pytest.mark.parametrize("bad_cursor", ["-1", "+1", "1_000", "\u0661\u0662", "not-an-int", "1.5"])
 def test_sync_v2_push_rejects_invalid_last_known_cursor_via_pydantic(bad_cursor: str) -> None:
     from tldw_Server_API.app.api.v1.schemas.sync_v2_models import SyncPushRequest
 
@@ -736,6 +758,19 @@ def test_sync_v2_push_rejects_invalid_last_known_cursor_via_pydantic(bad_cursor:
             device_id="dev-1",
             base_server_cursor=None,
             last_known_cursor=bad_cursor,
+            envelopes=[],
+        )
+
+
+def test_sync_v2_push_rejects_conflicting_base_and_last_known_cursor() -> None:
+    from tldw_Server_API.app.api.v1.schemas.sync_v2_models import SyncPushRequest
+
+    with pytest.raises(ValidationError, match="conflicts with base_server_cursor"):
+        SyncPushRequest(
+            dataset_id="ds-1",
+            device_id="dev-1",
+            base_server_cursor=10,
+            last_known_cursor="17",
             envelopes=[],
         )
 

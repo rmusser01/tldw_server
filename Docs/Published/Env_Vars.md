@@ -22,7 +22,7 @@ Note: Secrets should be set via environment or `.env`. `config.txt` is supported
 - `TLDW_CONFIG_DIR`: Explicit directory containing `config.txt` and related config assets. Checked after `TLDW_CONFIG_PATH`.
 - `ENABLE_SECURITY_HEADERS`: Enable security headers middleware (defaults to `true` in all environments).
 - `UVICORN_WORKERS`: Uvicorn worker count (default `4` in `Dockerfile.prod` and `docker-compose.yml`; `2` in `docker-compose.single-user.yml` and `docker-compose.multi-user-postgres.yml`).
-- `LOG_LEVEL`: Application log level (`DEBUG|INFO|WARNING|ERROR`).
+- `LOG_LEVEL` sets the minimum level for server logs including the optional JSON sink. The process environment takes precedence over the selected dotenv file, then `[Logging] log_level` in `config.txt`. Supported levels are `TRACE`, `DEBUG`, `INFO`, `SUCCESS`, `WARNING`, `ERROR` and `CRITICAL`. Unrecognized or missing levels default to `INFO`. Restart the server after changes. Individual logger settings can further limit output.
 - `MAGIC_FILE_PATH`: Path to `magic.mgc` for `python-magic` if needed.
 
 ## ACP webhook delivery
@@ -525,6 +525,8 @@ Config file support (optional):
 - `CHAT_SAVE_DEFAULT`: Persist new chats by default (`true|false`).
 - `DEFAULT_CHAT_SAVE`: Legacy alias; same as above.
 - `CHAT_STREAM_INCLUDE_METADATA`: Include `tldw_*` IDs in chat SSE streaming chunks (`true|false`, default `true`). Set `false` for strict OpenAI streaming compatibility.
+- `STREAMING_MAX_RESPONSE_SIZE_BYTES`: Maximum buffered SSE chat streaming response size in bytes (default `10485760`, i.e., 10 MiB; takes precedence over `STREAMING_MAX_RESPONSE_SIZE_MB` and `[Chat-Module]`).
+- `STREAMING_MAX_RESPONSE_SIZE_MB`: Maximum buffered SSE chat streaming response size in MiB (default `10`; consulted when `STREAMING_MAX_RESPONSE_SIZE_BYTES` is unset).
 - `CHAT_MAX_TOOL_CALLS`: Default per-turn cap for server-side auto-executed tool calls (default `250`, clamped to `1..CHAT_MAX_TOOL_CALLS_CAP`). Can be overridden per request via `max_tool_calls`.
 - `CHAT_MAX_TOOL_CALLS_CAP`: Hard server ceiling for per-turn auto-executed tool calls, bounding both `CHAT_MAX_TOOL_CALLS` and per-request `max_tool_calls` (default `1000`, clamped to `1..10000`).
 - `PERSONA_EXEMPLAR_DEFAULT_BUDGET_TOKENS`: Default persona exemplar budget for character chat when request override is omitted (default `600`, clamped to `1..20000`).
@@ -674,6 +676,7 @@ Quick start (local dev):
 - `DEEPSEEK_SEARCH_NEED_CONTENT`: Default `need_content` boolean for DeepSeek search requests (`true|false`, default `false`). Overrides `[Search-Engines] search_engine_deepseek_need_content`; per-request `deepseek_need_content` takes precedence when provided.
 
 ## MCP Unified
+- `MCP_HUB_PACK_GIT_TIMEOUT_SECONDS` sets one deadline for cloning, detached checkout, revision lookup and required signature verification of a governance pack. Use a positive finite number of seconds. The default is 120. Timeout or cancellation stops Git before the temporary checkout is removed. Revision and signature output is limited to 64 KiB per stream.
 - `MCP_JWT_SECRET`: Secret used by the MCP server for issuing/verifying tokens.
 - `MCP_API_KEY_SALT`: Salt used for API key hashing/derivation.
 - `MCP_LOG_LEVEL`: MCP module log level (`DEBUG|INFO|WARNING|ERROR`).
@@ -885,7 +888,9 @@ Dashboards/Alerts/Annotations
   - `MONITORING_NOTIFY_MIN_SEVERITY`: Minimum severity to notify (`info|warning|critical`, default `critical`).
   - `MONITORING_NOTIFY_FILE`: JSONL file sink for notifications (default `Databases/monitoring_notifications.log`).
   - `MONITORING_NOTIFY_WEBHOOK_URL`: Optional HTTP webhook URL (best-effort, async, retries).
-  - `MONITORING_NOTIFY_EMAIL_TO`: Optional email recipient (comma not supported; one address).
+  - `MONITORING_NOTIFY_MAX_WORKERS`: Concurrent webhook and SMTP sends per process (default `1`, clamped to `1`–`32`).
+  - `MONITORING_NOTIFY_MAX_QUEUE`: Pending channel deliveries per process (default `1000`, minimum `1`). A full queue drops the newest channel delivery and logs the first and every hundredth drop. Local records are unaffected.
+  - `MONITORING_NOTIFY_EMAIL_TO`: Optional comma-separated email recipients for topic alerts.
   - `MONITORING_NOTIFY_EMAIL_FROM`: Sender email address (defaults to SMTP user if unset).
   - `MONITORING_NOTIFY_SMTP_HOST`: SMTP server host (required for email).
   - `MONITORING_NOTIFY_SMTP_PORT`: SMTP port (default `587`).

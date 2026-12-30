@@ -91,7 +91,7 @@ def provide_maintenance_scheduler_worker_specs(
         _maintenance_scheduler_spec(
             name="ingestion_sources_scheduler",
             task_name="ingestion_sources_scheduler_task",
-            env_key="INGESTION_SOURCES_SCHEDULER_ENABLED",
+            enabled_fn=_ingestion_sources_scheduler_enabled,
             starter=_start_ingestion_sources_scheduler_service,
             stopper=_stop_ingestion_sources_scheduler_service,
         ),
@@ -100,7 +100,7 @@ def provide_maintenance_scheduler_worker_specs(
             task_name="media_files_cleanup_task",
             category="maintenance",
             phase=ShutdownPhase.BACKGROUND_WORKER_SHUTDOWN,
-            enabled=_env_enabled_predicate("MEDIA_FILES_CLEANUP_ENABLED"),
+            enabled=lambda _context: _media_files_cleanup_enabled(),
             factory=lambda _context, stop_event: _run_media_files_cleanup_loop(
                 stop_event
             ),
@@ -144,22 +144,45 @@ def _maintenance_scheduler_spec(
     *,
     name: str,
     task_name: str,
-    env_key: str,
+    env_key: str | None = None,
+    enabled_fn: Callable[[], bool] | None = None,
     starter: Callable[[], Awaitable[Any | None]],
     stopper: Callable[[Any], Awaitable[None]] | None = None,
 ) -> WorkerSpec:
+    predicate: Callable[[WorkerLifecycleContext], bool]
+    if enabled_fn is not None:
+        def _predicate(_context: WorkerLifecycleContext) -> bool:
+            return enabled_fn()
+
+        predicate = _predicate
+    elif env_key is not None:
+        predicate = _env_enabled_predicate(env_key)
+    else:
+        raise ValueError("either env_key or enabled_fn is required")
     return WorkerSpec(
         name=name,
         task_name=task_name,
         category="maintenance",
         phase=ShutdownPhase.BACKGROUND_WORKER_SHUTDOWN,
-        enabled=_env_enabled_predicate(env_key),
+        enabled=predicate,
         factory=lambda _context, stop_event: run_started_task_until_stop(
             stop_event,
             starter=starter,
             stopper=stopper,
         ),
     )
+
+
+def _ingestion_sources_scheduler_enabled() -> bool:
+    from tldw_Server_API.app.core.config_sections.jobs import ingestion_sources_scheduler_enabled
+
+    return ingestion_sources_scheduler_enabled()
+
+
+def _media_files_cleanup_enabled() -> bool:
+    from tldw_Server_API.app.core.config_sections.jobs import media_files_cleanup_enabled
+
+    return media_files_cleanup_enabled()
 
 
 def _env_enabled_predicate(env_key: str) -> Callable[[WorkerLifecycleContext], bool]:
@@ -283,7 +306,7 @@ async def _start_ingestion_sources_scheduler(
     worker_inventory: WorkerInventory | None = None,
 ) -> Any | None:
     return await _start_env_gated_task(
-        env_key="INGESTION_SOURCES_SCHEDULER_ENABLED",
+        enabled_fn=_ingestion_sources_scheduler_enabled,
         disabled_message=(
             "Ingestion sources scheduler disabled "
             "(INGESTION_SOURCES_SCHEDULER_ENABLED != true)"
@@ -307,7 +330,7 @@ async def _start_media_files_cleanup_scheduler(
         return await _start_media_files_cleanup_registered(worker_inventory)
 
     return await _start_env_gated_task(
-        env_key="MEDIA_FILES_CLEANUP_ENABLED",
+        enabled_fn=_media_files_cleanup_enabled,
         disabled_message="Media files cleanup scheduler disabled (MEDIA_FILES_CLEANUP_ENABLED != true)",
         started_message="Media files cleanup scheduler started",
         failure_message="Failed to start media files cleanup scheduler: {exc}",
@@ -377,7 +400,8 @@ async def _start_jobs_prune_scheduler(
 
 async def _start_env_gated_task(
     *,
-    env_key: str,
+    env_key: str | None = None,
+    enabled_fn: Callable[[], bool] | None = None,
     disabled_message: str,
     started_message: str,
     failure_message: str,
@@ -393,7 +417,8 @@ async def _start_env_gated_task(
     """
 
     try:
-        if not _env_enabled(env_key):
+        is_enabled = enabled_fn() if enabled_fn is not None else _env_enabled(env_key or "")
+        if not is_enabled:
             logger.info(disabled_message)
             return None
         task = await starter()

@@ -559,11 +559,7 @@ async def run_audio_jobs_worker(stop_event: asyncio.Event | None = None) -> None
                         )
                     next_type = "audio_store"
                 elif jtype == "audio_store":
-                    # Terminal stage: finalize the accumulated payload directly into the completed job result.
-                    logger.debug(
-                        "Audio job {}: finalizing terminal audio_store stage (persisted in job result payload)",
-                        job["id"],
-                    )
+                    logger.debug("Audio job {}: finalizing terminal audio_store stage", job["id"])
                     next_type = None
                 else:
                     ok = False

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 from typing import Any
 
@@ -150,7 +151,7 @@ async def ingest_web_content(
             attach_chunking_plan_to_result(item, chunking_plan)
             if isinstance(content, str) and content.strip():
                 try:
-                    chunks = improved_chunking_process(content, chunk_options or {})
+                    chunks = await asyncio.to_thread(improved_chunking_process, content, chunk_options or {})
                 except Exception as exc:  # noqa: BLE001 - best-effort chunking; preserve scraped results
                     logger.warning(
                         "Web-ingest chunking failed; returning unchunked item (error_type={})",

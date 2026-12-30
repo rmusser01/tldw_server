@@ -310,3 +310,44 @@ def provider_fallback_enabled_env() -> str | None:
 def visual_state_tool_enabled() -> bool:
     value = resolve(("TLDW_VISUAL_STATE_TOOL_ENABLED",)).value
     return (value or "").strip().lower() == "true"
+
+
+def streaming_max_response_size_bytes(
+    chat_config: Mapping[str, object],
+    env: Mapping[str, str] | None = None,
+) -> int:
+    """Resolve streaming max response size in bytes.
+
+    Precedence:
+      1. ``STREAMING_MAX_RESPONSE_SIZE_BYTES`` env var
+      2. ``STREAMING_MAX_RESPONSE_SIZE_MB`` env var (converted to bytes)
+      3. ``[Chat-Module] streaming_max_response_size_bytes``
+      4. ``[Chat-Module] streaming_max_response_size_mb`` (converted to bytes)
+      5. Default 10 MiB
+    """
+    default_bytes = 10 * 1024 * 1024
+
+    def _parse_pos_int(raw: object, fallback: int) -> int:
+        try:
+            parsed = int(str(raw).strip())
+            return max(1, parsed)
+        except (TypeError, ValueError):
+            return fallback
+
+    raw_bytes = resolve(("STREAMING_MAX_RESPONSE_SIZE_BYTES",), env=env).value
+    if raw_bytes is not None and raw_bytes.strip() != "":
+        return _parse_pos_int(raw_bytes, default_bytes)
+
+    raw_env_mb = resolve(("STREAMING_MAX_RESPONSE_SIZE_MB",), env=env).value
+    if raw_env_mb is not None and raw_env_mb.strip() != "":
+        return _parse_pos_int(raw_env_mb, 10) * 1024 * 1024
+
+    cfg_bytes = chat_config.get("streaming_max_response_size_bytes")
+    if cfg_bytes is not None and str(cfg_bytes).strip() != "":
+        return _parse_pos_int(cfg_bytes, default_bytes)
+
+    cfg_mb = chat_config.get("streaming_max_response_size_mb")
+    if cfg_mb is not None and str(cfg_mb).strip() != "":
+        return _parse_pos_int(cfg_mb, 10) * 1024 * 1024
+
+    return default_bytes

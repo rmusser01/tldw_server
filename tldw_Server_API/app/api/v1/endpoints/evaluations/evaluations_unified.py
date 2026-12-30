@@ -1680,16 +1680,22 @@ def _compute_batch_aggregate_metrics(
         item_results = item.get("results")
         if not isinstance(item_results, dict):
             continue
+        item_seen: set[str] = set()
         metrics_map = item_results.get("metrics")
         if isinstance(metrics_map, dict):
             for m_name, m_val in metrics_map.items():
+                key_str = str(m_name)
+                if key_str in item_seen:
+                    continue
+                item_seen.add(key_str)
                 if isinstance(m_val, dict):
-                    _record(str(m_name), m_val.get("score"))
+                    _record(key_str, m_val.get("score"))
                 else:
-                    _record(str(m_name), m_val)
+                    _record(key_str, m_val)
         for key in known_score_keys:
-            if key not in item_results:
+            if key not in item_results or key in item_seen:
                 continue
+            item_seen.add(key)
             val = item_results[key]
             if key == "passed" and isinstance(val, bool):
                 _record(key, 1.0 if val else 0.0)
@@ -2212,18 +2218,13 @@ async def batch_evaluate(
 
         processing_time = time.time() - start_time
         successful_count = len(results) - failed_count
-
         resp_payload = BatchEvaluationResponse(
             total_items=len(request.items),
             successful=successful_count,
             failed=failed_count,
             results=results,
-            aggregate_metrics=_compute_batch_aggregate_metrics(
-                results,
-                total_items=len(request.items),
-                successful=successful_count,
-            ),
-            processing_time=processing_time
+            aggregate_metrics=_compute_batch_aggregate_metrics(results, total_items=len(request.items), successful=successful_count),
+            processing_time=processing_time,
         )
         try:
             if response is not None:
