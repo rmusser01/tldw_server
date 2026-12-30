@@ -59,10 +59,18 @@ async def team_members(
                       t.name AS team_name, t.org_id, t.is_active AS team_is_active
                FROM team_members tm JOIN teams t ON tm.team_id = t.id"""
     if team_id is not None:
-        return await _by_keys(pool, query + " WHERE tm.team_id IN ({keys})", _account_ids(pool, {team_id}))
+        return await _by_keys(
+            pool,
+            query + " WHERE tm.team_id IN ({keys}) ORDER BY tm.team_id, tm.user_id",
+            _account_ids(pool, {team_id}),
+        )
     if org_id is not None:
-        return await _by_keys(pool, query + " WHERE t.org_id IN ({keys})", _account_ids(pool, {org_id}))
-    return await pool.fetchall(query)
+        return await _by_keys(
+            pool,
+            query + " WHERE t.org_id IN ({keys}) ORDER BY tm.team_id, tm.user_id",
+            _account_ids(pool, {org_id}),
+        )
+    return await pool.fetchall(query + " ORDER BY tm.team_id, tm.user_id")
 
 
 async def assignments(pool: DatabasePool, ids: Sequence[int]) -> list[Any]:

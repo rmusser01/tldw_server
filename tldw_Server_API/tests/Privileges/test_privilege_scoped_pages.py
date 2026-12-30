@@ -17,8 +17,8 @@ from tldw_Server_API.app.core.PrivilegeMaps.db_utils import _question_marks_to_d
 from tldw_Server_API.app.core.PrivilegeMaps.introspection import DependencyMetadata, RouteMetadata
 from tldw_Server_API.app.core.PrivilegeMaps.service import PrivilegeMapService
 from tldw_Server_API.app.core.PrivilegeMaps.snapshots import PrivilegeSnapshotStore
-from tldw_Server_API.tests.Privileges.test_privilege_service_sqlite import _test_catalog
 from tldw_Server_API.tests.helpers.authnz_seed import ensure_test_user
+from tldw_Server_API.tests.Privileges.test_privilege_service_sqlite import _test_catalog
 
 pytestmark = pytest.mark.asyncio
 
@@ -208,7 +208,7 @@ async def test_snapshot_cap_preserves_summary_and_export_order(scoped_pool, monk
 @pytest.mark.parametrize("scoped_pool", ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)], indirect=True)
 async def test_unknown_identifiers_match_no_users_or_memberships(scoped_pool):
     service = _service()
-    for value in ("not-numeric", "01", str(2**31), str(2**63)):
+    for value in ("", "not-numeric", "01", str(2**31), str(2**63)):
         assert not (await service.get_self_map(user_id=value, resource=None))["items"]
         assert not (await service.get_team_summary(
             team_id=value, group_by="member", include_trends=False, since=None,
@@ -216,3 +216,18 @@ async def test_unknown_identifiers_match_no_users_or_memberships(scoped_pool):
         assert not (await service.get_org_summary(
             org_id=value, group_by="team", include_trends=False, since=None,
         ))["buckets"]
+        assert not (await service.get_org_summary(
+            org_id=value, group_by="role", include_trends=False, since=None,
+        ))["buckets"]
+
+
+async def test_user_signature_is_independent_of_membership_row_order():
+    users = [{"id": "1", "username": "alice", "roles": ["admin"], "permissions": ["p.a"], "denied_permissions": []}]
+    first = [
+        {"team_id": "2", "user_id": "1", "team_name": "Beta", "org_id": "10"},
+        {"team_id": "1", "user_id": "1", "team_name": "Alpha", "org_id": "10"},
+    ]
+    second = list(reversed(first))
+    assert PrivilegeMapService._compute_user_signature(users, first) == (
+        PrivilegeMapService._compute_user_signature(users, second)
+    )

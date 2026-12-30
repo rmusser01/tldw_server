@@ -124,11 +124,16 @@ class PrivilegeMapService:
         # Accounts arrive in ID order, with sorted effective roles and grants.
         digest = hashlib.sha256()
         for user in users:
+            perms = user["permissions"]
+            ordered_perms = sorted(perms) if isinstance(perms, (set, frozenset)) else perms
             digest.update(repr((
                 user["id"], user.get("username"), user["roles"],
-                user["permissions"], user.get("denied_permissions"),
+                ordered_perms, user.get("denied_permissions"),
             )).encode())
-        for membership in memberships:
+        for membership in sorted(
+            memberships,
+            key=lambda item: (str(item["team_id"]), str(item["user_id"])),
+        ):
             digest.update(repr((
                 membership["team_id"], membership["user_id"],
                 membership.get("team_name"), membership.get("org_id"),
@@ -190,7 +195,7 @@ class PrivilegeMapService:
         org_id: str | None = None,
     ) -> dict[str, Any]:
         users = await self._scoped_users(org_id=org_id, expand=False)
-        memberships = await self._fetch_team_memberships(org_id=org_id) if group_by == "team" else []
+        memberships = await self._fetch_team_memberships(org_id=org_id) if group_by == "team" and users else []
         users_signature = self._compute_user_signature(users, memberships)
         cache_key = self._summary_cache_key(
             scope="org",
@@ -538,7 +543,7 @@ class PrivilegeMapService:
     ) -> list[dict[str, Any]]:
         if team_id is not None:
             members = await self._fetch_team_memberships(team_id=team_id)
-        elif org_id:
+        elif org_id is not None:
             members = await self._fetch_org_memberships(org_id=org_id)
         else:
             return await self._fetch_users(expand=expand)
@@ -990,7 +995,7 @@ class PrivilegeMapService:
         routes: list[tuple[ScopeEntry, RouteMetadata, str, list[str]]] = []
         for scope in self.catalog.scopes:
             for route in self._routes_for_scope(scope):
-                tags = list(dict.fromkeys([*(scope.resource_tags or ()), *route.tags])) or [RESOURCE_FALLBACK]
+                tags = list(dict.fromkeys([*(scope.resource_tags or ()), *(route.tags or ())])) or [RESOURCE_FALLBACK]
                 if resource and resource not in {t.lower() for t in tags}:
                     continue
                 if dependency:
@@ -1042,7 +1047,7 @@ class PrivilegeMapService:
             "rate_limit_resources": list(route.rate_limit_resources),
             "source_module": route.endpoint.rsplit(".", 1)[0] if route.endpoint else None,
             "summary": route.summary or route.description or scope.description,
-            "tags": tags,
+            "tags": list(tags),
         }
 
     def _paginate_detail(
