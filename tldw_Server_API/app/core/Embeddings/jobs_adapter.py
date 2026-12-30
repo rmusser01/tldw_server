@@ -294,7 +294,14 @@ class EmbeddingsJobsAdapter:
             return [self._format_job(job, status_override=_derive_root_status(job)) for job in jobs]
 
         # Progress can promote queued roots to processing. Failed also includes
-        # quarantined roots. Advance past every scanned row, counting only matches.
+        # quarantined roots. Narrow the SQL scan to candidate statuses only.
+        candidate_statuses: str | tuple[str, ...] = (
+            "queued"
+            if desired == "queued"
+            else ("processing", "queued")
+            if desired == "processing"
+            else ("failed", "quarantined")
+        )
         page: list[dict[str, Any]] = []
         created_before = None
         before_id = None
@@ -303,7 +310,7 @@ class EmbeddingsJobsAdapter:
                 domain=_EMBEDDINGS_DOMAIN,
                 owner_user_id=str(user_id),
                 job_type=_EMBEDDINGS_ROOT_JOB_TYPE,
-                status="queued" if desired == "queued" else None,
+                status=candidate_statuses,
                 created_before=created_before,
                 before_id=before_id,
                 limit=_ROOT_READ_BATCH,
