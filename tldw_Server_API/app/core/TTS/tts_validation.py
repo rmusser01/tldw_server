@@ -431,7 +431,8 @@ class TTSInputValidator:
 
     _DATA_URI_PREFIX_MAX_LEN = 256
     _DATA_URI_PREFIX_RE = re.compile(
-        r"^data:[a-zA-Z0-9.+/-]{0,127}(?:;[a-zA-Z0-9._-]+=[a-zA-Z0-9._-]+)*;base64$"
+        r"^data:[a-zA-Z0-9.+/-]{0,127}(?:;[a-zA-Z0-9._-]+=[a-zA-Z0-9._-]+)*;base64$",
+        re.IGNORECASE,
     )
 
     @classmethod
@@ -446,7 +447,7 @@ class TTSInputValidator:
                 if not cls._DATA_URI_PREFIX_RE.fullmatch(prefix):
                     raise TTSInvalidInputError(f"{label} must be valid base64 or base64 data URI")
                 start = comma_idx + 1
-            elif payload.startswith("data:") or len(payload) > max_b64_len:
+            elif payload[:5].lower() == "data:" or len(payload) > max_b64_len:
                 if len(payload) > max_b64_len:
                     raise TTSInvalidInputError(f"{label} too large (max {maximum} bytes)")
                 raise TTSInvalidInputError(f"{label} must be valid base64 or base64 data URI")

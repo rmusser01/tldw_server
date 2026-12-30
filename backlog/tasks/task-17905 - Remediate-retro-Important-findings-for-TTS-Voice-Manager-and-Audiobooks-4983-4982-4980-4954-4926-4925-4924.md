@@ -32,6 +32,7 @@ Remediate live retroactive code-review Important findings across 7 TTS, Voice Ma
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Pre-push review (8ca1f02e) addressed: fixed _reconcile_recording fallback object-identity drop, wrapped upload_voice rollback in single atomic await_owned_worker with pre-await flags and SQLite/BackendDatabaseError suppression, caught UnicodeDecodeError and avoided in-place metadata mutation in audiobooks.py, allowed RFC 2397 empty mediatype in _DATA_URI_PREFIX_RE, replaced tautological #4926 test with real _handle_tts_job test, parametrized #4983 fallback over missing/escape/conflict/non-UTF-8, and added cold/warm persisted-previous + Qwen3 save-error tests.
+Neon review fixes: converted both #4983 subtitle tests to use real CollectionsDatabase(7) with USER_DB_BASE_DIR (0 endpoint monkeypatches on audiobooks.py), fixed dead _jobs_manager patch to JobManager in tts_jobs_worker test, added exact_match missing-file prune KeyError + custom provider max_text_length + embedded comma + uppercase data-URI + pcm_s16le positive control coverage, made RFC 2397 data-URI prefix matching case-insensitive in tts_validation.py. Verified 18 passed, 0 endpoint patches, guard=0, ruff=0, TQT=None.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

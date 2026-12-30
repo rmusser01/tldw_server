@@ -6,6 +6,7 @@ import asyncio
 import base64
 import json
 import sqlite3
+import sys
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -50,76 +51,63 @@ async def test_export_subtitles_fallback_does_not_delete_or_error_on_corrupt_oth
     tmp_path: Path,
     case: str,
 ) -> None:
-    deleted_ids: list[int] = []
-    created_calls: list[dict[str, Any]] = []
-
-    if case == "escape":
-        storage_path = "../escape.srt"
-        row_type = "audiobook_subtitle"
-    elif case == "conflict":
-        (tmp_path / "conflict.srt").write_text("stale", encoding="utf-8")
-        storage_path = "conflict.srt"
-        row_type = "audiobook_subtitle"
-    elif case == "non_utf8":
-        (tmp_path / "corrupt_bytes.srt").write_bytes(b"\xff\xfe\x00\x01")
-        storage_path = "corrupt_bytes.srt"
-        row_type = "audiobook_subtitle"
-    else:
-        storage_path = "missing_or_corrupt.srt"
-        row_type = "audiobook_subtitle"
-
-    req = SubtitleExportRequest(
-        alignment={
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "user_dbs"))
+    db = CollectionsDatabase(7)
+    try:
+        user = cast(Any, SimpleNamespace(id=7))
+        alignment = {
             "engine": "kokoro",
             "sample_rate": 24000,
             "words": [{"word": "Hi.", "start_ms": 0, "end_ms": 300}],
-        },
-        format="srt",
-        mode="sentence",
-        variant="wide",
-        persist=True,
-        project_id="proj-b",
-    )
-    cache_key = audiobooks_ep._subtitle_cache_key(alignment=req.alignment, alignment_output_id=None, request=req)
-    row_meta = {"cache_key": "wrong-key" if case == "conflict" else cache_key, "project_id": "proj-other"}
-    other_row = SimpleNamespace(
-        id=99,
-        type=row_type,
-        title="other_dest",
-        storage_path=storage_path,
-        metadata_json=json.dumps(row_meta),
-    )
+        }
+        req_other = SubtitleExportRequest(
+            alignment=alignment,
+            format="srt",
+            mode="sentence",
+            variant="wide",
+            persist=True,
+            project_id="proj-other",
+        )
+        first = await audiobooks_ep.export_subtitles(req_other, _current_user=user, collections_db=db)
+        assert first.status_code == 200
+        other_id = int(first.headers["X-Subtitle-Output-Id"])
+        other_row = db.get_output_artifact(other_id)
+        outputs_dir = audiobooks_ep.DatabasePaths.get_user_outputs_dir(7)
+        other_file = outputs_dir / other_row.storage_path
 
-    class _FakeCollectionsDB:
-        def get_output_artifact_by_title(self, *_a: Any, **_kw: Any) -> Any:
-            raise KeyError("not found")
+        if case == "escape":
+            db.backend.execute(
+                "UPDATE outputs SET storage_path = ? WHERE id = ?",
+                ("../escape.srt", other_id),
+            )
+        elif case == "conflict":
+            meta = json.loads(other_row.metadata_json or "{}")
+            meta["cache_key"] = "wrong-key"
+            db.backend.execute(
+                "UPDATE outputs SET metadata_json = ? WHERE id = ?",
+                (json.dumps(meta), other_id),
+            )
+        elif case == "non_utf8":
+            other_file.write_bytes(b"\xff\xfe\x00\x01")
+        else:
+            other_file.unlink()
 
-        def find_subtitle_render(self, *_a: Any, **_kw: Any) -> Any:
-            return other_row
-
-        def get_audiobook_project_by_project_id(self, _pid: str) -> Any:
-            raise KeyError("no project row")
-
-        def delete_output_artifact(self, output_id: int, **_kw: Any) -> None:
-            deleted_ids.append(output_id)
-
-    def _publish(*_a: Any, **kw: Any) -> Any:
-        created_calls.append(kw)
-        return SimpleNamespace(id=101)
-
-    monkeypatch.setattr(audiobooks_ep.DatabasePaths, "get_user_outputs_dir", lambda _uid: tmp_path)
-    monkeypatch.setattr(audiobooks_ep, "generate_subtitles", lambda *_a, **_kw: "1\n00:00:00,000 --> 00:00:01,000\nHi\n")
-    monkeypatch.setattr(audiobooks_ep, "audiobook_quota", lambda _db: SimpleNamespace())
-    monkeypatch.setattr(audiobooks_ep, "publish_audiobook_output", _publish)
-
-    resp = await audiobooks_ep.export_subtitles(
-        req,
-        _current_user=cast(Any, SimpleNamespace(id=7)),
-        collections_db=cast(Any, _FakeCollectionsDB()),
-    )
-    assert resp.status_code == 200
-    assert deleted_ids == []
-    assert len(created_calls) == 1
+        req_b = SubtitleExportRequest(
+            alignment=alignment,
+            format="srt",
+            mode="sentence",
+            variant="wide",
+            persist=True,
+            project_id="proj-b",
+        )
+        resp = await audiobooks_ep.export_subtitles(req_b, _current_user=user, collections_db=db)
+        assert resp.status_code == 200
+        new_id = int(resp.headers["X-Subtitle-Output-Id"])
+        assert new_id != other_id
+        # Corrupt row belonging to proj-other must NOT be deleted when proj-b falls back.
+        assert db.get_output_artifact(other_id).id == other_id
+    finally:
+        db.close()
 
 
 @pytest.mark.asyncio
@@ -127,72 +115,70 @@ async def test_export_subtitles_handles_concurrent_keyerror_and_database_error_o
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    sub_file = tmp_path / "cached.srt"
-    sub_file.write_text("1\n00:00:00,000 --> 00:00:01,000\nCached\n", encoding="utf-8")
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "user_dbs"))
+    db = CollectionsDatabase(7)
+    try:
+        user = cast(Any, SimpleNamespace(id=7))
+        req = SubtitleExportRequest(
+            alignment={
+                "engine": "kokoro",
+                "sample_rate": 24000,
+                "words": [{"word": "Cached.", "start_ms": 0, "end_ms": 300}],
+            },
+            format="srt",
+            mode="sentence",
+            variant="wide",
+            persist=True,
+            project_id="proj-a",
+        )
+        first = await audiobooks_ep.export_subtitles(req, _current_user=user, collections_db=db)
+        assert first.status_code == 200
+        first_id = int(first.headers["X-Subtitle-Output-Id"])
+        orig_refresh = db.refresh_subtitle_export
 
-    req = SubtitleExportRequest(
-        alignment={
-            "engine": "kokoro",
-            "sample_rate": 24000,
-            "words": [{"word": "Cached.", "start_ms": 0, "end_ms": 300}],
-        },
-        format="srt",
-        mode="sentence",
-        variant="wide",
-        persist=True,
-        project_id="proj-a",
-    )
-    cache_key = audiobooks_ep._subtitle_cache_key(alignment=req.alignment, alignment_output_id=None, request=req)
-    prior_meta = audiobooks_ep._subtitle_metadata(req, {})
-    prior_meta["cache_key"] = cache_key
+        refresh_calls = 0
 
-    cached_row = SimpleNamespace(
-        id=55,
-        type="audiobook_subtitle",
-        title="exact",
-        storage_path="cached.srt",
-        metadata_json=json.dumps(prior_meta),
-    )
-
-    created: list[int] = []
-
-    class _ConcurrentPurgeDB:
-        def get_output_artifact_by_title(self, *_a: Any, **_kw: Any) -> Any:
-            return cached_row
-
-        def get_audiobook_project_by_project_id(self, _pid: str) -> Any:
-            raise KeyError("no project row")
-
-        def refresh_subtitle_export(self, *_a: Any, **_kw: Any) -> None:
+        def _raise_keyerror(*_a: Any, **_kw: Any) -> None:
+            nonlocal refresh_calls
+            refresh_calls += 1
+            db.delete_output_artifact(first_id, hard=True)
             raise KeyError("purged concurrently")
 
-    def _publish_recreated(*_a: Any, **_kw: Any) -> Any:
-        created.append(1)
-        return SimpleNamespace(id=77)
+        orig_delete = db.delete_output_artifact
 
-    monkeypatch.setattr(audiobooks_ep.DatabasePaths, "get_user_outputs_dir", lambda _uid: tmp_path)
-    monkeypatch.setattr(audiobooks_ep, "audiobook_quota", lambda _db: SimpleNamespace())
-    monkeypatch.setattr(audiobooks_ep, "publish_audiobook_output", _publish_recreated)
-    resp = await audiobooks_ep.export_subtitles(
-        req,
-        _current_user=cast(Any, SimpleNamespace(id=7)),
-        collections_db=cast(Any, _ConcurrentPurgeDB()),
-    )
-    assert resp.status_code == 200
-    assert len(created) == 1
+        def _raise_prune_keyerror(output_id: int, **_kw: Any) -> None:
+            orig_delete(output_id, hard=True)
+            raise KeyError("already pruned")
 
-    class _RefreshDBErrorDB(_ConcurrentPurgeDB):
-        def refresh_subtitle_export(self, *_a: Any, **_kw: Any) -> None:
+        monkeypatch.setattr(db, "refresh_subtitle_export", _raise_keyerror)
+        resp = await audiobooks_ep.export_subtitles(req, _current_user=user, collections_db=db)
+        assert resp.status_code == 200
+        assert refresh_calls == 1
+        republished_id = int(resp.headers["X-Subtitle-Output-Id"])
+        assert db.get_output_artifact(republished_id).id == republished_id
+
+        def _raise_db_error(*_a: Any, **_kw: Any) -> None:
             raise audiobooks_ep.DatabaseError("db locked")
 
-    with pytest.raises(HTTPException) as exc_info:
-        await audiobooks_ep.export_subtitles(
-            req,
-            _current_user=cast(Any, SimpleNamespace(id=7)),
-            collections_db=cast(Any, _RefreshDBErrorDB()),
-        )
-    assert exc_info.value.status_code == 500
-    assert exc_info.value.detail == "subtitle_publication_failed"
+        monkeypatch.setattr(db, "refresh_subtitle_export", _raise_db_error)
+        with pytest.raises(HTTPException) as exc_info:
+            await audiobooks_ep.export_subtitles(req, _current_user=user, collections_db=db)
+        assert exc_info.value.status_code == 500
+        assert exc_info.value.detail == "subtitle_publication_failed"
+
+        # exact_match=True with missing cached file on disk tolerates concurrent KeyError on prune.
+        monkeypatch.setattr(db, "refresh_subtitle_export", orig_refresh)
+        outputs_dir = audiobooks_ep.DatabasePaths.get_user_outputs_dir(7)
+        second_id = int(resp.headers["X-Subtitle-Output-Id"])
+        second_row = db.get_output_artifact(second_id)
+        (outputs_dir / second_row.storage_path).unlink(missing_ok=True)
+        monkeypatch.setattr(db, "delete_output_artifact", _raise_prune_keyerror)
+        recreated = await audiobooks_ep.export_subtitles(req, _current_user=user, collections_db=db)
+        assert recreated.status_code == 200
+        recreated_row = db.get_output_artifact(int(recreated.headers["X-Subtitle-Output-Id"]))
+        assert (outputs_dir / recreated_row.storage_path).is_file()
+    finally:
+        db.close()
 
 
 # --- #4982: CollectionsDatabase audiobook project_id backfill bounds & resilient alias indexing ---
@@ -256,12 +242,26 @@ def test_tts_validator_bounds_validate_structure_and_data_uri_prefix() -> None:
     with pytest.raises(TTSTextTooLongError):
         validator.validate_structure(TTSRequest(text=huge_text, voice="alloy", format=AudioFormat.MP3))
 
-    # Valid data URI (including RFC 2397 empty mediatype) within limit succeeds.
+    # Configured per-provider max_text_length raises the structural ceiling accordingly.
+    custom_limit = max(validator.MAX_TEXT_LENGTHS.values()) + 5000
+    custom_validator = TTSInputValidator({"providers": {"custom": {"max_text_length": custom_limit}}})
+    custom_validator.validate_structure(TTSRequest(text=huge_text, voice="alloy", format=AudioFormat.MP3))
+    with pytest.raises(TTSTextTooLongError):
+        custom_validator.validate_structure(
+            TTSRequest(text="a" * (custom_limit + 1), voice="alloy", format=AudioFormat.MP3)
+        )
+
+    # Valid data URI (including RFC 2397 empty mediatype and case-insensitive prefix) within limit succeeds.
     raw = b"hello-prompt"
     encoded = base64.b64encode(raw).decode("ascii")
     valid_uri = f"data:application/octet-stream;base64,{encoded}"
     assert validator._decode_base64_payload(valid_uri, maximum=64, label="voice_clone_prompt", allow_data_uri=True) == raw
     assert validator._decode_base64_payload(f"data:;base64,{encoded}", maximum=64, label="voice_clone_prompt", allow_data_uri=True) == raw
+    assert validator._decode_base64_payload(f"DATA:audio/wav;BASE64,{encoded}", maximum=64, label="voice_clone_prompt", allow_data_uri=True) == raw
+
+    # Embedded comma in a non-data-URI payload is rejected instead of silently slicing off the prefix.
+    with pytest.raises(TTSInvalidInputError):
+        validator._decode_base64_payload(f"prefix,{encoded}", maximum=64, label="voice_clone_prompt", allow_data_uri=True)
 
     # Over-long data-URI prefix even when total payload <= max_b64_len is rejected.
     long_prefix = f"data:{'a' * 300};base64,{encoded}"
@@ -384,7 +384,7 @@ async def test_tts_jobs_worker_handle_tts_job_history_on_publish_failure(
         )
 
     fake_jm = SimpleNamespace(update_job_progress=lambda *_a, **_kw: None)
-    monkeypatch.setattr(tts_jobs_worker, "_jobs_manager", lambda: fake_jm)
+    monkeypatch.setattr(tts_jobs_worker, "JobManager", lambda: fake_jm)
     monkeypatch.setattr(tts_jobs_worker, "_already_dispatched", AsyncMock(return_value=False))
     monkeypatch.setattr(tts_jobs_worker, "_ensure_tts_job_owner_active", AsyncMock(return_value=None))
     monkeypatch.setattr(tts_jobs_worker, "_persist_tts_dispatch_marker", lambda *_a, **_kw: True)
@@ -429,17 +429,20 @@ async def test_tts_jobs_worker_handle_tts_job_history_on_publish_failure(
 # --- #4925: VoiceManager pcm_s16le wav check & upload rollback on post-registration cancellation ---
 
 
+@pytest.mark.parametrize(("codec_name", "expected"), [("pcm_f32le", False), ("pcm_s16le", True)])
 def test_matches_voice_target_rejects_non_pcm_s16le_wav(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    codec_name: str,
+    expected: bool,
 ) -> None:
-    wav_path = tmp_path / "float32.wav"
+    wav_path = tmp_path / f"{codec_name}.wav"
     wav_path.write_bytes(b"RIFF....WAVE")
 
     class _FakeContainer:
         format = SimpleNamespace(name="wav")
         streams = SimpleNamespace(
-            audio=[SimpleNamespace(rate=22050, channels=1, codec_context=SimpleNamespace(name="pcm_f32le"))]
+            audio=[SimpleNamespace(rate=22050, channels=1, codec_context=SimpleNamespace(name=codec_name))]
         )
 
         def __enter__(self) -> _FakeContainer:
@@ -452,9 +455,9 @@ def test_matches_voice_target_rejects_non_pcm_s16le_wav(
             return [SimpleNamespace(sample_rate=22050, layout=SimpleNamespace(channels=[0]), is_corrupt=False, samples=100)]
 
     fake_av = SimpleNamespace(open=lambda *_a, **_kw: _FakeContainer(), error=SimpleNamespace(FFmpegError=RuntimeError))
-    monkeypatch.setitem(__import__("sys").modules, "av", fake_av)
+    monkeypatch.setitem(sys.modules, "av", fake_av)
 
-    assert vm_mod._matches_voice_target(wav_path, "wav", 22050) is False
+    assert vm_mod._matches_voice_target(wav_path, "wav", 22050) is expected
 
 
 @pytest.mark.asyncio
