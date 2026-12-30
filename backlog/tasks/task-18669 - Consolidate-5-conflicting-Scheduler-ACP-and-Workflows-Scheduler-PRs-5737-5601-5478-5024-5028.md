@@ -2,7 +2,7 @@
 id: TASK-18669
 title: 'Consolidate 5 conflicting Scheduler, ACP and Workflows Scheduler PRs (#5737,
   #5601, #5478, #5024, #5028)'
-status: In Progress
+status: Done
 labels:
 - scheduler
 - acp
@@ -19,10 +19,10 @@ Wave 4 high-priority rollup consolidating five conflicting PRs sharing workflows
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 All 5 conflicting Scheduler/ACP/Workflows PRs cleanly consolidated onto origin/dev with TASK-16936 tenant/owner CAS guards preserved
-- [ ] #2 Static ratchets (guard, ruff, mypy, static_lint_suite, Bandit, OpenAPI, backlog format) pass with zero new findings
-- [ ] #3 Targeted Workflows, ACP, Collections, DB_Management, and AuthNZ pytest suites pass
-- [ ] #4 Pre-push code review passes with all Critical and Important findings resolved
+- [x] #1 All 5 conflicting Scheduler/ACP/Workflows PRs cleanly consolidated onto origin/dev with TASK-16936 tenant/owner CAS guards preserved
+- [x] #2 Static ratchets (guard, ruff, mypy, static_lint_suite, Bandit, OpenAPI, backlog format) pass with zero new findings
+- [x] #3 Targeted Workflows, ACP, Collections, DB_Management, and AuthNZ pytest suites pass
+- [x] #4 Pre-push code review passes with all Critical and Important findings resolved
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -33,6 +33,7 @@ Wave 4 high-priority rollup consolidating five conflicting PRs sharing workflows
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Consolidated 5 conflicting Scheduler/ACP/Workflows PRs (#5024, #5478, #5028, #5601, #5737) onto origin/dev while preserving TASK-16936 tenant/owner CAS guards. ADR required: no (rollup of already-scoped fixes preserving existing contracts). Fixed cross-PR integration seams (10fe348a6e5) and all Critical/Important pre-push code review findings C1-C2, I1-I3, M1, M4 (36dcf9875ff) with 4 new regression tests. Verified: guard OK, ruff 36/0, mypy 21/0, static_lint_suite 117/117, Bandit 0 findings, OpenAPI fingerprint+paths OK, backlog format ratchet 4/4, targeted 14-file pytest suite (393 collected, 0 failed) + post-review 9-file rerun (221 passed, 56 Postgres-skipped, 0 failed). Reviewer sign-off: Ready to push: Yes.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
