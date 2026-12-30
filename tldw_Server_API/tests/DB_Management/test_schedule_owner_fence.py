@@ -46,7 +46,10 @@ def test_stale_write(schedules, change):
 @pytest.mark.asyncio
 async def test_acp_tenant_boundary(schedules, monkeypatch):
     """The same numeric user in another tenant cannot remove an ACP schedule."""
-    fake = SimpleNamespace(get=schedules.get_schedule, delete=schedules.delete_schedule)
+    fake = SimpleNamespace(
+        get=lambda sid, user_id=None: schedules.get_schedule(sid),
+        delete_existing=lambda row: schedules.delete_schedule(row.id, expected=row),
+    )
     monkeypatch.setattr(acp_schedules, "_get_scheduler", lambda: fake)
     with pytest.raises(HTTPException) as result:
         await acp_schedules.delete_acp_schedule("a", SimpleNamespace(id=2, tenant_id="green"))

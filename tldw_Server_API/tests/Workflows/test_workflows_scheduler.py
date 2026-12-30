@@ -915,7 +915,8 @@ async def test_run_acp_schedule_logs_malformed_acp_config_json(monkeypatch):
         def get_schedule(self, schedule_id: str) -> WorkflowSchedule | None:
             return schedule if schedule_id == "bad-acp-json" else None
 
-        def set_history(self, *_args: Any, **_kwargs: Any) -> None:
+        def set_history(self, *_args: Any, **kwargs: Any) -> None:
+            captured["last_status"] = kwargs.get("last_status")
             return None
 
     class _StubScheduler:
@@ -935,8 +936,9 @@ async def test_run_acp_schedule_logs_malformed_acp_config_json(monkeypatch):
 
     await svc._run_acp_schedule("bad-acp-json", 5)  # type: ignore[attr-defined]
 
-    assert captured["payload"]["prompt"] == ""
-    assert any("malformed acp_config_json" in str(args[0]) for args in warnings)
+    assert "payload" not in captured
+    assert captured["last_status"] == "rejected_invalid_acp_config"
+    assert any("invalid_acp_config" in str(args[0]) for args in warnings)
 
 
 @pytest.mark.asyncio
@@ -999,7 +1001,7 @@ async def test_schedule_id_lookup_stays_in_tenant(monkeypatch, admin):
     from tldw_Server_API.app.api.v1.endpoints import scheduler_workflows as api
 
     schedule = _schedule("tenant-check")
-    fake = SimpleNamespace(get=lambda _: schedule)
+    fake = SimpleNamespace(get=lambda _sid, user_id=None: schedule)
     monkeypatch.setattr(workflows_scheduler_mod, "get_workflows_scheduler", lambda: fake)
     user = SimpleNamespace(id=1, roles=["admin"] if admin else [], tenant_id="another")
     with pytest.raises(HTTPException) as caught:

@@ -270,15 +270,15 @@ async def test_existing_workflows_workers_are_not_downscaled(service, owned_db, 
         await core.stop()
 
 
-def _routed_schedule(service, queue: str) -> str:
+def _routed_schedule(service, queue: str, workflow_id: int | None = None) -> str:
     return service.create(
         tenant_id="default",
         user_id="1",
-        workflow_id=None if queue == "acp" else 1,
+        workflow_id=workflow_id,
         name=f"scheduled-{queue}",
         cron="* * * * *",
         timezone="UTC",
-        inputs={"watchlist_job_id": "test"} if queue == "watchlists" else {},
+        inputs={"watchlist_job_id": 1} if queue == "watchlists" else {},
         run_mode="async",
         validation_mode="block",
         enabled=True,
@@ -287,7 +287,7 @@ def _routed_schedule(service, queue: str) -> str:
 
 
 @pytest.mark.parametrize("workers", [True, False], ids=["local", "submit-only"])
-async def test_recurring_queues_cold_start(service, tmp_path, workers: bool) -> None:
+async def test_recurring_queues_cold_start(service, owned_db, tmp_path, workers: bool) -> None:
     """Exercise routing, persistence and real workers with isolated, offline handlers."""
     core = Scheduler(
         SchedulerConfig(
@@ -315,8 +315,9 @@ async def test_recurring_queues_cold_start(service, tmp_path, workers: bool) -> 
     service._core_scheduler = core
     try:
         await core.submit("marker", payload={"marker": MARKER}, metadata={"user_id": "1"})
+        workflow_id = saved_definition(owned_db)
         for queue in ("workflows", "watchlists", "acp"):
-            schedule_id = _routed_schedule(service, queue)
+            schedule_id = _routed_schedule(service, queue, workflow_id=workflow_id if queue == "workflows" else None)
             submit = service._run_acp_schedule if queue == "acp" else service._run_schedule
             await submit(schedule_id, user_id=1)
             assert service.get(schedule_id).last_status == "queued"  # nosec B101

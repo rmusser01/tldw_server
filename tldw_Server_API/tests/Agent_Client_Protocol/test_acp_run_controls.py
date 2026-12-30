@@ -119,7 +119,7 @@ async def test_legacy_settings_fail_before_runner_or_enqueue(monkeypatch, option
     get_runner.assert_not_awaited()
 
     svc = _WFRecurringScheduler()
-    svc._core_scheduler = AsyncMock()
+    svc._core_scheduler = AsyncMock(worker_pool=None)
     db = Mock()
     db.get_schedule.return_value = SimpleNamespace(
         id="daily", enabled=True, user_id="1", tenant_id="default", acp_config_json=json.dumps(payload)
@@ -147,18 +147,20 @@ async def test_legacy_schedule_can_be_disabled_and_repaired(monkeypatch):
         concurrency_mode="allow",
         created_at="2026-01-01T00:00:00Z",
         user_id="1",
+        tenant_id="default",
         acp_config_json='{"model":"old","token_budget":123,"prompt":"hello"}',
     )
     svc.get.return_value = schedule
+    svc.update_existing.return_value = schedule
     monkeypatch.setattr("tldw_Server_API.app.services.workflows_scheduler.get_workflows_scheduler", lambda: svc)
     update = acp_schedules.ACPScheduleUpdate
     with pytest.raises(HTTPException, match="unsupported_model"):
         await acp_schedules.update_acp_schedule("daily", update(enabled=True), user)
-    svc.update.assert_not_called()
+    svc.update_existing.assert_not_called()
     await acp_schedules.update_acp_schedule("daily", update(enabled=False), user)
-    svc.update.assert_called_once_with("daily", {"enabled": False})
+    svc.update_existing.assert_called_once_with(schedule, {"enabled": False})
     await acp_schedules.update_acp_schedule("daily", update(model=None, token_budget=None, enabled=True), user)
-    changes = svc.update.call_args.args[1]
+    changes = svc.update_existing.call_args.args[1]
     assert json.loads(changes["acp_config_json"]) == {"prompt": "hello"}
     assert changes["enabled"] is True
 
@@ -190,10 +192,10 @@ async def test_trigger_update_rejects_invalid_or_reenabled_legacy_controls(monke
 async def test_schedules_preserve_deployment_sandbox_and_reject_bad_configs(monkeypatch, raw, expected):
     monkeypatch.setenv("ACP_SANDBOX_ENABLED", "true")
     svc = _WFRecurringScheduler()
-    svc._core_scheduler = AsyncMock()
+    svc._core_scheduler = AsyncMock(worker_pool=None)
     db = Mock()
     db.get_schedule.return_value = SimpleNamespace(
-        id="daily", enabled=True, user_id="1", tenant_id="default", acp_config_json=raw
+        id="daily", enabled=True, user_id="1", tenant_id="default", concurrency_mode="skip", acp_config_json=raw
     )
     monkeypatch.setattr(svc, "_get_db", lambda _: db)
     await svc._run_acp_schedule("daily", 1)

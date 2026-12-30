@@ -86,6 +86,8 @@ async def test_owned_edit_and_delete_reuse_the_authorized_row(owners, url: str) 
     payload = {"name": "Morning", "cron": "0 9 * * *", "enabled": False}
     if url == ACP:
         payload["prompt"] = "Summarize"
+    else:
+        payload["inputs"] = {"watchlist_job_id": 1}
     created = await owners.client.post(url, json=payload)
     assert created.is_success, created.text
     assert all(store is owners.db for store, _ in owners.reads)
@@ -162,8 +164,8 @@ async def test_acp_disappearing_after_update_never_registers_a_stale_timer(owner
     sid = created.json()["id"]
     update = owners.db.update_schedule
 
-    def update_then_remove(schedule_id, patch):
-        ok = update(schedule_id, patch)
+    def update_then_remove(schedule_id, patch, *, expected=None):
+        ok = update(schedule_id, patch, expected=expected)
         owners.db.delete_schedule(schedule_id)
         return ok
 

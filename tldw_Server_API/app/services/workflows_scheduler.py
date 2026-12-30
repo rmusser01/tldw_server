@@ -945,7 +945,7 @@ class _WFRecurringScheduler:
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Workflows scheduler: failed to set queued status for ACP schedule {schedule_id}: {e}")
         except RecurringOverlap:
-            await asyncio.to_thread(db.set_history, schedule_id, last_status="skipped_overlap")
+            await asyncio.to_thread(db.set_history, schedule_id, expected=s, last_status="skipped_overlap")
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
             logger.warning(f"Failed to submit scheduled acp_run: {e}")
             try:
@@ -1007,7 +1007,7 @@ class _WFRecurringScheduler:
         try:
             await validate_schedule_target(s.workflow_id, payload["inputs"], s.tenant_id, str(owner_user_id))
         except InvalidScheduleTarget:
-            db.set_history(schedule_id, last_status="skipped_invalid_target", next_run_at=_next_run_iso(s, self._aps))
+            db.set_history(schedule_id, expected=s, last_status="skipped_invalid_target", next_run_at=_next_run_iso(s, self._aps))
             return None
         # Record last_run_at and pending status
         try:
@@ -1088,7 +1088,7 @@ class _WFRecurringScheduler:
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Workflows scheduler: failed to set queued status for {schedule_id}: {e}")
         except RecurringOverlap:
-            await asyncio.to_thread(db.set_history, schedule_id, last_status="skipped_overlap")
+            await asyncio.to_thread(db.set_history, schedule_id, expected=s, last_status="skipped_overlap")
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
             logger.warning(f"Failed to submit scheduled workflow: {e}")
             try:
