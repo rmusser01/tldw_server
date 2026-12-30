@@ -291,10 +291,6 @@
     "calls": 7,
     "reason": null
   },
-  "core/Research/chat_handoff.py": {
-    "calls": 3,
-    "reason": null
-  },
   "core/Streaming/speech_chat_service.py": {
     "calls": 3,
     "reason": null

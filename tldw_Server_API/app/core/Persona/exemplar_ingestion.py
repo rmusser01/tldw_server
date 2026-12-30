@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from typing import Any
 
 _SPEAKER_PREFIX_RE = re.compile(r"^[A-Za-z0-9 _-]{1,40}:\s*")
+# Match nonempty runs between str.splitlines() boundaries without copying the tail.
+_TRANSCRIPT_LINE_RE = re.compile(r"[^\r\n\v\f\x1c-\x1e\x85\u2028\u2029]+")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 _WHITESPACE_RE = re.compile(r"\s+")
 
@@ -42,18 +45,32 @@ def _normalize_line(raw_line: str) -> str:
     return _SPEAKER_PREFIX_RE.sub("", text).strip()
 
 
-def _segment_transcript(transcript: str) -> list[str]:
-    normalized = _normalize_text(transcript)
-    if not normalized:
-        return []
-    raw_lines = [segment for segment in transcript.splitlines() if str(segment or "").strip()]
-    segments = [_normalize_line(line) for line in raw_lines]
-    segments = [segment for segment in segments if segment]
-    if len(segments) <= 1:
-        segments = [_normalize_text(part) for part in _SENTENCE_SPLIT_RE.split(normalized)]
+def _iter_transcript_segments(transcript: str) -> Iterator[str]:
+    """Two nonempty speaker-stripped lines establish multiline mode, even if short."""
+    # Avoid normalizing a long single line before we can stop at a sentence boundary.
+    if not _TRANSCRIPT_LINE_RE.fullmatch(transcript):
+        lines = filter(None, (_normalize_line(match[0]) for match in _TRANSCRIPT_LINE_RE.finditer(transcript)))
+        first = next(lines, "")
+        second = next(lines, "")
+        if second:
+            yield first
+            yield second
+            yield from lines
+            return
+
+    # Sentence fallback uses the original transcript, including any speaker labels.
+    start = 0
+    for separator in _SENTENCE_SPLIT_RE.finditer(transcript):
+        yield transcript[start : separator.start()]
+        start = separator.end()
+    yield transcript[start:]
+
+
+def _segment_transcript(transcript: str, *, limit: int) -> list[str]:
+    """Collect the first distinct, sufficiently long segments in transcript order."""
     cleaned: list[str] = []
     seen: set[str] = set()
-    for segment in segments:
+    for segment in _iter_transcript_segments(transcript or ""):
         text = _normalize_line(segment)
         if len(text) < 24:
             continue
@@ -62,6 +79,8 @@ def _segment_transcript(transcript: str) -> list[str]:
             continue
         seen.add(key)
         cleaned.append(text)
+        if len(cleaned) == limit:
+            break
     return cleaned
 
 
@@ -107,12 +126,12 @@ def build_transcript_exemplar_candidates(
     max_candidates: int = 5,
 ) -> list[dict[str, Any]]:
     """Convert transcript text into disabled generated candidates for review."""
-    segments = _segment_transcript(transcript)
     candidates: list[dict[str, Any]] = []
     max_count = max(1, min(int(max_candidates or 5), 10))
+    segments = _segment_transcript(transcript, limit=max_count)
     base_notes = _normalize_text(notes)
 
-    for index, segment in enumerate(segments[:max_count]):
+    for index, segment in enumerate(segments):
         kind = _infer_kind(segment)
         candidate_notes = "Transcript candidate pending review."
         if base_notes:

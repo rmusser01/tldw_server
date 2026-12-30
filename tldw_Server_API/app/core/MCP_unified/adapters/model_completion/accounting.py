@@ -300,6 +300,11 @@ class ModelCompletionAccounting:
             elif type(governor_handle) is not str or not governor_handle:
                 failure = ModelCompletionFailure("accounting_unavailable", ModelFailureDomain.SHARED_INFRASTRUCTURE)
             else:
+                if reservation.credential_source != "user":
+                    from tldw_Server_API.app.core.Usage.quota_checks import consume_daily_llm_call
+
+                    if await consume_daily_llm_call(reservation.user_id, db_pool=quota_pool) is not None:
+                        raise ProviderUsageReservationError("quota_exceeded")
                 return AccountingReservation(reservation, governor_handle, self._owner, insertion_owner)
         except asyncio.CancelledError:
             if insert_acknowledged:

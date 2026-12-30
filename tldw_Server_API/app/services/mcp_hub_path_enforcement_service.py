@@ -920,7 +920,7 @@ async def get_mcp_hub_path_enforcement_service() -> McpHubPathEnforcementService
     """Create a path enforcement service backed by the current sandbox scope resolver."""
     pool = await get_db_pool()
     repo = McpHubRepo(pool)
-    await repo.ensure_tables()
+    await repo.ensure_ready()
     workspace_root_resolver = McpHubWorkspaceRootResolver(repo=repo)
     return McpHubPathEnforcementService(
         path_scope_service=McpHubPathScopeService(
