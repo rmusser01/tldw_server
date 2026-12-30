@@ -16,6 +16,8 @@ from tldw_Server_API.app.core.DB_Management.Connectors_DB import (
     ensure_connectors_tables,
     execute_binding_upsert,
     fetch_owner_source_health,
+    insert_owned_source,
+    update_owned_tokens,
 )
 from tldw_Server_API.app.core.exceptions import ConnectorServiceError, TransactionPassthroughError
 from tldw_Server_API.app.core.External_Sources.gmail import GmailConnector
@@ -785,34 +787,10 @@ async def update_account_tokens(db, user_id: int, account_id: int, new_tokens: d
     refresh_token_store = None if env else refresh_token_value
     scopes_store = new_tokens.get("scope") or None
 
-    if is_pg:
-        # Ensure ownership
-        r = await db.fetchrow("SELECT id FROM external_accounts WHERE id = $1 AND user_id = $2", account_id, user_id)
-        if not r:
-            return False
-        await db.execute(
-            """
-            UPDATE external_accounts
-            SET access_token = $1,
-                refresh_token = COALESCE($2, refresh_token),
-                updated_at = CURRENT_TIMESTAMP,
-                scopes = COALESCE($3, scopes),
-                provider_metadata = COALESCE($4, provider_metadata)
-            WHERE id = $5
-            """,
-            access_token_store, refresh_token_store, scopes_store, provider_metadata_value, account_id,
-        )
-        return True
-    # SQLite path
-    cur = await db.execute("SELECT id FROM external_accounts WHERE id = ? AND user_id = ?", (account_id, user_id))
-    if not await cur.fetchone():
-        return False
-    await db.execute(
-        "UPDATE external_accounts SET access_token = ?, refresh_token = COALESCE(?, refresh_token), scopes = COALESCE(?, scopes), provider_metadata = COALESCE(?, provider_metadata), updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-        (access_token_store, refresh_token_store, scopes_store, provider_metadata_value, account_id),
+    return await update_owned_tokens(
+        db, is_postgres=is_pg, account_id=account_id, user_id=user_id,
+        values=(access_token_store, refresh_token_store, scopes_store, provider_metadata_value),
     )
-    await getattr(db, "commit", lambda: None)()
-    return True
 
 
 async def get_source_by_id(db, user_id: int, source_id: int) -> dict[str, Any] | None:
@@ -2017,6 +1995,7 @@ async def create_source(
     db,
     *,
     account_id: int,
+    user_id: int | None = None,
     provider: str,
     remote_id: str,
     type_: str,
@@ -2036,6 +2015,13 @@ async def create_source(
     elif normalized_type == "collection":
         raise ValueError("Source type 'collection' is only supported for reference-manager providers.")
     encoded_options = _json_parameter(normalized_options)
+    if user_id is not None:
+        row = await insert_owned_source(
+            db, is_postgres=is_pg, user_id=user_id, account_id=account_id, provider=provider,
+            remote_id=remote_id, type_=type_, path=path, options=encoded_options, enabled=enabled,
+        )
+        return _source_row(row)
+    # Legacy account-only imports have no request principal. HTTP callers always supply one.
     if is_pg:
         row = await db.fetchrow(
             """

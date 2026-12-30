@@ -2,7 +2,7 @@
 
 The controller owns a private directory outside all restored data. Workers can
 only write their lifetime slots. A separate operator verifies evidence before
-advancing; the recorded digests are audit references, not proof of their contents.
+advancing. Strict mode requires an independent signature over each decision.
 """
 from __future__ import annotations
 
@@ -14,10 +14,11 @@ import re
 import stat
 import tempfile
 import threading
+import time
 import uuid
 from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from functools import wraps
 from pathlib import Path
 from typing import ParamSpec, TypeVar
@@ -100,6 +101,86 @@ def _encode(value: object) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
 
 
+def _digest(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value) is not None
+
+
+@dataclass(frozen=True)
+class ExternalPolicy:
+    """Pinned independent verifier and inventory outside the rollback domain."""
+
+    public_key: str
+    inventory: str
+    writers: tuple[str, ...]
+    stores: tuple[str, ...]
+
+    def checked(self) -> dict:
+        _check(_digest(self.public_key) and _digest(self.inventory))
+        for names in (self.writers, self.stores):
+            _check(isinstance(names, tuple) and 0 < len(names) <= 128)
+            _check(all(isinstance(n, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}", n) for n in names))
+            _check(len(set(names)) == len(names))
+        policy = asdict(self)
+        _check(len(_encode(policy)) <= 4096)
+        return policy
+
+
+@dataclass(frozen=True)
+class RecoveryRecord:
+    """Independent attestation, not a caller-supplied permission flag."""
+
+    artifact: str
+    history: dict[str, str]
+    excluded: tuple[str, ...]
+    report: str
+    expires: int
+    signature: bytes = b""
+
+    def message(self, state: dict, phase: str, roster: tuple[str, ...] = ()) -> bytes:
+        """Sign the full prior state, including its generation and receipt chain."""
+        return _encode({
+            "domain": "tldw.offline-recovery.v1", "state": state,
+            "phase": phase, "roster": sorted(roster), "artifact": self.artifact,
+            "history": self.history, "excluded": self.excluded,
+            "report": self.report, "expires": self.expires,
+        })
+
+
+def _receipt(data: dict, phase: str, record: object, roster: list[str] | None = None) -> str:
+    if "external" not in data or phase == "draining":
+        # An emergency closure must never depend on an available signer.
+        if not isinstance(record, str) or not _digest(record):
+            raise Refused("missing recovery evidence")
+        return record
+
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+    if not isinstance(record, RecoveryRecord):
+        raise Refused("signed recovery evidence required")
+    policy = data["external"]
+    history = dict(record.history)
+    _check(_digest(record.artifact) and _digest(record.report))
+    _check(record.excluded == tuple(sorted(policy["writers"])))
+    _check(set(history) == set(policy["stores"]) and all(map(_digest, history.values())))
+    now = time.time()
+    _check(type(record.expires) is int and now < record.expires <= now + 300)
+    _check(isinstance(record.signature, bytes))
+    # Snapshot the mutable history once for both verification and sealing.
+    frozen = RecoveryRecord(record.artifact, history, record.excluded, record.report, record.expires)
+    message = frozen.message(data, phase, tuple(roster or ()))
+    try:
+        Ed25519PublicKey.from_public_bytes(bytes.fromhex(policy["public_key"])).verify(record.signature, message)
+    except (InvalidSignature, ValueError) as exc:
+        raise Refused("invalid recovery signature") from exc
+    seal = hashlib.sha256(_encode([frozen.artifact, history])).hexdigest()
+    if phase == "excluded":
+        data["seal"] = seal
+    else:
+        _check(data.get("seal") == seal)
+    return hashlib.sha256(message).hexdigest()
+
+
 def _read(root: Path) -> dict:
     try:
         return _decode(root)
@@ -125,13 +206,17 @@ def _decode(root: Path) -> dict:
     return data
 
 
-def _publish(root: Path, directory_fd: int, state: dict) -> None:
+def _publish(root: Path, directory_fd: int, state: dict, expires: int | None = None) -> None:
     record = _encode({"state": state, "sha256": hashlib.sha256(_encode(state)).hexdigest()})
+    _check(len(record) <= 16384)
     with tempfile.NamedTemporaryFile(dir=root, delete=False) as output:
         output.write(record)
         os.fchmod(output.fileno(), 0o640)
         output.flush()
         os.fsync(output.fileno())
+    if expires is not None and time.time() >= expires:
+        os.unlink(output.name)
+        raise Refused("recovery approval expired")
     os.replace(output.name, root / "state.json")
     os.fsync(directory_fd)
 
@@ -157,17 +242,36 @@ def _occupants(root: Path, slots: int) -> list[str]:
     return sorted(workers)
 
 
+@contextmanager
+def _writers(root: Path, *, exclusive: bool):
+    fd = _lock_fd(root / "writers", os.O_RDONLY)
+    try:
+        try:
+            mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+            fcntl.flock(fd, mode | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise Refused("external writer exclusion unavailable") from exc
+        yield
+    finally:
+        _close_lock(fd)
+
+
 @dataclass(frozen=True)
 class Controller:
     """Privileged, local operator API. Each advance compares the observed revision."""
 
     root: Path
 
-    def initialize(self, slots: int) -> None:
+    def initialize(self, slots: int, *, policy: ExternalPolicy | None = None) -> None:
         """Create a new closed control directory. Never reset an existing one."""
         _check(os.name == "posix" and self.root.is_absolute() and type(slots) is int and 0 < slots <= _MAX_SLOTS)
+        settings = {} if policy is None else {"external": policy.checked()}
         self.root.mkdir(mode=0o750)
         with _locked(self.root, write=True) as fd:
+            if policy is not None:
+                writers = self.root / "writers"
+                writers.touch(exist_ok=False)
+                writers.chmod(0o640)
             for index in range(slots):
                 slot = _slot(self.root, index)
                 slot.touch(exist_ok=False)
@@ -175,6 +279,7 @@ class Controller:
             _publish(self.root, fd, {
                 "generation": uuid.uuid4().hex, "revision": 0, "phase": "draining",
                 "slots": slots, "roster": [], "evidence": {},
+                **settings,
             })
 
     def state(self) -> dict:
@@ -183,31 +288,75 @@ class Controller:
             return _read(self.root)
 
     @contextmanager
-    def replacement(self, revision: int):
+    def external_writer(self, writer: str, generation: str):
+        """Hold from before opening a target until commit and handle closure."""
+        with ExitStack() as stack:
+            with _locked(self.root):
+                data = _read(self.root)
+                _check("external" in data and writer in data["external"]["writers"])
+                _check(data["phase"] == "released" and generation == data["generation"])
+                _check(_occupants(self.root, data["slots"]) == data["roster"])
+                # Drain can close admission while earlier commits retain this lock.
+                stack.enter_context(_writers(self.root, exclusive=False))
+            yield
+
+    def quiesce(self, revision: int) -> dict:
+        """Issue a signing challenge only after the last possible local commit."""
+        with _locked(self.root, write=True) as fd:
+            data = _read(self.root)
+            _check("external" in data and data["phase"] == "draining")
+            _check(type(revision) is int and revision == data["revision"])
+            _check(not _occupants(self.root, data["slots"]))
+            with _writers(self.root, exclusive=True):
+                data.update(challenge=uuid.uuid4().hex, revision=revision + 1)
+                _publish(self.root, fd, data)
+            return data
+
+    @contextmanager
+    def replacement(self, revision: int, *, evidence: RecoveryRecord | None = None):
         """Serialize an existing restore; interruption leaves the generation closed."""
         _check(self.root == _root() and _process.participant is None)
         with _locked(self.root, write=True) as fd:
             data = _read(self.root)
             _check(type(revision) is int and revision == data["revision"] and data["phase"] == "excluded")
             _check(not _occupants(self.root, data["slots"]))
+            if "external" in data:
+                data["evidence"]["replacement"] = _receipt(data, "replacement", evidence)
+                data["finished"] = False
             # Consume the controller's revision before mutation, not after a crash.
             data["revision"] += 1
             _publish(self.root, fd, data)
-            _replacement.owner = (os.getpid(), self.root)
+            if "external" in data:
+                _check(evidence is not None and time.time() < evidence.expires)
+            owner_pid = os.getpid()
+            _replacement.owner = (owner_pid, self.root)
             try:
                 yield
             finally:
                 del _replacement.owner
+            if "external" in data:
+                _check(os.getpid() == owner_pid)
+                data.update(finished=True, challenge=uuid.uuid4().hex, revision=data["revision"] + 1)
+                _publish(self.root, fd, data)
 
-    def advance(self, revision: int, phase: str, evidence: str, *, roster: list[str] | None = None) -> dict:
+    def advance(self, revision: int, phase: str, evidence: str | RecoveryRecord, *, roster: list[str] | None = None) -> dict:
         """Commit one approved step. Draining also aborts any incomplete handoff."""
         with _locked(self.root, write=True) as fd:
             data = _read(self.root)
             _check(type(revision) is int and revision == data["revision"])
-            _check(isinstance(evidence, str) and re.fullmatch("[0-9a-f]{64}", evidence) is not None)
             _check(phase in _PHASES and (phase == "draining" or _PHASES.index(phase) == _PHASES.index(data["phase"]) + 1))
             _check((phase == "verified") == (roster is not None))
+            roster = list(roster) if roster is not None else None
+            receipt = _receipt(data, phase, evidence, roster)
+            if phase == "draining":
+                data.pop("challenge", None)
+            if "external" in data and phase == "replaced":
+                _check(data.get("finished") is True)
             if phase == "excluded":
+                if "external" in data:
+                    # No new admissions between quiescence and this transition.
+                    _check("challenge" in data)
+                data.pop("finished", None)
                 _check(not _occupants(self.root, data["slots"]))
                 data.update(generation=uuid.uuid4().hex, roster=[], evidence={
                     name: digest for name, digest in data["evidence"].items() if name == "draining"
@@ -217,9 +366,9 @@ class Controller:
                 _check(len(set(workers)) == data["slots"])
                 _check(workers == (sorted(roster) if roster is not None else data["roster"]))
                 data["roster"] = workers
-            data["evidence"][phase] = evidence
+            data["evidence"][phase] = receipt
             data.update(phase=phase, revision=revision + 1)
-            _publish(self.root, fd, data)
+            _publish(self.root, fd, data, evidence.expires if isinstance(evidence, RecoveryRecord) else None)
             return data
 
 

@@ -27,6 +27,7 @@ import Virtualization
         workspacePath: workspace.path(),
         startupTimeoutSeconds: 5
     )
+    defer { try? driver.stop(vmID: "vm-transport") }
 
     #expect(machineProvider.listenerInstalled == true)
     #expect(machineProvider.sessionPreparedBeforeStart == true)
@@ -56,6 +57,7 @@ import Virtualization
         workspacePath: workspace.path(),
         startupTimeoutSeconds: 5
     )
+    defer { try? driver.stop(vmID: "vm-config") }
 
     let configuration = try #require(machineProvider.recordedConfiguration)
     let bootLoader = try #require(configuration.bootLoader as? VZLinuxBootLoader)
