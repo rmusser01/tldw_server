@@ -550,16 +550,16 @@ async def test_erasure_clears_the_subject_from_the_jobs_audit(request_service, a
     assert audit() == [("-", "media_ingest"), ("77", "media_ingest"), ("8", "media_ingest")]
 
 
-def test_audit_entries_without_an_owner_belong_only_to_a_single_user_account(audit):
+def test_audit_entries_without_an_owner_belong_only_to_a_single_user_account(audit, tmp_path):
     for domain in ("media_ingest", "admin_webhooks"):
         submit_job_audit_event("job.created", job={"id": 1, "domain": domain}, attrs=None)
     # Some events name the owner only in their attributes.
     submit_job_audit_event("job.created", job={"id": 2, "domain": "slides"}, attrs={"owner_user_id": "7"})
     submit_job_audit_event("job.created", job={"id": 3, "domain": "slides"}, attrs={"owner_user_id": "8"})
     assert len(audit()) == 4
-    assert erasure.erase_subject_job_audit("7") == 1
+    assert erasure.erase_subject_job_audit(tmp_path / "jobs_audit.db", "7") == 1
     assert audit() == [("-", "admin_webhooks"), ("-", "media_ingest"), ("-", "slides")]
-    assert erasure.erase_subject_job_audit("7", include_unowned=True) == 1
+    assert erasure.erase_subject_job_audit(tmp_path / "jobs_audit.db", "7", include_unowned=True) == 1
     assert audit() == [("-", "admin_webhooks"), ("-", "slides")]
 
 
@@ -569,7 +569,7 @@ def test_other_entries_in_a_shared_audit_file_are_kept(audit, tmp_path):
     audit()
     with sqlite3.connect(tmp_path / "jobs_audit.db") as conn:
         conn.execute("UPDATE audit_events SET resource_type = 'note'")
-    assert erasure.erase_subject_job_audit("7") == 0
+    assert erasure.erase_subject_job_audit(tmp_path / "jobs_audit.db", "7") == 0
     assert len(audit()) == 1
 
 
@@ -585,19 +585,17 @@ def test_audit_entries_waiting_for_a_retry_are_erased(audit, tmp_path):
         {"context_user_id": "7", "resource_type": "job", "metadata": "{}", "action": "a\u2028b\u0085c"},
     ]
     queue.write_text("".join(json.dumps(entry, ensure_ascii=False) + "\n" for entry in entries) + "damaged\n", encoding="utf-8")
-    assert erasure.erase_subject_job_audit("7") == 3
+    assert erasure.erase_subject_job_audit(tmp_path / "jobs_audit.db", "7") == 3
     kept = [json.dumps(entries[1]), json.dumps(entries[2]), "damaged"]
     assert queue.read_text(encoding="utf-8").splitlines() == kept
 
 
-def test_erasure_without_a_jobs_audit_creates_none(monkeypatch, tmp_path):
-    monkeypatch.setenv("JOBS_AUDIT_DB_PATH", str(tmp_path / "absent" / "jobs_audit.db"))
-    assert erasure.erase_subject_job_audit("7") == 0
+def test_erasure_without_a_jobs_audit_creates_none(tmp_path):
+    assert erasure.erase_subject_job_audit(tmp_path / "absent" / "jobs_audit.db", "7") == 0
     assert not (tmp_path / "absent").exists()
 
 
-def test_an_audit_file_without_its_table_does_not_block_the_erasure(monkeypatch, tmp_path):
+def test_an_audit_file_without_its_table_does_not_block_the_erasure(tmp_path):
     """The file exists before its schema does, and stays like that when the start is interrupted."""
     (tmp_path / "jobs_audit.db").touch()
-    monkeypatch.setenv("JOBS_AUDIT_DB_PATH", str(tmp_path / "jobs_audit.db"))
-    assert erasure.erase_subject_job_audit("7") == 0
+    assert erasure.erase_subject_job_audit(tmp_path / "jobs_audit.db", "7") == 0

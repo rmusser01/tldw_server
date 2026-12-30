@@ -6,7 +6,7 @@ import json
 import sqlite3
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException, status
 from loguru import logger
@@ -29,6 +29,9 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import configure_sqlite_connection
 from tldw_Server_API.app.core.DB_Management.subject_content import subject_records
 from tldw_Server_API.app.services import admin_scope_service
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
 
 _CATEGORY_DEFS: tuple[dict[str, str], ...] = (
     {"key": "media_records", "label": "Media records"},
@@ -308,32 +311,34 @@ async def _count_audit_events(user_id: int) -> int:
     return await _sqlite_count(path, "SELECT COUNT(*) FROM audit_events")
 
 
-def _owns_unowned_jobs(user_id: int) -> bool:
-    """Only a single-user server resolves a missing owner, and then to its one account."""
+def _job_store(user_id: int) -> tuple[JobManager, bool]:
+    """Return the Jobs database, and whether jobs without an owner belong to this user."""
+    from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import get_job_manager
     from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import resolve_user_id_value
 
-    return str(resolve_user_id_value(None, allow_none=True)) == str(user_id)
+    # Only a single-user server resolves a missing owner, and then to its one account.
+    return get_job_manager(), str(resolve_user_id_value(None, allow_none=True)) == str(user_id)
 
 
 def _count_subject_jobs(user_id: int) -> int:
     """Count the user's rows in the Jobs database."""
-    from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import get_job_manager
     from tldw_Server_API.app.core.DB_Management.jobs_subject_erasure import count_subject_jobs
 
-    return count_subject_jobs(get_job_manager(), user_id, include_unowned=_owns_unowned_jobs(user_id))
+    manager, unowned = _job_store(user_id)
+    return count_subject_jobs(manager, user_id, include_unowned=unowned)
 
 
 def _erase_subject_jobs(user_id: int) -> int:
     """Erase the user's job records, then the copies in Redis and in the Jobs audit trail."""
-    from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import get_job_manager
     from tldw_Server_API.app.core.DB_Management import jobs_subject_erasure
     from tldw_Server_API.app.core.Embeddings import redis_pipeline
+    from tldw_Server_API.app.core.Jobs.audit_bridge import jobs_audit_db_path
 
-    unowned = _owns_unowned_jobs(user_id)
-    erased = jobs_subject_erasure.erase_subject_jobs(get_job_manager(), user_id, include_unowned=unowned)
+    manager, unowned = _job_store(user_id)
+    erased = jobs_subject_erasure.erase_subject_jobs(manager, user_id, include_unowned=unowned)
     # Second, because a cancelled job is what stops a requeued message.
     redis_pipeline.erase_subject_messages(user_id, include_unowned=unowned)
-    jobs_subject_erasure.erase_subject_job_audit(user_id, include_unowned=unowned)
+    jobs_subject_erasure.erase_subject_job_audit(jobs_audit_db_path(), user_id, include_unowned=unowned)
     return erased
 
 

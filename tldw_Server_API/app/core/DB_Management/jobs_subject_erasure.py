@@ -263,10 +263,11 @@ _AUDIT_SUBJECT = (
 )
 
 
-def erase_subject_job_audit(user_id: int | str, *, include_unowned: bool = False) -> int:
+def erase_subject_job_audit(audit_db: str | Path, user_id: int | str, *, include_unowned: bool = False) -> int:
     """Delete the user's entries in the optional audit trail of the Jobs module.
 
     Args:
+        audit_db: The database of the audit trail. It need not exist.
         user_id: The account whose entries are erased.
         include_unowned: Also erase entries without an owner. Only for the account of a single-user server.
 
@@ -276,9 +277,7 @@ def erase_subject_job_audit(user_id: int | str, *, include_unowned: bool = False
     Raises:
         Exception: Any failure. Running it again finishes.
     """
-    from tldw_Server_API.app.core.Jobs.audit_bridge import jobs_audit_db_path
-
-    path = Path(jobs_audit_db_path()).resolve()
+    path = Path(audit_db).resolve()
     subject = {"owner": str(user_id), "unowned": include_unowned}
     # Entries that could not be stored return from this file later, so it comes first.
     erased = asyncio.run(_erase_waiting_audit(path.parent / "audit_fallback_queue.jsonl", subject))

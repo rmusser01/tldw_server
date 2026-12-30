@@ -8,12 +8,14 @@ import hashlib
 import json
 import os
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any
 
 from loguru import logger
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from tldw_Server_API.app.core.config import get_config_value
+from tldw_Server_API.app.core.config_sections.redis import redis_is_configured
 from tldw_Server_API.app.core.Infrastructure.redis_factory import (
     DEFAULT_REDIS_URL,
     InMemorySyncRedis,
@@ -324,17 +326,9 @@ _LOCAL_DEFAULTS = {DEFAULT_REDIS_URL, "redis://localhost:6379/0"}
 
 
 def _redis_is_set_up() -> bool:
-    """Whether this server names a Redis, rather than only trying the local default.
-
-    ``settings["REDIS_ENABLED"]`` does not tell: it is true when nothing was configured.
-    """
-    return bool(
-        os.getenv("EMBEDDINGS_REDIS_URL")
-        or os.getenv("REDIS_URL")
-        or get_config_value("Redis", "redis_url")
-        or is_truthy(os.getenv("REDIS_ENABLED") or get_config_value("Redis", "redis_enabled") or "")
-        or _resolve_url() not in _LOCAL_DEFAULTS
-    )
+    """Whether this server names a Redis, also by only another host, port, database or password."""
+    config = SimpleNamespace(get=lambda section, option, *, fallback=None: get_config_value(section, option))
+    return redis_is_configured(config) or _resolve_url() not in _LOCAL_DEFAULTS
 
 
 def _record_owner(record: Any) -> str:
