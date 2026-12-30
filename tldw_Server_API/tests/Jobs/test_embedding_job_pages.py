@@ -122,3 +122,13 @@ def test_sparse_matches_are_read_in_bounded_batches(jobs):
     page2 = jobs_adapter.EmbeddingsJobsAdapter().list_jobs(user_id="1", status="PROCESSING", limit=1, offset=1)
     assert [row["media_id"] for row in page2] == [2]
     assert [size for _, size in jobs.reads] == [3, 3]
+
+
+def test_list_jobs_offset_bounds_and_deduplicated_status_filters(jobs):
+    from tldw_Server_API.app.core.Jobs.manager import BadRequestError, JobManager
+
+    with pytest.raises(BadRequestError):
+        jobs.list_jobs(domain="embeddings", status=[], limit=10, offset=-1)
+    assert jobs.list_jobs(domain="embeddings", status=("processing", "queued"), limit=10, offset=2**63) == []
+    assert JobManager._normalize_status_filter(["failed", "failed", "queued"]) == ("failed", "queued")
+    assert JobManager._normalize_status_filter({"queued", "failed"}) == ("failed", "queued")

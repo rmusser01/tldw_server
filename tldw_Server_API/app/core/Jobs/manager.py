@@ -6185,7 +6185,9 @@ class JobManager:
             return None
         if isinstance(status, str):
             return (status,) if status else None
-        return tuple(str(item) for item in status if item)
+        if isinstance(status, (set, frozenset)):
+            return tuple(sorted({str(item) for item in status if item}))
+        return tuple(dict.fromkeys(str(item) for item in status if item))
 
     def list_jobs(
         self,

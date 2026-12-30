@@ -62,6 +62,7 @@ from tldw_Server_API.app.core.VN_Play.constants import (
     ERROR_TURN_IN_PROGRESS,
     TURN_STATUS_MODEL_FAILED,
     TURN_STATUS_PARSE_FAILED,
+    TURN_STATUS_QUOTA_EXCEEDED,
 )
 from tldw_Server_API.app.core.VN_Play.setup_options import (
     DEFAULT_SETUP_LIMIT,
@@ -937,6 +938,8 @@ def _debug_read_raw_authorized(*, principal: AuthPrincipal, owner_user_id: int) 
 
 def _http_error_for_service_exception(exc: Exception) -> HTTPException:
     detail = str(exc) or exc.__class__.__name__
+    if detail == TURN_STATUS_QUOTA_EXCEEDED:
+        return _vn_play_http_error(status.HTTP_402_PAYMENT_REQUIRED, detail, retryable=False)
     if isinstance(exc, VNPlayNotFoundError):
         if detail == ERROR_BRANCH_NOT_FOUND:
             return _vn_play_http_error(status.HTTP_404_NOT_FOUND, detail)

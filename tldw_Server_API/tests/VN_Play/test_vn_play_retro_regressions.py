@@ -451,3 +451,142 @@ async def test_vn_adapters_and_service_propagate_context_quota_and_blank_fallbac
     )
     assert action_row is not None
     assert action_row["error"]["code"] == TURN_STATUS_QUOTA_EXCEEDED
+
+    # Idempotent replay of quota-exceeded turn and scripted action must preserve HTTP 402.
+    from tldw_Server_API.app.api.v1.endpoints.vn_play import _http_error_for_service_exception
+    from tldw_Server_API.app.core.VN_Play.errors import VNPlayTurnError
+
+    with pytest.raises(VNPlayTurnError, match=TURN_STATUS_QUOTA_EXCEEDED) as turn_replay:
+        await service.submit_turn(
+            sid,
+            input_text="hello",
+            client_scene_version=int(created.scene_version),
+            idempotency_key="quota-turn-1",
+        )
+    turn_http = _http_error_for_service_exception(turn_replay.value)
+    assert turn_http.status_code == 402
+    assert turn_http.detail["code"] == TURN_STATUS_QUOTA_EXCEEDED
+
+    with pytest.raises(VNPlayConflictError, match=TURN_STATUS_QUOTA_EXCEEDED) as script_replay:
+        await service._run_script_action(
+            session_id=int(scripted_row["id"]),
+            action_type="script_advance",
+            client_scene_version=0,
+            idempotency_key="quota-script-1",
+            choice_id=None,
+        )
+    script_http = _http_error_for_service_exception(script_replay.value)
+    assert script_http.status_code == 402
+    assert script_http.detail["code"] == TURN_STATUS_QUOTA_EXCEEDED
+
+
+@pytest.mark.asyncio
+async def test_duplicate_script_action_cannot_abandon_active_lock_and_refreshes_position_under_lock(
+    chacha_db: CharactersRAGDB,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unlocked duplicate _run_script_action must not abandon an in-flight peer, and winners use locked script_position."""
+    repo = VNPlayRepository.initialized(chacha_db)
+    service = VNPlayService(repo=repo, owner_user_id=42)
+    scripted_row = repo.create_session(
+        owner_user_id=42,
+        mode=MODE_SCRIPTED_STORY,
+        title="Lock Safety",
+        primary_character_id=1,
+        vn_asset_pack_id=10,
+        script_id=100,
+        script_version_id=200,
+        script_position={"label": "start", "index": 0},
+    )
+    session_id = int(scripted_row["id"])
+    version = {
+        "id": 200,
+        "script_id": 100,
+        "program": {
+            "schema_version": "vn_script_program.v1",
+            "entry_label": "start",
+            "primary_asset_pack_id": 10,
+            "variables": {},
+            "labels": {
+                "start": [
+                    {"op": "narrate", "text": "Beat one."},
+                    {"op": "narrate", "text": "Beat two."},
+                ]
+            },
+        },
+    }
+    monkeypatch.setattr(service, "_script_version_for_session", lambda _s: version)
+    monkeypatch.setattr(service, "_build_pack_manifest", lambda pack_id: {"assets": {}, "pack_id": pack_id})
+
+    # Part 1 (I1): Peer holds the action lock and has already written waiting_choices before terminal completion.
+    # A duplicate request with the same idempotency_key must get restore_action_in_progress without abandoning the lock.
+    from tldw_Server_API.app.core.VN_Play.constants import ERROR_RESTORE_ACTION_IN_PROGRESS
+    from tldw_Server_API.app.core.VN_Play.service import _payload_hash
+
+    payload_hash = _payload_hash(
+        {"action_type": "script_advance", "choice_id": None, "client_scene_version": 0}
+    )
+    action = repo.create_session_action(
+        session_id=session_id,
+        owner_user_id=42,
+        action_type="script_advance",
+        idempotency_key="inflight-script-1",
+        request_payload_hash=payload_hash,
+    )
+    assert repo.try_acquire_session_action_lock(
+        session_id=session_id,
+        owner_user_id=42,
+        action_id=int(action["id"]),
+        expected_scene_version=0,
+    )
+    repo.update_session(
+        session_id,
+        {"script_position": {"label": "start", "index": 0, "waiting_choices": [{"id": "c1", "text": "Go"}]}},
+        owner_user_id=42,
+    )
+    with pytest.raises(VNPlayConflictError, match=ERROR_RESTORE_ACTION_IN_PROGRESS):
+        await service._run_script_action(
+            session_id=session_id,
+            action_type="script_advance",
+            client_scene_version=0,
+            idempotency_key="inflight-script-1",
+            choice_id=None,
+        )
+    still_locked = repo.get_session(session_id, owner_user_id=42)
+    assert still_locked is not None
+    assert still_locked["active_session_action_id"] == int(action["id"])
+    still_pending = repo.get_session_action(int(action["id"]), owner_user_id=42)
+    assert still_pending is not None
+    assert still_pending["status"] == "pending"
+
+    # Release the simulated peer lock and reset position for Part 2 (I3): stale pre-lock read must refresh under lock.
+    repo.mark_session_action_terminal(
+        session_id=session_id,
+        owner_user_id=42,
+        action_id=int(action["id"]),
+        status="abandoned",
+        error={"code": "cleanup"},
+    )
+    repo.update_session(session_id, {"script_position": {"label": "start", "index": 0}}, owner_user_id=42)
+
+    orig_validate = service._validate_restore_can_start
+
+    def update_position_before_lock(**kwargs: Any) -> Any:
+        repo.update_session(session_id, {"script_position": {"label": "start", "index": 1}}, owner_user_id=42)
+        return orig_validate(**kwargs)
+
+    monkeypatch.setattr(service, "_validate_restore_can_start", update_position_before_lock)
+    res = await service._run_script_action(
+        session_id=session_id,
+        action_type="script_advance",
+        client_scene_version=0,
+        idempotency_key="fresh-position-1",
+        choice_id=None,
+    )
+    # Index 1 executes "Beat two." rather than re-running stale index 0 ("Beat one.").
+    narrated = [
+        ev["event_payload"].get("narrative_text")
+        for ev in res["events"]
+        if ev["event_type"] == "model_turn"
+    ]
+    assert narrated == ["Beat two."]

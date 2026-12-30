@@ -1656,6 +1656,7 @@ class VNPlayService:
             if replayed is not None:
                 return replayed
             lock_acquired = True
+            session = self.get_session(session_id)
             request = self.repo.get_generation_request(
                 generation_request_id,
                 owner_user_id=self.owner_user_id,
@@ -1867,6 +1868,7 @@ class VNPlayService:
             if replayed is not None:
                 return replayed
             lock_acquired = True
+            session = self.get_session(session_id)
             request = self.repo.get_generation_request(
                 generation_request_id,
                 owner_user_id=self.owner_user_id,
@@ -1986,6 +1988,7 @@ class VNPlayService:
             if replayed is not None:
                 return replayed
             lock_acquired = True
+            session = self.get_session(session_id)
             active_revision_id = _optional_int(generation.get("active_revision_id"))
             if active_revision_id is not None and self._has_downstream_material_events(
                 session_id=session_id,
@@ -2105,6 +2108,7 @@ class VNPlayService:
             if replayed is not None:
                 return replayed
             lock_acquired = True
+            session = self.get_session(session_id)
             active_revision_id = _optional_int(generation.get("active_revision_id"))
             if active_revision_id is not None and self._has_downstream_material_events(
                 session_id=session_id,
@@ -3191,6 +3195,15 @@ class VNPlayService:
 
         lock_acquired = False
         try:
+            replayed = self._validate_restore_can_start(
+                session_id=session_id,
+                action_id=int(action["id"]),
+                expected_scene_version=client_scene_version,
+            )
+            if replayed is not None:
+                return replayed
+            lock_acquired = True
+            session = self.get_session(session_id)
             if choice_id is None:
                 if _list_of_dicts(session.script_position.get("waiting_choices")):
                     self._abandon_session_action(
@@ -3213,14 +3226,6 @@ class VNPlayService:
                         error_code=ERROR_SCRIPT_ADVANCE_BLOCKED,
                     )
                     raise VNPlayConflictError(ERROR_SCRIPT_ADVANCE_BLOCKED)
-            replayed = self._validate_restore_can_start(
-                session_id=session_id,
-                action_id=int(action["id"]),
-                expected_scene_version=client_scene_version,
-            )
-            if replayed is not None:
-                return replayed
-            lock_acquired = True
             version = self._script_version_for_session(session)
             execution = _execute_script_program(
                 version.get("program"),
@@ -3315,11 +3320,12 @@ class VNPlayService:
                 response_payload=response,
             )
         except VNPlayTurnError as exc:
-            self._abandon_session_action(
-                session_id=session_id,
-                action_id=int(action["id"]),
-                error_code=str(exc) or ERROR_INTERNAL_ERROR,
-            )
+            if lock_acquired:
+                self._abandon_session_action(
+                    session_id=session_id,
+                    action_id=int(action["id"]),
+                    error_code=str(exc) or ERROR_INTERNAL_ERROR,
+                )
             raise
         except VNPlayConflictError:
             raise
@@ -3394,6 +3400,15 @@ class VNPlayService:
             if replayed is not None:
                 return replayed
             lock_acquired = True
+            session = self.get_session(session_id)
+            generation = session.script_position.get("last_generation")
+            if not isinstance(generation, Mapping):
+                self._abandon_session_action(
+                    session_id=session_id,
+                    action_id=int(action["id"]),
+                    error_code="script_regenerate_unavailable",
+                )
+                raise VNPlayConflictError("script_regenerate_unavailable")
             result = _script_regeneration_result(generation, idempotency_key=idempotency_key)
             next_position = dict(session.script_position)
             next_position["last_generation"] = result

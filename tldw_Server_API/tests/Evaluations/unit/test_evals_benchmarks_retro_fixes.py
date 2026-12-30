@@ -226,3 +226,52 @@ async def test_unified_evaluation_service_uses_is_test_context_for_completion_we
     monkeypatch.setattr(svc, "_store_evaluation_result", AsyncMock(return_value="eval-1"))
     await svc.evaluate_geval(source_text="src", summary="sum", user_id="u1")
     assert send_mock.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_build_collections_vector_only_aborts_before_arm_reservation_when_preflight_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """#4859 + streaming build seam: changed snapshot aborts before arm build or embedding."""
+    from unittest.mock import MagicMock
+
+    from tldw_Server_API.app.core.DB_Management.embeddings_abtest_schemas import EmbeddingsABTestConfig
+    from tldw_Server_API.app.core.Evaluations import embeddings_abtest_service as abtest_svc
+
+    db = EvaluationsDatabase(str(tmp_path / "evals.db"))
+    test_id = db.create_abtest(name="retry-preflight", config={"arms": []}, created_by="u1")
+    db.set_abtest_status(test_id, "running", score_run="run1_", admit_run=True)
+    # Pin run1_ to a different collection hash than the current corpus produces.
+    assert db.bind_abtest_score_inputs(
+        test_id, "run1_", json.dumps([(f"arm_{test_id}_0", "stale-hash", "4")]), "u1"
+    )
+
+    config = EmbeddingsABTestConfig.model_validate(
+        {
+            "arms": [{"provider": "openai", "model": "text-embedding-3-small"}],
+            "retrieval": {"k": 5, "search_mode": "vector"},
+            "queries": [{"text": "q1", "expected_ids": [1]}],
+        }
+    )
+    fake_snapshot = SimpleNamespace(texts=[(1, "fresh corpus text")], digest="fresh-digest")
+    monkeypatch.setattr(abtest_svc, "load_snapshot", lambda *_a, **_kw: fake_snapshot)
+    monkeypatch.setattr(abtest_svc, "get_collection_manager", lambda **_kw: SimpleNamespace())
+    monkeypatch.setattr(abtest_svc, "_get_model_revision", lambda *_a, **_kw: {"revision": "v1"})
+
+    embed_mock = AsyncMock(side_effect=AssertionError("_embed_arm must not run on preflight failure"))
+    monkeypatch.setattr(abtest_svc, "_embed_arm", embed_mock)
+    start_mock = MagicMock(side_effect=AssertionError("start_abtest_arm_build must not run on preflight failure"))
+    monkeypatch.setattr(db, "start_abtest_arm_build", start_mock)
+
+    with pytest.raises(abtest_svc.EmbeddingsABTestRunError) as exc_info:
+        await abtest_svc.build_collections_vector_only(
+            db,
+            config,
+            test_id,
+            "u1",
+            media_db=SimpleNamespace(),
+            score_run_prefix="run1_",
+        )
+    assert exc_info.value.retryable is False
+    assert embed_mock.await_count == 0
+    assert start_mock.call_count == 0
