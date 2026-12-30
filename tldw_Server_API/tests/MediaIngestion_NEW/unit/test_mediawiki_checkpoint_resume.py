@@ -290,7 +290,9 @@ def test_native_postgres_replays_revisions_without_synthetic_owner_edits(tmp_pat
             assert [get_media_by_id(db, media_id) for media_id in ids] == before  # nosec B101
 
 
-@pytest.mark.parametrize("change", ["provider_model", "chunk_size", "collection", "endpoint", "vector_owner"])
+@pytest.mark.parametrize(
+    "change", ["provider_model", "chunk_size", "collection", "endpoint", "vector_owner", "vector_root"]
+)
 def test_resume_identity_differentiates_effective_vector_settings(tmp_path, writer, monkeypatch, change):
     options = {"store_to_vector_db": True}
     config = {
@@ -300,6 +302,7 @@ def test_resume_identity_differentiates_effective_vector_settings(tmp_path, writ
     }
     monkeypatch.setattr(Media_Wiki, "get_mediawiki_import_config", lambda: config)
     monkeypatch.setattr(Media_Wiki, "_store_mediawiki_chunks_in_vector_db", lambda **kwargs: (True, "stored"))
+    monkeypatch.setattr(Media_Wiki, "ChromaDBManager", lambda **kwargs: object())
     dump = _dump(tmp_path / "a.xml", [(1, "Dock", [11]), (2, "Grove", [21])])
     with closing(_import(dump, writer, **options)) as first:
         assert _first_result(first) == 11  # nosec B101
@@ -311,6 +314,8 @@ def test_resume_identity_differentiates_effective_vector_settings(tmp_path, writ
         config["chromadb"]["collection_prefix"] = "second_"
     elif change == "endpoint":
         config["embeddings"]["local_url"] = "http://fixture.invalid/two"
+    elif change == "vector_root":
+        monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "new-root"))
     else:
         options["vector_user_id"] = "alternate-owner"
     assert _processed(list(_import(dump, writer, **options))) == [11, 21]  # nosec B101
