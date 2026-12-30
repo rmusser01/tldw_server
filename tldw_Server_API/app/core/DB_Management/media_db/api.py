@@ -380,7 +380,11 @@ def get_media_preview_excerpt(
             if excerpt is None:
                 return None
             prefix, total_chars = excerpt
-            return str(prefix)[:max_chars], int(total_chars)
+            clipped = str(prefix)[:max_chars]
+            total = int(total_chars)
+            if not clipped or (total <= len(clipped) and not clipped.strip()):
+                return None
+            return clipped, total
         record = get_media_by_id(db_instance, media_id)
         if record is not None and version_number is not None:
             record = get_document_version(db_instance, media_id, version_number=version_number)
@@ -1279,10 +1283,19 @@ def get_unvectorized_chunk_excerpts(
         else:
             rows = get_unvectorized_chunks_in_range(db_instance, media_id, start_index, end_index)
         excerpts = []
-        for row in rows[: end_index - start_index + 1]:
+        limit = end_index - start_index + 1
+        for row in rows:
             text = str(row.get("chunk_text") or "")
-            total = row.get("total_chars") or len(text)
-            excerpts.append({**row, "chunk_text": text[:max_chars], "total_chars": int(total)})
+            raw_total = row.get("total_chars")
+            total = int(raw_total) if raw_total is not None else len(text)
+            clipped = text[:max_chars]
+            if not clipped or (total <= len(clipped) and not clipped.strip()):
+                continue
+            if raw_total is None and not text.strip():
+                continue
+            excerpts.append({**row, "chunk_text": clipped, "total_chars": total})
+            if len(excerpts) >= limit:
+                break
         return excerpts
 
     try:
@@ -1293,9 +1306,10 @@ def get_unvectorized_chunk_excerpts(
             FROM UnvectorizedMediaChunks c JOIN Media m ON m.id = c.media_id
             WHERE c.media_id = ? AND c.deleted = 0 AND c.chunk_index BETWEEN ? AND ?
               AND m.deleted = 0 AND m.is_trash = 0 AND m.system_operation_id IS NULL
+              AND LTRIM(c.chunk_text, ?) <> ''
             ORDER BY c.chunk_index ASC LIMIT ?
             """,
-            (max_chars, media_id, start_index, end_index, end_index - start_index + 1),
+            (max_chars, media_id, start_index, end_index, _PREVIEW_WHITESPACE, end_index - start_index + 1),
         )
         return [dict(row) for row in cursor.fetchall()]
     except Exception as exc:

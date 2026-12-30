@@ -90,12 +90,17 @@ def _chunk_preview_snippets(
     snippets: list[dict[str, Any]] = []
     for index, chunk in enumerate(chunks[:chunk_limit]):
         text = str(chunk.get("chunk_text") or "")
-        if not text.strip():
+        total_chars = chunk.get("total_chars", len(text))
+        if not text or (total_chars <= len(text) and not text.strip()):
             continue
         start_char = chunk.get("start_char")
         end_char = chunk.get("end_char")
-        if chunk.get("total_chars", len(text)) > len(text):
-            end_char = start_char + len(text) if isinstance(start_char, int) else None
+        if total_chars > len(text):
+            end_char = (
+                start_char + len(text)
+                if isinstance(start_char, int) and not isinstance(start_char, bool)
+                else None
+            )
         chunk_uuid = chunk.get("uuid")
         chunk_index = chunk.get("chunk_index")
         snippet_id = str(

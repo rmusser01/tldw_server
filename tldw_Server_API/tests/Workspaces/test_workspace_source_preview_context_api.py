@@ -709,25 +709,29 @@ def test_workspace_pinned_preview_checks_membership_before_version_read(
 
 
 @pytest.mark.integration
-def test_preview_reads_one_keyed_source_in_a_large_workspace(workspace_preview_app, workspace_preview_db, monkeypatch):
+def test_preview_reads_one_keyed_source_in_a_large_workspace(workspace_preview_app, workspace_preview_db):
     """A preview must never enumerate unrelated workspace sources."""
-    from unittest.mock import Mock
+    from unittest.mock import patch
 
     store = workspace_preview_db.workspace_store
     with workspace_preview_db.transaction():
         for index in range(250):
             store.add_workspace_source("ws-preview", {"id": f"extra-{index}", "media_id": index + 100})
-    keyed = Mock(wraps=store.get_workspace_source)
-    monkeypatch.setattr(store, "get_workspace_source", keyed)
-    listed = Mock(wraps=store.list_workspace_sources)
-    monkeypatch.setattr(store, "list_workspace_sources", listed)
     _install_overrides(workspace_preview_app, workspace_preview_db, _media_db())
     try:
-        with TestClient(workspace_preview_app) as client:
+        with (
+            patch.object(store, "get_workspace_source", wraps=store.get_workspace_source) as keyed,
+            patch.object(store, "list_workspace_sources", wraps=store.list_workspace_sources) as listed,
+            TestClient(workspace_preview_app) as client,
+        ):
             response = client.get("/api/v1/workspaces/ws-preview/sources/src-ready/preview?max_chars=1&chunk_limit=0")
     finally:
         _clear_overrides(workspace_preview_app)
-    assert response.status_code == 200
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["source_id"] == "src-ready"
+    assert len(payload["text_preview"]) == 1
+    assert payload["text_total_chars"] > 1
     listed.assert_not_called()
     keyed.assert_called_once_with("ws-preview", "src-ready")
 
@@ -908,3 +912,39 @@ def test_preview_prefers_bounded_reader_and_clips_oversized_adapter_results():
     assert preview["text_total_chars"] == 11
     assert preview["snippets"][1]["text"] == "evi"
     assert preview["snippets"][1]["end_char"] == 11
+
+
+@pytest.mark.integration
+def test_preview_keeps_leading_whitespace_chunk_and_skips_blank_chunks(tmp_path):
+    """Non-blank chunks with leading whitespace >= max_chars remain visible while blank chunks are skipped."""
+    from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+    from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_repository import MediaRepository
+    from tldw_Server_API.app.core.Workspaces.source_preview import build_workspace_source_preview
+
+    media = MediaDatabase(db_path=str(tmp_path / "whitespace_chunks.db"), client_id="1")
+    try:
+        media_id, _, _ = MediaRepository.from_legacy_db(media).add_text_media(
+            title="Whitespace chunks", media_type="text", content="\u2003\t漢🌱", owner_user_id=1
+        )
+        media.process_unvectorized_chunks(
+            media_id,
+            [
+                {"text": "   \t  ", "chunk_index": 0, "start_char": 0, "end_char": 6, "chunk_type": "text"},
+                {"text": "\u2003\t漢🌱", "chunk_index": 1, "start_char": 6, "end_char": 10, "chunk_type": "text"},
+            ],
+        )
+        preview = build_workspace_source_preview(
+            workspace_id="preview",
+            source={"id": "src", "media_id": media_id},
+            source_status={},
+            media_db=media,
+            max_chars=1,
+            chunk_limit=2,
+        )
+        chunk_snippets = [s for s in preview["snippets"] if s["kind"] == "chunk"]
+        assert len(chunk_snippets) == 1
+        assert chunk_snippets[0]["chunk_index"] == 1
+        assert chunk_snippets[0]["text"] == "\u2003"
+        assert (chunk_snippets[0]["start_char"], chunk_snippets[0]["end_char"]) == (6, 7)
+    finally:
+        media.close_connection()
