@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import time
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from threading import RLock
 from typing import Any
 
 from tldw_Server_API.app.core.Chat.chat_loop_schemas import ChatLoopEvent, ChatLoopEventType
+from tldw_Server_API.app.core.DB_Management.chat_loop_db import ChatLoopSQLiteStore
 
 
 @dataclass(frozen=True)
@@ -109,3 +113,55 @@ class InMemoryChatLoopStore:
                 checkpoint_seq=checkpoint_seq,
                 tail_events=events,
             )
+
+
+class ChatLoopStore:
+    """Typed persistent chat loop event store backed by per-user SQLite storage."""
+
+    def __init__(
+        self,
+        owner_id: str,
+        *,
+        clock: Callable[[], float] = time.time,
+        ttl_seconds: int = 86400,
+        max_runs: int = 256,
+        max_events: int = 4096,
+        page_size: int = 200,
+    ) -> None:
+        self._db = ChatLoopSQLiteStore(
+            owner_id,
+            clock=clock,
+            ttl_seconds=ttl_seconds,
+            max_runs=max_runs,
+            max_events=max_events,
+            page_size=page_size,
+        )
+
+    @property
+    def path(self) -> Path:
+        return self._db.path
+
+    def append(self, run_id: str, event: ChatLoopEventType, data: dict[str, Any]) -> ChatLoopEvent | None:
+        """Only run_started may create a run. Missing or expired actions return None."""
+        created: ChatLoopEvent | None = None
+
+        def _build(seq: int) -> str:
+            nonlocal created
+            created = ChatLoopEvent(run_id=run_id, seq=seq, event=event, data=data)
+            return created.model_dump_json()
+
+        result = self._db.append_envelope(
+            run_id,
+            create_run=(event == "run_started"),
+            build_envelope=_build,
+        )
+        if result is None:
+            return None
+        return created
+
+    def list_after(self, run_id: str, seq: int) -> list[ChatLoopEvent] | None:
+        """Return a bounded ordered page, distinguishing missing runs from empty tails."""
+        envelopes = self._db.list_envelopes_after(run_id, seq)
+        if envelopes is None:
+            return None
+        return [ChatLoopEvent.model_validate_json(raw) for raw in envelopes]

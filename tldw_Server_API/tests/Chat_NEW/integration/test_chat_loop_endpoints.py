@@ -66,7 +66,11 @@ def test_independent_workers_can_append_and_replay_after_restart(tmp_path, monke
         assert other.get(f"{path}/events").status_code == 404
         assert other.post(f"{path}/cancel").status_code == 404
         approval = {"approval_id": "req", "decision": "approve"}
+        rejection = {"approval_id": "req-2", "decision": "reject"}
+        assert other.post(f"{path}/approve", json=approval).status_code == 404
+        assert other.post(f"{path}/reject", json=rejection).status_code == 404
         assert second.post(f"{path}/approve", json=approval).status_code == 200
+        assert second.post(f"{path}/reject", json=rejection).status_code == 200
         assert first.post(f"{path}/cancel").status_code == 200
 
     with worker(13) as restarted:
@@ -74,6 +78,7 @@ def test_independent_workers_can_append_and_replay_after_restart(tmp_path, monke
         assert replay.status_code == 200
         assert [(item["seq"], item["event"]) for item in replay.json()["events"]] == [
             (2, "approval_resolved"),
-            (3, "run_cancelled"),
+            (3, "approval_resolved"),
+            (4, "run_cancelled"),
         ]
         assert restarted.get(f"{path}/events?after_seq={2**64}").json()["events"] == []

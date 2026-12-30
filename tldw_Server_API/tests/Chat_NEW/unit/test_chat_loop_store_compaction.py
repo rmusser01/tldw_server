@@ -37,7 +37,7 @@ def test_loop_store_append_after_compaction_keeps_monotonic_seq() -> None:
 
 @pytest.fixture
 def loop_store(tmp_path, monkeypatch):
-    from tldw_Server_API.app.core.DB_Management.chat_loop_db import ChatLoopStore
+    from tldw_Server_API.app.core.Chat.chat_loop_store import ChatLoopStore
 
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
     return ChatLoopStore
@@ -56,8 +56,8 @@ def test_expiry_removes_owner_and_events_and_cannot_be_revived(loop_store) -> No
     now = 20
     assert store.list_after("run", 0) is None
     with closing(sqlite3.connect(store.path)) as conn:
-        assert conn.execute("SELECT count(*) FROM runs").fetchone()[0] == 0
-        assert conn.execute("SELECT count(*) FROM events").fetchone()[0] == 0
+        assert conn.execute("SELECT count(*) FROM chat_loop_runs").fetchone()[0] == 0
+        assert conn.execute("SELECT count(*) FROM chat_loop_events").fetchone()[0] == 0
     assert store.append("run", "run_cancelled", {}) is None
     store.append("next", "run_started", {})
     now = 30
@@ -126,3 +126,15 @@ def test_duplicate_start_at_capacity_does_not_replace_live_history(loop_store) -
     with pytest.raises(sqlite3.IntegrityError):
         store.append("same", "run_started", {"messages_count": 5})
     assert store.list_after("same", 0)[0].data == {"messages_count": 3}
+
+
+@pytest.mark.unit
+def test_missing_run_probes_do_not_create_db_and_negative_seq_clamps(loop_store) -> None:
+    store = loop_store("77")
+    assert not store.path.exists()
+    assert store.list_after("missing", 0) is None
+    assert store.append("missing", "run_cancelled", {}) is None
+    assert not store.path.exists()
+
+    store.append("live", "run_started", {})
+    assert [e.seq for e in store.list_after("live", -(2**80))] == [1]

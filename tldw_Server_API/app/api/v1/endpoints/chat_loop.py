@@ -14,7 +14,7 @@ from tldw_Server_API.app.api.v1.schemas.chat_loop_schemas import (
     ChatLoopStartRequest,
     ChatLoopStartResponse,
 )
-from tldw_Server_API.app.core.DB_Management.chat_loop_db import ChatLoopStore
+from tldw_Server_API.app.core.Chat.chat_loop_store import ChatLoopStore
 
 router = APIRouter()
 
