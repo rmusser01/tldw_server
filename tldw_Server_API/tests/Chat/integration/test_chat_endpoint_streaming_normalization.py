@@ -14,6 +14,7 @@ from tldw_Server_API.app.core.Chat.tool_auto_exec import (
     ToolExecutionBatchResult,
     ToolExecutionRecord,
 )
+from tldw_Server_API.tests.helpers.anyio_workers import stop_anyio_workers
 from tldw_Server_API.tests.helpers.provider_keys import api_keys_source
 
 
@@ -649,6 +650,7 @@ def test_endpoint_forwards_an_empty_choices_usage_chunk_only_to_a_client_that_as
         assert [payload.get("usage") for payload in usage_chunks] == ([usage] if forwarded else [])
     finally:
         _app.dependency_overrides.pop(get_chacha_db_for_user, None)
+        stop_anyio_workers()  # an idle worker keeps its connection open, and Windows then refuses the unlink
         db.close_all_connections()
         for path in (db_path, db_path + "-wal", db_path + "-shm"):
             if os.path.exists(path):

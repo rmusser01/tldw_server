@@ -27,6 +27,7 @@ from tldw_Server_API.app.core.Moderation.moderation_service import (
     PatternRule,
 )
 from tldw_Server_API.app.core.Moderation.policy_evaluator import PolicyEvaluator
+from tldw_Server_API.tests.helpers.anyio_workers import stop_anyio_workers
 
 # Minimal app with only health and chat routers to avoid unrelated imports
 app = FastAPI()
@@ -56,6 +57,7 @@ def _assert_mandatory_audit_detail(detail: dict[str, Any]) -> None:
 
 def _cleanup_db_artifacts(db: CharactersRAGDB, db_path: str) -> None:
     """Close this test-owned database after client exit, then remove its files."""
+    stop_anyio_workers()  # an idle worker keeps its connection open, and Windows then refuses the unlink
     db.close_all_connections()
     os.unlink(db_path)
     if os.path.exists(db_path + "-wal"):
@@ -105,6 +107,7 @@ def test_cleanup_db_artifacts_closes_owned_handles_before_unlink(
     try:
         with TestClient(probe_app) as client:
             assert client.get("/db-handles").json() == {"captured": 3}
+        stop_anyio_workers()
         for _, owner in handles[1:]:
             owner.join(timeout=5)
             assert not owner.is_alive()

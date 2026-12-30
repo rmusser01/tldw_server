@@ -200,6 +200,7 @@ Second Opus review (89933250b9a..ea378a2e47d): one important and five minor find
 On the user's request, 0.1.48 includes the admin sign-in redirect fix from dev PR #6104 (its TASK-18610), unchanged at 16e545b2f08. The old check fails 10 of the new test cases. In Chromium with a stub backend, the crafted links land on / and an ordinary one on /users/42.
 Third Opus review (ea378a2e47d..af4c44c0342): ready, two minor findings on the claim edit tests, both fixed. The stale-publish test now asserts that the old edit really tried to publish, and the provider stubs wait up to 30 s.
 Regenerated the record from 4a30ac6aa111e19c650a599ae29822347e2b341b: 9268 files, 4 hashes changed, SHA-256 a18499c133e9a9c80eddcba09025962f2f347bb8a5707d2e0612212d59cc618f. The earlier approval does not cover this record. Fresh human approval is required.
+2026-12-30: AnyIO 4.17.0 (released 2026-12-29, not pinned here) keeps idle worker threads alive for 10 seconds across event loops, each with its thread-local database connection. Three test files assumed those threads end with the loop: moderation cleanup (macOS), streaming usage chunk (Windows, file still open) and legacy PostgreSQL checkouts (Ubuntu). They now call tests/helpers/anyio_workers.stop_anyio_workers. Checked with AnyIO 4.16.0 and 4.17.0: 45 moderation, 11 streaming and 16 PostgreSQL tests pass on both; the unchanged streaming and PostgreSQL tests fail on 4.17.0. The Windows file lock was simulated on macOS.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

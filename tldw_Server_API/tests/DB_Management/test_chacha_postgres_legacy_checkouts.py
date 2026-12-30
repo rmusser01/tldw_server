@@ -24,6 +24,7 @@ import pytest
 from tldw_Server_API.app.core.DB_Management import ChaChaNotes_DB as chacha_module
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.tests.helpers.anyio_workers import stop_anyio_workers
 
 pytestmark = pytest.mark.integration
 
@@ -96,7 +97,8 @@ def _run_on_anyio_worker(work):
         await anyio.to_thread.run_sync(on_worker)
 
     anyio.run(main)
-    workers[0].join(5)  # anyio tells its worker thread to stop but does not wait for it
+    stop_anyio_workers()
+    workers[0].join(5)  # before 4.17 anyio tells its worker thread to stop but does not wait for it
 
 
 def _run_on_default_executor(work):
