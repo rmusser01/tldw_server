@@ -18,6 +18,10 @@ from loguru import logger
 
 from tldw_Server_API.app.core.config import settings as app_settings
 from tldw_Server_API.app.core.DB_Management import Sandbox_Volumes_DB as volume_db
+from tldw_Server_API.app.core.DB_Management.sandbox_artifact_usage import (
+    adjust_postgres_usage,
+    adjust_sqlite_usage,
+)
 from tldw_Server_API.app.core.DB_Management.Sandbox_Admission_DB import SandboxAdmissionDB, admission_transaction
 from tldw_Server_API.app.core.DB_Management.Sandbox_Lifecycle_DB import locked_run, request_cancellation
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
@@ -2882,14 +2886,7 @@ class SQLiteStore(_SQLSandboxStore):
 
     def increment_user_artifact_bytes(self, user_id: str, delta: int) -> None:
         with self._lock, self._conn() as con:
-            cur = con.execute("SELECT artifact_bytes FROM sandbox_usage WHERE user_id=?", (user_id,))
-            row = cur.fetchone()
-            cur_val = int(row["artifact_bytes"]) if row and row["artifact_bytes"] is not None else 0
-            new_val = max(0, cur_val + int(delta))
-            con.execute(
-                "REPLACE INTO sandbox_usage(user_id, artifact_bytes) VALUES (?,?)",
-                (user_id, new_val),
-            )
+            adjust_sqlite_usage(con, user_id, int(delta))
 
     def try_reserve_user_artifact_bytes(self, user_id: str, delta: int, cap_bytes: int) -> bool:
         d = int(delta or 0)
@@ -4443,17 +4440,8 @@ class PostgresStore(_SQLSandboxStore):
     def increment_user_artifact_bytes(self, user_id: str, delta: int) -> None:
         if not user_id:
             return
-        d = int(delta or 0)
         with self._lock, self._conn() as con:
-            with con.cursor() as cur:
-                cur.execute(
-                    """
-                    INSERT INTO sandbox_usage(user_id, artifact_bytes) VALUES (%s, GREATEST(0, %s))
-                    ON CONFLICT (user_id) DO UPDATE
-                    SET artifact_bytes = GREATEST(0, COALESCE(sandbox_usage.artifact_bytes, 0) + EXCLUDED.artifact_bytes)
-                    """,
-                    (user_id, d),
-                )
+            adjust_postgres_usage(con, user_id, int(delta))
 
     def try_reserve_user_artifact_bytes(self, user_id: str, delta: int, cap_bytes: int) -> bool:
         if not user_id:
