@@ -117,6 +117,7 @@ def test_list_orphans_normalizes_lowercase_z_and_unreadable_created_at(monkeypat
 
 def test_neighbors_route_exposes_edge_types_as_query_param_not_request_body():
     from fastapi import FastAPI
+
     from tldw_Server_API.app.api.v1.endpoints.notes_graph import router
 
     app = FastAPI()

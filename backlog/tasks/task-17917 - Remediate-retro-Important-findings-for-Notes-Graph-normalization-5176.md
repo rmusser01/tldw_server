@@ -6,7 +6,10 @@ labels:
 - retro-review
 - bugfix
 references:
-- tldw_Server_API/tests/AuthNZ_Unit/test_notes_graph_permissions_claims.py
+- tldw_Server_API/app/api/v1/endpoints/notes_graph.py
+- tldw_Server_API/app/core/Notes_Graph/graph_service.py
+- tldw_Server_API/tests/Notes_Graph/unit/test_graph_filter_normalization.py
+- apps/packages/api-types/openapi.fingerprint.json
 ---
 
 ## Description
@@ -28,6 +31,7 @@ Remediate live retroactive code-review Important findings from PR #5176 in notes
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Verified: pytest unit 109/109 passed; targeted integration test_graph_endpoint.py 26/26 passed; test_openapi_contract_artifacts.py 26/26 passed; ruff 3 files 0 new; mypy 2 files 0 new; Bandit 0 HIGH/MEDIUM; static_lint_suite.py 117/117 passed; suppression guard passed; 0 ratchet hits.
 Pre-push review (af7fbb9b) caught Important #1 (positional call in test_notes_graph_permissions_claims.py) and Minor #1 (unit test coverage for list_orphans and _apply_time_range naive bounds); fixed and re-verified 127/127 passed, ruff 4 files 0 new, suppression guard passed.
+Code review follow-up: regenerated apps/packages/api-types/openapi.fingerprint.json for GET /api/v1/notes/{note_id}/neighbors query-parameter contract change (export_openapi_schema.py --check and --check-paths passed), fixed ruff I001 import spacing in test_graph_filter_normalization.py, and added all touched references. Re-verified: 58 passed, guard=0, ruff=4/0, TQT=None.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
