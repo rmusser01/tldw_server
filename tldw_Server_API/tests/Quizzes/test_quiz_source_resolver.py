@@ -370,11 +370,14 @@ def test_snapshot_pages_keep_original_questions_and_duplicate_answer_selection(r
 
         assert [q["id"] for q, _ in page(offset=2)] == ids[2:]
         assert page(offset=4) == []
-        db.submit_attempt(attempt, answers=[
-            {"question_id": ids[1], "user_answer": False},
-            {"question_id": ids[1], "user_answer": True},
-            {"question_id": ids[3], "user_answer": False},
-        ])
+        # Modern submissions reject duplicates; exercise the reader on a legacy record.
+        answers = [
+            {"question_id": ids[1], "user_answer": False, "is_correct": False},
+            {"question_id": ids[1], "user_answer": True, "is_correct": True},
+            {"question_id": ids[3], "user_answer": False, "is_correct": False},
+        ]
+        db.execute_query("UPDATE quiz_attempts SET answers = ? WHERE id = ?",
+                         (json.dumps(answers), attempt), commit=True)
         db.update_question(ids[3], {"question_text": "Revised", "expected_version": 1})
         selected = page()
         assert [(q["id"], q["question_text"], a["is_correct"]) for q, a in selected] == [
@@ -436,7 +439,13 @@ def test_budget_matches_formatted_prefix_including_headers_and_separators(quizze
     all_items = resolve_quiz_sources(source, db=quizzes_db, media_db=media_db)
     bounded = resolve_quiz_sources(source, db=quizzes_db, media_db=media_db, max_content_chars=budget)
     # Use the original prompt renderer at the same boundary on the eager and bounded paths.
+    header = _build_content_from_evidence(all_items).split("\n", 1)[0]
     monkeypatch.setattr("tldw_Server_API.app.services.quiz_generator.MAX_CONTENT_CHARS", budget)
+    if budget <= len(header) + 1:
+        for items in (all_items, bounded):
+            with pytest.raises(ValueError, match="Resolved sources contained no usable content"):
+                _build_content_from_evidence(items)
+        return
     assert _build_content_from_evidence(bounded) == _build_content_from_evidence(all_items)
 
 
