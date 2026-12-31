@@ -7795,5 +7795,260 @@
   },
   "overview_latest_checkFeeds_noActiveFeeds": {
     "message": "هیچ خوراک فعالی برای بررسی وجود ندارد"
+  },
+  "alerts_itemDeleted": {
+    "message": "این به‌روزرسانی حذف شده است"
+  },
+  "sources_checkAllFeeds": {
+    "message": "بررسی همهٔ خوراک‌ها"
+  },
+  "sources_checkAllConfirmTitle": {
+    "message": "همهٔ {{count}} خوراک اکنون بررسی شوند؟"
+  },
+  "sources_checkAllActiveConfirmTitle": {
+    "message": "همهٔ خوراک‌های فعال این فهرست پایش اکنون بررسی شوند؟"
+  },
+  "sources_checkAllConfirmDescription": {
+    "message": "همهٔ خوراک‌های فعال این فهرست پایش برای یافتن به‌روزرسانی‌های جدید بررسی می‌شوند."
+  },
+  "sources_checkAllError": {
+    "message": "بررسی خوراک‌ها ناموفق بود"
+  },
+  "sources_viewInUpdates": {
+    "message": "مشاهده در به‌روزرسانی‌ها"
+  },
+  "sources_reloadList": {
+    "message": "بارگذاری دوبارهٔ فهرست"
+  },
+  "sources_notScheduled": {
+    "message": "زمان‌بندی نشده"
+  },
+  "sources_includeInMonitor": {
+    "message": "افزودن به پایشگر"
+  },
+  "sources_includedInMonitor": {
+    "message": "{{source}} به {{monitor}} افزوده شد"
+  },
+  "sources_includeInMonitorError": {
+    "message": "افزودن خوراک به پایشگر ناموفق بود"
+  },
+  "sources_setUpSchedule": {
+    "message": "تنظیم زمان‌بندی"
+  },
+  "sources_createdNotScheduled": {
+    "message": "افزوده شد · هنوز زمان‌بندی ندارد"
+  },
+  "jobs_form_unmonitoredFeedsNotice": {
+    "message": "{{count}} خوراک فعال این فهرست پایش در این پایشگر گنجانده نشده است."
+  },
+  "jobs_form_switchToAllWatchlistFeeds": {
+    "message": "تغییر به همهٔ خوراک‌های این فهرست پایش"
+  },
+  "jobs_scope_summary_allWatchlistFeeds": {
+    "message": "همهٔ خوراک‌های این فهرست پایش"
+  },
+  "jobs_scope_allWatchlistFeedsDescription": {
+    "message": "همهٔ خوراک‌های فعال کنونی این فهرست پایش و هر خوراکی که بعداً اضافه کنید به‌طور خودکار گنجانده می‌شوند."
+  },
+  "jobs_scope_allWatchlistFeedsHelp": {
+    "message": "پایشگر همهٔ خوراک‌های فعال این فهرست پایش را به‌صورت پویا دنبال می‌کند."
+  },
+  "items_batch_deleteSelected": {
+    "message": "حذف انتخاب‌شده‌ها"
+  },
+  "items_shortcuts_deleteItem": {
+    "message": "حذف به‌روزرسانی انتخاب‌شده (با امکان واگرد)."
+  },
+  "items_deleteUpdate": {
+    "message": "حذف به‌روزرسانی"
+  },
+  "items_quickActions_markRead": {
+    "message": "علامت‌گذاری به‌عنوان خوانده‌شده: {{title}}"
+  },
+  "items_quickActions_markUnread": {
+    "message": "علامت‌گذاری به‌عنوان خوانده‌نشده: {{title}}"
+  },
+  "items_quickActions_delete": {
+    "message": "حذف به‌روزرسانی: {{title}}"
+  },
+  "items_actionBar_checkFeed": {
+    "message": "بررسی خوراک"
+  },
+  "items_actionBar_checkFeeds": {
+    "message": "بررسی خوراک‌ها"
+  },
+  "items_actionBar_checkFeedTooltip": {
+    "message": "بررسی این خوراک برای به‌روزرسانی‌های جدید"
+  },
+  "items_actionBar_checkFeedsTooltip": {
+    "message": "بررسی خوراک‌ها برای به‌روزرسانی‌های جدید"
+  },
+  "items_actionBar_markPageRead": {
+    "message": "علامت‌گذاری صفحه به‌عنوان خوانده‌شده"
+  },
+  "items_actionBar_markAllFilteredRead": {
+    "message": "علامت‌گذاری همهٔ موارد پالایش‌شده به‌عنوان خوانده‌شده"
+  },
+  "items_actionBar_markRead": {
+    "message": "علامت‌گذاری به‌عنوان خوانده‌شده"
+  },
+  "items_actionBar_markUnread": {
+    "message": "علامت‌گذاری به‌عنوان خوانده‌نشده"
+  },
+  "items_actionBar_chatShort": {
+    "message": "گفت‌وگو"
+  },
+  "items_checkFeeds_partialWithNew": {
+    "message": "{{count}} خوراک بررسی شد · {{ingested}} به‌روزرسانی جدید · {{failed}} مورد ناموفق"
+  },
+  "items_checkFeeds_partial": {
+    "message": "{{count}} خوراک بررسی شد · {{failed}} مورد ناموفق"
+  },
+  "items_checkFeeds_successWithNew": {
+    "message": "{{count}} خوراک بررسی شد · {{ingested}} به‌روزرسانی جدید"
+  },
+  "items_checkFeeds_successUpToDate": {
+    "message": "{{count}} خوراک بررسی شد · همه به‌روز هستند"
+  },
+  "items_checkFeeds_error": {
+    "message": "بررسی خوراک‌ها ممکن نشد. بعداً دوباره تلاش کنید."
+  },
+  "items_checkFeeds_noActiveFeeds": {
+    "message": "این فهرست پایش خوراک فعالی ندارد. در زبانهٔ خوراک‌ها، خوراکی را فعال یا اضافه کنید."
+  },
+  "items_checkFeeds_noActiveFeedsGlobal": {
+    "message": "خوراک فعالی برای بررسی وجود ندارد. در زبانهٔ خوراک‌ها، خوراکی را فعال یا اضافه کنید."
+  },
+  "items_checkFeeds_confirmTitle": {
+    "message": "{{count}} خوراک فعال بررسی شود؟"
+  },
+  "items_checkFeeds_confirmContent": {
+    "message": "بررسی هم‌زمان خوراک‌های زیاد ممکن است یک دقیقه طول بکشد."
+  },
+  "items_cleanup_button": {
+    "message": "پاک‌سازی"
+  },
+  "items_cleanup_menuAria": {
+    "message": "کنش‌های پاک‌سازی"
+  },
+  "items_cleanup_selectWatchlistFirst": {
+    "message": "ابتدا یک فهرست پایش انتخاب کنید"
+  },
+  "items_cleanup_markOlder7": {
+    "message": "علامت‌گذاری موارد قدیمی‌تر از ۷ روز به‌عنوان خوانده‌شده"
+  },
+  "items_cleanup_markOlder30": {
+    "message": "علامت‌گذاری موارد قدیمی‌تر از ۳۰ روز به‌عنوان خوانده‌شده"
+  },
+  "items_cleanup_deleteRead": {
+    "message": "حذف موارد خوانده‌شده"
+  },
+  "items_cleanup_deleteOlder7": {
+    "message": "حذف موارد قدیمی‌تر از ۷ روز"
+  },
+  "items_cleanup_deleteOlder30": {
+    "message": "حذف موارد قدیمی‌تر از ۳۰ روز"
+  },
+  "items_cleanup_custom": {
+    "message": "پاک‌سازی سفارشی…"
+  },
+  "items_cleanup_title": {
+    "message": "پاک‌سازی به‌روزرسانی‌ها"
+  },
+  "items_cleanup_confirm": {
+    "message": "حذف به‌روزرسانی‌ها"
+  },
+  "items_cleanup_scope": {
+    "message": "دامنه"
+  },
+  "items_cleanup_scopeMatching": {
+    "message": "مطابق با «{{query}}»"
+  },
+  "items_cleanup_ageLabel": {
+    "message": "قدمت"
+  },
+  "items_cleanup_ageAny": {
+    "message": "هر قدمتی"
+  },
+  "items_cleanup_age7": {
+    "message": "قدیمی‌تر از ۷ روز"
+  },
+  "items_cleanup_age14": {
+    "message": "قدیمی‌تر از ۱۴ روز"
+  },
+  "items_cleanup_age30": {
+    "message": "قدیمی‌تر از ۳۰ روز"
+  },
+  "items_cleanup_age90": {
+    "message": "قدیمی‌تر از ۹۰ روز"
+  },
+  "items_cleanup_readOnly": {
+    "message": "فقط موارد خوانده‌شده"
+  },
+  "items_cleanup_excludeQueued": {
+    "message": "نگه داشتن مواردی که در صف گزارش هستند"
+  },
+  "items_cleanup_loading": {
+    "message": "در حال محاسبهٔ به‌روزرسانی‌های مطابق…"
+  },
+  "items_cleanup_previewError": {
+    "message": "پیش‌نمایش تعداد موارد پاک‌سازی ممکن نشد. گزینه‌ها را تغییر دهید یا دوباره تلاش کنید."
+  },
+  "items_cleanup_willDelete": {
+    "message": "{{count}} به‌روزرسانی حذف خواهد شد"
+  },
+  "items_cleanup_skippedQueued": {
+    "message": "{{skipped}} مورد که در صف گزارش است حذف نمی‌شود."
+  },
+  "items_cleanup_cappedNotice": {
+    "message": "پیش‌نمایش در هر پاک‌سازی به {{limit}} به‌روزرسانی محدود است. برای موارد مطابق باقی‌مانده، پاک‌سازی را دوباره اجرا کنید."
+  },
+  "items_cleanup_noOlderUnread": {
+    "message": "هیچ به‌روزرسانی خوانده‌نشده‌ای قدیمی‌تر از {{days}} روز وجود ندارد."
+  },
+  "items_cleanup_markedOlderRead": {
+    "message": "{{count}} به‌روزرسانی قدیمی‌تر از {{days}} روز به‌عنوان خوانده‌شده علامت خورد."
+  },
+  "items_cleanup_markedOlderIncomplete": {
+    "message": "{{count}} به‌روزرسانی قدیمی‌تر از {{days}} روز به‌عنوان خوانده‌شده علامت خورد؛ شاید موارد دیگری هم باقی مانده باشد."
+  },
+  "items_cleanup_markedOlderPartial": {
+    "message": "{{count}} به‌روزرسانی قدیمی‌تر از {{days}} روز به‌عنوان خوانده‌شده علامت خورد؛ {{failed}} مورد ناموفق بود."
+  },
+  "items_cleanup_error": {
+    "message": "پاک‌سازی به‌روزرسانی‌ها ناموفق بود."
+  },
+  "items_delete_undoTitleOne": {
+    "message": "۱ به‌روزرسانی حذف شد"
+  },
+  "items_delete_undoTitleMany": {
+    "message": "{{count}} به‌روزرسانی حذف شد"
+  },
+  "items_delete_undoDescription": {
+    "message": "واگرد، به‌روزرسانی‌های حذف‌شده را بازیابی می‌کند."
+  },
+  "items_delete_undoExpired": {
+    "message": "مهلت واگرد به پایان رسیده است"
+  },
+  "items_delete_undoPartial": {
+    "message": "{{restored}} به‌روزرسانی بازیابی شد؛ مهلت {{expired}} مورد به پایان رسیده است."
+  },
+  "items_delete_error": {
+    "message": "حذف به‌روزرسانی‌ها ناموفق بود."
+  },
+  "items_delete_confirmSelectedTitle": {
+    "message": "{{count}} به‌روزرسانی انتخاب‌شده حذف شود؟"
+  },
+  "items_delete_confirmSelectedQueuedContent": {
+    "message": "موارد انتخاب‌شده شامل به‌روزرسانی‌های در صف گزارش است. می‌توانید بلافاصله پس از حذف، آن را واگرد کنید."
+  },
+  "items_delete_confirmSelectedContent": {
+    "message": "می‌توانید بلافاصله پس از حذف، آن را واگرد کنید."
+  },
+  "starterLists_createDailyMonitor": {
+    "message": "ایجاد پایشگر روزانه"
+  },
+  "starterLists_autoUpdateNote": {
+    "message": "خوراک‌های تازه‌افزوده با پایشگر زمان‌بندی‌شدهٔ کنونی شما به‌طور خودکار به‌روز می‌شوند."
   }
 }

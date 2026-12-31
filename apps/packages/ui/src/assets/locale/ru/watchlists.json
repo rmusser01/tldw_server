@@ -1351,7 +1351,8 @@
     "matchHelpHonest": "Matches against item title, summary, content, URL, and tags. Keyword/Phrase match text (whole-word in Exact mode), CVE/IOC enforce token boundaries, and Regex runs case-insensitive regular expressions.",
     "topics": {
       "context": "tracked topics"
-    }
+    },
+    "itemDeleted": "Это обновление удалено"
   },
   "healthBar": {
     "toggleLabel": "Показать или скрыть панель состояния",
@@ -1847,7 +1848,20 @@
     "resumedPausedSuccess": "Resumed {{count}} paused feeds",
     "resumedPausedSuccess_one": "Resumed {{count}} paused feed",
     "resumedPausedSuccess_other": "Resumed {{count}} paused feeds",
-    "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed"
+    "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed",
+    "checkAllFeeds": "Проверить все ленты",
+    "checkAllConfirmTitle": "Проверить все ленты ({{count}}) сейчас?",
+    "checkAllActiveConfirmTitle": "Проверить сейчас все активные ленты в этом списке наблюдения?",
+    "checkAllConfirmDescription": "Все активные ленты в этом списке наблюдения будут проверены на наличие новых обновлений.",
+    "checkAllError": "Не удалось проверить ленты",
+    "viewInUpdates": "Показать в «Обновлениях»",
+    "reloadList": "Перезагрузить список",
+    "notScheduled": "Без расписания",
+    "includeInMonitor": "Включить в монитор",
+    "includedInMonitor": "Лента {{source}} добавлена в {{monitor}}",
+    "includeInMonitorError": "Не удалось добавить ленту в монитор",
+    "setUpSchedule": "Настроить расписание",
+    "createdNotScheduled": "Добавлено · Пока без расписания"
   },
   "groups": {
     "title": "Группы",
@@ -2113,7 +2127,9 @@
       "basicFiltersShow": "Configure filters",
       "savedPresetsCount": "{{count}} saved",
       "savedPresetsOptional": "Optional",
-      "topicSubscriptionError": "Failed to update tracked topic subscription"
+      "topicSubscriptionError": "Failed to update tracked topic subscription",
+      "unmonitoredFeedsNotice": "Активные ленты этого списка наблюдения, не включённые в этот монитор: {{count}}.",
+      "switchToAllWatchlistFeeds": "Переключить на все ленты этого списка наблюдения"
     },
     "noFeeds": "Ленты не выбраны",
     "scope": {
@@ -2127,6 +2143,7 @@
       "groupsHelp": "Монитор будет получать материалы из всех лент выбранных групп",
       "tagsHelp": "Монитор будет получать материалы из всех лент с выбранными тегами",
       "summary": {
+        "allWatchlistFeeds": "Все ленты этого списка наблюдения",
         "feedCount_one": "{{count}} лента",
         "feedCount_few": "{{count}} ленты",
         "feedCount_many": "{{count}} лент",
@@ -2140,6 +2157,8 @@
         "tagCount_many": "{{count}} тегов",
         "tagCount_other": "{{count}} тега"
       },
+      "allWatchlistFeedsDescription": "Автоматически включает все активные ленты этого списка наблюдения и те, что вы добавите позже.",
+      "allWatchlistFeedsHelp": "Монитор динамически отслеживает все активные ленты этого списка наблюдения.",
       "incomplete": "Некоторые ленты не загрузились. Список может быть неполным.",
       "showingGroupsOfTotal": "Showing {{shown}} of {{total}} groups.",
       "showingTagsOfTotal": "Showing {{shown}} of {{total}} tags.",
@@ -2797,6 +2816,7 @@
       "queuedSelected": "Queued {{count}} selected updates for briefing.",
       "markSelectedUnread": "Mark selected unread",
       "queueSelected": "Queue for report",
+      "deleteSelected": "Удалить выбранные",
       "report": "Создать отчёт по выбранным ({{count}})",
       "pageOnly": "При смене страницы или фильтров отметки снимаются. Очередь отчёта сохраняется.",
       "singleRun": "Для создания отчёта выберите обновления из одного запуска.",
@@ -2859,7 +2879,8 @@
       "toggleSelect": "Toggle checkbox selection for the selected update.",
       "markPageRead": "Mark all visible updates on this page as read.",
       "readerHelpHint": "Reader keyboard shortcuts",
-      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original."
+      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original.",
+      "deleteItem": "Удалить выбранное обновление (можно отменить)."
     },
     "live": {
       "selectionChanged": "Выбрано: {{title}} из {{source}} ({{state}}).",
@@ -2954,7 +2975,79 @@
     "markReadHint": "Mark as read (m)",
     "markUnreadHint": "Mark as unread (m)",
     "openOriginalHint": "Open original article (o)",
-    "moreActions": "More actions"
+    "moreActions": "More actions",
+    "deleteUpdate": "Удалить обновление",
+    "quickActions": {
+      "markRead": "Отметить как прочитанное: {{title}}",
+      "markUnread": "Отметить как непрочитанное: {{title}}",
+      "delete": "Удалить обновление: {{title}}"
+    },
+    "actionBar": {
+      "checkFeed": "Проверить ленту",
+      "checkFeeds": "Проверить ленты",
+      "checkFeedTooltip": "Проверить эту ленту на наличие новых обновлений",
+      "checkFeedsTooltip": "Проверить ленты на наличие новых обновлений",
+      "markPageRead": "Отметить страницу как прочитанную",
+      "markAllFilteredRead": "Отметить все отфильтрованные как прочитанные",
+      "markRead": "Отметить как прочитанные",
+      "markUnread": "Отметить как непрочитанные",
+      "chatShort": "Чат"
+    },
+    "checkFeeds": {
+      "partialWithNew": "Проверено лент: {{count}} · Новых обновлений: {{ingested}} · С ошибкой: {{failed}}",
+      "partial": "Проверено лент: {{count}} · С ошибкой: {{failed}}",
+      "successWithNew": "Проверено лент: {{count}} · Новых обновлений: {{ingested}}",
+      "successUpToDate": "Проверено лент: {{count}} · Новых обновлений нет",
+      "error": "Не удалось проверить ленты. Повторите попытку позже.",
+      "noActiveFeeds": "В этом списке наблюдения нет активных лент. Включите или добавьте ленты на вкладке «Ленты».",
+      "noActiveFeedsGlobal": "Нет активных лент для проверки. Включите или добавьте ленты на вкладке «Ленты».",
+      "confirmTitle": "Проверить активные ленты ({{count}})?",
+      "confirmContent": "Проверка большого числа лент может занять около минуты."
+    },
+    "cleanup": {
+      "button": "Очистка",
+      "menuAria": "Действия по очистке",
+      "selectWatchlistFirst": "Сначала выберите список наблюдения",
+      "markOlder7": "Отметить обновления старше 7 дней как прочитанные",
+      "markOlder30": "Отметить обновления старше 30 дней как прочитанные",
+      "deleteRead": "Удалить прочитанные",
+      "deleteOlder7": "Удалить старше 7 дней",
+      "deleteOlder30": "Удалить старше 30 дней",
+      "custom": "Настроить очистку…",
+      "title": "Очистка обновлений",
+      "confirm": "Удалить обновления",
+      "scope": "Область",
+      "scopeMatching": "по запросу «{{query}}»",
+      "ageLabel": "Возраст",
+      "ageAny": "Любой возраст",
+      "age7": "Старше 7 дней",
+      "age14": "Старше 14 дней",
+      "age30": "Старше 30 дней",
+      "age90": "Старше 90 дней",
+      "readOnly": "Только прочитанные",
+      "excludeQueued": "Сохранить материалы в очереди на брифинг",
+      "loading": "Подсчёт подходящих обновлений…",
+      "previewError": "Не удалось подсчитать обновления для очистки. Измените параметры или повторите попытку.",
+      "willDelete": "Будет удалено обновлений: {{count}}",
+      "skippedQueued": "Материалов в очереди на брифинг будет сохранено: {{skipped}}.",
+      "cappedNotice": "Предпросмотр ограничен: не более {{limit}} обновлений за одну очистку. Повторите очистку, чтобы удалить остальные.",
+      "noOlderUnread": "Нет непрочитанных обновлений старше {{days}} дней.",
+      "markedOlderRead": "Отмечено прочитанными обновлений старше {{days}} дней: {{count}}.",
+      "markedOlderIncomplete": "Отмечено прочитанными обновлений старше {{days}} дней: {{count}}. Могли остаться ещё.",
+      "markedOlderPartial": "Отмечено прочитанными обновлений старше {{days}} дней: {{count}}. Не удалось: {{failed}}.",
+      "error": "Не удалось очистить обновления."
+    },
+    "delete": {
+      "undoTitleOne": "Удалено 1 обновление",
+      "undoTitleMany": "Удалено обновлений: {{count}}",
+      "undoDescription": "Кнопка «Отменить» восстанавливает удалённые обновления.",
+      "undoExpired": "Время для отмены истекло",
+      "undoPartial": "Восстановлено обновлений: {{restored}}. Срок истёк: {{expired}}.",
+      "error": "Не удалось удалить обновления.",
+      "confirmSelectedTitle": "Удалить выбранные обновления ({{count}})?",
+      "confirmSelectedQueuedContent": "Среди выбранных есть обновления в очереди на брифинг. Удаление можно отменить сразу после него.",
+      "confirmSelectedContent": "Удаление можно отменить сразу после него."
+    }
   },
   "reports": {
     "builder": {
@@ -3807,7 +3900,9 @@
     "appliedSummaryWithExisting_many": "В список «{{name}}» добавлено {{count}} новых лент (уже отслеживается: {{existing}}).",
     "appliedSummaryWithExisting_other": "В список «{{name}}» добавлено {{count}} новых лент (уже отслеживается: {{existing}}).",
     "discoverMoreWithAi": "Найти больше с ИИ",
-    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News."
+    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News.",
+    "createDailyMonitor": "Создать ежедневный монитор",
+    "autoUpdateNote": "Новые ленты будут автоматически обновляться по расписанию вашего текущего монитора."
   },
   "setup": {
     "scheduledSuccess": "Сводка запланирована. Ленты, фильтры и доставку можно изменить в разделе «Мониторы».",

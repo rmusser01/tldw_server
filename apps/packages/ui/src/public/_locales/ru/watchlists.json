@@ -8197,5 +8197,260 @@
   },
   "overview_latest_checkFeeds_noActiveFeeds": {
     "message": "Нет активных лент для проверки"
+  },
+  "alerts_itemDeleted": {
+    "message": "Это обновление удалено"
+  },
+  "sources_checkAllFeeds": {
+    "message": "Проверить все ленты"
+  },
+  "sources_checkAllConfirmTitle": {
+    "message": "Проверить все ленты ({{count}}) сейчас?"
+  },
+  "sources_checkAllActiveConfirmTitle": {
+    "message": "Проверить сейчас все активные ленты в этом списке наблюдения?"
+  },
+  "sources_checkAllConfirmDescription": {
+    "message": "Все активные ленты в этом списке наблюдения будут проверены на наличие новых обновлений."
+  },
+  "sources_checkAllError": {
+    "message": "Не удалось проверить ленты"
+  },
+  "sources_viewInUpdates": {
+    "message": "Показать в «Обновлениях»"
+  },
+  "sources_reloadList": {
+    "message": "Перезагрузить список"
+  },
+  "sources_notScheduled": {
+    "message": "Без расписания"
+  },
+  "sources_includeInMonitor": {
+    "message": "Включить в монитор"
+  },
+  "sources_includedInMonitor": {
+    "message": "Лента {{source}} добавлена в {{monitor}}"
+  },
+  "sources_includeInMonitorError": {
+    "message": "Не удалось добавить ленту в монитор"
+  },
+  "sources_setUpSchedule": {
+    "message": "Настроить расписание"
+  },
+  "sources_createdNotScheduled": {
+    "message": "Добавлено · Пока без расписания"
+  },
+  "jobs_form_unmonitoredFeedsNotice": {
+    "message": "Активные ленты этого списка наблюдения, не включённые в этот монитор: {{count}}."
+  },
+  "jobs_form_switchToAllWatchlistFeeds": {
+    "message": "Переключить на все ленты этого списка наблюдения"
+  },
+  "jobs_scope_summary_allWatchlistFeeds": {
+    "message": "Все ленты этого списка наблюдения"
+  },
+  "jobs_scope_allWatchlistFeedsDescription": {
+    "message": "Автоматически включает все активные ленты этого списка наблюдения и те, что вы добавите позже."
+  },
+  "jobs_scope_allWatchlistFeedsHelp": {
+    "message": "Монитор динамически отслеживает все активные ленты этого списка наблюдения."
+  },
+  "items_batch_deleteSelected": {
+    "message": "Удалить выбранные"
+  },
+  "items_shortcuts_deleteItem": {
+    "message": "Удалить выбранное обновление (можно отменить)."
+  },
+  "items_deleteUpdate": {
+    "message": "Удалить обновление"
+  },
+  "items_quickActions_markRead": {
+    "message": "Отметить как прочитанное: {{title}}"
+  },
+  "items_quickActions_markUnread": {
+    "message": "Отметить как непрочитанное: {{title}}"
+  },
+  "items_quickActions_delete": {
+    "message": "Удалить обновление: {{title}}"
+  },
+  "items_actionBar_checkFeed": {
+    "message": "Проверить ленту"
+  },
+  "items_actionBar_checkFeeds": {
+    "message": "Проверить ленты"
+  },
+  "items_actionBar_checkFeedTooltip": {
+    "message": "Проверить эту ленту на наличие новых обновлений"
+  },
+  "items_actionBar_checkFeedsTooltip": {
+    "message": "Проверить ленты на наличие новых обновлений"
+  },
+  "items_actionBar_markPageRead": {
+    "message": "Отметить страницу как прочитанную"
+  },
+  "items_actionBar_markAllFilteredRead": {
+    "message": "Отметить все отфильтрованные как прочитанные"
+  },
+  "items_actionBar_markRead": {
+    "message": "Отметить как прочитанные"
+  },
+  "items_actionBar_markUnread": {
+    "message": "Отметить как непрочитанные"
+  },
+  "items_actionBar_chatShort": {
+    "message": "Чат"
+  },
+  "items_checkFeeds_partialWithNew": {
+    "message": "Проверено лент: {{count}} · Новых обновлений: {{ingested}} · С ошибкой: {{failed}}"
+  },
+  "items_checkFeeds_partial": {
+    "message": "Проверено лент: {{count}} · С ошибкой: {{failed}}"
+  },
+  "items_checkFeeds_successWithNew": {
+    "message": "Проверено лент: {{count}} · Новых обновлений: {{ingested}}"
+  },
+  "items_checkFeeds_successUpToDate": {
+    "message": "Проверено лент: {{count}} · Новых обновлений нет"
+  },
+  "items_checkFeeds_error": {
+    "message": "Не удалось проверить ленты. Повторите попытку позже."
+  },
+  "items_checkFeeds_noActiveFeeds": {
+    "message": "В этом списке наблюдения нет активных лент. Включите или добавьте ленты на вкладке «Ленты»."
+  },
+  "items_checkFeeds_noActiveFeedsGlobal": {
+    "message": "Нет активных лент для проверки. Включите или добавьте ленты на вкладке «Ленты»."
+  },
+  "items_checkFeeds_confirmTitle": {
+    "message": "Проверить активные ленты ({{count}})?"
+  },
+  "items_checkFeeds_confirmContent": {
+    "message": "Проверка большого числа лент может занять около минуты."
+  },
+  "items_cleanup_button": {
+    "message": "Очистка"
+  },
+  "items_cleanup_menuAria": {
+    "message": "Действия по очистке"
+  },
+  "items_cleanup_selectWatchlistFirst": {
+    "message": "Сначала выберите список наблюдения"
+  },
+  "items_cleanup_markOlder7": {
+    "message": "Отметить обновления старше 7 дней как прочитанные"
+  },
+  "items_cleanup_markOlder30": {
+    "message": "Отметить обновления старше 30 дней как прочитанные"
+  },
+  "items_cleanup_deleteRead": {
+    "message": "Удалить прочитанные"
+  },
+  "items_cleanup_deleteOlder7": {
+    "message": "Удалить старше 7 дней"
+  },
+  "items_cleanup_deleteOlder30": {
+    "message": "Удалить старше 30 дней"
+  },
+  "items_cleanup_custom": {
+    "message": "Настроить очистку…"
+  },
+  "items_cleanup_title": {
+    "message": "Очистка обновлений"
+  },
+  "items_cleanup_confirm": {
+    "message": "Удалить обновления"
+  },
+  "items_cleanup_scope": {
+    "message": "Область"
+  },
+  "items_cleanup_scopeMatching": {
+    "message": "по запросу «{{query}}»"
+  },
+  "items_cleanup_ageLabel": {
+    "message": "Возраст"
+  },
+  "items_cleanup_ageAny": {
+    "message": "Любой возраст"
+  },
+  "items_cleanup_age7": {
+    "message": "Старше 7 дней"
+  },
+  "items_cleanup_age14": {
+    "message": "Старше 14 дней"
+  },
+  "items_cleanup_age30": {
+    "message": "Старше 30 дней"
+  },
+  "items_cleanup_age90": {
+    "message": "Старше 90 дней"
+  },
+  "items_cleanup_readOnly": {
+    "message": "Только прочитанные"
+  },
+  "items_cleanup_excludeQueued": {
+    "message": "Сохранить материалы в очереди на брифинг"
+  },
+  "items_cleanup_loading": {
+    "message": "Подсчёт подходящих обновлений…"
+  },
+  "items_cleanup_previewError": {
+    "message": "Не удалось подсчитать обновления для очистки. Измените параметры или повторите попытку."
+  },
+  "items_cleanup_willDelete": {
+    "message": "Будет удалено обновлений: {{count}}"
+  },
+  "items_cleanup_skippedQueued": {
+    "message": "Материалов в очереди на брифинг будет сохранено: {{skipped}}."
+  },
+  "items_cleanup_cappedNotice": {
+    "message": "Предпросмотр ограничен: не более {{limit}} обновлений за одну очистку. Повторите очистку, чтобы удалить остальные."
+  },
+  "items_cleanup_noOlderUnread": {
+    "message": "Нет непрочитанных обновлений старше {{days}} дней."
+  },
+  "items_cleanup_markedOlderRead": {
+    "message": "Отмечено прочитанными обновлений старше {{days}} дней: {{count}}."
+  },
+  "items_cleanup_markedOlderIncomplete": {
+    "message": "Отмечено прочитанными обновлений старше {{days}} дней: {{count}}. Могли остаться ещё."
+  },
+  "items_cleanup_markedOlderPartial": {
+    "message": "Отмечено прочитанными обновлений старше {{days}} дней: {{count}}. Не удалось: {{failed}}."
+  },
+  "items_cleanup_error": {
+    "message": "Не удалось очистить обновления."
+  },
+  "items_delete_undoTitleOne": {
+    "message": "Удалено 1 обновление"
+  },
+  "items_delete_undoTitleMany": {
+    "message": "Удалено обновлений: {{count}}"
+  },
+  "items_delete_undoDescription": {
+    "message": "Кнопка «Отменить» восстанавливает удалённые обновления."
+  },
+  "items_delete_undoExpired": {
+    "message": "Время для отмены истекло"
+  },
+  "items_delete_undoPartial": {
+    "message": "Восстановлено обновлений: {{restored}}. Срок истёк: {{expired}}."
+  },
+  "items_delete_error": {
+    "message": "Не удалось удалить обновления."
+  },
+  "items_delete_confirmSelectedTitle": {
+    "message": "Удалить выбранные обновления ({{count}})?"
+  },
+  "items_delete_confirmSelectedQueuedContent": {
+    "message": "Среди выбранных есть обновления в очереди на брифинг. Удаление можно отменить сразу после него."
+  },
+  "items_delete_confirmSelectedContent": {
+    "message": "Удаление можно отменить сразу после него."
+  },
+  "starterLists_createDailyMonitor": {
+    "message": "Создать ежедневный монитор"
+  },
+  "starterLists_autoUpdateNote": {
+    "message": "Новые ленты будут автоматически обновляться по расписанию вашего текущего монитора."
   }
 }

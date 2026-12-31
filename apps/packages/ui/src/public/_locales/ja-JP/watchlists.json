@@ -7795,5 +7795,260 @@
   },
   "overview_latest_checkFeeds_noActiveFeeds": {
     "message": "確認する有効なフィードはありません"
+  },
+  "alerts_itemDeleted": {
+    "message": "この更新は削除されました"
+  },
+  "sources_checkAllFeeds": {
+    "message": "すべてのフィードを確認"
+  },
+  "sources_checkAllConfirmTitle": {
+    "message": "{{count}} 件のフィードをすべて今すぐ確認しますか？"
+  },
+  "sources_checkAllActiveConfirmTitle": {
+    "message": "このウォッチリストの有効なフィードをすべて今すぐ確認しますか？"
+  },
+  "sources_checkAllConfirmDescription": {
+    "message": "このウォッチリストの有効なフィードをすべて確認し、新しい更新を探します。"
+  },
+  "sources_checkAllError": {
+    "message": "フィードを確認できませんでした"
+  },
+  "sources_viewInUpdates": {
+    "message": "「更新」で表示"
+  },
+  "sources_reloadList": {
+    "message": "リストを再読み込み"
+  },
+  "sources_notScheduled": {
+    "message": "スケジュール未設定"
+  },
+  "sources_includeInMonitor": {
+    "message": "モニターに含める"
+  },
+  "sources_includedInMonitor": {
+    "message": "{{source}}を{{monitor}}に追加しました"
+  },
+  "sources_includeInMonitorError": {
+    "message": "フィードをモニターに追加できませんでした"
+  },
+  "sources_setUpSchedule": {
+    "message": "スケジュールを設定"
+  },
+  "sources_createdNotScheduled": {
+    "message": "追加済み · スケジュールは未設定です"
+  },
+  "jobs_form_unmonitoredFeedsNotice": {
+    "message": "このウォッチリストの有効なフィードのうち {{count}} 件は、このモニターに含まれていません。"
+  },
+  "jobs_form_switchToAllWatchlistFeeds": {
+    "message": "このウォッチリストのすべてのフィードに切り替える"
+  },
+  "jobs_scope_summary_allWatchlistFeeds": {
+    "message": "このウォッチリストのすべてのフィード"
+  },
+  "jobs_scope_allWatchlistFeedsDescription": {
+    "message": "現在このウォッチリストにある有効なフィードと、今後追加するフィードを自動的に含めます。"
+  },
+  "jobs_scope_allWatchlistFeedsHelp": {
+    "message": "モニターは、このウォッチリストの有効なフィードをすべて動的に追跡します。"
+  },
+  "items_batch_deleteSelected": {
+    "message": "選択項目を削除"
+  },
+  "items_shortcuts_deleteItem": {
+    "message": "選択した更新を削除します（元に戻せます）。"
+  },
+  "items_deleteUpdate": {
+    "message": "更新を削除"
+  },
+  "items_quickActions_markRead": {
+    "message": "既読にする: {{title}}"
+  },
+  "items_quickActions_markUnread": {
+    "message": "未読にする: {{title}}"
+  },
+  "items_quickActions_delete": {
+    "message": "更新を削除: {{title}}"
+  },
+  "items_actionBar_checkFeed": {
+    "message": "フィードを確認"
+  },
+  "items_actionBar_checkFeeds": {
+    "message": "フィードを確認"
+  },
+  "items_actionBar_checkFeedTooltip": {
+    "message": "このフィードの新しい更新を確認"
+  },
+  "items_actionBar_checkFeedsTooltip": {
+    "message": "フィードの新しい更新を確認"
+  },
+  "items_actionBar_markPageRead": {
+    "message": "ページを既読にする"
+  },
+  "items_actionBar_markAllFilteredRead": {
+    "message": "絞り込み結果をすべて既読にする"
+  },
+  "items_actionBar_markRead": {
+    "message": "既読にする"
+  },
+  "items_actionBar_markUnread": {
+    "message": "未読にする"
+  },
+  "items_actionBar_chatShort": {
+    "message": "チャット"
+  },
+  "items_checkFeeds_partialWithNew": {
+    "message": "{{count}} 件のフィードを確認しました · 新しい更新 {{ingested}} 件 · 失敗 {{failed}} 件"
+  },
+  "items_checkFeeds_partial": {
+    "message": "{{count}} 件のフィードを確認しました · 失敗 {{failed}} 件"
+  },
+  "items_checkFeeds_successWithNew": {
+    "message": "{{count}} 件のフィードを確認しました · 新しい更新 {{ingested}} 件"
+  },
+  "items_checkFeeds_successUpToDate": {
+    "message": "{{count}} 件のフィードを確認しました · すべて最新です"
+  },
+  "items_checkFeeds_error": {
+    "message": "フィードを確認できませんでした。後でもう一度お試しください。"
+  },
+  "items_checkFeeds_noActiveFeeds": {
+    "message": "このウォッチリストに有効なフィードはありません。「フィード」タブでフィードを有効にするか追加してください。"
+  },
+  "items_checkFeeds_noActiveFeedsGlobal": {
+    "message": "確認できる有効なフィードはありません。「フィード」タブでフィードを有効にするか追加してください。"
+  },
+  "items_checkFeeds_confirmTitle": {
+    "message": "{{count}} 件の有効なフィードを確認しますか？"
+  },
+  "items_checkFeeds_confirmContent": {
+    "message": "多数のフィードを一度に確認すると、1 分ほどかかる場合があります。"
+  },
+  "items_cleanup_button": {
+    "message": "整理"
+  },
+  "items_cleanup_menuAria": {
+    "message": "整理の操作"
+  },
+  "items_cleanup_selectWatchlistFirst": {
+    "message": "先にウォッチリストを選択してください"
+  },
+  "items_cleanup_markOlder7": {
+    "message": "7 日より古い更新を既読にする"
+  },
+  "items_cleanup_markOlder30": {
+    "message": "30 日より古い更新を既読にする"
+  },
+  "items_cleanup_deleteRead": {
+    "message": "既読の項目を削除"
+  },
+  "items_cleanup_deleteOlder7": {
+    "message": "7 日より古い更新を削除"
+  },
+  "items_cleanup_deleteOlder30": {
+    "message": "30 日より古い更新を削除"
+  },
+  "items_cleanup_custom": {
+    "message": "条件を指定して整理…"
+  },
+  "items_cleanup_title": {
+    "message": "更新を整理"
+  },
+  "items_cleanup_confirm": {
+    "message": "更新を削除"
+  },
+  "items_cleanup_scope": {
+    "message": "範囲"
+  },
+  "items_cleanup_scopeMatching": {
+    "message": "「{{query}}」に一致"
+  },
+  "items_cleanup_ageLabel": {
+    "message": "経過期間"
+  },
+  "items_cleanup_ageAny": {
+    "message": "すべての期間"
+  },
+  "items_cleanup_age7": {
+    "message": "7 日より古い"
+  },
+  "items_cleanup_age14": {
+    "message": "14 日より古い"
+  },
+  "items_cleanup_age30": {
+    "message": "30 日より古い"
+  },
+  "items_cleanup_age90": {
+    "message": "90 日より古い"
+  },
+  "items_cleanup_readOnly": {
+    "message": "既読の項目のみ"
+  },
+  "items_cleanup_excludeQueued": {
+    "message": "ブリーフィングキューの項目を残す"
+  },
+  "items_cleanup_loading": {
+    "message": "一致する更新を計算しています…"
+  },
+  "items_cleanup_previewError": {
+    "message": "整理の対象件数を表示できませんでした。条件を変更するか、もう一度お試しください。"
+  },
+  "items_cleanup_willDelete": {
+    "message": "{{count}} 件の更新を削除します"
+  },
+  "items_cleanup_skippedQueued": {
+    "message": "ブリーフィングキューの {{skipped}} 件は残ります。"
+  },
+  "items_cleanup_cappedNotice": {
+    "message": "プレビューは 1 回の整理につき {{limit}} 件までです。残りの更新を整理するには、もう一度実行してください。"
+  },
+  "items_cleanup_noOlderUnread": {
+    "message": "{{days}} 日より古い未読の更新はありません。"
+  },
+  "items_cleanup_markedOlderRead": {
+    "message": "{{days}} 日より古い更新 {{count}} 件を既読にしました。"
+  },
+  "items_cleanup_markedOlderIncomplete": {
+    "message": "{{days}} 日より古い更新 {{count}} 件を既読にしました。まだ残っている可能性があります。"
+  },
+  "items_cleanup_markedOlderPartial": {
+    "message": "{{days}} 日より古い更新 {{count}} 件を既読にしました。{{failed}} 件は失敗しました。"
+  },
+  "items_cleanup_error": {
+    "message": "更新を整理できませんでした。"
+  },
+  "items_delete_undoTitleOne": {
+    "message": "1 件の更新を削除しました"
+  },
+  "items_delete_undoTitleMany": {
+    "message": "{{count}} 件の更新を削除しました"
+  },
+  "items_delete_undoDescription": {
+    "message": "「元に戻す」で削除した更新を復元できます。"
+  },
+  "items_delete_undoExpired": {
+    "message": "元に戻せる期間が終了しました"
+  },
+  "items_delete_undoPartial": {
+    "message": "{{restored}} 件の更新を復元しました。{{expired}} 件は期限切れです。"
+  },
+  "items_delete_error": {
+    "message": "更新を削除できませんでした。"
+  },
+  "items_delete_confirmSelectedTitle": {
+    "message": "選択した {{count}} 件の更新を削除しますか？"
+  },
+  "items_delete_confirmSelectedQueuedContent": {
+    "message": "ブリーフィングキューの更新が含まれています。削除した直後であれば元に戻せます。"
+  },
+  "items_delete_confirmSelectedContent": {
+    "message": "削除した直後であれば元に戻せます。"
+  },
+  "starterLists_createDailyMonitor": {
+    "message": "毎日のモニターを作成"
+  },
+  "starterLists_autoUpdateNote": {
+    "message": "新しく追加したフィードは、既存のスケジュール済みモニターで自動的に更新されます。"
   }
 }

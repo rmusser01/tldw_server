@@ -1351,7 +1351,8 @@
     "matchHelpHonest": "Matches against item title, summary, content, URL, and tags. Keyword/Phrase match text (whole-word in Exact mode), CVE/IOC enforce token boundaries, and Regex runs case-insensitive regular expressions.",
     "topics": {
       "context": "tracked topics"
-    }
+    },
+    "itemDeleted": "Це оновлення видалено"
   },
   "healthBar": {
     "toggleLabel": "Показати або сховати панель стану",
@@ -1847,7 +1848,20 @@
     "resumedPausedSuccess": "Resumed {{count}} paused feeds",
     "resumedPausedSuccess_one": "Resumed {{count}} paused feed",
     "resumedPausedSuccess_other": "Resumed {{count}} paused feeds",
-    "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed"
+    "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed",
+    "checkAllFeeds": "Перевірити всі стрічки",
+    "checkAllConfirmTitle": "Перевірити всі стрічки ({{count}}) зараз?",
+    "checkAllActiveConfirmTitle": "Перевірити зараз усі активні стрічки в цьому списку спостереження?",
+    "checkAllConfirmDescription": "Усі активні стрічки в цьому списку спостереження буде перевірено на наявність нових оновлень.",
+    "checkAllError": "Не вдалося перевірити стрічки",
+    "viewInUpdates": "Показати в «Оновленнях»",
+    "reloadList": "Перезавантажити список",
+    "notScheduled": "Без розкладу",
+    "includeInMonitor": "Включити до монітора",
+    "includedInMonitor": "Стрічку {{source}} додано до {{monitor}}",
+    "includeInMonitorError": "Не вдалося додати стрічку до монітора",
+    "setUpSchedule": "Налаштувати розклад",
+    "createdNotScheduled": "Додано · Поки що без розкладу"
   },
   "groups": {
     "title": "Групи",
@@ -2113,7 +2127,9 @@
       "basicFiltersShow": "Configure filters",
       "savedPresetsCount": "{{count}} saved",
       "savedPresetsOptional": "Optional",
-      "topicSubscriptionError": "Failed to update tracked topic subscription"
+      "topicSubscriptionError": "Failed to update tracked topic subscription",
+      "unmonitoredFeedsNotice": "Активні стрічки цього списку спостереження, не включені до цього монітора: {{count}}.",
+      "switchToAllWatchlistFeeds": "Перемкнути на всі стрічки цього списку спостереження"
     },
     "noFeeds": "Стрічки не вибрано",
     "scope": {
@@ -2127,6 +2143,7 @@
       "groupsHelp": "Монітор отримуватиме матеріали з усіх стрічок вибраних груп",
       "tagsHelp": "Монітор отримуватиме матеріали з усіх стрічок з вибраними тегами",
       "summary": {
+        "allWatchlistFeeds": "Усі стрічки цього списку спостереження",
         "feedCount_one": "{{count}} стрічка",
         "feedCount_few": "{{count}} стрічки",
         "feedCount_many": "{{count}} стрічок",
@@ -2140,6 +2157,8 @@
         "tagCount_many": "{{count}} тегів",
         "tagCount_other": "{{count}} тегу"
       },
+      "allWatchlistFeedsDescription": "Автоматично включає всі активні стрічки цього списку спостереження та ті, які ви додасте пізніше.",
+      "allWatchlistFeedsHelp": "Монітор динамічно відстежує всі активні стрічки цього списку спостереження.",
       "incomplete": "Деякі стрічки не вдалося завантажити. Список може бути неповним.",
       "showingGroupsOfTotal": "Showing {{shown}} of {{total}} groups.",
       "showingTagsOfTotal": "Showing {{shown}} of {{total}} tags.",
@@ -2797,6 +2816,7 @@
       "queuedSelected": "Queued {{count}} selected updates for briefing.",
       "markSelectedUnread": "Mark selected unread",
       "queueSelected": "Queue for report",
+      "deleteSelected": "Видалити вибрані",
       "report": "Звіт із вибраних ({{count}})",
       "pageOnly": "Зміна сторінки або фільтрів знімає позначки. Черга звіту зберігається.",
       "singleRun": "Щоб створити звіт, виберіть оновлення з одного запуску.",
@@ -2859,7 +2879,8 @@
       "toggleSelect": "Toggle checkbox selection for the selected update.",
       "markPageRead": "Mark all visible updates on this page as read.",
       "readerHelpHint": "Reader keyboard shortcuts",
-      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original."
+      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original.",
+      "deleteItem": "Видалити вибране оновлення (можна скасувати)."
     },
     "live": {
       "selectionChanged": "Вибрано: {{title}} з {{source}} ({{state}}).",
@@ -2954,7 +2975,79 @@
     "markReadHint": "Mark as read (m)",
     "markUnreadHint": "Mark as unread (m)",
     "openOriginalHint": "Open original article (o)",
-    "moreActions": "More actions"
+    "moreActions": "More actions",
+    "deleteUpdate": "Видалити оновлення",
+    "quickActions": {
+      "markRead": "Позначити як прочитане: {{title}}",
+      "markUnread": "Позначити як непрочитане: {{title}}",
+      "delete": "Видалити оновлення: {{title}}"
+    },
+    "actionBar": {
+      "checkFeed": "Перевірити стрічку",
+      "checkFeeds": "Перевірити стрічки",
+      "checkFeedTooltip": "Перевірити цю стрічку на наявність нових оновлень",
+      "checkFeedsTooltip": "Перевірити стрічки на наявність нових оновлень",
+      "markPageRead": "Позначити сторінку як прочитану",
+      "markAllFilteredRead": "Позначити всі відфільтровані як прочитані",
+      "markRead": "Позначити як прочитані",
+      "markUnread": "Позначити як непрочитані",
+      "chatShort": "Чат"
+    },
+    "checkFeeds": {
+      "partialWithNew": "Перевірено стрічок: {{count}} · Нових оновлень: {{ingested}} · З помилкою: {{failed}}",
+      "partial": "Перевірено стрічок: {{count}} · З помилкою: {{failed}}",
+      "successWithNew": "Перевірено стрічок: {{count}} · Нових оновлень: {{ingested}}",
+      "successUpToDate": "Перевірено стрічок: {{count}} · Нових оновлень немає",
+      "error": "Не вдалося перевірити стрічки. Спробуйте пізніше.",
+      "noActiveFeeds": "У цьому списку спостереження немає активних стрічок. Увімкніть або додайте стрічки на вкладці «Стрічки».",
+      "noActiveFeedsGlobal": "Немає активних стрічок для перевірки. Увімкніть або додайте стрічки на вкладці «Стрічки».",
+      "confirmTitle": "Перевірити активні стрічки ({{count}})?",
+      "confirmContent": "Перевірка великої кількості стрічок може тривати близько хвилини."
+    },
+    "cleanup": {
+      "button": "Очищення",
+      "menuAria": "Дії з очищення",
+      "selectWatchlistFirst": "Спочатку виберіть список спостереження",
+      "markOlder7": "Позначити прочитаними старші за 7 днів",
+      "markOlder30": "Позначити прочитаними старші за 30 днів",
+      "deleteRead": "Видалити прочитані",
+      "deleteOlder7": "Видалити старші за 7 днів",
+      "deleteOlder30": "Видалити старші за 30 днів",
+      "custom": "Налаштувати очищення…",
+      "title": "Очищення оновлень",
+      "confirm": "Видалити оновлення",
+      "scope": "Область",
+      "scopeMatching": "за запитом «{{query}}»",
+      "ageLabel": "Вік",
+      "ageAny": "Будь-який вік",
+      "age7": "Старші за 7 днів",
+      "age14": "Старші за 14 днів",
+      "age30": "Старші за 30 днів",
+      "age90": "Старші за 90 днів",
+      "readOnly": "Лише прочитані",
+      "excludeQueued": "Зберегти матеріали в черзі на брифінг",
+      "loading": "Підрахунок відповідних оновлень…",
+      "previewError": "Не вдалося підрахувати оновлення для очищення. Змініть параметри або спробуйте знову.",
+      "willDelete": "Буде видалено оновлень: {{count}}",
+      "skippedQueued": "Матеріалів у черзі на брифінг буде збережено: {{skipped}}.",
+      "cappedNotice": "Попередній перегляд обмежено: не більше {{limit}} оновлень за одне очищення. Повторіть очищення, щоб видалити решту.",
+      "noOlderUnread": "Немає непрочитаних оновлень, старших за {{days}} днів.",
+      "markedOlderRead": "Позначено прочитаними оновлень, старших за {{days}} днів: {{count}}.",
+      "markedOlderIncomplete": "Позначено прочитаними оновлень, старших за {{days}} днів: {{count}}. Могли залишитися ще.",
+      "markedOlderPartial": "Позначено прочитаними оновлень, старших за {{days}} днів: {{count}}. Не вдалося: {{failed}}.",
+      "error": "Не вдалося очистити оновлення."
+    },
+    "delete": {
+      "undoTitleOne": "Видалено 1 оновлення",
+      "undoTitleMany": "Видалено оновлень: {{count}}",
+      "undoDescription": "Кнопка «Скасувати» відновлює видалені оновлення.",
+      "undoExpired": "Час для скасування минув",
+      "undoPartial": "Відновлено оновлень: {{restored}}. Термін минув: {{expired}}.",
+      "error": "Не вдалося видалити оновлення.",
+      "confirmSelectedTitle": "Видалити вибрані оновлення ({{count}})?",
+      "confirmSelectedQueuedContent": "Серед вибраних є оновлення в черзі на брифінг. Видалення можна скасувати одразу після нього.",
+      "confirmSelectedContent": "Видалення можна скасувати одразу після нього."
+    }
   },
   "reports": {
     "builder": {
@@ -3807,7 +3900,9 @@
     "appliedSummaryWithExisting_many": "Додано {{count}} нових стрічок ({{existing}} вже відстежується) до {{name}}.",
     "appliedSummaryWithExisting_other": "Додано {{count}} нових стрічок ({{existing}} вже відстежується) до {{name}}.",
     "discoverMoreWithAi": "Знайти більше з ШІ",
-    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News."
+    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News.",
+    "createDailyMonitor": "Створити щоденний монітор",
+    "autoUpdateNote": "Нові стрічки автоматично оновлюватимуться за розкладом вашого поточного монітора."
   },
   "setup": {
     "scheduledSuccess": "Огляд заплановано. Змінити стрічки, фільтри або доставку можна в розділі «Монітори».",

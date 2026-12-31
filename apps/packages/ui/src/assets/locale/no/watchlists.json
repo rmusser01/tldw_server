@@ -1335,7 +1335,8 @@
     "matchHelpHonest": "Matches against item title, summary, content, URL, and tags. Keyword/Phrase match text (whole-word in Exact mode), CVE/IOC enforce token boundaries, and Regex runs case-insensitive regular expressions.",
     "topics": {
       "context": "tracked topics"
-    }
+    },
+    "itemDeleted": "Denne oppdateringen er slettet"
   },
   "healthBar": {
     "toggleLabel": "Vis/skjul statuslinjen",
@@ -1771,7 +1772,20 @@
     "resumedPausedSuccess": "Resumed {{count}} paused feeds",
     "resumedPausedSuccess_one": "Resumed {{count}} paused feed",
     "resumedPausedSuccess_other": "Resumed {{count}} paused feeds",
-    "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed"
+    "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed",
+    "checkAllFeeds": "Kontroller alle feeder",
+    "checkAllConfirmTitle": "Kontrollere alle {{count}} feeder nå?",
+    "checkAllActiveConfirmTitle": "Kontrollere alle aktive feeder i denne overvåkingslisten nå?",
+    "checkAllConfirmDescription": "Alle aktive feeder i denne overvåkingslisten blir kontrollert for nye oppdateringer.",
+    "checkAllError": "Kunne ikke kontrollere feedene",
+    "viewInUpdates": "Vis i Oppdateringer",
+    "reloadList": "Last inn listen på nytt",
+    "notScheduled": "Ikke planlagt",
+    "includeInMonitor": "Ta med i monitor",
+    "includedInMonitor": "{{source}} er lagt til i {{monitor}}",
+    "includeInMonitorError": "Kunne ikke legge feeden til i monitoren",
+    "setUpSchedule": "Sett opp tidsplan",
+    "createdNotScheduled": "Lagt til · Ikke på en tidsplan ennå"
   },
   "groups": {
     "title": "Grupper",
@@ -2033,7 +2047,9 @@
       "basicFiltersShow": "Configure filters",
       "savedPresetsCount": "{{count}} saved",
       "savedPresetsOptional": "Optional",
-      "topicSubscriptionError": "Failed to update tracked topic subscription"
+      "topicSubscriptionError": "Failed to update tracked topic subscription",
+      "unmonitoredFeedsNotice": "Aktive feeder i denne overvåkingslisten som ikke er med i denne monitoren: {{count}}.",
+      "switchToAllWatchlistFeeds": "Bytt til alle feeder i denne overvåkingslisten"
     },
     "noFeeds": "Ingen feeder valgt",
     "scope": {
@@ -2047,6 +2063,7 @@
       "groupsHelp": "Monitoren henter fra alle feeder i valgte grupper",
       "tagsHelp": "Monitoren henter fra alle feeder med valgte etiketter",
       "summary": {
+        "allWatchlistFeeds": "Alle feeder i denne overvåkingslisten",
         "feedCount_one": "{{count}} feed",
         "feedCount_other": "{{count}} feeder",
         "groupCount_one": "{{count}} gruppe",
@@ -2054,6 +2071,8 @@
         "tagCount_one": "{{count}} etikett",
         "tagCount_other": "{{count}} etiketter"
       },
+      "allWatchlistFeedsDescription": "Tar automatisk med alle aktive feeder som er i denne overvåkingslisten nå, og alle feeder du legger til senere.",
+      "allWatchlistFeedsHelp": "Monitoren følger alle aktive feeder i denne overvåkingslisten dynamisk.",
       "incomplete": "Noen feeder kunne ikke lastes inn. Listen kan være ufullstendig.",
       "showingGroupsOfTotal": "Showing {{shown}} of {{total}} groups.",
       "showingTagsOfTotal": "Showing {{shown}} of {{total}} tags.",
@@ -2693,6 +2712,7 @@
       "queuedSelected": "Queued {{count}} selected updates for briefing.",
       "markSelectedUnread": "Mark selected unread",
       "queueSelected": "Queue for report",
+      "deleteSelected": "Slett valgte",
       "report": "Rapport fra {{count}}",
       "pageOnly": "Bytte av side eller filtre fjerner avmerkingene. Rapportkøen forblir lagret.",
       "singleRun": "Velg oppdateringer fra én kjøring for å lage en rapport.",
@@ -2751,7 +2771,8 @@
       "toggleSelect": "Toggle checkbox selection for the selected update.",
       "markPageRead": "Mark all visible updates on this page as read.",
       "readerHelpHint": "Reader keyboard shortcuts",
-      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original."
+      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original.",
+      "deleteItem": "Slett den valgte oppdateringen (kan angres)."
     },
     "live": {
       "selectionChanged": "Valgte {{title}} fra {{source}} ({{state}}).",
@@ -2842,7 +2863,79 @@
     "markReadHint": "Mark as read (m)",
     "markUnreadHint": "Mark as unread (m)",
     "openOriginalHint": "Open original article (o)",
-    "moreActions": "More actions"
+    "moreActions": "More actions",
+    "deleteUpdate": "Slett oppdatering",
+    "quickActions": {
+      "markRead": "Merk som lest: {{title}}",
+      "markUnread": "Merk som ulest: {{title}}",
+      "delete": "Slett oppdatering: {{title}}"
+    },
+    "actionBar": {
+      "checkFeed": "Kontroller feed",
+      "checkFeeds": "Kontroller feeder",
+      "checkFeedTooltip": "Kontroller denne feeden for nye oppdateringer",
+      "checkFeedsTooltip": "Kontroller feeder for nye oppdateringer",
+      "markPageRead": "Merk siden som lest",
+      "markAllFilteredRead": "Merk alle filtrerte som lest",
+      "markRead": "Merk som lest",
+      "markUnread": "Merk som ulest",
+      "chatShort": "Chat"
+    },
+    "checkFeeds": {
+      "partialWithNew": "Kontrollerte feeder: {{count}} · Nye oppdateringer: {{ingested}} · Mislyktes: {{failed}}",
+      "partial": "Kontrollerte feeder: {{count}} · Mislyktes: {{failed}}",
+      "successWithNew": "Kontrollerte feeder: {{count}} · Nye oppdateringer: {{ingested}}",
+      "successUpToDate": "Kontrollerte feeder: {{count}} · Alt er oppdatert",
+      "error": "Kunne ikke kontrollere feedene. Prøv igjen senere.",
+      "noActiveFeeds": "Ingen aktive feeder i denne overvåkingslisten. Aktiver eller legg til feeder i fanen Feeder.",
+      "noActiveFeedsGlobal": "Ingen aktive feeder å kontrollere. Aktiver eller legg til feeder i fanen Feeder.",
+      "confirmTitle": "Kontrollere {{count}} aktive feeder?",
+      "confirmContent": "Det kan ta et minutt å kontrollere mange feeder samtidig."
+    },
+    "cleanup": {
+      "button": "Rydd opp",
+      "menuAria": "Oppryddingshandlinger",
+      "selectWatchlistFirst": "Velg en overvåkingsliste først",
+      "markOlder7": "Merk eldre enn 7 dager som lest",
+      "markOlder30": "Merk eldre enn 30 dager som lest",
+      "deleteRead": "Slett leste elementer",
+      "deleteOlder7": "Slett eldre enn 7 dager",
+      "deleteOlder30": "Slett eldre enn 30 dager",
+      "custom": "Tilpasset opprydding…",
+      "title": "Rydd opp i oppdateringer",
+      "confirm": "Slett oppdateringer",
+      "scope": "Omfang",
+      "scopeMatching": "samsvarer med «{{query}}»",
+      "ageLabel": "Alder",
+      "ageAny": "Alle aldre",
+      "age7": "Eldre enn 7 dager",
+      "age14": "Eldre enn 14 dager",
+      "age30": "Eldre enn 30 dager",
+      "age90": "Eldre enn 90 dager",
+      "readOnly": "Bare leste elementer",
+      "excludeQueued": "Behold elementer som er i kø for briefing",
+      "loading": "Finner oppdateringer som samsvarer…",
+      "previewError": "Kunne ikke forhåndsvise antallet. Juster valgene eller prøv igjen.",
+      "willDelete": "Oppdateringer som blir slettet: {{count}}",
+      "skippedQueued": "Elementer i kø for briefing som blir beholdt: {{skipped}}.",
+      "cappedNotice": "Forhåndsvisningen er begrenset til {{limit}} oppdateringer per opprydding. Kjør oppryddingen på nytt for å ta resten.",
+      "noOlderUnread": "Ingen uleste oppdateringer som er eldre enn {{days}} dager.",
+      "markedOlderRead": "Oppdateringer eldre enn {{days}} dager merket som lest: {{count}}.",
+      "markedOlderIncomplete": "Oppdateringer eldre enn {{days}} dager merket som lest: {{count}}. Det kan være flere igjen.",
+      "markedOlderPartial": "Oppdateringer eldre enn {{days}} dager merket som lest: {{count}}. Mislyktes: {{failed}}.",
+      "error": "Kunne ikke rydde opp i oppdateringene."
+    },
+    "delete": {
+      "undoTitleOne": "1 oppdatering slettet",
+      "undoTitleMany": "{{count}} oppdateringer slettet",
+      "undoDescription": "Angre gjenoppretter slettede oppdateringer.",
+      "undoExpired": "Angrefristen er utløpt",
+      "undoPartial": "Gjenopprettede oppdateringer: {{restored}}. Utløpt: {{expired}}.",
+      "error": "Kunne ikke slette oppdateringene.",
+      "confirmSelectedTitle": "Slette valgte oppdateringer ({{count}})?",
+      "confirmSelectedQueuedContent": "Utvalget omfatter oppdateringer i kø for briefing. Du kan angre rett etter slettingen.",
+      "confirmSelectedContent": "Du kan angre rett etter slettingen."
+    }
   },
   "reports": {
     "builder": {
@@ -3665,7 +3758,9 @@
     "appliedSummaryWithExisting_one": "La til {{count}} ny feed ({{existing}} allerede fulgt) i {{name}}.",
     "appliedSummaryWithExisting_other": "La til {{count}} nye feeder ({{existing}} allerede fulgt) i {{name}}.",
     "discoverMoreWithAi": "Oppdag mer med AI",
-    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News."
+    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News.",
+    "createDailyMonitor": "Opprett daglig monitor",
+    "autoUpdateNote": "Nye feeder oppdateres automatisk via den eksisterende planlagte monitoren din."
   },
   "setup": {
     "scheduledSuccess": "Orienteringen er planlagt. Rediger feeder, filtre eller levering i Monitorer.",

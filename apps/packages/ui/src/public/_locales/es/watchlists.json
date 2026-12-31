@@ -7804,5 +7804,260 @@
   },
   "overview_latest_checkFeeds_noActiveFeeds": {
     "message": "No hay feeds activos para comprobar"
+  },
+  "alerts_itemDeleted": {
+    "message": "Esta actualización se eliminó"
+  },
+  "sources_checkAllFeeds": {
+    "message": "Comprobar todas las fuentes"
+  },
+  "sources_checkAllConfirmTitle": {
+    "message": "¿Comprobar ahora las {{count}} fuentes?"
+  },
+  "sources_checkAllActiveConfirmTitle": {
+    "message": "¿Comprobar ahora todas las fuentes activas de esta lista de seguimiento?"
+  },
+  "sources_checkAllConfirmDescription": {
+    "message": "Se buscarán actualizaciones nuevas en todas las fuentes activas de esta lista de seguimiento."
+  },
+  "sources_checkAllError": {
+    "message": "No se pudieron comprobar las fuentes"
+  },
+  "sources_viewInUpdates": {
+    "message": "Ver en Actualizaciones"
+  },
+  "sources_reloadList": {
+    "message": "Recargar lista"
+  },
+  "sources_notScheduled": {
+    "message": "Sin programar"
+  },
+  "sources_includeInMonitor": {
+    "message": "Incluir en un monitor"
+  },
+  "sources_includedInMonitor": {
+    "message": "{{source}} se añadió a {{monitor}}"
+  },
+  "sources_includeInMonitorError": {
+    "message": "No se pudo añadir la fuente al monitor"
+  },
+  "sources_setUpSchedule": {
+    "message": "Configurar programación"
+  },
+  "sources_createdNotScheduled": {
+    "message": "Añadido · Aún sin programación"
+  },
+  "jobs_form_unmonitoredFeedsNotice": {
+    "message": "Fuentes activas de esta lista de seguimiento que no están incluidas en este monitor: {{count}}."
+  },
+  "jobs_form_switchToAllWatchlistFeeds": {
+    "message": "Cambiar a todas las fuentes de esta lista de seguimiento"
+  },
+  "jobs_scope_summary_allWatchlistFeeds": {
+    "message": "Todas las fuentes de esta lista de seguimiento"
+  },
+  "jobs_scope_allWatchlistFeedsDescription": {
+    "message": "Incluye automáticamente todas las fuentes activas que hay ahora en esta lista de seguimiento y las que añadas más adelante."
+  },
+  "jobs_scope_allWatchlistFeedsHelp": {
+    "message": "El monitor sigue de forma dinámica todas las fuentes activas de esta lista de seguimiento."
+  },
+  "items_batch_deleteSelected": {
+    "message": "Eliminar selección"
+  },
+  "items_shortcuts_deleteItem": {
+    "message": "Eliminar la actualización seleccionada (se puede deshacer)."
+  },
+  "items_deleteUpdate": {
+    "message": "Eliminar actualización"
+  },
+  "items_quickActions_markRead": {
+    "message": "Marcar como leída: {{title}}"
+  },
+  "items_quickActions_markUnread": {
+    "message": "Marcar como no leída: {{title}}"
+  },
+  "items_quickActions_delete": {
+    "message": "Eliminar actualización: {{title}}"
+  },
+  "items_actionBar_checkFeed": {
+    "message": "Comprobar fuente"
+  },
+  "items_actionBar_checkFeeds": {
+    "message": "Comprobar fuentes"
+  },
+  "items_actionBar_checkFeedTooltip": {
+    "message": "Buscar actualizaciones nuevas en esta fuente"
+  },
+  "items_actionBar_checkFeedsTooltip": {
+    "message": "Buscar actualizaciones nuevas en las fuentes"
+  },
+  "items_actionBar_markPageRead": {
+    "message": "Marcar página como leída"
+  },
+  "items_actionBar_markAllFilteredRead": {
+    "message": "Marcar todas las filtradas como leídas"
+  },
+  "items_actionBar_markRead": {
+    "message": "Marcar como leída"
+  },
+  "items_actionBar_markUnread": {
+    "message": "Marcar como no leída"
+  },
+  "items_actionBar_chatShort": {
+    "message": "Chat"
+  },
+  "items_checkFeeds_partialWithNew": {
+    "message": "Fuentes comprobadas: {{count}} · Actualizaciones nuevas: {{ingested}} · Con error: {{failed}}"
+  },
+  "items_checkFeeds_partial": {
+    "message": "Fuentes comprobadas: {{count}} · Con error: {{failed}}"
+  },
+  "items_checkFeeds_successWithNew": {
+    "message": "Fuentes comprobadas: {{count}} · Actualizaciones nuevas: {{ingested}}"
+  },
+  "items_checkFeeds_successUpToDate": {
+    "message": "Fuentes comprobadas: {{count}} · Todo está al día"
+  },
+  "items_checkFeeds_error": {
+    "message": "No se pudieron comprobar las fuentes. Inténtalo de nuevo más tarde."
+  },
+  "items_checkFeeds_noActiveFeeds": {
+    "message": "No hay fuentes activas en esta lista de seguimiento. Activa o añade fuentes en la pestaña Fuentes."
+  },
+  "items_checkFeeds_noActiveFeedsGlobal": {
+    "message": "No hay fuentes activas que comprobar. Activa o añade fuentes en la pestaña Fuentes."
+  },
+  "items_checkFeeds_confirmTitle": {
+    "message": "¿Comprobar {{count}} fuentes activas?"
+  },
+  "items_checkFeeds_confirmContent": {
+    "message": "Comprobar muchas fuentes a la vez puede tardar un minuto."
+  },
+  "items_cleanup_button": {
+    "message": "Limpiar"
+  },
+  "items_cleanup_menuAria": {
+    "message": "Acciones de limpieza"
+  },
+  "items_cleanup_selectWatchlistFirst": {
+    "message": "Selecciona primero una lista de seguimiento"
+  },
+  "items_cleanup_markOlder7": {
+    "message": "Marcar como leídas las de más de 7 días"
+  },
+  "items_cleanup_markOlder30": {
+    "message": "Marcar como leídas las de más de 30 días"
+  },
+  "items_cleanup_deleteRead": {
+    "message": "Eliminar elementos leídos"
+  },
+  "items_cleanup_deleteOlder7": {
+    "message": "Eliminar las de más de 7 días"
+  },
+  "items_cleanup_deleteOlder30": {
+    "message": "Eliminar las de más de 30 días"
+  },
+  "items_cleanup_custom": {
+    "message": "Limpieza personalizada…"
+  },
+  "items_cleanup_title": {
+    "message": "Limpiar actualizaciones"
+  },
+  "items_cleanup_confirm": {
+    "message": "Eliminar actualizaciones"
+  },
+  "items_cleanup_scope": {
+    "message": "Alcance"
+  },
+  "items_cleanup_scopeMatching": {
+    "message": "que coinciden con «{{query}}»"
+  },
+  "items_cleanup_ageLabel": {
+    "message": "Antigüedad"
+  },
+  "items_cleanup_ageAny": {
+    "message": "Cualquier antigüedad"
+  },
+  "items_cleanup_age7": {
+    "message": "Más de 7 días"
+  },
+  "items_cleanup_age14": {
+    "message": "Más de 14 días"
+  },
+  "items_cleanup_age30": {
+    "message": "Más de 30 días"
+  },
+  "items_cleanup_age90": {
+    "message": "Más de 90 días"
+  },
+  "items_cleanup_readOnly": {
+    "message": "Solo elementos leídos"
+  },
+  "items_cleanup_excludeQueued": {
+    "message": "Conservar los elementos en cola para un informe"
+  },
+  "items_cleanup_loading": {
+    "message": "Calculando actualizaciones coincidentes…"
+  },
+  "items_cleanup_previewError": {
+    "message": "No se pudo calcular cuántas se eliminarán. Ajusta las opciones o inténtalo de nuevo."
+  },
+  "items_cleanup_willDelete": {
+    "message": "Actualizaciones que se eliminarán: {{count}}"
+  },
+  "items_cleanup_skippedQueued": {
+    "message": "Elementos en cola para un informe que se conservarán: {{skipped}}."
+  },
+  "items_cleanup_cappedNotice": {
+    "message": "La vista previa está limitada a {{limit}} actualizaciones por limpieza. Repite la limpieza para eliminar las coincidencias restantes."
+  },
+  "items_cleanup_noOlderUnread": {
+    "message": "No hay actualizaciones sin leer de más de {{days}} días."
+  },
+  "items_cleanup_markedOlderRead": {
+    "message": "Actualizaciones de más de {{days}} días marcadas como leídas: {{count}}."
+  },
+  "items_cleanup_markedOlderIncomplete": {
+    "message": "Actualizaciones de más de {{days}} días marcadas como leídas: {{count}}. Puede que queden más."
+  },
+  "items_cleanup_markedOlderPartial": {
+    "message": "Actualizaciones de más de {{days}} días marcadas como leídas: {{count}}. Con error: {{failed}}."
+  },
+  "items_cleanup_error": {
+    "message": "No se pudieron limpiar las actualizaciones."
+  },
+  "items_delete_undoTitleOne": {
+    "message": "Se eliminó 1 actualización"
+  },
+  "items_delete_undoTitleMany": {
+    "message": "Se eliminaron {{count}} actualizaciones"
+  },
+  "items_delete_undoDescription": {
+    "message": "Deshacer restaura las actualizaciones eliminadas."
+  },
+  "items_delete_undoExpired": {
+    "message": "El plazo para deshacer ha terminado"
+  },
+  "items_delete_undoPartial": {
+    "message": "Actualizaciones restauradas: {{restored}}. Fuera de plazo: {{expired}}."
+  },
+  "items_delete_error": {
+    "message": "No se pudieron eliminar las actualizaciones."
+  },
+  "items_delete_confirmSelectedTitle": {
+    "message": "¿Eliminar las actualizaciones seleccionadas ({{count}})?"
+  },
+  "items_delete_confirmSelectedQueuedContent": {
+    "message": "Incluye actualizaciones en cola para un informe. Puedes deshacerlo justo después de eliminarlas."
+  },
+  "items_delete_confirmSelectedContent": {
+    "message": "Puedes deshacerlo justo después de eliminarlas."
+  },
+  "starterLists_createDailyMonitor": {
+    "message": "Crear monitor diario"
+  },
+  "starterLists_autoUpdateNote": {
+    "message": "Las fuentes nuevas se actualizarán automáticamente con tu monitor programado actual."
   }
 }

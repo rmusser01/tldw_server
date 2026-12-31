@@ -1335,7 +1335,8 @@
     "matchHelpHonest": "Matches against item title, summary, content, URL, and tags. Keyword/Phrase match text (whole-word in Exact mode), CVE/IOC enforce token boundaries, and Regex runs case-insensitive regular expressions.",
     "topics": {
       "context": "tracked topics"
-    }
+    },
+    "itemDeleted": "この更新は削除されました"
   },
   "healthBar": {
     "toggleLabel": "状態バーの表示を切り替え",
@@ -1771,7 +1772,20 @@
     "resumedPausedSuccess": "Resumed {{count}} paused feeds",
     "resumedPausedSuccess_one": "Resumed {{count}} paused feed",
     "resumedPausedSuccess_other": "Resumed {{count}} paused feeds",
-    "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed"
+    "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed",
+    "checkAllFeeds": "すべてのフィードを確認",
+    "checkAllConfirmTitle": "{{count}} 件のフィードをすべて今すぐ確認しますか？",
+    "checkAllActiveConfirmTitle": "このウォッチリストの有効なフィードをすべて今すぐ確認しますか？",
+    "checkAllConfirmDescription": "このウォッチリストの有効なフィードをすべて確認し、新しい更新を探します。",
+    "checkAllError": "フィードを確認できませんでした",
+    "viewInUpdates": "「更新」で表示",
+    "reloadList": "リストを再読み込み",
+    "notScheduled": "スケジュール未設定",
+    "includeInMonitor": "モニターに含める",
+    "includedInMonitor": "{{source}}を{{monitor}}に追加しました",
+    "includeInMonitorError": "フィードをモニターに追加できませんでした",
+    "setUpSchedule": "スケジュールを設定",
+    "createdNotScheduled": "追加済み · スケジュールは未設定です"
   },
   "groups": {
     "title": "グループ",
@@ -2033,7 +2047,9 @@
       "basicFiltersShow": "Configure filters",
       "savedPresetsCount": "{{count}} saved",
       "savedPresetsOptional": "Optional",
-      "topicSubscriptionError": "Failed to update tracked topic subscription"
+      "topicSubscriptionError": "Failed to update tracked topic subscription",
+      "unmonitoredFeedsNotice": "このウォッチリストの有効なフィードのうち {{count}} 件は、このモニターに含まれていません。",
+      "switchToAllWatchlistFeeds": "このウォッチリストのすべてのフィードに切り替える"
     },
     "noFeeds": "フィードが選択されていません",
     "scope": {
@@ -2047,6 +2063,7 @@
       "groupsHelp": "モニターは選択したグループ内のすべてのフィードから取得します",
       "tagsHelp": "モニターは選択したタグが付いたすべてのフィードから取得します",
       "summary": {
+        "allWatchlistFeeds": "このウォッチリストのすべてのフィード",
         "feedCount_one": "フィード {{count}} 件",
         "feedCount_other": "フィード {{count}} 件",
         "groupCount_one": "グループ {{count}} 件",
@@ -2054,6 +2071,8 @@
         "tagCount_one": "タグ {{count}} 件",
         "tagCount_other": "タグ {{count}} 件"
       },
+      "allWatchlistFeedsDescription": "現在このウォッチリストにある有効なフィードと、今後追加するフィードを自動的に含めます。",
+      "allWatchlistFeedsHelp": "モニターは、このウォッチリストの有効なフィードをすべて動的に追跡します。",
       "incomplete": "一部のフィードを読み込めませんでした。一覧に漏れがある可能性があります。",
       "showingGroupsOfTotal": "Showing {{shown}} of {{total}} groups.",
       "showingTagsOfTotal": "Showing {{shown}} of {{total}} tags.",
@@ -2693,6 +2712,7 @@
       "queuedSelected": "Queued {{count}} selected updates for briefing.",
       "markSelectedUnread": "Mark selected unread",
       "queueSelected": "Queue for report",
+      "deleteSelected": "選択項目を削除",
       "report": "{{count}} 件からレポートを作成",
       "pageOnly": "ページやフィルターを変更するとチェックは解除されます。レポートキューは保持されます。",
       "singleRun": "レポートを作成するには、同じ実行の更新項目を選択してください。",
@@ -2751,7 +2771,8 @@
       "toggleSelect": "Toggle checkbox selection for the selected update.",
       "markPageRead": "Mark all visible updates on this page as read.",
       "readerHelpHint": "Reader keyboard shortcuts",
-      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original."
+      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original.",
+      "deleteItem": "選択した更新を削除します（元に戻せます）。"
     },
     "live": {
       "selectionChanged": "{{source}}の{{title}}を選択しました（{{state}}）。",
@@ -2842,7 +2863,79 @@
     "markReadHint": "Mark as read (m)",
     "markUnreadHint": "Mark as unread (m)",
     "openOriginalHint": "Open original article (o)",
-    "moreActions": "More actions"
+    "moreActions": "More actions",
+    "deleteUpdate": "更新を削除",
+    "quickActions": {
+      "markRead": "既読にする: {{title}}",
+      "markUnread": "未読にする: {{title}}",
+      "delete": "更新を削除: {{title}}"
+    },
+    "actionBar": {
+      "checkFeed": "フィードを確認",
+      "checkFeeds": "フィードを確認",
+      "checkFeedTooltip": "このフィードの新しい更新を確認",
+      "checkFeedsTooltip": "フィードの新しい更新を確認",
+      "markPageRead": "ページを既読にする",
+      "markAllFilteredRead": "絞り込み結果をすべて既読にする",
+      "markRead": "既読にする",
+      "markUnread": "未読にする",
+      "chatShort": "チャット"
+    },
+    "checkFeeds": {
+      "partialWithNew": "{{count}} 件のフィードを確認しました · 新しい更新 {{ingested}} 件 · 失敗 {{failed}} 件",
+      "partial": "{{count}} 件のフィードを確認しました · 失敗 {{failed}} 件",
+      "successWithNew": "{{count}} 件のフィードを確認しました · 新しい更新 {{ingested}} 件",
+      "successUpToDate": "{{count}} 件のフィードを確認しました · すべて最新です",
+      "error": "フィードを確認できませんでした。後でもう一度お試しください。",
+      "noActiveFeeds": "このウォッチリストに有効なフィードはありません。「フィード」タブでフィードを有効にするか追加してください。",
+      "noActiveFeedsGlobal": "確認できる有効なフィードはありません。「フィード」タブでフィードを有効にするか追加してください。",
+      "confirmTitle": "{{count}} 件の有効なフィードを確認しますか？",
+      "confirmContent": "多数のフィードを一度に確認すると、1 分ほどかかる場合があります。"
+    },
+    "cleanup": {
+      "button": "整理",
+      "menuAria": "整理の操作",
+      "selectWatchlistFirst": "先にウォッチリストを選択してください",
+      "markOlder7": "7 日より古い更新を既読にする",
+      "markOlder30": "30 日より古い更新を既読にする",
+      "deleteRead": "既読の項目を削除",
+      "deleteOlder7": "7 日より古い更新を削除",
+      "deleteOlder30": "30 日より古い更新を削除",
+      "custom": "条件を指定して整理…",
+      "title": "更新を整理",
+      "confirm": "更新を削除",
+      "scope": "範囲",
+      "scopeMatching": "「{{query}}」に一致",
+      "ageLabel": "経過期間",
+      "ageAny": "すべての期間",
+      "age7": "7 日より古い",
+      "age14": "14 日より古い",
+      "age30": "30 日より古い",
+      "age90": "90 日より古い",
+      "readOnly": "既読の項目のみ",
+      "excludeQueued": "ブリーフィングキューの項目を残す",
+      "loading": "一致する更新を計算しています…",
+      "previewError": "整理の対象件数を表示できませんでした。条件を変更するか、もう一度お試しください。",
+      "willDelete": "{{count}} 件の更新を削除します",
+      "skippedQueued": "ブリーフィングキューの {{skipped}} 件は残ります。",
+      "cappedNotice": "プレビューは 1 回の整理につき {{limit}} 件までです。残りの更新を整理するには、もう一度実行してください。",
+      "noOlderUnread": "{{days}} 日より古い未読の更新はありません。",
+      "markedOlderRead": "{{days}} 日より古い更新 {{count}} 件を既読にしました。",
+      "markedOlderIncomplete": "{{days}} 日より古い更新 {{count}} 件を既読にしました。まだ残っている可能性があります。",
+      "markedOlderPartial": "{{days}} 日より古い更新 {{count}} 件を既読にしました。{{failed}} 件は失敗しました。",
+      "error": "更新を整理できませんでした。"
+    },
+    "delete": {
+      "undoTitleOne": "1 件の更新を削除しました",
+      "undoTitleMany": "{{count}} 件の更新を削除しました",
+      "undoDescription": "「元に戻す」で削除した更新を復元できます。",
+      "undoExpired": "元に戻せる期間が終了しました",
+      "undoPartial": "{{restored}} 件の更新を復元しました。{{expired}} 件は期限切れです。",
+      "error": "更新を削除できませんでした。",
+      "confirmSelectedTitle": "選択した {{count}} 件の更新を削除しますか？",
+      "confirmSelectedQueuedContent": "ブリーフィングキューの更新が含まれています。削除した直後であれば元に戻せます。",
+      "confirmSelectedContent": "削除した直後であれば元に戻せます。"
+    }
   },
   "reports": {
     "builder": {
@@ -3665,7 +3758,9 @@
     "appliedSummaryWithExisting_one": "{{count}} 件の新しいフィード（{{existing}} 件は追跡済み）を {{name}} に追加しました。",
     "appliedSummaryWithExisting_other": "{{count}} 件の新しいフィード（{{existing}} 件は追跡済み）を {{name}} に追加しました。",
     "discoverMoreWithAi": "AI でさらに探す",
-    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News."
+    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News.",
+    "createDailyMonitor": "毎日のモニターを作成",
+    "autoUpdateNote": "新しく追加したフィードは、既存のスケジュール済みモニターで自動的に更新されます。"
   },
   "setup": {
     "scheduledSuccess": "ブリーフィングを予約しました。フィード、フィルター、配信は「モニター」で編集できます。",

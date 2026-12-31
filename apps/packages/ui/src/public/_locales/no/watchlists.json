@@ -7795,5 +7795,260 @@
   },
   "overview_latest_checkFeeds_noActiveFeeds": {
     "message": "Ingen aktive strømmer å sjekke"
+  },
+  "alerts_itemDeleted": {
+    "message": "Denne oppdateringen er slettet"
+  },
+  "sources_checkAllFeeds": {
+    "message": "Kontroller alle feeder"
+  },
+  "sources_checkAllConfirmTitle": {
+    "message": "Kontrollere alle {{count}} feeder nå?"
+  },
+  "sources_checkAllActiveConfirmTitle": {
+    "message": "Kontrollere alle aktive feeder i denne overvåkingslisten nå?"
+  },
+  "sources_checkAllConfirmDescription": {
+    "message": "Alle aktive feeder i denne overvåkingslisten blir kontrollert for nye oppdateringer."
+  },
+  "sources_checkAllError": {
+    "message": "Kunne ikke kontrollere feedene"
+  },
+  "sources_viewInUpdates": {
+    "message": "Vis i Oppdateringer"
+  },
+  "sources_reloadList": {
+    "message": "Last inn listen på nytt"
+  },
+  "sources_notScheduled": {
+    "message": "Ikke planlagt"
+  },
+  "sources_includeInMonitor": {
+    "message": "Ta med i monitor"
+  },
+  "sources_includedInMonitor": {
+    "message": "{{source}} er lagt til i {{monitor}}"
+  },
+  "sources_includeInMonitorError": {
+    "message": "Kunne ikke legge feeden til i monitoren"
+  },
+  "sources_setUpSchedule": {
+    "message": "Sett opp tidsplan"
+  },
+  "sources_createdNotScheduled": {
+    "message": "Lagt til · Ikke på en tidsplan ennå"
+  },
+  "jobs_form_unmonitoredFeedsNotice": {
+    "message": "Aktive feeder i denne overvåkingslisten som ikke er med i denne monitoren: {{count}}."
+  },
+  "jobs_form_switchToAllWatchlistFeeds": {
+    "message": "Bytt til alle feeder i denne overvåkingslisten"
+  },
+  "jobs_scope_summary_allWatchlistFeeds": {
+    "message": "Alle feeder i denne overvåkingslisten"
+  },
+  "jobs_scope_allWatchlistFeedsDescription": {
+    "message": "Tar automatisk med alle aktive feeder som er i denne overvåkingslisten nå, og alle feeder du legger til senere."
+  },
+  "jobs_scope_allWatchlistFeedsHelp": {
+    "message": "Monitoren følger alle aktive feeder i denne overvåkingslisten dynamisk."
+  },
+  "items_batch_deleteSelected": {
+    "message": "Slett valgte"
+  },
+  "items_shortcuts_deleteItem": {
+    "message": "Slett den valgte oppdateringen (kan angres)."
+  },
+  "items_deleteUpdate": {
+    "message": "Slett oppdatering"
+  },
+  "items_quickActions_markRead": {
+    "message": "Merk som lest: {{title}}"
+  },
+  "items_quickActions_markUnread": {
+    "message": "Merk som ulest: {{title}}"
+  },
+  "items_quickActions_delete": {
+    "message": "Slett oppdatering: {{title}}"
+  },
+  "items_actionBar_checkFeed": {
+    "message": "Kontroller feed"
+  },
+  "items_actionBar_checkFeeds": {
+    "message": "Kontroller feeder"
+  },
+  "items_actionBar_checkFeedTooltip": {
+    "message": "Kontroller denne feeden for nye oppdateringer"
+  },
+  "items_actionBar_checkFeedsTooltip": {
+    "message": "Kontroller feeder for nye oppdateringer"
+  },
+  "items_actionBar_markPageRead": {
+    "message": "Merk siden som lest"
+  },
+  "items_actionBar_markAllFilteredRead": {
+    "message": "Merk alle filtrerte som lest"
+  },
+  "items_actionBar_markRead": {
+    "message": "Merk som lest"
+  },
+  "items_actionBar_markUnread": {
+    "message": "Merk som ulest"
+  },
+  "items_actionBar_chatShort": {
+    "message": "Chat"
+  },
+  "items_checkFeeds_partialWithNew": {
+    "message": "Kontrollerte feeder: {{count}} · Nye oppdateringer: {{ingested}} · Mislyktes: {{failed}}"
+  },
+  "items_checkFeeds_partial": {
+    "message": "Kontrollerte feeder: {{count}} · Mislyktes: {{failed}}"
+  },
+  "items_checkFeeds_successWithNew": {
+    "message": "Kontrollerte feeder: {{count}} · Nye oppdateringer: {{ingested}}"
+  },
+  "items_checkFeeds_successUpToDate": {
+    "message": "Kontrollerte feeder: {{count}} · Alt er oppdatert"
+  },
+  "items_checkFeeds_error": {
+    "message": "Kunne ikke kontrollere feedene. Prøv igjen senere."
+  },
+  "items_checkFeeds_noActiveFeeds": {
+    "message": "Ingen aktive feeder i denne overvåkingslisten. Aktiver eller legg til feeder i fanen Feeder."
+  },
+  "items_checkFeeds_noActiveFeedsGlobal": {
+    "message": "Ingen aktive feeder å kontrollere. Aktiver eller legg til feeder i fanen Feeder."
+  },
+  "items_checkFeeds_confirmTitle": {
+    "message": "Kontrollere {{count}} aktive feeder?"
+  },
+  "items_checkFeeds_confirmContent": {
+    "message": "Det kan ta et minutt å kontrollere mange feeder samtidig."
+  },
+  "items_cleanup_button": {
+    "message": "Rydd opp"
+  },
+  "items_cleanup_menuAria": {
+    "message": "Oppryddingshandlinger"
+  },
+  "items_cleanup_selectWatchlistFirst": {
+    "message": "Velg en overvåkingsliste først"
+  },
+  "items_cleanup_markOlder7": {
+    "message": "Merk eldre enn 7 dager som lest"
+  },
+  "items_cleanup_markOlder30": {
+    "message": "Merk eldre enn 30 dager som lest"
+  },
+  "items_cleanup_deleteRead": {
+    "message": "Slett leste elementer"
+  },
+  "items_cleanup_deleteOlder7": {
+    "message": "Slett eldre enn 7 dager"
+  },
+  "items_cleanup_deleteOlder30": {
+    "message": "Slett eldre enn 30 dager"
+  },
+  "items_cleanup_custom": {
+    "message": "Tilpasset opprydding…"
+  },
+  "items_cleanup_title": {
+    "message": "Rydd opp i oppdateringer"
+  },
+  "items_cleanup_confirm": {
+    "message": "Slett oppdateringer"
+  },
+  "items_cleanup_scope": {
+    "message": "Omfang"
+  },
+  "items_cleanup_scopeMatching": {
+    "message": "samsvarer med «{{query}}»"
+  },
+  "items_cleanup_ageLabel": {
+    "message": "Alder"
+  },
+  "items_cleanup_ageAny": {
+    "message": "Alle aldre"
+  },
+  "items_cleanup_age7": {
+    "message": "Eldre enn 7 dager"
+  },
+  "items_cleanup_age14": {
+    "message": "Eldre enn 14 dager"
+  },
+  "items_cleanup_age30": {
+    "message": "Eldre enn 30 dager"
+  },
+  "items_cleanup_age90": {
+    "message": "Eldre enn 90 dager"
+  },
+  "items_cleanup_readOnly": {
+    "message": "Bare leste elementer"
+  },
+  "items_cleanup_excludeQueued": {
+    "message": "Behold elementer som er i kø for briefing"
+  },
+  "items_cleanup_loading": {
+    "message": "Finner oppdateringer som samsvarer…"
+  },
+  "items_cleanup_previewError": {
+    "message": "Kunne ikke forhåndsvise antallet. Juster valgene eller prøv igjen."
+  },
+  "items_cleanup_willDelete": {
+    "message": "Oppdateringer som blir slettet: {{count}}"
+  },
+  "items_cleanup_skippedQueued": {
+    "message": "Elementer i kø for briefing som blir beholdt: {{skipped}}."
+  },
+  "items_cleanup_cappedNotice": {
+    "message": "Forhåndsvisningen er begrenset til {{limit}} oppdateringer per opprydding. Kjør oppryddingen på nytt for å ta resten."
+  },
+  "items_cleanup_noOlderUnread": {
+    "message": "Ingen uleste oppdateringer som er eldre enn {{days}} dager."
+  },
+  "items_cleanup_markedOlderRead": {
+    "message": "Oppdateringer eldre enn {{days}} dager merket som lest: {{count}}."
+  },
+  "items_cleanup_markedOlderIncomplete": {
+    "message": "Oppdateringer eldre enn {{days}} dager merket som lest: {{count}}. Det kan være flere igjen."
+  },
+  "items_cleanup_markedOlderPartial": {
+    "message": "Oppdateringer eldre enn {{days}} dager merket som lest: {{count}}. Mislyktes: {{failed}}."
+  },
+  "items_cleanup_error": {
+    "message": "Kunne ikke rydde opp i oppdateringene."
+  },
+  "items_delete_undoTitleOne": {
+    "message": "1 oppdatering slettet"
+  },
+  "items_delete_undoTitleMany": {
+    "message": "{{count}} oppdateringer slettet"
+  },
+  "items_delete_undoDescription": {
+    "message": "Angre gjenoppretter slettede oppdateringer."
+  },
+  "items_delete_undoExpired": {
+    "message": "Angrefristen er utløpt"
+  },
+  "items_delete_undoPartial": {
+    "message": "Gjenopprettede oppdateringer: {{restored}}. Utløpt: {{expired}}."
+  },
+  "items_delete_error": {
+    "message": "Kunne ikke slette oppdateringene."
+  },
+  "items_delete_confirmSelectedTitle": {
+    "message": "Slette valgte oppdateringer ({{count}})?"
+  },
+  "items_delete_confirmSelectedQueuedContent": {
+    "message": "Utvalget omfatter oppdateringer i kø for briefing. Du kan angre rett etter slettingen."
+  },
+  "items_delete_confirmSelectedContent": {
+    "message": "Du kan angre rett etter slettingen."
+  },
+  "starterLists_createDailyMonitor": {
+    "message": "Opprett daglig monitor"
+  },
+  "starterLists_autoUpdateNote": {
+    "message": "Nye feeder oppdateres automatisk via den eksisterende planlagte monitoren din."
   }
 }

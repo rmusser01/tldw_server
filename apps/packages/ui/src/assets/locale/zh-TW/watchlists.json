@@ -1335,7 +1335,8 @@
     "matchHelpHonest": "Matches against item title, summary, content, URL, and tags. Keyword/Phrase match text (whole-word in Exact mode), CVE/IOC enforce token boundaries, and Regex runs case-insensitive regular expressions.",
     "topics": {
       "context": "tracked topics"
-    }
+    },
+    "itemDeleted": "此更新已刪除"
   },
   "healthBar": {
     "toggleLabel": "切換狀態列",
@@ -1771,7 +1772,20 @@
     "resumedPausedSuccess": "Resumed {{count}} paused feeds",
     "resumedPausedSuccess_one": "Resumed {{count}} paused feed",
     "resumedPausedSuccess_other": "Resumed {{count}} paused feeds",
-    "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed"
+    "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed",
+    "checkAllFeeds": "檢查所有訂閱來源",
+    "checkAllConfirmTitle": "要立即檢查全部 {{count}} 個訂閱來源嗎？",
+    "checkAllActiveConfirmTitle": "要立即檢查此監視清單中所有啟用的訂閱來源嗎？",
+    "checkAllConfirmDescription": "將檢查此監視清單中每個啟用的訂閱來源是否有新的更新。",
+    "checkAllError": "檢查訂閱來源失敗",
+    "viewInUpdates": "在「更新」中檢視",
+    "reloadList": "重新載入清單",
+    "notScheduled": "未排程",
+    "includeInMonitor": "加入監視器",
+    "includedInMonitor": "已將 {{source}} 加入 {{monitor}}",
+    "includeInMonitorError": "無法將訂閱來源加入監視器",
+    "setUpSchedule": "設定排程",
+    "createdNotScheduled": "已新增 · 尚未排程"
   },
   "groups": {
     "title": "群組",
@@ -2033,7 +2047,9 @@
       "basicFiltersShow": "Configure filters",
       "savedPresetsCount": "{{count}} saved",
       "savedPresetsOptional": "Optional",
-      "topicSubscriptionError": "Failed to update tracked topic subscription"
+      "topicSubscriptionError": "Failed to update tracked topic subscription",
+      "unmonitoredFeedsNotice": "此監視清單中有 {{count}} 個啟用的訂閱來源未包含在此監視器中。",
+      "switchToAllWatchlistFeeds": "切換為此監視清單中的所有訂閱來源"
     },
     "noFeeds": "未選取訂閱來源",
     "scope": {
@@ -2047,6 +2063,7 @@
       "groupsHelp": "監視器會從所選群組中的所有訂閱來源擷取內容",
       "tagsHelp": "監視器會從具有所選標籤的所有訂閱來源擷取內容",
       "summary": {
+        "allWatchlistFeeds": "此監視清單中的所有訂閱來源",
         "feedCount_one": "{{count}} 個訂閱來源",
         "feedCount_other": "{{count}} 個訂閱來源",
         "groupCount_one": "{{count}} 個群組",
@@ -2054,6 +2071,8 @@
         "tagCount_one": "{{count}} 個標籤",
         "tagCount_other": "{{count}} 個標籤"
       },
+      "allWatchlistFeedsDescription": "自動包含此監視清單中目前所有啟用的訂閱來源，以及您日後新增的訂閱來源。",
+      "allWatchlistFeedsHelp": "監視器會動態追蹤此監視清單中所有啟用的訂閱來源。",
       "incomplete": "部分訂閱來源無法載入，清單可能不完整。",
       "showingGroupsOfTotal": "Showing {{shown}} of {{total}} groups.",
       "showingTagsOfTotal": "Showing {{shown}} of {{total}} tags.",
@@ -2693,6 +2712,7 @@
       "queuedSelected": "Queued {{count}} selected updates for briefing.",
       "markSelectedUnread": "Mark selected unread",
       "queueSelected": "Queue for report",
+      "deleteSelected": "刪除所選",
       "report": "以 {{count}} 項建立報告",
       "pageOnly": "切換頁面或篩選條件會清除勾選。報告佇列會保留。",
       "singleRun": "請選擇同一次執行的更新來建立報告。",
@@ -2751,7 +2771,8 @@
       "toggleSelect": "Toggle checkbox selection for the selected update.",
       "markPageRead": "Mark all visible updates on this page as read.",
       "readerHelpHint": "Reader keyboard shortcuts",
-      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original."
+      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original.",
+      "deleteItem": "刪除所選更新（可復原）。"
     },
     "live": {
       "selectionChanged": "已選取來自 {{source}} 的 {{title}}（{{state}}）。",
@@ -2842,7 +2863,79 @@
     "markReadHint": "Mark as read (m)",
     "markUnreadHint": "Mark as unread (m)",
     "openOriginalHint": "Open original article (o)",
-    "moreActions": "More actions"
+    "moreActions": "More actions",
+    "deleteUpdate": "刪除更新",
+    "quickActions": {
+      "markRead": "標為已讀：{{title}}",
+      "markUnread": "標為未讀：{{title}}",
+      "delete": "刪除更新：{{title}}"
+    },
+    "actionBar": {
+      "checkFeed": "檢查訂閱來源",
+      "checkFeeds": "檢查訂閱來源",
+      "checkFeedTooltip": "檢查此訂閱來源是否有新的更新",
+      "checkFeedsTooltip": "檢查訂閱來源是否有新的更新",
+      "markPageRead": "將本頁標為已讀",
+      "markAllFilteredRead": "將所有篩選結果標為已讀",
+      "markRead": "標為已讀",
+      "markUnread": "標為未讀",
+      "chatShort": "聊天"
+    },
+    "checkFeeds": {
+      "partialWithNew": "已檢查 {{count}} 個訂閱來源 · {{ingested}} 則新更新 · {{failed}} 個失敗",
+      "partial": "已檢查 {{count}} 個訂閱來源 · {{failed}} 個失敗",
+      "successWithNew": "已檢查 {{count}} 個訂閱來源 · {{ingested}} 則新更新",
+      "successUpToDate": "已檢查 {{count}} 個訂閱來源 · 全部都是最新",
+      "error": "無法檢查訂閱來源。請稍後再試。",
+      "noActiveFeeds": "此監視清單中沒有啟用的訂閱來源。請在「訂閱來源」分頁啟用或新增訂閱來源。",
+      "noActiveFeedsGlobal": "沒有可檢查的啟用訂閱來源。請在「訂閱來源」分頁啟用或新增訂閱來源。",
+      "confirmTitle": "要檢查 {{count}} 個啟用的訂閱來源嗎？",
+      "confirmContent": "一次檢查大量訂閱來源可能需要一分鐘。"
+    },
+    "cleanup": {
+      "button": "清理",
+      "menuAria": "清理動作",
+      "selectWatchlistFirst": "請先選擇一個監視清單",
+      "markOlder7": "將超過 7 天的更新標為已讀",
+      "markOlder30": "將超過 30 天的更新標為已讀",
+      "deleteRead": "刪除已讀項目",
+      "deleteOlder7": "刪除超過 7 天的更新",
+      "deleteOlder30": "刪除超過 30 天的更新",
+      "custom": "自訂清理…",
+      "title": "清理更新",
+      "confirm": "刪除更新",
+      "scope": "範圍",
+      "scopeMatching": "符合「{{query}}」",
+      "ageLabel": "時間",
+      "ageAny": "不限時間",
+      "age7": "超過 7 天",
+      "age14": "超過 14 天",
+      "age30": "超過 30 天",
+      "age90": "超過 90 天",
+      "readOnly": "僅限已讀項目",
+      "excludeQueued": "保留已加入簡報佇列的項目",
+      "loading": "正在計算符合的更新…",
+      "previewError": "無法預覽清理數量。請調整選項或再試一次。",
+      "willDelete": "將刪除 {{count}} 則更新",
+      "skippedQueued": "將保留 {{skipped}} 則已加入簡報佇列的項目。",
+      "cappedNotice": "每次清理的預覽上限為 {{limit}} 則更新。若要處理其餘符合的項目，請再次清理。",
+      "noOlderUnread": "沒有超過 {{days}} 天的未讀更新。",
+      "markedOlderRead": "已將 {{count}} 則超過 {{days}} 天的更新標為已讀。",
+      "markedOlderIncomplete": "已將 {{count}} 則超過 {{days}} 天的更新標為已讀；可能還有其他更新。",
+      "markedOlderPartial": "已將 {{count}} 則超過 {{days}} 天的更新標為已讀；{{failed}} 則失敗。",
+      "error": "清理更新失敗。"
+    },
+    "delete": {
+      "undoTitleOne": "已刪除 1 則更新",
+      "undoTitleMany": "已刪除 {{count}} 則更新",
+      "undoDescription": "復原可還原已刪除的更新。",
+      "undoExpired": "已超過可復原的時間",
+      "undoPartial": "已還原 {{restored}} 則更新；{{expired}} 則已超過可復原的時間。",
+      "error": "刪除更新失敗。",
+      "confirmSelectedTitle": "要刪除所選的 {{count}} 則更新嗎？",
+      "confirmSelectedQueuedContent": "其中包含已加入簡報佇列的更新。刪除後可立即復原。",
+      "confirmSelectedContent": "刪除後可立即復原。"
+    }
   },
   "reports": {
     "builder": {
@@ -3665,7 +3758,9 @@
     "appliedSummaryWithExisting_one": "已將 {{count}} 個新訂閱來源新增至 {{name}}（{{existing}} 個已在追蹤）。",
     "appliedSummaryWithExisting_other": "已將 {{count}} 個新訂閱來源新增至 {{name}}（{{existing}} 個已在追蹤）。",
     "discoverMoreWithAi": "使用 AI 探索更多",
-    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News."
+    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News.",
+    "createDailyMonitor": "建立每日監視器",
+    "autoUpdateNote": "新加入的訂閱來源會透過您現有的排程監視器自動更新。"
   },
   "setup": {
     "scheduledSuccess": "已排定簡報。可在「監控器」中編輯訂閱來源、篩選條件或傳送設定。",

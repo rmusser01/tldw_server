@@ -1338,7 +1338,8 @@
     "matchHelpHonest": "Matches against item title, summary, content, URL, and tags. Keyword/Phrase match text (whole-word in Exact mode), CVE/IOC enforce token boundaries, and Regex runs case-insensitive regular expressions.",
     "topics": {
       "context": "tracked topics"
-    }
+    },
+    "itemDeleted": "Questo aggiornamento è stato eliminato"
   },
   "healthBar": {
     "toggleLabel": "Mostra o nascondi la barra di stato",
@@ -1774,7 +1775,20 @@
     "resumedPausedSuccess": "Resumed {{count}} paused feeds",
     "resumedPausedSuccess_one": "Resumed {{count}} paused feed",
     "resumedPausedSuccess_other": "Resumed {{count}} paused feeds",
-    "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed"
+    "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed",
+    "checkAllFeeds": "Controlla tutti i feed",
+    "checkAllConfirmTitle": "Controllare ora tutti i {{count}} feed?",
+    "checkAllActiveConfirmTitle": "Controllare ora tutti i feed attivi di questa lista di controllo?",
+    "checkAllConfirmDescription": "Verranno cercati nuovi aggiornamenti in tutti i feed attivi di questa lista di controllo.",
+    "checkAllError": "Impossibile controllare i feed",
+    "viewInUpdates": "Vedi in Aggiornamenti",
+    "reloadList": "Ricarica elenco",
+    "notScheduled": "Non pianificato",
+    "includeInMonitor": "Includi in un monitor",
+    "includedInMonitor": "{{source}} aggiunto a {{monitor}}",
+    "includeInMonitorError": "Impossibile aggiungere il feed al monitor",
+    "setUpSchedule": "Imposta pianificazione",
+    "createdNotScheduled": "Aggiunto · Non ancora pianificato"
   },
   "groups": {
     "title": "Gruppi",
@@ -2036,7 +2050,9 @@
       "basicFiltersShow": "Configure filters",
       "savedPresetsCount": "{{count}} saved",
       "savedPresetsOptional": "Optional",
-      "topicSubscriptionError": "Failed to update tracked topic subscription"
+      "topicSubscriptionError": "Failed to update tracked topic subscription",
+      "unmonitoredFeedsNotice": "Feed attivi di questa lista di controllo non inclusi in questo monitor: {{count}}.",
+      "switchToAllWatchlistFeeds": "Passa a tutti i feed di questa lista di controllo"
     },
     "noFeeds": "Nessun feed selezionato",
     "scope": {
@@ -2050,6 +2066,7 @@
       "groupsHelp": "Il monitor recupera da tutti i feed dei gruppi selezionati",
       "tagsHelp": "Il monitor recupera da tutti i feed con i tag selezionati",
       "summary": {
+        "allWatchlistFeeds": "Tutti i feed di questa lista di controllo",
         "feedCount_one": "{{count}} feed",
         "feedCount_other": "{{count}} feed",
         "groupCount_one": "{{count}} gruppo",
@@ -2057,6 +2074,8 @@
         "tagCount_one": "{{count}} tag",
         "tagCount_other": "{{count}} tag"
       },
+      "allWatchlistFeedsDescription": "Include automaticamente tutti i feed attivi presenti ora in questa lista di controllo e quelli che aggiungerai in seguito.",
+      "allWatchlistFeedsHelp": "Il monitor segue in modo dinamico tutti i feed attivi di questa lista di controllo.",
       "incomplete": "Impossibile caricare alcuni feed. L’elenco potrebbe essere incompleto.",
       "showingGroupsOfTotal": "Showing {{shown}} of {{total}} groups.",
       "showingTagsOfTotal": "Showing {{shown}} of {{total}} tags.",
@@ -2696,6 +2715,7 @@
       "queuedSelected": "Queued {{count}} selected updates for briefing.",
       "markSelectedUnread": "Mark selected unread",
       "queueSelected": "Queue for report",
+      "deleteSelected": "Elimina selezionati",
       "report": "Rapporto da {{count}} elementi",
       "pageOnly": "Cambiare pagina o filtri annulla la selezione. La coda del rapporto resta salvata.",
       "singleRun": "Seleziona gli aggiornamenti di una sola esecuzione per creare un rapporto.",
@@ -2754,7 +2774,8 @@
       "toggleSelect": "Toggle checkbox selection for the selected update.",
       "markPageRead": "Mark all visible updates on this page as read.",
       "readerHelpHint": "Reader keyboard shortcuts",
-      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original."
+      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original.",
+      "deleteItem": "Elimina l’aggiornamento selezionato (operazione annullabile)."
     },
     "live": {
       "selectionChanged": "Selezionato {{title}} da {{source}} ({{state}}).",
@@ -2845,7 +2866,79 @@
     "markReadHint": "Mark as read (m)",
     "markUnreadHint": "Mark as unread (m)",
     "openOriginalHint": "Open original article (o)",
-    "moreActions": "More actions"
+    "moreActions": "More actions",
+    "deleteUpdate": "Elimina aggiornamento",
+    "quickActions": {
+      "markRead": "Segna come letto: {{title}}",
+      "markUnread": "Segna come non letto: {{title}}",
+      "delete": "Elimina aggiornamento: {{title}}"
+    },
+    "actionBar": {
+      "checkFeed": "Controlla feed",
+      "checkFeeds": "Controlla i feed",
+      "checkFeedTooltip": "Cerca nuovi aggiornamenti in questo feed",
+      "checkFeedsTooltip": "Cerca nuovi aggiornamenti nei feed",
+      "markPageRead": "Segna la pagina come letta",
+      "markAllFilteredRead": "Segna tutti i filtrati come letti",
+      "markRead": "Segna come letto",
+      "markUnread": "Segna come non letto",
+      "chatShort": "Chat"
+    },
+    "checkFeeds": {
+      "partialWithNew": "Feed controllati: {{count}} · Nuovi aggiornamenti: {{ingested}} · Non riusciti: {{failed}}",
+      "partial": "Feed controllati: {{count}} · Non riusciti: {{failed}}",
+      "successWithNew": "Feed controllati: {{count}} · Nuovi aggiornamenti: {{ingested}}",
+      "successUpToDate": "Feed controllati: {{count}} · Tutto aggiornato",
+      "error": "Impossibile controllare i feed. Riprova più tardi.",
+      "noActiveFeeds": "Nessun feed attivo in questa lista di controllo. Attiva o aggiungi feed nella scheda Feed.",
+      "noActiveFeedsGlobal": "Nessun feed attivo da controllare. Attiva o aggiungi feed nella scheda Feed.",
+      "confirmTitle": "Controllare {{count}} feed attivi?",
+      "confirmContent": "Controllare molti feed insieme può richiedere un minuto."
+    },
+    "cleanup": {
+      "button": "Pulisci",
+      "menuAria": "Azioni di pulizia",
+      "selectWatchlistFirst": "Seleziona prima una lista di controllo",
+      "markOlder7": "Segna come letti quelli più vecchi di 7 giorni",
+      "markOlder30": "Segna come letti quelli più vecchi di 30 giorni",
+      "deleteRead": "Elimina gli elementi letti",
+      "deleteOlder7": "Elimina quelli più vecchi di 7 giorni",
+      "deleteOlder30": "Elimina quelli più vecchi di 30 giorni",
+      "custom": "Pulizia personalizzata…",
+      "title": "Pulisci aggiornamenti",
+      "confirm": "Elimina aggiornamenti",
+      "scope": "Ambito",
+      "scopeMatching": "corrispondenti a «{{query}}»",
+      "ageLabel": "Età",
+      "ageAny": "Qualsiasi età",
+      "age7": "Più vecchi di 7 giorni",
+      "age14": "Più vecchi di 14 giorni",
+      "age30": "Più vecchi di 30 giorni",
+      "age90": "Più vecchi di 90 giorni",
+      "readOnly": "Solo elementi letti",
+      "excludeQueued": "Mantieni gli elementi in coda per un briefing",
+      "loading": "Calcolo degli aggiornamenti corrispondenti…",
+      "previewError": "Impossibile calcolare l’anteprima del numero di elementi. Modifica le opzioni o riprova.",
+      "willDelete": "Aggiornamenti che verranno eliminati: {{count}}",
+      "skippedQueued": "Elementi in coda per un briefing che verranno mantenuti: {{skipped}}.",
+      "cappedNotice": "L’anteprima è limitata a {{limit}} aggiornamenti per pulizia. Ripeti la pulizia per i risultati rimanenti.",
+      "noOlderUnread": "Nessun aggiornamento non letto più vecchio di {{days}} giorni.",
+      "markedOlderRead": "Aggiornamenti più vecchi di {{days}} giorni segnati come letti: {{count}}.",
+      "markedOlderIncomplete": "Aggiornamenti più vecchi di {{days}} giorni segnati come letti: {{count}}. Potrebbero essercene altri.",
+      "markedOlderPartial": "Aggiornamenti più vecchi di {{days}} giorni segnati come letti: {{count}}. Non riusciti: {{failed}}.",
+      "error": "Impossibile pulire gli aggiornamenti."
+    },
+    "delete": {
+      "undoTitleOne": "1 aggiornamento eliminato",
+      "undoTitleMany": "{{count}} aggiornamenti eliminati",
+      "undoDescription": "Annulla ripristina gli aggiornamenti eliminati.",
+      "undoExpired": "Il tempo per annullare è scaduto",
+      "undoPartial": "Aggiornamenti ripristinati: {{restored}}. Scaduti: {{expired}}.",
+      "error": "Impossibile eliminare gli aggiornamenti.",
+      "confirmSelectedTitle": "Eliminare gli aggiornamenti selezionati ({{count}})?",
+      "confirmSelectedQueuedContent": "Sono inclusi aggiornamenti in coda per un briefing. Puoi annullare subito dopo l’eliminazione.",
+      "confirmSelectedContent": "Puoi annullare subito dopo l’eliminazione."
+    }
   },
   "reports": {
     "builder": {
@@ -3668,7 +3761,9 @@
     "appliedSummaryWithExisting_one": "Aggiunto {{count}} nuovo feed ({{existing}} già seguiti) a {{name}}.",
     "appliedSummaryWithExisting_other": "Aggiunti {{count}} nuovi feed ({{existing}} già seguiti) a {{name}}.",
     "discoverMoreWithAi": "Scopri di più con l'IA",
-    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News."
+    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News.",
+    "createDailyMonitor": "Crea monitor giornaliero",
+    "autoUpdateNote": "I nuovi feed si aggiorneranno automaticamente con il monitor pianificato esistente."
   },
   "setup": {
     "scheduledSuccess": "Bollettino pianificato. Modifica feed, filtri o invio in Monitor.",

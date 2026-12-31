@@ -1335,7 +1335,8 @@
     "matchHelpHonest": "Matches against item title, summary, content, URL, and tags. Keyword/Phrase match text (whole-word in Exact mode), CVE/IOC enforce token boundaries, and Regex runs case-insensitive regular expressions.",
     "topics": {
       "context": "tracked topics"
-    }
+    },
+    "itemDeleted": "Diese Aktualisierung wurde gelöscht"
   },
   "healthBar": {
     "toggleLabel": "Statusleiste ein-/ausblenden",
@@ -1771,7 +1772,20 @@
     "resumedPausedSuccess": "Resumed {{count}} paused feeds",
     "resumedPausedSuccess_one": "Resumed {{count}} paused feed",
     "resumedPausedSuccess_other": "Resumed {{count}} paused feeds",
-    "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed"
+    "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed",
+    "checkAllFeeds": "Alle Feeds prüfen",
+    "checkAllConfirmTitle": "Alle {{count}} Feeds jetzt prüfen?",
+    "checkAllActiveConfirmTitle": "Alle aktiven Feeds in dieser Watchlist jetzt prüfen?",
+    "checkAllConfirmDescription": "Dadurch wird jeder aktive Feed in dieser Watchlist auf neue Aktualisierungen geprüft.",
+    "checkAllError": "Feeds konnten nicht geprüft werden",
+    "viewInUpdates": "In Aktualisierungen anzeigen",
+    "reloadList": "Liste neu laden",
+    "notScheduled": "Nicht geplant",
+    "includeInMonitor": "In Monitor aufnehmen",
+    "includedInMonitor": "{{source}} wurde zu {{monitor}} hinzugefügt",
+    "includeInMonitorError": "Feed konnte nicht zum Monitor hinzugefügt werden",
+    "setUpSchedule": "Zeitplan einrichten",
+    "createdNotScheduled": "Hinzugefügt · Noch kein Zeitplan"
   },
   "groups": {
     "title": "Gruppen",
@@ -2033,7 +2047,9 @@
       "basicFiltersShow": "Configure filters",
       "savedPresetsCount": "{{count}} saved",
       "savedPresetsOptional": "Optional",
-      "topicSubscriptionError": "Failed to update tracked topic subscription"
+      "topicSubscriptionError": "Failed to update tracked topic subscription",
+      "unmonitoredFeedsNotice": "Aktive Feeds in dieser Watchlist, die dieser Monitor nicht einschließt: {{count}}.",
+      "switchToAllWatchlistFeeds": "Zu allen Feeds in dieser Watchlist wechseln"
     },
     "noFeeds": "Keine Feeds ausgewählt",
     "scope": {
@@ -2047,6 +2063,7 @@
       "groupsHelp": "Der Monitor ruft aus allen Feeds der ausgewählten Gruppen ab",
       "tagsHelp": "Der Monitor ruft aus allen Feeds mit den ausgewählten Tags ab",
       "summary": {
+        "allWatchlistFeeds": "Alle Feeds in dieser Watchlist",
         "feedCount_one": "{{count}} Feed",
         "feedCount_other": "{{count}} Feeds",
         "groupCount_one": "{{count}} Gruppe",
@@ -2054,6 +2071,8 @@
         "tagCount_one": "{{count}} Tag",
         "tagCount_other": "{{count}} Tags"
       },
+      "allWatchlistFeedsDescription": "Schließt automatisch jeden aktiven Feed ein, der derzeit in dieser Watchlist ist, sowie alle Feeds, die Sie später hinzufügen.",
+      "allWatchlistFeedsHelp": "Der Monitor verfolgt dynamisch alle aktiven Feeds in dieser Watchlist.",
       "incomplete": "Einige Feeds konnten nicht geladen werden. Die Liste ist möglicherweise unvollständig.",
       "showingGroupsOfTotal": "Showing {{shown}} of {{total}} groups.",
       "showingTagsOfTotal": "Showing {{shown}} of {{total}} tags.",
@@ -2693,6 +2712,7 @@
       "queuedSelected": "Queued {{count}} selected updates for briefing.",
       "markSelectedUnread": "Mark selected unread",
       "queueSelected": "Queue for report",
+      "deleteSelected": "Auswahl löschen",
       "report": "Bericht aus {{count}} Einträgen",
       "pageOnly": "Beim Seiten- oder Filterwechsel werden Markierungen entfernt. Die Berichtswarteschlange bleibt gespeichert.",
       "singleRun": "Wähle Updates aus einem einzigen Durchlauf, um einen Bericht zu erstellen.",
@@ -2751,7 +2771,8 @@
       "toggleSelect": "Toggle checkbox selection for the selected update.",
       "markPageRead": "Mark all visible updates on this page as read.",
       "readerHelpHint": "Reader keyboard shortcuts",
-      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original."
+      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original.",
+      "deleteItem": "Ausgewählte Aktualisierung löschen (kann rückgängig gemacht werden)."
     },
     "live": {
       "selectionChanged": "{{title}} aus {{source}} ausgewählt ({{state}}).",
@@ -2842,7 +2863,79 @@
     "markReadHint": "Mark as read (m)",
     "markUnreadHint": "Mark as unread (m)",
     "openOriginalHint": "Open original article (o)",
-    "moreActions": "More actions"
+    "moreActions": "More actions",
+    "deleteUpdate": "Aktualisierung löschen",
+    "quickActions": {
+      "markRead": "Als gelesen markieren: {{title}}",
+      "markUnread": "Als ungelesen markieren: {{title}}",
+      "delete": "Aktualisierung löschen: {{title}}"
+    },
+    "actionBar": {
+      "checkFeed": "Feed prüfen",
+      "checkFeeds": "Feeds prüfen",
+      "checkFeedTooltip": "Diesen Feed auf neue Aktualisierungen prüfen",
+      "checkFeedsTooltip": "Feeds auf neue Aktualisierungen prüfen",
+      "markPageRead": "Seite als gelesen markieren",
+      "markAllFilteredRead": "Alle gefilterten als gelesen markieren",
+      "markRead": "Als gelesen markieren",
+      "markUnread": "Als ungelesen markieren",
+      "chatShort": "Chat"
+    },
+    "checkFeeds": {
+      "partialWithNew": "Geprüfte Feeds: {{count}} · Neue Aktualisierungen: {{ingested}} · Fehlgeschlagen: {{failed}}",
+      "partial": "Geprüfte Feeds: {{count}} · Fehlgeschlagen: {{failed}}",
+      "successWithNew": "Geprüfte Feeds: {{count}} · Neue Aktualisierungen: {{ingested}}",
+      "successUpToDate": "Geprüfte Feeds: {{count}} · Alles auf dem neuesten Stand",
+      "error": "Feeds konnten nicht geprüft werden. Versuchen Sie es später erneut.",
+      "noActiveFeeds": "Keine aktiven Feeds in dieser Watchlist. Aktivieren Sie Feeds im Tab „Feeds“ oder fügen Sie dort welche hinzu.",
+      "noActiveFeedsGlobal": "Keine aktiven Feeds zum Prüfen. Aktivieren Sie Feeds im Tab „Feeds“ oder fügen Sie dort welche hinzu.",
+      "confirmTitle": "{{count}} aktive Feeds prüfen?",
+      "confirmContent": "Das Prüfen vieler Feeds auf einmal kann eine Minute dauern."
+    },
+    "cleanup": {
+      "button": "Aufräumen",
+      "menuAria": "Aktionen zum Aufräumen",
+      "selectWatchlistFirst": "Wählen Sie zuerst eine Watchlist aus",
+      "markOlder7": "Als gelesen markieren: älter als 7 Tage",
+      "markOlder30": "Als gelesen markieren: älter als 30 Tage",
+      "deleteRead": "Gelesene Einträge löschen",
+      "deleteOlder7": "Älter als 7 Tage löschen",
+      "deleteOlder30": "Älter als 30 Tage löschen",
+      "custom": "Benutzerdefiniert aufräumen…",
+      "title": "Aktualisierungen aufräumen",
+      "confirm": "Aktualisierungen löschen",
+      "scope": "Umfang",
+      "scopeMatching": "passend zu „{{query}}“",
+      "ageLabel": "Alter",
+      "ageAny": "Beliebiges Alter",
+      "age7": "Älter als 7 Tage",
+      "age14": "Älter als 14 Tage",
+      "age30": "Älter als 30 Tage",
+      "age90": "Älter als 90 Tage",
+      "readOnly": "Nur gelesene Einträge",
+      "excludeQueued": "Für ein Briefing vorgemerkte Einträge behalten",
+      "loading": "Passende Aktualisierungen werden ermittelt…",
+      "previewError": "Die Vorschau der Anzahl konnte nicht erstellt werden. Passen Sie die Optionen an oder versuchen Sie es erneut.",
+      "willDelete": "Zu löschende Aktualisierungen: {{count}}",
+      "skippedQueued": "Für ein Briefing vorgemerkte Einträge, die behalten werden: {{skipped}}.",
+      "cappedNotice": "Die Vorschau ist auf {{limit}} Aktualisierungen pro Durchgang begrenzt. Räumen Sie erneut auf, um die restlichen Treffer zu entfernen.",
+      "noOlderUnread": "Keine ungelesenen Aktualisierungen, die älter als {{days}} Tage sind.",
+      "markedOlderRead": "Als gelesen markierte Aktualisierungen, die älter als {{days}} Tage sind: {{count}}.",
+      "markedOlderIncomplete": "Als gelesen markierte Aktualisierungen, die älter als {{days}} Tage sind: {{count}}. Möglicherweise gibt es noch weitere.",
+      "markedOlderPartial": "Als gelesen markierte Aktualisierungen, die älter als {{days}} Tage sind: {{count}}. Fehlgeschlagen: {{failed}}.",
+      "error": "Aktualisierungen konnten nicht aufgeräumt werden."
+    },
+    "delete": {
+      "undoTitleOne": "1 Aktualisierung gelöscht",
+      "undoTitleMany": "{{count}} Aktualisierungen gelöscht",
+      "undoDescription": "„Rückgängig“ stellt gelöschte Aktualisierungen wieder her.",
+      "undoExpired": "Die Frist zum Rückgängigmachen ist abgelaufen",
+      "undoPartial": "Wiederhergestellte Aktualisierungen: {{restored}}. Abgelaufen: {{expired}}.",
+      "error": "Aktualisierungen konnten nicht gelöscht werden.",
+      "confirmSelectedTitle": "Ausgewählte Aktualisierungen löschen ({{count}})?",
+      "confirmSelectedQueuedContent": "Darunter sind Aktualisierungen, die für ein Briefing vorgemerkt sind. Sie können das Löschen direkt danach rückgängig machen.",
+      "confirmSelectedContent": "Sie können das Löschen direkt danach rückgängig machen."
+    }
   },
   "reports": {
     "builder": {
@@ -3665,7 +3758,9 @@
     "appliedSummaryWithExisting_one": "{{count}} neuen Feed ({{existing}} bereits erfasst) zu {{name}} hinzugefügt.",
     "appliedSummaryWithExisting_other": "{{count}} neue Feeds ({{existing}} bereits erfasst) zu {{name}} hinzugefügt.",
     "discoverMoreWithAi": "Mehr mit KI entdecken",
-    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News."
+    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News.",
+    "createDailyMonitor": "Täglichen Monitor erstellen",
+    "autoUpdateNote": "Neu hinzugefügte Feeds werden über Ihren bestehenden geplanten Monitor automatisch aktualisiert."
   },
   "setup": {
     "scheduledSuccess": "Briefing geplant. Feeds, Filter und Zustellung kannst du unter „Monitore“ bearbeiten.",

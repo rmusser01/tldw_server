@@ -7795,5 +7795,260 @@
   },
   "overview_latest_checkFeeds_noActiveFeeds": {
     "message": "Inga aktiva flöden att kontrollera"
+  },
+  "alerts_itemDeleted": {
+    "message": "Den här uppdateringen har raderats"
+  },
+  "sources_checkAllFeeds": {
+    "message": "Kontrollera alla flöden"
+  },
+  "sources_checkAllConfirmTitle": {
+    "message": "Kontrollera alla {{count}} flöden nu?"
+  },
+  "sources_checkAllActiveConfirmTitle": {
+    "message": "Kontrollera alla aktiva flöden i den här bevakningslistan nu?"
+  },
+  "sources_checkAllConfirmDescription": {
+    "message": "Alla aktiva flöden i den här bevakningslistan kontrolleras för nya uppdateringar."
+  },
+  "sources_checkAllError": {
+    "message": "Det gick inte att kontrollera flödena"
+  },
+  "sources_viewInUpdates": {
+    "message": "Visa i Uppdateringar"
+  },
+  "sources_reloadList": {
+    "message": "Läs in listan igen"
+  },
+  "sources_notScheduled": {
+    "message": "Inte schemalagt"
+  },
+  "sources_includeInMonitor": {
+    "message": "Ta med i bevakare"
+  },
+  "sources_includedInMonitor": {
+    "message": "{{source}} har lagts till i {{monitor}}"
+  },
+  "sources_includeInMonitorError": {
+    "message": "Det gick inte att lägga till flödet i bevakaren"
+  },
+  "sources_setUpSchedule": {
+    "message": "Skapa schema"
+  },
+  "sources_createdNotScheduled": {
+    "message": "Tillagt · Har inget schema än"
+  },
+  "jobs_form_unmonitoredFeedsNotice": {
+    "message": "Aktiva flöden i den här bevakningslistan som inte ingår i den här bevakaren: {{count}}."
+  },
+  "jobs_form_switchToAllWatchlistFeeds": {
+    "message": "Byt till alla flöden i den här bevakningslistan"
+  },
+  "jobs_scope_summary_allWatchlistFeeds": {
+    "message": "Alla flöden i den här bevakningslistan"
+  },
+  "jobs_scope_allWatchlistFeedsDescription": {
+    "message": "Tar automatiskt med alla aktiva flöden som finns i den här bevakningslistan nu och alla flöden du lägger till senare."
+  },
+  "jobs_scope_allWatchlistFeedsHelp": {
+    "message": "Bevakaren följer dynamiskt alla aktiva flöden i den här bevakningslistan."
+  },
+  "items_batch_deleteSelected": {
+    "message": "Radera valda"
+  },
+  "items_shortcuts_deleteItem": {
+    "message": "Radera den valda uppdateringen (kan ångras)."
+  },
+  "items_deleteUpdate": {
+    "message": "Radera uppdatering"
+  },
+  "items_quickActions_markRead": {
+    "message": "Markera som läst: {{title}}"
+  },
+  "items_quickActions_markUnread": {
+    "message": "Markera som oläst: {{title}}"
+  },
+  "items_quickActions_delete": {
+    "message": "Radera uppdatering: {{title}}"
+  },
+  "items_actionBar_checkFeed": {
+    "message": "Kontrollera flöde"
+  },
+  "items_actionBar_checkFeeds": {
+    "message": "Kontrollera flöden"
+  },
+  "items_actionBar_checkFeedTooltip": {
+    "message": "Kontrollera om det här flödet har nya uppdateringar"
+  },
+  "items_actionBar_checkFeedsTooltip": {
+    "message": "Kontrollera om flödena har nya uppdateringar"
+  },
+  "items_actionBar_markPageRead": {
+    "message": "Markera sidan som läst"
+  },
+  "items_actionBar_markAllFilteredRead": {
+    "message": "Markera alla filtrerade som lästa"
+  },
+  "items_actionBar_markRead": {
+    "message": "Markera som läst"
+  },
+  "items_actionBar_markUnread": {
+    "message": "Markera som oläst"
+  },
+  "items_actionBar_chatShort": {
+    "message": "Chatt"
+  },
+  "items_checkFeeds_partialWithNew": {
+    "message": "Kontrollerade flöden: {{count}} · Nya uppdateringar: {{ingested}} · Misslyckades: {{failed}}"
+  },
+  "items_checkFeeds_partial": {
+    "message": "Kontrollerade flöden: {{count}} · Misslyckades: {{failed}}"
+  },
+  "items_checkFeeds_successWithNew": {
+    "message": "Kontrollerade flöden: {{count}} · Nya uppdateringar: {{ingested}}"
+  },
+  "items_checkFeeds_successUpToDate": {
+    "message": "Kontrollerade flöden: {{count}} · Allt är uppdaterat"
+  },
+  "items_checkFeeds_error": {
+    "message": "Det gick inte att kontrollera flödena. Försök igen senare."
+  },
+  "items_checkFeeds_noActiveFeeds": {
+    "message": "Det finns inga aktiva flöden i den här bevakningslistan. Aktivera eller lägg till flöden på fliken Flöden."
+  },
+  "items_checkFeeds_noActiveFeedsGlobal": {
+    "message": "Det finns inga aktiva flöden att kontrollera. Aktivera eller lägg till flöden på fliken Flöden."
+  },
+  "items_checkFeeds_confirmTitle": {
+    "message": "Kontrollera {{count}} aktiva flöden?"
+  },
+  "items_checkFeeds_confirmContent": {
+    "message": "Det kan ta en minut att kontrollera många flöden samtidigt."
+  },
+  "items_cleanup_button": {
+    "message": "Rensa"
+  },
+  "items_cleanup_menuAria": {
+    "message": "Rensningsåtgärder"
+  },
+  "items_cleanup_selectWatchlistFirst": {
+    "message": "Välj en bevakningslista först"
+  },
+  "items_cleanup_markOlder7": {
+    "message": "Markera äldre än 7 dagar som lästa"
+  },
+  "items_cleanup_markOlder30": {
+    "message": "Markera äldre än 30 dagar som lästa"
+  },
+  "items_cleanup_deleteRead": {
+    "message": "Radera lästa objekt"
+  },
+  "items_cleanup_deleteOlder7": {
+    "message": "Radera äldre än 7 dagar"
+  },
+  "items_cleanup_deleteOlder30": {
+    "message": "Radera äldre än 30 dagar"
+  },
+  "items_cleanup_custom": {
+    "message": "Anpassad rensning…"
+  },
+  "items_cleanup_title": {
+    "message": "Rensa uppdateringar"
+  },
+  "items_cleanup_confirm": {
+    "message": "Radera uppdateringar"
+  },
+  "items_cleanup_scope": {
+    "message": "Omfattning"
+  },
+  "items_cleanup_scopeMatching": {
+    "message": "matchar ”{{query}}”"
+  },
+  "items_cleanup_ageLabel": {
+    "message": "Ålder"
+  },
+  "items_cleanup_ageAny": {
+    "message": "Alla åldrar"
+  },
+  "items_cleanup_age7": {
+    "message": "Äldre än 7 dagar"
+  },
+  "items_cleanup_age14": {
+    "message": "Äldre än 14 dagar"
+  },
+  "items_cleanup_age30": {
+    "message": "Äldre än 30 dagar"
+  },
+  "items_cleanup_age90": {
+    "message": "Äldre än 90 dagar"
+  },
+  "items_cleanup_readOnly": {
+    "message": "Endast lästa objekt"
+  },
+  "items_cleanup_excludeQueued": {
+    "message": "Behåll objekt som står i kö till en briefing"
+  },
+  "items_cleanup_loading": {
+    "message": "Beräknar matchande uppdateringar…"
+  },
+  "items_cleanup_previewError": {
+    "message": "Det gick inte att förhandsvisa antalet. Justera alternativen eller försök igen."
+  },
+  "items_cleanup_willDelete": {
+    "message": "Uppdateringar som raderas: {{count}}"
+  },
+  "items_cleanup_skippedQueued": {
+    "message": "Objekt i kö till en briefing som behålls: {{skipped}}."
+  },
+  "items_cleanup_cappedNotice": {
+    "message": "Förhandsvisningen är begränsad till {{limit}} uppdateringar per rensning. Kör rensningen igen för återstående träffar."
+  },
+  "items_cleanup_noOlderUnread": {
+    "message": "Det finns inga olästa uppdateringar som är äldre än {{days}} dagar."
+  },
+  "items_cleanup_markedOlderRead": {
+    "message": "Uppdateringar äldre än {{days}} dagar som markerats som lästa: {{count}}."
+  },
+  "items_cleanup_markedOlderIncomplete": {
+    "message": "Uppdateringar äldre än {{days}} dagar som markerats som lästa: {{count}}. Det kan finnas fler kvar."
+  },
+  "items_cleanup_markedOlderPartial": {
+    "message": "Uppdateringar äldre än {{days}} dagar som markerats som lästa: {{count}}. Misslyckades: {{failed}}."
+  },
+  "items_cleanup_error": {
+    "message": "Det gick inte att rensa uppdateringarna."
+  },
+  "items_delete_undoTitleOne": {
+    "message": "1 uppdatering raderades"
+  },
+  "items_delete_undoTitleMany": {
+    "message": "{{count}} uppdateringar raderades"
+  },
+  "items_delete_undoDescription": {
+    "message": "Ångra återställer raderade uppdateringar."
+  },
+  "items_delete_undoExpired": {
+    "message": "Tiden för att ångra har gått ut"
+  },
+  "items_delete_undoPartial": {
+    "message": "Återställda uppdateringar: {{restored}}. För sent för: {{expired}}."
+  },
+  "items_delete_error": {
+    "message": "Det gick inte att radera uppdateringarna."
+  },
+  "items_delete_confirmSelectedTitle": {
+    "message": "Radera valda uppdateringar ({{count}})?"
+  },
+  "items_delete_confirmSelectedQueuedContent": {
+    "message": "Urvalet innehåller uppdateringar som står i kö till en briefing. Du kan ångra direkt efter raderingen."
+  },
+  "items_delete_confirmSelectedContent": {
+    "message": "Du kan ångra direkt efter raderingen."
+  },
+  "starterLists_createDailyMonitor": {
+    "message": "Skapa daglig bevakare"
+  },
+  "starterLists_autoUpdateNote": {
+    "message": "Nya flöden uppdateras automatiskt via din befintliga schemalagda bevakare."
   }
 }

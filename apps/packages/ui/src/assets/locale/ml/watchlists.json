@@ -1335,7 +1335,8 @@
     "matchHelpHonest": "Matches against item title, summary, content, URL, and tags. Keyword/Phrase match text (whole-word in Exact mode), CVE/IOC enforce token boundaries, and Regex runs case-insensitive regular expressions.",
     "topics": {
       "context": "tracked topics"
-    }
+    },
+    "itemDeleted": "ഈ അപ്‌ഡേറ്റ് ഇല്ലാതാക്കി"
   },
   "healthBar": {
     "toggleLabel": "നില ബാർ കാണിക്കുക/മറയ്ക്കുക",
@@ -1771,7 +1772,20 @@
     "resumedPausedSuccess": "Resumed {{count}} paused feeds",
     "resumedPausedSuccess_one": "Resumed {{count}} paused feed",
     "resumedPausedSuccess_other": "Resumed {{count}} paused feeds",
-    "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed"
+    "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed",
+    "checkAllFeeds": "എല്ലാ ഫീഡുകളും പരിശോധിക്കുക",
+    "checkAllConfirmTitle": "എല്ലാ {{count}} ഫീഡുകളും ഇപ്പോൾ പരിശോധിക്കണോ?",
+    "checkAllActiveConfirmTitle": "ഈ നിരീക്ഷണപ്പട്ടികയിലെ സജീവമായ എല്ലാ ഫീഡുകളും ഇപ്പോൾ പരിശോധിക്കണോ?",
+    "checkAllConfirmDescription": "ഈ നിരീക്ഷണപ്പട്ടികയിലെ സജീവമായ എല്ലാ ഫീഡുകളിലും പുതിയ അപ്‌ഡേറ്റുകൾ ഉണ്ടോയെന്ന് പരിശോധിക്കും.",
+    "checkAllError": "ഫീഡുകൾ പരിശോധിക്കാനായില്ല",
+    "viewInUpdates": "അപ്‌ഡേറ്റുകളിൽ കാണുക",
+    "reloadList": "പട്ടിക വീണ്ടും ലോഡ് ചെയ്യുക",
+    "notScheduled": "ഷെഡ്യൂൾ ചെയ്തിട്ടില്ല",
+    "includeInMonitor": "മോണിറ്ററിൽ ഉൾപ്പെടുത്തുക",
+    "includedInMonitor": "{{source}} എന്നത് {{monitor}} എന്നതിൽ ചേർത്തു",
+    "includeInMonitorError": "ഫീഡ് മോണിറ്ററിൽ ചേർക്കാനായില്ല",
+    "setUpSchedule": "ഷെഡ്യൂൾ സജ്ജമാക്കുക",
+    "createdNotScheduled": "ചേർത്തു · ഇതുവരെ ഷെഡ്യൂൾ ഇല്ല"
   },
   "groups": {
     "title": "ഗ്രൂപ്പുകൾ",
@@ -2033,7 +2047,9 @@
       "basicFiltersShow": "Configure filters",
       "savedPresetsCount": "{{count}} saved",
       "savedPresetsOptional": "Optional",
-      "topicSubscriptionError": "Failed to update tracked topic subscription"
+      "topicSubscriptionError": "Failed to update tracked topic subscription",
+      "unmonitoredFeedsNotice": "ഈ നിരീക്ഷണപ്പട്ടികയിലെ സജീവമായ {{count}} ഫീഡ്(കൾ) ഈ മോണിറ്ററിൽ ഉൾപ്പെടുത്തിയിട്ടില്ല.",
+      "switchToAllWatchlistFeeds": "ഈ നിരീക്ഷണപ്പട്ടികയിലെ എല്ലാ ഫീഡുകളിലേക്കും മാറുക"
     },
     "noFeeds": "ഫീഡുകളൊന്നും തിരഞ്ഞെടുത്തിട്ടില്ല",
     "scope": {
@@ -2047,6 +2063,7 @@
       "groupsHelp": "തിരഞ്ഞെടുത്ത ഗ്രൂപ്പുകളിലെ എല്ലാ ഫീഡുകളിൽ നിന്നും മോണിറ്റർ ശേഖരിക്കും",
       "tagsHelp": "തിരഞ്ഞെടുത്ത ടാഗുകളുള്ള എല്ലാ ഫീഡുകളിൽ നിന്നും മോണിറ്റർ ശേഖരിക്കും",
       "summary": {
+        "allWatchlistFeeds": "ഈ നിരീക്ഷണപ്പട്ടികയിലെ എല്ലാ ഫീഡുകളും",
         "feedCount_one": "{{count}} ഫീഡ്",
         "feedCount_other": "{{count}} ഫീഡുകൾ",
         "groupCount_one": "{{count}} ഗ്രൂപ്പ്",
@@ -2054,6 +2071,8 @@
         "tagCount_one": "{{count}} ടാഗ്",
         "tagCount_other": "{{count}} ടാഗുകൾ"
       },
+      "allWatchlistFeedsDescription": "ഈ നിരീക്ഷണപ്പട്ടികയിൽ ഇപ്പോഴുള്ള സജീവമായ എല്ലാ ഫീഡുകളും നിങ്ങൾ പിന്നീട് ചേർക്കുന്ന ഫീഡുകളും സ്വയമേവ ഉൾപ്പെടുത്തുന്നു.",
+      "allWatchlistFeedsHelp": "ഈ നിരീക്ഷണപ്പട്ടികയിലെ സജീവമായ എല്ലാ ഫീഡുകളെയും മോണിറ്റർ ഡൈനാമിക്കായി പിന്തുടരുന്നു.",
       "incomplete": "ചില ഫീഡുകൾ ലഭിച്ചില്ല. പട്ടിക അപൂർണമാകാം.",
       "showingGroupsOfTotal": "Showing {{shown}} of {{total}} groups.",
       "showingTagsOfTotal": "Showing {{shown}} of {{total}} tags.",
@@ -2693,6 +2712,7 @@
       "queuedSelected": "Queued {{count}} selected updates for briefing.",
       "markSelectedUnread": "Mark selected unread",
       "queueSelected": "Queue for report",
+      "deleteSelected": "തിരഞ്ഞെടുത്തവ ഇല്ലാതാക്കുക",
       "report": "{{count}} ഇനങ്ങളിൽ നിന്ന് റിപ്പോർട്ട്",
       "pageOnly": "പേജോ ഫിൽട്ടറുകളോ മാറ്റിയാൽ തിരഞ്ഞെടുപ്പ് നീങ്ങും. റിപ്പോർട്ട് നിര നിലനിൽക്കും.",
       "singleRun": "റിപ്പോർട്ടിന് ഒരേ റണ്ണിലെ അപ്‌ഡേറ്റുകൾ തിരഞ്ഞെടുക്കുക.",
@@ -2751,7 +2771,8 @@
       "toggleSelect": "Toggle checkbox selection for the selected update.",
       "markPageRead": "Mark all visible updates on this page as read.",
       "readerHelpHint": "Reader keyboard shortcuts",
-      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original."
+      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original.",
+      "deleteItem": "തിരഞ്ഞെടുത്ത അപ്‌ഡേറ്റ് ഇല്ലാതാക്കുക (പഴയപടിയാക്കാം)."
     },
     "live": {
       "selectionChanged": "{{source}} എന്നതിൽ നിന്നുള്ള {{title}} തിരഞ്ഞെടുത്തു ({{state}}).",
@@ -2842,7 +2863,79 @@
     "markReadHint": "Mark as read (m)",
     "markUnreadHint": "Mark as unread (m)",
     "openOriginalHint": "Open original article (o)",
-    "moreActions": "More actions"
+    "moreActions": "More actions",
+    "deleteUpdate": "അപ്‌ഡേറ്റ് ഇല്ലാതാക്കുക",
+    "quickActions": {
+      "markRead": "വായിച്ചതായി അടയാളപ്പെടുത്തുക: {{title}}",
+      "markUnread": "വായിക്കാത്തതായി അടയാളപ്പെടുത്തുക: {{title}}",
+      "delete": "അപ്‌ഡേറ്റ് ഇല്ലാതാക്കുക: {{title}}"
+    },
+    "actionBar": {
+      "checkFeed": "ഫീഡ് പരിശോധിക്കുക",
+      "checkFeeds": "ഫീഡുകൾ പരിശോധിക്കുക",
+      "checkFeedTooltip": "ഈ ഫീഡിൽ പുതിയ അപ്‌ഡേറ്റുകൾ ഉണ്ടോയെന്ന് പരിശോധിക്കുക",
+      "checkFeedsTooltip": "ഫീഡുകളിൽ പുതിയ അപ്‌ഡേറ്റുകൾ ഉണ്ടോയെന്ന് പരിശോധിക്കുക",
+      "markPageRead": "പേജ് വായിച്ചതായി അടയാളപ്പെടുത്തുക",
+      "markAllFilteredRead": "ഫിൽട്ടർ ചെയ്തവയെല്ലാം വായിച്ചതായി അടയാളപ്പെടുത്തുക",
+      "markRead": "വായിച്ചതായി അടയാളപ്പെടുത്തുക",
+      "markUnread": "വായിക്കാത്തതായി അടയാളപ്പെടുത്തുക",
+      "chatShort": "ചാറ്റ്"
+    },
+    "checkFeeds": {
+      "partialWithNew": "പരിശോധിച്ച ഫീഡുകൾ: {{count}} · പുതിയ അപ്‌ഡേറ്റുകൾ: {{ingested}} · പരാജയപ്പെട്ടവ: {{failed}}",
+      "partial": "പരിശോധിച്ച ഫീഡുകൾ: {{count}} · പരാജയപ്പെട്ടവ: {{failed}}",
+      "successWithNew": "പരിശോധിച്ച ഫീഡുകൾ: {{count}} · പുതിയ അപ്‌ഡേറ്റുകൾ: {{ingested}}",
+      "successUpToDate": "പരിശോധിച്ച ഫീഡുകൾ: {{count}} · എല്ലാം കാലികമാണ്",
+      "error": "ഫീഡുകൾ പരിശോധിക്കാനായില്ല. പിന്നീട് വീണ്ടും ശ്രമിക്കുക.",
+      "noActiveFeeds": "ഈ നിരീക്ഷണപ്പട്ടികയിൽ സജീവമായ ഫീഡുകളില്ല. ഫീഡുകൾ ടാബിൽ ഫീഡുകൾ പ്രവർത്തനക്ഷമമാക്കുകയോ ചേർക്കുകയോ ചെയ്യുക.",
+      "noActiveFeedsGlobal": "പരിശോധിക്കാൻ സജീവമായ ഫീഡുകളില്ല. ഫീഡുകൾ ടാബിൽ ഫീഡുകൾ പ്രവർത്തനക്ഷമമാക്കുകയോ ചേർക്കുകയോ ചെയ്യുക.",
+      "confirmTitle": "സജീവമായ {{count}} ഫീഡുകൾ പരിശോധിക്കണോ?",
+      "confirmContent": "ഒരേസമയം ധാരാളം ഫീഡുകൾ പരിശോധിക്കാൻ ഒരു മിനിറ്റ് എടുത്തേക്കാം."
+    },
+    "cleanup": {
+      "button": "വൃത്തിയാക്കുക",
+      "menuAria": "വൃത്തിയാക്കൽ പ്രവർത്തനങ്ങൾ",
+      "selectWatchlistFirst": "ആദ്യം ഒരു നിരീക്ഷണപ്പട്ടിക തിരഞ്ഞെടുക്കുക",
+      "markOlder7": "7 ദിവസത്തിലധികം പഴയവ വായിച്ചതായി അടയാളപ്പെടുത്തുക",
+      "markOlder30": "30 ദിവസത്തിലധികം പഴയവ വായിച്ചതായി അടയാളപ്പെടുത്തുക",
+      "deleteRead": "വായിച്ച ഇനങ്ങൾ ഇല്ലാതാക്കുക",
+      "deleteOlder7": "7 ദിവസത്തിലധികം പഴയവ ഇല്ലാതാക്കുക",
+      "deleteOlder30": "30 ദിവസത്തിലധികം പഴയവ ഇല്ലാതാക്കുക",
+      "custom": "ഇഷ്ടാനുസൃത വൃത്തിയാക്കൽ…",
+      "title": "അപ്‌ഡേറ്റുകൾ വൃത്തിയാക്കുക",
+      "confirm": "അപ്‌ഡേറ്റുകൾ ഇല്ലാതാക്കുക",
+      "scope": "പരിധി",
+      "scopeMatching": "\"{{query}}\" എന്നതുമായി പൊരുത്തപ്പെടുന്നവ",
+      "ageLabel": "പഴക്കം",
+      "ageAny": "ഏത് പഴക്കവും",
+      "age7": "7 ദിവസത്തിലധികം പഴയത്",
+      "age14": "14 ദിവസത്തിലധികം പഴയത്",
+      "age30": "30 ദിവസത്തിലധികം പഴയത്",
+      "age90": "90 ദിവസത്തിലധികം പഴയത്",
+      "readOnly": "വായിച്ച ഇനങ്ങൾ മാത്രം",
+      "excludeQueued": "ബ്രിഫിംഗിനായി ക്യൂവിലുള്ള ഇനങ്ങൾ നിലനിർത്തുക",
+      "loading": "പൊരുത്തപ്പെടുന്ന അപ്‌ഡേറ്റുകൾ കണക്കാക്കുന്നു…",
+      "previewError": "വൃത്തിയാക്കേണ്ടവയുടെ എണ്ണം പ്രിവ്യൂ ചെയ്യാനായില്ല. ഓപ്ഷനുകൾ മാറ്റുകയോ വീണ്ടും ശ്രമിക്കുകയോ ചെയ്യുക.",
+      "willDelete": "ഇല്ലാതാക്കുന്ന അപ്‌ഡേറ്റുകൾ: {{count}}",
+      "skippedQueued": "ബ്രിഫിംഗിനായി ക്യൂവിലുള്ള, നിലനിർത്തുന്ന ഇനങ്ങൾ: {{skipped}}.",
+      "cappedNotice": "ഒരു വൃത്തിയാക്കലിൽ പ്രിവ്യൂ {{limit}} അപ്‌ഡേറ്റുകളായി പരിമിതപ്പെടുത്തിയിരിക്കുന്നു. ബാക്കിയുള്ളവയ്ക്കായി വൃത്തിയാക്കൽ വീണ്ടും പ്രവർത്തിപ്പിക്കുക.",
+      "noOlderUnread": "{{days}} ദിവസത്തിലധികം പഴയ, വായിക്കാത്ത അപ്‌ഡേറ്റുകളില്ല.",
+      "markedOlderRead": "{{days}} ദിവസത്തിലധികം പഴയ, വായിച്ചതായി അടയാളപ്പെടുത്തിയ അപ്‌ഡേറ്റുകൾ: {{count}}.",
+      "markedOlderIncomplete": "{{days}} ദിവസത്തിലധികം പഴയ, വായിച്ചതായി അടയാളപ്പെടുത്തിയ അപ്‌ഡേറ്റുകൾ: {{count}}. കൂടുതൽ ബാക്കിയുണ്ടാകാം.",
+      "markedOlderPartial": "{{days}} ദിവസത്തിലധികം പഴയ, വായിച്ചതായി അടയാളപ്പെടുത്തിയ അപ്‌ഡേറ്റുകൾ: {{count}}. പരാജയപ്പെട്ടവ: {{failed}}.",
+      "error": "അപ്‌ഡേറ്റുകൾ വൃത്തിയാക്കാനായില്ല."
+    },
+    "delete": {
+      "undoTitleOne": "1 അപ്‌ഡേറ്റ് ഇല്ലാതാക്കി",
+      "undoTitleMany": "{{count}} അപ്‌ഡേറ്റുകൾ ഇല്ലാതാക്കി",
+      "undoDescription": "പഴയപടിയാക്കിയാൽ ഇല്ലാതാക്കിയ അപ്‌ഡേറ്റുകൾ പുനഃസ്ഥാപിക്കപ്പെടും.",
+      "undoExpired": "പഴയപടിയാക്കാനുള്ള സമയം കഴിഞ്ഞു",
+      "undoPartial": "പുനഃസ്ഥാപിച്ച അപ്‌ഡേറ്റുകൾ: {{restored}}. സമയം കഴിഞ്ഞവ: {{expired}}.",
+      "error": "അപ്‌ഡേറ്റുകൾ ഇല്ലാതാക്കാനായില്ല.",
+      "confirmSelectedTitle": "തിരഞ്ഞെടുത്ത അപ്‌ഡേറ്റുകൾ ({{count}}) ഇല്ലാതാക്കണോ?",
+      "confirmSelectedQueuedContent": "ബ്രിഫിംഗിനായി ക്യൂവിലുള്ള അപ്‌ഡേറ്റുകളും ഇതിൽ ഉൾപ്പെടുന്നു. ഇല്ലാതാക്കിയ ഉടൻ നിങ്ങൾക്ക് പഴയപടിയാക്കാം.",
+      "confirmSelectedContent": "ഇല്ലാതാക്കിയ ഉടൻ നിങ്ങൾക്ക് പഴയപടിയാക്കാം."
+    }
   },
   "reports": {
     "builder": {
@@ -3665,7 +3758,9 @@
     "appliedSummaryWithExisting_one": "{{name}}-ലേക്ക് {{count}} പുതിയ ഫീഡ് ചേർത്തു ({{existing}} എണ്ണം ഇതിനകം ട്രാക്ക് ചെയ്യുന്നു).",
     "appliedSummaryWithExisting_other": "{{name}}-ലേക്ക് {{count}} പുതിയ ഫീഡുകൾ ചേർത്തു ({{existing}} എണ്ണം ഇതിനകം ട്രാക്ക് ചെയ്യുന്നു).",
     "discoverMoreWithAi": "AI ഉപയോഗിച്ച് കൂടുതൽ കണ്ടെത്തുക",
-    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News."
+    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News.",
+    "createDailyMonitor": "പ്രതിദിന മോണിറ്റർ സൃഷ്ടിക്കുക",
+    "autoUpdateNote": "പുതുതായി ചേർത്ത ഫീഡുകൾ നിങ്ങളുടെ നിലവിലുള്ള ഷെഡ്യൂൾ ചെയ്ത മോണിറ്റർ വഴി സ്വയമേവ അപ്‌ഡേറ്റ് ചെയ്യപ്പെടും."
   },
   "setup": {
     "scheduledSuccess": "ബ്രീഫിങ്ങിന് സമയം നിശ്ചയിച്ചു. മോണിറ്ററുകളിൽ ഫീഡുകളോ ഫിൽട്ടറുകളോ വിതരണമോ തിരുത്തുക.",

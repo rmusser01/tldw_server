@@ -1367,7 +1367,8 @@
     "matchHelpHonest": "Matches against item title, summary, content, URL, and tags. Keyword/Phrase match text (whole-word in Exact mode), CVE/IOC enforce token boundaries, and Regex runs case-insensitive regular expressions.",
     "topics": {
       "context": "tracked topics"
-    }
+    },
+    "itemDeleted": "تم حذف هذا التحديث"
   },
   "healthBar": {
     "toggleLabel": "تبديل شريط الحالة",
@@ -1923,7 +1924,20 @@
     "resumedPausedSuccess": "Resumed {{count}} paused feeds",
     "resumedPausedSuccess_one": "Resumed {{count}} paused feed",
     "resumedPausedSuccess_other": "Resumed {{count}} paused feeds",
-    "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed"
+    "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed",
+    "checkAllFeeds": "التحقق من كل الخلاصات",
+    "checkAllConfirmTitle": "هل تريد التحقق من كل الخلاصات ({{count}}) الآن؟",
+    "checkAllActiveConfirmTitle": "هل تريد التحقق من كل الخلاصات النشطة في قائمة المراقبة هذه الآن؟",
+    "checkAllConfirmDescription": "سيتم التحقق من كل خلاصة نشطة في قائمة المراقبة هذه بحثًا عن تحديثات جديدة.",
+    "checkAllError": "تعذر التحقق من الخلاصات",
+    "viewInUpdates": "عرض في التحديثات",
+    "reloadList": "إعادة تحميل القائمة",
+    "notScheduled": "غير مجدولة",
+    "includeInMonitor": "تضمين في مراقب",
+    "includedInMonitor": "تمت إضافة {{source}} إلى {{monitor}}",
+    "includeInMonitorError": "تعذرت إضافة الخلاصة إلى المراقب",
+    "setUpSchedule": "إعداد جدول زمني",
+    "createdNotScheduled": "تمت الإضافة · لا يوجد جدول زمني بعد"
   },
   "groups": {
     "title": "المجموعات",
@@ -2193,7 +2207,9 @@
       "basicFiltersShow": "Configure filters",
       "savedPresetsCount": "{{count}} saved",
       "savedPresetsOptional": "Optional",
-      "topicSubscriptionError": "Failed to update tracked topic subscription"
+      "topicSubscriptionError": "Failed to update tracked topic subscription",
+      "unmonitoredFeedsNotice": "الخلاصات النشطة في قائمة المراقبة هذه وغير المضمّنة في هذا المراقب: {{count}}.",
+      "switchToAllWatchlistFeeds": "التبديل إلى كل الخلاصات في قائمة المراقبة هذه"
     },
     "noFeeds": "لم تُحدَّد أي خلاصات",
     "scope": {
@@ -2207,6 +2223,7 @@
       "groupsHelp": "سيجلب المراقب من كل الخلاصات في المجموعات المحددة",
       "tagsHelp": "سيجلب المراقب من كل الخلاصات ذات الوسوم المحددة",
       "summary": {
+        "allWatchlistFeeds": "كل الخلاصات في قائمة المراقبة هذه",
         "feedCount_zero": "لا خلاصات",
         "feedCount_one": "خلاصة واحدة",
         "feedCount_two": "خلاصتان",
@@ -2226,6 +2243,8 @@
         "tagCount_many": "{{count}} وسماً",
         "tagCount_other": "{{count}} وسم"
       },
+      "allWatchlistFeedsDescription": "يتضمن تلقائيًا كل خلاصة نشطة موجودة حاليًا في قائمة المراقبة هذه وأي خلاصات تضيفها لاحقًا.",
+      "allWatchlistFeedsHelp": "يتابع المراقب ديناميكيًا كل الخلاصات النشطة في قائمة المراقبة هذه.",
       "incomplete": "تعذر تحميل بعض المصادر. قد تكون القائمة ناقصة.",
       "showingGroupsOfTotal": "Showing {{shown}} of {{total}} groups.",
       "showingTagsOfTotal": "Showing {{shown}} of {{total}} tags.",
@@ -2901,6 +2920,7 @@
       "queuedSelected": "Queued {{count}} selected updates for briefing.",
       "markSelectedUnread": "Mark selected unread",
       "queueSelected": "Queue for report",
+      "deleteSelected": "حذف المحدد",
       "report": "تقرير من {{count}}",
       "pageOnly": "يُمسح التحديد عند تغيير الصفحة أو الفلاتر. تبقى قائمة انتظار التقرير محفوظة.",
       "singleRun": "اختر تحديثات من تشغيل واحد لإنشاء تقرير.",
@@ -2967,7 +2987,8 @@
       "toggleSelect": "Toggle checkbox selection for the selected update.",
       "markPageRead": "Mark all visible updates on this page as read.",
       "readerHelpHint": "Reader keyboard shortcuts",
-      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original."
+      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original.",
+      "deleteItem": "حذف التحديث المحدد (مع إمكانية التراجع)."
     },
     "live": {
       "selectionChanged": "حُدِّد {{title}} من {{source}} ({{state}}).",
@@ -3066,7 +3087,79 @@
     "markReadHint": "Mark as read (m)",
     "markUnreadHint": "Mark as unread (m)",
     "openOriginalHint": "Open original article (o)",
-    "moreActions": "More actions"
+    "moreActions": "More actions",
+    "deleteUpdate": "حذف التحديث",
+    "quickActions": {
+      "markRead": "تمييز كمقروء: {{title}}",
+      "markUnread": "تمييز كغير مقروء: {{title}}",
+      "delete": "حذف التحديث: {{title}}"
+    },
+    "actionBar": {
+      "checkFeed": "التحقق من الخلاصة",
+      "checkFeeds": "التحقق من الخلاصات",
+      "checkFeedTooltip": "التحقق من وجود تحديثات جديدة في هذه الخلاصة",
+      "checkFeedsTooltip": "التحقق من وجود تحديثات جديدة في الخلاصات",
+      "markPageRead": "تمييز الصفحة كمقروءة",
+      "markAllFilteredRead": "تمييز كل النتائج المصفّاة كمقروءة",
+      "markRead": "تمييز كمقروء",
+      "markUnread": "تمييز كغير مقروء",
+      "chatShort": "دردشة"
+    },
+    "checkFeeds": {
+      "partialWithNew": "الخلاصات التي تم التحقق منها: {{count}} · التحديثات الجديدة: {{ingested}} · الفاشلة: {{failed}}",
+      "partial": "الخلاصات التي تم التحقق منها: {{count}} · الفاشلة: {{failed}}",
+      "successWithNew": "الخلاصات التي تم التحقق منها: {{count}} · التحديثات الجديدة: {{ingested}}",
+      "successUpToDate": "الخلاصات التي تم التحقق منها: {{count}} · لا توجد تحديثات جديدة",
+      "error": "تعذر التحقق من الخلاصات. حاول مرة أخرى لاحقًا.",
+      "noActiveFeeds": "لا توجد خلاصات نشطة في قائمة المراقبة هذه. فعّل الخلاصات أو أضفها من علامة تبويب الخلاصات.",
+      "noActiveFeedsGlobal": "لا توجد خلاصات نشطة للتحقق منها. فعّل الخلاصات أو أضفها من علامة تبويب الخلاصات.",
+      "confirmTitle": "هل تريد التحقق من الخلاصات النشطة ({{count}})؟",
+      "confirmContent": "قد يستغرق التحقق من خلاصات كثيرة دفعة واحدة نحو دقيقة."
+    },
+    "cleanup": {
+      "button": "تنظيف",
+      "menuAria": "إجراءات التنظيف",
+      "selectWatchlistFirst": "اختر قائمة مراقبة أولاً",
+      "markOlder7": "تمييز الأقدم من 7 أيام كمقروء",
+      "markOlder30": "تمييز الأقدم من 30 يومًا كمقروء",
+      "deleteRead": "حذف العناصر المقروءة",
+      "deleteOlder7": "حذف الأقدم من 7 أيام",
+      "deleteOlder30": "حذف الأقدم من 30 يومًا",
+      "custom": "تنظيف مخصص…",
+      "title": "تنظيف التحديثات",
+      "confirm": "حذف التحديثات",
+      "scope": "النطاق",
+      "scopeMatching": "مطابقة لـ «{{query}}»",
+      "ageLabel": "العمر",
+      "ageAny": "أي عمر",
+      "age7": "أقدم من 7 أيام",
+      "age14": "أقدم من 14 يومًا",
+      "age30": "أقدم من 30 يومًا",
+      "age90": "أقدم من 90 يومًا",
+      "readOnly": "العناصر المقروءة فقط",
+      "excludeQueued": "الاحتفاظ بالعناصر الموجودة في قائمة انتظار الإحاطة",
+      "loading": "جارٍ حساب التحديثات المطابقة…",
+      "previewError": "تعذرت معاينة عدد التحديثات. عدّل الخيارات أو حاول مرة أخرى.",
+      "willDelete": "عدد التحديثات التي ستُحذف: {{count}}",
+      "skippedQueued": "العناصر الموجودة في قائمة انتظار الإحاطة التي سيُحتفظ بها: {{skipped}}.",
+      "cappedNotice": "المعاينة محدودة بعدد {{limit}} من التحديثات لكل عملية تنظيف. أعد التنظيف لمعالجة النتائج المتبقية.",
+      "noOlderUnread": "لا توجد تحديثات غير مقروءة يزيد عمرها بالأيام على {{days}}.",
+      "markedOlderRead": "التحديثات التي يزيد عمرها بالأيام على {{days}} وتم تمييزها كمقروءة: {{count}}.",
+      "markedOlderIncomplete": "التحديثات التي يزيد عمرها بالأيام على {{days}} وتم تمييزها كمقروءة: {{count}}. قد تبقى تحديثات أخرى.",
+      "markedOlderPartial": "التحديثات التي يزيد عمرها بالأيام على {{days}} وتم تمييزها كمقروءة: {{count}}. وفشل: {{failed}}.",
+      "error": "تعذر تنظيف التحديثات."
+    },
+    "delete": {
+      "undoTitleOne": "تم حذف تحديث واحد",
+      "undoTitleMany": "عدد التحديثات المحذوفة: {{count}}",
+      "undoDescription": "يؤدي التراجع إلى استعادة التحديثات المحذوفة.",
+      "undoExpired": "انتهت مهلة التراجع",
+      "undoPartial": "التحديثات المستعادة: {{restored}}. التحديثات التي انتهت مهلتها: {{expired}}.",
+      "error": "تعذر حذف التحديثات.",
+      "confirmSelectedTitle": "هل تريد حذف التحديثات المحددة ({{count}})؟",
+      "confirmSelectedQueuedContent": "يشمل ذلك تحديثات في قائمة انتظار الإحاطة. يمكنك التراجع بعد الحذف مباشرة.",
+      "confirmSelectedContent": "يمكنك التراجع بعد الحذف مباشرة."
+    }
   },
   "reports": {
     "builder": {
@@ -3949,7 +4042,9 @@
     "appliedSummaryWithExisting_many": "تمت إضافة {{count}} خلاصة جديدة ({{existing}} متتبَّعة بالفعل) إلى {{name}}.",
     "appliedSummaryWithExisting_other": "تمت إضافة {{count}} خلاصة جديدة ({{existing}} متتبَّعة بالفعل) إلى {{name}}.",
     "discoverMoreWithAi": "اكتشف المزيد بالذكاء الاصطناعي",
-    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News."
+    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News.",
+    "createDailyMonitor": "إنشاء مراقب يومي",
+    "autoUpdateNote": "ستُحدَّث الخلاصات المضافة حديثًا تلقائيًا ضمن المراقب المجدول الحالي."
   },
   "setup": {
     "scheduledSuccess": "تمت جدولة الموجز. عدّل المصادر أو الفلاتر أو التسليم في المراقبات.",

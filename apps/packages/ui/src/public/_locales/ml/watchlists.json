@@ -7795,5 +7795,260 @@
   },
   "overview_latest_checkFeeds_noActiveFeeds": {
     "message": "പരിശോധിക്കാൻ സജീവ ഫീഡുകളൊന്നുമില്ല"
+  },
+  "alerts_itemDeleted": {
+    "message": "ഈ അപ്‌ഡേറ്റ് ഇല്ലാതാക്കി"
+  },
+  "sources_checkAllFeeds": {
+    "message": "എല്ലാ ഫീഡുകളും പരിശോധിക്കുക"
+  },
+  "sources_checkAllConfirmTitle": {
+    "message": "എല്ലാ {{count}} ഫീഡുകളും ഇപ്പോൾ പരിശോധിക്കണോ?"
+  },
+  "sources_checkAllActiveConfirmTitle": {
+    "message": "ഈ നിരീക്ഷണപ്പട്ടികയിലെ സജീവമായ എല്ലാ ഫീഡുകളും ഇപ്പോൾ പരിശോധിക്കണോ?"
+  },
+  "sources_checkAllConfirmDescription": {
+    "message": "ഈ നിരീക്ഷണപ്പട്ടികയിലെ സജീവമായ എല്ലാ ഫീഡുകളിലും പുതിയ അപ്‌ഡേറ്റുകൾ ഉണ്ടോയെന്ന് പരിശോധിക്കും."
+  },
+  "sources_checkAllError": {
+    "message": "ഫീഡുകൾ പരിശോധിക്കാനായില്ല"
+  },
+  "sources_viewInUpdates": {
+    "message": "അപ്‌ഡേറ്റുകളിൽ കാണുക"
+  },
+  "sources_reloadList": {
+    "message": "പട്ടിക വീണ്ടും ലോഡ് ചെയ്യുക"
+  },
+  "sources_notScheduled": {
+    "message": "ഷെഡ്യൂൾ ചെയ്തിട്ടില്ല"
+  },
+  "sources_includeInMonitor": {
+    "message": "മോണിറ്ററിൽ ഉൾപ്പെടുത്തുക"
+  },
+  "sources_includedInMonitor": {
+    "message": "{{source}} എന്നത് {{monitor}} എന്നതിൽ ചേർത്തു"
+  },
+  "sources_includeInMonitorError": {
+    "message": "ഫീഡ് മോണിറ്ററിൽ ചേർക്കാനായില്ല"
+  },
+  "sources_setUpSchedule": {
+    "message": "ഷെഡ്യൂൾ സജ്ജമാക്കുക"
+  },
+  "sources_createdNotScheduled": {
+    "message": "ചേർത്തു · ഇതുവരെ ഷെഡ്യൂൾ ഇല്ല"
+  },
+  "jobs_form_unmonitoredFeedsNotice": {
+    "message": "ഈ നിരീക്ഷണപ്പട്ടികയിലെ സജീവമായ {{count}} ഫീഡ്(കൾ) ഈ മോണിറ്ററിൽ ഉൾപ്പെടുത്തിയിട്ടില്ല."
+  },
+  "jobs_form_switchToAllWatchlistFeeds": {
+    "message": "ഈ നിരീക്ഷണപ്പട്ടികയിലെ എല്ലാ ഫീഡുകളിലേക്കും മാറുക"
+  },
+  "jobs_scope_summary_allWatchlistFeeds": {
+    "message": "ഈ നിരീക്ഷണപ്പട്ടികയിലെ എല്ലാ ഫീഡുകളും"
+  },
+  "jobs_scope_allWatchlistFeedsDescription": {
+    "message": "ഈ നിരീക്ഷണപ്പട്ടികയിൽ ഇപ്പോഴുള്ള സജീവമായ എല്ലാ ഫീഡുകളും നിങ്ങൾ പിന്നീട് ചേർക്കുന്ന ഫീഡുകളും സ്വയമേവ ഉൾപ്പെടുത്തുന്നു."
+  },
+  "jobs_scope_allWatchlistFeedsHelp": {
+    "message": "ഈ നിരീക്ഷണപ്പട്ടികയിലെ സജീവമായ എല്ലാ ഫീഡുകളെയും മോണിറ്റർ ഡൈനാമിക്കായി പിന്തുടരുന്നു."
+  },
+  "items_batch_deleteSelected": {
+    "message": "തിരഞ്ഞെടുത്തവ ഇല്ലാതാക്കുക"
+  },
+  "items_shortcuts_deleteItem": {
+    "message": "തിരഞ്ഞെടുത്ത അപ്‌ഡേറ്റ് ഇല്ലാതാക്കുക (പഴയപടിയാക്കാം)."
+  },
+  "items_deleteUpdate": {
+    "message": "അപ്‌ഡേറ്റ് ഇല്ലാതാക്കുക"
+  },
+  "items_quickActions_markRead": {
+    "message": "വായിച്ചതായി അടയാളപ്പെടുത്തുക: {{title}}"
+  },
+  "items_quickActions_markUnread": {
+    "message": "വായിക്കാത്തതായി അടയാളപ്പെടുത്തുക: {{title}}"
+  },
+  "items_quickActions_delete": {
+    "message": "അപ്‌ഡേറ്റ് ഇല്ലാതാക്കുക: {{title}}"
+  },
+  "items_actionBar_checkFeed": {
+    "message": "ഫീഡ് പരിശോധിക്കുക"
+  },
+  "items_actionBar_checkFeeds": {
+    "message": "ഫീഡുകൾ പരിശോധിക്കുക"
+  },
+  "items_actionBar_checkFeedTooltip": {
+    "message": "ഈ ഫീഡിൽ പുതിയ അപ്‌ഡേറ്റുകൾ ഉണ്ടോയെന്ന് പരിശോധിക്കുക"
+  },
+  "items_actionBar_checkFeedsTooltip": {
+    "message": "ഫീഡുകളിൽ പുതിയ അപ്‌ഡേറ്റുകൾ ഉണ്ടോയെന്ന് പരിശോധിക്കുക"
+  },
+  "items_actionBar_markPageRead": {
+    "message": "പേജ് വായിച്ചതായി അടയാളപ്പെടുത്തുക"
+  },
+  "items_actionBar_markAllFilteredRead": {
+    "message": "ഫിൽട്ടർ ചെയ്തവയെല്ലാം വായിച്ചതായി അടയാളപ്പെടുത്തുക"
+  },
+  "items_actionBar_markRead": {
+    "message": "വായിച്ചതായി അടയാളപ്പെടുത്തുക"
+  },
+  "items_actionBar_markUnread": {
+    "message": "വായിക്കാത്തതായി അടയാളപ്പെടുത്തുക"
+  },
+  "items_actionBar_chatShort": {
+    "message": "ചാറ്റ്"
+  },
+  "items_checkFeeds_partialWithNew": {
+    "message": "പരിശോധിച്ച ഫീഡുകൾ: {{count}} · പുതിയ അപ്‌ഡേറ്റുകൾ: {{ingested}} · പരാജയപ്പെട്ടവ: {{failed}}"
+  },
+  "items_checkFeeds_partial": {
+    "message": "പരിശോധിച്ച ഫീഡുകൾ: {{count}} · പരാജയപ്പെട്ടവ: {{failed}}"
+  },
+  "items_checkFeeds_successWithNew": {
+    "message": "പരിശോധിച്ച ഫീഡുകൾ: {{count}} · പുതിയ അപ്‌ഡേറ്റുകൾ: {{ingested}}"
+  },
+  "items_checkFeeds_successUpToDate": {
+    "message": "പരിശോധിച്ച ഫീഡുകൾ: {{count}} · എല്ലാം കാലികമാണ്"
+  },
+  "items_checkFeeds_error": {
+    "message": "ഫീഡുകൾ പരിശോധിക്കാനായില്ല. പിന്നീട് വീണ്ടും ശ്രമിക്കുക."
+  },
+  "items_checkFeeds_noActiveFeeds": {
+    "message": "ഈ നിരീക്ഷണപ്പട്ടികയിൽ സജീവമായ ഫീഡുകളില്ല. ഫീഡുകൾ ടാബിൽ ഫീഡുകൾ പ്രവർത്തനക്ഷമമാക്കുകയോ ചേർക്കുകയോ ചെയ്യുക."
+  },
+  "items_checkFeeds_noActiveFeedsGlobal": {
+    "message": "പരിശോധിക്കാൻ സജീവമായ ഫീഡുകളില്ല. ഫീഡുകൾ ടാബിൽ ഫീഡുകൾ പ്രവർത്തനക്ഷമമാക്കുകയോ ചേർക്കുകയോ ചെയ്യുക."
+  },
+  "items_checkFeeds_confirmTitle": {
+    "message": "സജീവമായ {{count}} ഫീഡുകൾ പരിശോധിക്കണോ?"
+  },
+  "items_checkFeeds_confirmContent": {
+    "message": "ഒരേസമയം ധാരാളം ഫീഡുകൾ പരിശോധിക്കാൻ ഒരു മിനിറ്റ് എടുത്തേക്കാം."
+  },
+  "items_cleanup_button": {
+    "message": "വൃത്തിയാക്കുക"
+  },
+  "items_cleanup_menuAria": {
+    "message": "വൃത്തിയാക്കൽ പ്രവർത്തനങ്ങൾ"
+  },
+  "items_cleanup_selectWatchlistFirst": {
+    "message": "ആദ്യം ഒരു നിരീക്ഷണപ്പട്ടിക തിരഞ്ഞെടുക്കുക"
+  },
+  "items_cleanup_markOlder7": {
+    "message": "7 ദിവസത്തിലധികം പഴയവ വായിച്ചതായി അടയാളപ്പെടുത്തുക"
+  },
+  "items_cleanup_markOlder30": {
+    "message": "30 ദിവസത്തിലധികം പഴയവ വായിച്ചതായി അടയാളപ്പെടുത്തുക"
+  },
+  "items_cleanup_deleteRead": {
+    "message": "വായിച്ച ഇനങ്ങൾ ഇല്ലാതാക്കുക"
+  },
+  "items_cleanup_deleteOlder7": {
+    "message": "7 ദിവസത്തിലധികം പഴയവ ഇല്ലാതാക്കുക"
+  },
+  "items_cleanup_deleteOlder30": {
+    "message": "30 ദിവസത്തിലധികം പഴയവ ഇല്ലാതാക്കുക"
+  },
+  "items_cleanup_custom": {
+    "message": "ഇഷ്ടാനുസൃത വൃത്തിയാക്കൽ…"
+  },
+  "items_cleanup_title": {
+    "message": "അപ്‌ഡേറ്റുകൾ വൃത്തിയാക്കുക"
+  },
+  "items_cleanup_confirm": {
+    "message": "അപ്‌ഡേറ്റുകൾ ഇല്ലാതാക്കുക"
+  },
+  "items_cleanup_scope": {
+    "message": "പരിധി"
+  },
+  "items_cleanup_scopeMatching": {
+    "message": "\"{{query}}\" എന്നതുമായി പൊരുത്തപ്പെടുന്നവ"
+  },
+  "items_cleanup_ageLabel": {
+    "message": "പഴക്കം"
+  },
+  "items_cleanup_ageAny": {
+    "message": "ഏത് പഴക്കവും"
+  },
+  "items_cleanup_age7": {
+    "message": "7 ദിവസത്തിലധികം പഴയത്"
+  },
+  "items_cleanup_age14": {
+    "message": "14 ദിവസത്തിലധികം പഴയത്"
+  },
+  "items_cleanup_age30": {
+    "message": "30 ദിവസത്തിലധികം പഴയത്"
+  },
+  "items_cleanup_age90": {
+    "message": "90 ദിവസത്തിലധികം പഴയത്"
+  },
+  "items_cleanup_readOnly": {
+    "message": "വായിച്ച ഇനങ്ങൾ മാത്രം"
+  },
+  "items_cleanup_excludeQueued": {
+    "message": "ബ്രിഫിംഗിനായി ക്യൂവിലുള്ള ഇനങ്ങൾ നിലനിർത്തുക"
+  },
+  "items_cleanup_loading": {
+    "message": "പൊരുത്തപ്പെടുന്ന അപ്‌ഡേറ്റുകൾ കണക്കാക്കുന്നു…"
+  },
+  "items_cleanup_previewError": {
+    "message": "വൃത്തിയാക്കേണ്ടവയുടെ എണ്ണം പ്രിവ്യൂ ചെയ്യാനായില്ല. ഓപ്ഷനുകൾ മാറ്റുകയോ വീണ്ടും ശ്രമിക്കുകയോ ചെയ്യുക."
+  },
+  "items_cleanup_willDelete": {
+    "message": "ഇല്ലാതാക്കുന്ന അപ്‌ഡേറ്റുകൾ: {{count}}"
+  },
+  "items_cleanup_skippedQueued": {
+    "message": "ബ്രിഫിംഗിനായി ക്യൂവിലുള്ള, നിലനിർത്തുന്ന ഇനങ്ങൾ: {{skipped}}."
+  },
+  "items_cleanup_cappedNotice": {
+    "message": "ഒരു വൃത്തിയാക്കലിൽ പ്രിവ്യൂ {{limit}} അപ്‌ഡേറ്റുകളായി പരിമിതപ്പെടുത്തിയിരിക്കുന്നു. ബാക്കിയുള്ളവയ്ക്കായി വൃത്തിയാക്കൽ വീണ്ടും പ്രവർത്തിപ്പിക്കുക."
+  },
+  "items_cleanup_noOlderUnread": {
+    "message": "{{days}} ദിവസത്തിലധികം പഴയ, വായിക്കാത്ത അപ്‌ഡേറ്റുകളില്ല."
+  },
+  "items_cleanup_markedOlderRead": {
+    "message": "{{days}} ദിവസത്തിലധികം പഴയ, വായിച്ചതായി അടയാളപ്പെടുത്തിയ അപ്‌ഡേറ്റുകൾ: {{count}}."
+  },
+  "items_cleanup_markedOlderIncomplete": {
+    "message": "{{days}} ദിവസത്തിലധികം പഴയ, വായിച്ചതായി അടയാളപ്പെടുത്തിയ അപ്‌ഡേറ്റുകൾ: {{count}}. കൂടുതൽ ബാക്കിയുണ്ടാകാം."
+  },
+  "items_cleanup_markedOlderPartial": {
+    "message": "{{days}} ദിവസത്തിലധികം പഴയ, വായിച്ചതായി അടയാളപ്പെടുത്തിയ അപ്‌ഡേറ്റുകൾ: {{count}}. പരാജയപ്പെട്ടവ: {{failed}}."
+  },
+  "items_cleanup_error": {
+    "message": "അപ്‌ഡേറ്റുകൾ വൃത്തിയാക്കാനായില്ല."
+  },
+  "items_delete_undoTitleOne": {
+    "message": "1 അപ്‌ഡേറ്റ് ഇല്ലാതാക്കി"
+  },
+  "items_delete_undoTitleMany": {
+    "message": "{{count}} അപ്‌ഡേറ്റുകൾ ഇല്ലാതാക്കി"
+  },
+  "items_delete_undoDescription": {
+    "message": "പഴയപടിയാക്കിയാൽ ഇല്ലാതാക്കിയ അപ്‌ഡേറ്റുകൾ പുനഃസ്ഥാപിക്കപ്പെടും."
+  },
+  "items_delete_undoExpired": {
+    "message": "പഴയപടിയാക്കാനുള്ള സമയം കഴിഞ്ഞു"
+  },
+  "items_delete_undoPartial": {
+    "message": "പുനഃസ്ഥാപിച്ച അപ്‌ഡേറ്റുകൾ: {{restored}}. സമയം കഴിഞ്ഞവ: {{expired}}."
+  },
+  "items_delete_error": {
+    "message": "അപ്‌ഡേറ്റുകൾ ഇല്ലാതാക്കാനായില്ല."
+  },
+  "items_delete_confirmSelectedTitle": {
+    "message": "തിരഞ്ഞെടുത്ത അപ്‌ഡേറ്റുകൾ ({{count}}) ഇല്ലാതാക്കണോ?"
+  },
+  "items_delete_confirmSelectedQueuedContent": {
+    "message": "ബ്രിഫിംഗിനായി ക്യൂവിലുള്ള അപ്‌ഡേറ്റുകളും ഇതിൽ ഉൾപ്പെടുന്നു. ഇല്ലാതാക്കിയ ഉടൻ നിങ്ങൾക്ക് പഴയപടിയാക്കാം."
+  },
+  "items_delete_confirmSelectedContent": {
+    "message": "ഇല്ലാതാക്കിയ ഉടൻ നിങ്ങൾക്ക് പഴയപടിയാക്കാം."
+  },
+  "starterLists_createDailyMonitor": {
+    "message": "പ്രതിദിന മോണിറ്റർ സൃഷ്ടിക്കുക"
+  },
+  "starterLists_autoUpdateNote": {
+    "message": "പുതുതായി ചേർത്ത ഫീഡുകൾ നിങ്ങളുടെ നിലവിലുള്ള ഷെഡ്യൂൾ ചെയ്ത മോണിറ്റർ വഴി സ്വയമേവ അപ്‌ഡേറ്റ് ചെയ്യപ്പെടും."
   }
 }
