@@ -78,37 +78,37 @@ def test_pdf_extract_byte_identical(tmp_path: Path):
 
 
 def test_safe_read_file_fast_path_utf8(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    import tldw_Server_API.app.core.Utils.Utils as utils
+    from tldw_Server_API.app.core.Utils import Utils
 
     f = tmp_path / "doc.txt"
-    f.write_text("plain utf-8 text\n" * 100, encoding="utf-8")
+    f.write_bytes(b"plain utf-8 text\n" * 100)
     calls = {"detect": 0}
-    real_detect = utils.chardet.detect
+    real_detect = Utils.chardet.detect
 
     def counting_detect(data):
         calls["detect"] += 1
         return real_detect(data)
 
-    monkeypatch.setattr(utils.chardet, "detect", counting_detect)
-    content = utils.safe_read_file(str(f))
+    monkeypatch.setattr(Utils.chardet, "detect", counting_detect)
+    content = Utils.safe_read_file(str(f))
     assert content == "plain utf-8 text\n" * 100
     assert calls["detect"] == 0, "utf-8 fast path must skip detection entirely"
 
 
 def test_safe_read_file_detection_capped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    import tldw_Server_API.app.core.Utils.Utils as utils
+    from tldw_Server_API.app.core.Utils import Utils
 
     f = tmp_path / "latin.txt"
     f.write_bytes(("caf\xe9 " * 100_000).encode("latin-1"))
     sizes: list[int] = []
-    real_detect = utils.chardet.detect
+    real_detect = Utils.chardet.detect
 
     def sized_detect(data):
         sizes.append(len(data))
         return real_detect(data)
 
-    monkeypatch.setattr(utils.chardet, "detect", sized_detect)
-    content = utils.safe_read_file(str(f))
+    monkeypatch.setattr(Utils.chardet, "detect", sized_detect)
+    content = Utils.safe_read_file(str(f))
     assert content and "caf" in content[:10]
     assert sizes and max(sizes) <= 65536, sizes
 

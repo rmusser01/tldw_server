@@ -1,12 +1,11 @@
 import pytest
-from hypothesis import HealthCheck, given, settings
+from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
-
-pytestmark = pytest.mark.rate_limit
 
 from tldw_Server_API.app.core.Infrastructure.redis_factory import InMemoryAsyncRedis
 from tldw_Server_API.app.core.Resource_Governance import RedisResourceGovernor, RGRequest
 
+pytestmark = pytest.mark.rate_limit
 
 class FakeTime:
     def __init__(self, t0: float = 0.0):
@@ -22,12 +21,13 @@ class FakeTime:
 
 @pytest.mark.asyncio
 @settings(deadline=None, max_examples=12, suppress_health_check=[HealthCheck.function_scoped_fixture])
+@example(rpm=6, steady_gap=10)
 @given(
     rpm=st.integers(min_value=1, max_value=10),
     steady_gap=st.integers(min_value=5, max_value=30),
 )
 async def test_requests_burst_vs_steady_monotonic_retry_after_under_stub(monkeypatch, rpm, steady_gap):
-    # Force stub rate paths to avoid real-redis timing variance
+    # The flag selects rate behavior but does not replace a reachable Redis client.
     monkeypatch.setenv("RG_TEST_FORCE_STUB_RATE", "1")
 
     class _Loader:
