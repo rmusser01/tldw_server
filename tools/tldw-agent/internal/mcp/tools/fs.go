@@ -184,19 +184,19 @@ func (t *FSTools) Read(args map[string]interface{}) (*types.ToolResult, error) {
 	wroteLine := false
 	lineNum := 0
 	size, err := scanTextFile(absPath, t.config.Workspace.MaxFileSizeBytes, func(number int, line string) bool {
-		lineNum = number
-		if startLine > 0 && number < startLine {
-			return true
-		}
 		if endLine > 0 && number > endLine {
 			return false
+		}
+		lineNum = number
+		if startLine > 0 && number < startLine {
+			return endLine <= 0 || number < endLine
 		}
 		if wroteLine {
 			content.WriteByte('\n')
 		}
 		content.WriteString(line)
 		wroteLine = true
-		return true
+		return endLine <= 0 || number < endLine
 	})
 	if err != nil {
 		return &types.ToolResult{OK: false, Error: err.Error()}, nil

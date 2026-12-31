@@ -192,13 +192,14 @@ func (t *SearchTools) searchFile(path string, re *regexp.Regexp, maxMatches int)
 			// Truncate preview if too long
 			preview := line
 			if len(preview) > 200 {
+				const maxPreviewBytes = 200
 				start := max(0, loc[0]-50)
-				end := min(len(line), loc[1]+50)
-				// Regex indices are byte offsets. Trim only the surrounding context.
+				end := min(len(line), min(loc[1]+50, start+maxPreviewBytes))
+				// Regex indices are byte offsets; align both bounds to UTF-8 rune boundaries.
 				for start < loc[0] && !utf8.RuneStart(line[start]) {
 					start++
 				}
-				for end < len(line) && end > loc[1] && !utf8.RuneStart(line[end]) {
+				for end > start && end < len(line) && !utf8.RuneStart(line[end]) {
 					end--
 				}
 				preview = line[start:end]

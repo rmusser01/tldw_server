@@ -275,6 +275,42 @@ export const OverviewTab: React.FC = () => {
     }
   }, [selectedWatchlistId])
 
+  useEffect(() => {
+    if (!operation) return
+    const latest = data?.latestBriefing
+    if (operation.stage) {
+      if (!latest || latest.job_id !== operation.jobId) return
+      if (latest.run_id !== operation.runId) {
+        setOperation(undefined)
+        return
+      }
+      const stageState = latest.stages[operation.stage]
+      if (stageState?.status === "ready" && !operation.regenerate) {
+        setOperation(undefined)
+      }
+      return
+    }
+    const problemRuns = Array.isArray(data?.runs?.recentProblemRuns)
+      ? data.runs.recentProblemRuns
+      : Array.isArray(data?.runs?.recentFailed)
+        ? data.runs.recentFailed
+        : []
+    const problemMatch = problemRuns.find((run) => run.id === operation.runId)
+    if (operation.runId != null && problemMatch && !isWatchlistRunActive(problemMatch.status)) {
+      setOperation(undefined)
+      return
+    }
+    if (!latest || latest.job_id !== operation.jobId) return
+    const latestActive =
+      isWatchlistRunActive(latest.artifact_status) || latest.delivery_status === "delivering"
+    if (
+      (operation.runId != null && latest.run_id > operation.runId) ||
+      (operation.runId === latest.run_id && !latestActive)
+    ) {
+      setOperation(undefined)
+    }
+  }, [data?.latestBriefing, data?.runs?.recentProblemRuns, data?.runs?.recentFailed, operation])
+
   const announceBriefingTransition = useCallback((next: WatchlistBriefingProjection | null) => {
     const previous = previousBriefingRef.current
     if (!next) {
@@ -405,6 +441,7 @@ export const OverviewTab: React.FC = () => {
     briefingActionKeyRef.current = actionKey
 
     const receipt = { jobId: target.job_id, runId, stage, regenerate: options.regenerate }
+    let mutationAttempted = false
     try {
       if (operation?.runId === runId && operation.stage === stage) {
         // An earlier response or poll can still describe the failed attempt.
@@ -414,7 +451,14 @@ export const OverviewTab: React.FC = () => {
         applyBriefingProjection(fresh)
         const currentStage = fresh.stages[stage]
         if (!currentStage || currentStage.status === "queued" || currentStage.status === "running" ||
-            (currentStage.status === "ready" && !options.regenerate)) return
+            (currentStage.status === "ready" && !options.regenerate)) {
+          if (currentStage?.status === "ready" && !options.regenerate) {
+            setOperation(undefined)
+          } else if (operation.uncertain && currentStage && (currentStage.status === "queued" || currentStage.status === "running")) {
+            setOperation({ ...receipt, at: Date.now() })
+          }
+          return
+        }
         const confirmed = await modal.confirm({
           rootClassName: "watchlists-portal",
           title: t("watchlists:overview.operation.repeatStage", "Request this step again?"),
@@ -424,6 +468,7 @@ export const OverviewTab: React.FC = () => {
         })
         if (!confirmed || controller.signal.aborted || generation !== briefingActionGenerationRef.current) return
       }
+      mutationAttempted = true
       const next = await retryWatchlistBriefingStage(runId, stage, {
         ...options,
         signal: controller.signal
@@ -448,7 +493,7 @@ export const OverviewTab: React.FC = () => {
       void invalidate("overview", "runs", "run-detail", "run-audio", "outputs")
     } catch (err) {
       if (controller.signal.aborted || generation !== briefingActionGenerationRef.current) return
-      setOperation({ ...receipt, at: Date.now(), uncertain: true })
+      if (mutationAttempted) setOperation({ ...receipt, at: Date.now(), uncertain: true })
       console.error("Failed to recover watchlists briefing stage:", err)
       message.error(t(errorKey, errorFallback))
     } finally {
@@ -622,6 +667,10 @@ export const OverviewTab: React.FC = () => {
       if (runToken.current !== token) return
       assertCurrentAccount()
     } catch (err) {
+      if ((err as { name?: string } | null)?.name === "AbortError" || runToken.current !== token) {
+        finish()
+        return
+      }
       finish()
       console.error("Failed to check watchlists delivery settings before running:", err)
       message.error(t("watchlists:overview.latest.testError", "Could not start the run."))
@@ -983,7 +1032,13 @@ export const OverviewTab: React.FC = () => {
           title={
             <span role="status">
               {operation.uncertain
-                ? t("watchlists:overview.operation.unknown", "Run request unconfirmed. Check Activity before trying again.")
+                ? operation.stage
+                  ? t(
+                      "watchlists:overview.operation.stageUnknown",
+                      "Stage request unconfirmed · Run #{{id}}. Check Activity before trying again.",
+                      { id: operation.runId }
+                    )
+                  : t("watchlists:overview.operation.unknown", "Run request unconfirmed. Check Activity before trying again.")
                 : operation.stage
                   ? operation.regenerate
                     ? t("watchlists:overview.operation.regenerate", "Audio regeneration requested · Run #{{id}}", { id: operation.runId })
@@ -1003,7 +1058,13 @@ export const OverviewTab: React.FC = () => {
             label: t("watchlists:alerts.checkActivity", "Review Activity"),
             onClick: () => operation.runId ? handleOpenRun(operation.runId) : setActiveTab("runs")
           }}
-        />
+        >
+          <div className="mt-2">
+            <Button size="small" type="text" onClick={() => setOperation(undefined)}>
+              {t("watchlists:overview.dismissReceipt", "Dismiss")}
+            </Button>
+          </div>
+        </DesignSystemAlert>
       )}
       {savedBriefing && savedBriefing.watchlistId === selectedWatchlistId && (
         <DesignSystemAlert

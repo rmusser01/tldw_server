@@ -2669,8 +2669,8 @@ export const ItemsTab: React.FC = () => {
       {replacementReport && (
         <ReplacementReportNotice title={replacementReport} onCancel={() => setReplacementReport(null)} />
       )}
-      {isConstrained && reportAction && createPortal(
-        <div data-tutorial-prompt-blocker="active" className="fixed end-4 z-30 bottom-[calc(1rem+env(safe-area-inset-bottom))] shadow-lg">
+      {isConstrained && reportAction && typeof document !== "undefined" && createPortal(
+        <div data-tutorial-prompt-blocker="active" className="watchlists-portal fixed end-4 z-30 bottom-[calc(1rem+env(safe-area-inset-bottom))] shadow-lg">
           {reportAction}
         </div>,
         document.body

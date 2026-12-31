@@ -140,14 +140,15 @@ func (c *Conn) Run() (err error) {
 						resp = NewErrorResponse(req.ID, ErrInternal, err.Error())
 					}
 					if resp != nil {
-						if err := c.SendResponse(resp); err != nil {
-							c.markClosed(err)
+						if err := c.SendResponse(resp); err != nil && !errors.Is(err, ErrConnectionClosed) {
+							fallback := NewErrorResponse(req.ID, ErrInternal, err.Error())
+							_ = c.SendResponse(fallback)
 						}
 					}
 				}(msgCopy, sem)
 			default:
 				overloadResp := NewErrorResponse(msg.ID, ErrOverloaded, overload)
-				if err := c.SendResponse(overloadResp); err != nil {
+				if err := c.SendResponse(overloadResp); err != nil && errors.Is(err, ErrConnectionClosed) {
 					return err
 				}
 			}
@@ -220,13 +221,23 @@ func (c *Conn) callWithStop(ctx context.Context, method string, params json.RawM
 		return nil, err
 	}
 	for {
+		// Prioritize an already-received response over forwarding a late cancel.
+		select {
+		case resp, ok := <-respCh:
+			if !ok {
+				return nil, c.connectionClosedErr()
+			}
+			return resp, nil
+		default:
+		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case raw := <-stop:
 			if err := c.NotifyRaw("session/cancel", raw); err != nil {
-				c.markClosed(err)
-				return nil, c.connectionClosedErr()
+				if errors.Is(err, ErrConnectionClosed) {
+					return nil, err
+				}
 			}
 			stop = nil
 		case resp, ok := <-respCh:

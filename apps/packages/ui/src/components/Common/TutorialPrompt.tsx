@@ -191,7 +191,7 @@ export const TutorialPrompt: React.FC<{ excludedRoutes?: readonly string[] }> = 
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ["aria-expanded", "aria-hidden", "aria-modal", "class", "hidden", "style"]
+        attributeFilter: ["aria-expanded", "aria-hidden", "aria-modal", "class", "data-tutorial-prompt-blocker", "hidden", "style"]
       })
       updatePrompt()
     }, delayMs)

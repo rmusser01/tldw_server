@@ -33,6 +33,11 @@ final class VSockSession {
     let workspaceRoot: String
     let port: UInt32
 
+    private final class ReadinessWaiter {
+        let semaphore = DispatchSemaphore(value: 0)
+        var result: Result<Void, Error>?
+    }
+
     private let lock: NSLock
     private var channel: VSockChanneling?
     private var ready = false
@@ -40,7 +45,7 @@ final class VSockSession {
     private var pendingRequest: VSockPendingRequest?
     private var abandonedRequestIDs: Set<String> = []
     private var abandonedRequestIDOrder: [String] = []
-    private var readinessWaiters: [DispatchSemaphore] = []
+    private var readinessWaiters: [ReadinessWaiter] = []
     private var guestInfo: GuestAgentInfo?
 
     init(
@@ -76,7 +81,7 @@ final class VSockSession {
     }
 
     func waitUntilReady(timeoutSeconds: TimeInterval) throws {
-        let waiter = DispatchSemaphore(value: 0)
+        let waiter = ReadinessWaiter()
         let initialResult = lock.withLock { () -> Result<Void, Error>? in
             if let result = readinessResultLocked {
                 return result
@@ -89,18 +94,21 @@ final class VSockSession {
             return try initialResult.get()
         }
 
-        let timedOut = waiter.wait(timeout: .now() + timeoutSeconds) == .timedOut
+        let timedOut = waiter.semaphore.wait(timeout: .now() + timeoutSeconds) == .timedOut
         try lock.withLock {
-            // A publisher can claim the waiter before it signals outside the lock.
-            // Only report a timeout if this caller still owns its registration.
-            if timedOut, let index = readinessWaiters.firstIndex(where: { $0 === waiter }) {
+            // A publisher binds its result directly to each claimed waiter before
+            // signaling outside the lock, so a concurrent attach(channel:) cannot erase it.
+            if let result = waiter.result {
+                try result.get()
+                return
+            }
+            if let index = readinessWaiters.firstIndex(where: { $0 === waiter }) {
                 readinessWaiters.remove(at: index)
+            }
+            if timedOut {
                 throw VSockSessionError.requestTimedOut(vmID)
             }
-            guard let result = readinessResultLocked else {
-                throw VSockSessionError.connectionNotReady(vmID)
-            }
-            try result.get()
+            throw VSockSessionError.connectionNotReady(vmID)
         }
     }
 
@@ -182,12 +190,13 @@ final class VSockSession {
             readinessError = error
             ready = false
             let waiters = readinessWaiters
+            waiters.forEach { $0.result = .failure(error) }
             readinessWaiters.removeAll()
             let pending = pendingRequest
             pendingRequest = nil
             lock.unlock()
 
-            waiters.forEach { $0.signal() }
+            waiters.forEach { $0.semaphore.signal() }
             pending?.semaphore.signal()
         case let .success(line):
             do {
@@ -294,10 +303,11 @@ final class VSockSession {
         ready = true
         readinessError = nil
         let waiters = readinessWaiters
+        waiters.forEach { $0.result = .success(()) }
         readinessWaiters.removeAll()
         lock.unlock()
 
-        waiters.forEach { $0.signal() }
+        waiters.forEach { $0.semaphore.signal() }
     }
 
     private func handleHeartbeat(_ payload: [String: Any]) throws {

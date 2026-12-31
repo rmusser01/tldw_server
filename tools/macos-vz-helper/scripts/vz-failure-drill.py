@@ -538,6 +538,11 @@ def build_agent(profile: str, packet: Path) -> Path:
     if profile == "mismatch":
         source = replace_once(source, 'return []string{"exec", "output_cap_v1"}', 'return []string{"output_cap_v1"}')
     elif profile == "readiness":
+        source = replace_once(
+            source,
+            "defaultHandshakeTimeout = 5 * time.Second",
+            "defaultHandshakeTimeout = 3 * time.Minute",
+        )
         anchor = "\tif err := c.sendReady(conn, reader, server); err != nil {"
         source = replace_once(source, anchor, (FIXTURES / "withhold-ready.go.txt").read_text() + anchor)
     elif profile == "protocol":
