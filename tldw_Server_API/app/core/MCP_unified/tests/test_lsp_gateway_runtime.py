@@ -155,8 +155,8 @@ async def test_lsp_gateway_runtime_reuses_sessions_and_closes_on_close(tmp_path:
         explicit_commands={"ruff": [str(ruff_exec)]},
     )
 
-    first = await runtime._service_for_workspace(tmp_path)  # noqa: SLF001
-    second = await runtime._service_for_workspace(tmp_path)  # noqa: SLF001
+    first = await runtime._service_for_workspace(tmp_path)
+    second = await runtime._service_for_workspace(tmp_path)
 
     assert first.router.backends["ruff"] is second.router.backends["ruff"]  # nosec B101
     assert first.router.backends["ruff"].argv == (str(ruff_exec), "server")  # nosec B101

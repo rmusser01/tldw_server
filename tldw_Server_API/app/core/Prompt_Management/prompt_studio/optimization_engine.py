@@ -30,6 +30,7 @@ from .bootstrap_examples import example_diversity, example_output, select_divers
 from .comparison_scores import CaseScores, report_evaluation_failures, reviewed_grading_mode
 from .evaluation_metrics import EvaluationMetrics
 from .mcts_optimizer import MCTSOptimizer
+from .optimization_budget import OptimizationTokenBudget
 from .optimization_strategies import IterativeRefinementOptimizer
 from .prompt_executor import PromptExecutor
 from .test_runner import TestRunner
@@ -654,6 +655,16 @@ class BootstrapOptimizer:
             "strategy": "Bootstrap",
         }
 
+    @staticmethod
+    def _aggregate_score(run: dict[str, Any]) -> float | None:
+        scores = run.get("scores")
+        if not isinstance(scores, dict):
+            return None
+        score = scores.get("aggregate_score")
+        if isinstance(score, (int, float)) and not isinstance(score, bool):
+            return float(score)
+        return None
+
     def _select_examples(self, test_runs: list[dict[str, Any]],
                         num_examples: int,
                         strategy: str,
@@ -663,19 +674,22 @@ class BootstrapOptimizer:
         successes = [run for run in test_runs if run.get("success")]
         if quality_threshold is None:
             # Old requests preferred high scores but accepted successful runs as a fallback.
-            good_runs = [run for run in successes if run.get("scores", {}).get("aggregate_score", 0) > 0.8] or successes
+            good_runs = [
+                run for run in successes
+                if (score := self._aggregate_score(run)) is not None and score > 0.8
+            ] or successes
         else:
             good_runs = [
                 run for run in successes
-                if isinstance(score := run.get("scores", {}).get("aggregate_score"), (int, float))
+                if (score := self._aggregate_score(run)) is not None
                 and quality_threshold <= score <= 1.0
             ]
 
         if strategy == "best":
             # Select top scoring examples
             good_runs.sort(
-                key=lambda x: x.get("scores", {}).get("aggregate_score", 0),
-                reverse=True
+                key=lambda x: self._aggregate_score(x) or 0.0,
+                reverse=True,
             )
             return good_runs[:num_examples]
 
@@ -781,6 +795,32 @@ class OptimizationEngine:
             "iterations": int(optimization.get("iterations_completed") or 0),
             "status": str(optimization.get("status") or "").lower(),
         }
+
+    async def _run_bootstrap_optimization(
+        self,
+        *,
+        config: dict[str, Any],
+        optimization: dict[str, Any],
+        test_case_ids: list[int],
+        model_config: dict[str, Any],
+        is_cancelled: Callable[[], bool],
+        provider_credentials: ProviderCallCredentials | None,
+        on_provider_success: Callable[[], Awaitable[None]] | None,
+    ) -> dict[str, Any]:
+        settings = bootstrap_options(config)
+        if not settings and optimization.get("bootstrap_samples") is not None:
+            settings = bootstrap_options({"num_samples": optimization["bootstrap_samples"]})
+        return await self.bootstrap.optimize(
+            is_cancelled=is_cancelled,
+            prompt_id=optimization["initial_prompt_id"],
+            test_case_ids=test_case_ids[: settings.get("num_samples")],
+            model_config=model_config,
+            num_examples=settings.get("max_examples_per_prompt", 3),
+            selection_strategy=settings.get("selection_method", "diverse"),
+            quality_threshold=settings.get("quality_threshold"),
+            provider_credentials=provider_credentials,
+            on_provider_success=on_provider_success,
+        )
 
     async def optimize(
         self,
@@ -965,17 +1005,12 @@ class OptimizationEngine:
                     on_provider_success=on_provider_success,
                 )
             elif strategy == "bootstrap":
-                settings = bootstrap_options(config)
-                if not settings and optimization.get("bootstrap_samples") is not None:
-                    settings = bootstrap_options({"num_samples": optimization["bootstrap_samples"]})
-                results = await self.bootstrap.optimize(
-                    is_cancelled=is_cancelled,
-                    prompt_id=optimization["initial_prompt_id"],
-                    test_case_ids=test_case_ids[: settings.get("num_samples")],
+                results = await self._run_bootstrap_optimization(
+                    config=config,
+                    optimization=optimization,
+                    test_case_ids=test_case_ids,
                     model_config=model_config,
-                    num_examples=settings.get("max_examples_per_prompt", 3),
-                    selection_strategy=settings.get("selection_method", "diverse"),
-                    quality_threshold=settings.get("quality_threshold"),
+                    is_cancelled=is_cancelled,
                     provider_credentials=provider_credentials,
                     on_provider_success=on_provider_success,
                 )
@@ -999,7 +1034,9 @@ class OptimizationEngine:
                 )
 
             elif strategy == "iterative":
-                results = await self.iterative.optimize(
+                # Count both the grader calls and the refinement request.
+                usage = OptimizationTokenBudget(limit=0)
+                refinement = self.iterative.optimize(
                     prompt_id=optimization["initial_prompt_id"],
                     test_case_ids=test_case_ids,
                     model_config=model_config,
@@ -1008,6 +1045,10 @@ class OptimizationEngine:
                     provider_credentials=provider_credentials,
                     on_provider_success=on_provider_success,
                 )
+                results = await usage.run(refinement)
+                if usage.responses:
+                    results["total_tokens"] = usage.total_tokens
+                    results["total_cost"] = usage.total_cost
 
             else:
                 raise ValueError(f"Unknown optimization strategy: {strategy}")

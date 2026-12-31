@@ -14,10 +14,14 @@ def example_diversity(candidate: dict[str, Any], selected: list[dict[str, Any]])
     if not selected:
         return float("inf")
     distances = []
+    cand_raw = candidate.get("inputs")
+    cand_inputs: dict[str, Any] = cand_raw if isinstance(cand_raw, dict) else {}
     for prior in selected:
+        prior_raw = prior.get("inputs")
+        prior_inputs: dict[str, Any] = prior_raw if isinstance(prior_raw, dict) else {}
         distance = 0
         for left, right in (
-            (candidate.get("inputs") or {}, prior.get("inputs") or {}),
+            (cand_inputs, prior_inputs),
             (example_output(candidate), example_output(prior)),
         ):
             distance += sum(left.get(key) != right.get(key) for key in left.keys() | right.keys())

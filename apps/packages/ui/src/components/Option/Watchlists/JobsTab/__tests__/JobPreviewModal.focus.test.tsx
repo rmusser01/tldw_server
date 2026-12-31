@@ -260,10 +260,33 @@ describe("JobPreviewModal focus restoration", () => {
     await waitFor(() => {
       const modal = screen.getByTestId("job-preview-modal")
       expect(modal).toHaveAttribute("data-width", "100vw")
-      expect(modal.getAttribute("data-body-max-height")).toContain("calc(100vh")
+      expect(modal.getAttribute("data-body-max-height")).toContain("calc(100dvh")
       expect(screen.getByTestId("job-preview-constrained-list")).toBeInTheDocument()
       expect(screen.queryByTestId("job-preview-table")).not.toBeInTheDocument()
       expect(screen.getByText("CVE briefing")).toBeInTheDocument()
+    })
+  })
+
+  it("normalizes decision filter pill counts to returned sample items and notes sample cap", async () => {
+    mocks.previewWatchlistJobMock.mockResolvedValue({
+      items: [
+        { source_id: 1, title: "Item A", decision: "ingest" },
+        { source_id: 1, title: "Item B", decision: "filtered" }
+      ],
+      total: 80,
+      ingestable: 55,
+      filtered: 25
+    })
+
+    render(<JobPreviewModal job={buildJob() as any} open onClose={vi.fn()} />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId("job-preview-filter-all")).toHaveTextContent("All (2)")
+      expect(screen.getByTestId("job-preview-filter-ingest")).toHaveTextContent("Ingest (1)")
+      expect(screen.getByTestId("job-preview-filter-filtered")).toHaveTextContent("Filtered (1)")
+      expect(screen.getByTestId("job-preview-sample-cap-note")).toHaveTextContent(
+        "Showing 2 of 80 candidates in preview."
+      )
     })
   })
 })

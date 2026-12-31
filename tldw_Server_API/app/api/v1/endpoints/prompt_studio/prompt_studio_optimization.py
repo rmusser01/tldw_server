@@ -20,9 +20,8 @@ Security
 
 import contextlib
 import json
-import os
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Path, Query, Request, status
@@ -64,6 +63,7 @@ from tldw_Server_API.app.api.v1.utils.prompt_studio_resource_binding import (
     authoritative_prompt_project,
     require_test_cases_in_project,
 )
+from tldw_Server_API.app.core.config_sections.evaluations import prompt_studio_ablation_enabled
 from tldw_Server_API.app.core.DB_Management.jobs_exception_policy import _PG_ERRORS
 from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories.bootstrap import (
     AdmissionConflict,
@@ -96,7 +96,7 @@ from tldw_Server_API.app.core.Prompt_Management.prompt_studio.job_types import J
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.program_evaluator import ProgramEvaluator
 from tldw_Server_API.app.core.testing import is_truthy
 
-_OPTIMIZATION_NONCRITICAL_EXCEPTIONS = (
+_OPTIMIZATION_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     OSError,
     ValueError,
     TypeError,
@@ -589,7 +589,12 @@ async def _rl_optimizations(
 def _full_config(data: OptimizationCreate) -> dict[str, Any]:
     config = data.optimization_config.model_dump(mode="json", by_alias=True)
     if data.bootstrap_config:
-        config["bootstrap_config"] = data.bootstrap_config.model_dump(mode="json")
+        existing = config.get("bootstrap_config")
+        overrides = data.bootstrap_config.model_dump(mode="json", exclude_unset=True)
+        if isinstance(existing, dict) and overrides:
+            config["bootstrap_config"] = {**existing, **overrides}
+        elif not isinstance(existing, dict):
+            config["bootstrap_config"] = data.bootstrap_config.model_dump(mode="json")
     return normalize_durable_optimization_config(config, reject_sensitive=True)
 
 
@@ -644,7 +649,7 @@ async def _bootstrap_submission(
                 )
             except IncompleteTrainingProvenance as exc:
                 raise HTTPException(422, {"code": "incomplete_training_provenance"}) from exc
-            preview = snapshot["preview"]
+            preview: dict[str, Any] = snapshot["preview"]
             if preview_only:
                 return preview
             if preview_digest is not None and preview_digest != preview["digest"]:
@@ -736,7 +741,7 @@ def _admit_ablation(
     existing = repo.receipt(project_id, actor, key, digest)
     if existing:
         return existing
-    if not is_truthy(os.getenv("TLDW_PS_ABLATION_ENABLED", "false")):
+    if not prompt_studio_ablation_enabled():
         raise HTTPException(503, {"code": "ablation_disabled"})
     config = {
         "optimizer_type": "bootstrap",
@@ -960,7 +965,7 @@ async def create_optimization_simple(
         "initial_prompt_id": prompt_id,
         "project_id": project_id,
         "created_by": user_context.get("user_id"),
-        "submitted_at": datetime.utcnow().isoformat(),
+        "submitted_at": datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
     }
     if req_id:
         job_payload["request_id"] = req_id
@@ -1207,7 +1212,7 @@ async def create_optimization(
             "initial_prompt_id": optimization_data.initial_prompt_id,
             "project_id": project_id,
             "created_by": user_context.get("user_id"),
-            "submitted_at": datetime.utcnow().isoformat(),
+            "submitted_at": datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
         }
         if req_id:
             job_payload["request_id"] = req_id
@@ -2041,7 +2046,7 @@ async def compare_strategies(
                 "initial_prompt_id": request.prompt_id,
                 "project_id": project_id,
                 "created_by": user_context.get("user_id"),
-                "submitted_at": datetime.utcnow().isoformat(),
+                "submitted_at": datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
             }
             if req_id:
                 job_payload["request_id"] = req_id

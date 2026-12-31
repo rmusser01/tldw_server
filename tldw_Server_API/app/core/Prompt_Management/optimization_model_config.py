@@ -7,7 +7,7 @@ import re
 from collections.abc import Mapping
 from typing import Any, Literal
 
-from pydantic import AliasChoices, BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field, field_validator
 
 from tldw_Server_API.app.core.LLM_Calls.provider_identity import (
     canonical_provider_name,
@@ -345,6 +345,13 @@ class BootstrapConfig(BaseModel):
         validation_alias=AliasChoices("max_examples_per_prompt", "num_examples"),
     )
 
+    @field_validator("num_samples", "quality_threshold", "max_examples_per_prompt", mode="before")
+    @classmethod
+    def _reject_bool_numeric_fields(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError("Boolean values are not allowed for numeric bootstrap options")
+        return value
+
 
 def bootstrap_options(config: Mapping[str, Any]) -> dict[str, Any]:
     """Prefer explicit nested settings, then flat options, then legacy strategy parameters."""
@@ -361,10 +368,14 @@ def bootstrap_options(config: Mapping[str, Any]) -> dict[str, Any]:
     for source in (config.get("strategy_params"), config, nested):
         if isinstance(source, Mapping):
             for field, aliases in fields.items():
-                for alias in aliases:
-                    if alias in source:
-                        options[field] = source[alias]
-                        break
+                present = [(alias, source[alias]) for alias in aliases if alias in source]
+                if not present:
+                    continue
+                first_val = present[0][1]
+                for _alias, val in present[1:]:
+                    if val != first_val or type(val) is not type(first_val):
+                        raise ValueError(f"Bootstrap configuration aliases conflict for '{field}'")
+                options[field] = first_val
     if nested is None and not options:
         return {}
     validated: dict[str, Any] = BootstrapConfig.model_validate(options).model_dump()

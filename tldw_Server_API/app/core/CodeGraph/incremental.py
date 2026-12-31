@@ -15,7 +15,7 @@ EXTRACTION_VERSION = 1
 
 def extraction_generation(workspace_key: str, language: str, extractor_version: int = 1) -> str:
     """Include the workspace identity and the parser implementation used to produce node IDs and spans."""
-    versions = [sys.implementation.cache_tag]
+    versions: list[str | None] = [sys.implementation.cache_tag]
     if language != "python":
         grammar = "c_sharp" if language == "csharp" else language
         for package in ("tree-sitter", f"tree-sitter-{grammar}"):

@@ -274,7 +274,7 @@ def _read_note_batch(
     if len(notes_rows) != len(batch_ids):
         raise APKGImportError("Invalid APKG collection schema")
 
-    primary_cards = {}
+    primary_cards: dict[int, sqlite3.Row] = {}
     reverse_ids = set()
     cards_sql = (
         "SELECT nid, did, ord, type, queue, due, ivl, factor, reps, lapses "

@@ -185,11 +185,30 @@ const isGeneric = (value: string): boolean => {
   )
 }
 
+const isPublishedTemplateReadOnlyError = (status: number | null, rawMessage: string): boolean => {
+  const normalized = rawMessage.toLowerCase()
+  return (
+    normalized.includes("published_template_read_only") ||
+    (status === 403 && normalized.includes("published") && normalized.includes("read-only"))
+  )
+}
+
 const getNextStep = (
   kind: ErrorKind,
   t: Translator,
-  context: string
+  context: string,
+  status?: number | null,
+  rawMessage = ""
 ): string => {
+  if (isPublishedTemplateReadOnlyError(status ?? null, rawMessage)) {
+    return toText(
+      t(
+        "watchlists:errors.next.publishedTemplateReadOnly",
+        "Published default templates are read-only. Use Save as copy to create an editable template."
+      ),
+      "Published default templates are read-only. Use Save as copy to create an editable template."
+    )
+  }
   if (kind === "auth") {
     return toText(
       t(
@@ -327,7 +346,7 @@ export const mapWatchlistsError = (
     }),
     `Could not ${operation} ${context}.`
   )
-  const nextStep = getNextStep(kind, t, context)
+  const nextStep = getNextStep(kind, t, context, status, rawMessage)
   const details = isGeneric(rawMessage)
     ? ""
     : toText(

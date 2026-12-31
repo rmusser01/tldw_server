@@ -117,6 +117,31 @@ def _classify_extraction_failure(article: Mapping[str, Any]) -> str:
     return "extraction_failed"
 
 
+def _attach_extracted_content(stored: dict[str, Any], result: dict[str, Any]) -> None:
+    """Add the extracted articles (and any extraction failures) of ``result`` to an ephemeral ``stored`` payload."""
+    articles = []
+    errors: list[str] = []
+    failures: list[dict[str, str]] = []
+    for article in result.get("articles", []):
+        if not isinstance(article, dict):
+            continue
+        if article.get("extraction_successful") is False or article.get("error"):
+            _record_extraction_failure(
+                errors, failures, _classify_extraction_failure(article), article.get("url")
+            )
+        else:
+            articles.append({
+                key: article[key] for key in ("title", "url", "content") if key in article
+            })
+    stored["articles"] = articles
+    if failures:
+        stored["extraction_failures"] = failures
+        if articles:
+            stored["warnings"] = errors
+        else:
+            stored.update(status="error", errors=errors)
+
+
 _WEB_SCRAPE_NONCRITICAL_EXCEPTIONS = (
     AttributeError,
     ConnectionError,
@@ -245,7 +270,8 @@ async def _draining_media_database(**kwargs: Any):
 
 def _content_with_crawl_metadata(article: dict[str, Any], body_text: str) -> tuple[str, Any, Any, Any]:
     """Retain nested/legacy traversal metadata precedence and normalization."""
-    md = article.get("metadata") if isinstance(article.get("metadata"), dict) else {}
+    metadata = article.get("metadata")
+    md = metadata if isinstance(metadata, dict) else {}
     depth = md.get("depth") if md.get("depth") is not None else md.get("crawl_depth")
     if depth is None:
         depth = article.get("crawl_depth")
@@ -278,6 +304,32 @@ def _content_with_crawl_metadata(article: dict[str, Any], body_text: str) -> tup
         },
     )
     return content, depth, parent, score
+
+
+def _as_bool(v: Any, d: bool) -> bool:
+    try:
+        s = str(v).strip().lower()
+        if is_truthy(s):
+            return True
+        if s in {"0", "false", "no", "off", "n"}:
+            return False
+    except _WEB_SCRAPE_CONFIG_PARSE_EXCEPTIONS:
+        pass
+    return d
+
+
+def _as_int(v: Any, d: int) -> int:
+    try:
+        return int(v)
+    except _WEB_SCRAPE_CONFIG_PARSE_EXCEPTIONS:
+        return d
+
+
+def _as_float(v: Any, d: float) -> float:
+    try:
+        return float(v)
+    except _WEB_SCRAPE_CONFIG_PARSE_EXCEPTIONS:
+        return d
 
 
 class WebScrapingService:
@@ -345,10 +397,11 @@ class WebScrapingService:
             cleanup = self._shutdown_task
             # Retry a finished unsuccessful attempt, never shadow live cleanup.
             if cleanup is None or (cleanup.done() and (cleanup.cancelled() or cleanup.exception() is not None)):
-                self._shutdown_task = asyncio.create_task(self._shutdown_scraper())
-                self._shutdown_task.add_done_callback(_observe_lifecycle_task)
+                cleanup = asyncio.create_task(self._shutdown_scraper())
+                cleanup.add_done_callback(_observe_lifecycle_task)
+                self._shutdown_task = cleanup
             # Request cancellation must not cancel the resource owner's cleanup.
-            await asyncio.shield(self._shutdown_task)
+            await asyncio.shield(cleanup)
             if self._finish_shutdown_if_drained():
                 logger.info("Web scraping service shutdown")
 
@@ -448,29 +501,6 @@ class WebScrapingService:
             # Read crawl feature flags (env > config.txt); keep behavior unchanged if params provided
             cfg = load_and_log_configs() or {}
             wc = cfg.get("web_scraper", {}) if isinstance(cfg, dict) else {}
-
-            def _as_bool(v: Any, d: bool) -> bool:
-                try:
-                    s = str(v).strip().lower()
-                    if is_truthy(s):
-                        return True
-                    if s in {"0", "false", "no", "off", "n"}:
-                        return False
-                except _WEB_SCRAPE_CONFIG_PARSE_EXCEPTIONS:
-                    pass
-                return d
-
-            def _as_int(v: Any, d: int) -> int:
-                try:
-                    return int(v)
-                except _WEB_SCRAPE_CONFIG_PARSE_EXCEPTIONS:
-                    return d
-
-            def _as_float(v: Any, d: float) -> float:
-                try:
-                    return float(v)
-                except _WEB_SCRAPE_CONFIG_PARSE_EXCEPTIONS:
-                    return d
 
             crawl_strategy_cfg: str = str(wc.get("web_crawl_strategy", "default"))
             include_external_cfg: bool = _as_bool(wc.get("web_crawl_include_external", False), False)
@@ -641,27 +671,7 @@ class WebScrapingService:
             if mode == "ephemeral":
                 stored = await self._store_ephemeral(result, task_id, user_id)
                 if include_extracted_content:
-                    articles = []
-                    errors: list[str] = []
-                    failures: list[dict[str, str]] = []
-                    for article in result.get("articles", []):
-                        if not isinstance(article, dict):
-                            continue
-                        if article.get("extraction_successful") is False or article.get("error"):
-                            _record_extraction_failure(
-                                errors, failures, _classify_extraction_failure(article), article.get("url")
-                            )
-                        else:
-                            articles.append({
-                                key: article[key] for key in ("title", "url", "content") if key in article
-                            })
-                    stored["articles"] = articles
-                    if failures:
-                        stored["extraction_failures"] = failures
-                        if articles:
-                            stored["warnings"] = errors
-                        else:
-                            stored.update(status="error", errors=errors)
+                    _attach_extracted_content(stored, result)
             else:
                 media_save_started = True
                 stored = await self._store_persistent(

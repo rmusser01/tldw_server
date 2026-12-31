@@ -314,8 +314,8 @@ async def _revoke_in_window(
     """
     count = 0
     for row in rows:
-        times = [parse_iso_utc(row.get(column)) for column in ("created_at", changed) if column]
-        if (None in times or max(times) > since) and await revoke(row["id"]):
+        times = (parse_iso_utc(row.get(column)) for column in ("created_at", changed) if column)
+        if any(time is None or time > since for time in times) and await revoke(row["id"]):
             count += 1
     return count
 

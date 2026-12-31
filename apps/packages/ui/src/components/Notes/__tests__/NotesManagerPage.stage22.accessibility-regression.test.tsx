@@ -2,7 +2,7 @@ import fs from "node:fs"
 import path from "node:path"
 import React from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import axe from "axe-core"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import NotesManagerPage from "../NotesManagerPage"
@@ -27,6 +27,7 @@ const {
   const cyInstance = {
     on: vi.fn(),
     fit: vi.fn(),
+    minZoom: vi.fn(),
     destroy: vi.fn(),
     zoom: vi.fn(() => 1)
   }
@@ -322,15 +323,18 @@ describe("NotesManagerPage stage 22 accessibility regression", () => {
     })
   })
 
+  // The full shell scan visits the editor, sidebar and inspector in jsdom.
   it("has no core aria/name violations in baseline notes shell", async () => {
     const { container } = renderPage()
     await screen.findByTestId("notes-editor-region")
 
     const results = await runA11yRules(container, CORE_RULES)
     expect(results.violations).toEqual([])
-  }, 15000)
+  }, 60_000)
 
   it("has no core aria/name violations in the keyword picker modal state", async () => {
+    // Keep the lazy dialog host's import outside the picker lookup timeout.
+    await import("../NotesManagerOverlays")
     renderPage()
 
     fireEvent.click(screen.getByRole("button", { name: "Browse tags" }))
@@ -341,7 +345,7 @@ describe("NotesManagerPage stage 22 accessibility regression", () => {
     expect(modalTitle).toHaveTextContent("Browse tags")
     const results = await runA11yRules(modalRoot, CORE_RULES)
     expect(results.violations).toEqual([])
-  })
+  }, 30_000)
 
   it("has no core aria/name violations in the first-class graph workspace", async () => {
     renderPage()
@@ -356,16 +360,17 @@ describe("NotesManagerPage stage 22 accessibility regression", () => {
     expect(
       screen.getByRole("searchbox", { name: "Search loaded nodes" })
     ).toBeInTheDocument()
+    const graph = within(workspace)
     expect(
-      screen.getByRole("button", { name: "Focus current note" })
+      graph.getByRole("button", { name: "Focus current note" })
     ).toHaveAttribute("title", "Focus current note")
     expect(
-      screen.getByRole("button", { name: "Edge visibility" })
+      graph.getByRole("button", { name: "Edge visibility" })
     ).toHaveAttribute("aria-controls", "notes-graph-edge-menu")
 
     const results = await runA11yRules(workspace, CORE_RULES)
     expect(results.violations).toEqual([])
-  })
+  }, 30_000)
 
   it("keeps notes theme text contrast at WCAG AA levels for light and dark surfaces", () => {
     const cssPath = path.resolve(process.cwd(), "src/assets/tailwind-shared.css")

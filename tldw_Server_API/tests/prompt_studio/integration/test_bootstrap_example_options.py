@@ -1,8 +1,8 @@
 """Verify Bootstrap training data and controls through both Studio worker paths."""
 
 import json
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
 
 import pytest
 from pydantic import ValidationError
@@ -31,16 +31,26 @@ def _run(answer: str) -> dict[str, Any]:
 
 @pytest.mark.unit
 def test_diversity_counts_distinct_answers_and_empty_actual_beats_stale_output() -> None:
-    optimizer = BootstrapOptimizer(MagicMock(), MagicMock())
     first, second = _run("first"), _run("second")
-    assert optimizer._calculate_diversity(first, [first]) == 0
-    assert optimizer._calculate_diversity(second, [first]) > 0
+    assert BootstrapOptimizer._calculate_diversity(first, [first]) == 0
+    assert BootstrapOptimizer._calculate_diversity(second, [first]) > 0
     legacy = {**second, "actual_output": second["actual"]}
     del legacy["actual"]
-    assert optimizer._calculate_diversity(legacy, [second]) == 0
+    assert BootstrapOptimizer._calculate_diversity(legacy, [second]) == 0
     empty = {**legacy, "actual": {}}
-    errors = IterativeRefinementOptimizer(MagicMock(), MagicMock())._analyze_errors([first, legacy, empty])
+    errors = IterativeRefinementOptimizer(SimpleNamespace(client_id="test"), object())._analyze_errors(
+        [first, legacy, empty]
+    )
     assert [error["actual"] for error in errors] == [{"response": "first"}, {"response": "second"}, {}]
+
+    # Guard against scores=None and boolean aggregate_score values in _select_examples.
+    selector = BootstrapOptimizer(SimpleNamespace(client_id="test"), object())
+    runs = [
+        {"success": True, "scores": None, "inputs": {}, "actual": {"response": "none"}},
+        {"success": True, "scores": {"aggregate_score": True}, "inputs": {}, "actual": {"response": "bool"}},
+        _run("valid"),
+    ]
+    assert selector._select_examples(runs, num_examples=5, strategy="best", quality_threshold=0.7) == [runs[2]]
 
 
 @pytest.mark.integration
@@ -191,3 +201,61 @@ async def test_frozen_training_honors_selection_without_touching_held_out_member
     assert {demo["outputs"]["response"] for demo in state["demonstrations"]} == {"same", "different"}
     assert {demo["source_case_id"] for demo in state["demonstrations"]} <= set(training)
     assert set(state["sides"]) == {str(i) for i in before["held_out_ids"]}
+
+
+@pytest.mark.unit
+def test_bootstrap_config_rejects_booleans_and_conflicting_aliases_and_merges_partial_override() -> None:
+    from tldw_Server_API.app.api.v1.endpoints.prompt_studio.prompt_studio_optimization import _full_config
+    from tldw_Server_API.app.api.v1.schemas.prompt_studio_optimization import OptimizationCreate
+    from tldw_Server_API.app.core.Prompt_Management.optimization_model_config import bootstrap_options
+
+    with pytest.raises(ValidationError):
+        BootstrapConfig(max_examples_per_prompt=True)
+    with pytest.raises(ValidationError):
+        BootstrapConfig(quality_threshold=True)
+    with pytest.raises(ValueError, match="conflict"):
+        bootstrap_options({"num_samples": 20, "bootstrap_samples": 99})
+
+    payload = OptimizationCreate(
+        project_id=1,
+        initial_prompt_id=2,
+        name="Merge partial override",
+        optimization_config=OptimizationConfig(
+            optimizer_type="bootstrap",
+            target_metric="accuracy",
+            strategy_params={"selection_strategy": "best"},
+        ),
+        bootstrap_config=BootstrapConfig(num_samples=15),
+    )
+    merged = _full_config(payload)
+    assert merged["bootstrap_config"]["selection_method"] == "best"
+    assert merged["bootstrap_config"]["num_samples"] == 15
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_legacy_bootstrap_samples_fallback_and_holdout_random_replay(
+    prompt_studio_dual_backend_db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, db = prompt_studio_dual_backend_db
+    baseline, cases = _seed_prompt_and_tests(db, n_tests=12)
+    config = {"optimizer_type": "bootstrap", "model_config": {"provider": "ollama", "model": "test"}}
+    run_id = db.create_optimization(
+        project_id=db.get_prompt(baseline)["project_id"],
+        name="Legacy samples fallback",
+        initial_prompt_id=baseline,
+        optimizer_type="bootstrap",
+        optimization_config=config,
+        bootstrap_samples=10,
+    )["id"]
+    db.update_optimization(run_id, {"test_case_ids": cases})
+    seen_ids: list[int] = []
+
+    async def evaluate(_self, *, test_case_id, **kwargs):
+        seen_ids.append(test_case_id)
+        return _run(f"ans-{test_case_id}")
+
+    monkeypatch.setattr(StudioRunner, "run_single_test", evaluate)
+    await JobProcessor(db).process_optimization_job({"optimization_config": config}, run_id)
+    assert seen_ids[:10] == cases[:10]
+    assert all(cid in cases[:10] for cid in seen_ids)

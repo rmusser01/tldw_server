@@ -29,6 +29,9 @@ from loguru import logger
 from tldw_Server_API.app.core.Audit.storage_mode import resolve_audit_storage_mode
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.AuthNZ.repos.admin_retention_preview_counts import (
+    count_retention_window,
+)
 from tldw_Server_API.app.core.AuthNZ.retention_policies import (
     RETENTION_POLICIES,
     apply_retention_overrides,
@@ -37,9 +40,6 @@ from tldw_Server_API.app.core.AuthNZ.retention_policies import (
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 from tldw_Server_API.app.core.config import load_comprehensive_config
 from tldw_Server_API.app.core.config import settings as app_settings
-from tldw_Server_API.app.core.DB_Management.admin_retention_preview_counts import (
-    count_retention_window,
-)
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.content_backend import load_content_db_settings
 from tldw_Server_API.app.core.DB_Management.DB_Backups import (

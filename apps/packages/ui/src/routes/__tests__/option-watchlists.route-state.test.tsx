@@ -286,4 +286,12 @@ describe("option-watchlists keeps the URL in step with the page", () => {
     await waitFor(() => expect(routeStateMocks.stateRef.current.activeTab).toBe("runs"))
     expect(location.current).toBe("/watchlists?watchlist=7&tab=activity&run_id=55")
   })
+
+  it("drops stale watchlist param when switching to the All watchlists tab", async () => {
+    const { location } = renderLive(["/watchlists?watchlist=7&tab=feeds"])
+    await waitFor(() => expect(routeStateMocks.stateRef.current.selectedWatchlistId).toBe(7))
+
+    act(() => routeStateMocks.setActiveTab("all"))
+    await waitFor(() => expect(location.current).toBe("/watchlists?tab=all"))
+  })
 })

@@ -3,11 +3,13 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 from loguru import logger
 
+import tldw_Server_API.app.core.feature_flags as _feature_flags
 from tldw_Server_API.app.api.v1.API_Deps.personalization_deps import (
     UsageEventLogger,
     get_personalization_db_for_user,
@@ -33,7 +35,6 @@ from tldw_Server_API.app.api.v1.utils.pagination import (
     build_page_pagination_meta,
 )
 from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB, SemanticMemory
-import tldw_Server_API.app.core.feature_flags as _feature_flags
 
 router = APIRouter()
 
@@ -48,6 +49,18 @@ def _memory_pagination(*, total: int, page: int, size: int) -> PagePaginationMet
     )
 
 
+def _proactive_types(value: object) -> list[str] | None:
+    """Treat missing or malformed legacy preferences as unset."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (ValueError, RecursionError):
+            return None
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return value
+    return None
+
+
 def _profile_from_dict(prof_dict: dict, db: PersonalizationDB, user_id: str) -> PersonalizationProfile:
     """Build a PersonalizationProfile from a DB profile dict, using DB values."""
     raw_updated = prof_dict.get("updated_at")
@@ -58,17 +71,20 @@ def _profile_from_dict(prof_dict: dict, db: PersonalizationDB, user_id: str) -> 
     else:
         logger.warning("Profile updated_at missing or unparseable")
         updated_at = datetime.now(timezone.utc)
+    quiet_hours = {
+        key: value for key in ("start", "end") if isinstance(value := prof_dict.get(f"quiet_hours_{key}"), str)
+    }
     return PersonalizationProfile(
         enabled=bool(prof_dict.get("enabled")),
         alpha=float(prof_dict.get("alpha", 0.2)),
         beta=float(prof_dict.get("beta", 0.6)),
         gamma=float(prof_dict.get("gamma", 0.2)),
         recency_half_life_days=int(prof_dict.get("recency_half_life_days", 14)),
-        topic_count=db.topic_counts(user_id),
-        memory_count=db.memory_counts(user_id),
-        session_count=db.session_count(user_id),
+        **db.profile_counts(user_id),
         proactive_enabled=bool(prof_dict.get("proactive_enabled", 1)),
         proactive_frequency=str(prof_dict.get("proactive_frequency", "normal")),
+        proactive_types=_proactive_types(prof_dict.get("proactive_types")),
+        quiet_hours=quiet_hours or None,
         response_style=str(prof_dict.get("response_style", "balanced")),
         preferred_format=str(prof_dict.get("preferred_format", "auto")),
         companion_reflections_enabled=bool(prof_dict.get("companion_reflections_enabled", 1)),
@@ -79,7 +95,7 @@ def _profile_from_dict(prof_dict: dict, db: PersonalizationDB, user_id: str) -> 
 
 
 @router.post("/opt-in", response_model=PersonalizationProfile, tags=["personalization"], status_code=status.HTTP_200_OK)
-async def personalization_opt_in(
+def personalization_opt_in(
     payload: OptInRequest = Body(...),
     db: PersonalizationDB = Depends(get_personalization_db_for_user),
     log: UsageEventLogger = Depends(get_usage_event_logger),
@@ -99,7 +115,7 @@ async def personalization_opt_in(
 
 
 @router.post("/purge", response_model=PurgeResponse, tags=["personalization"], status_code=status.HTTP_200_OK)
-async def personalization_purge(
+def personalization_purge(
     db: PersonalizationDB = Depends(get_personalization_db_for_user),
     log: UsageEventLogger = Depends(get_usage_event_logger),
 ) -> PurgeResponse:
@@ -108,7 +124,16 @@ async def personalization_purge(
         raise HTTPException(status_code=404, detail="Personalization disabled")
     logger.info("Personalization purge called")
     try:
+        from tldw_Server_API.app.core.Personalization.companion_lifecycle import purge_companion_scope
+
+        reflection_purge = purge_companion_scope(user_id=log.user_id, scope="reflections", personalization_db=db)
         counts = db.purge_user(log.user_id)
+        purged_reflections = int(reflection_purge.get("deleted_counts", {}).get("reflections", 0) or 0)
+        purged_notifications = int(reflection_purge.get("deleted_counts", {}).get("notifications", 0) or 0)
+        if purged_reflections:
+            counts["companion_activity_events"] = int(counts.get("companion_activity_events", 0) or 0) + purged_reflections
+        if purged_notifications:
+            counts["companion_reflection_notifications"] = purged_notifications
         return PurgeResponse(
             status="ok",
             deleted_counts=counts,
@@ -121,7 +146,7 @@ async def personalization_purge(
 
 
 @router.get("/profile", response_model=PersonalizationProfile, tags=["personalization"], status_code=status.HTTP_200_OK)
-async def personalization_profile(
+def personalization_profile(
     db: PersonalizationDB = Depends(get_personalization_db_for_user),
     log: UsageEventLogger = Depends(get_usage_event_logger),
 ) -> PersonalizationProfile:
@@ -134,8 +159,10 @@ async def personalization_profile(
     return out
 
 
-@router.post("/preferences", response_model=PersonalizationProfile, tags=["personalization"], status_code=status.HTTP_200_OK)
-async def personalization_preferences(
+@router.post(
+    "/preferences", response_model=PersonalizationProfile, tags=["personalization"], status_code=status.HTTP_200_OK
+)
+def personalization_preferences(
     update: PreferencesUpdate,
     db: PersonalizationDB = Depends(get_personalization_db_for_user),
     log: UsageEventLogger = Depends(get_usage_event_logger),
@@ -154,7 +181,6 @@ async def personalization_preferences(
                 fields["quiet_hours_end"] = qh["end"]
     # Map proactive_types list to JSON string
     if "proactive_types" in fields:
-        import json
         fields["proactive_types"] = json.dumps(fields["proactive_types"])
     # Map bool flags to int for SQLite storage
     for flag in (

@@ -92,7 +92,7 @@ def _is_partial(call: ast.Call) -> bool:
 
 
 def _params(func: ast.AST) -> set[str]:
-    args = func.args  # type: ignore[attr-defined]
+    args = func.args  # type: ignore[attr-defined]  # The visitor only passes function definitions.
     return {a.arg for a in [*args.posonlyargs, *args.args, *args.kwonlyargs]}
 
 
@@ -134,11 +134,11 @@ def unsurfaced_gateway_references(tree: ast.Module) -> int:
             params = params | _params(node)
         is_name = isinstance(node, ast.Name) and node.id in names
         is_attr = isinstance(node, ast.Attribute) and node.attr in names
-        is_ref = (is_name or is_attr) and isinstance(node.ctx, ast.Load)  # type: ignore[attr-defined]
+        is_ref = (is_name or is_attr) and isinstance(node.ctx, ast.Load)  # type: ignore[attr-defined]  # The flags narrow the node to a name or attribute.
         if is_ref:
             count += counts(node, parent, params)
         for child in ast.iter_child_nodes(node):
-            if is_ref and is_attr and child is node.value:  # type: ignore[attr-defined]
+            if is_ref and is_attr and child is node.value:  # type: ignore[attr-defined]  # The attribute flag identifies an Attribute node.
                 continue  # ``cs`` in ``cs.perform_chat_api_call`` is not a reference
             visit(child, node, params)
 
