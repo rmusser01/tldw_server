@@ -11,8 +11,8 @@ from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
     NotesTitleSettingsUpdate,
 )
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+from tldw_Server_API.app.core.AuthNZ.repos import admin_settings_repository
 from tldw_Server_API.app.core.config import settings as app_settings
-from tldw_Server_API.app.core.DB_Management import admin_settings_repository
 
 
 async def get_cleanup_settings() -> dict[str, Any]:

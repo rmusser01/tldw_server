@@ -105,6 +105,7 @@ async def validate_request_payload(
     total_image_parts = 0
     for msg_idx, msg_model in enumerate(request_data.messages):
         if isinstance(msg_model.content, list):
+            text_length = 0
             for part_idx, part in enumerate(msg_model.content):
                 part_type = getattr(part, 'type', None)
                 if part_type is None and isinstance(part, dict):
@@ -121,8 +122,10 @@ async def validate_request_payload(
                                 return False, f"Image at index {part_idx} in message {msg_idx} too large ({error})."
                 elif part_type == 'text':
                     text_content = part.get("text") if isinstance(part, dict) else getattr(part, 'text', None)
-                    if isinstance(text_content, str) and len(text_content) > max_text_length:
-                        return False, f"Text part at index {part_idx} in message {msg_idx} too long."
+                    if isinstance(text_content, str):
+                        text_length += len(text_content)
+                        if text_length > max_text_length:
+                            return False, f"Message at index {msg_idx} text too long."
         elif isinstance(msg_model.content, str) and len(msg_model.content) > max_text_length:
             return False, f"Message at index {msg_idx} text too long."
 

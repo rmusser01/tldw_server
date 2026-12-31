@@ -283,11 +283,11 @@ class EmbeddingsRetrievalRecipe(RecipeDefinition):
         candidate_results: list[dict[str, Any]],
         k: int = 10,
     ) -> dict[str, Any]:
-        candidate_summaries = [
+        summaries = [
             self._summarize_candidate(candidate_result, k=k)
             for candidate_result in candidate_results
         ]
-        candidate_summaries = [summary for summary in candidate_summaries if summary is not None]
+        candidate_summaries = [summary for summary in summaries if summary is not None]
 
         judged = [summary for summary in candidate_summaries if summary["quality_score"] is not None]
         best_overall = self._pick_best_overall(judged)

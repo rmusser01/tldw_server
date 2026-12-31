@@ -16,7 +16,7 @@ def test_persona_alias_resolves_before_removal_and_emits_headers(monkeypatch):
     req = SimpleNamespace(character_id=None, persona_id="123")
     monkeypatch.setattr(completion_persona, "_persona_alias_today", lambda: date(2026, 2, 9))
 
-    alias_used = completion_persona._resolve_character_id_from_persona_alias(req)  # type: ignore[arg-type]
+    alias_used = completion_persona._resolve_character_id_from_persona_alias(req)
     headers = completion_persona._build_persona_alias_deprecation_headers(alias_used)
 
     assert alias_used is True
@@ -31,7 +31,7 @@ def test_persona_alias_rejected_on_or_after_removal_date(monkeypatch):
     monkeypatch.setattr(completion_persona, "_persona_alias_today", lambda: date(2026, 7, 1))
 
     with pytest.raises(HTTPException) as excinfo:
-        completion_persona._resolve_character_id_from_persona_alias(req)  # type: ignore[arg-type]
+        completion_persona._resolve_character_id_from_persona_alias(req)
 
     assert excinfo.value.status_code == 400
     assert "removed on 2026-07-01" in str(excinfo.value.detail)

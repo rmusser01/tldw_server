@@ -53,10 +53,44 @@ Tunable env vars:
 ```bash
 # Base compose + sidecar workers
 docker compose -f Dockerfiles/docker-compose.yml -f Dockerfiles/docker-compose.workers.yml up -d --build
-
-# Postgres variant
-docker compose -f Dockerfiles/docker-compose.postgres.yml -f Dockerfiles/docker-compose.workers.yml up -d --build
 ```
+
+For PostgreSQL, use the same command with `DATABASE_URL` and `JOBS_DB_URL` set to the appropriate PostgreSQL DSNs.
+The base file supplies the `app`, `postgres` and `redis` services and shared volumes.
+
+### Audio transcription
+
+By default, `worker-audio` takes every audio pipeline stage from `default`, including
+`audio_transcribe`. No GPU worker or queue override is required. To check a job,
+look for one completed `audio_transcribe` followed by `audio_store` on `default`.
+The final Jobs result holds the transcript in `result.payload.text`. When submitting
+`local_path`, choose a permitted directory mounted at the same path in the API
+and worker containers. Their default `/tmp` directories are separate.
+
+To dedicate one NVIDIA GPU to transcription, first configure a compatible container
+runtime, speech backend and model. The overlay reserves a device. The selected
+backend controls whether inference uses it. Set `AUDIO_JOBS_SHARED_DIR` to the
+absolute path of a private directory on the Docker host, writable by the image's
+UID 10001. Create it before startup and allow space for downloads and converted WAVs.
+
+```bash
+export AUDIO_JOBS_SHARED_DIR=/srv/tldw/audio-jobs
+docker compose -f Dockerfiles/docker-compose.yml -f Dockerfiles/docker-compose.workers.yml \
+  -f Dockerfiles/docker-compose.workers.audio-gpu.yml up -d --build
+```
+
+The extra file sets `AUDIO_JOBS_GPU_TRANSCRIBE=true` on `worker-audio` and starts
+`worker-audio-transcribe` against the same Jobs database. Only `audio_transcribe`
+moves to `transcribe`. The dedicated worker sends subsequent stages back to
+`default`. The API and both workers see the same directory at `/tmp/audio-jobs`.
+URL jobs use it automatically. For local files, use a permitted absolute
+`local_path` visible at the same location in all three containers.
+
+Drain active jobs before switching modes or cleaning up scratch files. If the
+dedicated worker stops, restore it to process pending `transcribe` jobs. To return
+to CPU mode after draining, stop and remove `worker-audio-transcribe` with the
+three-file configuration, then run the base and workers command without the GPU file. For standalone deployments, see the
+[Audio Jobs API](../API-related/Audio_Jobs_API.md#gpu-worker-stub).
 
 ## Option C: systemd (Linux)
 

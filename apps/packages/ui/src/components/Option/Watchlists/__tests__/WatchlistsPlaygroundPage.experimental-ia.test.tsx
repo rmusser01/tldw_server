@@ -405,6 +405,28 @@ describe("WatchlistsPlaygroundPage 5-tab cadence IA", () => {
     expect(mocks.openSourceFormMock).toHaveBeenCalledTimes(1)
   })
 
+  it("guards N and numeric tab shortcuts when no watchlist is selected", async () => {
+    mocks.state.selectedWatchlistId = null
+    mocks.state.activeTab = "overview"
+    mocks.fetchWatchlistsMock.mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      size: 50,
+      has_more: false
+    })
+
+    render(<WatchlistsPlaygroundPage />)
+
+    fireEvent.keyDown(document, { key: "2" })
+    expect(mocks.state.setActiveTab).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(document, { key: "n" })
+    expect(mocks.openSourceFormMock).not.toHaveBeenCalled()
+    expect(mocks.openJobFormMock).not.toHaveBeenCalled()
+    expect(await screen.findByRole("dialog")).toBeInTheDocument()
+  })
+
   it("resets desktop activeTab from settings back to the prior tab when closing the settings drawer", async () => {
     mocks.state.activeTab = "overview"
     const view = render(<WatchlistsPlaygroundPage />)

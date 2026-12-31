@@ -148,3 +148,35 @@ async def test_empty_batch_and_child_cancellation_remain_distinct(monkeypatch):
     monkeypatch.setattr(pipeline, "process_claim", AsyncMock(side_effect=asyncio.CancelledError))
     with pytest.raises(asyncio.CancelledError):
         await pipeline.process_batch(claims=[claims_engine.Claim(id="1", text="Test.")], query="topic", documents=[])
+
+
+def test_null_settings_fall_back_and_blank_env_clears_force_claim_types(monkeypatch):
+    from tldw_Server_API.app.core.config_sections.claims import load_fva_settings
+
+    for key in _SETTINGS:
+        monkeypatch.delenv(key, raising=False)
+    resolved = load_fva_settings(
+        {"FVA_TIMEOUT_SECONDS": None, "FVA_FORCE_CLAIM_TYPES": "general, statistic"},
+        {"fva_timeout_seconds": "19"},
+    )
+    assert resolved["falsification_timeout_seconds"] == 19.0
+    assert resolved["force_falsification_claim_types"] == ["general", "statistic"]
+
+    monkeypatch.setenv("FVA_FORCE_CLAIM_TYPES", "")
+    cleared = load_fva_settings({"FVA_FORCE_CLAIM_TYPES": "general, statistic"}, {})
+    assert cleared["force_falsification_claim_types"] == []
+
+
+@pytest.mark.asyncio
+async def test_explicit_null_force_claim_types_preserves_deployment_default(fva_requests):
+    client, observed, _, _ = fva_requests
+    response = await client.post(
+        _URL,
+        json={
+            "query": "topic",
+            "claims": [{"text": "Repeated claim."}],
+            "fva_config": {"force_claim_types": None},
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert observed[-1].force_falsification_claim_types == ["general", "statistic"]

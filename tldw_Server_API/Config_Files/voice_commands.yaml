@@ -4,7 +4,9 @@
 # Each command has:
 #   - id: Unique identifier
 #   - name: Human-readable name
-#   - phrases: List of trigger phrases (matched as prefixes)
+#   - phrases: Literal triggers match whole-word prefixes. Templates such as
+#     "send {message} to {person}" match the full utterance. Repeated slot names
+#     require the same words (ignoring case) and retain the first spoken spelling.
 #   - action_type: One of mcp_tool, workflow, custom, llm_chat
 #   - action_config: Configuration for the action
 #   - priority: Higher = matched first when multiple commands match (default: 0)

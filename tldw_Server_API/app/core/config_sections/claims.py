@@ -25,10 +25,15 @@ class FVASettings(TypedDict):
 
 def load_fva_settings(settings: Mapping[str, object], section: Mapping[str, str]) -> FVASettings:
     """Resolve the environment, loaded settings and config file in descending priority."""
-    def value(key: str, default: str) -> str:
+    def value(key: str, default: str, *, blank_env: bool = False) -> str:
         """Honor environment overrides, then loaded settings and the Claims section."""
-        configured = settings.get(key, section.get(key.lower(), default))
-        return resolve((key,), default=str(configured)).value or default
+        configured = settings.get(key)
+        if configured is None:
+            configured = section.get(key.lower(), default)
+        resolved = resolve((key,), default=str(configured), blank_env=blank_env).value
+        if resolved is None:
+            return default
+        return resolved if blank_env else (resolved or default)
 
     return {
         "enabled": is_truthy(value("FVA_ENABLED", "true")),
@@ -39,6 +44,6 @@ def load_fva_settings(settings: Mapping[str, object], section: Mapping[str, str]
         "max_budget_ratio_for_fva": float(value("FVA_MAX_BUDGET_RATIO", "0.3")),
         "min_confidence_for_skip": float(value("FVA_MIN_CONFIDENCE_FOR_SKIP", "0.9")),
         "force_falsification_claim_types": [
-            t.strip() for t in value("FVA_FORCE_CLAIM_TYPES", "").split(",") if t.strip()
+            t.strip() for t in value("FVA_FORCE_CLAIM_TYPES", "", blank_env=True).split(",") if t.strip()
         ],
     }

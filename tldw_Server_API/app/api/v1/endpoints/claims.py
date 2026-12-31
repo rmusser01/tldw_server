@@ -5,6 +5,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
+import tldw_Server_API.app.api.v1.API_Deps.jobs_admin_deps as _jobs_admin_deps
+import tldw_Server_API.app.core.Claims_Extraction.claims_rebuild_service as _claims_rebuild_service
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     AdminPrincipal,
     RequirePermission,
@@ -55,8 +57,6 @@ from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.Claims_Extraction import claims_service
 from tldw_Server_API.app.core.Jobs.operations.contracts import AdmissionRejectionReason
 from tldw_Server_API.app.core.Utils.fastapi_routes import iter_served_routes
-import tldw_Server_API.app.api.v1.API_Deps.jobs_admin_deps as _jobs_admin_deps
-import tldw_Server_API.app.core.Claims_Extraction.claims_rebuild_service as _claims_rebuild_service
 
 router = APIRouter(prefix="/claims", tags=["claims"])
 

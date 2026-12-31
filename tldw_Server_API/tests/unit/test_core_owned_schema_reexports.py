@@ -45,7 +45,7 @@ CORE_OWNED: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("study_packs", "StudyPacks.study_pack_schemas", ("StudyPackCreateJobRequest", "StudyPackSourceSelection", "StudyPackSourceType")),
     ("document_upload_processing", "Ingestion_Media_Processing.document_upload_processing", ("DocumentModeCapability", "DocumentProcessingMode", "DocumentProcessingStatus", "DocumentUploadPreflightFile", "DocumentUploadPreflightItem")),
     ("media_request_models", "Ingestion_Media_Processing.media_request_models", ("AddMediaForm", "AudioVideoOptions", "AutoChunkingGoal", "ChunkMethod", "ChunkingMode", "ChunkingOptions", "MediaType", "OcrMode", "PdfEngine", "PdfOptions")),
-    ("claims_schemas", "Claims_Extraction.claims_schemas", ("FVAAdjudicationResult", "FVAClaimResult", "FVAEvidenceItem")),
+    ("claims_schemas", "Claims_Extraction.claims_schemas", ("FVAAdjudicationResult", "FVAClaimFailure", "FVAClaimResult", "FVAEvidenceItem")),
     ("audiobook_schemas", "Audiobooks.audiobook_schemas", ("AlignmentEngine", "AlignmentPayload", "AlignmentWord", "ChapterPreview", "SubtitleFormat", "SubtitleMode", "SubtitleVariant")),
     ("llamacpp_admin_schemas", "Local_LLM.llamacpp_admin_schemas", ("LlamaCppAcquisitionJobListResponse", "LlamaCppAcquisitionJobResponse", "LlamaCppAsset", "LlamaCppAssetDownloadRequest", "LlamaCppAssetImportPreviewResponse", "LlamaCppAssetMetadata", "LlamaCppAssetsResponse", "LlamaCppInventoryItem", "LlamaCppInventoryResponse", "LlamaCppModelMetadata")),
     ("buddies", "Buddy.buddy_schemas", ("BuddyCreate", "BuddyModel", "BuddyName", "PersonaPackSource", "ResourceId", "StarterSource")),

@@ -416,6 +416,8 @@ class AudioConverter:
             written = 0
             try:
                 async with asyncio.timeout(timeout), _audio_process(cmd, capture_stderr=False) as process:
+                    if process.stdout is None:
+                        raise AudioConversionError("pcm_conversion_failed")
                     while chunk := await process.stdout.read(64 * 1024):
                         if written + len(chunk) > max_output_bytes:
                             raise AudioConversionLimitError("pcm_output_limit")

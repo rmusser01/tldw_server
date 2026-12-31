@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from pathlib import Path
 from typing import Any
 
 from loguru import logger
@@ -563,6 +564,7 @@ class MediaDatabase:
     """Canonical package-native Media DB runtime class."""
 
     client_id: str
+    db_path: Path
     db_path_str: str
     backend_type: BackendType
     backend: DatabaseBackend

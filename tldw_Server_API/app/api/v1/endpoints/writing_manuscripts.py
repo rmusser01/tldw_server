@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from typing import Any, Literal, NoReturn
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
@@ -2633,7 +2634,7 @@ def _validate_analysis_overrides(
     return provider_key, normalized_model
 
 
-_ANALYSIS_ERROR_RESPONSES = {
+_ANALYSIS_ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
     409: {"description": "The manuscript input changed during generation. Retry against the current manuscript."},
     502: {"description": "The provider returned an invalid structured analysis."},
     503: {"description": "The analysis service is unavailable."},
@@ -2641,7 +2642,7 @@ _ANALYSIS_ERROR_RESPONSES = {
 
 
 async def _analyze_manuscript(
-    scope_type: str, scope_id: str, analysis_types: list[str], payload: ManuscriptAnalysisRequest,
+    scope_type: str, scope_id: str, analysis_types: Sequence[str], payload: ManuscriptAnalysisRequest,
     db: CharactersRAGDB, rate_limiter: RateLimiter, current_user: User,
 ) -> list[ManuscriptAnalysisResponse]:
     from tldw_Server_API.app.core.Writing.manuscript_analysis import (

@@ -38,6 +38,16 @@ def stores(request, monkeypatch, tmp_path):
         backend.get_pool().close_all()
 
 
+@pytest.fixture
+def audiobooks(stores, monkeypatch):
+    """Use the worker's job manager when checking API views of the same job."""
+    from tldw_Server_API.app.api.v1.endpoints.audio import audiobooks as endpoint
+
+    jm, _db = stores
+    monkeypatch.setattr(endpoint, "_get_job_manager", lambda: jm)
+    return endpoint
+
+
 def submit(jm, text="Hello.", source=None, **options):
     return jm.create_job(
         domain=worker.DOMAIN, queue="default", job_type=worker.JOB_TYPE,
@@ -76,7 +86,7 @@ async def test_poll_continues_after_invalid_source(stores, monkeypatch, content)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("failure", "state"), [("validation", "failed"), ("provider", "queued"), ("setup", "queued")])
-async def test_job_failure_releases_one_slot(stores, monkeypatch, failure, state):
+async def test_job_failure_releases_one_slot(stores, audiobooks, monkeypatch, failure, state):
     jm, db = stores
     job_id = submit(jm)
     if failure == "setup":
@@ -93,9 +103,6 @@ async def test_job_failure_releases_one_slot(stores, monkeypatch, failure, state
         assert "private-provider-diagnostic" not in str(row)
         assert "TTSProviderUnavailableError" in str(row.get("last_error"))
     worker.finish_job.assert_awaited_once_with(1)
-    from tldw_Server_API.app.api.v1.endpoints.audio import audiobooks
-
-    monkeypatch.setattr(audiobooks, "_get_job_manager", lambda: jm)
     assert all(audiobooks._project_row_to_info(project).status == state for project in db.list_audiobook_projects())
 
 
@@ -119,7 +126,7 @@ async def test_slow_tts_renews_the_live_lease(stores, monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("interruption", ["release", "cancel", "before_ack"])
-async def test_replay_preserves_chapter_audio_and_publication(stores, monkeypatch, interruption):
+async def test_replay_preserves_chapter_audio_and_publication(stores, audiobooks, monkeypatch, interruption):
     jm, db = stores
     job_id = submit(jm, "[[chapter:id=one]]\nFirst.\n[[chapter:id=two]]\nSecond.")
     job = acquire(jm)
@@ -146,9 +153,6 @@ async def test_replay_preserves_chapter_audio_and_publication(stores, monkeypatc
     assert db.list_output_artifacts(job_id=job_id)[1] == count
     if interruption == "cancel":
         assert jm.get_job(job_id)["status"] != "completed"
-        from tldw_Server_API.app.api.v1.endpoints.audio import audiobooks
-
-        monkeypatch.setattr(audiobooks, "_get_job_manager", lambda: jm)
         assert audiobooks._project_row_to_info(db.list_audiobook_projects()[0]).status == "cancelled"
         return
     monkeypatch.setattr(worker, "_generate_tts_audio", generate)
@@ -340,12 +344,10 @@ async def test_replay_honors_output_retirement(stores, monkeypatch, removal):
 
 
 @pytest.mark.asyncio
-async def test_old_api_project_with_only_a_chapter_is_reused(stores, monkeypatch):
-    from tldw_Server_API.app.api.v1.endpoints.audio import audiobooks
+async def test_old_api_project_with_only_a_chapter_is_reused(stores, audiobooks, monkeypatch):
     from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 
     jm, db = stores
-    monkeypatch.setattr(audiobooks, "_get_job_manager", lambda: jm)
     request = audiobooks.AudiobookJobRequest(project_title="Book",
         source={"input_type": "txt", "raw_text": "First chapter."},
         output={"formats": ["mp3"], "merge": False, "per_chapter": True}, chapters=[{"chapter_id": "ch_001", "include": True}], tts_model="kitten-tts",
@@ -364,9 +366,7 @@ async def test_old_api_project_with_only_a_chapter_is_reused(stores, monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_status_storage_failure_after_ack_cleans_stages(stores, monkeypatch):
-    from tldw_Server_API.app.api.v1.endpoints.audio import audiobooks
-
+async def test_status_storage_failure_after_ack_cleans_stages(stores, audiobooks, monkeypatch):
     jm, db = stores
     job_id = submit(jm)
     lease = acquire(jm)
@@ -382,7 +382,6 @@ async def test_status_storage_failure_after_ack_cleans_stages(stores, monkeypatc
 
     monkeypatch.setattr(db, "update_audiobook_project_status", fail_completed)
     monkeypatch.setattr(jm, "fail_job", unexpected_failure)
-    monkeypatch.setattr(audiobooks, "_get_job_manager", lambda: jm)
     monkeypatch.setattr(worker, "_generate_tts_audio", AsyncMock(return_value=(b"audio", None, {})))
     await worker.process_audiobook_job(lease, job_manager=jm, worker_id="one")
     assert jm.get_job(job_id)["status"] == "completed"
@@ -528,9 +527,7 @@ async def test_orphaned_legacy_output_is_adopted_without_overwriting(stores, mon
 
 
 @pytest.mark.asyncio
-async def test_lost_jobs_commit_reply_cleans_checkpoint_and_shows_terminal_status(stores, monkeypatch):
-    from tldw_Server_API.app.api.v1.endpoints.audio import audiobooks
-
+async def test_lost_jobs_commit_reply_cleans_checkpoint_and_shows_terminal_status(stores, audiobooks, monkeypatch):
     jm, db = stores
     job_id = submit(jm)
     lease = acquire(jm)
@@ -541,7 +538,6 @@ async def test_lost_jobs_commit_reply_cleans_checkpoint_and_shows_terminal_statu
         raise OSError("lost Jobs acknowledgement")
 
     monkeypatch.setattr(jm, "complete_job", lose_reply)
-    monkeypatch.setattr(audiobooks, "_get_job_manager", lambda: jm)
     monkeypatch.setattr(worker, "_generate_tts_audio", AsyncMock(return_value=(b"audio", None, {})))
     await worker.process_audiobook_job(lease, job_manager=jm, worker_id="one")
     [project] = db.list_audiobook_projects()
