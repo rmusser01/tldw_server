@@ -294,7 +294,7 @@ def test_sync_semantic_advance_rolls_back_with_the_note(db: CharactersRAGDB) -> 
     revision = store.get_configuration(DATASET_ID).semantic_index_revision
 
     with pytest.raises(RuntimeError, match="abort sync"):
-        with db.transaction() as conn:
+        with db._keyword_publication() as conn:
             _sync_revision(db, 2, conn=conn)
             manifest = store.load_indexed_note_manifest(
                 dataset_id=DATASET_ID, generation_id=generation_id, note_id=NOTE_ID, tx=conn
