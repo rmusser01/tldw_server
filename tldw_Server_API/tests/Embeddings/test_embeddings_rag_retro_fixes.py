@@ -139,31 +139,26 @@ async def test_hyde_vector_merge_preserves_gt_one_and_negative_inner_product_sco
 ) -> None:
     from tldw_Server_API.app.core.RAG.rag_service.database_retrievers import MediaDBRetriever
 
-    class _FakeAdapter:
-        _initialized = True
-
-        async def search(
-            self,
-            collection_name: str,
-            query_vector: list[float],
-            k: int = 10,
-            filter: dict[str, Any] | None = None,
-            include_metadata: bool = True,
-        ):
-            if filter and filter.get("kind") == "hyde_q":
-                return [
-                    SimpleNamespace(id="m1_c0", content="high", metadata={"media_id": "1"}, score=2.6),
-                    SimpleNamespace(id="m3_c0", content="neg_hyde", metadata={"media_id": "3"}, score=-0.3),
-                ]
+    async def _search(
+        collection_name: str,
+        query_vector: list[float],
+        k: int = 10,
+        filter: dict[str, Any] | None = None,
+        include_metadata: bool = True,
+    ):
+        if filter and filter.get("kind") == "hyde_q":
             return [
-                SimpleNamespace(id="m1_c0", content="high", metadata={"media_id": "1"}, score=2.4),
-                SimpleNamespace(id="m2_c0", content="neg", metadata={"media_id": "2"}, score=-0.4),
+                SimpleNamespace(id="m1_c0", content="high", metadata={"media_id": "1"}, score=2.6),
+                SimpleNamespace(id="m3_c0", content="neg_hyde", metadata={"media_id": "3"}, score=-0.3),
             ]
+        return [
+            SimpleNamespace(id="m1_c0", content="high", metadata={"media_id": "1"}, score=2.4),
+            SimpleNamespace(id="m2_c0", content="neg", metadata={"media_id": "2"}, score=-0.4),
+        ]
 
     retriever = MediaDBRetriever.__new__(MediaDBRetriever)
     retriever.user_id = "1"
     retriever.media_db = None
-    retriever.vector_store = _FakeAdapter()
     retriever.config = SimpleNamespace(
         query_vector=[1.0, 0.0],
         max_results=5,
@@ -171,6 +166,7 @@ async def test_hyde_vector_merge_preserves_gt_one_and_negative_inner_product_sco
         include_metadata=True,
         min_score=None,
     )
+    retriever.vector_store = SimpleNamespace(_initialized=True, search=_search)
 
     fake_settings = {
         "HYDE_ENABLED": True,

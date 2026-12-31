@@ -29,6 +29,7 @@ Wave 5 high-priority rollup consolidating three conflicting ARMED retroactive fi
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Code review follow-up: removed direct os.getenv from startup_evaluations_warmup.py (delegate to load_content_db_settings), extracted _execute_and_validate_generation_call from VNPlayService.execute_script_generation_call and reloaded generation/request/revision under lock in regenerate/activate, patched benchmark_registry/benchmark_loaders directly in test_evals_benchmarks_retro_fixes.py, added test_embeddings_rag_retro_fixes.py to full_suite_shards.yml and cleared its TQT stub_injection flag, added pytestmark=unit + Iterator annotation in test_vn_play_retro_regressions.py, and handled None/dict donor metadata symmetrically in Evaluations_DB.claim_reusable_abtest_arm. Verified: 23 passed, shard coverage OK, guard=0, ruff=33/0, TQT=None, 0 PR-touched AST ratchet hits.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

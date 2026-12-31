@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 
@@ -26,8 +27,11 @@ from tldw_Server_API.app.core.VN_Play.service import (
 )
 
 
+pytestmark = pytest.mark.unit
+
+
 @pytest.fixture
-def chacha_db() -> CharactersRAGDB:
+def chacha_db() -> Iterator[CharactersRAGDB]:
     db = CharactersRAGDB(":memory:", client_id="vn-retro-regressions")
     try:
         yield db

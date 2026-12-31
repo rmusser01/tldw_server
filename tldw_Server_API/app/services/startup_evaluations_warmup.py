@@ -4,16 +4,11 @@ Startup Evaluations lazy-manager warmup extracted from the application lifespan.
 
 from __future__ import annotations
 
-import os
+from configparser import ConfigParser
 from typing import Any, Callable
 
 
 def _uses_postgres_content_backend() -> bool:
-    backend = (os.getenv("TLDW_CONTENT_DB_BACKEND") or "").strip().lower()
-    if backend in {"postgres", "postgresql"}:
-        return True
-    if backend in {"sqlite", "sqlite3"}:
-        return False
     try:
         from tldw_Server_API.app.core.config import load_comprehensive_config
         from tldw_Server_API.app.core.DB_Management.content_backend import (
@@ -22,11 +17,12 @@ def _uses_postgres_content_backend() -> bool:
         )
 
         cfg = load_comprehensive_config()
-        if cfg is not None:
-            return load_content_db_settings(cfg).backend_type == BackendType.POSTGRESQL
+        return (
+            load_content_db_settings(cfg if cfg is not None else ConfigParser()).backend_type
+            == BackendType.POSTGRESQL
+        )
     except (ImportError, OSError, RuntimeError, ValueError):
         return False
-    return False
 
 
 def warm_lazy_evaluations_managers(

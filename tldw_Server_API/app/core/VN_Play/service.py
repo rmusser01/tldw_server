@@ -1989,6 +1989,15 @@ class VNPlayService:
                 return replayed
             lock_acquired = True
             session = self.get_session(session_id)
+            generation = self.repo.get_generation(generation_id, owner_user_id=self.owner_user_id)
+            if generation is None or int(generation["session_id"]) != session_id:
+                raise VNPlayNotFoundError("generation_not_found")
+            request = self.repo.get_generation_request(
+                int(generation["latest_request_id"]),
+                owner_user_id=self.owner_user_id,
+            )
+            if request is None:
+                raise VNPlayNotFoundError("generation_request_not_found")
             active_revision_id = _optional_int(generation.get("active_revision_id"))
             if active_revision_id is not None and self._has_downstream_material_events(
                 session_id=session_id,
@@ -2109,6 +2118,16 @@ class VNPlayService:
                 return replayed
             lock_acquired = True
             session = self.get_session(session_id)
+            generation = self.repo.get_generation(generation_id, owner_user_id=self.owner_user_id)
+            if generation is None or int(generation["session_id"]) != session_id:
+                raise VNPlayNotFoundError("generation_not_found")
+            revision = self.repo.get_generation_revision(revision_id, owner_user_id=self.owner_user_id)
+            if (
+                revision is None
+                or int(revision["session_id"]) != session_id
+                or int(revision["generation_id"]) != generation_id
+            ):
+                raise VNPlayNotFoundError(ERROR_GENERATION_REVISION_NOT_FOUND)
             active_revision_id = _optional_int(generation.get("active_revision_id"))
             if active_revision_id is not None and self._has_downstream_material_events(
                 session_id=session_id,
@@ -2475,6 +2494,95 @@ class VNPlayService:
             "estimated_cost_class": definition.get("estimated_cost_class"),
         }
 
+    async def _execute_and_validate_generation_call(
+        self,
+        *,
+        session_id: int,
+        request_id: int,
+        action_id: int,
+        profile_snapshot: Mapping[str, Any],
+        messages: Sequence[Mapping[str, Any]],
+        output_schema: str,
+        usage_context: Mapping[str, Any],
+    ) -> tuple[Any, Any, Any]:
+        generation_failure_recorded = False
+        try:
+            provider_result = await self.generation_adapter.generate(
+                VNGenerationCallRequest(
+                    profile_snapshot=profile_snapshot,
+                    messages=messages,
+                    output_schema=output_schema,
+                    usage_context=usage_context,
+                )
+            )
+            parsed = parse_vn_generation_output(
+                provider_result.raw_content,
+                output_schema=output_schema,
+            )
+            moderation = await self.generation_moderation_adapter.moderate_output(
+                _generation_public_text(parsed.public_payload),
+                profile_snapshot=profile_snapshot,
+                context=usage_context,
+            )
+            if not moderation.allowed:
+                self._mark_generation_call_failed(
+                    session_id=session_id,
+                    request_id=request_id,
+                    action_id=action_id,
+                    error_code=moderation.public_error_code or "moderation_blocked",
+                    output_schema=output_schema,
+                    debug_metadata={"moderation_status": moderation.status},
+                    moderation_diagnostics=moderation.debug_metadata,
+                    revision_status=(
+                        "moderation_blocked"
+                        if moderation.status == "blocked"
+                        else "moderation_failed"
+                    ),
+                )
+                generation_failure_recorded = True
+                raise VNPlayTurnError(moderation.public_error_code or "moderation_blocked")
+        except LLMQuotaExceededError:
+            self._mark_generation_call_failed(
+                session_id=session_id,
+                request_id=request_id,
+                action_id=action_id,
+                error_code=TURN_STATUS_QUOTA_EXCEEDED,
+                debug_metadata={},
+                output_schema=output_schema,
+            )
+            generation_failure_recorded = True
+            raise
+        except VNGenerationAdapterError as exc:
+            self._mark_generation_call_failed(
+                session_id=session_id,
+                request_id=request_id,
+                action_id=action_id,
+                error_code=exc.public_error_code,
+                debug_metadata=exc.debug_metadata,
+                output_schema=output_schema,
+            )
+            raise VNPlayTurnError(exc.public_error_code) from exc
+        except VNGenerationOutputParseError as exc:
+            self._mark_generation_call_failed(
+                session_id=session_id,
+                request_id=request_id,
+                action_id=action_id,
+                error_code=str(exc) or "invalid_generation_output",
+                output_schema=output_schema,
+            )
+            raise VNPlayTurnError(str(exc) or "invalid_generation_output") from exc
+        except VNPlayTurnError as exc:
+            if not generation_failure_recorded:
+                self._mark_generation_call_failed(
+                    session_id=session_id,
+                    request_id=request_id,
+                    action_id=action_id,
+                    error_code=str(exc) or ERROR_INTERNAL_ERROR,
+                    output_schema=output_schema,
+                )
+            raise
+        return provider_result, parsed, moderation
+
     async def execute_script_generation_call(
         self,
         *,
@@ -2655,82 +2763,15 @@ class VNPlayService:
             "generation_profile_snapshot_id": generation_profile_snapshot_id,
             "generation_point_key": generation_point_key,
         }
-        generation_failure_recorded = False
-        try:
-            provider_result = await self.generation_adapter.generate(
-                VNGenerationCallRequest(
-                    profile_snapshot=profile_snapshot,
-                    messages=messages,
-                    output_schema=output_schema,
-                    usage_context=usage_context,
-                )
-            )
-            parsed = parse_vn_generation_output(
-                provider_result.raw_content,
-                output_schema=output_schema,
-            )
-            moderation = await self.generation_moderation_adapter.moderate_output(
-                _generation_public_text(parsed.public_payload),
-                profile_snapshot=profile_snapshot,
-                context=usage_context,
-            )
-            if not moderation.allowed:
-                self._mark_generation_call_failed(
-                    session_id=session_id,
-                    request_id=int(request["id"]),
-                    action_id=int(action["id"]),
-                    error_code=moderation.public_error_code or "moderation_blocked",
-                    output_schema=output_schema,
-                    debug_metadata={"moderation_status": moderation.status},
-                    moderation_diagnostics=moderation.debug_metadata,
-                    revision_status=(
-                        "moderation_blocked"
-                        if moderation.status == "blocked"
-                        else "moderation_failed"
-                    ),
-                )
-                generation_failure_recorded = True
-                raise VNPlayTurnError(moderation.public_error_code or "moderation_blocked")
-        except LLMQuotaExceededError:
-            self._mark_generation_call_failed(
-                session_id=session_id,
-                request_id=int(request["id"]),
-                action_id=int(action["id"]),
-                error_code=TURN_STATUS_QUOTA_EXCEEDED,
-                debug_metadata={},
-                output_schema=output_schema,
-            )
-            generation_failure_recorded = True
-            raise
-        except VNGenerationAdapterError as exc:
-            self._mark_generation_call_failed(
-                session_id=session_id,
-                request_id=int(request["id"]),
-                action_id=int(action["id"]),
-                error_code=exc.public_error_code,
-                debug_metadata=exc.debug_metadata,
-                output_schema=output_schema,
-            )
-            raise VNPlayTurnError(exc.public_error_code) from exc
-        except VNGenerationOutputParseError as exc:
-            self._mark_generation_call_failed(
-                session_id=session_id,
-                request_id=int(request["id"]),
-                action_id=int(action["id"]),
-                error_code=str(exc) or "invalid_generation_output",
-                output_schema=output_schema,
-            )
-            raise VNPlayTurnError(str(exc) or "invalid_generation_output") from exc
-        except VNPlayTurnError as exc:
-            if not generation_failure_recorded:
-                self._mark_generation_call_failed(
-                    session_id=session_id,
-                    request_id=int(request["id"]),
-                    action_id=int(action["id"]),
-                    error_code=str(exc) or ERROR_INTERNAL_ERROR,
-                    output_schema=output_schema,
-                )
-            raise
+        provider_result, parsed, moderation = await self._execute_and_validate_generation_call(
+            session_id=session_id,
+            request_id=int(request["id"]),
+            action_id=int(action["id"]),
+            profile_snapshot=profile_snapshot,
+            messages=messages,
+            output_schema=output_schema,
+            usage_context=usage_context,
+        )
 
         applied_visuals, rejected_visuals = self._resolve_generated_scene_update_visuals(
             session=session,

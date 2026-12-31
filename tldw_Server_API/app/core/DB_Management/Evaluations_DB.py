@@ -1769,9 +1769,11 @@ class EvaluationsDatabase:
             mutable_sharing_keys = frozenset({"shared_collection", "shared_with", "shared_origin_test_id"})
             donor_meta = self._json_maybe(donor["metadata_json"])
             cand_meta = self._json_maybe(candidate["metadata_json"])
-            if isinstance(donor_meta, dict) and isinstance(cand_meta, dict):
-                donor_meta = {k: v for k, v in donor_meta.items() if k not in mutable_sharing_keys}
-                cand_meta = {k: v for k, v in cand_meta.items() if k not in mutable_sharing_keys}
+            if (donor_meta is None or isinstance(donor_meta, dict)) and (
+                cand_meta is None or isinstance(cand_meta, dict)
+            ):
+                donor_meta = {k: v for k, v in (donor_meta or {}).items() if k not in mutable_sharing_keys}
+                cand_meta = {k: v for k, v in (cand_meta or {}).items() if k not in mutable_sharing_keys}
             if donor_meta != cand_meta or self._json_maybe(donor["stats_json"]) != self._json_maybe(
                 candidate["stats_json"]
             ):

@@ -14,7 +14,7 @@ from fastapi import HTTPException
 from tldw_Server_API.app.api.v1.endpoints import benchmark_api
 from tldw_Server_API.app.api.v1.endpoints.evaluations import evaluations_benchmarks
 from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
-from tldw_Server_API.app.core.Evaluations import benchmark_loaders, qa_recipe_runner
+from tldw_Server_API.app.core.Evaluations import benchmark_loaders, benchmark_registry, qa_recipe_runner
 from tldw_Server_API.app.core.Evaluations.benchmark_recipes import CategorySampling, QARecipe
 from tldw_Server_API.app.core.Evaluations.unified_evaluation_service import UnifiedEvaluationService
 from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import DaemonCapacityError
@@ -70,13 +70,13 @@ async def test_benchmark_run_maps_capacity_timeout_and_filter_miss(
     """#4888: DaemonCapacityError->503, TimeoutError->504, unmatched filter_categories->400."""
     fake_cfg = SimpleNamespace(evaluation_type="multiple_choice", dataset_source="x.json", dataset_format="json")
     fake_reg = SimpleNamespace(get=lambda _name: fake_cfg, create_evaluator=lambda _name: object())
-    monkeypatch.setattr(endpoint._benchmark_registry, "get_registry", lambda: fake_reg)
+    monkeypatch.setattr(benchmark_registry, "get_registry", lambda: fake_reg)
     monkeypatch.setattr(endpoint, "enforce_llm_quota_on_own_key", AsyncMock(return_value=None))
     user = SimpleNamespace(id=1, username="u1")
     req = endpoint.BenchmarkRunRequest(limit=2, filter_categories=["none"], save_results=False)
 
     monkeypatch.setattr(
-        endpoint._benchmark_loaders,
+        benchmark_loaders,
         "load_benchmark_dataset_async",
         AsyncMock(side_effect=DaemonCapacityError("busy")),
     )
@@ -85,7 +85,7 @@ async def test_benchmark_run_maps_capacity_timeout_and_filter_miss(
     assert exc_503.value.status_code == 503
 
     monkeypatch.setattr(
-        endpoint._benchmark_loaders,
+        benchmark_loaders,
         "load_benchmark_dataset_async",
         AsyncMock(side_effect=TimeoutError("timed out")),
     )
@@ -94,7 +94,7 @@ async def test_benchmark_run_maps_capacity_timeout_and_filter_miss(
     assert exc_504.value.status_code == 504
 
     monkeypatch.setattr(
-        endpoint._benchmark_loaders,
+        benchmark_loaders,
         "load_benchmark_dataset_async",
         AsyncMock(return_value=[]),
     )
@@ -108,10 +108,10 @@ async def test_benchmark_samples_maps_capacity_and_timeout(monkeypatch: pytest.M
     """#4888: get_benchmark_samples maps DaemonCapacityError->503 and TimeoutError->504."""
     fake_cfg = SimpleNamespace(evaluation_type="multiple_choice", dataset_source="x.json", dataset_format="json")
     fake_reg = SimpleNamespace(get=lambda _name: fake_cfg)
-    monkeypatch.setattr(benchmark_api._benchmark_registry, "get_registry", lambda: fake_reg)
+    monkeypatch.setattr(benchmark_registry, "get_registry", lambda: fake_reg)
 
     monkeypatch.setattr(
-        benchmark_api._benchmark_loaders,
+        benchmark_loaders,
         "load_benchmark_dataset_async",
         AsyncMock(side_effect=DaemonCapacityError("busy")),
     )
@@ -120,7 +120,7 @@ async def test_benchmark_samples_maps_capacity_and_timeout(monkeypatch: pytest.M
     assert exc_503.value.status_code == 503
 
     monkeypatch.setattr(
-        benchmark_api._benchmark_loaders,
+        benchmark_loaders,
         "load_benchmark_dataset_async",
         AsyncMock(side_effect=TimeoutError("timed out")),
     )
@@ -176,6 +176,56 @@ def test_claim_reusable_abtest_arm_ignores_mutable_sharing_metadata(tmp_path: Pa
     )
     assert arm1 == f"arm_{b1_id}_0"
     assert arm2 == f"arm_{b2_id}_0"
+
+    # Legacy donor starting with metadata_json=NULL must remain reusable after borrower 1 writes sharing keys.
+    null_donor_id = db.create_abtest(name="null_donor", config={"arms": []}, created_by="u1")
+    nb1_id = db.create_abtest(name="nb1", config={"arms": []}, created_by="u1")
+    nb2_id = db.create_abtest(name="nb2", config={"arms": []}, created_by="u1")
+    with db._abtest_collection_transaction("u1") as conn:
+        db._write_abtest_arm(
+            conn,
+            null_donor_id,
+            0,
+            "openai",
+            "m1",
+            8,
+            "hash-null",
+            "pipe-null",
+            "col_null_donor_0",
+            "ready",
+            {"chunks": 2},
+            None,
+        )
+    null_candidate = db.get_abtest_arms(null_donor_id)[0]
+    assert null_candidate["metadata_json"] is None
+    assert (
+        db.claim_reusable_abtest_arm(
+            test_id=nb1_id,
+            arm_index=0,
+            candidate=dict(null_candidate),
+            owner="u1",
+            collection_hash="hash-null",
+            pipeline_hash="pipe-null",
+            dimensions=8,
+            collection_exists=lambda _name: True,
+            remove_collection=lambda _name: True,
+        )
+        == f"arm_{nb1_id}_0"
+    )
+    assert (
+        db.claim_reusable_abtest_arm(
+            test_id=nb2_id,
+            arm_index=0,
+            candidate=dict(null_candidate),
+            owner="u1",
+            collection_hash="hash-null",
+            pipeline_hash="pipe-null",
+            dimensions=8,
+            collection_exists=lambda _name: True,
+            remove_collection=lambda _name: True,
+        )
+        == f"arm_{nb2_id}_0"
+    )
 
 
 def test_preflight_abtest_score_inputs_rejects_snapshot_change_and_unreceipted_partials(tmp_path: Path) -> None:
