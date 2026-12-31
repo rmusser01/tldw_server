@@ -166,12 +166,13 @@ def test_health_does_not_enroll_a_user_in_accounting(tmp_path: Path, monkeypatch
     path = tmp_path / "evaluations.db"
     limiter = accounting.UserRateLimiter(str(path))
     monkeypatch.setenv("USAGE_QUOTAS_ENABLED", "false")
+    monkeypatch.setattr(health_cmd, "_resolve_evaluations_db_path", lambda _p: path)
     audit = SimpleNamespace(initialize=AsyncMock(), query_events=AsyncMock(return_value=[]), stop=AsyncMock())
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Audit.unified_audit_service.UnifiedAuditService", lambda **kwargs: audit
     )
     assert not has_evaluation_accounting(path, "1")
-    result = health_cmd._perform_health_check({"database": {"path": str(path)}})
+    result = health_cmd._perform_health_check({})
     assert result["components"]["rate_limiting"]["status"] == "ok"
     assert not has_evaluation_accounting(path, "1")
 

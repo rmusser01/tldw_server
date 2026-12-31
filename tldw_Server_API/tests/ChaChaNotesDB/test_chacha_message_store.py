@@ -40,7 +40,6 @@ _DELEGATED_MESSAGE_METHODS = {
     "update_message",
     "soft_delete_message",
     "search_messages_by_content",
-    "count_messages_by_content",
     "add_message_metadata",
     "get_message_metadata",
     "get_message_metadata_map",
@@ -896,7 +895,7 @@ def test_postgres_source_message_projection_is_one_owner_scoped_statement():
     assert "instr(" not in sql
     assert sql.count("substr(") == 1
     assert captured["params"] == (101, "conversation-1", "owner-1", 21)
-    assert captured["kwargs"] == {"log_params": False, "log_errors": False}
+    assert captured["kwargs"] == {"log_params": False, "log_errors": False, "read_only": True}
 
 
 def test_postgres_source_message_projection_requires_owner_scope():
