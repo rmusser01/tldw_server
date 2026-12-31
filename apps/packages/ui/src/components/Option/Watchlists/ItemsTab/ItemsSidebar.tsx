@@ -41,7 +41,10 @@ export interface ItemsSidebarProps {
   onExpandSources: () => void
   selectedSourceId: number | null
   onSourceSelect: (sourceId: number | null) => void
-  allFeedsCount: number
+  /** Undefined until loaded. */
+  allFeedsCount?: number
+  /** Updates per source id. Undefined until loaded, or when the server does not report them. */
+  feedCounts?: Record<string, number>
   sourcesLoading: boolean
   orderedSourcesCount: number
   visibleSources: WatchlistSource[]
@@ -79,6 +82,7 @@ export const ItemsSidebar: React.FC<ItemsSidebarProps> = ({
   selectedSourceId,
   onSourceSelect,
   allFeedsCount,
+  feedCounts,
   sourcesLoading,
   orderedSourcesCount,
   visibleSources,
@@ -334,20 +338,30 @@ export const ItemsSidebar: React.FC<ItemsSidebarProps> = ({
                   type="button"
                   aria-pressed={selected}
                   data-testid={`watchlists-items-source-row-${source.id}`}
-                  className={`w-full rounded-lg px-2.5 py-2 text-left text-sm transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary ${
+                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-sm transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary ${
                     selected
                       ? "bg-primary/15 text-text"
                       : "text-text-muted hover:bg-surface2 hover:text-text"
                   }`}
                   onClick={() => onSourceSelect(source.id)}
                 >
-                  <div className="truncate font-medium">{source.name}</div>
-                  <div className="flex items-center gap-2 text-xs text-text-subtle">
-                    <span className="truncate">{getDomain(source.url) || source.url}</span>
-                    {sourceVisual.color === "red" && (
-                      <span className="shrink-0 text-danger">{sourceVisual.label}</span>
-                    )}
+                  <div className="min-w-0">
+                    <div className="truncate font-medium">{source.name}</div>
+                    <div className="flex items-center gap-2 text-xs text-text-subtle">
+                      <span className="truncate">{getDomain(source.url) || source.url}</span>
+                      {sourceVisual.color === "red" && (
+                        <span className="max-w-full shrink-0 truncate text-danger">{sourceVisual.label}</span>
+                      )}
+                    </div>
                   </div>
+                  {feedCounts && (
+                    <span
+                      className="shrink-0 text-xs font-semibold tabular-nums text-text-subtle"
+                      data-testid={`watchlists-items-source-count-${source.id}`}
+                    >
+                      {feedCounts[source.id] ?? 0}
+                    </span>
+                  )}
                 </button>
               )
             })

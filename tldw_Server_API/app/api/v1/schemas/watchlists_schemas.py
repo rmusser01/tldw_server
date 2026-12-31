@@ -942,6 +942,9 @@ class ScrapedItemSmartCountsResponse(BaseModel):
     unread: int = 0
     reviewed: int = 0
     queued: int = 0
+    by_source: dict[int, int] = Field(
+        default_factory=dict, description="Part of `all` per source ID; sources without matching items are left out"
+    )
 
 
 class ScrapedItemUpdateRequest(BaseModel):

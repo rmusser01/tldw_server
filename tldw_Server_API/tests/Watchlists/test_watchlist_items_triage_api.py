@@ -514,6 +514,11 @@ def test_items_group_id_filtering_smart_counts_and_batch_update(client_with_user
     assert list_a.json()["total"] == 1
     assert [int(item["id"]) for item in list_a.json()["items"]] == [newer_id]
 
+    all_counts = client.get("/api/v1/watchlists/items/smart-counts", params={"watchlist_id": watchlist_id})
+    assert all_counts.status_code == 200, all_counts.text
+    assert all_counts.json()["all"] == 2
+    assert all_counts.json()["by_source"] == {str(first_source_id): 1, str(second_source_id): 1}
+
     # 2. Server-side group_id filtering on /items/smart-counts
     counts_a = client.get(
         "/api/v1/watchlists/items/smart-counts",
@@ -522,6 +527,7 @@ def test_items_group_id_filtering_smart_counts_and_batch_update(client_with_user
     assert counts_a.status_code == 200, counts_a.text
     assert counts_a.json()["all"] == 1
     assert counts_a.json()["unread"] == 1
+    assert counts_a.json()["by_source"] == {str(first_source_id): 1}
 
     # 3. Group-scoped batch update only mutates Group A items, leaving Group B unread
     batch_resp = client.post(

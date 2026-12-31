@@ -7205,7 +7205,8 @@ class WatchlistsDatabase:
         queue_run_id: int | None = None,
         today_since: str | None = None,
         include_noise: bool | None = None,
-    ) -> dict[str, int]:
+    ) -> dict[str, Any]:
+        """Count matching items in total, plus ``by_source``: the part of ``all`` each source holds."""
         where = ["sj.user_id = ?", "si.deleted_at IS NULL"]
         params: list[Any] = [self.user_id]
         if run_id is not None:
@@ -7238,8 +7239,14 @@ class WatchlistsDatabase:
             where.append("si.created_at <= ?")
             params.append(until)
         if search:
-            like = f"%{search}%"
-            where.append("(si.title LIKE ? OR si.summary LIKE ? OR si.content LIKE ?)")
+            like = f"%{_escape_like_literal(str(search))}%"
+            where.append(
+                "("
+                "si.title LIKE ? ESCAPE '\\' OR "
+                "si.summary LIKE ? ESCAPE '\\' OR "
+                "si.content LIKE ? ESCAPE '\\'"
+                ")"
+            )
             params.extend([like, like, like])
         alert_filters_requested = alert_status is not None or alert_severity is not None or alert_rule_id is not None
         if has_alert is False and alert_filters_requested:
@@ -7263,9 +7270,10 @@ class WatchlistsDatabase:
         repeated_sql = self._repeated_item_clause() if counts_articles else "1 = 0"
         # Articles left out by filters are not waiting to be read, unless the caller asks for them.
         filtered_readable = 0 if counts_articles and not status else 1
-        row = self.backend.execute(
+        rows = self.backend.execute(
             f"""
             SELECT
+              source_id,
               COALESCE(SUM(listed), 0) AS all_count,
               COALESCE(SUM(CASE WHEN created_at >= ? THEN listed ELSE 0 END), 0) AS today_count,
               COALESCE(SUM(CASE WHEN created_at >= ? AND reviewed = 0 THEN readable ELSE 0 END), 0) AS today_unread_count,
@@ -7273,27 +7281,25 @@ class WatchlistsDatabase:
               COALESCE(SUM(CASE WHEN reviewed = 1 THEN listed ELSE 0 END), 0) AS reviewed_count,
               COALESCE(SUM(CASE WHEN queued_for_briefing = 1 AND run_id = COALESCE(?, run_id) THEN 1 ELSE 0 END), 0) AS queued_count
             FROM (
-              SELECT created_at, reviewed, queued_for_briefing, run_id, listed,
+              SELECT source_id, created_at, reviewed, queued_for_briefing, run_id, listed,
                      CASE WHEN status = 'filtered' THEN {filtered_readable} ELSE 1 END * listed AS readable
               FROM (
-                SELECT si.created_at, si.reviewed, si.queued_for_briefing, si.run_id, si.status,
+                SELECT si.source_id, si.created_at, si.reviewed, si.queued_for_briefing, si.run_id, si.status,
                        CASE WHEN {repeated_sql} THEN 0 ELSE 1 END AS listed
                 FROM scraped_items si
                 JOIN scrape_jobs sj ON sj.id = si.job_id
                 WHERE {where_sql}
               ) scoped
             ) counted
+            GROUP BY source_id
             """,  # nosec B608
             (today_cutoff, today_cutoff, queue_run_id, *params),
-        ).first
-        return {
-            "all": int((row or {}).get("all_count") or 0),
-            "today": int((row or {}).get("today_count") or 0),
-            "today_unread": int((row or {}).get("today_unread_count") or 0),
-            "unread": int((row or {}).get("unread_count") or 0),
-            "reviewed": int((row or {}).get("reviewed_count") or 0),
-            "queued": int((row or {}).get("queued_count") or 0),
+        ).rows
+        totals: dict[str, Any] = {
+            name: sum(int(row[f"{name}_count"]) for row in rows)
+            for name in ("all", "today", "today_unread", "unread", "reviewed", "queued")
         }
+        return {**totals, "by_source": {int(row["source_id"]): int(row["all_count"]) for row in rows}}
 
     def _json_id_subquery(self) -> str:
         """Return a SQL subquery selecting integer IDs from one JSON array parameter."""
