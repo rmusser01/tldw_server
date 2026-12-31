@@ -1667,6 +1667,8 @@ def find_messages_in_conversation(
     user_name_for_placeholders: Optional[str],
     limit: int = 10,
     offset: int = 0,
+    *,
+    raise_on_error: bool = False,
 ) -> list[dict[str, Any]]:
     """Search for messages within a specific conversation by content."""
 
@@ -1695,6 +1697,8 @@ def find_messages_in_conversation(
             search_query,
             exc,
         )
+        if raise_on_error:
+            raise
         return []
     except _CHAR_CHAT_NONCRITICAL_EXCEPTIONS as exc:
         logger.error(
@@ -1703,4 +1707,6 @@ def find_messages_in_conversation(
             exc,
             exc_info=True,
         )
+        if raise_on_error:
+            raise
         return []
