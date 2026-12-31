@@ -221,6 +221,18 @@ class JobError(ChatbookException):
         super().__init__(message, **kwargs)
 
 
+class DispatchUnconfirmed(JobError):
+    """The queue may own the upload. Keep it until publication can be verified."""
+
+    def __init__(self, job_id: str) -> None:
+        self.job_id = job_id
+        super().__init__(
+            "Import queue confirmation pending. Check job status before retrying.",
+            job_id=job_id,
+            job_type="import",
+        )
+
+
 class ChatbookImportError(ChatbookException):
     """Raised when chatbook import fails."""
 

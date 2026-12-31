@@ -37,6 +37,9 @@ USER_TABLES = (
     "chat_macro_registry",
     "chat_macro_runs",
     "chat_macro_settings",
+    "chatbook_daily_usage",
+    "chatbook_dispatches",
+    "chatbook_sync_leases",
     "persona_buddies",
     "persona_exemplars",
     "persona_live_voice_events",
@@ -89,6 +92,36 @@ _PERSONA_SETUP_DDL = (
     """
     CREATE INDEX IF NOT EXISTS idx_persona_setup_events_persona_created
     ON persona_setup_events(user_id, persona_id, created_at, id)
+    """,
+)
+
+_CHATBOOK_ADMISSION_DDL = (
+    """
+    CREATE TABLE IF NOT EXISTS chatbook_daily_usage (
+        user_id TEXT PRIMARY KEY,
+        usage_day TEXT NOT NULL,
+        exports BIGINT NOT NULL,
+        imports BIGINT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS chatbook_sync_leases (
+        user_id TEXT NOT NULL,
+        lease_id TEXT NOT NULL,
+        expires_at DOUBLE PRECISION NOT NULL,
+        PRIMARY KEY (user_id, lease_id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS chatbook_dispatches (
+        user_id TEXT NOT NULL,
+        job_id TEXT NOT NULL,
+        source_uuid TEXT NOT NULL,
+        operation TEXT NOT NULL,
+        usage_day TEXT NOT NULL,
+        check_after DOUBLE PRECISION NOT NULL,
+        PRIMARY KEY (user_id, job_id)
+    )
     """,
 )
 
@@ -199,6 +232,8 @@ def ensure_private_scope(ctx: Any, conn: Any, *, migrate: bool) -> bool:
     ctx.db.ensure_chat_grammars_table(connection=conn)
     ctx.db.persona_state_store._ensure_persona_live_voice_session_summaries_table(connection=conn)
     for statement in _PERSONA_SETUP_DDL:
+        ctx.backend.execute(statement, connection=conn)
+    for statement in _CHATBOOK_ADMISSION_DDL:
         ctx.backend.execute(statement, connection=conn)
     for table in CLIENT_TABLES:
         _install(ctx, conn, table)
