@@ -159,7 +159,7 @@ class _BrokenGetProjectDb:
 
 
 class _BrokenProjectStatsDb:
-    def get_connection(self):
+    def get_project_stats(self, project_id: int):
         raise _database_failure()
 
 

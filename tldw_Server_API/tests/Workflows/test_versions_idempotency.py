@@ -158,13 +158,13 @@ def test_idempotent_runs(client_with_wf: TestClient):
             assert len(db.get_events(run_id, types=["run_started"])) == 1
 
 
-def test_retry_from_failed_step(client_with_wf: TestClient):
+def test_retry_from_failed_step(client_with_wf: TestClient, failing_prompt_adapter):
     client = client_with_wf
     definition = {
         "name": "retry-fail-then-continue",
         "version": 1,
         "steps": [
-            {"id": "s1", "type": "prompt", "config": {"template": "bad", "force_error": True}},
+            {"id": "s1", "type": "prompt", "config": {"template": "ordinary"}},
             {"id": "s2", "type": "prompt", "config": {"template": "OK"}},
         ],
     }
@@ -194,6 +194,7 @@ def test_retry_from_failed_step(client_with_wf: TestClient):
         time.sleep(0.02)
     assert data2["status"] == "failed"  # nosec B101 -- a failed prerequisite cannot become success by skipping.
     assert len(failed_steps) == 2  # nosec B101 -- original failure and actual retry remain recorded.
+    assert failing_prompt_adapter.await_count == 2  # nosec B101 - both attempts dispatched
     assert not any(  # nosec B101 -- dependent stays blocked.
         row["step_id"] == "s2" for row in db.list_step_runs(run_id=run_id)
     )

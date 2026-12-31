@@ -30,7 +30,6 @@ from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import
 from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
     ProviderCredentialRuntime,
 )
-from tldw_Server_API.app.core.TTS.adapter_registry import TTSAdapterFactory, TTSAdapterRegistry
 from tldw_Server_API.app.core.TTS.tts_config import get_tts_config
 from tldw_Server_API.app.core.TTS.tts_exceptions import (
     TTSAuthenticationError,
@@ -48,6 +47,9 @@ from tldw_Server_API.app.core.TTS.tts_exceptions import (
     TTSResourceError,
     TTSTimeoutError,
     TTSValidationError,
+)
+from tldw_Server_API.app.core.TTS.tts_request_resolution import (
+    infer_tts_provider_from_model as _infer_tts_provider_from_model,
 )
 from tldw_Server_API.app.core.TTS.tts_validation import TTSInputValidator
 from tldw_Server_API.app.core.TTS.utils import contains_tts_credential_fields
@@ -79,56 +81,6 @@ def _raise_missing_tts_credentials(provider_hint: str) -> None:
             "message": f"TTS provider '{provider_hint}' requires an API key.",
         },
     )
-
-
-def _infer_tts_provider_from_model(model: Optional[str]) -> Optional[str]:
-    """Best-effort mapping from model id to provider key for sanitization."""
-    if not model:
-        return None
-    m = str(model).strip().lower()
-    mapped_provider = TTSAdapterFactory.MODEL_PROVIDER_MAP.get(m)
-    if mapped_provider is None:
-        mapped_provider = TTSAdapterRegistry.resolve_provider(m)
-    if mapped_provider is not None:
-        return mapped_provider.value
-    if m in {"tts-1", "tts-1-hd"}:
-        return "openai"
-    if m.startswith("kokoro"):
-        return "kokoro"
-    if (
-        m.startswith("kitten_tts")
-        or m.startswith("kitten-tts")
-        or m.startswith("kittentts")
-        or m.startswith("kittenml/kitten-tts")
-    ):
-        return "kitten_tts"
-    if m.startswith("higgs"):
-        return "higgs"
-    if m.startswith("dia"):
-        return "dia"
-    if m.startswith("chatterbox"):
-        return "chatterbox"
-    if m.startswith("vibevoice"):
-        return "vibevoice"
-    if m.startswith("neutts"):
-        return "neutts"
-    if m.startswith("eleven"):
-        return "elevenlabs"
-    if m.startswith("fish-s2") or m.startswith("fish_s2") or m.startswith("fishaudio/s2"):
-        return "fish_s2"
-    if m.startswith("omnivoice") or m.startswith("omni-voice") or m.startswith("omni_voice"):
-        return "omnivoice"
-    if m.startswith("index_tts") or m.startswith("indextts"):
-        return "index_tts"
-    if m.startswith("supertonic2") or m.startswith("supertonic-2") or m.startswith("tts-supertonic2"):
-        return "supertonic2"
-    if m.startswith("supertonic") or m.startswith("tts-supertonic"):
-        return "supertonic"
-    if m.startswith("echo-tts") or m.startswith("echo_tts") or m.startswith("jordand/echo-tts"):
-        return "echo_tts"
-    if m.startswith("qwen3_tts") or m.startswith("qwen3-tts") or m.startswith("qwen/qwen3-tts"):
-        return "qwen3_tts"
-    return None
 
 
 def _tts_log_context(exc: Exception) -> Any:

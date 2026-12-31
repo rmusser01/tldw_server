@@ -2,13 +2,20 @@
 Testing and development commands for tldw Evaluations CLI.
 """
 
+import asyncio
 import contextlib
+import sqlite3
 import sys
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+from threading import Event
+from time import monotonic
 
 import click
 from loguru import logger
 
 from tldw_Server_API.cli.utils.output import print_error, print_info, print_success, print_table
+from tldw_Server_API.cli.utils.probes import bounded, probe_timeout
 
 
 @click.group()
@@ -44,35 +51,60 @@ def test_connection(ctx):
         sys.exit(1)
 
 
-@test_group.command('providers')
-@click.option('--provider', help='Test specific provider')
-@click.option('--all', 'test_all', is_flag=True, help='Test all providers')
+@test_group.command("providers")
+@click.option("--provider", help="Test one deployed LLM provider")
+@click.option("--all", "test_all", is_flag=True, help="Test the standard provider set")
 @click.pass_context
 def test_providers(ctx, provider, test_all):
-    """Test LLM provider connections."""
-    ctx.obj['cli_context']
+    """Make a minimal provider validation call. Configured providers may charge for it."""
+    if provider and test_all:
+        raise click.UsageError("Choose either --provider or --all")
+    cli_context = ctx.obj["cli_context"]
+    cli_context.load_config()
+    timeout = probe_timeout(cli_context.config)
+    selected = ["openai", "anthropic", "google", "cohere", "groq"] if test_all else [provider or "openai"]
+    print_info("Testing selected LLM providers...")
+    try:
+        # Keep shared provider and database resources on one loop. Each call
+        # also has its own cooperative deadline and transport timeout.
+        results = bounded(lambda: asyncio.run(_probe_providers(selected, timeout)), timeout * len(selected) + 0.1)
+    except TimeoutError:
+        raise click.ClickException("Provider checks timed out") from None
+    print_table(results, "Provider Test Results")
+    statuses = {row["Status"] for row in results}
+    if "OK" not in statuses or statuses - {"OK", "UNCONFIGURED"}:
+        ctx.exit(1)
 
-    providers_to_test = []
-    if provider:
-        providers_to_test = [provider]
-    elif test_all:
-        providers_to_test = ['openai', 'anthropic', 'google', 'cohere', 'groq']
-    else:
-        providers_to_test = ['openai']  # default
+
+async def _probe_providers(selected: list[str], timeout: float) -> list[dict[str, str]]:
+    """Use the deployed provider service, including its override and model checks."""
+    from fastapi import HTTPException
+
+    from tldw_Server_API.app.api.v1.schemas.admin_schemas import LLMProviderTestRequest
+    from tldw_Server_API.app.services import admin_llm_providers_service
 
     results = []
-    for prov in providers_to_test:
+    for name in selected:
         try:
-            # Test basic API call
-            print_info(f"Testing {prov} provider...")
-            # This would make a simple test call to the provider
-            results.append({'Provider': prov, 'Status': 'OK', 'Error': ''})
-            print_success(f"{prov} provider test successful")
-        except Exception as e:
-            results.append({'Provider': prov, 'Status': 'FAILED', 'Error': str(e)})
-            print_error(f"{prov} provider test failed: {e}")
-
-    print_table(results, "Provider Test Results")
+            response = await asyncio.wait_for(
+                admin_llm_providers_service.test_provider(
+                    LLMProviderTestRequest(provider=name), timeout_seconds=timeout
+                ),
+                timeout=timeout,
+            )
+            status = "OK" if response.status == "valid" else "FAILED"
+        except asyncio.TimeoutError:
+            status = "TIMEOUT"
+        except HTTPException as exc:
+            if exc.status_code == 400 and exc.detail == "Provider credentials are not configured":
+                status = "UNCONFIGURED"
+            else:
+                status = "FAILED"
+        except Exception as exc:  # noqa: BLE001 - isolate failed providers and withhold private details
+            logger.warning("Provider probe failed ({})", type(exc).__name__)
+            status = "FAILED"
+        results.append({"Provider": name, "Status": status})
+    return results
 
 
 @test_group.command('metrics')
@@ -139,45 +171,70 @@ def test_audit(ctx):
         sys.exit(1)
 
 
-@test_group.command('benchmark')
-@click.option('--duration', type=int, default=30, help='Benchmark duration in seconds')
-@click.option('--concurrent', type=int, default=1, help='Number of concurrent operations')
+def _measure_probes(path: Path, deadline: float, stop: Event) -> tuple[int, float]:
+    """Return the number and cumulative latency of operations completed in time."""
+    from tldw_Server_API.app.core.DB_Management.evaluation_benchmark import evaluation_probe
+
+    count = 0
+    latency = 0.0
+    with evaluation_probe(path) as probe:
+        while not stop.is_set():
+            started = monotonic()
+            if started >= deadline:
+                break
+            probe()
+            finished = monotonic()
+            if finished > deadline:
+                break
+            count += 1
+            latency += finished - started
+    return count, latency
+
+
+@test_group.command("benchmark")
+@click.option("--duration", type=click.IntRange(min=1), default=30, show_default=True, help="Sample window in seconds")
+@click.option(
+    "--concurrent", type=click.IntRange(1, 32), default=1, show_default=True, help="Concurrent SQLite workers"
+)
 @click.pass_context
-def benchmark(ctx, duration, concurrent):
-    """Run performance benchmarks."""
-    cli_context = ctx.obj['cli_context']
+def benchmark(ctx: click.Context, duration: int, concurrent: int) -> None:
+    """Time SELECT 1 on the configured SQLite database or global --db-path.
 
+    Each worker opens one read-only connection. Only operations completed
+    within the shared window count toward throughput and average latency.
+    """
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import resolve_trusted_database_path
+    from tldw_Server_API.app.core.exceptions import StoragePathValidationError
+    from tldw_Server_API.cli.utils.config import get_database_path
+
+    cli_context = ctx.obj["cli_context"]
+    cli_context.load_config()
     try:
-        cli_context.load_config()
+        path = resolve_trusted_database_path(get_database_path(cli_context.config), label="evaluations_db_path")
         print_info(f"Running benchmark for {duration} seconds with {concurrent} concurrent operations...")
-
-        # Simple benchmark - database operations
-        import time
-
-        from tldw_Server_API.app.core.Evaluations.connection_pool import get_connection
-
-        start_time = time.time()
+        stop = Event()
         operations = 0
+        latency = 0.0
+        with ThreadPoolExecutor(max_workers=concurrent) as pool:
+            deadline = monotonic() + duration
+            try:
+                workers = [pool.submit(_measure_probes, path, deadline, stop) for _ in range(concurrent)]
+                for worker in as_completed(workers):
+                    count, elapsed = worker.result()
+                    operations += count
+                    latency += elapsed
+            finally:
+                stop.set()
 
-        while time.time() - start_time < duration:
-            with get_connection() as conn:
-                conn.execute("SELECT 1")
-                operations += 1
-
-        elapsed = time.time() - start_time
-        ops_per_second = operations / elapsed
-
+        if not operations:
+            raise click.ClickException("Benchmark failed because no operations completed within the sample window.")
         results = {
-            'duration_seconds': elapsed,
-            'total_operations': operations,
-            'operations_per_second': f"{ops_per_second:.2f}",
-            'avg_operation_time_ms': f"{(elapsed * 1000) / operations:.3f}"
+            "duration_seconds": duration,
+            "total_operations": operations,
+            "operations_per_second": f"{operations / duration:.2f}",
+            "avg_operation_time_ms": f"{latency * 1000 / operations:.3f}",
         }
-
-        table_data = [{'Metric': k.replace('_', ' ').title(), 'Value': v} for k, v in results.items()]
+        table_data = [{"Metric": k.replace("_", " ").title(), "Value": v} for k, v in results.items()]
         print_table(table_data, "Benchmark Results")
-
-    except Exception as e:
-        logger.exception("Benchmark failed")
-        print_error(f"Benchmark failed: {e}")
-        sys.exit(1)
+    except (OSError, ValueError, RuntimeError, StoragePathValidationError, sqlite3.Error) as exc:
+        raise click.ClickException(f"Benchmark failed: {exc}") from exc
