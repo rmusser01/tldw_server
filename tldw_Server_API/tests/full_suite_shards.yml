@@ -340,6 +340,7 @@ shards:
   admin-s-sessions-settings:
     paths:
       - tldw_Server_API/tests/Admin/test_admin_scope_service_enterprise_mode.py
+      - tldw_Server_API/tests/Admin/test_phase9_admin_scope.py
       - tldw_Server_API/tests/Admin/test_admin_service_log_sanitizers.py
       - tldw_Server_API/tests/Admin/test_admin_sessions_*.py
       - tldw_Server_API/tests/Admin/test_admin_settings_service.py
@@ -384,6 +385,7 @@ shards:
       - tldw_Server_API/tests/AuthNZ/integration/test_pg_migrations_calendar_permissions.py
       - tldw_Server_API/tests/AuthNZ/integration/test_postgres*.py
       - tldw_Server_API/tests/AuthNZ/integration/test_profile*.py
+      - tldw_Server_API/tests/AuthNZ/integration/test_password_reset_claim_postgres.py
   auth-integration-prompts-providers:
     paths:
       - tldw_Server_API/tests/AuthNZ/integration/test_prompt*.py
@@ -575,6 +577,7 @@ shards:
       - tldw_Server_API/tests/Chunking/test_xml_*.py
       - tldw_Server_API/tests/Chunking/test_code_source_spans.py
       - tldw_Server_API/tests/Chunking/test_structured_source_chunks.py
+      - tldw_Server_API/tests/Chunking/test_media_chunk_batch.py
   ai-chunking-semantic-security:
     paths:
       - tldw_Server_API/tests/Chunking/test_hierarchical_*.py
@@ -619,6 +622,7 @@ shards:
     paths:
       - tldw_Server_API/tests/Embeddings/test_delete_by_filter_endpoint.py
       - tldw_Server_API/tests/Embeddings/test_dlq_*.py
+      - tldw_Server_API/tests/Embeddings/test_embedded_chroma_settings.py
       - tldw_Server_API/tests/Embeddings/test_embedding_*.py
       - tldw_Server_API/tests/Embeddings/test_embeddings_audit_adapter.py
       - tldw_Server_API/tests/Embeddings/test_embeddings_batch_dimensions.py
@@ -709,6 +713,7 @@ shards:
       - tldw_Server_API/tests/RAG_NEW/integration/test_rag_strict_extractive_nli_api.py
       - tldw_Server_API/tests/RAG_NEW/integration/test_rag_unified_features_endpoint.py
       - tldw_Server_API/tests/RAG_NEW/integration/test_rag_retrieval_owner.py
+      - tldw_Server_API/tests/RAG_NEW/integration/test_rag_principal_identity.py
   rag-new-integration-agentic:
     paths:
       - tldw_Server_API/tests/RAG_NEW/integration/test_agentic_evidence_limits_api.py
@@ -837,7 +842,10 @@ shards:
   media-core-documents:
     paths:
       - tldw_Server_API/tests/Media/test_document*.py
+      - tldw_Server_API/tests/Media/test_pdf_parser_selection.py
+      - tldw_Server_API/tests/Media/test_pdf_resource_cleanup.py
       - tldw_Server_API/tests/Media/test_pdf_text_normalization.py
+      - tldw_Server_API/tests/Media/test_pdf_wrapped_lines.py
   media-core-api:
     paths:
       - tldw_Server_API/tests/Media/test_archive_member_cap.py
@@ -982,6 +990,7 @@ shards:
       - tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_chat_default_provider.py
       - tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_chat_manager.py
       - tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_emote_directives.py
+      - tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_exemplar_labels.py
       - tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_generation_presets.py
       - tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_memory.py
       - tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_prompt_presets.py
@@ -1274,6 +1283,7 @@ shards:
       - tldw_Server_API/tests/Watchlists/test_run_*.py
       - tldw_Server_API/tests/Watchlists/test_runs_*.py
       - tldw_Server_API/tests/Watchlists/test_preference_defaults.py
+      - tldw_Server_API/tests/Watchlists/test_content_alert_run_snapshot.py
   product-watchlists-core:
     paths:
       - tldw_Server_API/tests/Watchlists/test_scheduler_*.py
@@ -1421,6 +1431,7 @@ shards:
       - tldw_Server_API/tests/Services/test_executor_*.py
       - tldw_Server_API/tests/Services/test_file_*.py
       - tldw_Server_API/tests/Services/test_jobs_*.py
+      - tldw_Server_API/tests/Services/test_minimal_optional_router_contract.py
       - tldw_Server_API/tests/Services/test_kanban_*.py
       - tldw_Server_API/tests/Services/test_lifecycle_*.py
       - tldw_Server_API/tests/Services/test_loop_*.py
@@ -1492,6 +1503,7 @@ shards:
       - tldw_Server_API/tests/sandbox/test_warm_*.py
       - tldw_Server_API/tests/sandbox/test_workspace_*.py
       - tldw_Server_API/tests/sandbox/test_worktree_*.py
+      - tldw_Server_API/tests/sandbox/test_volume_provisioning.py
   platform-sandbox-ws-streams:
     paths:
       - tldw_Server_API/tests/sandbox/test_cancel_*.py

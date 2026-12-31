@@ -55,12 +55,22 @@ class PurgeState:
         return json.dumps(fields, separators=(",", ":"))
 
 
-def pending(db: CollectionsDatabase) -> list[int]:
-    """Find admitted work even when its original selection policy is now disabled."""
-    rows = db.backend.execute(
-        "SELECT id FROM outputs WHERE user_id = ? AND purge_state IS NOT NULL ORDER BY id", (db.user_id,)
-    ).rows
-    return [row["id"] for row in rows]
+def pending(db: CollectionsDatabase) -> Iterator[int]:
+    """Resume admitted work by ID even when its original selection policy is disabled."""
+    limit = CollectionsDatabase.OUTPUT_PURGE_PAGE_SIZE
+    after = None
+    while True:
+        query = "SELECT id FROM outputs WHERE user_id = ? AND purge_state IS NOT NULL"
+        params = [db.user_id]
+        if after is not None:
+            query += " AND id > ?"
+            params.append(after)
+        rows = db.backend.execute(query + " ORDER BY id LIMIT ?", (*params, limit)).rows
+        for row in rows:
+            yield row["id"]
+        if len(rows) < limit:
+            return
+        after = rows[-1]["id"]
 
 
 @contextmanager

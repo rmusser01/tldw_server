@@ -379,7 +379,7 @@ async def save_callback(
         ):
             raise _selected_result_unverified()
         full_reply_to_save, post_stream_blocked = await _moderation_pipeline._apply_stream_output_policies(
-            cst, full_reply, enforce_resolved_action=True,
+            cst, full_reply, require_policy_check=True,
         )
         await _await_mandatory_moderation_audits(cst)
         if post_stream_blocked:
@@ -423,9 +423,9 @@ async def save_callback(
                 }
             )
 
-    if callable(cst.on_stream_full_reply):
+    if not post_stream_blocked and isinstance(full_reply_to_save, str) and callable(cst.on_stream_full_reply):
         try:
-            maybe_result = cst.on_stream_full_reply(_knowledge_save.strip_reasoning_blocks(full_reply))
+            maybe_result = cst.on_stream_full_reply(_knowledge_save.strip_reasoning_blocks(full_reply_to_save))
             if hasattr(maybe_result, "__await__"):
                 await maybe_result
         except _CHAT_NONCRITICAL_EXCEPTIONS as stream_callback_err:
@@ -1098,7 +1098,7 @@ def record_stream_http_error(cst: StreamCall, he, local_signal_kind) -> None:
     )
     cst.error_payload = _public_stream_error_payload(cst, he)
     if (
-        he.status_code == _fastapi.status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+        he.status_code == _fastapi.status.HTTP_413_CONTENT_TOO_LARGE
         and local_signal_kind == "prompt_cost_guardrail"
         and isinstance(he.detail, dict)
         and he.detail.get("code") == "prompt_cost_guardrail_block"
@@ -1123,7 +1123,7 @@ def build_stream_error_response(cst: StreamCall, he, local_signal_kind) -> None:
         },
     )
     if (
-        he.status_code == _fastapi.status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+        he.status_code == _fastapi.status.HTTP_413_CONTENT_TOO_LARGE
         and local_signal_kind == "prompt_cost_guardrail"
     ):
         _mark_trusted_local_chat_signal(cst.response, "prompt_cost_guardrail")
