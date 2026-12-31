@@ -16,6 +16,8 @@ import contextlib
 import os
 import sqlite3
 import threading
+from collections import Counter
+from collections.abc import AsyncIterator, Iterator
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -65,16 +67,23 @@ _INVENTORY_ERRORS: tuple[type[BaseException], ...] = (
     *_DRIVER_ERRORS,
 )
 _READING_DIGEST_RUN_LOCKS: dict[tuple[str, str], asyncio.Lock] = {}
+_RUN_USERS: Counter[tuple[str, str]] = Counter()
 
 
-def _get_reading_digest_run_lock(schedule_id: str, user_id: int | str | None) -> asyncio.Lock:
-    """Return a process-local lock for one user/schedule run slot."""
-    key = (str(user_id or ""), str(schedule_id))
-    lock = _READING_DIGEST_RUN_LOCKS.get(key)
-    if lock is None:
-        lock = asyncio.Lock()
-        _READING_DIGEST_RUN_LOCKS[key] = lock
-    return lock
+@contextlib.asynccontextmanager
+async def _reading_digest_run_slot(schedule_id: str, user_id: int) -> AsyncIterator[None]:
+    """Count waiters before yielding so a lock survives cancellation and handoff."""
+    key = (str(user_id), schedule_id)
+    lock = _READING_DIGEST_RUN_LOCKS.setdefault(key, asyncio.Lock())
+    _RUN_USERS[key] += 1
+    try:
+        async with lock:
+            yield
+    finally:
+        _RUN_USERS[key] -= 1
+        if not _RUN_USERS[key]:
+            del _RUN_USERS[key]
+            del _READING_DIGEST_RUN_LOCKS[key]
 
 
 class _ReadingDigestScheduler:
@@ -82,6 +91,7 @@ class _ReadingDigestScheduler:
         self._aps: AsyncIOScheduler | None = None
         self._db_cache: dict[int, CollectionsDatabase] = {}
         self._db_cache_lock = threading.Lock()
+        self._db_users: Counter[CollectionsDatabase] = Counter()
         self._lock = asyncio.Lock()
         self._scan_lock = asyncio.Lock()
         self._started = False
@@ -96,7 +106,11 @@ class _ReadingDigestScheduler:
             tz = os.getenv("READING_DIGEST_SCHEDULER_TZ", "UTC")
             self._aps = AsyncIOScheduler(timezone=tz)
             self._aps.start()
-            await self._load_all()
+            try:
+                await self._load_all()
+            except BaseException:
+                await self._shutdown_timers()
+                raise
             try:
                 interval = int(os.getenv("READING_DIGEST_SCHEDULER_RESCAN_SEC", "600") or 600)
             except _READING_DIGEST_NONCRITICAL_EXCEPTIONS:
@@ -116,30 +130,69 @@ class _ReadingDigestScheduler:
             self._started = True
             logger.info("Reading digest scheduler started")
 
+    async def _shutdown_timers(self) -> None:
+        """Detach this generation. Active readers close their own handles on exit."""
+        self._started = False
+        rescan, self._rescan_task = self._rescan_task, None
+        if rescan:
+            rescan.cancel()
+        with self._db_cache_lock:
+            aps, self._aps = self._aps, None
+            idle = [db for db in self._db_cache.values() if db not in self._db_users]
+            self._db_cache.clear()
+        if aps and aps.running:
+            try:
+                aps.shutdown(wait=False)
+            except _READING_DIGEST_NONCRITICAL_EXCEPTIONS as exc:
+                logger.bind(error_type=type(exc).__name__).warning("Reading digest timers failed to stop")
+        if idle:
+            await asyncio.to_thread(self._close_databases, idle)
+        if rescan:
+            try:
+                with contextlib.suppress(asyncio.CancelledError):
+                    await rescan
+            except _READING_DIGEST_NONCRITICAL_EXCEPTIONS as exc:
+                logger.bind(error_type=type(exc).__name__).warning("Reading digest rescan failed during shutdown")
+
     async def stop(self) -> None:
         async with self._lock:
-            try:
-                if self._aps:
-                    self._aps.shutdown(wait=False)
-            except _READING_DIGEST_NONCRITICAL_EXCEPTIONS:
-                pass
-            self._aps = None
-            try:
-                if self._rescan_task:
-                    self._rescan_task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await self._rescan_task
-            except _READING_DIGEST_NONCRITICAL_EXCEPTIONS:
-                pass
-            self._rescan_task = None
-            self._started = False
+            await self._shutdown_timers()
             logger.info("Reading digest scheduler stopped")
 
-    def _get_db(self, user_id: int) -> CollectionsDatabase:
+    @staticmethod
+    def _close_databases(databases: list[CollectionsDatabase]) -> None:
+        for db in databases:
+            try:
+                db.close()
+            except _INVENTORY_ERRORS as exc:
+                logger.bind(error_type=type(exc).__name__).warning("Reading digest database failed to close")
+
+    @contextlib.contextmanager
+    def _get_db(self, user_id: int) -> Iterator[CollectionsDatabase]:
+        """Keep a lease until its actual worker returns, even if its awaiter is cancelled."""
         with self._db_cache_lock:
-            if user_id not in self._db_cache:
-                self._db_cache[user_id] = CollectionsDatabase.for_user(user_id)
-            return self._db_cache[user_id]
+            aps = self._aps
+            db = self._db_cache.get(user_id)
+            if db is not None:
+                self._db_users[db] += 1
+        if db is None:
+            # Neither a slow open nor a late return may block or undo shutdown.
+            db = CollectionsDatabase.for_user(user_id)
+            with self._db_cache_lock:
+                if aps is not None and self._aps is aps:
+                    self._db_cache.setdefault(user_id, db)
+                self._db_users[db] += 1
+        try:
+            yield db
+        finally:
+            with self._db_cache_lock:
+                self._db_users[db] -= 1
+                idle = not self._db_users[db]
+                if idle:
+                    del self._db_users[db]
+                close = idle and self._db_cache.get(user_id) is not db
+            if close:
+                self._close_databases([db])
 
     @staticmethod
     def _timer_id(user_id: int, schedule_id: str) -> str:
@@ -153,8 +206,7 @@ class _ReadingDigestScheduler:
             owners.add(fixed)
             if load_content_db_settings(load_comprehensive_config()).backend_type == BackendType.POSTGRESQL:
                 after = None
-                with scoped_context(user_id=None, is_admin=True):
-                    db = self._get_db(fixed)
+                with scoped_context(user_id=None, is_admin=True), self._get_db(fixed) as db:
                     while True:
                         page = db.list_reading_digest_owner_ids_page(after=after, limit=_PAGE_SIZE)
                         for owner in page:
@@ -203,15 +255,12 @@ class _ReadingDigestScheduler:
             owners, discovery_complete = await asyncio.to_thread(self._enumerate_user_ids)
             for owner in sorted(owners):
                 try:
-                    db = await asyncio.to_thread(self._get_db, owner)
                     after = None
                     while True:
-                        page = await asyncio.to_thread(
-                            db.list_enabled_reading_digest_schedules_page, after=after, limit=_PAGE_SIZE
-                        )
+                        page = await asyncio.to_thread(self._read_page, owner, after)
                         for schedule in page:
                             previous.pop((owner, schedule.id), None)
-                        await self._register_page(owner, db, page)
+                        await self._register_page(owner, page)
                         if len(page) < _PAGE_SIZE:
                             break
                         after = page[-1].id
@@ -229,23 +278,28 @@ class _ReadingDigestScheduler:
                 # A timer can become enabled again behind the keyset cursor.
                 # A missing row or an explicit disabled state confirms removal.
                 try:
-                    db = await asyncio.to_thread(self._get_db, owner)
-                    current = await asyncio.to_thread(db.find_reading_digest_schedule, sid)
+                    current = await asyncio.to_thread(self._find_schedule, owner, sid)
                 except _INVENTORY_ERRORS as exc:
                     logger.bind(error_type=type(exc).__name__).warning("Reading digest timer could not be verified")
                     continue
                 if key not in self._edited_during_scan:
                     if current is not None and current.enabled:
-                        await self._register_page(owner, db, [current])
+                        await self._register_page(owner, [current])
                     else:
                         with contextlib.suppress(KeyError):
                             self._aps.remove_job(job_id)
         finally:
             self._edited_during_scan = None
 
-    async def _register_page(
-        self, owner: int, db: CollectionsDatabase, schedules: list[ReadingDigestScheduleRow]
-    ) -> None:
+    def _read_page(self, owner: int, after: str | None) -> list[ReadingDigestScheduleRow]:
+        with self._get_db(owner) as db:
+            return db.list_enabled_reading_digest_schedules_page(after=after, limit=_PAGE_SIZE)
+
+    def _find_schedule(self, owner: int, sid: str) -> ReadingDigestScheduleRow | None:
+        with self._get_db(owner) as db:
+            return db.find_reading_digest_schedule(sid)
+
+    async def _register_page(self, owner: int, schedules: list[ReadingDigestScheduleRow]) -> None:
         next_runs = []
         for schedule in schedules:
             if self._edited_during_scan is not None and (owner, schedule.id) in self._edited_during_scan:
@@ -254,17 +308,17 @@ class _ReadingDigestScheduler:
             if next_run is not None:
                 next_runs.append((schedule, next_run))
         if next_runs:
-            await asyncio.to_thread(self._record_next_fires, db, next_runs)
+            await asyncio.to_thread(self._record_next_fires, owner, next_runs)
 
     def _add_job(self, schedule: ReadingDigestScheduleRow, user_id: int) -> None:
         next_run = self._install_timer(schedule, user_id)
         if next_run is not None:
-            self._record_next_fires(self._get_db(user_id), [(schedule, next_run)])
+            self._record_next_fires(user_id, [(schedule, next_run)])
 
-    @staticmethod
-    def _record_next_fires(db: CollectionsDatabase, timers: list[tuple[ReadingDigestScheduleRow, str]]) -> None:
+    def _record_next_fires(self, owner: int, timers: list[tuple[ReadingDigestScheduleRow, str]]) -> None:
         try:
-            db.record_reading_digest_timer_page(timers)
+            with self._get_db(owner) as db:
+                db.record_reading_digest_timer_page(timers)
         except _INVENTORY_ERRORS as exc:
             logger.bind(error_type=type(exc).__name__).warning("Reading digest timer history was not saved")
 
@@ -301,17 +355,22 @@ class _ReadingDigestScheduler:
             self._edited_during_scan.add((user_id, schedule_id))
 
     async def _run_schedule(self, schedule_id: str, user_id: int | None = None) -> None:
-        lock = _get_reading_digest_run_lock(schedule_id, user_id)
-        async with lock:
-            await self._run_schedule_locked(schedule_id, user_id)
-
-    async def _run_schedule_locked(self, schedule_id: str, user_id: int | None = None) -> None:
         owner = user_id if user_id is not None else int(core_settings.get("SINGLE_USER_FIXED_ID", 1))
-        try:
-            db = self._get_db(owner)
-            schedule = db.get_reading_digest_schedule(schedule_id)
-        except _READING_DIGEST_NONCRITICAL_EXCEPTIONS:
-            return
+        async with _reading_digest_run_slot(schedule_id, owner):
+            await self._run_schedule_locked(schedule_id, owner)
+
+    async def _run_schedule_locked(self, schedule_id: str, owner: int) -> None:
+        with contextlib.ExitStack() as stack:
+            try:
+                db = stack.enter_context(self._get_db(owner))
+                schedule = db.get_reading_digest_schedule(schedule_id)
+            except _READING_DIGEST_NONCRITICAL_EXCEPTIONS:
+                return
+            await self._enqueue_schedule(db, schedule_id, schedule)
+
+    async def _enqueue_schedule(
+        self, db: CollectionsDatabase, schedule_id: str, schedule: ReadingDigestScheduleRow | None
+    ) -> None:
         if not schedule or not schedule.enabled:
             return
 
@@ -425,35 +484,35 @@ class _ReadingDigestScheduler:
         retention_days: int | None,
     ) -> str:
         sid = __import__("uuid").uuid4().hex
-        db = self._get_db(int(user_id))
-        db.create_reading_digest_schedule(
-            id=sid,
-            tenant_id=tenant_id,
-            name=name,
-            cron=cron,
-            timezone=timezone,
-            enabled=enabled,
-            require_online=require_online,
-            filters=filters,
-            template_id=template_id,
-            template_name=template_name,
-            format=format,
-            retention_days=retention_days,
-        )
-        self._changed(int(user_id), sid)
-        schedule = db.get_reading_digest_schedule(sid)
-        if schedule and schedule.enabled:
-            self._add_job(schedule, int(user_id))
+        with self._get_db(int(user_id)) as db:
+            db.create_reading_digest_schedule(
+                id=sid,
+                tenant_id=tenant_id,
+                name=name,
+                cron=cron,
+                timezone=timezone,
+                enabled=enabled,
+                require_online=require_online,
+                filters=filters,
+                template_id=template_id,
+                template_name=template_name,
+                format=format,
+                retention_days=retention_days,
+            )
+            self._changed(int(user_id), sid)
+            schedule = db.get_reading_digest_schedule(sid)
+            if schedule and schedule.enabled:
+                self._add_job(schedule, int(user_id))
         return sid
 
     def update(self, schedule_id: str, patch: dict[str, Any], *, user_id: int | None = None) -> bool:
         schedule = self.get(schedule_id, user_id=user_id)
         if not schedule:
             return False
-        db = self._get_db(int(schedule.user_id))
-        db.update_reading_digest_schedule(schedule_id, patch)
-        self._changed(int(schedule.user_id), schedule_id)
-        schedule = db.get_reading_digest_schedule(schedule_id)
+        with self._get_db(int(schedule.user_id)) as db:
+            db.update_reading_digest_schedule(schedule_id, patch)
+            self._changed(int(schedule.user_id), schedule_id)
+            schedule = db.get_reading_digest_schedule(schedule_id)
         if schedule.enabled:
             self._add_job(schedule, int(schedule.user_id))
         else:
@@ -469,7 +528,8 @@ class _ReadingDigestScheduler:
         if not schedule:
             return False
         owner = int(schedule.user_id)
-        removed = self._get_db(owner).delete_reading_digest_schedule(schedule_id)
+        with self._get_db(owner) as db:
+            removed = db.delete_reading_digest_schedule(schedule_id)
         if removed:
             self._changed(owner, schedule_id)
             if self._aps:
@@ -481,16 +541,17 @@ class _ReadingDigestScheduler:
         owners = [user_id] if user_id is not None else sorted(self._enumerate_user_ids()[0])
         for owner in owners:
             try:
-                return self._get_db(owner).get_reading_digest_schedule(schedule_id)
+                with self._get_db(owner) as db:
+                    return db.get_reading_digest_schedule(schedule_id)
             except _READING_DIGEST_NONCRITICAL_EXCEPTIONS:
                 continue
         return None
 
     def list(self, *, tenant_id: str, user_id: str, limit: int = 50, offset: int = 0) -> list[ReadingDigestScheduleRow]:
         try:
-            db = self._get_db(int(user_id))
-            rows, _total = db.list_reading_digest_schedules(tenant_id=tenant_id, limit=limit, offset=offset)
-            return rows
+            with self._get_db(int(user_id)) as db:
+                rows, _total = db.list_reading_digest_schedules(tenant_id=tenant_id, limit=limit, offset=offset)
+                return rows
         except _READING_DIGEST_NONCRITICAL_EXCEPTIONS:
             return []
 

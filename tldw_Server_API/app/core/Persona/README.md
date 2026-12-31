@@ -174,6 +174,10 @@ read `list_persona_visual_renderer_capabilities()` or
 
 Important invariants:
 
+- A Persona has one Buddy. Concurrent saves merge preference keys, and
+  repeating the same saved state preserves its version and modification time.
+- Saving a visual pack again updates the same active library item for its
+  owner. Saving after removal creates a new item and leaves the old one deleted.
 - Generated candidates are review artifacts until accepted.
 - Imported packs are previewed and committed through Jobs-backed portability
   flows.

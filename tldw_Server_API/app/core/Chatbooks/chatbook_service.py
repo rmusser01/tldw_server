@@ -1899,6 +1899,11 @@ class ChatbookService:
                 self.db.execute_query(f"ALTER TABLE {table_name} ADD COLUMN {definition}")  # nosec B608
 
         try:
+            # The newest column marks current tables. A runtime role without schema
+            # rights is refused even CREATE TABLE IF NOT EXISTS on an existing table.
+            if all(_job_table_has_column(table, "metadata") for table in ("export_jobs", "import_jobs")):
+                return
+
             # Export jobs table
             self.db.execute_query("""
                 CREATE TABLE IF NOT EXISTS export_jobs (
@@ -8589,11 +8594,11 @@ class ChatbookService:
                                 pf = max(0.0, min(1.0, pf / 100.0))
                         except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
                             pf = 1.0
-                        max_rep_raw = entry.get("max_replacements", 1)
+                        max_rep_raw = entry.get("max_replacements", 0)
                         try:
                             max_rep_val = int(max_rep_raw)
                         except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
-                            max_rep_val = 1
+                            max_rep_val = 0
                         group = entry.get("group") or entry.get("group_name")
                         timed_effects = entry.get("timed_effects")
                         if not isinstance(timed_effects, dict):
