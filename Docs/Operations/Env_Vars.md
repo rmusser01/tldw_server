@@ -926,6 +926,8 @@ Notes:
 - `WATCHLIST_OUTPUT_DEFAULT_TTL_SECONDS`: Default retention (seconds) applied to persisted outputs. `0` keeps outputs indefinitely. Defaults to `0`.
 - `WATCHLIST_OUTPUT_TEMP_TTL_SECONDS`: Retention (seconds) for temporary outputs (`temporary=true`). Defaults to `86400` (24h).
 - `WATCHLIST_TEMPLATE_DIR`: Override directory for watchlist templates (defaults to `Config_Files/templates/watchlists`).
+- `WATCHLIST_MAX_CONCURRENCY`: Server-wide ceiling on concurrent source fetch workers per Watchlist run (minimum `1`, default `8`; also configurable via `[watchlist]` `WATCHLIST_MAX_CONCURRENCY`).
+- `WATCHLIST_PER_HOST_DELAY_MS`: Server-wide minimum delay in milliseconds between Watchlist fetches to the same host (minimum `0`, default `0`; also configurable via `[watchlist]` `WATCHLIST_PER_HOST_DELAY_MS`).
 - `EMAIL_PROVIDER`: Delivery backend for NotificationsService (`mock`, `smtp`, ...). Defaults to `mock` for local setups.
 - `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_USE_TLS`: SMTP settings consumed by NotificationsService when `EMAIL_PROVIDER=smtp`.
 

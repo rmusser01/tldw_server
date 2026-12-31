@@ -229,3 +229,31 @@ def test_ownerless_templates_are_reversible_and_cannot_replace_published_default
     assert client.delete(f"{path}/old").status_code == 200
     monkeypatch.setattr(mode, "AUTH_MODE", "multi_user")
     assert client.get(f"{path}/old").json()["content"] == "private"
+
+
+def test_load_owned_template_preserves_invalid_name_400_and_does_not_mask_path_errors(
+    client_with_user, monkeypatch, tmp_path
+):
+    from fastapi import HTTPException
+
+    from tldw_Server_API.app.api.v1.endpoints import watchlists as watchlists_ep
+    from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+    from tldw_Server_API.app.core.exceptions import InvalidTemplatePathError
+
+    monkeypatch.setattr(get_settings(), "AUTH_MODE", "multi_user")
+    user = User(id=945, username="owner", email="owner@example.com", is_active=True)
+
+    # >64-char name passes endpoint regex but raises InvalidTemplateNameError in template_store -> HTTP 400.
+    long_name = "a" * 65
+    with pytest.raises(HTTPException) as exc_info:
+        watchlists_ep._load_owned_template(user, long_name, None)
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail == "invalid_template_name"
+
+    # Symlinked .owners raises InvalidTemplatePathError and must not be masked as invalid_template_name.
+    root = tmp_path / "watchlist_templates"
+    escaped = tmp_path / "outside_owners"
+    escaped.mkdir()
+    (root / ".owners").symlink_to(escaped)
+    with pytest.raises(InvalidTemplatePathError):
+        watchlists_ep._load_owned_template(user, "custom_tpl", None)

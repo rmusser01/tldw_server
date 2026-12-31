@@ -17,12 +17,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urljoin
 
-from defusedxml import ElementTree as ET
+from defusedxml import ElementTree
 from defusedxml.common import DefusedXmlException
 from loguru import logger
 from lxml import html
@@ -33,6 +34,7 @@ from tldw_Server_API.app.core.Security import egress as _egress
 from tldw_Server_API.app.core.Security.egress import is_url_allowed, is_url_allowed_for_tenant
 from tldw_Server_API.app.core.testing import is_test_mode as _is_test_mode
 from tldw_Server_API.app.core.Watchlists.feed_validation import ATOM, FEED_ACCEPT, RDF, RSS1, parse_feed_document
+from tldw_Server_API.app.core.Watchlists.fetch_controls import current_fetch_controls
 from tldw_Server_API.app.core.Web_Scraping.selectors import (
     clear_selector_caches,
     extract_schema_fields,
@@ -75,7 +77,7 @@ _WATCHLISTS_FETCHERS_NONCRITICAL_EXCEPTIONS = (
     TypeError,
     ValueError,
     UnicodeDecodeError,
-    ET.ParseError,
+    ElementTree.ParseError,
     DefusedXmlException,
 )
 
@@ -105,6 +107,21 @@ async def _close_response(resp: Any) -> None:
     close = getattr(resp, "close", None)
     if callable(close):
         close()
+
+
+def _job_fetch(fetch: Callable[..., Any]) -> Callable[..., Any]:
+    """Scope retry ownership to run workers. Previews keep their own policy."""
+    controls = current_fetch_controls.get()
+    if controls is None:
+        return fetch
+
+    from tldw_Server_API.app.core.http_client import RetryPolicy
+
+    async def request(**kwargs: Any) -> Any:
+        kwargs["retry"] = RetryPolicy(attempts=1)
+        return await controls.fetch(kwargs["url"], lambda: fetch(**kwargs), close=_close_response)
+
+    return request
 
 
 def _coerce_int(value: Any, default: int | None = None) -> int | None:
@@ -363,6 +380,10 @@ def fetch_site_article(url: str) -> dict[str, Any] | None:
         if not isinstance(content, str) or not content.strip():
             return None
         return {"title": title, "url": url, "content": content, "author": author}
+    except (ConnectionError, TimeoutError):
+        if current_fetch_controls.get() is not None:
+            raise
+        return None
     except _WATCHLISTS_FETCHERS_NONCRITICAL_EXCEPTIONS as e:
         logger.warning(f"fetch_site_article failed for {url}: {e}")
         return None
@@ -372,6 +393,10 @@ async def fetch_site_article_async(url: str) -> dict[str, Any] | None:
     """Async wrapper for blocking article extraction."""
     try:
         return await asyncio.to_thread(fetch_site_article, url)
+    except (ConnectionError, TimeoutError):
+        if current_fetch_controls.get() is not None:
+            raise
+        return None
     except _WATCHLISTS_FETCHERS_NONCRITICAL_EXCEPTIONS as exc:
         logger.debug(f"fetch_site_article_async failed for {url}: {exc}")
         return None
@@ -437,6 +462,7 @@ async def fetch_site_top_links(
         from tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping import EnhancedWebScraper
         from tldw_Server_API.app.core.Web_Scraping.filters import is_content_page
 
+        afetch = _job_fetch(afetch)
         parsed = parsed_base
         base_netloc = parsed.netloc.lower()
         origin = f"{parsed.scheme}://{parsed.netloc}"
@@ -507,9 +533,15 @@ async def fetch_site_top_links(
             ):
                 logger.debug(f"fetch_site_top_links scrape_sitemap blocked: {sitemap_to_use}")
                 return []
+            controls = current_fetch_controls.get()
+            if controls is not None:
+                await controls.admit(sitemap_to_use)
             scraper = EnhancedWebScraper()
-            # We only need URLs; call scrape_sitemap then pluck the url fields
-            results = await scraper.scrape_sitemap(sitemap_to_use, filter_func=is_content_page, max_urls=top_n)
+            # The sitemap path starts its own queue without launching a browser.
+            try:
+                results = await scraper.scrape_sitemap(sitemap_to_use, filter_func=is_content_page, max_urls=top_n)
+            finally:
+                await scraper.stop()
             urls = []
             for r in results:
                 u = r.get("url") or r.get("source_url")
@@ -618,6 +650,7 @@ async def fetch_site_items_with_rules(
 
     try:
         from tldw_Server_API.app.core.http_client import afetch
+        afetch = _job_fetch(afetch)
         while queue and len(visited) < max_pages:
             page_url = queue.pop(0)
             if page_url in visited:
@@ -741,13 +774,18 @@ async def fetch_rss_feed(
         if last_modified:
             headers["If-Modified-Since"] = last_modified
 
-        from tldw_Server_API.app.core.http_client import afetch
+        from tldw_Server_API.app.core.http_client import RetryPolicy, afetch
+
+        # The poller owns the next scan time for a rate-limited feed.
+        retry = RetryPolicy()
+        retry.retry_on_status = tuple(code for code in retry.retry_on_status if code != 429)
         resp = None
         status = 0
+        afetch = _job_fetch(afetch)
         resp_headers: dict[str, Any] = {}
         document: bytes | str = b""
         try:
-            resp = await afetch(method="GET", url=url, headers=headers, timeout=timeout)
+            resp = await afetch(method="GET", url=url, headers=headers, timeout=timeout, retry=retry)
             if resp is not None:
                 status = int(resp.status_code)
                 resp_headers = {key.lower(): value for key, value in (getattr(resp, "headers", {}) or {}).items()}
@@ -761,21 +799,11 @@ async def fetch_rss_feed(
             return {"status": 500, "items": []}
         # Retry-After handling
         if status == 429:
-            ra = resp_headers.get("retry-after")
-            retry_after_secs = None
-            if ra:
-                ra = ra.strip()
-                # Seconds or HTTP-date
-                try:
-                    retry_after_secs = int(ra)
-                except _WATCHLISTS_FETCHERS_NONCRITICAL_EXCEPTIONS:
-                    from email.utils import parsedate_to_datetime
-                    try:
-                        dt = parsedate_to_datetime(ra)
-                        import datetime as _dt
-                        retry_after_secs = max(0, int((dt - _dt.datetime.utcnow().replace(tzinfo=dt.tzinfo)).total_seconds()))
-                    except _WATCHLISTS_FETCHERS_NONCRITICAL_EXCEPTIONS:
-                        retry_after_secs = None
+            from tldw_Server_API.app.core.Utils.backoff import parse_retry_after_seconds
+
+            delay = parse_retry_after_seconds(resp_headers.get("retry-after"))
+            # The scheduler stores whole seconds. Rounding up honors the server's deadline.
+            retry_after_secs = math.ceil(delay) if delay is not None and math.isfinite(delay) else None
             return {"status": 429, "items": [], "retry_after": retry_after_secs}
 
         if status == 304:
@@ -926,7 +954,7 @@ def discover_hub_url(
 
     # Phase 2: Parse XML for <link rel="hub"> and <link rel="self">
     try:
-        root = ET.fromstring(xml_text)
+        root = ElementTree.fromstring(xml_text)
         atom_link_tag = "{http://www.w3.org/2005/Atom}link"
         # Search both direct children and descendants (RSS puts atom:link inside <channel>)
         for ln in list(root.findall(atom_link_tag)) + list(root.findall(".//" + atom_link_tag)) + list(root.findall("link")) + list(root.findall(".//link")):
@@ -1001,7 +1029,15 @@ async def fetch_rss_feed_history(
         return out
 
     if status // 100 != 2:
-        return {"status": status, "items": [], "pages_fetched": 0, "strategy_used": strategy, "error": first.get("error")}
+        return {
+            "status": status,
+            "items": [],
+            "pages_fetched": 0,
+            "strategy_used": strategy,
+            "error": first.get("error"),
+            "etag": etag_out,
+            "last_modified": last_mod_out,
+        }
 
     base_items = list(first.get("items") or [])
     agg_items.extend(_trim(base_items))

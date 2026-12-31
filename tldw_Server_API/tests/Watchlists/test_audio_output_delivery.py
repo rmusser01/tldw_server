@@ -855,7 +855,7 @@ class TestGetRunAudioEndpoint:
             created_at="2026-05-22T10:00:00Z",
         )
         mock_wf_db = MagicMock()
-        mock_wf_db.list_runs.return_value = [wf_run]
+        mock_wf_db.get_watchlist_audio_run.return_value = wf_run
         mock_wf_db.list_artifacts_for_run.return_value = [final_art]
 
         with (
@@ -1049,7 +1049,7 @@ class TestGetRunAudioEndpoint:
 
         # Mock WorkflowsDB to return no matching runs
         mock_wf_db = MagicMock()
-        mock_wf_db.list_runs.return_value = []
+        mock_wf_db.get_watchlist_audio_run.return_value = None
 
         with (
             patch(
@@ -1093,7 +1093,7 @@ class TestGetRunAudioEndpoint:
         user.role = "admin"
 
         mock_wf_db = MagicMock()
-        mock_wf_db.list_runs.return_value = []
+        mock_wf_db.get_watchlist_audio_run.return_value = None
 
         scheduler_task = SimpleNamespace(
             id="task_failed",
@@ -1158,7 +1158,7 @@ class TestGetRunAudioEndpoint:
             metadata_json=json.dumps({"watchlist_run_id": 1}),
         )
         mock_wf_db = MagicMock()
-        mock_wf_db.list_runs.return_value = [wf_run_without_id]
+        mock_wf_db.get_watchlist_audio_run.return_value = wf_run_without_id
 
         scheduler_task = SimpleNamespace(
             id="task_running",
@@ -1231,7 +1231,7 @@ class TestGetRunAudioEndpoint:
             metadata_json=json.dumps({"title": "Briefing script"}),
         )
         mock_wf_db = MagicMock()
-        mock_wf_db.list_runs.return_value = [wf_run]
+        mock_wf_db.get_watchlist_audio_run.return_value = wf_run
         mock_wf_db.list_artifacts.return_value = [script_artifact]
 
         scheduler_task = SimpleNamespace(
@@ -1337,7 +1337,7 @@ class TestGetRunAudioEndpoint:
         )
         mock_wf_db = MagicMock()
         mock_wf_db.get_run_by_idempotency.return_value = None
-        mock_wf_db.list_runs.return_value = [wf_run]
+        mock_wf_db.get_watchlist_audio_run.return_value = wf_run
         mock_wf_db.list_artifacts.return_value = [script_artifact]
 
         scheduler_task = SimpleNamespace(
@@ -1477,7 +1477,7 @@ class TestGetRunAudioEndpoint:
         )
 
         mock_wf_db = MagicMock()
-        mock_wf_db.list_runs.return_value = [wf_run]
+        mock_wf_db.get_watchlist_audio_run.return_value = wf_run
         mock_wf_db.list_artifacts.return_value = [audio_art]
 
         with (
@@ -1543,8 +1543,8 @@ class TestGetRunAudioEndpoint:
         assert "/private/secret" not in json.dumps(result)
 
     @pytest.mark.asyncio
-    async def test_paginated_scan_returns_pending_when_no_matching_run(self):
-        """Scans beyond first page and returns pending when no metadata match exists."""
+    async def test_scoped_lookup_miss_returns_pending(self):
+        """A scoped miss returns pending without loading any history pages."""
         from tldw_Server_API.app.api.v1.endpoints.watchlists import get_run_audio
 
         run = SimpleNamespace(
@@ -1564,25 +1564,8 @@ class TestGetRunAudioEndpoint:
         user.id = 1
         user.tenant_id = "default"
 
-        page1 = [
-            SimpleNamespace(
-                run_id=f"wf_{idx}",
-                status="running",
-                metadata_json=json.dumps({"watchlist_run_id": 99999}),
-            )
-            for idx in range(50)
-        ]
-        page2 = [
-            SimpleNamespace(
-                run_id=f"wf_tail_{idx}",
-                status="running",
-                metadata_json=json.dumps({"watchlist_run_id": 88888}),
-            )
-            for idx in range(25)
-        ]
-
         mock_wf_db = MagicMock()
-        mock_wf_db.list_runs.side_effect = [page1, page2]
+        mock_wf_db.get_watchlist_audio_run.return_value = None
 
         with (
             patch(
@@ -1603,15 +1586,14 @@ class TestGetRunAudioEndpoint:
 
         assert result["status"] == "pending"
         assert result["task_id"] == "task_paged_pending"
-        assert mock_wf_db.list_runs.call_count == 2
-        first_call = mock_wf_db.list_runs.call_args_list[0].kwargs
-        second_call = mock_wf_db.list_runs.call_args_list[1].kwargs
-        assert first_call["offset"] == 0
-        assert second_call["offset"] == 50
+        mock_wf_db.list_runs.assert_not_called()
+        mock_wf_db.get_watchlist_audio_run.assert_called_once_with(
+            tenant_id="default", user_id="1", job_id=1, run_id=77, audio_request_id=None
+        )
 
     @pytest.mark.asyncio
-    async def test_paginated_scan_finds_matching_run_and_audio_later_page(self):
-        """Finds match after first page and returns artifact metadata."""
+    async def test_scoped_lookup_returns_matching_run_and_audio(self):
+        """Returns artifact metadata for the matching historical run."""
         from tldw_Server_API.app.api.v1.endpoints.watchlists import get_run_audio
 
         run = SimpleNamespace(
@@ -1631,20 +1613,11 @@ class TestGetRunAudioEndpoint:
         user.id = 1
         user.tenant_id = "default"
 
-        page1 = [
-            SimpleNamespace(
-                run_id=f"wf_old_{idx}",
-                status="completed",
-                metadata_json=json.dumps({"watchlist_run_id": 123456}),
-            )
-            for idx in range(50)
-        ]
         matching_run = SimpleNamespace(
             run_id="wf_target_42",
             status="completed",
             metadata_json=json.dumps({"watchlist_run_id": 42}),
         )
-        page2 = [matching_run]
 
         audio_art = SimpleNamespace(
             id="art_audio_paged",
@@ -1656,7 +1629,7 @@ class TestGetRunAudioEndpoint:
         )
 
         mock_wf_db = MagicMock()
-        mock_wf_db.list_runs.side_effect = [page1, page2]
+        mock_wf_db.get_watchlist_audio_run.return_value = matching_run
         mock_wf_db.list_artifacts.return_value = [audio_art]
 
         with (
@@ -1681,15 +1654,14 @@ class TestGetRunAudioEndpoint:
         assert result["artifact_id"] == "art_audio_paged"
         assert result["audio_uri"] is None
         assert result["download_url"] == "/api/v1/workflows/artifacts/art_audio_paged/download"
-        assert mock_wf_db.list_runs.call_count == 2
-        first_call = mock_wf_db.list_runs.call_args_list[0].kwargs
-        second_call = mock_wf_db.list_runs.call_args_list[1].kwargs
-        assert first_call["offset"] == 0
-        assert second_call["offset"] == 50
+        mock_wf_db.list_runs.assert_not_called()
+        mock_wf_db.get_watchlist_audio_run.assert_called_once_with(
+            tenant_id="default", user_id="1", job_id=1, run_id=42, audio_request_id=None
+        )
 
     @pytest.mark.asyncio
-    async def test_paginated_scan_finds_matching_run_after_twenty_full_pages(self):
-        """Does not mark old audio runs pending just because they are beyond 1,000 rows."""
+    async def test_deep_history_match_uses_only_one_scoped_lookup(self):
+        """The endpoint requests a single historical match regardless of its age."""
         from tldw_Server_API.app.api.v1.endpoints.watchlists import get_run_audio
 
         run = SimpleNamespace(
@@ -1709,17 +1681,6 @@ class TestGetRunAudioEndpoint:
         user.id = 1
         user.tenant_id = "default"
 
-        non_matching_pages = [
-            [
-                SimpleNamespace(
-                    run_id=f"wf_old_{page_idx}_{row_idx}",
-                    status="completed",
-                    metadata_json=json.dumps({"watchlist_run_id": 123456}),
-                )
-                for row_idx in range(50)
-            ]
-            for page_idx in range(20)
-        ]
         matching_run = SimpleNamespace(
             run_id="wf_target_43",
             status="completed",
@@ -1735,7 +1696,7 @@ class TestGetRunAudioEndpoint:
         )
 
         mock_wf_db = MagicMock()
-        mock_wf_db.list_runs.side_effect = [*non_matching_pages, [matching_run]]
+        mock_wf_db.get_watchlist_audio_run.return_value = matching_run
         mock_wf_db.list_artifacts.return_value = [audio_art]
 
         with (
@@ -1758,8 +1719,10 @@ class TestGetRunAudioEndpoint:
         assert result["status"] == "completed"
         assert result["task_id"] == "task_deep_hit"
         assert result["artifact_id"] == "art_audio_deep_paged"
-        assert mock_wf_db.list_runs.call_count == 21
-        assert mock_wf_db.list_runs.call_args_list[-1].kwargs["offset"] == 1000
+        mock_wf_db.list_runs.assert_not_called()
+        mock_wf_db.get_watchlist_audio_run.assert_called_once_with(
+            tenant_id="default", user_id="1", job_id=1, run_id=43, audio_request_id=None
+        )
 
     @pytest.mark.asyncio
     async def test_cross_user_audio_lookup_uses_resolved_workflow_tenant(self):
@@ -1799,7 +1762,7 @@ class TestGetRunAudioEndpoint:
         )
 
         mock_wf_db = MagicMock()
-        mock_wf_db.list_runs.return_value = [matching_run]
+        mock_wf_db.get_watchlist_audio_run.return_value = matching_run
         mock_wf_db.list_artifacts.return_value = [audio_art]
 
         with (
@@ -1825,8 +1788,8 @@ class TestGetRunAudioEndpoint:
 
         assert result["status"] == "completed"
         assert result["artifact_id"] == "art_cross_user"
-        assert mock_wf_db.list_runs.call_args.kwargs["tenant_id"] == "target-tenant"
-        assert mock_wf_db.list_runs.call_args.kwargs["tenant_id"] != "admin-tenant"
+        assert mock_wf_db.get_watchlist_audio_run.call_args.kwargs["tenant_id"] == "target-tenant"
+        assert mock_wf_db.get_watchlist_audio_run.call_args.kwargs["tenant_id"] != "admin-tenant"
 
     @pytest.mark.asyncio
     async def test_prefers_final_or_mixed_artifact_when_multiple_candidates(self):
@@ -1879,7 +1842,7 @@ class TestGetRunAudioEndpoint:
         )
 
         mock_wf_db = MagicMock()
-        mock_wf_db.list_runs.return_value = [wf_run]
+        mock_wf_db.get_watchlist_audio_run.return_value = wf_run
         mock_wf_db.list_artifacts.return_value = [intermediate, final_mixed]
 
         with (
@@ -1977,7 +1940,7 @@ class TestGetRunAudioEndpoint:
         )
 
         mock_wf_db = MagicMock()
-        mock_wf_db.list_runs.return_value = [wf_run]
+        mock_wf_db.get_watchlist_audio_run.return_value = wf_run
         mock_wf_db.list_artifacts.return_value = [
             script_art,
             host_art,
@@ -2057,7 +2020,7 @@ class TestGetRunAudioEndpoint:
         )
 
         mock_wf_db = MagicMock()
-        mock_wf_db.list_runs.return_value = [wf_run]
+        mock_wf_db.get_watchlist_audio_run.return_value = wf_run
         mock_wf_db.list_artifacts.return_value = [speaker_art]
 
         with (

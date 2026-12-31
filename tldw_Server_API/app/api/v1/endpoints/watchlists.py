@@ -80,6 +80,7 @@ from tldw_Server_API.app.core.exceptions import (
     APIValidationError,
     EgressPolicyError,
     InvalidStoragePathError,
+    InvalidTemplateNameError,
     LLMQuotaExceededError,
     NetworkError,
     StorageUnavailableError,
@@ -1727,22 +1728,25 @@ async def _row_to_output(row, *, user_id: int | None = None, content_override: s
     )
 
 
-def _items_to_markdown_lines(items: list[ScrapedItem]) -> list[str]:
+def _items_to_markdown_lines(items: list[ScrapedItem], summaries: dict[int, str] | None = None) -> list[str]:
+    summary_map = summaries or {}
     lines: list[str] = []
     for idx, itm in enumerate(items, 1):
         entry_title = itm.title or f"Item {idx}"
         line = f"{idx}. [{entry_title}]({itm.url})" if itm.url else f"{idx}. {entry_title}"
-        if itm.summary:
-            line += f" - {itm.summary}"
+        summary = summary_map.get(itm.id) or itm.summary
+        if summary:
+            line += f" - {summary}"
         lines.append(line)
     return lines
 
 
-def _items_to_html_entries(items: list[ScrapedItem]) -> list[str]:
+def _items_to_html_entries(items: list[ScrapedItem], summaries: dict[int, str] | None = None) -> list[str]:
+    summary_map = summaries or {}
     entries: list[str] = []
     for idx, itm in enumerate(items, 1):
         title_text = escape(itm.title or f"Item {idx}")
-        summary_text = escape(itm.summary or "")
+        summary_text = escape(summary_map.get(itm.id) or itm.summary or "")
         url = itm.url
         entry = f'<li><a href="{escape(url)}">{title_text}</a>' if url else f"<li>{title_text}"
         if summary_text:
@@ -1752,15 +1756,15 @@ def _items_to_html_entries(items: list[ScrapedItem]) -> list[str]:
     return entries
 
 
-def _render_default_markdown(title: str, items: list[ScrapedItem]) -> str:
+def _render_default_markdown(title: str, items: list[ScrapedItem], summaries: dict[int, str] | None = None) -> str:
     lines = [f"# {title}", ""]
-    lines.extend(_items_to_markdown_lines(items))
+    lines.extend(_items_to_markdown_lines(items, summaries))
     return "\n".join(lines)
 
 
-def _render_default_html(title: str, items: list[ScrapedItem]) -> str:
+def _render_default_html(title: str, items: list[ScrapedItem], summaries: dict[int, str] | None = None) -> str:
     body_parts = [f"<h1>{escape(title)}</h1>", "<ol>"]
-    body_parts.extend(_items_to_html_entries(items))
+    body_parts.extend(_items_to_html_entries(items, summaries))
     body_parts.append("</ol>")
     return "\n".join(body_parts)
 
@@ -1839,9 +1843,11 @@ def _build_output_context(
     *,
     groups: list[dict[str, Any]] | None = None,
     briefing_summary: str | None = None,
+    llm_summaries: dict[int, str] | None = None,
 ) -> dict[str, Any]:
-    markdown_lines = _items_to_markdown_lines(items)
-    html_entries = _items_to_html_entries(items)
+    summaries = llm_summaries or {}
+    markdown_lines = _items_to_markdown_lines(items, summaries)
+    html_entries = _items_to_html_entries(items, summaries)
     items_payload: list[dict[str, Any]] = []
     for idx, itm in enumerate(items, 1):
         if hasattr(itm, "model_dump"):
@@ -2256,27 +2262,20 @@ async def create_source(
             source_type=str(payload.source_type),
             active=payload.active,
             settings_json=(json.dumps(payload.settings) if payload.settings else None),
-            tags=payload.tags or [],
-            group_ids=group_ids or [],
+            tags=payload.tags,
+            group_ids=group_ids,
             watchlist_id=payload.watchlist_id,
+            replace_associations=True,
         )
-        # Ensure tags reflect payload even when source pre-exists (idempotent create)
-        if payload.tags is not None:
-            try:
-                tags = db.set_source_tags(row.id, payload.tags)
-                row.tags = tags  # type: ignore[attr-defined]
-            except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
-                pass
-        if payload.group_ids is not None:
-            with contextlib.suppress(_WATCHLISTS_NONCRITICAL_EXCEPTIONS):
-                db.set_source_groups(row.id, group_ids or [])
     except HTTPException:
         # Propagate validation/HTTP errors unchanged
         raise
     except WatchlistSourceConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except _DatabaseError as exc:
+        raise HTTPException(status_code=500, detail="source_create_failed") from exc
     except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as e:
-        logger.error(f"create_source failed: {e}")
+        logger.error("create_source failed: error_type={}", type(e).__name__)
         raise HTTPException(status_code=400, detail="source_create_failed") from e
     source = _source_response_from_row(db, row)
     record_watchlist_source_created(user_id=current_user.id, source=source)
@@ -2423,11 +2422,18 @@ async def export_sources_opml(
         current_db=db,
         target_user_id=target_user_id,
     )
+    watchlist_id_val = watchlist_id if isinstance(watchlist_id, int) else None
+
     def build_document() -> _OPMLResponse:
         # Finish the database read before sending headers or waiting on a slow client.
         document = tempfile.SpooledTemporaryFile(max_size=256 * 1024, mode="w+b")
         try:
-            with contextlib.closing(target_db.iter_opml_sources(tag, group, watchlist_id=watchlist_id)) as feeds:
+            feed_iter = (
+                target_db.iter_opml_sources(tag, group, watchlist_id=watchlist_id_val)
+                if watchlist_id_val is not None
+                else target_db.iter_opml_sources(tag, group)
+            )
+            with contextlib.closing(feed_iter) as feeds:
                 selected = feeds if not type or type.lower() == "rss" else ()
                 for part in iter_opml(selected):
                     document.write(part.encode("utf-8"))
@@ -2998,9 +3004,8 @@ async def update_source(
             # A type-only edit can also normalize a previously stored YouTube URL.
             patch["url"] = normalized
             activity_patch["url"] = normalized
-    group_ids = patch.pop("group_ids", None)
-    if group_ids is not None:
-        group_ids = _validate_group_ids(db, group_ids)
+    if payload.group_ids is not None:
+        patch["group_ids"] = _validate_group_ids(db, payload.group_ids)
     if "settings" in patch:
         patch["settings_json"] = json.dumps(patch.pop("settings")) if patch.get("settings") is not None else None
     # Coerce pydantic types to primitives for DB layer
@@ -3011,21 +3016,13 @@ async def update_source(
         row = db.update_source(source_id, patch, expected_source=existing if editing_feed_address else None)
     except WatchlistSourceConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    # tags replacement
-    if payload.tags is not None:
-        try:
-            tags = db.set_source_tags(source_id, payload.tags)
-            row.tags = tags  # type: ignore[attr-defined]
-        except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
-            pass
-    if group_ids is not None:
-        try:
-            db.set_source_groups(source_id, group_ids)
-        except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
-            logger.exception(
-                "watchlists.update_source: failed to set source groups "
-                f"(source_id={source_id}, group_ids={group_ids})"
-            )
+    except KeyError as exc:
+        detail = "watchlist_not_found" if exc.args and exc.args[0] == "watchlist_not_found" else "source_not_found"
+        raise HTTPException(status_code=404, detail=detail) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="source_update_failed") from exc
+    except (_DatabaseError, RuntimeError, sqlite3.Error) as exc:
+        raise HTTPException(status_code=500, detail="source_update_failed") from exc
     source = _source_response_from_row(db, row)
     if activity_patch:
         record_watchlist_source_updated(
@@ -3800,7 +3797,7 @@ async def create_job(
             active=payload.active,
             max_concurrency=payload.max_concurrency,
             per_host_delay_ms=payload.per_host_delay_ms,
-            retry_policy_json=json.dumps(payload.retry_policy or {}),
+            retry_policy_json=json.dumps(payload.retry_policy.model_dump(exclude_unset=True) if payload.retry_policy else {}),
             output_prefs_json=json.dumps(output_prefs),
             job_filters_json=jf_json,
             watchlist_id=payload.watchlist_id,
@@ -6725,7 +6722,7 @@ async def batch_update_scraped_items(
         changed_patch["queued_for_briefing"] = payload.queued_for_briefing
     if changed_patch and result.get("changed_ids"):
         now = _utcnow_iso()
-        for row in db.get_items_by_ids(list(result.get("changed_ids", []))[:25]):
+        for row in db.get_items_by_ids(result["changed_ids"][:25], include_content=False):
             record_watchlist_item_updated(
                 user_id=current_user.id,
                 item=row,
@@ -7383,10 +7380,8 @@ async def create_output(
         own_key = await enforce_llm_quota_on_own_key(current_user.id, llm_provider, model=payload.llm_model)
         items_for_summary = [
             {
-                "id": getattr(it, "id", None),
-                "title": getattr(it, "title", None),
-                "summary": getattr(it, "summary", None),
-                "content": getattr(it, "content", None),
+                field: getattr(it, field, None)
+                for field in ("id", "title", "summary", "content")
             }
             for it in items
         ]
@@ -7395,6 +7390,8 @@ async def create_output(
                 items_for_summary, api_name=llm_provider, provider_credentials=own_key,
                 model_override=payload.llm_model,
                 custom_prompt=payload.summarize_prompt,
+                db=db,
+                template_revision=_outputs_service.summary_template_revision(output_template or template_record),
             )
             for entry in items_for_summary:
                 item_id = entry.get("id")
@@ -7423,7 +7420,7 @@ async def create_output(
     job_name = getattr(job, "name", None) or f"Job-{job.id}"
     default_title = f"Combined report {version}" if combined else f"{job_name}-Output-{version}"
     title = payload.title or default_title
-    context = _build_output_context(title, job, run, item_models, groups=output_groups)
+    context = _build_output_context(title, job, run, item_models, groups=output_groups, llm_summaries=llm_summaries)
     context["report"] = {
         "preset": effective_report_preset,
         "readiness": report_snapshot.get("readiness", {}),
@@ -7459,11 +7456,10 @@ async def create_output(
             content = _render_template_with_context(template_record.content, context)
         except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as exc:
             raise HTTPException(status_code=400, detail="template_render_failed") from exc
+    elif output_format == "html":
+        content = _render_default_html(title, item_models, llm_summaries)
     else:
-        if output_format == "html":
-            content = _render_default_html(title, item_models)
-        else:
-            content = _render_default_markdown(title, item_models)
+        content = _render_default_markdown(title, item_models, llm_summaries)
 
     metadata: dict[str, Any] = {}
     if payload.metadata:
@@ -8278,7 +8274,7 @@ def _load_owned_template(current_user: User, template_name: str, version: int | 
         raise HTTPException(status_code=404, detail="template_not_found") from None
     except template_store.TemplateVersionNotFoundError:
         raise HTTPException(status_code=404, detail="template_version_not_found") from None
-    except TemplateValidationError as exc:
+    except InvalidTemplateNameError as exc:
         raise HTTPException(status_code=400, detail="invalid_template_name") from exc
 
 

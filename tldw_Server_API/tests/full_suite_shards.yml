@@ -1283,6 +1283,9 @@ shards:
       - tldw_Server_API/tests/Watchlists/test_runs_*.py
       - tldw_Server_API/tests/Watchlists/test_preference_defaults.py
       - tldw_Server_API/tests/Watchlists/test_content_alert_run_snapshot.py
+      - tldw_Server_API/tests/Watchlists/test_feed_poll_validators.py
+      - tldw_Server_API/tests/Watchlists/test_item_batch_storage.py
+      - tldw_Server_API/tests/Watchlists/test_article_summary_storage.py
   product-watchlists-core:
     paths:
       - tldw_Server_API/tests/Watchlists/test_scheduler_*.py
@@ -1329,6 +1332,7 @@ shards:
       - tldw_Server_API/tests/Workflows/test_workflows_scheduler.py
       - tldw_Server_API/tests/Workflows/test_pause_wait_backoff.py
       - tldw_Server_API/tests/Workflows/test_schedule_timezone_edits.py
+      - tldw_Server_API/tests/Workflows/test_workflow_audio_lookup.py
   product-workflows-api:
     paths:
       - tldw_Server_API/tests/Workflows/test_workflow_submission_reservation.py

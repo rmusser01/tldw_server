@@ -36,7 +36,7 @@ import inspect
 import json
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from functools import cache
 from typing import Any
@@ -62,6 +62,7 @@ from tldw_Server_API.app.core.Watchlists.briefing_contract import (
     get_briefing_contract,
 )
 from tldw_Server_API.app.core.Watchlists.content_alerts import evaluate_content_alert_rules_for_item
+from tldw_Server_API.app.core.Watchlists.fetch_controls import FetchDeferred, FetchStopped, RunFetchControls
 from tldw_Server_API.app.core.Watchlists.fetchers import (
     fetch_rss_feed,
     fetch_rss_feed_history,
@@ -730,6 +731,968 @@ def _resolve_job_sources(
     ), override_ids
 
 
+
+
+def _keywords_for_source(sr: SourceRow) -> list[str]:
+    try:
+        return [t for t in (sr.tags or []) if t]
+    except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
+        return []
+
+
+@dataclass
+class _SourceProgress:
+    items_found: int = 0
+    items_ingested: int = 0
+    status: str = "ok"
+    error: str | None = None
+    companion_events: list[dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass
+class _WatchlistRunContext:
+    user_id: int
+    normalized_user_id: str
+    job_id: int
+    job: Any
+    run: Any
+    db: WatchlistsDatabase
+    collections_db: CollectionsDatabase
+    mdb: Any
+    persist_to_media_db: bool
+    test_mode: bool
+    is_first_run: bool
+    effective_tenant_id: str
+    job_output_prefs: dict[str, Any]
+    job_filters: list[dict[str, Any]]
+    include_gating_active: bool
+    filter_stats: dict[str, Any]
+    rules_for_watchlist: Any
+    memberships_for_source: Any
+    override_ids: list[int] | None
+    companion_capture_enabled: bool
+    companion_activity_db: Any
+    companion_route: str
+    controls: RunFetchControls
+    max_debug: int
+    debug_count: int = 0
+    history_pages_total: int = 0
+    history_any_stop: bool = False
+    history_used: bool = False
+    completed: dict[int, dict[str, Any]] = field(default_factory=dict)
+
+    async def fetch_article(self, url: str) -> dict[str, Any] | None:
+        try:
+            article: dict[str, Any] | None = await self.controls.fetch(
+                url, lambda: _maybe_await(fetch_site_article(url))
+            )
+            return article
+        except (NetworkError, ConnectionError, TimeoutError) as exc:
+            logger.warning(f"watchlists.article_fetch_exhausted url={url}: {exc}")
+            return None
+
+    def record_scraped(
+        self,
+        src: SourceRow,
+        progress: _SourceProgress,
+        *,
+        status: str,
+        url: str | None,
+        title: str | None,
+        summary: str | None,
+        media_id: int | None,
+        media_uuid: str | None,
+        content: str | None = None,
+        published_at: str | None = None,
+    ) -> None:
+        try:
+            item = self.db.record_scraped_item(
+                run_id=self.run.id,
+                job_id=self.job_id,
+                source_id=int(src.id),
+                media_id=media_id,
+                media_uuid=media_uuid,
+                url=url,
+                title=title,
+                summary=_truncate(summary),
+                content=_sanitize_feed_html(content) if content else None,
+                published_at=published_at,
+                tags=_keywords_for_source(src),
+                status=status,
+            )
+            if self.companion_capture_enabled and status == "ingested":
+                progress.companion_events.append(
+                    build_watchlist_item_added_activity(
+                        item=item,
+                        route=str(self.companion_route),
+                    )
+                )
+            if status == "ingested":
+                _evaluate_ingested_item_alerts(
+                    self.db,
+                    item=item,
+                    source=src,
+                    job_watchlist_id=getattr(self.job, "watchlist_id", None),
+                    use_source_memberships=bool(self.override_ids),
+                    alert_caches=(self.rules_for_watchlist, self.memberships_for_source),
+                )
+        except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as rec_err:
+            logger.debug(f"record_scraped_item failed (source_id={getattr(src, 'id', '?')}): {rec_err}")
+
+
+async def _fetch_rss_response(
+    ctx: _WatchlistRunContext, src: SourceRow, settings: dict[str, Any]
+) -> tuple[dict[str, Any], int]:
+    rss_limit = int(settings.get("limit", 50)) if isinstance(settings.get("limit", 50), int) else 50
+    history_cfg = settings.get("history") if isinstance(settings.get("history"), dict) else {}
+    job_hist = (
+        ctx.job_output_prefs.get("history")
+        if isinstance(ctx.job_output_prefs, dict) and isinstance(ctx.job_output_prefs.get("history"), dict)
+        else {}
+    )
+    if job_hist:
+        merged = dict(history_cfg)
+        merged.update(job_hist)
+        history_cfg = merged
+    hist_strategy = str(history_cfg.get("strategy", "auto")).lower() if isinstance(history_cfg, dict) else "auto"
+    try:
+        hist_max_pages = int(history_cfg.get("max_pages", 1)) if isinstance(history_cfg, dict) else 1
+    except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
+        hist_max_pages = 1
+    if hist_max_pages < 1:
+        hist_max_pages = 1
+    hist_on_304 = bool(history_cfg.get("on_304", False)) if isinstance(history_cfg, dict) else False
+    try:
+        hist_per_page = (
+            int(history_cfg.get("per_page_limit")) if isinstance(history_cfg.get("per_page_limit"), int) else None
+        )
+    except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
+        hist_per_page = None
+    hist_stop_on_seen = bool(history_cfg.get("stop_on_seen", False)) if isinstance(history_cfg, dict) else False
+    seen_keys: list[str] = []
+    if hist_stop_on_seen:
+        try:
+            limit_base = rss_limit if rss_limit > 0 else 50
+            if isinstance(hist_per_page, int) and hist_per_page > 0:
+                limit_base = max(limit_base, hist_per_page)
+            limit = limit_base * max(hist_max_pages, 1)
+            seen_keys = ctx.db.list_seen_item_keys(int(src.id), limit=limit)
+        except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
+            seen_keys = []
+    if ctx.test_mode:
+        return {"status": 200, "items": [{"title": "Test Item", "url": "https://example.com/x", "summary": "Test"}]}, rss_limit
+    use_history = hist_max_pages > 1 or hist_strategy in {"auto", "atom", "wordpress"}
+    if use_history:
+        res = await fetch_rss_feed_history(
+            src.url,
+            etag=getattr(src, "etag", None),
+            last_modified=getattr(src, "last_modified", None),
+            timeout=8.0,
+            tenant_id=ctx.effective_tenant_id,
+            strategy=hist_strategy,
+            max_pages=hist_max_pages,
+            per_page_limit=hist_per_page,
+            on_304=hist_on_304,
+            stop_on_seen=hist_stop_on_seen,
+            seen_keys=seen_keys,
+        )
+    else:
+        res = await fetch_rss_feed(
+            src.url,
+            etag=getattr(src, "etag", None),
+            last_modified=getattr(src, "last_modified", None),
+            timeout=8.0,
+            tenant_id=ctx.effective_tenant_id,
+        )
+    return res, rss_limit
+
+
+def _handle_rss_non_ok_status(
+    ctx: _WatchlistRunContext, src: SourceRow, res: dict[str, Any], progress: _SourceProgress
+) -> bool:
+    status = int(res.get("status", 0) or 0)
+    if status == 304:
+        try:
+            curr = int(getattr(src, "consec_not_modified", 0) or 0)
+        except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
+            curr = 0
+        new_count = curr + 1
+        import os as _os
+
+        try:
+            threshold = int(_os.getenv("WATCHLISTS_304_BACKOFF_THRESHOLD", "3") or 3)
+        except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
+            threshold = 3
+        try:
+            base_sec = int(_os.getenv("WATCHLISTS_304_BACKOFF_BASE_SEC", "3600") or 3600)
+        except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
+            base_sec = 3600
+        try:
+            max_sec = int(_os.getenv("WATCHLISTS_304_BACKOFF_MAX_SEC", "21600") or 21600)
+        except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
+            max_sec = 21600
+        try:
+            jitter_pct = float(_os.getenv("WATCHLISTS_304_BACKOFF_JITTER_PCT", "0.1") or 0.1)
+        except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
+            jitter_pct = 0.1
+
+        defer_until_val = None
+        secs = 0
+        if new_count >= threshold:
+            exp = new_count - threshold
+            raw = base_sec * (2**exp)
+            secs = min(raw, max_sec)
+            import random as _rnd
+
+            j = int(secs * jitter_pct)
+            if j > 0:
+                secs = max(0, secs + _rnd.randint(-j, j))  # nosec B311 - non-crypto polling jitter
+            from datetime import timedelta as _td
+
+            defer_until_val = (datetime.utcnow().replace(tzinfo=timezone.utc) + _td(seconds=secs)).isoformat()
+        with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):
+            ctx.db.update_source_scrape_meta(
+                int(src.id),
+                last_scraped_at=_utcnow_iso(),
+                status=("not_modified" if defer_until_val is None else f"not_modified_backoff:{secs}"),
+                etag=res.get("etag"),
+                last_modified=res.get("last_modified"),
+                defer_until=defer_until_val,
+                consec_not_modified=new_count,
+                **_check_outcome(src, "not_modified"),
+            )
+        progress.status = "not_modified" if defer_until_val is None else f"not_modified_backoff:{secs}"
+        return True
+    if status == 429:
+        ra = res.get("retry_after")
+        if isinstance(ra, int) and ra > 0:
+            until = (datetime.utcnow().replace(tzinfo=timezone.utc) + timedelta(seconds=ra)).isoformat()
+            with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):
+                ctx.db.update_source_scrape_meta(int(src.id), status="deferred", defer_until=until)
+        progress.status = "deferred"
+        return True
+    if status // 100 != 2:
+        progress.status = f"error:{status}"
+        progress.error = _safe_source_error_text(res.get("error") or f"HTTP {status}")
+        progress.error = _record_failed_check(ctx.db, src, progress.status, progress.error)
+        return True
+    return False
+
+
+async def _process_rss_item(
+    ctx: _WatchlistRunContext,
+    src: SourceRow,
+    settings: dict[str, Any],
+    collections_origin: str,
+    it: dict[str, Any],
+    progress: _SourceProgress,
+) -> int:
+    link = it.get("url") or it.get("link")
+    if not link:
+        return 0
+    item_key = it.get("guid") or _normalize_url(link) or (it.get("title") or "")
+    if not item_key:
+        _raw = json.dumps(
+            {k: it.get(k) for k in ("title", "summary", "content", "url", "link", "published")},
+            sort_keys=True,
+            default=str,
+        )
+        item_key = f"sha256:{hashlib.sha256(_raw.encode()).hexdigest()[:32]}"
+        logger.warning(
+            f"watchlists.dedup: empty key for item in source {getattr(src, 'id', '?')}, using content hash"
+        )
+    skip_dedup = ctx.test_mode and ctx.is_first_run
+    if not skip_dedup:
+        try:
+            if ctx.db.has_seen_item(int(src.id), item_key):
+                ctx.record_scraped(
+                    src,
+                    progress,
+                    status="duplicate",
+                    url=link,
+                    title=it.get("title"),
+                    summary=it.get("summary"),
+                    content=(it.get("content") or it.get("summary")),
+                    media_id=None,
+                    media_uuid=None,
+                    published_at=it.get("published"),
+                )
+                return 0
+        except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
+            pass
+
+    decision = None
+    flagged = False
+    try:
+        candidate = {
+            "title": it.get("title"),
+            "summary": it.get("summary"),
+            "content": None,
+            "author": it.get("author"),
+            "published_at": it.get("published"),
+        }
+        decision, meta = evaluate_filters(ctx.job_filters, candidate)
+        if ctx.debug_count < ctx.max_debug:
+            logger.debug(
+                f"watchlists.filter:rss source={getattr(src, 'id', None)} decision={decision} gating={ctx.include_gating_active} title={(it.get('title') or '')[:60]}"
+            )
+            ctx.debug_count += 1
+        if decision is not None:
+            ctx.filter_stats["filters_matched"] += 1
+            if decision in ctx.filter_stats["filters_actions"]:
+                ctx.filter_stats["filters_actions"][decision] += 1
+            key = meta.get("key") if isinstance(meta, dict) else None
+            if key:
+                ctx.filter_stats["filter_tallies"][key] = ctx.filter_stats["filter_tallies"].get(key, 0) + 1
+        if decision == "exclude" or (ctx.include_gating_active and decision != "include"):
+            ctx.record_scraped(
+                src,
+                progress,
+                status="filtered",
+                url=link,
+                title=it.get("title"),
+                summary=it.get("summary"),
+                content=(it.get("content") or it.get("summary")),
+                media_id=None,
+                media_uuid=None,
+                published_at=it.get("published"),
+            )
+            return 0
+        flagged = decision == "flag"
+    except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
+        flagged = False
+
+    rss_cfg = settings.get("rss") if isinstance(settings.get("rss"), dict) else {}
+    prefer_feed = bool(rss_cfg.get("use_feed_content_if_available", False)) if isinstance(rss_cfg, dict) else False
+    try:
+        min_chars = int(rss_cfg.get("feed_content_min_chars", 400)) if isinstance(rss_cfg, dict) else 400
+    except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
+        min_chars = 400
+    article = None
+    if prefer_feed:
+        feed_text = (it.get("summary") or "").strip()
+        if feed_text and len(feed_text) >= max(0, min_chars):
+            article = {
+                "title": it.get("title") or "Untitled",
+                "url": link,
+                "content": feed_text,
+                "author": it.get("author"),
+            }
+    if article is None and not ctx.test_mode:
+        article = await ctx.fetch_article(link)
+    if article is None and ctx.test_mode:
+        article = {
+            "title": it.get("title") or "Untitled",
+            "url": link,
+            "content": it.get("summary") or "",
+            "author": None,
+        }
+    if not article or (
+        not ctx.test_mode and (not isinstance(article.get("content"), str) or not article["content"].strip())
+    ):
+        ctx.record_scraped(
+            src,
+            progress,
+            status="error",
+            url=link,
+            title=it.get("title"),
+            summary=it.get("summary"),
+            content=None,
+            media_id=None,
+            media_uuid=None,
+            published_at=it.get("published"),
+        )
+        return 1
+
+    ingested_media_id: int | None = None
+    ingested_media_uuid: str | None = None
+    summary_text = article.get("content") or it.get("summary") or ""
+    if ctx.persist_to_media_db and ctx.mdb is not None:
+        try:
+            media_id, media_uuid, _msg = _ingest_watchlist_media(
+                media_db=ctx.mdb,
+                url=article.get("url") or link,
+                title=article.get("title") or (it.get("title") or "Untitled"),
+                media_type="article",
+                content=article.get("content") or (it.get("summary") or ""),
+                author=article.get("author"),
+                keywords=(_keywords_for_source(src) + (["flagged"] if flagged else [])),
+                overwrite=False,
+            )
+            if media_id:
+                ingested_media_id = int(media_id)
+                ingested_media_uuid = media_uuid
+                ctx.db.append_run_item(ctx.run.id, ingested_media_id, source_id=int(src.id))
+        except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as e:
+            logger.debug(f"Media DB ingestion failed for {link}: {e}")
+
+    content_text = _sanitize_feed_html(article.get("content") or summary_text or "") or ""
+    summary_text = _sanitize_feed_html(summary_text) or ""
+    tags_for_item = _keywords_for_source(src)
+    if flagged and "flagged" not in tags_for_item:
+        tags_for_item = tags_for_item + ["flagged"]
+    metadata_payload = {
+        "source_id": int(src.id),
+        "source_name": getattr(src, "name", None),
+        "job_id": ctx.job_id,
+        "run_id": ctx.run.id,
+        "media_uuid": ingested_media_uuid,
+        "tags": tags_for_item,
+        "origin": collections_origin,
+    }
+    item_row = None
+    try:
+        item_row = ctx.collections_db.upsert_content_item(
+            origin=collections_origin,
+            origin_type=str(src.source_type or ""),
+            origin_id=int(src.id),
+            url=article.get("url") or link,
+            canonical_url=article.get("url") or link,
+            domain=None,
+            title=article.get("title") or (it.get("title") or "Untitled"),
+            summary=_truncate(summary_text, 600),
+            content_hash=_hash_content(content_text),
+            word_count=_word_count(content_text),
+            published_at=it.get("published"),
+            status="new",
+            favorite=False,
+            metadata=metadata_payload,
+            media_id=ingested_media_id,
+            job_id=ctx.job_id,
+            run_id=ctx.run.id,
+            source_id=int(src.id),
+            read_at=None,
+            tags=tags_for_item,
+        )
+    except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as exc:
+        logger.debug(f"Collections upsert failed (rss) for {link}: {exc}")
+    if item_row:
+        progress.items_ingested += 1
+        if item_row.is_new or item_row.content_changed:
+            try:
+                await enqueue_embeddings_job_for_item(
+                    user_id=ctx.user_id,
+                    item_id=item_row.id,
+                    content=content_text,
+                    metadata={
+                        "origin": collections_origin,
+                        "job_id": ctx.job_id,
+                        "run_id": ctx.run.id,
+                        "tags": tags_for_item,
+                    },
+                )
+            except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as exc:
+                logger.debug(f"Embedding enqueue failed for watchlist item {item_row.id}: {exc}")
+        try:
+            ctx.db.mark_seen_item(
+                int(src.id),
+                item_key,
+                etag=None,
+                last_modified=(it.get("published") or None),
+            )
+        except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as exc:
+            logger.debug(f"watchlists: failed to mark seen item for source {src.id}: {exc}")
+        ctx.record_scraped(
+            src,
+            progress,
+            status="ingested",
+            url=article.get("url") or link,
+            title=article.get("title") or (it.get("title") or "Untitled"),
+            summary=summary_text,
+            content=content_text,
+            media_id=ingested_media_id,
+            media_uuid=ingested_media_uuid,
+            published_at=it.get("published"),
+        )
+        _apply_feed_retention(ctx.collections_db, collections_origin, src)
+        return 0
+    ctx.record_scraped(
+        src,
+        progress,
+        status="error",
+        url=article.get("url") or link,
+        title=article.get("title") or (it.get("title") or "Untitled"),
+        summary=summary_text,
+        content=content_text,
+        media_id=ingested_media_id,
+        media_uuid=ingested_media_uuid,
+        published_at=it.get("published"),
+    )
+    return 1
+
+
+async def _process_rss_source(ctx: _WatchlistRunContext, src: SourceRow, progress: _SourceProgress) -> None:
+    settings: dict[str, Any] = {}
+    try:
+        settings = json.loads(src.settings_json or "{}") if getattr(src, "settings_json", None) else {}
+    except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
+        settings = {}
+    collections_origin = _resolve_collections_origin(settings, ctx.job_output_prefs)
+    res, rss_limit = await _fetch_rss_response(ctx, src, settings)
+    if _handle_rss_non_ok_status(ctx, src, res, progress):
+        return
+    processing_failure_count = 0
+    try:
+        if isinstance(res.get("pages_fetched"), int):
+            ctx.history_pages_total += int(res.get("pages_fetched"))
+            ctx.history_used = True
+        if bool(res.get("stop_on_seen_triggered")):
+            ctx.history_any_stop = True
+    except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
+        pass
+    rss_items: list[dict[str, Any]] = list(res.get("items") or [])
+    if isinstance(rss_limit, int) and rss_limit > 0:
+        rss_items = rss_items[:rss_limit]
+    progress.items_found += len(rss_items)
+    for it in rss_items:
+        if _run_is_cancelled(ctx.db, ctx.run.id):
+            logger.info(f"watchlists.run_cancelled: stopping run {ctx.run.id} during RSS item processing")
+            break
+        processing_failure_count += await _process_rss_item(ctx, src, settings, collections_origin, it, progress)
+    if processing_failure_count:
+        progress.status, progress.error = _processing_failure_outcome(
+            processing_failure_count, progress.items_ingested
+        )
+    if not _run_is_cancelled(ctx.db, ctx.run.id):
+        with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):
+            ctx.db.update_source_scrape_meta(
+                int(src.id),
+                last_scraped_at=_utcnow_iso(),
+                status=progress.status,
+                etag=res.get("etag") if not processing_failure_count else None,
+                last_modified=res.get("last_modified") if not processing_failure_count else None,
+                consec_not_modified=0,
+                **_check_outcome(src, progress.status),
+            )
+
+
+async def _discover_site_or_forum_urls(
+    ctx: _WatchlistRunContext, src: SourceRow, src_type: str, settings: dict[str, Any]
+) -> tuple[list[str], dict[str, dict[str, Any]], bool]:
+    scrape_rules = settings.get("scrape_rules") if isinstance(settings.get("scrape_rules"), dict) else None
+    prefetched_by_url: dict[str, dict[str, Any]] = {}
+    urls_to_fetch: list[str] = []
+    if scrape_rules:
+        try:
+            scraped_items = await fetch_site_items_with_rules(
+                base_url=str(scrape_rules.get("list_url") or src.url),
+                rules=scrape_rules,
+                tenant_id=ctx.effective_tenant_id,
+            )
+        except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as exc:
+            logger.debug(f"Scrape rules fetch failed for source {getattr(src, 'id', '?')}: {exc}")
+            scraped_items = []
+        for entry in scraped_items:
+            link = (entry.get("url") or "").strip()
+            if not link:
+                continue
+            if link not in prefetched_by_url:
+                prefetched_by_url[link] = entry
+                urls_to_fetch.append(link)
+        if "top_n" in settings:
+            try:
+                top_limit: int | None = max(0, int(settings.get("top_n", 0)))
+            except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
+                top_limit = None
+            if top_limit == 0:
+                urls_to_fetch = []
+            elif top_limit is not None and top_limit < len(urls_to_fetch):
+                urls_to_fetch = urls_to_fetch[:top_limit]
+        if urls_to_fetch:
+            prefetched_by_url = {url: prefetched_by_url[url] for url in urls_to_fetch}
+        if not urls_to_fetch:
+            urls_to_fetch = [src.url]
+    else:
+        default_top_n = _forum_default_top_n() if src_type == "forum" else 1
+        top_n = default_top_n
+        try:
+            top_n = int(settings.get("top_n", default_top_n))
+        except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
+            top_n = default_top_n
+        if top_n <= 0:
+            top_n = default_top_n
+        discover_method = str(settings.get("discover_method", "auto")).lower()
+        if top_n > 1:
+            try:
+                from tldw_Server_API.app.core.Watchlists.fetchers import fetch_site_top_links
+
+                urls_to_fetch = await fetch_site_top_links(src.url, top_n=top_n, method=discover_method)
+            except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
+                urls_to_fetch = [src.url]
+        else:
+            urls_to_fetch = [src.url]
+    skip_article_fetch = bool(scrape_rules.get("skip_article_fetch")) if isinstance(scrape_rules, dict) else False
+    return urls_to_fetch, prefetched_by_url, skip_article_fetch
+
+
+async def _process_site_or_forum_url(
+    ctx: _WatchlistRunContext,
+    src: SourceRow,
+    collections_origin: str,
+    page_url: str,
+    prefetch: dict[str, Any] | None,
+    skip_article_fetch: bool,
+    progress: _SourceProgress,
+) -> tuple[int, int, int]:
+    item_key = prefetch.get("guid") if prefetch and prefetch.get("guid") else _normalize_url(page_url)
+    skip_dedup = ctx.test_mode and ctx.is_first_run
+    if not skip_dedup:
+        try:
+            if ctx.db.has_seen_item(int(src.id), item_key):
+                ctx.record_scraped(
+                    src,
+                    progress,
+                    status="duplicate",
+                    url=page_url,
+                    title=(prefetch.get("title") if prefetch and prefetch.get("title") else src.name),
+                    summary=(prefetch.get("summary") if prefetch else None),
+                    content=(prefetch.get("content") or prefetch.get("summary")) if prefetch else None,
+                    media_id=None,
+                    media_uuid=None,
+                    published_at=(prefetch.get("published") or prefetch.get("published_raw")) if prefetch else None,
+                )
+                return 0, 0, 0
+        except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
+            pass
+
+    article: dict[str, Any] | None = None
+    if skip_article_fetch and prefetch:
+        article = {
+            "title": prefetch.get("title") or src.name or "Untitled",
+            "url": page_url,
+            "content": prefetch.get("content") or prefetch.get("summary") or "",
+            "author": prefetch.get("author"),
+        }
+    if article is None:
+        if ctx.test_mode:
+            article = {"title": src.name or "Untitled", "url": page_url, "content": "", "author": None}
+        else:
+            article = await ctx.fetch_article(page_url)
+    if (not article or not article.get("content")) and prefetch:
+        article = article or {}
+        article["title"] = article.get("title") or prefetch.get("title") or src.name
+        article["url"] = article.get("url") or page_url
+        article["content"] = article.get("content") or prefetch.get("content") or prefetch.get("summary") or ""
+        if prefetch.get("author") and not article.get("author"):
+            article["author"] = prefetch.get("author")
+    if not article or (
+        not ctx.test_mode and (not isinstance(article.get("content"), str) or not article["content"].strip())
+    ):
+        ctx.record_scraped(
+            src,
+            progress,
+            status="error",
+            url=page_url,
+            title=prefetch.get("title") if prefetch and prefetch.get("title") else src.name,
+            summary=prefetch.get("summary") if prefetch else None,
+            content=(prefetch.get("content") or prefetch.get("summary")) if prefetch else None,
+            media_id=None,
+            media_uuid=None,
+            published_at=prefetch.get("published") if prefetch else None,
+        )
+        return 1, 0, 0
+
+    article["url"] = article.get("url") or page_url
+    if not article.get("title"):
+        article["title"] = prefetch.get("title") if prefetch and prefetch.get("title") else src.name
+
+    ingested_media_id: int | None = None
+    ingested_media_uuid: str | None = None
+    summary_text = article.get("content") or ""
+    if not summary_text and prefetch:
+        summary_text = prefetch.get("content") or prefetch.get("summary") or ""
+
+    decision = None
+    flagged = False
+    try:
+        candidate = {
+            "title": article.get("title") or (prefetch.get("title") if prefetch else None) or src.name,
+            "summary": (prefetch.get("summary") if prefetch else None),
+            "content": article.get("content"),
+            "author": article.get("author") or (prefetch.get("author") if prefetch else None),
+            "published_at": (prefetch.get("published") if prefetch else None),
+        }
+        decision, meta = evaluate_filters(ctx.job_filters, candidate)
+        if ctx.debug_count < ctx.max_debug:
+            logger.debug(
+                f"watchlists.filter:site source={getattr(src, 'id', None)} decision={decision} gating={ctx.include_gating_active} url={(page_url or '')[:120]}"
+            )
+            ctx.debug_count += 1
+        if decision is not None:
+            ctx.filter_stats["filters_matched"] += 1
+            if decision in ctx.filter_stats["filters_actions"]:
+                ctx.filter_stats["filters_actions"][decision] += 1
+            key = meta.get("key") if isinstance(meta, dict) else None
+            if key:
+                ctx.filter_stats["filter_tallies"][key] = ctx.filter_stats["filter_tallies"].get(key, 0) + 1
+        if decision == "exclude" or (ctx.include_gating_active and decision != "include"):
+            ctx.record_scraped(
+                src,
+                progress,
+                status="filtered",
+                url=article.get("url") or page_url,
+                title=article.get("title") or src.name,
+                summary=(prefetch.get("summary") if prefetch else None),
+                content=(
+                    article.get("content")
+                    or (prefetch.get("content") if prefetch else None)
+                    or (prefetch.get("summary") if prefetch else None)
+                ),
+                media_id=None,
+                media_uuid=None,
+                published_at=(prefetch.get("published") if prefetch else None),
+            )
+            return 0, 1, 0
+        flagged = decision == "flag"
+    except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
+        flagged = False
+
+    if ctx.persist_to_media_db and ctx.mdb is not None:
+        try:
+            media_id, media_uuid, _msg = _ingest_watchlist_media(
+                media_db=ctx.mdb,
+                url=article.get("url") or page_url,
+                title=article.get("title") or src.name,
+                media_type="article",
+                content=article.get("content") or summary_text or "",
+                author=article.get("author"),
+                keywords=(_keywords_for_source(src) + (["flagged"] if flagged else [])),
+                overwrite=False,
+            )
+            if media_id:
+                ingested_media_id = int(media_id)
+                ingested_media_uuid = media_uuid
+                ctx.db.append_run_item(ctx.run.id, ingested_media_id, source_id=int(src.id))
+        except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as e:
+            logger.debug(f"Media DB ingestion failed for site {page_url}: {e}")
+
+    content_text = _sanitize_feed_html(article.get("content") or summary_text or "") or ""
+    summary_text = _sanitize_feed_html(summary_text) or ""
+    tags_for_item = _keywords_for_source(src)
+    if flagged and "flagged" not in tags_for_item:
+        tags_for_item = tags_for_item + ["flagged"]
+    metadata_payload = {
+        "source_id": int(src.id),
+        "source_name": getattr(src, "name", None),
+        "job_id": ctx.job_id,
+        "run_id": ctx.run.id,
+        "media_uuid": ingested_media_uuid,
+        "tags": tags_for_item,
+        "origin": collections_origin,
+    }
+    if prefetch and (prefetch.get("published") or prefetch.get("published_raw")):
+        metadata_payload["prefetch_published"] = prefetch.get("published") or prefetch.get("published_raw")
+    item_row = None
+    try:
+        item_row = ctx.collections_db.upsert_content_item(
+            origin=collections_origin,
+            origin_type=str(src.source_type or ""),
+            origin_id=int(src.id),
+            url=article.get("url") or page_url,
+            canonical_url=article.get("url") or page_url,
+            domain=None,
+            title=article.get("title") or src.name,
+            summary=_truncate(summary_text, 600),
+            content_hash=_hash_content(content_text),
+            word_count=_word_count(content_text),
+            published_at=(prefetch.get("published") if prefetch else None),
+            status="new",
+            favorite=False,
+            metadata=metadata_payload,
+            media_id=ingested_media_id,
+            job_id=ctx.job_id,
+            run_id=ctx.run.id,
+            source_id=int(src.id),
+            read_at=None,
+            tags=tags_for_item,
+        )
+    except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as exc:
+        logger.debug(f"Collections upsert failed (site) for {page_url}: {exc}")
+    if item_row:
+        progress.items_ingested += 1
+        if item_row.is_new or item_row.content_changed:
+            try:
+                await enqueue_embeddings_job_for_item(
+                    user_id=ctx.user_id,
+                    item_id=item_row.id,
+                    content=content_text,
+                    metadata={
+                        "origin": collections_origin,
+                        "job_id": ctx.job_id,
+                        "run_id": ctx.run.id,
+                        "tags": tags_for_item,
+                    },
+                )
+            except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as exc:
+                logger.debug(f"Embedding enqueue failed for watchlist item {item_row.id}: {exc}")
+        with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):
+            ctx.db.mark_seen_item(
+                int(src.id),
+                item_key,
+                etag=None,
+                last_modified=(prefetch.get("published") or prefetch.get("published_raw")) if prefetch else None,
+            )
+        ctx.record_scraped(
+            src,
+            progress,
+            status="ingested",
+            url=article.get("url") or page_url,
+            title=article.get("title") or src.name,
+            summary=summary_text or (prefetch.get("summary") if prefetch else None),
+            content=content_text,
+            media_id=ingested_media_id,
+            media_uuid=ingested_media_uuid,
+            published_at=(prefetch.get("published") or prefetch.get("published_raw")) if prefetch else None,
+        )
+        return 0, 1, 0
+    ctx.record_scraped(
+        src,
+        progress,
+        status="error",
+        url=article.get("url") or page_url,
+        title=article.get("title") or src.name,
+        summary=summary_text or (prefetch.get("summary") if prefetch else None),
+        content=content_text,
+        media_id=ingested_media_id,
+        media_uuid=ingested_media_uuid,
+        published_at=(prefetch.get("published") or prefetch.get("published_raw")) if prefetch else None,
+    )
+    return 0, 1, 1
+
+
+async def _process_site_or_forum_source(
+    ctx: _WatchlistRunContext, src: SourceRow, src_type: str, progress: _SourceProgress
+) -> None:
+    settings: dict[str, Any] = {}
+    try:
+        settings = json.loads(src.settings_json or "{}") if getattr(src, "settings_json", None) else {}
+    except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
+        settings = {}
+    collections_origin = _resolve_collections_origin(settings, ctx.job_output_prefs)
+    urls_to_fetch, prefetched_by_url, skip_article_fetch = await _discover_site_or_forum_urls(
+        ctx, src, src_type, settings
+    )
+    if not urls_to_fetch:
+        progress.status = "skipped:no_urls"
+        return
+    progress.items_found += len(urls_to_fetch)
+    extraction_failure_count = 0
+    persistence_failure_count = 0
+    extraction_success_count = 0
+    for page_url in urls_to_fetch:
+        if _run_is_cancelled(ctx.db, ctx.run.id):
+            logger.info(f"watchlists.run_cancelled: stopping run {ctx.run.id} during site item processing")
+            break
+        ext_fail, ext_ok, pers_fail = await _process_site_or_forum_url(
+            ctx, src, collections_origin, page_url, prefetched_by_url.get(page_url), skip_article_fetch, progress
+        )
+        extraction_failure_count += ext_fail
+        extraction_success_count += ext_ok
+        persistence_failure_count += pers_fail
+    if extraction_failure_count:
+        if extraction_success_count:
+            progress.status = "partial:extraction"
+            progress.error = (
+                f"{extraction_failure_count} of "
+                f"{extraction_failure_count + extraction_success_count} URLs failed extraction"
+            )
+        else:
+            progress.status = "error:extraction"
+            progress.error = f"No article content extracted from {extraction_failure_count} URL(s)"
+    if persistence_failure_count:
+        progress.status = "error:processing"
+        progress.error = f"{extraction_failure_count} extraction and {persistence_failure_count} persistence failure(s)"
+    with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):
+        ctx.db.update_source_scrape_meta(
+            int(src.id),
+            last_scraped_at=_utcnow_iso(),
+            status=progress.status,
+            **_check_outcome(src, progress.status),
+        )
+    _apply_feed_retention(ctx.collections_db, collections_origin, src)
+
+
+async def _process_watchlist_source(ctx: _WatchlistRunContext, src: SourceRow) -> None:
+    progress = _SourceProgress()
+    if _run_is_cancelled(ctx.db, ctx.run.id):
+        logger.info(f"watchlists.run_cancelled: stopping run {ctx.run.id} before source {getattr(src, 'id', '?')}")
+        return
+    try:
+        src_type = (src.source_type or "").lower()
+        if src_type == "forum":
+            if not _forums_enabled():
+                with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):
+                    ctx.db.update_source_scrape_meta(
+                        int(src.id), last_scraped_at=_utcnow_iso(), status="forum_disabled"
+                    )
+                progress.status = "forum_disabled"
+                return
+            if not ctx.test_mode:
+                await ctx.controls.forum_delay(_forum_delay_seconds())
+        if getattr(src, "defer_until", None):
+            try:
+                from datetime import datetime as _dt
+
+                now_utc = datetime.utcnow().replace(tzinfo=timezone.utc)
+                defer_dt = _dt.fromisoformat(str(src.defer_until))
+                if now_utc < defer_dt:
+                    progress.status, progress.error = _deferred_source_outcome(src)
+                    return
+                with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):
+                    ctx.db.clear_source_defer_until(int(src.id))
+            except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
+                pass
+        if src_type == "rss":
+            await _process_rss_source(ctx, src, progress)
+        elif src_type in {"site", "forum"}:
+            await _process_site_or_forum_source(ctx, src, src_type, progress)
+        else:
+            progress.status = "skipped:unknown_type"
+            return
+    except FetchStopped:
+        progress.status = "cancelled"
+    except FetchDeferred as deferred:
+        progress.status = "deferred"
+        if deferred.seconds:
+            now = datetime.now(timezone.utc)
+            remaining = (datetime.max.replace(tzinfo=timezone.utc) - now).days * 86400
+            deadline = now + timedelta(seconds=min(deferred.seconds, remaining))
+            with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):
+                ctx.db.update_source_scrape_meta(
+                    int(src.id), status=progress.status, defer_until=deadline.isoformat()
+                )
+    except (*_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS, NetworkError) as e:
+        logger.debug(
+            "Source processing failed (id={}) error_type={}",
+            getattr(src, "id", "?"),
+            type(e).__name__,
+        )
+        progress.status = "error"
+        progress.error = _safe_source_error_text(e) or type(e).__name__
+        progress.error = _record_failed_check(ctx.db, src, progress.status, progress.error)
+    finally:
+        ctx.completed[int(src.id)] = {
+            "source_id": int(src.id),
+            "name": src.name,
+            "status": progress.status,
+            "error": progress.error,
+            "items_found": progress.items_found,
+            "items_ingested": progress.items_ingested,
+        }
+        if ctx.companion_activity_db is not None and progress.companion_events:
+            try:
+                ctx.companion_activity_db.insert_companion_activity_events_bulk(
+                    user_id=ctx.normalized_user_id,
+                    events=progress.companion_events,
+                )
+            except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as exc:
+                logger.debug(
+                    "watchlists companion batch insert skipped for source {}: {}",
+                    getattr(src, "id", "?"),
+                    exc,
+                )
+
+
 async def run_watchlist_job(
     user_id: int,
     job_id: int,
@@ -816,15 +1779,6 @@ async def run_watchlist_job(
         in_scope, override_ids = _resolve_job_sources(db, job.scope_json, source_ids_override)
         sources = [src for src in in_scope if src.active]
 
-        items_found = 0
-        items_ingested = 0
-        # Allow tags on source to flow into ingestion keywords
-        def _keywords_for_source(sr: SourceRow) -> list[str]:
-            try:
-                return [t for t in (sr.tags or []) if t]
-            except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
-                return []
-
         # TEST_MODE short-circuit for offline tests: do not perform network
         test_mode = is_test_mode()
 
@@ -865,892 +1819,44 @@ async def run_watchlist_job(
             _max_debug = int(os.getenv("WATCHLISTS_FILTER_DEBUG_MAX", "100") or 100)
         except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
             _max_debug = 100
-        _debug_count = 0
 
-        # History/backfill counters for the run
-        history_pages_total = 0
-        history_any_stop = False
-        history_used = False
         source_statuses = _paused_source_statuses(in_scope)
 
-        for src in sources:
-            source_companion_events: list[dict[str, Any]] = []
-            source_items_found_start = items_found
-            source_items_ingested_start = items_ingested
-            source_status = "ok"
-            source_error: str | None = None
-            if _run_is_cancelled(db, run.id):
-                logger.info(f"watchlists.run_cancelled: stopping run {run.id} before source {getattr(src, 'id', '?')}")
-                break
-            try:
-                src_type = (src.source_type or "").lower()
-                if src_type == "forum":
-                    if not _forums_enabled():
-                        with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):
-                            db.update_source_scrape_meta(int(src.id), last_scraped_at=_utcnow_iso(), status="forum_disabled")
-                        source_status = "forum_disabled"
-                        continue
-                    if not test_mode:
-                        await asyncio.sleep(_forum_delay_seconds())
-                # Defer source if Retry-After previously set and not elapsed
-                if getattr(src, "defer_until", None):
-                    try:
-                        from datetime import datetime as _dt
-                        now_utc = datetime.utcnow().replace(tzinfo=timezone.utc)
-                        defer_dt = _dt.fromisoformat(str(src.defer_until))
-                        if now_utc < defer_dt:
-                            # still deferred
-                            source_status, source_error = _deferred_source_outcome(src)
-                            continue
-                        # past due: clear defer
-                        with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):
-                            db.clear_source_defer_until(int(src.id))
-                    except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
-                        # if parse fails, continue normal flow
-                        pass
-
-                def _record_scraped(
-                    *,
-                    status: str,
-                    url: str | None,
-                    title: str | None,
-                    summary: str | None,
-                    media_id: int | None,
-                    media_uuid: str | None,
-                    content: str | None = None,
-                    published_at: str | None = None,
-                    _src=src,
-                    ) -> None:
-                    try:
-                        item = db.record_scraped_item(
-                            run_id=run.id,
-                            job_id=job_id,
-                            source_id=int(_src.id),
-                            media_id=media_id,
-                            media_uuid=media_uuid,
-                            url=url,
-                            title=title,
-                            summary=_truncate(summary),
-                            content=_sanitize_feed_html(content) if content else None,
-                            published_at=published_at,
-                            tags=_keywords_for_source(_src),
-                            status=status,
-                        )
-                        if companion_capture_enabled and status == "ingested":
-                            source_companion_events.append(
-                                build_watchlist_item_added_activity(
-                                    item=item,
-                                    route=str(companion_route),
-                                )
-                            )
-                        if status == "ingested":
-                            _evaluate_ingested_item_alerts(
-                                db,
-                                item=item,
-                                source=_src,
-                                job_watchlist_id=getattr(job, "watchlist_id", None),
-                                use_source_memberships=bool(override_ids),
-                                alert_caches=(rules_for_watchlist, memberships_for_source),
-                            )
-                    except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as rec_err:
-                        logger.debug(f"record_scraped_item failed (source_id={getattr(_src, 'id', '?')}): {rec_err}")
-
-                if src_type == "rss":
-                    rss_items: list[dict[str, Any]]
-                    # Per-source settings
-                    settings = {}
-                    try:
-                        settings = json.loads(src.settings_json or "{}") if getattr(src, "settings_json", None) else {}
-                    except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
-                        settings = {}
-                    collections_origin = _resolve_collections_origin(settings, job_output_prefs)
-                    rss_limit = int(settings.get("limit", 50)) if isinstance(settings.get("limit", 50), int) else 50
-                    # Effective history/backfill options: merge job output_prefs.history over source.settings.history
-                    history_cfg = settings.get("history") if isinstance(settings.get("history"), dict) else {}
-                    job_hist = (
-                        job_output_prefs.get("history")
-                        if isinstance(job_output_prefs, dict) and isinstance(job_output_prefs.get("history"), dict)
-                        else {}
-                    )
-                    if job_hist:
-                        # shallow-merge, job overrides source
-                        merged = dict(history_cfg)
-                        merged.update(job_hist)
-                        history_cfg = merged
-                    hist_strategy = str(history_cfg.get("strategy", "auto")).lower() if isinstance(history_cfg, dict) else "auto"
-                    try:
-                        hist_max_pages = int(history_cfg.get("max_pages", 1)) if isinstance(history_cfg, dict) else 1
-                    except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
-                        hist_max_pages = 1
-                    if hist_max_pages < 1:
-                        hist_max_pages = 1
-                    hist_on_304 = bool(history_cfg.get("on_304", False)) if isinstance(history_cfg, dict) else False
-                    try:
-                        hist_per_page = int(history_cfg.get("per_page_limit")) if isinstance(history_cfg.get("per_page_limit"), int) else None
-                    except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
-                        hist_per_page = None
-                    hist_stop_on_seen = bool(history_cfg.get("stop_on_seen", False)) if isinstance(history_cfg, dict) else False
-                    # Load DB seen keys for boundary stop mode
-                    seen_keys: list[str] = []
-                    if hist_stop_on_seen:
-                        try:
-                            limit_base = rss_limit if rss_limit > 0 else 50
-                            if isinstance(hist_per_page, int) and hist_per_page > 0:
-                                limit_base = max(limit_base, hist_per_page)
-                            limit = limit_base * max(hist_max_pages, 1)
-                            seen_keys = db.list_seen_item_keys(int(src.id), limit=limit)
-                        except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
-                            seen_keys = []
-                    if test_mode:
-                        res = {"status": 200, "items": [{"title": "Test Item", "url": "https://example.com/x", "summary": "Test"}]}
-                    else:
-                        # Use history-aware fetcher when configured
-                        use_history = hist_max_pages > 1 or hist_strategy in {"auto", "atom", "wordpress"}
-                        if use_history:
-                            res = await fetch_rss_feed_history(
-                                src.url,
-                                etag=getattr(src, "etag", None),
-                                last_modified=getattr(src, "last_modified", None),
-                                timeout=8.0,
-                                tenant_id=effective_tenant_id,
-                                strategy=hist_strategy,
-                                max_pages=hist_max_pages,
-                                per_page_limit=hist_per_page,
-                                on_304=hist_on_304,
-                                stop_on_seen=hist_stop_on_seen,
-                                seen_keys=seen_keys,
-                            )
-                        else:
-                            res = await fetch_rss_feed(
-                                src.url,
-                                etag=getattr(src, "etag", None),
-                                last_modified=getattr(src, "last_modified", None),
-                                timeout=8.0,
-                                tenant_id=effective_tenant_id,
-                            )
-                    status = int(res.get("status", 0) or 0)
-                    if status == 304:
-                        # nothing new
-                        # Increment consecutive not-modified count and optionally apply adaptive backoff
-                        try:
-                            curr = int(getattr(src, "consec_not_modified", 0) or 0)
-                        except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
-                            curr = 0
-                        new_count = curr + 1
-                        # Adaptive backoff parameters
-                        import os as _os
-                        try:
-                            threshold = int(_os.getenv("WATCHLISTS_304_BACKOFF_THRESHOLD", "3") or 3)
-                        except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
-                            threshold = 3
-                        try:
-                            base_sec = int(_os.getenv("WATCHLISTS_304_BACKOFF_BASE_SEC", "3600") or 3600)
-                        except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
-                            base_sec = 3600
-                        try:
-                            max_sec = int(_os.getenv("WATCHLISTS_304_BACKOFF_MAX_SEC", "21600") or 21600)
-                        except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
-                            max_sec = 21600
-                        try:
-                            jitter_pct = float(_os.getenv("WATCHLISTS_304_BACKOFF_JITTER_PCT", "0.1") or 0.1)
-                        except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
-                            jitter_pct = 0.1
-
-                        defer_until_val = None
-                        if new_count >= threshold:
-                            exp = new_count - threshold
-                            raw = base_sec * (2 ** exp)
-                            secs = min(raw, max_sec)
-                            # apply ± jitter
-                            import random as _rnd
-                            j = int(secs * jitter_pct)
-                            if j > 0:
-                                secs = max(0, secs + _rnd.randint(-j, j))  # nosec B311
-                            from datetime import timedelta as _td
-                            defer_until_val = (datetime.utcnow().replace(tzinfo=timezone.utc) + _td(seconds=secs)).isoformat()
-                        with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):
-                            db.update_source_scrape_meta(
-                                int(src.id),
-                                last_scraped_at=_utcnow_iso(),
-                                status=("not_modified" if defer_until_val is None else f"not_modified_backoff:{secs}"),
-                                defer_until=defer_until_val,
-                                consec_not_modified=new_count,
-                                **_check_outcome(src, "not_modified"),
-                            )
-                        source_status = "not_modified" if defer_until_val is None else f"not_modified_backoff:{secs}"
-                        continue
-                    if status == 429:
-                        # Defer per Retry-After
-                        ra = res.get("retry_after")
-                        if isinstance(ra, int) and ra > 0:
-                            from datetime import timedelta
-                            until = (datetime.utcnow().replace(tzinfo=timezone.utc) + timedelta(seconds=ra)).isoformat()
-                            with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):
-                                db.update_source_scrape_meta(int(src.id), status="deferred", defer_until=until)
-                        source_status = "deferred"
-                        continue
-                    if status // 100 != 2:
-                        # error path — track consecutive errors and apply backoff
-                        source_status = f"error:{status}"
-                        source_error = _safe_source_error_text(res.get("error") or f"HTTP {status}")
-                        source_error = _record_failed_check(db, src, source_status, source_error)
-                        continue
-
-                    processing_failure_count = 0
-                    # Accumulate history counters for run stats when applicable
-                    try:
-                        if isinstance(res.get("pages_fetched"), int):
-                            history_pages_total += int(res.get("pages_fetched"))
-                            history_used = True
-                        if bool(res.get("stop_on_seen_triggered")):
-                            history_any_stop = True
-                    except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
-                        pass
-                    rss_items = list(res.get("items") or [])
-                    if isinstance(rss_limit, int) and rss_limit > 0:
-                        rss_items = rss_items[:rss_limit]
-                    items_found += len(rss_items)
-                    for it in rss_items:
-                        if _run_is_cancelled(db, run.id):
-                            logger.info(f"watchlists.run_cancelled: stopping run {run.id} during RSS item processing")
-                            break
-                        link = it.get("url") or it.get("link")
-                        if not link:
-                            continue
-                        # Item-level dedup check
-                        item_key = (it.get("guid") or _normalize_url(link) or (it.get("title") or ""))
-                        if not item_key:
-                            # Fallback: hash content to avoid empty-key collisions
-                            _raw = json.dumps(
-                                {k: it.get(k) for k in ("title", "summary", "content", "url", "link", "published")},
-                                sort_keys=True, default=str,
-                            )
-                            item_key = f"sha256:{hashlib.sha256(_raw.encode()).hexdigest()[:32]}"
-                            logger.warning(f"watchlists.dedup: empty key for item in source {getattr(src, 'id', '?')}, using content hash")
-                        # Skip dedup on the very first run (TEST_MODE only) to stabilize offline tests
-                        skip_dedup = test_mode and is_first_run
-                        if not skip_dedup:
-                            try:
-                                if db.has_seen_item(int(src.id), item_key):
-                                    # Already seen; skip ingestion but count as found
-                                    _record_scraped(
-                                        status="duplicate",
-                                        url=link,
-                                        title=it.get("title"),
-                                        summary=it.get("summary"),
-                                        content=(it.get("content") or it.get("summary")),
-                                        media_id=None,
-                                        media_uuid=None,
-                                        published_at=it.get("published"),
-                                    )
-                                    continue
-                            except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
-                                pass
-
-                        # Evaluate filters before fetching article
-                        decision = None
-                        flagged = False
-                        try:
-                            candidate = {
-                                "title": it.get("title"),
-                                "summary": it.get("summary"),
-                                "content": None,
-                                "author": it.get("author"),
-                                "published_at": it.get("published"),
-                            }
-                            decision, meta = evaluate_filters(job_filters, candidate)
-                            if _debug_count < _max_debug:
-                                logger.debug(
-                                    f"watchlists.filter:rss source={getattr(src,'id',None)} decision={decision} gating={include_gating_active} title={(it.get('title') or '')[:60]}"
-                                )
-                                _debug_count += 1
-                            if decision is not None:
-                                filter_stats["filters_matched"] += 1
-                                if decision in filter_stats["filters_actions"]:
-                                    filter_stats["filters_actions"][decision] += 1
-                                key = meta.get("key") if isinstance(meta, dict) else None
-                                if key:
-                                    filter_stats["filter_tallies"][key] = filter_stats["filter_tallies"].get(key, 0) + 1
-                            if decision == "exclude":
-                                _record_scraped(
-                                    status="filtered",
-                                    url=link,
-                                    title=it.get("title"),
-                                    summary=it.get("summary"),
-                                    content=(it.get("content") or it.get("summary")),
-                                    media_id=None,
-                                    media_uuid=None,
-                                    published_at=it.get("published"),
-                                )
-                                continue
-                            # Include-only gating: if active and no include matched, filter out
-                            if include_gating_active and decision != "include":
-                                _record_scraped(
-                                    status="filtered",
-                                    url=link,
-                                    title=it.get("title"),
-                                    summary=it.get("summary"),
-                                    content=(it.get("content") or it.get("summary")),
-                                    media_id=None,
-                                    media_uuid=None,
-                                    published_at=it.get("published"),
-                                )
-                                continue
-                            flagged = (decision == "flag")
-                        except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
-                            flagged = False
-
-                        # Optional: if feed provides full text, skip article fetch
-                        rss_cfg = settings.get("rss") if isinstance(settings.get("rss"), dict) else {}
-                        prefer_feed = bool(rss_cfg.get("use_feed_content_if_available", False)) if isinstance(rss_cfg, dict) else False
-                        try:
-                            min_chars = int(rss_cfg.get("feed_content_min_chars", 400)) if isinstance(rss_cfg, dict) else 400
-                        except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
-                            min_chars = 400
-                        article = None
-                        if prefer_feed:
-                            feed_text = (it.get("summary") or "").strip()
-                            if feed_text and len(feed_text) >= max(0, min_chars):
-                                article = {
-                                    "title": it.get("title") or "Untitled",
-                                    "url": link,
-                                    "content": feed_text,
-                                    "author": it.get("author"),
-                                }
-                        if article is None:
-                            article = None if test_mode else await _maybe_await(fetch_site_article(link))
-                        if article is None and test_mode:
-                            # In tests, fall back to summary as content
-                            article = {
-                                "title": it.get("title") or "Untitled",
-                                "url": link,
-                                "content": it.get("summary") or "",
-                                "author": None,
-                            }
-                        if not article or (
-                            not test_mode
-                            and (not isinstance(article.get("content"), str) or not article["content"].strip())
-                        ):
-                            processing_failure_count += 1
-                            _record_scraped(
-                                status="error",
-                                url=link,
-                                title=it.get("title"),
-                                summary=it.get("summary"),
-                                content=None,
-                                media_id=None,
-                                media_uuid=None,
-                                published_at=it.get("published"),
-                            )
-                            continue
-                        ingested_media_id: int | None = None
-                        ingested_media_uuid: str | None = None
-                        summary_text = article.get("content") or it.get("summary") or ""
-                        if persist_to_media_db and mdb is not None:
-                            try:
-                                media_id, media_uuid, _msg = _ingest_watchlist_media(
-                                    media_db=mdb,
-                                    url=article.get("url") or link,
-                                    title=article.get("title") or (it.get("title") or "Untitled"),
-                                    media_type="article",
-                                    content=article.get("content") or (it.get("summary") or ""),
-                                    author=article.get("author"),
-                                    keywords=(_keywords_for_source(src) + (["flagged"] if flagged else [])),
-                                    overwrite=False,
-                                )
-                                if media_id:
-                                    ingested_media_id = int(media_id)
-                                    ingested_media_uuid = media_uuid
-                                    db.append_run_item(run.id, ingested_media_id, source_id=int(src.id))
-                            except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as e:
-                                logger.debug(f"Media DB ingestion failed for {link}: {e}")
-
-                        content_text = article.get("content") or summary_text or ""
-                        # Sanitize feed HTML before storing
-                        summary_text = _sanitize_feed_html(summary_text) or ""
-                        content_text = _sanitize_feed_html(content_text) or ""
-                        tags_for_item = _keywords_for_source(src)
-                        if flagged and "flagged" not in tags_for_item:
-                            tags_for_item = tags_for_item + ["flagged"]
-                        metadata_payload = {
-                            "source_id": int(src.id),
-                            "source_name": getattr(src, "name", None),
-                            "job_id": job_id,
-                            "run_id": run.id,
-                            "media_uuid": ingested_media_uuid,
-                            "tags": tags_for_item,
-                            "origin": collections_origin,
-                        }
-                        item_row = None
-                        try:
-                            item_row = collections_db.upsert_content_item(
-                                origin=collections_origin,
-                                origin_type=str(src.source_type or ""),
-                                origin_id=int(src.id),
-                                url=article.get("url") or link,
-                                canonical_url=article.get("url") or link,
-                                domain=None,
-                                title=article.get("title") or (it.get("title") or "Untitled"),
-                                summary=_truncate(summary_text, 600),
-                                content_hash=_hash_content(content_text),
-                                word_count=_word_count(content_text),
-                                published_at=it.get("published"),
-                                status="new",
-                                favorite=False,
-                                metadata=metadata_payload,
-                                media_id=ingested_media_id,
-                                job_id=job_id,
-                                run_id=run.id,
-                                source_id=int(src.id),
-                                read_at=None,
-                                tags=tags_for_item,
-                            )
-                        except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as exc:
-                            logger.debug(f"Collections upsert failed (rss) for {link}: {exc}")
-                        if item_row:
-                            items_ingested += 1
-                            if item_row.is_new or item_row.content_changed:
-                                try:
-                                    await enqueue_embeddings_job_for_item(
-                                        user_id=user_id,
-                                        item_id=item_row.id,
-                                        content=content_text,
-                                        metadata={
-                                            "origin": collections_origin,
-                                            "job_id": job_id,
-                                            "run_id": run.id,
-                                            "tags": tags_for_item,
-                                        },
-                                    )
-                                except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as exc:
-                                    logger.debug(f"Embedding enqueue failed for watchlist item {item_row.id}: {exc}")
-                            try:
-                                db.mark_seen_item(
-                                    int(src.id),
-                                    item_key,
-                                    etag=None,
-                                    last_modified=(it.get("published") or None),
-                                )
-                            except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as exc:
-                                logger.debug(
-                                    f"watchlists: failed to mark seen item for source {src.id}: {exc}"
-                                )
-                            _record_scraped(
-                                status="ingested",
-                                url=article.get("url") or link,
-                                title=article.get("title") or (it.get("title") or "Untitled"),
-                                summary=summary_text,
-                                content=content_text,
-                                media_id=ingested_media_id,
-                                media_uuid=ingested_media_uuid,
-                                published_at=it.get("published"),
-                            )
-                        else:
-                            processing_failure_count += 1
-                            _record_scraped(
-                                status="error",
-                                url=article.get("url") or link,
-                                title=article.get("title") or (it.get("title") or "Untitled"),
-                                summary=summary_text,
-                                content=content_text,
-                                media_id=ingested_media_id,
-                                media_uuid=ingested_media_uuid,
-                                published_at=it.get("published"),
-                            )
-                            continue
-
-                        # Apply retention policy if configured
-                        _apply_feed_retention(collections_db, collections_origin, src)
-
-                    if processing_failure_count:
-                        source_status, source_error = _processing_failure_outcome(
-                            processing_failure_count, items_ingested - source_items_ingested_start
-                        )
-                    if not _run_is_cancelled(db, run.id):
-                        # A failed item must remain fetchable on the next real retry.
-                        with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):
-                            db.update_source_scrape_meta(
-                                int(src.id),
-                                last_scraped_at=_utcnow_iso(),
-                                status=source_status,
-                                etag=res.get("etag") if not processing_failure_count else None,
-                                last_modified=res.get("last_modified") if not processing_failure_count else None,
-                                consec_not_modified=0,
-                                **_check_outcome(src, source_status),
-                            )
-
-                elif src_type in {"site", "forum"}:
-                    # Determine discovery preferences
-                    settings = {}
-                    try:
-                        settings = json.loads(src.settings_json or "{}") if getattr(src, "settings_json", None) else {}
-                    except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
-                        settings = {}
-                    collections_origin = _resolve_collections_origin(settings, job_output_prefs)
-
-                    scrape_rules = settings.get("scrape_rules") if isinstance(settings.get("scrape_rules"), dict) else None
-                    prefetched_by_url: dict[str, dict[str, Any]] = {}
-                    urls_to_fetch: list[str] = []
-
-                    if scrape_rules:
-                        try:
-                            scraped_items = await fetch_site_items_with_rules(
-                                base_url=str(scrape_rules.get("list_url") or src.url),
-                                rules=scrape_rules,
-                                tenant_id=effective_tenant_id,
-                            )
-                        except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as exc:
-                            logger.debug(f"Scrape rules fetch failed for source {getattr(src, 'id', '?')}: {exc}")
-                            scraped_items = []
-                        for entry in scraped_items:
-                            link = (entry.get("url") or "").strip()
-                            if not link:
-                                continue
-                            if link not in prefetched_by_url:
-                                prefetched_by_url[link] = entry
-                                urls_to_fetch.append(link)
-                        if "top_n" in settings:
-                            try:
-                                top_limit = max(0, int(settings.get("top_n", 0)))
-                            except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
-                                top_limit = None
-                            if top_limit == 0:
-                                urls_to_fetch = []
-                            elif top_limit is not None and top_limit < len(urls_to_fetch):
-                                urls_to_fetch = urls_to_fetch[:top_limit]
-                        if urls_to_fetch:
-                            prefetched_by_url = {url: prefetched_by_url[url] for url in urls_to_fetch}
-                        if not urls_to_fetch:
-                            urls_to_fetch = [src.url]
-                    else:
-                        default_top_n = _forum_default_top_n() if src_type == "forum" else 1
-                        top_n = default_top_n
-                        try:
-                            top_n = int(settings.get("top_n", default_top_n))
-                        except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
-                            top_n = default_top_n
-                        if top_n <= 0:
-                            top_n = default_top_n
-                        discover_method = str(settings.get("discover_method", "auto")).lower()
-                        if top_n > 1:
-                            try:
-                                from tldw_Server_API.app.core.Watchlists.fetchers import fetch_site_top_links
-
-                                urls_to_fetch = await fetch_site_top_links(src.url, top_n=top_n, method=discover_method)
-                            except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
-                                urls_to_fetch = [src.url]
-                        else:
-                            urls_to_fetch = [src.url]
-
-                    if not urls_to_fetch:
-                        source_status = "skipped:no_urls"
-                        continue
-
-                    skip_article_fetch = bool(scrape_rules.get("skip_article_fetch")) if isinstance(scrape_rules, dict) else False
-
-                    items_found += len(urls_to_fetch)
-                    extraction_failure_count = 0
-                    persistence_failure_count = 0
-                    extraction_success_count = 0
-                    for page_url in urls_to_fetch:
-                        if _run_is_cancelled(db, run.id):
-                            logger.info(f"watchlists.run_cancelled: stopping run {run.id} during site item processing")
-                            break
-                        prefetch = prefetched_by_url.get(page_url)
-                        item_key = (prefetch.get("guid") if prefetch and prefetch.get("guid") else _normalize_url(page_url))
-                        skip_dedup = test_mode and is_first_run
-                        if not skip_dedup:
-                            try:
-                                if db.has_seen_item(int(src.id), item_key):
-                                    _record_scraped(
-                                        status="duplicate",
-                                        url=page_url,
-                                        title=(prefetch.get("title") if prefetch and prefetch.get("title") else src.name),
-                                        summary=(prefetch.get("summary") if prefetch else None),
-                                        content=(prefetch.get("content") or prefetch.get("summary")) if prefetch else None,
-                                        media_id=None,
-                                        media_uuid=None,
-                                        published_at=(prefetch.get("published") or prefetch.get("published_raw")) if prefetch else None,
-                                    )
-                                    continue
-                            except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
-                                pass
-
-                        article: dict[str, Any] | None = None
-                        if skip_article_fetch and prefetch:
-                            article = {
-                                "title": prefetch.get("title") or src.name or "Untitled",
-                                "url": page_url,
-                                "content": prefetch.get("content") or prefetch.get("summary") or "",
-                                "author": prefetch.get("author"),
-                            }
-                        if article is None:
-                            if test_mode:
-                                article = {"title": src.name or "Untitled", "url": page_url, "content": "", "author": None}
-                            else:
-                                article = await _maybe_await(fetch_site_article(page_url))
-                        if (not article or not article.get("content")) and prefetch:
-                            article = article or {}
-                            article["title"] = article.get("title") or prefetch.get("title") or src.name
-                            article["url"] = article.get("url") or page_url
-                            article["content"] = article.get("content") or prefetch.get("content") or prefetch.get("summary") or ""
-                            if prefetch.get("author") and not article.get("author"):
-                                article["author"] = prefetch.get("author")
-                        if not article or (
-                            not test_mode
-                            and (not isinstance(article.get("content"), str) or not article["content"].strip())
-                        ):
-                            extraction_failure_count += 1
-                            _record_scraped(
-                                status="error",
-                                url=page_url,
-                                title=prefetch.get("title") if prefetch and prefetch.get("title") else src.name,
-                                summary=prefetch.get("summary") if prefetch else None,
-                                content=(prefetch.get("content") or prefetch.get("summary")) if prefetch else None,
-                                media_id=None,
-                                media_uuid=None,
-                                published_at=prefetch.get("published") if prefetch else None,
-                            )
-                            continue
-
-                        extraction_success_count += 1
-                        article["url"] = article.get("url") or page_url
-                        if not article.get("title"):
-                            article["title"] = prefetch.get("title") if prefetch and prefetch.get("title") else src.name
-
-                        ingested_media_id: int | None = None
-                        ingested_media_uuid: str | None = None
-                        summary_text = article.get("content") or ""
-                        if not summary_text and prefetch:
-                            summary_text = prefetch.get("content") or prefetch.get("summary") or ""
-                        # Evaluate filters combining article + prefetch metadata
-                        decision = None
-                        flagged = False
-                        try:
-                            candidate = {
-                                "title": article.get("title") or (prefetch.get("title") if prefetch else None) or src.name,
-                                "summary": (prefetch.get("summary") if prefetch else None),
-                                "content": article.get("content"),
-                                "author": article.get("author") or (prefetch.get("author") if prefetch else None),
-                                "published_at": (prefetch.get("published") if prefetch else None),
-                            }
-                            decision, meta = evaluate_filters(job_filters, candidate)
-                            if _debug_count < _max_debug:
-                                logger.debug(
-                                    f"watchlists.filter:site source={getattr(src,'id',None)} decision={decision} gating={include_gating_active} url={(page_url or '')[:120]}"
-                                )
-                                _debug_count += 1
-                            if decision is not None:
-                                filter_stats["filters_matched"] += 1
-                                if decision in filter_stats["filters_actions"]:
-                                    filter_stats["filters_actions"][decision] += 1
-                                key = meta.get("key") if isinstance(meta, dict) else None
-                                if key:
-                                    filter_stats["filter_tallies"][key] = filter_stats["filter_tallies"].get(key, 0) + 1
-                            if decision == "exclude":
-                                _record_scraped(
-                                    status="filtered",
-                                    url=article.get("url") or page_url,
-                                    title=article.get("title") or src.name,
-                                    summary=(prefetch.get("summary") if prefetch else None),
-                                    content=(
-                                        article.get("content")
-                                        or (prefetch.get("content") if prefetch else None)
-                                        or (prefetch.get("summary") if prefetch else None)
-                                    ),
-                                    media_id=None,
-                                    media_uuid=None,
-                                    published_at=(prefetch.get("published") if prefetch else None),
-                                )
-                                continue
-                            # Include-only gating
-                            if include_gating_active and decision != "include":
-                                _record_scraped(
-                                    status="filtered",
-                                    url=article.get("url") or page_url,
-                                    title=article.get("title") or src.name,
-                                    summary=(prefetch.get("summary") if prefetch else None),
-                                    content=(
-                                        article.get("content")
-                                        or (prefetch.get("content") if prefetch else None)
-                                        or (prefetch.get("summary") if prefetch else None)
-                                    ),
-                                    media_id=None,
-                                    media_uuid=None,
-                                    published_at=(prefetch.get("published") if prefetch else None),
-                                )
-                                continue
-                            flagged = (decision == "flag")
-                        except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
-                            flagged = False
-                        if persist_to_media_db and mdb is not None:
-                            try:
-                                media_id, media_uuid, _msg = _ingest_watchlist_media(
-                                    media_db=mdb,
-                                    url=article.get("url") or page_url,
-                                    title=article.get("title") or src.name,
-                                    media_type="article",
-                                    content=article.get("content") or summary_text or "",
-                                    author=article.get("author"),
-                                    keywords=(_keywords_for_source(src) + (["flagged"] if flagged else [])),
-                                    overwrite=False,
-                                )
-                                if media_id:
-                                    ingested_media_id = int(media_id)
-                                    ingested_media_uuid = media_uuid
-                                    db.append_run_item(run.id, ingested_media_id, source_id=int(src.id))
-                            except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as e:
-                                logger.debug(f"Media DB ingestion failed for site {page_url}: {e}")
-
-                        content_text = article.get("content") or summary_text or ""
-                        # Sanitize feed HTML before storing
-                        summary_text = _sanitize_feed_html(summary_text) or ""
-                        content_text = _sanitize_feed_html(content_text) or ""
-                        tags_for_item = _keywords_for_source(src)
-                        if flagged and "flagged" not in tags_for_item:
-                            tags_for_item = tags_for_item + ["flagged"]
-                        metadata_payload = {
-                            "source_id": int(src.id),
-                            "source_name": getattr(src, "name", None),
-                            "job_id": job_id,
-                            "run_id": run.id,
-                            "media_uuid": ingested_media_uuid,
-                            "tags": tags_for_item,
-                            "origin": collections_origin,
-                        }
-                        if prefetch and (prefetch.get("published") or prefetch.get("published_raw")):
-                            metadata_payload["prefetch_published"] = prefetch.get("published") or prefetch.get("published_raw")
-                        item_row = None
-                        try:
-                            item_row = collections_db.upsert_content_item(
-                                origin=collections_origin,
-                                origin_type=str(src.source_type or ""),
-                                origin_id=int(src.id),
-                                url=article.get("url") or page_url,
-                                canonical_url=article.get("url") or page_url,
-                                domain=None,
-                                title=article.get("title") or src.name,
-                                summary=_truncate(summary_text, 600),
-                                content_hash=_hash_content(content_text),
-                                word_count=_word_count(content_text),
-                                published_at=(prefetch.get("published") if prefetch else None),
-                                status="new",
-                                favorite=False,
-                                metadata=metadata_payload,
-                                media_id=ingested_media_id,
-                                job_id=job_id,
-                                run_id=run.id,
-                                source_id=int(src.id),
-                                read_at=None,
-                                tags=tags_for_item,
-                            )
-                        except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as exc:
-                            logger.debug(f"Collections upsert failed (site) for {page_url}: {exc}")
-                        if item_row:
-                            items_ingested += 1
-                            if item_row.is_new or item_row.content_changed:
-                                try:
-                                    await enqueue_embeddings_job_for_item(
-                                        user_id=user_id,
-                                        item_id=item_row.id,
-                                        content=content_text,
-                                        metadata={
-                                            "origin": collections_origin,
-                                            "job_id": job_id,
-                                            "run_id": run.id,
-                                            "tags": tags_for_item,
-                                        },
-                                    )
-                                except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as exc:
-                                    logger.debug(f"Embedding enqueue failed for watchlist item {item_row.id}: {exc}")
-                            with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):
-                                db.mark_seen_item(
-                                    int(src.id),
-                                    item_key,
-                                    etag=None,
-                                    last_modified=(prefetch.get("published") or prefetch.get("published_raw")) if prefetch else None,
-                                )
-                            _record_scraped(
-                                status="ingested",
-                                url=article.get("url") or page_url,
-                                title=article.get("title") or src.name,
-                                summary=summary_text or (prefetch.get("summary") if prefetch else None),
-                                content=content_text,
-                                media_id=ingested_media_id,
-                                media_uuid=ingested_media_uuid,
-                                published_at=(prefetch.get("published") or prefetch.get("published_raw")) if prefetch else None,
-                            )
-                        else:
-                            persistence_failure_count += 1
-                            _record_scraped(
-                                status="error",
-                                url=article.get("url") or page_url,
-                                title=article.get("title") or src.name,
-                                summary=summary_text or (prefetch.get("summary") if prefetch else None),
-                                content=content_text,
-                                media_id=ingested_media_id,
-                                media_uuid=ingested_media_uuid,
-                                published_at=(prefetch.get("published") or prefetch.get("published_raw")) if prefetch else None,
-                            )
-                    if extraction_failure_count:
-                        if extraction_success_count:
-                            source_status = "partial:extraction"
-                            source_error = (
-                                f"{extraction_failure_count} of "
-                                f"{extraction_failure_count + extraction_success_count} URLs failed extraction"
-                            )
-                        else:
-                            source_status = "error:extraction"
-                            source_error = f"No article content extracted from {extraction_failure_count} URL(s)"
-                    if persistence_failure_count:
-                        source_status = "error:processing"
-                        source_error = f"{extraction_failure_count} extraction and {persistence_failure_count} persistence failure(s)"
-                    with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):
-                        db.update_source_scrape_meta(
-                            int(src.id),
-                            last_scraped_at=_utcnow_iso(),
-                            status=source_status,
-                            **_check_outcome(src, source_status),
-                        )
-                    # Apply retention policy if configured
-                    _apply_feed_retention(collections_db, collections_origin, src)
-                else:
-                    # Unknown type - skip
-                    source_status = "skipped:unknown_type"
-                    continue
-            except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as e:
-                logger.debug(
-                    "Source processing failed (id={}) error_type={}",
-                    getattr(src, "id", "?"),
-                    type(e).__name__,
-                )
-                source_status = "error"
-                source_error = _safe_source_error_text(e) or type(e).__name__
-                source_error = _record_failed_check(db, src, source_status, source_error)
-            finally:
-                source_statuses.append(
-                    {
-                        "source_id": int(getattr(src, "id", 0) or 0),
-                        "name": getattr(src, "name", None),
-                        "status": source_status,
-                        "error": source_error,
-                        "items_found": max(0, items_found - source_items_found_start),
-                        "items_ingested": max(0, items_ingested - source_items_ingested_start),
-                    }
-                )
-                if companion_activity_db is not None and source_companion_events:
-                    try:
-                        companion_activity_db.insert_companion_activity_events_bulk(
-                            user_id=normalized_user_id,
-                            events=source_companion_events,
-                        )
-                    except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as exc:
-                        logger.debug(
-                            "watchlists companion batch insert skipped for source {}: {}",
-                            getattr(src, "id", "?"),
-                            exc,
-                        )
-
+        controls = RunFetchControls(job, lambda: _run_is_cancelled(db, run.id))
+        run_ctx = _WatchlistRunContext(
+            user_id=user_id,
+            normalized_user_id=normalized_user_id,
+            job_id=job_id,
+            job=job,
+            run=run,
+            db=db,
+            collections_db=collections_db,
+            mdb=mdb,
+            persist_to_media_db=persist_to_media_db,
+            test_mode=test_mode,
+            is_first_run=is_first_run,
+            effective_tenant_id=effective_tenant_id,
+            job_output_prefs=job_output_prefs,
+            job_filters=job_filters,
+            include_gating_active=include_gating_active,
+            filter_stats=filter_stats,
+            rules_for_watchlist=rules_for_watchlist,
+            memberships_for_source=memberships_for_source,
+            override_ids=override_ids,
+            companion_capture_enabled=companion_capture_enabled,
+            companion_activity_db=companion_activity_db,
+            companion_route=str(companion_route),
+            controls=controls,
+            max_debug=_max_debug,
+        )
+        await controls.process(sources, lambda src: _process_watchlist_source(run_ctx, src))
+        completed = run_ctx.completed
+        history_pages_total = run_ctx.history_pages_total
+        history_any_stop = run_ctx.history_any_stop
+        history_used = run_ctx.history_used
+        source_statuses.extend(completed[src.id] for src in sources if src.id in completed)
+        items_found = sum(entry["items_found"] for entry in completed.values())
+        items_ingested = sum(entry["items_ingested"] for entry in completed.values())
         run_status, source_errors = _run_outcome(source_statuses, items_ingested)
         stats = {
             "items_found": items_found,

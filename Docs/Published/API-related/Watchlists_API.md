@@ -364,6 +364,26 @@ Run final flow-check (manual suggest/auto modes):
 }
 ```
 
+## Job fetch controls
+
+Include these optional fields when creating or updating a job.
+
+```json
+{
+  "max_concurrency": 3,
+  "per_host_delay_ms": 750,
+  "retry_policy": {"retries": 2, "backoff_seconds": 1}
+}
+```
+
+- `max_concurrency` allows 1–32 source workers per run. Jobs default to one. `WATCHLIST_MAX_CONCURRENCY` caps the worker count and defaults to 8.
+- `per_host_delay_ms` sets 0–60000 ms between fetch starts on the same host. The greater of this value and `WATCHLIST_PER_HOST_DELAY_MS` applies. Both default to zero. Both server settings can be supplied through the environment or the `[watchlist]` configuration section.
+- `retry_policy.retries` allows 0–5 additional attempts on transient errors. The initial `backoff_seconds` delay defaults to 0.25 seconds and accepts 0–60. The delay doubles after each retry up to 60 seconds. The example permits three attempts with waits of one and two seconds. Set `retries` to zero to disable retries. Omitting the policy or sending an empty object keeps the HTTP retry defaults.
+
+HTTP 429 and retryable responses with a positive `Retry-After` defer the source. Cancellation interrupts waits. Site and resource controls still apply. Article extraction keeps its internal network policy and supports explicit retries for transient failures it reports. These controls leave Scheduler retries, item ingestion and previews unchanged.
+
+Requests with out-of-range values or unknown retry fields return HTTP 422. Correct unsupported settings on older jobs before running them.
+
 ## Filters (job-level)
 
 Payload shape:
@@ -505,7 +525,7 @@ The selected Watchlist review queue is user-facing "Updates" copy in the WebUI w
 - `has_alert`, `alert_status`, `alert_severity`, and `alert_rule_id` for content-alert-aware review queues.
 - `include_alert_summary=true` to attach compact alert context to each returned item.
 
-`GET /items/smart-counts` accepts the same Watchlist, source, search, date, status, and alert filters. It also supports `queue_run_id` for queued-count scoping.
+`GET /items/smart-counts` accepts the same Watchlist, source, search, date, status, and alert filters. It also supports `queue_run_id` for queued-count scoping. Item pages, smart counts and batch scopes treat `%`, `_` and `\` as literal characters when searching titles, summaries and article text.
 
 A run records an article every time it meets it. Outside a `run_id` or `job_id` scope, lists and counts show each article once per Watchlist: full text first, then the latest failed or filtered copy, then a repeat. A repeat keeps the read state; getting the full text makes an article unread again. Articles left out by filters are not unread unless `status=filtered` is asked for.
 
@@ -521,6 +541,8 @@ Batch triage uses `POST /items/batch-update`. Provide exactly one of:
 - `scope`: all-filtered item criteria using `run_id`, `job_id`, `source_id`, `status`, `reviewed`, `queued_for_briefing`, `q`, `search`, `since`, `until`, `has_alert`, `alert_status`, `alert_severity`, or `alert_rule_id`.
 
 The batch payload may set `reviewed`, `status`, and/or `queued_for_briefing`. `limit` defaults to `500` and is capped at `5000`. Responses include `matched`, `changed`, `unchanged`, `failed`, ID lists, `capped`, `exhausted`, and the effective `limit` so clients can explain partial results.
+
+Explicit IDs keep their first occurrence in request order. Missing and out-of-scope IDs within the limit appear in `failed_ids`. Filtered batches use newest creation time first, with higher item IDs first for ties. The selected changes commit together. A database failure rolls back the entire set.
 
 Saved item views are Watchlist-scoped and persist via `/{watchlist_id}/item-views`. Each view stores `name`, `filters`, `sort`, `is_default`, timestamps, and the owning `watchlist_id`. Filters are intentionally the same server-backed item filters used by the Updates queue.
 
@@ -580,8 +602,8 @@ Stage 5 defensible report fields on `POST /outputs`:
 - `require_reviewed_items`: warn when included Updates have not been reviewed. Default `false`.
 - `allow_weak_evidence`: allow generation when readiness is `warning`. Set `false` to reject weak evidence with `422 report_readiness_warning`.
 - `template_name` and `template_version`: render a stored Watchlists template. Built-in Stage 5 templates include `cti_osint_report_markdown` and `news_briefing_markdown`.
-- `summarize` and `summarize_prompt`: summarize each included item with the LLM before rendering. In `summarize_prompt`, and in `briefing_summary.prompt` and `briefing_summary.per_group_prompt`, the first `{text}` marks where the text goes; without it the text is appended after the prompt. Other braces are literal. With `summarize`, a user over an LLM quota gets a 402 and no output is created, unless the summaries' provider (`llm_provider`, else the job's `output_prefs.llm.provider`) runs on a key the user stored that bills them (see `Docs/User_Guides/Server/BYOK_User_Guide.md`): then the summaries run on that key, do not count, and the output is created. Briefing summaries and topic grouping run after the response, on the server's key, so a refusal there sets the output's `metadata.enrichment_status` to `failed` and `metadata.enrichment_error` to the 402 text (see `Docs/Operations/Usage_Quotas.md`).
-- Article summaries use the stored full text when available, then the feed summary or title. If the provider returns no usable answer, templates can still display the original excerpt. A later request calls the provider again.
+- `summarize` and `summarize_prompt`: summarize each included item with the LLM before rendering. The model receives up to 12,000 characters from the first nonblank field in order of preference (article content, feed summary, title). After the quota check, each item can reuse its last successful summary for the same owner, source text, provider, model, prompt and template revision. Empty responses and failures are retried on the next output. In `summarize_prompt`, and in `briefing_summary.prompt` and `briefing_summary.per_group_prompt`, the first `{text}` marks where the text goes; without it the text is appended after the prompt. Other braces are literal. With `summarize`, a user over an LLM quota gets a 402 and no output is created, unless the summaries' provider (`llm_provider`, else the job's `output_prefs.llm.provider`) runs on a key the user stored that bills them (see `Docs/User_Guides/Server/BYOK_User_Guide.md`): then the summaries run on that key, do not count, and the output is created. Briefing summaries and topic grouping run after the response, on the server's key, so a refusal there sets the output's `metadata.enrichment_status` to `failed` and `metadata.enrichment_error` to the 402 text (see `Docs/Operations/Usage_Quotas.md`).
+- Default Markdown and HTML outputs display the generated article summary when available and fall back to the feed excerpt otherwise. Templates can access the generated text as `item.llm_summary` and the original excerpt as `item.summary`, including in groups. A request without an explicit model uses the same resolved model for cache lookup and generation.
 - Deferred group and briefing summaries record a failed phase when the provider gives no usable answer. Successful group replies remain available in `metadata.enriched_groups`. The Scheduler can retry transient provider failures and rate limits once. A permanent provider error or quota/policy refusal leaves the output available with failed enrichment.
 
 Create a CTI/OSINT report from queued Updates:

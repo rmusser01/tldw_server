@@ -80,7 +80,7 @@ class PublishedTemplateError(PermissionError):
     """Published templates may only change with a deployment."""
 
 
-def _resolved_dir(owner_id: int | None = None) -> Path:
+def _resolved_dir(owner_id: int | None = None, *, create: bool = True) -> Path:
     """Keep every file involved in a publication inside the same owner directory."""
     configured = os.getenv("WATCHLIST_TEMPLATE_DIR") or settings.get("WATCHLIST_TEMPLATE_DIR")
     if configured:
@@ -92,15 +92,26 @@ def _resolved_dir(owner_id: int | None = None) -> Path:
     if not is_single_user_mode():
         if type(owner_id) is not int or owner_id <= 0:
             raise InvalidTemplatePathError("A positive template owner ID is required")
-        owners = base.resolve() / ".owners"
+        root = base.resolve()
+        owners = root / ".owners"
         base = owners / str(owner_id)
         if owners.is_symlink() or base.is_symlink():
             raise InvalidTemplatePathError(_TEMPLATE_PATH_ERROR)
-    try:
-        base.mkdir(mode=0o700, parents=True, exist_ok=True)
-    except Exception as exc:
-        logger.error(f"Failed to ensure watchlist template directory {base}: {exc}")
-        raise
+        if create:
+            try:
+                root.mkdir(parents=True, exist_ok=True)
+                owners.mkdir(mode=0o700, exist_ok=True)
+                base.mkdir(mode=0o700, exist_ok=True)
+            except Exception as exc:
+                logger.error(f"Failed to ensure watchlist template directory {base}: {exc}")
+                raise
+        return base
+    if create:
+        try:
+            base.mkdir(mode=0o700, parents=True, exist_ok=True)
+        except Exception as exc:
+            logger.error(f"Failed to ensure watchlist template directory {base}: {exc}")
+            raise
     return base
 
 
@@ -588,7 +599,7 @@ Items: {{ item_count }}{% if has_groups %} | Groups: {{ group_count }}{% endif %
 > {{ group.summary }}
 
 {% endif %}
-{% for item in group.items %}
+{% for item in group["items"] %}
 
 ### {{ item.title }}
 
@@ -691,7 +702,11 @@ def _seed_defaults() -> None:
     if not is_single_user_mode() or _defaults_seeded:
         return
     _defaults_seeded = True
-    base = _resolved_dir()
+    try:
+        base = _resolved_dir(create=True)
+    except OSError as exc:
+        logger.warning(f"Failed to ensure watchlist template directory during seeding: {exc}")
+        return
     if not os.access(base, os.W_OK):
         return
     for name, (fmt, content, description) in _BUILTIN_TEMPLATES.items():
@@ -797,14 +812,18 @@ def _record(
 
 def list_templates(*, owner_id: int | None = None) -> list[TemplateRecord]:
     _seed_defaults()
-    base = _resolved_dir(owner_id)
+    base = _resolved_dir(owner_id, create=False)
     published = {} if is_single_user_mode() else _PUBLISHED_TEMPLATES
-    names = sorted(
-        {
-            path.name.removesuffix(".meta.json") if path.name.endswith(".meta.json") else path.stem
-            for path in base.iterdir()
-            if (path.name.endswith(".meta.json") or path.suffix.lower() in _SUPPORTED_SUFFIXES) and path.is_file()
-        }
+    names = (
+        sorted(
+            {
+                path.name.removesuffix(".meta.json") if path.name.endswith(".meta.json") else path.stem
+                for path in base.iterdir()
+                if (path.name.endswith(".meta.json") or path.suffix.lower() in _SUPPORTED_SUFFIXES) and path.is_file()
+            }
+        )
+        if base.is_dir()
+        else []
     )
     records = published_templates() if published else []
     for name in names:
@@ -834,7 +853,9 @@ def load_template(name: str, *, version: int | None = None, owner_id: int | None
         if version is not None and version != 1:
             raise TemplateVersionNotFoundError(f"{name}:{version}")
         return _published_record(name)
-    base = _resolved_dir(owner_id)
+    base = _resolved_dir(owner_id, create=False)
+    if not base.is_dir():
+        raise TemplateNotFoundError(name)
     meta, variants = _read_state(name, base)
     legacy = variants[0] if variants else None
     try:
@@ -899,7 +920,7 @@ def save_template(
         raise InvalidTemplateFormatError(_INVALID_TEMPLATE_FORMAT_ERROR)
     if not is_single_user_mode() and name in _PUBLISHED_TEMPLATES:
         raise PublishedTemplateError(name)
-    base = _resolved_dir(owner_id)
+    base = _resolved_dir(owner_id, create=True)
     with _template_lock(name, base):
         meta_path = _meta_path(name, base)
         existing_meta = _load_metadata(meta_path)
@@ -945,7 +966,9 @@ def list_template_versions(name: str, *, owner_id: int | None = None) -> list[Te
     if not is_single_user_mode() and name in _PUBLISHED_TEMPLATES:
         record = _published_record(name)
         return [TemplateVersionRecord(1, record.format, record.description, record.updated_at, True)]
-    base = _resolved_dir(owner_id)
+    base = _resolved_dir(owner_id, create=False)
+    if not base.is_dir():
+        raise TemplateNotFoundError(name)
     meta, variants = _read_state(name, base)
     try:
         current = _current_header(meta, variants[0] if variants else None)
@@ -969,7 +992,9 @@ def delete_template(name: str, *, owner_id: int | None = None) -> None:
     name = _sanitize_name(name)
     if not is_single_user_mode() and name in _PUBLISHED_TEMPLATES:
         raise PublishedTemplateError(name)
-    base = _resolved_dir(owner_id)
+    base = _resolved_dir(owner_id, create=False)
+    if not base.is_dir():
+        raise TemplateNotFoundError(name)
     with _template_lock(name, base):
         variants = _legacy_variants(name, base)
         meta_path = _meta_path(name, base)
