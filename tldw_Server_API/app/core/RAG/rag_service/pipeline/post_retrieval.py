@@ -242,7 +242,7 @@ async def _generate_citations(rcfg: RagRunConfig, state: "PipelineState") -> "Ch
                             style_enum if style_enum is not None else up.CitationStyle.MLA if up.CitationStyle else None
                         ),
                         include_chunks=bool(rcfg.citations.enable_chunk_citations),
-                        max_citations=min(len(state.result.documents), (rcfg.rerank.rerank_top_k or state.top_k or 10)),
+                        max_citations=max(5, rcfg.rerank.rerank_top_k or state.top_k or 10),  # generation numbers up to 5
                         **(
                             {
                                 "credential_runtime": rcfg.runtime.credential_runtime,
@@ -263,7 +263,7 @@ async def _generate_citations(rcfg: RagRunConfig, state: "PipelineState") -> "Ch
                             style_enum if style_enum is not None else up.CitationStyle.MLA if up.CitationStyle else None
                         ),
                         include_chunks=bool(rcfg.citations.enable_chunk_citations),
-                        max_citations=min(len(state.result.documents), (rcfg.rerank.rerank_top_k or state.top_k or 10)),
+                        max_citations=max(5, rcfg.rerank.rerank_top_k or state.top_k or 10),  # generation numbers up to 5
                     )
 
                 # Combined citations list for backward compatibility

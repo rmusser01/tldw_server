@@ -4,9 +4,10 @@ import asyncio
 import time
 from typing import Any
 
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
 
-from . import post_retrieval
+from . import claims, post_retrieval
 from .generation import numbered_passages
 from .run_config import RagRunConfig
 from .run_state import PipelineState
@@ -133,6 +134,7 @@ async def _second_answer(rcfg: RagRunConfig, state: PipelineState, documents: li
             max_tokens=rcfg.generation.max_generation_tokens,
         )
     except (
+        LLMPolicyRefusal,
         up.LLMQuotaExceededError,
         *up._RAG_PROVIDER_FAILURES,
         AttributeError,
@@ -201,6 +203,26 @@ async def _replace_answer(rcfg: RagRunConfig, state: PipelineState, retry: Pipel
     state.result.metadata.update(retry.result.metadata)
     state.result.timings.update(retry.result.timings)
     _adopt_second_answer(state, reply, retry.result.documents, added)
+    await _check_second_answer(rcfg, state)
+
+
+async def _check_second_answer(rcfg: RagRunConfig, state: PipelineState) -> None:
+    """Repeat the enabled checks that ran before this one, as their results describe the first answer."""
+    state.claims_payload = state.factuality_payload = None
+    for key in ("fast_groundedness", "claims", "factuality", "verification_report"):
+        state.result.metadata.pop(key, None)
+    try:
+        await run_fast_groundedness(rcfg, state)
+        await claims.run_claims(rcfg, state)
+    except (LLMPolicyRefusal, up.LLMQuotaExceededError) as exc:
+        up.logger.warning("Number check left the second answer without a claim check: {}", type(exc).__name__)
+        state.result.metadata["claims"] = {"failure_code": "provider_unavailable", "verification_available": False}
+
+
+def _new_passages(state: PipelineState, documents: list[up.Document]) -> int:
+    """Count the passages in the next prompt that the current answer did not have."""
+    known = {doc.id for doc in state.result.documents or []}
+    return sum(doc.id not in known for doc in documents[:5])
 
 
 async def _retry_numeric_strips(rcfg: RagRunConfig, state: PipelineState, additions: list[up.Document]) -> None:
@@ -214,23 +236,23 @@ async def _retry_numeric_strips(rcfg: RagRunConfig, state: PipelineState, additi
     if not retry.result.metadata.get("knowledge_strips", {}).get("filtered_strips"):
         state.result.errors.extend(retry.result.errors)
         return
-    original_ids = {doc.id for doc in state.result.documents}
-    added = sum(doc.id not in original_ids for doc in retry.result.documents[:5])
+    added = _new_passages(state, retry.result.documents)
     if added:
         await _replace_answer(rcfg, state, retry, added)
 
 
 async def _retry_numeric_documents(rcfg: RagRunConfig, state: PipelineState, additions: list[up.Document]) -> None:
     """Answer again from the current documents merged with the additions."""
-    by_id: dict[str, up.Document] = {getattr(doc, "id", ""): doc for doc in (state.result.documents or [])}
+    by_id: dict[str, up.Document] = {doc.id: doc for doc in (state.result.documents or [])}
     for doc in additions:
-        current = by_id.get(getattr(doc, "id", ""))
-        if current is None or float(getattr(doc, "score", 0.0)) > float(getattr(current, "score", 0.0)):
-            by_id[getattr(doc, "id", "")] = doc
-    documents = sorted(by_id.values(), key=lambda doc: getattr(doc, "score", 0.0), reverse=True)[: max(state.top_k, 10)]
+        by_id.setdefault(doc.id, doc)  # the first copy may carry its page and completed text
+    documents = sorted(by_id.values(), key=lambda doc: doc.score, reverse=True)[: max(state.top_k, 10)]
+    added = _new_passages(state, documents)
+    if not added:
+        return
     retry = _retry_state(rcfg, state, documents)
     post_retrieval._explain_sources(rcfg, retry)
-    await _replace_answer(rcfg, state, retry, len(additions))
+    await _replace_answer(rcfg, state, retry, added)
 
 
 async def run_numeric_fidelity(rcfg: RagRunConfig, state: "PipelineState") -> None:
@@ -292,7 +314,7 @@ async def run_numeric_fidelity(rcfg: RagRunConfig, state: "PipelineState") -> No
                                             )
                                             break
                                         try:
-                                            numeric_added.extend(await mdr.retrieve(query=f"{state.query} {tok}", sources=[up.DataSource.MEDIA_DB], config=conf, index_namespace=rcfg.retrieval.index_namespace))
+                                            numeric_added.extend(await mdr.retrieve(query=f"{state.query} {tok}", sources=[up.DataSource.MEDIA_DB], config=conf, index_namespace=rcfg.retrieval.index_namespace, allowed_media_ids=rcfg.scope.include_media_ids))
                                         except up._RAG_PROVIDER_FAILURES as exc:
                                             if rcfg.runtime.credential_runtime is None:
                                                 raise

@@ -4,7 +4,7 @@ import pytest
 
 import tldw_Server_API.app.core.RAG.rag_service.unified_pipeline as up
 from tldw_Server_API.app.core.Chat.Chat_Deps import ChatProviderError
-from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError
 from tldw_Server_API.app.core.RAG.rag_service.result_model import RAGResult
 from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
 
@@ -500,6 +500,7 @@ _PARTIAL_NUMERIC = "Clouds appeared 99 times."
 _CANNED = {"answer": "Canned 99.", "provider": "fallback"}
 _PROVIDER_DOWN = ChatProviderError("down", provider="provider-2")
 _LIMIT_REACHED = LLMQuotaExceededError(category="tokens", current=10, limit=10, message="limit reached", retry_after=60)
+_REFUSED = LLMPolicyRefusal("refused")
 
 
 @pytest.mark.asyncio
@@ -513,12 +514,14 @@ _LIMIT_REACHED = LLMQuotaExceededError(category="tokens", current=10, limit=10, 
         pytest.param(True, 2, _NUMERIC, _NUMERIC, _CANNED, id="canned-answer"),
         pytest.param(True, 2, _NUMERIC, _NUMERIC, _LIMIT_REACHED, id="limit-reached"),
         pytest.param(True, 2, _NUMERIC, _NUMERIC, _PROVIDER_DOWN, id="provider-down"),
+        pytest.param(True, 2, _NUMERIC, _NUMERIC, _REFUSED, id="refused"),
         pytest.param(True, 1, _NUMERIC, None, None, id="strip-limit"),
         pytest.param(False, 2, _PARTIAL_NUMERIC, _PARTIAL_NUMERIC, None, id="disabled"),
         pytest.param(False, 2, _NUMERIC, _NUMERIC, {"answer": " "}, id="disabled-blank-answer"),
         pytest.param(False, 2, _NUMERIC, _NUMERIC, _CANNED, id="disabled-canned-answer"),
         pytest.param(False, 2, _NUMERIC, _NUMERIC, _LIMIT_REACHED, id="disabled-limit-reached"),
         pytest.param(False, 2, _NUMERIC, _NUMERIC, _PROVIDER_DOWN, id="disabled-provider-down"),
+        pytest.param(False, 2, _NUMERIC, _NUMERIC, _REFUSED, id="disabled-refused"),
     ],
 )
 async def test_numeric_retry_obeys_strip_selection(
@@ -637,3 +640,121 @@ async def test_numeric_retry_keeps_first_answer_when_new_sources_cannot_be_cited
     assert [doc["id"] for doc in result.documents] == ids  # nosec B101 - pytest assertion
     assert [c["chunk_id"] for c in result.citations if c["type"] == "chunk"] == ids  # nosec B101 - pytest assertion
     assert result.errors == ["Citation generation failed: cannot cite"]  # nosec B101 - pytest assertion
+
+
+async def _retry_for_number(
+    monkeypatch: pytest.MonkeyPatch, first: list[Document], more: list[Document], **options: object
+) -> tuple[object, list[str], object]:
+    """Run a number check whose first answer has an unknown 99; return the result, prompts and second retriever."""
+    from unittest.mock import AsyncMock, Mock
+
+    retrievers = [
+        Mock(retrievers={DataSource.MEDIA_DB: object()}, retrieve=AsyncMock(return_value=documents))
+        for documents in (first, more)
+    ]
+    monkeypatch.setattr(up, "MultiDatabaseRetriever", Mock(side_effect=retrievers))
+    prompts: list[str] = []
+
+    async def answer(*, context: str, **_kwargs: object) -> dict[str, str]:
+        prompts.append(context)
+        return {"answer": f"{_NUMERIC} Answer {len(prompts)}."}
+
+    monkeypatch.setattr(up, "AnswerGenerator", Mock(return_value=Mock(generate=answer)))
+    result = await up.unified_rag_pipeline(
+        query="aurora lights",
+        sources=["media_db"],
+        media_db_path="media.db",
+        search_mode="fts",
+        enable_cache=False,
+        enable_reranking=False,
+        enable_generation=True,
+        enable_citations=True,
+        enable_chunk_citations=True,
+        strip_size_tokens=5,
+        strip_min_relevance=0.9,
+        enable_numeric_fidelity=True,
+        numeric_fidelity_behavior="retry",
+        **options,
+    )
+    return result, prompts, retrievers[1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [True, False], ids=["strips", "documents"])
+async def test_numeric_retry_cites_every_numbered_passage(monkeypatch: pytest.MonkeyPatch, enabled: bool) -> None:
+    """A small result limit must not leave a number of the prompt without its citation."""
+    first = [Document(f"first-{i}", f"Aurora lights glow {i}.", {}, score=1.0) for i in ("north", "south")]
+    more = [Document(f"more-{i}", f"Aurora lights came 99 times {i}.", {}, score=0.5) for i in ("east", "west")]
+
+    result, prompts, _ = await _retry_for_number(monkeypatch, first, more, top_k=2, enable_knowledge_strips=enabled)
+
+    assert "[4] " in prompts[1]  # nosec B101 - pytest assertion
+    cited = [c["chunk_id"] for c in result.citations if c["type"] == "chunk"]
+    assert cited == [doc["id"] for doc in result.documents] and len(cited) == 4  # nosec B101 - pytest assertion
+
+
+@pytest.mark.asyncio
+async def test_numeric_retry_searches_only_selected_media(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The extra search stays inside the sources the user picked."""
+    first = [Document("first", _AURORA, {"media_id": 8}, score=1.0)]
+
+    _, _, retriever = await _retry_for_number(monkeypatch, first, [], include_media_ids=[8])
+
+    assert retriever.retrieve.await_args.kwargs["allowed_media_ids"] == [8]  # nosec B101 - pytest assertion
+
+
+@pytest.mark.asyncio
+async def test_numeric_retry_keeps_the_located_copy_of_a_passage(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Finding a passage again must not trade its page for a higher raw score."""
+    first = [Document("first", _AURORA, {"page_number": 7}, score=0.5)]
+    more = [Document("first", _AURORA, {}, score=0.9), Document("number", _NUMERIC, {}, score=0.4)]
+
+    _, prompts, _ = await _retry_for_number(monkeypatch, first, more)
+
+    assert prompts[1].startswith(f"[1] PDF page 7\n{_AURORA}")  # nosec B101 - pytest assertion
+
+
+@pytest.mark.asyncio
+async def test_numeric_retry_needs_a_new_passage_in_the_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An addition the model never sees neither costs a call nor confirms the number."""
+    first = [Document(f"first-{i}", _AURORA, {}, score=0.9) for i in "abcde"]
+
+    result, prompts, _ = await _retry_for_number(monkeypatch, first, [Document("number", _NUMERIC, {}, score=0.1)])
+
+    assert len(prompts) == 1  # nosec B101 - pytest assertion
+    assert [doc["id"] for doc in result.documents] == [doc.id for doc in first]  # nosec B101 - pytest assertion
+    assert "99" in result.metadata["numeric_fidelity"]["missing"]  # nosec B101 - pytest assertion
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refused", [False, True], ids=["checked", "check-refused"])
+async def test_numeric_retry_checks_the_claims_of_the_second_answer(
+    monkeypatch: pytest.MonkeyPatch, refused: bool
+) -> None:
+    """Verdicts on the first answer must not describe the second one."""
+    checked: list[str] = []
+
+    class Engine:
+        def __init__(self, _analyze: object) -> None:
+            pass
+
+        async def run(self, *, answer: str, **_kwargs: object) -> dict[str, object]:
+            checked.append(answer)
+            if refused and len(checked) > 1:
+                raise _REFUSED
+            return {"claims": [{"text": answer}], "summary": {"supported": len(checked)}, "verifications": []}
+
+    monkeypatch.setattr(up, "_resolve_claims_engine", lambda: Engine)
+    first = [Document("first", _AURORA, {}, score=1.0)]
+    more = [Document("number", _NUMERIC, {}, score=0.8)]
+
+    result, _, _ = await _retry_for_number(monkeypatch, first, more, enable_claims=True)
+
+    second = f"{_NUMERIC} Answer 2."
+    assert result.generated_answer == second and checked[-1] == second  # nosec B101 - pytest assertion
+    if refused:
+        assert result.metadata["claims"]["verification_available"] is False  # nosec B101 - pytest assertion
+        assert "factuality" not in result.metadata  # nosec B101 - pytest assertion
+    else:
+        assert result.metadata["claims"] == [{"text": second}]  # nosec B101 - pytest assertion
+        assert result.metadata["factuality"] == {"supported": 2}  # nosec B101 - pytest assertion
