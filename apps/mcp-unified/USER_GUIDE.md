@@ -534,6 +534,11 @@ network filesystems.
 expired-lease cleanup. Unsupported configured lock backends fail at module
 creation instead of silently falling back to memory.
 
+The in-memory lease and policy grant stores check expiry on access. By
+default, every 64 operations that participate in cleanup visit up to 512
+entries per store. Live entries rotate to the back so later sweeps reach
+the remaining entries. Larger stores keep the same sweep interval.
+
 Example action-aware path grants:
 
 ```json

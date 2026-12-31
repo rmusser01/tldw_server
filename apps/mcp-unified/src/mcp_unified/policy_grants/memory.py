@@ -5,9 +5,11 @@ from __future__ import annotations
 import secrets
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Mapping
 from typing import Any
 
+from .._expiry import ExpirySweep
 from .models import (
     PolicyGrant,
     PolicyGrantStore,
@@ -28,10 +30,8 @@ class InMemoryPolicyGrantStore:
         max_sweep_entries: int = 512,
     ) -> None:
         self._token_bytes = max(16, token_bytes)
-        self._sweep_interval = max(1, sweep_interval)
-        self._max_sweep_entries = max(1, max_sweep_entries)
-        self._operation_count = 0
-        self._grants: dict[str, PolicyGrant] = {}
+        self._sweep = ExpirySweep(sweep_interval, max_sweep_entries)
+        self._grants: OrderedDict[str, PolicyGrant] = OrderedDict()
         self._lock = threading.RLock()
 
     def create_grant(
@@ -77,7 +77,7 @@ class InMemoryPolicyGrantStore:
             reason=reason,
         )
         with self._lock:
-            self._maybe_sweep_expired_locked(now=now)
+            self._sweep.run(self._grants, now=now)
             self._grants[grant.grant_id] = grant
         return grant
 
@@ -91,7 +91,7 @@ class InMemoryPolicyGrantStore:
 
         now = time.time()
         with self._lock:
-            self._maybe_sweep_expired_locked(now=now)
+            self._sweep.run(self._grants, now=now)
             return [
                 grant
                 for grant in self._grants.values()
@@ -133,7 +133,7 @@ class InMemoryPolicyGrantStore:
         now = time.time()
         best: PolicyGrant | None = None
         with self._lock:
-            self._maybe_sweep_expired_locked(now=now)
+            self._sweep.run(self._grants, now=now)
             for grant in self._grants.values():
                 if not grant.is_active(now):
                     continue
@@ -149,20 +149,6 @@ class InMemoryPolicyGrantStore:
                 if best is None or (best.session_id is None and grant.session_id is not None):
                     best = grant
         return best
-
-    def _maybe_sweep_expired_locked(self, *, now: float) -> None:
-        self._operation_count += 1
-        if self._operation_count % self._sweep_interval != 0 and len(self._grants) <= self._max_sweep_entries:
-            return
-        # Rotate visited entries to the end so successive bounded sweeps
-        # eventually visit every entry, not just the head of the dict.
-        for _ in range(min(self._max_sweep_entries, len(self._grants))):
-            grant_id, grant = next(iter(self._grants.items()))
-            if grant.is_active(now):
-                self._grants.pop(grant_id)
-                self._grants[grant_id] = grant
-            else:
-                del self._grants[grant_id]
 
 
 def create_policy_grant_store(settings: Mapping[str, Any] | None = None) -> PolicyGrantStore:

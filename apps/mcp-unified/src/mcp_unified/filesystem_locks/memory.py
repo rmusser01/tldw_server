@@ -5,9 +5,11 @@ from __future__ import annotations
 import secrets
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Mapping
 from typing import Any
 
+from .._expiry import ExpirySweep
 from .models import (
     FilesystemLockConflict,
     FilesystemLockLease,
@@ -27,10 +29,8 @@ class InMemoryFilesystemLockManager:
         max_sweep_entries: int = 512,
     ) -> None:
         self._token_bytes = max(16, token_bytes)
-        self._sweep_interval = max(1, sweep_interval)
-        self._max_sweep_entries = max(1, max_sweep_entries)
-        self._operation_count = 0
-        self._leases: dict[tuple[str, str], FilesystemLockLease] = {}
+        self._sweep = ExpirySweep(sweep_interval, max_sweep_entries)
+        self._leases: OrderedDict[tuple[str, str], FilesystemLockLease] = OrderedDict()
         self._lock = threading.RLock()
 
     def acquire(
@@ -124,17 +124,8 @@ class InMemoryFilesystemLockManager:
         return lease
 
     def _maybe_sweep_expired_locked(self, *, now: float) -> None:
-        self._operation_count += 1
-        if self._operation_count % self._sweep_interval != 0 and len(self._leases) <= self._max_sweep_entries:
-            return
-
-        for _ in range(min(self._max_sweep_entries, len(self._leases))):
-            key, lease = next(iter(self._leases.items()))
-            if lease.expires_at <= now:
-                del self._leases[key]
-            else:
-                self._leases.pop(key)
-                self._leases[key] = lease
+        """Use the same clock reading for cleanup and the current lease decision."""
+        self._sweep.run(self._leases, now=now)
 
 
 def create_filesystem_lock_manager(settings: Mapping[str, Any] | None = None) -> FilesystemLockManager:
