@@ -190,7 +190,7 @@
     "reason": null
   },
   "api/v1/endpoints/media/ingest_jobs.py": {
-    "reads": 8,
+    "reads": 6,
     "import_time": 0,
     "reason": null
   },
@@ -261,11 +261,6 @@
   },
   "api/v1/endpoints/slides.py": {
     "reads": 3,
-    "import_time": 0,
-    "reason": null
-  },
-  "api/v1/endpoints/study_suggestions.py": {
-    "reads": 2,
     "import_time": 0,
     "reason": null
   },

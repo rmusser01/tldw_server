@@ -224,7 +224,9 @@ Notes:
 - `PROFILE_BATCH_TIMEOUT_SECONDS`: Soft timeout threshold for batch profile reads (default `10`). Breaches emit metrics/log warnings.
 
 ## Jobs Backend / Worker
-- `JOBS_DB_URL`: PostgreSQL DSN for the core Jobs backend (e.g., `postgresql://user:pass@host:5432/jobs`). When unset, SQLite is used (Databases/jobs.db).
+- A PostgreSQL DSN in `JOBS_DB_URL` selects PostgreSQL and takes precedence over `JOBS_DB_PATH`.
+- For SQLite, set `JOBS_DB_PATH` to the database file. Relative paths resolve from the project root and the default is `Databases/jobs.db`. A SQLite URL in `JOBS_DB_URL` selects SQLite but does not supply the filename. The shared API dependency warns on an unsupported URL scheme and uses the same SQLite path or default.
+- Study Suggestions, Data Tables and Media Ingestion share up to four Jobs managers per API process. Changing the SQLite path selects a manager for the new file even when the URL stays fixed.
 - `JOBS_LEASE_SECONDS`: Default lease granted when acquiring a job (default `60`).
 - `JOBS_LEASE_RENEW_SECONDS`: Renewal cadence while a worker processes a job (default `30`).
 - `JOBS_LEASE_RENEW_JITTER_SECONDS`: Jitter (seconds) applied to renewals to avoid herd behavior (default `5`).

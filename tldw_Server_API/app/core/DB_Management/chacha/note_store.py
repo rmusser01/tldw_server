@@ -730,7 +730,7 @@ class NoteStore:
                 self._ctx.require_owner_row(transaction_conn, "messages", normalized_message_id, self._ctx.client_id)
                 self._ctx.require_owner_row(transaction_conn, "conversations", normalized_conversation_id, self._ctx.client_id)
                 previous = transaction_conn.execute(
-                    f"SELECT title, content, deleted FROM notes WHERE id = ?{owner_clause}",  # nosec B608
+                    f"SELECT title, content, deleted, version FROM notes WHERE id = ?{owner_clause}",  # nosec B608
                     (normalized_note_id,) + owner_params,
                 ).fetchone()
                 if first_create_receipt is not None:
@@ -875,6 +875,16 @@ class NoteStore:
                     previous["title"] != exact_title or previous["content"] != content
                 ):
                     self._mark_note_semantic_dirty(
+                        transaction_conn,
+                        dataset_id=semantic_dataset_id,
+                        note_id=normalized_note_id,
+                        title=exact_title,
+                        content=content,
+                        content_version=object_revision,
+                    )
+                elif previous["version"] != object_revision:
+                    # Search admits only the current note version, even when its text is unchanged.
+                    self._mark_note_semantic_changed(
                         transaction_conn,
                         dataset_id=semantic_dataset_id,
                         note_id=normalized_note_id,
