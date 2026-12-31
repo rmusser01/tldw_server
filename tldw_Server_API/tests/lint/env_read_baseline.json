@@ -30,9 +30,9 @@
     "reason": null
   },
   "api/v1/API_Deps/setup_deps.py": {
-    "reads": 2,
+    "reads": 3,
     "import_time": 0,
-    "reason": null
+    "reason": "TASK-17964 production setup writes need explicit proxy trust"
   },
   "api/v1/API_Deps/storage_quota_guard.py": {
     "reads": 1,
@@ -190,7 +190,7 @@
     "reason": null
   },
   "api/v1/endpoints/media/ingest_jobs.py": {
-    "reads": 8,
+    "reads": 6,
     "import_time": 0,
     "reason": null
   },
@@ -261,11 +261,6 @@
   },
   "api/v1/endpoints/slides.py": {
     "reads": 3,
-    "import_time": 0,
-    "reason": null
-  },
-  "api/v1/endpoints/study_suggestions.py": {
-    "reads": 2,
     "import_time": 0,
     "reason": null
   },
@@ -1539,17 +1534,12 @@
     "import_time": 0,
     "reason": null
   },
+  "core/MCP_unified/modules/health_probe.py": {
+    "reads": 1,
+    "import_time": 0,
+    "reason": "TASK-15721.3629: consolidated the 4 MCP_HEALTHCHECK_DB_WRITE_TEST reads from characters/chats/notes/prompts modules into one shared helper (net -3 reads)"
+  },
   "core/MCP_unified/modules/implementations/browser_cdp_module.py": {
-    "reads": 1,
-    "import_time": 0,
-    "reason": null
-  },
-  "core/MCP_unified/modules/implementations/characters_module.py": {
-    "reads": 1,
-    "import_time": 0,
-    "reason": null
-  },
-  "core/MCP_unified/modules/implementations/chats_module.py": {
     "reads": 1,
     "import_time": 0,
     "reason": null
@@ -1561,16 +1551,6 @@
   },
   "core/MCP_unified/modules/implementations/git_module.py": {
     "reads": 2,
-    "import_time": 0,
-    "reason": null
-  },
-  "core/MCP_unified/modules/implementations/notes_module.py": {
-    "reads": 1,
-    "import_time": 0,
-    "reason": null
-  },
-  "core/MCP_unified/modules/implementations/prompts_module.py": {
-    "reads": 1,
     "import_time": 0,
     "reason": null
   },

@@ -1,5 +1,12 @@
-import pytest
+from collections import Counter
+from difflib import SequenceMatcher
+from math import ceil
 
+import pytest
+from hypothesis import example, given
+from hypothesis import strategies as st
+
+from tldw_Server_API.app.core.Claims_Extraction import alignment
 from tldw_Server_API.app.core.Claims_Extraction.alignment import align_claim, align_claim_span
 
 
@@ -147,3 +154,72 @@ def test_align_claim_fuzzy_handles_mixed_script_token_boundaries():
     span = align_claim_span(text, "Acme Бета launched", mode="fuzzy", threshold=0.75)
     assert span is not None
     assert text[span[0] : span[1]] == "AcmeБета launched"
+
+
+def _exhaustive_span(source, claim, threshold):
+    """Original width-first scoring, independently recomputed for every window."""
+    tokens = alignment._extract_source_tokens_with_offsets(source)
+    words = [token for token, _, _ in tokens]
+    query = [token for token, _, _ in alignment._extract_word_tokens_with_offsets(claim)]
+    if not words or not query:
+        return None
+    source_set, query_set = set(words), set(query)
+    words = [alignment._normalize_token(token, counterpart_tokens=query_set) for token in words]
+    query = [alignment._normalize_token(token, counterpart_tokens=source_set) for token in query]
+    threshold = max(0.0, min(1.0, threshold))
+    minimum = max(1, ceil(len(query) * threshold))
+    maximum = min(len(tokens), max(64, len(query) * 8))
+    best = None
+    for width in range(minimum, maximum + 1):
+        for start in range(len(tokens) - width + 1):
+            window = words[start : start + width]
+            overlap = sum((Counter(query) & Counter(window)).values())
+            if overlap < int(len(query) * threshold):
+                continue
+            blocks = SequenceMatcher(None, window, query, autojunk=False).get_matching_blocks()
+            score = max(overlap, sum(block.size for block in blocks)) / len(query)
+            if best is None or score > best.score:
+                span = (tokens[start][1], tokens[start + width - 1][2])
+                best = alignment.AlignmentResult(span, "fuzzy", score)
+    return best if best is not None and best.score >= threshold else None
+
+
+_WORDS = st.sampled_from(["cat", "CATS", "new", "news", "dog", "dogs", "東京", "мир", "β", "Straße", "X2"])
+
+
+@pytest.mark.unit
+@given(
+    source=st.lists(_WORDS, max_size=12).map(" – ".join),
+    claim=st.lists(_WORDS, max_size=7).map(" ".join),
+    threshold=st.one_of(st.sampled_from([0.0, 0.5, 2 / 3, 0.75, 1.0]), st.floats(-0.1, 1.1)),
+)
+@example(source="cats cat dog dog cat", claim="dog cat cat", threshold=1.0)
+@example(source="a x b a b a b", claim="b a", threshold=0.5)
+@example(source="dog " + "x " * 63 + "cat dog", claim="cat dog", threshold=0.75)
+@example(source="a b", claim="X Y", threshold=0.0)
+def test_fuzzy_span_matches_exhaustive_windows(source, claim, threshold):
+    assert alignment._fuzzy_token_span(source, claim, threshold) == _exhaustive_span(source, claim, threshold)
+
+
+@pytest.mark.unit
+def test_thousand_token_near_match_avoids_sequence_matching_and_counter_intersections(monkeypatch):
+    counts = Counter()
+
+    class CountingCounter(Counter):
+        def __and__(self, other):
+            counts["intersections"] += 1
+            return super().__and__(other)
+
+    class CountingMatcher(SequenceMatcher):
+        def get_matching_blocks(self):
+            counts["matching_blocks"] += 1
+            return super().get_matching_blocks()
+
+    monkeypatch.setattr(alignment, "Counter", CountingCounter)
+    monkeypatch.setattr(alignment, "SequenceMatcher", CountingMatcher, raising=False)
+    match = "amber blue cyan pink white green black"
+    source = "noise " * 500 + match + " noise" * 493
+    result = align_claim(source, "black amber pink blue green white cyan red", threshold=0.75)
+    start = source.index(match)
+    assert result == alignment.AlignmentResult((start, start + len(match)), "fuzzy", 7 / 8)
+    assert counts == {}

@@ -730,7 +730,7 @@ class NoteStore:
                 self._ctx.require_owner_row(transaction_conn, "messages", normalized_message_id, self._ctx.client_id)
                 self._ctx.require_owner_row(transaction_conn, "conversations", normalized_conversation_id, self._ctx.client_id)
                 previous = transaction_conn.execute(
-                    f"SELECT title, content, deleted FROM notes WHERE id = ?{owner_clause}",  # nosec B608
+                    f"SELECT title, content, deleted, version FROM notes WHERE id = ?{owner_clause}",  # nosec B608
                     (normalized_note_id,) + owner_params,
                 ).fetchone()
                 if first_create_receipt is not None:
@@ -875,6 +875,16 @@ class NoteStore:
                     previous["title"] != exact_title or previous["content"] != content
                 ):
                     self._mark_note_semantic_dirty(
+                        transaction_conn,
+                        dataset_id=semantic_dataset_id,
+                        note_id=normalized_note_id,
+                        title=exact_title,
+                        content=content,
+                        content_version=object_revision,
+                    )
+                elif previous["version"] != object_revision:
+                    # Search admits only the current note version, even when its text is unchanged.
+                    self._mark_note_semantic_changed(
                         transaction_conn,
                         dataset_id=semantic_dataset_id,
                         note_id=normalized_note_id,
@@ -4154,6 +4164,19 @@ class NoteStore:
         """Return the PostgreSQL owner predicate for this db's client (empty on SQLite)."""
 
         return self._ctx.owner_filter(self._ctx.client_id, alias)
+
+    def find_live_title(self, title: str) -> dict[str, Any] | None:
+        """Return the identity of one exact live title in this note library."""
+        params: tuple[str, ...]
+        self._require_deletion_authority()
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            query = "SELECT id, title FROM notes WHERE title = ? AND client_id = ? AND deleted = FALSE LIMIT 1"
+            params = (title, self._ctx.client_id)
+        else:
+            query = "SELECT id, title FROM notes WHERE title = ? AND deleted = 0 LIMIT 1"
+            params = (title,)
+        row = self._ctx.execute_query(query, params, read_only=True).fetchone()
+        return dict(row) if row else None
 
     def search_note_titles(self, search_term: str, limit: int = 10, offset: int = 0) -> list[dict[str, Any]]:
         """Find live notes whose title contains ``search_term`` (case-insensitive).

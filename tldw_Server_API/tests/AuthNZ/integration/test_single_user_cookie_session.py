@@ -238,6 +238,7 @@ def test_logout_revokes_only_current_cookie_session(
     original_revoke = SessionManager.revoke_session
 
     async def tracked_revoke(self, session_id, *args, **kwargs):
+        assert kwargs["expected_user_id"] == kwargs["revoked_by"]
         revoke_calls.append(session_id)
         return await original_revoke(self, session_id, *args, **kwargs)
 

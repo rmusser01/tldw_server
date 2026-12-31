@@ -95,7 +95,7 @@ describe("SchedulePicker contextual help", () => {
     expect(onChange).not.toHaveBeenCalled()
   })
 
-  it("offers quick examples for advanced cron entry", () => {
+  it("auto-applies quick examples and warns when manual custom cron edits are unapplied", () => {
     const onChange = vi.fn()
     render(<SchedulePicker value={null} onChange={onChange} />)
 
@@ -109,9 +109,16 @@ describe("SchedulePicker contextual help", () => {
     expect(
       screen.getByPlaceholderText("Cron expression (advanced), e.g., 0 9 * * MON")
     ).toHaveValue("0 9 * * *")
-
-    fireEvent.click(screen.getByRole("button", { name: "Apply" }))
     expect(onChange).toHaveBeenCalledWith("0 9 * * *")
+
+    // Typing a different valid cron expression warns until Apply is clicked
+    fireEvent.change(
+      screen.getByPlaceholderText("Cron expression (advanced), e.g., 0 9 * * MON"),
+      { target: { value: "30 10 * * *" } }
+    )
+    expect(screen.getByTestId("schedule-custom-unapplied-warning")).toHaveTextContent(
+      /Unapplied cron changes/i
+    )
   })
 
   it("lets users configure every-N-hour cadence without custom cron", async () => {

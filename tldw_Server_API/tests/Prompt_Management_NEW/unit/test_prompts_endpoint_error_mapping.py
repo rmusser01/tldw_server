@@ -40,13 +40,13 @@ pytestmark = pytest.mark.unit
 
 @pytest.mark.asyncio
 async def test_prompts_health_sanitizes_settings_failure(monkeypatch):
-    from tldw_Server_API.app.core import config
+    from tldw_Server_API.app.core.DB_Management import db_path_utils
 
     class _ExplodingSettings:
         def get(self, _key):
             raise RuntimeError("prompts settings exploded at /private/prompts.db")
 
-    monkeypatch.setattr(config, "settings", _ExplodingSettings())
+    monkeypatch.setattr(db_path_utils, "settings", _ExplodingSettings())
 
     response = await prompts_endpoint.prompts_health()
 

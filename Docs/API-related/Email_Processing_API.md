@@ -115,6 +115,13 @@ For explicitly model-free file ingestion, set `perform_analysis=false`,
 defaults on and claims can inherit server settings. See the synthetic validation
 record for the tested call guards and deployment limitations.
 
+### Message visibility
+
+Moving an email's media item to trash removes it from search results and totals.
+While the item is trashed or soft-deleted, `GET /api/v1/email/messages/{id}`
+returns HTTP 404. Restoring the item from trash makes the message available
+again through search and its original detail URL.
+
 ### Search pagination
 
 `GET /api/v1/email/search` retains `limit`/`offset` behavior when `cursor` is omitted.

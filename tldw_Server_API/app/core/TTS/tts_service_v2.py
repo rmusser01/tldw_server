@@ -1536,9 +1536,13 @@ class TTSServiceV2:
 
         Used by `/api/v1/audio/voices/catalog` and WebUI audio configuration.
         """
+        return self.voices_from_capabilities(await self.get_capabilities())
+
+    @staticmethod
+    def voices_from_capabilities(capabilities: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+        """Project nonempty voice lists in provider order without rescanning adapters."""
         voices_by_provider: dict[str, list[dict[str, Any]]] = {}
-        caps = await self.get_capabilities()
-        for provider, provider_caps in caps.items():
+        for provider, provider_caps in capabilities.items():
             voices: Optional[list[dict[str, Any]]] = None
             if isinstance(provider_caps, dict):
                 maybe_voices = provider_caps.get("voices")

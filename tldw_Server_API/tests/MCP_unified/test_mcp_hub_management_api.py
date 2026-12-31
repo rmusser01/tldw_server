@@ -7,6 +7,7 @@ from builtins import anext
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any
+from weakref import WeakSet
 
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
@@ -1295,6 +1296,89 @@ async def test_resume_from_old_durable_cursor_in_equal_time_order(restarted_gove
                 allow_cross_tenant=storage_mode == "shared",
             )
             assert [event["event_id"] for event in replayed] == expected
+    finally:
+        await reader.stop()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("replay", [False, True])
+async def test_live_id_retention_is_bounded_over_long_stream(restarted_governance_store, replay: bool) -> None:
+    """Measure actual ID lifetimes while consuming the real SSE generator one frame at a time."""
+    reader = await restarted_governance_store([])
+    bus = await mcp_hub_service.get_mcp_hub_event_bus()
+    retained: WeakSet[TrackedId] = WeakSet()
+    count = 100_000
+
+    class TrackedId(str):
+        def __str__(self) -> str:
+            # Preserve weak-reference support through the bus's str() coercion.
+            return self
+
+    class LiveRequest:
+        published = 0
+
+        async def is_disconnected(self) -> bool:
+            if self.published == count:
+                return True
+            event_id = TrackedId(str(self.published))
+            retained.add(event_id)
+            await bus.publish({
+                "event_id": event_id,
+                "event_type": "mcp_hub.workspace.update",
+                "metadata": {"owner_scope_type": "user", "owner_scope_id": 1},
+            })
+            self.published += 1
+            return False
+
+    try:
+        response = await mcp_hub_management.stream_mcp_hub_events(
+            request=LiveRequest(), after_event_id=None, event_type=None,
+            owner_scope_type=None, owner_scope_id=None, replay=replay, limit=None, principal=_make_principal(),
+        )
+        received = 0
+        async for frame in response.body_iterator:
+            assert frame.startswith(f"id: {received}\n")
+            received += 1
+            if received % 10_000 == 0:
+                assert 0 < len(retained) <= bus.dedup_capacity
+        assert received == count
+        assert not bus._subscribers
+    finally:
+        await reader.stop()
+
+
+@pytest.mark.unit
+async def test_duplicate_handoff_from_audit_ring_and_queue_expires_after_live_window(
+    restarted_governance_store, monkeypatch,
+) -> None:
+    """An overlapping ID is delivered once, and becomes eligible again after eviction."""
+    reader = await restarted_governance_store([("shared", 1, "workspace.update", "user", 1)])
+    bus = mcp_hub_service.McpHubEventBus(max_events=2, max_queue_size=2)
+    monkeypatch.setattr(mcp_hub_service, "_mcp_hub_event_bus", bus)
+
+    async def publish(event_id: str) -> None:
+        await bus.publish({
+            "event_id": event_id,
+            "event_type": "mcp_hub.workspace.update",
+            "metadata": {"owner_scope_type": "user", "owner_scope_id": 1},
+        })
+
+    try:
+        await publish("shared")
+        response = await mcp_hub_management.stream_mcp_hub_events(
+            request=_NeverDisconnectedRequest(), after_event_id=None, event_type=None,
+            owner_scope_type=None, owner_scope_id=None, replay=True, limit=6, principal=_make_principal(),
+        )
+        frames = response.body_iterator
+        assert (await anext(frames)).splitlines()[0] == "id: shared"
+        await publish("shared")  # Already in the ring snapshot, now queued during durable replay.
+        for event_id in ("a", "b", "c", "d", "shared"):
+            await publish(event_id)
+            frame = await asyncio.wait_for(anext(frames), timeout=2)
+            assert frame.splitlines()[0] == f"id: {event_id}"
+        with pytest.raises(StopAsyncIteration):
+            await anext(frames)
+        assert not bus._subscribers
     finally:
         await reader.stop()
 
