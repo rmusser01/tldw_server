@@ -6,11 +6,16 @@ import asyncio
 import hashlib
 import inspect
 import json
+import math
+import os
+from collections.abc import AsyncIterator, Callable, Coroutine
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import signal
 import subprocess  # nosec B404
-from typing import Any
+from typing import Any, TypeVar
 from urllib.parse import urlparse
 import tempfile
 
@@ -39,6 +44,99 @@ def _git_executable() -> str:
     if not resolved:
         raise ValueError("git executable is required to resolve governance-pack Git sources")
     return resolved
+
+
+_T = TypeVar("_T")
+_GIT_OUTPUT_LIMIT = 64 * 1024
+
+
+def _git_timeout_seconds() -> float:
+    """Read the shared budget for one source resolution."""
+    try:
+        seconds = float(os.environ.get("MCP_HUB_PACK_GIT_TIMEOUT_SECONDS", "120"))
+    except ValueError:
+        seconds = 0
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError("MCP_HUB_PACK_GIT_TIMEOUT_SECONDS must be finite and positive")
+    return seconds
+
+
+@asynccontextmanager
+async def _git_deadline() -> AsyncIterator[None]:
+    """Use one budget across checkout, revision lookup and optional verification."""
+    try:
+        async with asyncio.timeout(_git_timeout_seconds()):
+            yield
+    except TimeoutError as exc:
+        raise ValueError("Governance-pack Git operation timed out") from exc
+
+
+async def _await_checkout_work(
+    work: Coroutine[Any, Any, _T], on_cancel: Callable[[], None] | None = None,
+) -> _T:
+    """Keep the temporary checkout alive until its last reader or writer has settled."""
+    task = asyncio.create_task(work)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        if on_cancel is not None:
+            on_cancel()
+        # Repeated cancellation cannot release the directory during reaping.
+        cleanup = asyncio.gather(task, return_exceptions=True)
+        while not cleanup.done():
+            with suppress(asyncio.CancelledError):
+                await asyncio.shield(cleanup)
+        raise
+
+
+async def _git_output(reader: asyncio.StreamReader | None) -> bytes:
+    """Drain both pipes without retaining more than the limit plus one overflow byte."""
+    data = bytearray()
+    if reader is not None:
+        while chunk := await reader.read(16384):
+            data.extend(chunk[:_GIT_OUTPUT_LIMIT + 1 - len(data)])
+    return bytes(data)
+
+
+async def _run_git(
+    command: list[str], *, capture_stdout: bool = False, check: bool = True,
+) -> subprocess.CompletedProcess[str]:
+    """Own Git and its POSIX helpers through launch, cancellation and exit."""
+    child: asyncio.subprocess.Process | None = None
+    stopping = False
+
+    def stop() -> None:
+        nonlocal stopping
+        stopping = True
+        if child is not None:
+            with suppress(ProcessLookupError):
+                if os.name == "posix":
+                    os.killpg(child.pid, signal.SIGKILL)
+                else:
+                    child.kill()
+
+    async def execute() -> subprocess.CompletedProcess[str]:
+        nonlocal child
+        # Only revision lookup and signature verification produce usable output.
+        child = await asyncio.create_subprocess_exec(
+            *command,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE if capture_stdout else asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE if not check else asyncio.subprocess.DEVNULL,
+            start_new_session=os.name == "posix",
+        )
+        if stopping:  # Cancellation arrived during process creation.
+            stop()
+        stdout, stderr, code = await asyncio.gather(
+            _git_output(child.stdout), _git_output(child.stderr), child.wait(),
+        )
+        if check and code:
+            raise ValueError("Governance-pack Git command failed")
+        if max(len(stdout), len(stderr)) > _GIT_OUTPUT_LIMIT:
+            raise ValueError("Git output exceeded the governance-pack limit")
+        return subprocess.CompletedProcess(command, code, stdout.decode(), stderr.decode())
+
+    return await _await_checkout_work(execute(), stop)
 
 
 def _pack_content_digest(pack: GovernancePack) -> str:
@@ -353,22 +451,23 @@ class McpHubGovernancePackDistributionService:
         trusted_fingerprints = list(decision.get("trusted_git_key_fingerprints") or [])
         with tempfile.TemporaryDirectory(prefix="tldw_governance_pack_git_verify_") as tmp_dir:
             checkout_root = Path(tmp_dir) / "checkout"
-            commit = await self._checkout_git_source(
-                repo_url=source_location,
-                ref=resolved_commit,
-                ref_kind="commit",
-                checkout_root=checkout_root,
-            )
-            verification_result = await self._verify_git_revision(
-                checkout_root=checkout_root,
-                repo_url=source_location,
-                ref=resolved_commit,
-                ref_kind="commit",
-                commit=commit,
-                trusted_git_key_fingerprints=trusted_fingerprints,
-            )
-            if not bool(verification_result.get("verified")):
-                raise ValueError("Prepared governance-pack source candidate no longer satisfies Git verification requirements")
+            async with _git_deadline():
+                commit = await self._checkout_git_source(
+                    repo_url=source_location,
+                    ref=resolved_commit,
+                    ref_kind="commit",
+                    checkout_root=checkout_root,
+                )
+                verification_result = await self._verify_git_revision(
+                    checkout_root=checkout_root,
+                    repo_url=source_location,
+                    ref=resolved_commit,
+                    ref_kind="commit",
+                    commit=commit,
+                    trusted_git_key_fingerprints=trusted_fingerprints,
+                )
+                if not bool(verification_result.get("verified")):
+                    raise ValueError("Prepared governance-pack source candidate no longer satisfies Git verification requirements")
 
     async def _resolve_update_candidate(self, governance_pack_id: int) -> dict[str, Any]:
         repo = self._require_repo()
@@ -461,41 +560,6 @@ class McpHubGovernancePackDistributionService:
             **_verification_summary(candidate_pack),
         }
 
-    def _checkout_git_source_sync(
-        self,
-        *,
-        repo_url: str,
-        ref: str | None,
-        ref_kind: str,
-        checkout_root: Path,
-    ) -> str:
-        """Clone and check out a trusted Git source, returning the resolved commit."""
-        subprocess.run(  # nosec B603
-            [_git_executable(), "clone", str(repo_url), str(checkout_root)],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        if ref:
-            target = str(ref).strip()
-            if ref_kind == "tag":
-                target = f"refs/tags/{target}"
-            elif ref_kind == "branch":
-                target = f"origin/{target}"
-            subprocess.run(  # nosec B603
-                [_git_executable(), "-C", str(checkout_root), "checkout", "--detach", target],
-                check=True,
-                capture_output=True,
-                text=True,
-            )
-        commit = subprocess.run(  # nosec B603
-            [_git_executable(), "-C", str(checkout_root), "rev-parse", "HEAD"],
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout.strip()
-        return commit
-
     async def _checkout_git_source(
         self,
         *,
@@ -504,16 +568,21 @@ class McpHubGovernancePackDistributionService:
         ref_kind: str,
         checkout_root: Path,
     ) -> str:
-        """Clone and check out a trusted Git source, returning the resolved commit."""
-        return await asyncio.to_thread(
-            self._checkout_git_source_sync,
-            repo_url=repo_url,
-            ref=ref,
-            ref_kind=ref_kind,
-            checkout_root=checkout_root,
-        )
+        """Clone a trusted source and resolve the selected revision to a commit."""
+        git = _git_executable()
+        await _run_git([git, "clone", repo_url, str(checkout_root)])
+        prefix = [git, "-C", str(checkout_root)]
+        if ref:
+            target = str(ref).strip()
+            if ref_kind == "tag":
+                target = f"refs/tags/{target}"
+            elif ref_kind == "branch":
+                target = f"origin/{target}"
+            await _run_git([*prefix, "checkout", "--detach", target])
+        result = await _run_git([*prefix, "rev-parse", "HEAD"], capture_stdout=True)
+        return result.stdout.strip()
 
-    def _verify_git_revision_sync(
+    async def _verify_git_signature(
         self,
         *,
         checkout_root: Path,
@@ -530,12 +599,7 @@ class McpHubGovernancePackDistributionService:
             command.extend(["verify-tag", "--raw", "--", str(ref).strip()])
         else:
             command.extend(["verify-commit", "--raw", "--", commit])
-        completed = subprocess.run(  # nosec B603
-            command,
-            check=False,
-            capture_output=True,
-            text=True,
-        )
+        completed = await _run_git(command, capture_stdout=True, check=False)
         output = _verification_output(str(completed.stdout or ""), str(completed.stderr or ""))
         signer_identity = _verified_signer_identity(output)
         if completed.returncode != 0:
@@ -587,8 +651,7 @@ class McpHubGovernancePackDistributionService:
         trusted_git_key_fingerprints: list[str] | None = None,
     ) -> dict[str, Any]:
         """Verify the checked-out Git revision and return a structured trust result."""
-        result = await asyncio.to_thread(
-            self._verify_git_revision_sync,
+        result = await self._verify_git_signature(
             checkout_root=checkout_root,
             repo_url=repo_url,
             ref=ref,
@@ -645,28 +708,29 @@ class McpHubGovernancePackDistributionService:
         trusted_fingerprints = list(decision.get("trusted_git_key_fingerprints") or [])
         with tempfile.TemporaryDirectory(prefix="tldw_governance_pack_git_") as tmp_dir:
             checkout_root = Path(tmp_dir) / "checkout"
-            commit = await self._checkout_git_source(
-                repo_url=repo_url,
-                ref=normalized_ref,
-                ref_kind=ref_kind,
-                checkout_root=checkout_root,
-            )
-            verification_result: dict[str, Any] | None = None
-            if verification_required:
-                verification_result = await self._verify_git_revision(
-                    checkout_root=checkout_root,
+            async with _git_deadline():
+                commit = await self._checkout_git_source(
                     repo_url=repo_url,
                     ref=normalized_ref,
                     ref_kind=ref_kind,
-                    commit=commit,
-                    trusted_git_key_fingerprints=trusted_fingerprints,
+                    checkout_root=checkout_root,
                 )
-                if not bool(verification_result.get("verified")):
-                    raise ValueError(
-                        f"Git source verification failed: {verification_result.get('result_code') or 'verification_failed'}"
+                verification_result: dict[str, Any] | None = None
+                if verification_required:
+                    verification_result = await self._verify_git_revision(
+                        checkout_root=checkout_root,
+                        repo_url=repo_url,
+                        ref=normalized_ref,
+                        ref_kind=ref_kind,
+                        commit=commit,
+                        trusted_git_key_fingerprints=trusted_fingerprints,
                     )
+                    if not bool(verification_result.get("verified")):
+                        raise ValueError(
+                            f"Git source verification failed: {verification_result.get('result_code') or 'verification_failed'}"
+                        )
             pack_root = _resolve_pack_root(checkout_root, normalized_subpath)
-            return await asyncio.to_thread(
+            load = asyncio.to_thread(
                 self._load_git_pack_sync,
                 pack_root=pack_root,
                 repo_url=repo_url,
@@ -706,6 +770,7 @@ class McpHubGovernancePackDistributionService:
                     else None
                 ),
             )
+            return await _await_checkout_work(load)
 
     async def prepare_source_candidate(
         self,

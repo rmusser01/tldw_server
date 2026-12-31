@@ -165,7 +165,7 @@ def _auto_tag_snapshot(
 
     # The watermark belongs to this ordered window. Reading IDs and text together
     # keeps the cutoff and the derived label on the same message snapshot.
-    messages = db.get_recent_tagging_messages(conversation_id, max(min_new_messages, AUTO_TAG_MESSAGE_WINDOW))
+    messages = db.message_store.get_recent_tagging_messages(conversation_id, max(min_new_messages, AUTO_TAG_MESSAGE_WINDOW))
     watermark = conversation.get("topic_last_tagged_message_id")
     new_messages = next((i for i, row in enumerate(messages) if row["id"] == watermark), len(messages))
     if not force and new_messages < min_new_messages:
@@ -305,7 +305,8 @@ class _EnrichmentJob:
 
     @property
     def scope(self) -> tuple[str, str | int]:
-        return self.db.client_id, id(self.db) if self.db.is_memory_db else self.db.db_path_str
+        # A writer may change independently of the owner while a pass is running.
+        return self.db.owner_user_id, id(self.db) if self.db.is_memory_db else self.db.db_path_str
 
     @property
     def key(self) -> tuple[str | None, str | None]:
@@ -389,4 +390,6 @@ def schedule_conversation_clustering(
     *,
     client_id: str | None = None,
 ) -> None:
-    _schedule(_EnrichmentJob(db, client_id=client_id))
+    # Match the conversation store's default filter so explicit and implicit
+    # requests for the same client share one pending pass.
+    _schedule(_EnrichmentJob(db, client_id=db.client_id if client_id is None else client_id))

@@ -50,7 +50,7 @@ def mounted(audit_db, monkeypatch):
     from tldw_Server_API.app.main import app
 
     monkeypatch.setattr(
-        endpoint,
+        recipe_runs_service,
         "get_recipe_runs_service_for_user",
         lambda user_id: recipe_runs_service.RecipeRunsService(db=audit_db, user_id=user_id),
     )

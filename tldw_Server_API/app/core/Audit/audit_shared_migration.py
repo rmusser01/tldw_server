@@ -234,7 +234,7 @@ def _receipt_key(event_id: str) -> bytes:
 
 async def _recorded_ids(db: aiosqlite.Connection, event_ids: list[str]) -> set[str]:
     """Return delivered identities even after destination retention removes their payloads."""
-    known = set()
+    known: set[str] = set()
     for offset in range(0, len(event_ids), 500):
         keys = {_receipt_key(value): value for value in event_ids[offset : offset + 500]}
         placeholders = ",".join("?" for _ in keys)
@@ -262,7 +262,10 @@ async def _anonymous_event_id(source_db: aiosqlite.Connection, source_path: Path
         "ON CONFLICT(content_hash) DO UPDATE SET count = count + 1 RETURNING count",
         (key,),
     ) as cur:
-        occurrence = (await cur.fetchone())[0]
+        returned = await cur.fetchone()
+        if returned is None:
+            raise RuntimeError("Audit occurrence update returned no count")
+        occurrence = returned[0]
     return str(uuid5(NAMESPACE_URL, f"{source_path}/{key}/{occurrence}"))
 
 

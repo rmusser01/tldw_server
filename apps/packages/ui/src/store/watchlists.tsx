@@ -28,6 +28,7 @@ interface WatchlistsViewState {
   outputsPage: number
   outputsPageSize: number
   itemsSelectedSourceId: number | null
+  itemsSelectedItemId: number | null
   itemsStatusFilter: string
   itemsSmartFilter: string
   itemsSearchQuery: string
@@ -70,6 +71,8 @@ interface WatchlistsViewActions {
   setOutputsPage: (page: number) => void
   setOutputsPageSize: (size: number) => void
   setItemsSelectedSourceId: (sourceId: number | null) => void
+  setItemsSelectedItemId: (itemId: number | null) => void
+  jumpToWatchlistItem: (target: { itemId?: number | null; sourceId?: number | null; searchQuery?: string }) => void
   setItemsStatusFilter: (status: string) => void
   setItemsSmartFilter: (smartFilter: string) => void
   setItemsSearchQuery: (query: string) => void
@@ -111,6 +114,7 @@ const watchlistScopedResetState = {
   outputsRunFilter: null,
   outputPreviewOpen: false,
   itemsSelectedSourceId: null,
+  itemsSelectedItemId: null,
   itemsStatusFilter: "all",
   itemsSmartFilter: "all",
   itemsSearchQuery: "",
@@ -185,6 +189,16 @@ export const useWatchlistsStore = createWithEqualityFn<WatchlistsViewState & Wat
   setOutputsPage: (outputsPage) => set({ outputsPage }),
   setOutputsPageSize: (outputsPageSize) => set({ outputsPageSize, outputsPage: 1 }),
   setItemsSelectedSourceId: (itemsSelectedSourceId) => set({ itemsSelectedSourceId }),
+  setItemsSelectedItemId: (itemsSelectedItemId) => set({ itemsSelectedItemId }),
+  jumpToWatchlistItem: ({ itemId = null, sourceId = null, searchQuery = "" }) =>
+    set({
+      activeTab: "items",
+      itemsSmartFilter: "all",
+      itemsStatusFilter: "all",
+      itemsSelectedSourceId: sourceId,
+      itemsSelectedItemId: itemId,
+      itemsSearchQuery: searchQuery
+    }),
   setItemsStatusFilter: (itemsStatusFilter) => set({ itemsStatusFilter }),
   setItemsSmartFilter: (itemsSmartFilter) => set({ itemsSmartFilter }),
   setItemsSearchQuery: (itemsSearchQuery) => set({ itemsSearchQuery }),

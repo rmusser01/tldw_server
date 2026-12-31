@@ -1229,8 +1229,8 @@ class _PostgresStoreBackend:
 
         if normalized in {
             "savepoint chacha_compound_write",
-            "release savepoint chacha_compound_write",
             "rollback to savepoint chacha_compound_write",
+            "release savepoint chacha_compound_write",
         }:
             return self._result()
         if normalized.startswith("insert into conversation_behavior_snapshots"):
@@ -1600,11 +1600,11 @@ def test_postgres_settings_upsert_rejects_stale_expected_version_atomically() ->
             conn=wrapper,
             expected_settings_version=1,
         )
-
-    assert [sql for sql, _ in backend.executed[-2:]] == [
+    assert [statement for statement, _params in backend.executed[-2:]] == [
         "rollback to savepoint chacha_compound_write",
         "release savepoint chacha_compound_write",
     ]
+
     assert json.loads(backend.settings_json) == {"writer": "winner"}
     assert backend.settings_version == 2
     assert backend.conversation_version == winner_conversation_version

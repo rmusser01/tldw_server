@@ -29,15 +29,23 @@ class _LoggerStub:
         self.exceptions.append(message)
 
 
+def _capture_endpoint_log(monkeypatch: pytest.MonkeyPatch) -> _LoggerStub:
+    """Collect endpoint log calls in an isolated recorder for this test."""
+    from tldw_Server_API.app.api.v1.endpoints import chatbooks
+
+    captured = _LoggerStub()
+    monkeypatch.setattr(chatbooks, "logger", captured)
+    return captured
+
+
 def test_safe_increment_metric_failure_log_is_sanitized(monkeypatch):
     from tldw_Server_API.app.api.v1.endpoints import chatbooks
 
     def _raise_increment_counter(*_args, **_kwargs):
         raise RuntimeError("chatbook metrics exploded at /private/chatbooks.db")
 
-    logger_stub = _LoggerStub()
     monkeypatch.setattr("tldw_Server_API.app.core.Metrics.metrics_manager.increment_counter", _raise_increment_counter)
-    monkeypatch.setattr(chatbooks, "logger", logger_stub)
+    logger_stub = _capture_endpoint_log(monkeypatch)
 
     chatbooks._safe_increment_metric(
         "chatbooks.secret.metric",
@@ -77,8 +85,7 @@ def test_persist_completed_sync_export_job_failure_logs_are_sanitized(monkeypatc
     def _failing_unlink(self):
         raise RuntimeError("cleanup leaked /private/secret-export.zip")
 
-    logger_stub = _LoggerStub()
-    monkeypatch.setattr(chatbooks, "logger", logger_stub)
+    logger_stub = _capture_endpoint_log(monkeypatch)
     monkeypatch.setattr(chatbooks.Path, "unlink", _failing_unlink)
 
     with pytest.raises(chatbooks.HTTPException) as exc_info:
@@ -110,8 +117,7 @@ def test_persist_completed_sync_export_job_rejects_user_mismatch(monkeypatch, tm
         export_dir = tmp_path
         user_id = "service-user"
 
-    logger_stub = _LoggerStub()
-    monkeypatch.setattr(chatbooks, "logger", logger_stub)
+    logger_stub = _capture_endpoint_log(monkeypatch)
 
     with pytest.raises(chatbooks.HTTPException) as exc_info:
         chatbooks._persist_completed_sync_export_job(
@@ -147,8 +153,7 @@ async def test_chatbook_job_read_failure_logs_are_sanitized(monkeypatch):
 
     user = chatbooks.User(id=1, username="tester", email=None, is_active=True)
     service = _FailingJobService()
-    logger_stub = _LoggerStub()
-    monkeypatch.setattr(chatbooks, "logger", logger_stub)
+    logger_stub = _capture_endpoint_log(monkeypatch)
 
     with pytest.raises(chatbooks.HTTPException) as export_list_exc:
         await chatbooks.list_export_jobs(request=None, service=service, user=user)
@@ -206,8 +211,7 @@ async def test_chatbook_job_mutation_failure_logs_are_sanitized(monkeypatch):
     user = chatbooks.User(id=1, username="tester", email=None, is_active=True)
     service = _FailingMutationService()
     audit_service = _AuditService()
-    logger_stub = _LoggerStub()
-    monkeypatch.setattr(chatbooks, "logger", logger_stub)
+    logger_stub = _capture_endpoint_log(monkeypatch)
 
     with pytest.raises(chatbooks.HTTPException) as cleanup_exc:
         await chatbooks.cleanup_expired_exports(service=service, user=user, audit_service=audit_service)
@@ -278,8 +282,7 @@ async def test_chatbook_download_failure_log_is_sanitized(monkeypatch):
             raise RuntimeError(f"download leaked {job_id} /private/chatbooks-download.db")
 
     user = chatbooks.User(id=1, username="tester", email=None, is_active=True)
-    logger_stub = _LoggerStub()
-    monkeypatch.setattr(chatbooks, "logger", logger_stub)
+    logger_stub = _capture_endpoint_log(monkeypatch)
 
     with pytest.raises(chatbooks.HTTPException) as exc_info:
         await chatbooks.download_chatbook(

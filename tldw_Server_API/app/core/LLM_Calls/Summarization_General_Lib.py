@@ -273,7 +273,7 @@ def _summarize_via_adapter(
             raise_on_error=raise_on_error,
             legacy_message=f"Error: Invalid API Name '{api_name}'",
         )
-    credential_envelope = {
+    credential_envelope: dict[str, object] = {
         "api_key": api_key,
         "app_config": app_config,
         "credentials_resolved": credentials_resolved,
@@ -281,7 +281,7 @@ def _summarize_via_adapter(
     if provider_credentials is not None:
         credential_envelope[PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY] = provider_credentials
     try:
-        credential_envelope, provider_credentials = bind_provider_call_credentials(
+        bound_credentials, provider_credentials = bind_provider_call_credentials(
             provider,
             credential_envelope,
             consume=False,
@@ -294,8 +294,8 @@ def _summarize_via_adapter(
             legacy_message="Error: Provider credential context is invalid.",
         )
 
-    api_key = credential_envelope.get("api_key")
-    app_config = credential_envelope.get("app_config")
+    api_key = bound_credentials.get("api_key")
+    app_config = bound_credentials.get("app_config")
     explicit_credentials = provider_credentials is not None
     explicit_app_config = (
         provider_credentials.app_config

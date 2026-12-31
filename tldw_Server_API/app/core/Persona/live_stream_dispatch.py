@@ -85,7 +85,7 @@ async def _on_voice_prepare_or_stop(st: PersonaLiveStream) -> bool:
             for state in st.persona_live_stt_state_by_session.values()
         )
     ):
-        await st.stream.send_json({
+        await st.active_stream.send_json({
             "event": "voice_readiness", "session_id": session_id,
             "client_message_id": client_message_id, "ready": False,
             "reason_code": "VOICE_PREPARATION_BUSY",
@@ -381,12 +381,6 @@ async def _on_audio_chunk(st: PersonaLiveStream) -> bool:
         return False
     st.runtime_persona_id = str(runtime_context.get("persona_id") or _DEFAULT_PERSONA_ID).strip() or _DEFAULT_PERSONA_ID
     st._mark_live_control_stream_connected(session_id)
-    runtime_mode = _bounded_label(  # noqa: F841
-        runtime_context.get("runtime_mode"),
-        allowed=_PERSONA_RUNTIME_MODES,
-        fallback="session_scoped",
-    )
-    runtime_scope_snapshot_id = str(runtime_context.get("scope_snapshot_id") or "").strip() or None  # noqa: F841
     audio_format = str(st.msg.get("audio_format") or "pcm16").strip().lower()
     if audio_format not in st.allowed_audio_formats:
         await st._emit_notice(
@@ -467,6 +461,8 @@ async def _on_audio_chunk(st: PersonaLiveStream) -> bool:
         transcriber = stt_state.get("transcriber")
         turn_detector = stt_state.get("turn_detector")
         try:
+            if transcriber is None:
+                raise RuntimeError("Missing active voice transcriber")
             normalized_audio = _normalize_persona_live_stt_audio(
                 audio_bytes,
                 audio_format=audio_format,
@@ -543,7 +539,7 @@ async def _on_audio_chunk(st: PersonaLiveStream) -> bool:
                 if existing_buffer
                 else transcript_delta
             )
-        await st.stream.send_json(
+        await st.active_stream.send_json(
             {
                 "event": "partial_transcript",
                 "session_id": session_id,
@@ -800,8 +796,8 @@ async def _on_retry_tool_call(st: PersonaLiveStream) -> bool:
         )
         return False
     try:
-        step_idx = int(st.msg.get("step_idx"))
-    except (TypeError, ValueError):
+        step_idx = int(st.msg["step_idx"])
+    except (KeyError, TypeError, ValueError):
         await st._emit_notice(
             session_id=session_id,
             level="error",

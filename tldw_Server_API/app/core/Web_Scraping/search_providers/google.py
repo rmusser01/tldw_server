@@ -162,7 +162,7 @@ def search_web_google(
 
         # Make the API call with centralized client
         from tldw_Server_API.app.core.http_client import fetch_json
-        google_search_results = fetch_json(method="GET", url=search_url, params=params, timeout=15.0)
+        google_search_results: dict[str, Any] = fetch_json(method="GET", url=search_url, params=params, timeout=15.0)
 
         logging.info(f"Successfully retrieved search results. Items found: {len(google_search_results.get('items', []))}")
 
