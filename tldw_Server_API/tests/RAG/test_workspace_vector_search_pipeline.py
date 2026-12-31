@@ -399,6 +399,42 @@ async def test_passes_after_the_answer_keep_the_sources_and_the_pin(pipeline, an
         assert len(result.documents) == 4
 
 
+@pytest.mark.parametrize("changed", [False, True])
+async def test_numeric_retry_rebuilds_strips_only_from_evidence_the_pin_still_allows(pipeline, answered, changed):
+    """The retry reselects strips from saved candidates, which its own search may have revoked."""
+    _, retriever = pipeline
+    run_stage, _ = answered
+    calls = []
+
+    async def retrieve(**kwargs):
+        calls.append(kwargs)
+        number = len(calls)
+        if number > 1 and changed:
+            kwargs["config"].vector_selection.invalidated = True
+        return [
+            Document(id=f"v{number}", content=f"query vector {number}", metadata={"media_id": 7, "retrieval_mode": "vector"}),
+            Document(id=f"t{number}", content=f"query text {number}", metadata={"media_id": 7, "retrieval_mode": "fts"}),
+            # Both passes find this chunk, first by vector and then by text.
+            Document(
+                id="both",
+                content=f"query both {number}",
+                score=2 - number,
+                metadata={"media_id": 7, "retrieval_mode": "vector" if number == 1 else "fts"},
+            ),
+        ]
+
+    retriever.retrieve.side_effect = retrieve
+    result = await run_stage("numeric", [7], enable_knowledge_strips=True, strip_min_relevance=0.0)
+
+    assert len(calls) == 2 and len(_Generator.contexts) == 2, result.errors
+    assert "query vector 1" in _Generator.contexts[0]
+    kept = {"t1", "t2", "both"} | (set() if changed else {"v1", "v2"})
+    assert {doc["metadata"]["original_doc_id"] for doc in result.documents} == kept
+    # Text outlives a revoked vector, so it wins a same-ID collision despite the lower score.
+    assert "query both 2" in _Generator.contexts[1] and "query both 1" not in _Generator.contexts[1]
+    assert ("query vector" in _Generator.contexts[1]) != changed
+
+
 @pytest.mark.parametrize("stage", ["numeric", "claims", "verifier", "rerun"])
 async def test_passes_after_the_answer_never_search_media_the_workspace_did_not_name(pipeline, answered, stage):
     """A workspace with only notes selected gives no permission to read the owner's Media."""
