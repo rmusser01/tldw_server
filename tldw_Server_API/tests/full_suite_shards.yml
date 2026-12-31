@@ -748,6 +748,7 @@ shards:
       - tldw_Server_API/tests/RAG_NEW/unit/test_rewrite_cache.py
       - tldw_Server_API/tests/RAG_NEW/unit/test_semantic_cache*.py
       - tldw_Server_API/tests/RAG_NEW/unit/test_vector*.py
+      - tldw_Server_API/tests/RAG_NEW/unit/test_chroma_filter_operations.py
   rag-new-unit-pipeline:
     paths:
       - tldw_Server_API/tests/RAG_NEW/unit/test_advanced_reranking_sanitizers.py
