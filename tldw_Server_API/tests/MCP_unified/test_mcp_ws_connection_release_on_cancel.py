@@ -21,11 +21,15 @@ covered by `tests/sandbox/test_ws_connection_quotas.py`.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import datetime, tzinfo
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
+from tldw_Server_API.app.core.MCP_unified import server as mcp_server_module
 from tldw_Server_API.app.core.MCP_unified.protocol import MCPResponse
 from tldw_Server_API.app.core.MCP_unified.server import MCPServer
 from tldw_Server_API.app.core.Utils.app_services import app_services
@@ -57,8 +61,9 @@ def _build_server() -> MCPServer:
     return server
 
 
-def _connect_once(client: TestClient, client_id: str) -> None:
-    """Open one WebSocket, complete an initialize round-trip, and close it."""
+@contextmanager
+def _open_socket(client: TestClient, client_id: str) -> Iterator[None]:
+    """Hold one WebSocket open after an initialize round-trip."""
     with client.websocket_connect(f"/api/v1/mcp/ws?client_id={client_id}") as ws:
         ws.send_text(
             json.dumps(
@@ -71,6 +76,13 @@ def _connect_once(client: TestClient, client_id: str) -> None:
             )
         )
         assert ws.receive_json()["result"] == {"ok": True}
+        yield
+
+
+def _connect_once(client: TestClient, client_id: str) -> None:
+    """Open one WebSocket, complete an initialize round-trip, and close it."""
+    with _open_socket(client, client_id):
+        pass
 
 
 def test_disconnect_drains_the_connection_registry(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -106,3 +118,26 @@ def test_repeated_connects_do_not_exhaust_the_per_ip_cap(
 
     for attempt in range(4):
         _connect_once(client, f"cap-probe-{attempt}")
+
+
+def test_same_client_connecting_twice_in_one_clock_tick_keeps_both_sockets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Windows' clock advances about every 15.6 ms, so a clock reading cannot name a socket (TASK-18551)."""
+
+    class _FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> datetime:
+            return datetime(2026, 12, 28, tzinfo=tz)
+
+    server = _build_server()
+    server.config.ws_max_connections_per_ip = 2
+    monkeypatch.setattr(app_services(), "mcp_server", server)
+    monkeypatch.setattr(mcp_server_module, "datetime", _FrozenDatetime)
+    client = TestClient(app)
+
+    # The second round only fits under the cap of 2 if the first round released both slots.
+    for _ in range(2):
+        with _open_socket(client, "same-client"), _open_socket(client, "same-client"):
+            assert server.get_active_connection_count() == 2
+        assert server.get_active_connection_count() == 0

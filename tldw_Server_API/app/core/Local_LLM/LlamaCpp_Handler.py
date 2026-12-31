@@ -266,8 +266,7 @@ class LlamaCppHandler(BaseLLMHandler):
         Starts the Llama.cpp server with the specified model.
         If a server is already running managed by this handler, it will be stopped first (model swap).
         """
-        requested = Path(model_filename)
-        if requested.is_absolute() or ".." in requested.parts:
+        if not handler_utils.is_relative_file_name(model_filename):
             raise ServerError("Model filename must be a relative filename under the configured models directory.")
         return await self.start_server_by_path(
             self.models_dir / model_filename,

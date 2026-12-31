@@ -1450,7 +1450,8 @@ class MCPServer:
             client_id: Optional client identifier
             auth_token: Optional authentication token
         """
-        connection_id = f"ws_{client_id or 'anonymous'}_{datetime.now().timestamp()}"
+        # Random, not a clock reading: Windows' clock can return the same time for two sockets.
+        connection_id = f"ws_{client_id or 'anonymous'}_{secrets.token_hex(16)}"
         websocket_state = getattr(websocket, "state", None)
         cookie_session_id = getattr(websocket_state, "single_user_session_id", None)
         user_id = (

@@ -15,6 +15,7 @@ from pathlib import Path
 from threading import Event
 
 from tldw_Server_API.app.core.Infrastructure.distributed_lock import FileLock, LockAcquisitionError
+from tldw_Server_API.app.core.Local_LLM.handler_utils import is_relative_file_name
 from tldw_Server_API.app.core.Local_LLM.LLM_Inference_Exceptions import ModelDownloadError
 
 _MANIFEST = ".tldw-hf-install.json"
@@ -49,7 +50,7 @@ def _json_object(path: Path) -> dict:
 
 
 def _relative_file(name: object) -> bool:
-    return isinstance(name, str) and bool(name) and not Path(name).is_absolute() and ".." not in Path(name).parts
+    return isinstance(name, str) and bool(name) and is_relative_file_name(name)
 
 
 def _nonempty_file(path: Path) -> bool:

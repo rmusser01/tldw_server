@@ -60,6 +60,7 @@ from tldw_Server_API.app.core.exceptions import SnapshotNotFoundError, SnapshotO
 # Local Imports
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Local_LLM import (
+    handler_utils,
     http_utils,
     llamacpp_acquisition_jobs,
     llamacpp_config_service,
@@ -1081,10 +1082,9 @@ async def start_llamacpp_server_endpoint(
     supervisor = getattr(llm_manager, "llamacpp_supervisor", None)
     if supervisor is not None:
         try:
-            requested = Path(model_filename)
-            if requested.is_absolute() or ".." in requested.parts:
+            if not handler_utils.is_relative_file_name(model_filename):
                 raise ServerError("Model filename must be a relative filename under the configured models directory.")
-            model_path = Path(supervisor.config.models_dir) / requested
+            model_path = Path(supervisor.config.models_dir) / model_filename
             runtime = await supervisor.start_default_by_path(
                 model_path,
                 dict(server_args or {}),

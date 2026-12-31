@@ -141,7 +141,16 @@ def _sanitize_error_for_client(error_text: str, max_length: int = 100) -> str:
     # Remove URLs with potential sensitive query params
     error_str = re.sub(r'https?://[^\s]+', '[URL]', error_str)
 
-    # Remove file paths
+    # Remove Windows drive, UNC and extended-length paths, whose backslashes may be escaped. Folder
+    # names may hold spaces, so a match runs to a character no path can contain or to the next drive.
+    error_str = re.sub(
+        r'(?:(?:(?<!\\)\\{2,}[?.]\\+)?(?<![A-Za-z])[A-Za-z]:(?:\\|/(?!/))|(?<!\\)\\{2,}[\w.?$@-]+[\\/])'
+        r'(?:(?!(?<![A-Za-z])[A-Za-z]:(?:\\|/(?!/)))[^\r\n:"<>|?*])*',
+        '[PATH]',
+        error_str,
+    )
+
+    # Remove POSIX file paths
     error_str = re.sub(r'(/[^\s:]+)+', '[PATH]', error_str)
 
     # Remove stack trace patterns

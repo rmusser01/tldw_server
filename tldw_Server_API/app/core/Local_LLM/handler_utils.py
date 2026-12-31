@@ -14,7 +14,7 @@ import asyncio
 import os
 import socket
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any
 
 from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
@@ -226,6 +226,16 @@ def is_path_allowed(
         except (ValueError, Exception):
             continue
     return False
+
+
+def is_relative_file_name(name: str) -> bool:
+    """Check that joining a name to a folder cannot leave that folder, on any host.
+
+    Windows' rules cover POSIX's here. The anchor also catches "/x", "\\x" and "C:x", which are not
+    "absolute" on Windows although joining them discards the folder.
+    """
+    path = PureWindowsPath(name)
+    return not path.anchor and ".." not in path.parts
 
 
 def build_allowed_paths(

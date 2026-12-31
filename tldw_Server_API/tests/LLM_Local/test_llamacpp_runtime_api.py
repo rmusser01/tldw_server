@@ -756,3 +756,16 @@ def test_v1_stop_server_is_idempotent_when_supervisor_default_missing():
         "message": "No managed llama.cpp server is currently running.",
         "backend": "llamacpp",
     }
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("filename", ["/m.gguf", "\\m.gguf", "C:m.gguf", "C:\\m.gguf", "\\\\host\\share\\m.gguf", "../m.gguf", "..\\m.gguf"])
+def test_v1_start_server_rejects_filenames_that_leave_the_models_folder_on_any_host(filename: str):
+    """Windows treats a leading slash as rooted but not absolute, so the check may not use the host's rules."""
+    supervisor = _SupervisorStub()
+
+    with TestClient(_make_app_with_manager(_ManagerStub(supervisor))) as client:
+        response = client.post("/api/v1/llamacpp/start_server", json={"model_filename": filename})
+
+    assert response.status_code == 400, response.text
+    assert supervisor.started_paths == []
