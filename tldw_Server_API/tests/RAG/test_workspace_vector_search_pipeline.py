@@ -421,6 +421,12 @@ async def test_numeric_retry_rebuilds_strips_only_from_evidence_the_pin_still_al
                 score=2 - number,
                 metadata={"media_id": 7, "retrieval_mode": "vector" if number == 1 else "fts"},
             ),
+            Document(
+                id="saved",
+                content=f"query saved {number}",
+                score=number,
+                metadata={"media_id": 7, "retrieval_mode": "fts"},
+            ),
         ]
 
     retriever.retrieve.side_effect = retrieve
@@ -428,10 +434,12 @@ async def test_numeric_retry_rebuilds_strips_only_from_evidence_the_pin_still_al
 
     assert len(calls) == 2 and len(_Generator.contexts) == 2, result.errors
     assert "query vector 1" in _Generator.contexts[0]
-    kept = {"t1", "t2", "both"} | (set() if changed else {"v1", "v2"})
+    kept = {"t1", "t2", "both", "saved"} | (set() if changed else {"v1", "v2"})
     assert {doc["metadata"]["original_doc_id"] for doc in result.documents} == kept
     # Text outlives a revoked vector, so it wins a same-ID collision despite the lower score.
     assert "query both 2" in _Generator.contexts[1] and "query both 1" not in _Generator.contexts[1]
+    # Saved text may already be redacted, so raw text from the retry never replaces it.
+    assert "query saved 1" in _Generator.contexts[1] and "query saved 2" not in _Generator.contexts[1]
     assert ("query vector" in _Generator.contexts[1]) != changed
 
 

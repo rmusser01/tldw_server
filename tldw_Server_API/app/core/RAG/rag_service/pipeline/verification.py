@@ -123,7 +123,12 @@ async def _retry_numeric_strips(rcfg: RagRunConfig, state: PipelineState, additi
     candidates = {doc.id: doc for doc in state.filter_vector_selection(state.numeric_strip_candidates)}
     for doc in additions:
         current = candidates.get(doc.id)
-        if current is None or (state.vector_selection is not None and state.prefer_variant(doc, current)):
+        # Text outlives a revoked vector. Saved text stays: earlier stages may have redacted it.
+        if current is None or (
+            state.vector_selection is not None
+            and current.metadata.get("retrieval_mode") == "vector"
+            and doc.metadata.get("retrieval_mode") != "vector"
+        ):
             candidates[doc.id] = doc
 
     retry = PipelineState(rcfg)
@@ -138,6 +143,7 @@ async def _retry_numeric_strips(rcfg: RagRunConfig, state: PipelineState, additi
     context_docs = retry.result.documents[:5]
     added = sum(doc.id not in original_ids for doc in context_docs)
     if not added:
+        # The answer and the evidence it used stay together, even if that evidence was revoked since.
         return
 
     generator = up.AnswerGenerator(
