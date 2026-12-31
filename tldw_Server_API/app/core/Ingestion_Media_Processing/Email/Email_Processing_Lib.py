@@ -438,9 +438,10 @@ def process_email_task(
 
         # The shared analyzer resolves configured keys and supports keyless providers.
         if perform_analysis and api_name and result.get("chunks"):
+            warning = "Email analysis failed."
             try:
-                from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
-                # Summarize entire content or first N chars
+                from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import SummaryProviderError, analyze
+
                 analysis_text = analyze(
                     api_name=api_name,
                     input_data=content_text,
@@ -449,17 +450,24 @@ def process_email_task(
                     api_key=api_key,
                     recursive_summarization=summarize_recursively,
                     system_message=system_prompt,
+                    raise_on_error=True,
                 )
-                if analysis_text and isinstance(analysis_text, str):
+                # Even in typed mode the analyzer can return legacy error strings.
+                if isinstance(analysis_text, str) and analysis_text.strip() and not analysis_text.startswith("Error:"):
                     result["analysis"] = analysis_text
             except _EMAIL_NONCRITICAL_EXCEPTIONS as e:
                 logging.warning(f"Email analysis failed (error_type={exception_type_for_log(e)})")
+            except SummaryProviderError as exc:
+                if exc.code in {"missing_credentials", "authentication"}:
+                    warning = "Email analysis failed. Check the provider credentials."
+                logging.warning("Email analysis failed (code={})", exc.code)
+            if result["analysis"] is None:
                 with contextlib.suppress(_EMAIL_NONCRITICAL_EXCEPTIONS):
                     get_metrics_registry().increment(
                         "app_warning_events_total",
                         labels={"component": "email_ingest", "event": "analysis_failed"},
                     )
-                result["warnings"].append(f"Analysis failed: {e}")
+                result["warnings"].append(warning)
 
         # Optionally parse nested email attachments recursively (children are returned in 'children' key)
         if child_emls:
