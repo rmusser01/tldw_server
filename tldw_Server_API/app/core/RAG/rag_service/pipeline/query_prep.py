@@ -682,6 +682,11 @@ async def prepare_hyde_and_temporal_filters(rcfg: RagRunConfig, state: "Pipeline
                     credential_runtime=rcfg.runtime.credential_runtime,
                     stage_metadata=hyde_embedding_metadata,
                 )
+            from ..hyde import _heuristic_hypothetical_answer
+
+            state.result.metadata["hyde_generation"] = (
+                "heuristic" if hypo == _heuristic_hypothetical_answer(state.query) else "llm"
+            )
             if state.vector_selection is not None:
                 # The configured store is known only after constructing the Media retriever.
                 state.hyde_query = hypo
@@ -689,11 +694,6 @@ async def prepare_hyde_and_temporal_filters(rcfg: RagRunConfig, state: "Pipeline
                     state.result.metadata["hyde_embedding"] = hyde_embedding_metadata
             else:
                 await embed_hypothesis(rcfg, state, hypo, hyde_embedding_metadata)
-            from ..hyde import _heuristic_hypothetical_answer
-
-            state.result.metadata["hyde_generation"] = (
-                "heuristic" if hypo == _heuristic_hypothetical_answer(state.query) else "llm"
-            )
             state.result.timings["hyde_prep"] = time.time() - hyde_start
         except (
             AttributeError,
