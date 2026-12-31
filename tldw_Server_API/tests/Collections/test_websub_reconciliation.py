@@ -615,6 +615,7 @@ async def test_websub_push_on_legacy_schema_and_overlapping_redeliveries(stores)
     db, sub = seeded(owner, "migration")
     db.backend.execute("ALTER TABLE feed_websub_subscriptions DROP COLUMN last_push_received_at")
     db.backend.execute("DROP TABLE IF EXISTS feed_websub_delivery_items")
+    WatchlistsDatabase._websub_receipt_schema_keys.clear()
     # A poll can precede the push. Its GUID must neither suppress nor be changed by delivery.
     db.mark_seen_item(sub.source_id, "a")
     async with client(owner) as http:

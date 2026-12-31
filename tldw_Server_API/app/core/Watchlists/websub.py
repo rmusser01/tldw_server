@@ -29,6 +29,10 @@ from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.config_sections.auth import resolve_auth_mode, single_user_fixed_id_env
+from tldw_Server_API.app.core.config_sections.watchlists import (
+    get_websub_push_max_bytes,
+    get_websub_push_max_items,
+)
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase, WebSubRow
 from tldw_Server_API.app.core.exceptions import EgressPolicyError, NetworkError
@@ -205,18 +209,9 @@ class InvalidPush(ValueError):
     """Malformed or unsafe XML cannot be acknowledged as an empty delivery."""
 
 
-def _push_limit(name: str, default: int) -> int:
-    """An invalid limit falls back to the bounded default."""
-    try:
-        value = int(os.getenv(name, ""))
-    except ValueError:
-        return default
-    return value if value > 0 else default
-
-
 def push_byte_limit() -> int:
     """Use the same byte ceiling on streamed requests and direct parser calls."""
-    return _push_limit("WEBSUB_PUSH_MAX_BYTES", 4 * 1024 * 1024)
+    return get_websub_push_max_bytes()
 
 
 def parse_push_items(xml_bytes: bytes | bytearray, *, strict: bool = False) -> list[dict[str, Any]]:
@@ -229,7 +224,7 @@ def parse_push_items(xml_bytes: bytes | bytearray, *, strict: bool = False) -> l
         return []
     if len(xml_bytes) > push_byte_limit():
         raise PushLimitExceeded
-    maximum = _push_limit("WEBSUB_PUSH_MAX_ITEMS", 1000)
+    maximum = get_websub_push_max_items()
     items: list[dict[str, Any]] = []
     try:
         for _, node in ET.iterparse(io.BytesIO(xml_bytes), events=("end",), forbid_dtd=True):

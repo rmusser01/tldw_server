@@ -151,7 +151,6 @@ The proposed setup provisioning contract covers operation-specific polling and i
 | [ADR-114](114-chat-document-storage-version.md) | Proposed | Install Chatbook document storage under its own version in the ChaCha schema registry. |
 | [ADR-115](115-single-required-check.md) | Proposed | Report PR CI as one versioned required check from one orchestrator that runs the former gates as lanes; heavy E2E on dev runs nightly and for labeled PRs. |
 | [ADR-116](116-watchlists-feed-auto-pause.md) | Proposed | A Watchlists feed that cannot be reached 10 times in a row is paused with a `paused` status; only such checks count, and resuming starts it clean. |
-| [ADR-300](300-websub-push-commit.md) | Proposed | Acknowledge bounded WebSub pushes after the owner’s content, delivery receipts and completion time commit together. |
 | [ADR-117](117-legacy-output-retention-recovery.md) | Proposed | Retain the owner’s original output row and requested effects until legacy manual or scheduled retention cleanup finishes. |
 | [ADR-118](118-file-artifact-job-handoffs.md) | Proposed | Recover pending File Artifacts with a shared generation across Jobs, Collections publication and generated-file accounting. |
 | [ADR-119](119-audio-pack-local-asset-verification.md) | Proposed | Resolve audio pack assets under operator-approved roots and bind their digest map into new v1 manifests. |
@@ -199,6 +198,7 @@ The proposed setup provisioning contract covers operation-specific polling and i
 | [ADR-164](164-studio-presentation-history.md) | Accepted | Sync workspace presentation history and restore earlier versions on the same card. |
 | [ADR-165](165-studio-artifact-history.md) | Accepted | Retain and restore saved Studio outputs and original files in the same workspace. |
 | [ADR-166](166-studio-text-history.md) | Accepted | Include saved Studio mind maps, timelines and data tables in version history. |
+| [ADR-300](300-websub-push-commit.md) | Proposed | Acknowledge bounded WebSub pushes after the owner’s content, delivery receipts and completion time commit together. |
 | [ADR-304](304-household-invite-recovery.md) | Proposed | Reserve a server-issued AuthNZ UUID for household invite recovery and commit local acceptance in Guardian. |
 | [ADR-305](305-recurring-cron-admission.md) | Proposed | Record each recurring UTC occurrence atomically with its core Scheduler task and recover interrupted dispatch from the stored cursor. |
 | [ADR-306](306-ingestion-source-schedule-occurrences.md) | Proposed | Reserve recurring ingestion source slots in the catalog and bound Jobs dispatch and receipt recovery across replicas. |

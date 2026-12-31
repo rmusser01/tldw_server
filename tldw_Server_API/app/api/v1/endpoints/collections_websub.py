@@ -335,12 +335,10 @@ async def _read_signed_push(request: Request, secret: str) -> bytearray:
     limit = websub.push_byte_limit()
     length = request.headers.get("Content-Length")
     if length is not None:
-        try:
-            size = int(length)
-        except ValueError:
-            raise HTTPException(status_code=400, detail="invalid_content_length") from None
-        if size < 0:
+        stripped = length.strip()
+        if not stripped or not stripped.isascii() or not stripped.isdigit():
             raise HTTPException(status_code=400, detail="invalid_content_length")
+        size = int(stripped)
         if size > limit:
             raise HTTPException(status_code=413, detail="push_too_large")
 

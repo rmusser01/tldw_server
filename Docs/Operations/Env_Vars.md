@@ -926,6 +926,8 @@ Notes:
 - `WATCHLIST_OUTPUT_DEFAULT_TTL_SECONDS`: Default retention (seconds) applied to persisted outputs. `0` keeps outputs indefinitely. Defaults to `0`.
 - `WATCHLIST_OUTPUT_TEMP_TTL_SECONDS`: Retention (seconds) for temporary outputs (`temporary=true`). Defaults to `86400` (24h).
 - `WATCHLIST_TEMPLATE_DIR`: Override directory for watchlist templates (defaults to `Config_Files/templates/watchlists`).
+- `WEBSUB_PUSH_MAX_BYTES`: Maximum accepted byte size for an incoming signed WebSub push payload (positive integer, default `4194304` / 4 MiB). Exceeding this limit returns HTTP 413.
+- `WEBSUB_PUSH_MAX_ITEMS`: Maximum number of RSS/Atom entries accepted in a single incoming WebSub push payload (positive integer, default `1000`). Exceeding this limit returns HTTP 413.
 - `EMAIL_PROVIDER`: Delivery backend for NotificationsService (`mock`, `smtp`, ...). Defaults to `mock` for local setups.
 - `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_USE_TLS`: SMTP settings consumed by NotificationsService when `EMAIL_PROVIDER=smtp`.
 
