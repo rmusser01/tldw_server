@@ -15,6 +15,7 @@ import sys
 import threading
 import types
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 
 import anyio
 import numpy as np
@@ -160,17 +161,43 @@ async def _assert_cancelled_call_keeps_the_engine(
 _WAV_HEADER = b"RIFF\x24\x00\x00\x00WAVEfmt "
 
 
-def _pocket_adapter(gate: _Gate):
+class _VoiceGate(_Gate):
+    """Read the staged reference from the engine thread after cancellation."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.paths: list[Path] = []
+        self.contents: list[bytes] = []
+        self.closed: list[bytes] = []
+
+    def use_voice(self, stage: str, voice: str) -> None:
+        path = Path(voice)
+        self.paths.append(path)
+        self.enter(stage)
+        self.contents.append(path.read_bytes() if path.exists() else b"")
+
+
+def _assert_references_released(gate: _VoiceGate) -> None:
+    """Both workers could read their input, and neither reference was retained."""
+    assert gate.contents == [_WAV_HEADER, _WAV_HEADER]
+    assert all(not path.exists() for path in gate.paths)
+
+
+def _pocket_adapter(gate: _VoiceGate):
     from tldw_Server_API.app.core.TTS.adapters.pocket_tts_adapter import PocketTTSOnnxAdapter
 
     class _Engine:
         def generate(self, text, voice, max_frames=500):
-            gate.enter("generate")
+            gate.use_voice("generate", voice)
             return np.zeros(240, dtype=np.float32)
 
         def stream(self, text, voice, **_kwargs):
-            gate.enter("stream")
-            yield np.zeros(240, dtype=np.float32)
+            try:
+                gate.use_voice("stream", voice)
+                yield np.zeros(240, dtype=np.float32)
+            finally:
+                path = Path(voice)
+                gate.closed.append(path.read_bytes() if path.exists() else b"")
 
     adapter = PocketTTSOnnxAdapter({})
     adapter._initialized = True
@@ -193,7 +220,7 @@ def _pocket_request(*, stream: bool) -> TTSRequest:
 @pytest.mark.asyncio
 @CANCEL_MODES
 async def test_pocket_tts_generate_keeps_the_engine_until_its_call_returns(via_anyio_scope):
-    gate = _Gate()
+    gate = _VoiceGate()
     adapter = _pocket_adapter(gate)
 
     async def call():
@@ -202,12 +229,13 @@ async def test_pocket_tts_generate_keeps_the_engine_until_its_call_returns(via_a
     await _assert_cancelled_call_keeps_the_engine(
         call, gate, lock=lambda: adapter._engine_lock, via_anyio_scope=via_anyio_scope
     )
+    _assert_references_released(gate)
 
 
 @pytest.mark.asyncio
 @CANCEL_MODES
 async def test_pocket_tts_stream_keeps_the_engine_until_its_call_returns(via_anyio_scope):
-    gate = _Gate()
+    gate = _VoiceGate()
     adapter = _pocket_adapter(gate)
 
     async def call():
@@ -217,18 +245,40 @@ async def test_pocket_tts_stream_keeps_the_engine_until_its_call_returns(via_any
     await _assert_cancelled_call_keeps_the_engine(
         call, gate, lock=lambda: adapter._engine_lock, via_anyio_scope=via_anyio_scope
     )
+    _assert_references_released(gate)
+    assert gate.closed == gate.contents
 
 
-def _luxtts_adapter(gate: _Gate):
+@pytest.mark.asyncio
+async def test_pocket_early_stream_close_releases_voice_after_iterator() -> None:
+    gate = _VoiceGate()
+    gate.release.set()
+    adapter = _pocket_adapter(gate)
+    response = await adapter.generate(_pocket_request(stream=True))
+    stream = response.audio_stream
+    try:
+        first = await stream.__anext__()
+        assert first
+        assert gate.paths[0].exists()
+    finally:
+        await stream.aclose()
+    assert gate.closed == [_WAV_HEADER]
+    assert not gate.paths[0].exists()
+    assert not adapter._engine_lock.locked()
+
+
+def _luxtts_adapter(gate: _VoiceGate, stage: str):
     from tldw_Server_API.app.core.TTS.adapters.luxtts_adapter import LuxTTSAdapter
 
     class _Engine:
         def encode_prompt(self, prompt_audio, duration=5, rms=0.001):
-            return {"prompt_tokens": [1]}
+            if stage == "encode_prompt":
+                gate.use_voice(stage, prompt_audio)
+            return {"prompt_tokens": [1], "voice_path": prompt_audio}
 
         def generate_speech(self, text, encode_dict, **_kwargs):
-            # The lock spans encode_prompt and generate_speech, so this is the holder's last call.
-            gate.enter("generate_speech")
+            if stage == "generate_speech":
+                gate.use_voice(stage, encode_dict["voice_path"])
             return np.zeros((1, 3200), dtype=np.float32)
 
     adapter = LuxTTSAdapter({"validate_reference": False, "convert_reference": False})
@@ -240,9 +290,10 @@ def _luxtts_adapter(gate: _Gate):
 
 @pytest.mark.asyncio
 @CANCEL_MODES
-async def test_luxtts_keeps_the_engine_until_its_call_returns(via_anyio_scope):
-    gate = _Gate()
-    adapter = _luxtts_adapter(gate)
+@pytest.mark.parametrize("stage", ["encode_prompt", "generate_speech"])
+async def test_luxtts_keeps_the_engine_until_its_call_returns(via_anyio_scope, stage):
+    gate = _VoiceGate()
+    adapter = _luxtts_adapter(gate, stage)
 
     async def call():
         return await adapter.generate(
@@ -252,6 +303,7 @@ async def test_luxtts_keeps_the_engine_until_its_call_returns(via_anyio_scope):
     await _assert_cancelled_call_keeps_the_engine(
         call, gate, lock=lambda: adapter._engine_lock, via_anyio_scope=via_anyio_scope
     )
+    _assert_references_released(gate)
 
 
 def _supertonic_adapter(monkeypatch, tmp_path, gate: _Gate, *, version: int, gate_load: bool = False):

@@ -431,4 +431,20 @@ describe("ResearchWorkspace desktop layout guardrails", () => {
       expect.arrayContaining(["h-full", "min-h-0", "flex-1", "overflow-hidden"])
     )
   })
+
+  it("fills the full width of the horizontal route flex container on desktop", () => {
+    render(<ResearchWorkspace />)
+
+    const root = screen.getByTestId("research-workspace-root")
+    expect(root).toHaveClass("w-full", "min-w-0", "flex-1")
+  })
+
+  it("fills the full width of the horizontal route flex container while hydrating", () => {
+    testState.storeHydrated = false
+
+    render(<ResearchWorkspace />)
+
+    const skeleton = screen.getByTestId("research-workspace-skeleton")
+    expect(skeleton).toHaveClass("w-full", "min-w-0", "flex-1")
+  })
 })

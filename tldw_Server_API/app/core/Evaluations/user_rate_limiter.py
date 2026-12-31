@@ -364,12 +364,15 @@ class UserRateLimiter:
             return False, usage_meta
         return True, {**metadata, **usage_meta}
 
-    async def _get_user_config(self, user_id: str) -> RateLimitConfig:
+    async def _get_user_config(self, user_id: str, *, provision: bool = True) -> RateLimitConfig:
         """Read a committed snapshot; a pending renewal takes precedence over a lazy reset."""
         key = str(user_id)
         current = await self._gateway.read(key)
         if current.config and current.config.active(time.time()):
             return decode_config(current.config)
+        if not provision:
+            # Inspection must neither enroll the owner nor write a default entitlement.
+            return RateLimitConfig.for_tier(UserTier.FREE)
 
         free = encode_config(RateLimitConfig.for_tier(UserTier.FREE), None)
         state = await self._gateway.ensure(key, free)
@@ -682,17 +685,18 @@ class UserRateLimiter:
             logger.error(f"Failed to upgrade user tier: {e}")
             return False
 
-    async def get_usage_summary(self, user_id: str) -> dict[str, Any]:
+    async def get_usage_summary(self, user_id: str, *, provision: bool = True) -> dict[str, Any]:
         """
         Get usage summary for a user.
 
         Args:
             user_id: User identifier
+            provision: Persist the free tier for missing or expired grants. Disable for CLI inspection.
 
         Returns:
             Usage summary with current limits and consumption
         """
-        config = await self._get_user_config(user_id)
+        config = await self._get_user_config(user_id, provision=provision)
         today = datetime.now(timezone.utc).date()
 
         def _summary(conn: sqlite3.Connection):
