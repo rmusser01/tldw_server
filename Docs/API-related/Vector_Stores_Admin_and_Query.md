@@ -32,6 +32,14 @@ Send a POST request to `/api/v1/vector_stores/create_from_media` with `use_exist
 
 The response includes `store_id`, `batch_id` and the number of acknowledged upserts. A failed source read or destination write returns HTTP 500 with these fields in `detail`. Read progress at `GET /api/v1/vector_stores/{store_id}/vectors/batches/{batch_id}`. To retry, send the selection again with the returned `store_id` as `update_existing_store_id`. Each retry upserts the same source chunk IDs.
 
+## Refresh generated media chunks
+
+To refresh an existing store, POST to `/api/v1/vector_stores/create_from_media` with `update_existing_store_id`, `store_name` and either `media_ids` or `keywords`. Leave `use_existing_embeddings` false. The endpoint embeds each selected item's current text and replaces its generated chunks. For example, when six chunks become two, only chunks 0 and 1 remain in the list and query results for that generation.
+
+Replacement applies only to IDs of the form `media_{id}_chunk_{index}` with matching numeric `media_id`, `chunk_index` and `source=media_db` metadata. Other media, arbitrary IDs and legacy rows are left alone. If an incoming ID is already in use by an unrelated row, the request returns HTTP 409. Reserve this combination of IDs and metadata for generated chunks.
+
+Items without usable content or analysis keep their prior vectors. If none of the selected items produce text, the request returns HTTP 400. A failed refresh can be retried with the same selection and store ID. Publication is per item, so earlier items may already be complete. PostgreSQL commits a replacement in one transaction. Chroma restores interrupted writes from the owner's media publication journal on the next writable open. Back up and restore that journal with its index.
+
 ## Filter Grammar
 
 Filters are JSON objects applied against metadata. The adapter supports a simple grammar:

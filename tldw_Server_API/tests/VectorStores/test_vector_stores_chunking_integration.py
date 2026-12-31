@@ -45,6 +45,12 @@ def client(monkeypatch):
             self._col.data['embeddings'] += vectors
             self._col.data['documents'] += documents
             self._col.data['metadatas'] += metadatas
+
+        replace_media_vectors = upsert_vectors
+
+        async def close(self):
+            self._initialized = False
+
         async def create_collection(self, name, metadata=None):
             col = self.manager.get_or_create_collection(name)
             if metadata:

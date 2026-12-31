@@ -182,36 +182,46 @@ def test_vector_store_pagination_and_delete_no_mocks(client):
     d3 = r3.json(); assert d3['pagination']['total'] == 4
 
 
-def test_query_by_text_with_embeddings_optional(client):
+def test_query_by_text_with_embeddings_optional(client, monkeypatch):
+    """Keep the real provider and store, even when the model returns a different width."""
 
+    from tldw_Server_API.app.core.config import settings
 
-    # Create store and upsert content-only records to trigger embeddings
-    s = client.post('/api/v1/vector_stores', json={'name': 'EmbQ', 'dimensions': 8}).json()
-    sid = s['id']
-    body = {'records': [{'content': 'alpha bravo charlie'}, {'content': 'bravo delta echo'}]}
-    r = client.post(f"/api/v1/vector_stores/{sid}/vectors", json=body)
-    if r.status_code == 422:
-        # A configured model can produce a different width from the fixture's eight.
-        mismatch = re.fullmatch(r"Auto-embedded vector length ([1-9][0-9]*) != store dimension 8", r.json()["detail"])
-        assert mismatch is not None, r.json()
-        width = int(mismatch.group(1))
+    # TESTING otherwise forces the query alone through a 1536-wide OpenAI stub.
+    # Use the configured local model for both halves of the round trip.
+    if settings.get("EMBEDDING_CONFIG", {}).get("embedding_provider") == "huggingface":
+        monkeypatch.delenv("TESTING", raising=False)
+
+    def create_store(width: int) -> str:
+        response = client.post("/api/v1/vector_stores", json={"name": f"EmbQ-{width}", "dimensions": width})
+        assert response.status_code == 200, response.text
+        return f"/api/v1/vector_stores/{response.json()['id']}"
+
+    store = create_store(8)
+    body = {"records": [{"content": "alpha bravo charlie"}, {"content": "bravo delta echo"}]}
+    write = client.post(f"{store}/vectors", json=body)
+    if write.status_code in (500, 503):
+        pytest.skip("Embeddings backend unavailable for the optional text query")
+
+    if write.status_code == 422:
+        # Only a real provider-width mismatch justifies trying a different store.
+        mismatch = re.fullmatch(
+            r"Auto-embedded vector length ([1-9][0-9]*) != store dimension 8", write.json()["detail"]
+        )
+        assert mismatch, write.text
+        width = int(mismatch[1])
         assert width != 8
-        sized = client.post("/api/v1/vector_stores", json={"name": "EmbQSized", "dimensions": width})
-        assert sized.status_code == 200
-        sid = sized.json()["id"]
-        r = client.post(f"/api/v1/vector_stores/{sid}/vectors", json=body)
-        assert r.status_code == 200, r.json()
-    # If embeddings are not available, this may 500, or 503 once the runtime's circuit breaker is open
-    # (it is process-wide, so an earlier test in the worker can open it); handle skip in query stage below
-    if r.status_code not in (200, 500, 503):
-        assert r.status_code == 200
+        rejected = client.get(f"{store}/vectors")
+        assert rejected.status_code == 200, rejected.text
+        assert rejected.json()["data"] == []
+        store = create_store(width)
+        write = client.post(f"{store}/vectors", json=body)
 
-    q = client.post(f"/api/v1/vector_stores/{sid}/query", json={'query': 'bravo', 'top_k': 2})
-    if q.status_code in (422, 500, 503):
-        pytest.skip("Embeddings backend not configured; skipping text query flow")
-    assert q.status_code == 200
-    data = q.json()
-    assert isinstance(data.get('data'), list)
+    assert write.status_code == 200, write.text
+    assert write.json()["upserted"] == 2
+    result = client.post(f"{store}/query", json={"query": "bravo", "top_k": 2})
+    assert result.status_code == 200, result.text
+    assert len(result.json()["data"]) == 2
 
 
 def test_store_get_and_rename_uniqueness_no_mocks(client):
