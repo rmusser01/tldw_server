@@ -3,6 +3,7 @@
 #
 # Imports
 import contextlib
+import copy
 import os
 from collections.abc import AsyncGenerator
 from typing import Any, Optional
@@ -23,6 +24,9 @@ from tldw_Server_API.app.core.exceptions import (
 # Local Imports
 from tldw_Server_API.app.core.http_client import afetch, astream_bytes
 
+# Was httpx-only; the shared copy also recognises requests.HTTPError.
+from tldw_Server_API.app.core.Utils.http_status_extraction import is_http_status_error as _is_http_status_error
+
 from ..tts_exceptions import (
     TTSAuthenticationError,
     TTSError,
@@ -40,8 +44,6 @@ from ..tts_exceptions import (
 from ..tts_resource_manager import get_resource_manager
 from ..tts_validation import validate_tts_request
 from .base import AudioFormat, ProviderStatus, TTSAdapter, TTSCapabilities, TTSRequest, TTSResponse, VoiceInfo
-# Was httpx-only; the shared copy also recognises requests.HTTPError.
-from tldw_Server_API.app.core.Utils.http_status_extraction import is_http_status_error as _is_http_status_error  # noqa: F401
 
 #
 #######################################################################################################################
@@ -262,11 +264,11 @@ class ElevenLabsAdapter(TTSAdapter):
 
             # Get HTTP client from resource manager
             resource_manager = await get_resource_manager()
-            self.client = await resource_manager.get_http_client(
-                provider=self.provider_name.lower(),
-                base_url=self.base_url
+            pooled_client = await resource_manager.get_http_client(
+                provider=self.provider_key,
+                base_url=self.base_url,
             )
-            self._owns_client = False
+            await self._replace_client(pooled_client)
 
             # Test API connection and fetch user voices
             await self._fetch_user_voices()
@@ -675,35 +677,26 @@ class ElevenLabsAdapter(TTSAdapter):
         exc = None  # type: ignore[assignment]
         raise_detached_error(normalized)
 
-    async def _cleanup_resources(self):
-        """Release the HTTP client, closing it only if this adapter created it.
-
-        A pooled client is shared process-wide and is closed by the resource manager,
-        not here. Closing it from the adapter made one transient failure permanent:
-        initialize() borrows the pooled client and then calls _fetch_user_voices(),
-        so a single network blip sent _initialize_adapter to its finally-block
-        adapter.close(), which closed the shared client while leaving it cached. Every
-        later request -- including every ADR-011 cooldown retry -- then got the dead
-        client and raised "Cannot send a request, as the client has been closed",
-        until process restart. Reachable per request in BYOK deployments via
-        _close_request_adapter.
-        """
-        if self.client is None:
+    async def _replace_client(self, pooled_client: Optional[Any]) -> None:
+        """Release a private convenience client when borrowing from the pool or closing."""
+        previous = self.client
+        owned = getattr(self, "_owns_client", False)
+        # Transfer ownership before awaiting close so repeated cleanup is safe.
+        self.client = pooled_client
+        self._owns_client = False
+        if previous is None or not owned or previous is pooled_client:
             return
         try:
-            if self._owns_client:
-                await self.client.aclose()
-                logger.debug(f"{self.provider_name}: HTTP client closed")
-            else:
-                logger.debug(f"{self.provider_name}: released pooled HTTP client")
+            await previous.aclose()
         except (AttributeError, OSError, RuntimeError) as e:
             logger.warning(
                 f"{self.provider_name}: Error closing HTTP client; "
                 f"exception_type={_safe_exception_label(e)}"
             )
-        finally:
-            self.client = None
-            self._owns_client = False
+
+    async def _cleanup_resources(self) -> None:
+        """Drop our reference. Only the resource manager closes shared clients."""
+        await self._replace_client(None)
 
     def map_voice(self, voice_id: str) -> str:
         """Map generic voice ID to ElevenLabs voice"""
@@ -893,9 +886,12 @@ class ElevenLabsTTSAdapter(ElevenLabsAdapter):
                 raise TTSValidationError("Voice settings out of range", provider=self._provider_simple)
 
     async def generate(self, request: TTSRequest) -> TTSResponse:
-        # Default to non-streaming for adapter.generate() to match unit tests
-        # (streaming is exercised via generate_stream())
-        request.stream = False
+        """Honor explicit streaming and keep legacy direct calls buffered by default."""
+        # The service may reuse this request for fallback to another provider.
+        request = copy.copy(request)
+        request.extra_params = request.extra_params.copy()
+        if not request.stream_supplied:
+            request.stream = False
         # Map request fields into extra_params expected by base adapter
         if request.model:
             request.extra_params["model"] = self._canonical_model_id(request.model)
@@ -927,9 +923,7 @@ class ElevenLabsTTSAdapter(ElevenLabsAdapter):
 
         # Prepare voice/model
         voice_id = self._get_voice_id(request.voice or "rachel")
-        if request.model:
-            request.extra_params["model"] = self._canonical_model_id(request.model)
-        model_id = self._select_model(request)
+        model_id = self._canonical_model_id(request.model) if request.model else self._select_model(request)
 
         url = f"{self.base_url}/text-to-speech/{voice_id}/stream"
         headers = {

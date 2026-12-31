@@ -1,6 +1,6 @@
 # Character_Chat Core Module
 
-Last updated: 2026-06-01
+Last updated: 2026-12-14
 
 `tldw_Server_API/app/core/Character_Chat/` contains the core helpers used by Character Cards, character-backed chat sessions, world books, chat dictionaries, prompt assembly, and character-chat rate/size guardrails.
 
@@ -83,6 +83,8 @@ Persistence flows through `tldw_Server_API/app/core/DB_Management/ChaChaNotes_DB
 
 The history loader in `Character_Chat_Lib_facade.py` accepts provider messages and legacy `history.internal` pairs. It joins structured content blocks in list order. A block with no recognized content is preserved as JSON in place, and recognized tool arguments are serialized once.
 
+After a nonempty history import succeeds, the loader refreshes conversation metadata and schedules topic tagging once for the database owner. Empty or failed imports skip both steps. Live posts keep their normal per-message updates. The background dispatcher runs at most four workers per process and serializes work for each owner and database. Repeated requests during a pass leave one follow-up per conversation for tagging or per client filter for clustering. The normal minimum of three new messages still applies to automatic tagging.
+
 ## Character Card Import And Export
 
 The import path accepts file content from `POST /api/v1/characters/import` after endpoint-level type and size validation. Supported upload extensions are `.png`, `.webp`, `.jpeg`, `.jpg`, `.json`, `.yaml`, `.yml`, `.txt`, and `.md`.
@@ -95,6 +97,17 @@ Important behavior:
 - Parsed card text is sanitized for null bytes and obvious script-like patterns before persistence.
 - Card formats include Character Card v1/v2/v3 and common Tavern/SillyTavern, Pygmalion, Text Generation WebUI, and Alpaca-style shapes.
 - Export supports `v3`, `v2`, `json`, and `png`. PNG export embeds v2 card JSON into a PNG `chara` metadata chunk.
+
+## Dictionary replacement limits
+
+A positive entry limit counts matched occurrences across all iterations for one
+input. The dictionary service treats zero as unlimited, subject to the existing
+iteration and token checks. Literal keys preserve replacement backslashes in
+both case modes. Regex entries support capture references such as `\1`.
+
+The standalone Chat renderer defaults to one replacement per entry and skips
+entries with a zero limit. It exposes regex captures through template expressions
+such as `{{ match.group(1) }}` when templates are enabled.
 
 ## Prompt Assembly
 

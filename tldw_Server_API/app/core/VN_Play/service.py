@@ -83,6 +83,7 @@ from tldw_Server_API.app.core.VN_Play.constants import (
     TURN_STATUS_PARSE_FAILED,
     TURN_STATUS_POLICY_REFUSED,
     TURN_STATUS_PENDING,
+    VN_PLAY_BRANCH_NAV_MAX_REPLAY_EVENTS,
 )
 from tldw_Server_API.app.core.VN_Play.errors import (
     VNPlayConflictError,
@@ -743,7 +744,9 @@ class VNPlayService:
         )
         if retry_source is None:
             raise VNPlayTurnError(ERROR_RETRY_LAST_TURN_NOT_FAILED)
-        source_event = self.repo.get_event(int(retry_source["input_event_id"]))
+        source_event = self.repo.get_event(
+            int(retry_source["input_event_id"]), session_id=session_id, owner_user_id=self.owner_user_id
+        )
         if source_event is None:
             raise VNPlayTurnError(ERROR_RETRY_LAST_TURN_NOT_FAILED)
         input_payload = _retry_input_payload_from_event(source_event)
@@ -885,7 +888,9 @@ class VNPlayService:
             session_id,
             owner_user_id=self.owner_user_id,
         )
-        events = self.repo.list_events(session_id)
+        tagged_ranges, legacy_prefix, capped = self.repo.branch_navigation_events(
+            session_id, replay_limit=VN_PLAY_BRANCH_NAV_MAX_REPLAY_EVENTS
+        )
         scene_state = self.repo.get_scene_state(
             session_id,
             owner_user_id=self.owner_user_id,
@@ -893,7 +898,9 @@ class VNPlayService:
         return build_branch_navigation(
             session=_session_payload(session),
             branches=branches,
-            events=events,
+            events=legacy_prefix,
+            tagged_ranges=tagged_ranges,
+            replay_capped=capped,
             scene_state=scene_state,
         )
 
@@ -1476,8 +1483,10 @@ class VNPlayService:
             return replayed
 
         try:
-            checkpoint = self.repo.get_checkpoint(checkpoint_id)
-            if checkpoint is None or int(checkpoint["session_id"]) != session_id:
+            checkpoint = self.repo.get_checkpoint(
+                checkpoint_id, session_id=session_id, owner_user_id=self.owner_user_id
+            )
+            if checkpoint is None:
                 raise VNPlayNotFoundError("checkpoint_not_found")
             snapshot = dict(checkpoint["scene_state_snapshot"])
             script_position = _script_position_from_snapshot(snapshot)
@@ -3982,7 +3991,7 @@ class VNPlayService:
         else:
             target_event_id = _optional_int(branch_node.get("parent_event_id"))
             parent_event = (
-                self.repo.get_event(target_event_id)
+                self.repo.get_event(target_event_id, session_id=session_id, owner_user_id=self.owner_user_id)
                 if target_event_id is not None
                 else None
             )
