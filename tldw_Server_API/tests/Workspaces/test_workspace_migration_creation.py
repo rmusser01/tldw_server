@@ -144,7 +144,8 @@ def test_matching_retry_keeps_original_workspace_and_current_receipts(db):
 @pytest.mark.parametrize("db", ["postgresql"], indirect=True)
 def test_postgres_claim_respects_raw_caller_transaction(db):
     connection = db.get_connection()
-    connection.execute("SELECT 1")
+    # A plain read would not do: a transaction that only read is not the caller's (TASK-17739).
+    connection.execute("BEGIN")
     assert connection.in_transaction
     store = db.workspace_store
     _, created = store.upsert_workspace_migration_session(_session_payload())
