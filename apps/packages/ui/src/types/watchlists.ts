@@ -677,6 +677,8 @@ export interface ScrapedItemSmartCounts {
   unread: number
   reviewed: number
   queued: number
+  /** Part of `all` per source id; sources without matching items are left out. Older servers omit it. */
+  by_source?: Record<string, number>
 }
 
 export interface ScrapedItemUpdate {

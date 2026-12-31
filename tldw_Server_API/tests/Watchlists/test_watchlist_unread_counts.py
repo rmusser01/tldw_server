@@ -118,7 +118,35 @@ def check_each_watchlist_lists_the_article(feed):
     assert seen.status == "duplicate"  # nosec B101 - pytest assertion
 
 
-CHECKS = [check_repeats, check_read_state_survives, check_each_watchlist_lists_the_article]
+def check_each_feed_has_its_own_count(feed):
+    feed.run(("story", "ingested"), ("other", "ingested"))
+    feed.run(("story", "duplicate"))
+    first = feed.source
+    feed.source = feed.db.create_source(
+        name="Second feed",
+        url="https://example.test/second",
+        source_type="rss",
+        active=True,
+        settings_json=None,
+        tags=[],
+        group_ids=[],
+        watchlist_id=feed.lists[0],
+    )
+    feed.run(("story", "ingested"))
+
+    counts = feed.db.get_item_smart_counts(watchlist_id=feed.lists[0])
+    assert counts["by_source"] == {first.id: 2, feed.source.id: 1}  # nosec B101 - pytest assertion
+    assert counts["all"] == 3  # nosec B101 - pytest assertion
+    for source_id, count in counts["by_source"].items():
+        assert feed.db.list_items(watchlist_id=feed.lists[0], source_id=source_id)[1] == count  # nosec B101 - pytest assertion
+
+
+CHECKS = [
+    check_repeats,
+    check_read_state_survives,
+    check_each_watchlist_lists_the_article,
+    check_each_feed_has_its_own_count,
+]
 
 
 @pytest.fixture

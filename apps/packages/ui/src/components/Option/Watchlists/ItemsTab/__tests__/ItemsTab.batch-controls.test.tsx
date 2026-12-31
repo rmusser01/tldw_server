@@ -1803,6 +1803,71 @@ describe("ItemsTab batch throughput controls", () => {
     )
   })
 
+  it("shows each feed's own count and keeps the All Feeds total when a feed is selected", async () => {
+    const source = (id: number, name: string) => ({
+      id,
+      name,
+      url: `https://example.com/${id}.xml`,
+      source_type: "rss",
+      active: true,
+      tags: [],
+      group_ids: [5],
+      created_at: "2026-02-18T07:00:00Z",
+      updated_at: "2026-02-18T07:00:00Z",
+      status: "healthy"
+    })
+    serviceMocks.fetchWatchlistSources.mockResolvedValue({
+      items: [source(1, "Al-Jazeera RSS"), source(2, "Al-Jazeera"), source(3, "Quiet feed")],
+      total: 3,
+      page: 1,
+      size: 200,
+      has_more: false
+    })
+    const perFeed: Record<string, number> = { "1": 52, "2": 1 }
+    serviceMocks.fetchScrapedItemSmartCounts.mockImplementation(
+      async (params?: Record<string, unknown>) => {
+        const id = params?.source_id as number | undefined
+        const all = id == null ? 53 : (perFeed[id] ?? 0)
+        return {
+          all,
+          today: 0,
+          today_unread: 0,
+          unread: all,
+          reviewed: 0,
+          queued: 0,
+          by_source: id == null ? perFeed : { [id]: all }
+        }
+      }
+    )
+    const expectFeedCounts = () => {
+      expect(screen.getByTestId("watchlists-items-source-row-all")).toHaveTextContent(/53$/)
+      expect(screen.getByTestId("watchlists-items-source-count-1")).toHaveTextContent(/^52$/)
+      expect(screen.getByTestId("watchlists-items-source-count-2")).toHaveTextContent(/^1$/)
+      expect(screen.getByTestId("watchlists-items-source-count-3")).toHaveTextContent(/^0$/)
+    }
+
+    render(<ItemsTab />)
+    await screen.findByTestId("watchlists-items-source-row-2")
+    await waitFor(expectFeedCounts)
+
+    fireEvent.click(screen.getByTestId("watchlists-items-source-row-2"))
+    // Smart Feeds follow the selected feed; the feed list keeps every feed's number.
+    await waitFor(() =>
+      expect(screen.getByTestId("watchlists-items-smart-feed-all")).toHaveTextContent(/1$/)
+    )
+    expect(screen.getByTestId("watchlists-items-smart-feed-all")).not.toHaveTextContent("53")
+    expectFeedCounts()
+  })
+
+  it("leaves feed badges out when the server does not report per-feed counts", async () => {
+    render(<ItemsTab />)
+    await screen.findByTestId("watchlists-items-source-row-1")
+    await waitFor(() =>
+      expect(screen.getByTestId("watchlists-items-source-row-all")).toHaveTextContent(/3$/)
+    )
+    expect(screen.queryByTestId("watchlists-items-source-count-1")).not.toBeInTheDocument()
+  })
+
   it("checks feeds across watchlist, single feed, >20 confirm, and 0-active info branches", async () => {
     serviceMocks.checkWatchlistSourcesNow.mockResolvedValueOnce({
       items: [{ source_id: 1, status: "ok" }],

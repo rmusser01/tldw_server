@@ -708,10 +708,10 @@ export const ItemsTab: React.FC = () => {
     q: effectiveSearchQuery || undefined,
     queue_run_id: queueRunFilter ?? undefined
   }
-  const smartCountsQuery = useWatchlistsQuery("items-counts", countParams, async ({ signal }) => {
+  const loadCounts = async (params: typeof countParams, signal: AbortSignal) => {
     const [counts, alertCounts] = await Promise.all([
-      fetchScrapedItemSmartCounts(countParams, signal),
-      fetchScrapedItemSmartCounts({ ...countParams, has_alert: true }, signal)
+      fetchScrapedItemSmartCounts(params, signal),
+      fetchScrapedItemSmartCounts({ ...params, has_alert: true }, signal)
     ])
     return {
       all: Number(counts.all || 0),
@@ -720,14 +720,25 @@ export const ItemsTab: React.FC = () => {
       unread: Number(counts.unread || 0),
       reviewed: Number(counts.reviewed || 0),
       queued: Number(counts.queued || 0),
-      alertMatches: Number(alertCounts.all || 0)
+      alertMatches: Number(alertCounts.all || 0),
+      bySource: counts.by_source
     }
-  }, { refetchInterval: ITEMS_POLL_INTERVAL_MS })
+  }
+  const smartCountsQuery = useWatchlistsQuery("items-counts", countParams, ({ signal }) => loadCounts(countParams, signal), {
+    refetchInterval: ITEMS_POLL_INTERVAL_MS
+  })
+  // The feed list counts every feed in the group, whichever one is selected.
+  // With none selected this is the same query as above, so it costs no extra request.
+  const feedCountParams = { ...countParams, source_id: undefined, group_id: selectedGroupId ?? undefined }
+  const feedCountsQuery = useWatchlistsQuery("items-counts", feedCountParams, ({ signal }) => loadCounts(feedCountParams, signal), {
+    refetchInterval: ITEMS_POLL_INTERVAL_MS
+  })
   // Backend /items/smart-counts already excludes filtered and repeated duplicate rows from unread/todayUnread.
   const smartCounts = smartCountsQuery.data ?? EMPTY_SMART_COUNTS
   const { refetch: reloadSources } = sourcesQuery
   const { refetch: reloadItems } = itemsQuery
   const { isStale: smartCountsStale, refetch: reloadSmartCounts } = smartCountsQuery
+  const { isStale: feedCountsStale, refetch: reloadFeedCounts } = feedCountsQuery
 
   const savedViewsQuery = useWatchlistsQuery(
     "saved-views",
@@ -985,7 +996,9 @@ export const ItemsTab: React.FC = () => {
       if (isError && data) message.error(t("watchlists:items.fetchError", "Failed to load updates"))
     })
     if (smartCountsStale) void reloadSmartCounts()
-  }, [reloadItems, reloadSmartCounts, reloadSources, smartCountsStale, t])
+    // Joins the request above when no feed is selected, since both are then one query.
+    if (feedCountsStale) void reloadFeedCounts({ cancelRefetch: false })
+  }, [feedCountsStale, reloadFeedCounts, reloadItems, reloadSmartCounts, reloadSources, smartCountsStale, t])
 
   useEffect(() => {
     if (!sourcesQuery.error) return
@@ -3340,7 +3353,8 @@ export const ItemsTab: React.FC = () => {
             onExpandSources={expandVisibleSourcesIfNeeded}
             selectedSourceId={selectedSourceId}
             onSourceSelect={handleSourceSelect}
-            allFeedsCount={smartCounts.all}
+            allFeedsCount={feedCountsQuery.data?.all ?? 0}
+            feedCounts={feedCountsQuery.data?.bySource}
             sourcesLoading={sourcesLoading}
             orderedSourcesCount={orderedSources.length}
             visibleSources={visibleSources}
