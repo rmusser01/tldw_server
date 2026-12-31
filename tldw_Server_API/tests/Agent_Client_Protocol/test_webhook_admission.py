@@ -237,3 +237,103 @@ def test_invalid_webhook_limits_retain_the_default(monkeypatch, value):
 
     monkeypatch.setenv("ACP_WEBHOOK_MAX_PER_MINUTE", value)
     assert webhook_max_per_minute() == 60
+
+
+def _create_ephemeral_github_trigger(mgr):
+    import hashlib
+    import hmac
+
+    secret = secrets.token_hex()
+    trigger_id = mgr.create_trigger(
+        name="ephemeral",
+        source_type="github",
+        owner_user_id=42,
+        secret=secret,
+    )
+    body = b'{"action":"opened"}'
+    sig = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    return trigger_id, body, sig
+
+
+@pytest.mark.asyncio
+async def test_webhook_blank_delivery_header_and_concurrent_trigger_delete(trigger_store, monkeypatch):
+    mgr = acp_triggers._get_trigger_manager()
+    trigger_id, body, sig = _create_ephemeral_github_trigger(mgr)
+
+    # Whitespace-only X-GitHub-Delivery falls back to signature hash instead of collapsing blank IDs
+    h_blank = mgr._delivery_hash("github", {"x-github-delivery": "   ", "x-hub-signature-256": sig})
+    h_missing = mgr._delivery_hash("github", {"x-hub-signature-256": sig})
+    assert h_blank == h_missing
+
+    # Concurrent trigger delete before claim_webhook_delivery yields trigger_not_found (no IntegrityError 500)
+    with closing(ACPSessionsDB(str(trigger_store))) as db:
+        assert db.claim_webhook_delivery("deleted-trigger", h_missing, max_per_minute=5).status == "missing"
+
+    monkeypatch.setenv("ACP_WEBHOOK_MAX_PER_MINUTE", "10")
+    real_claim = mgr._db.claim_webhook_delivery
+    monkeypatch.setattr(
+        mgr._db,
+        "claim_webhook_delivery",
+        lambda tid, dhash, **kw: real_claim("deleted-trigger", dhash, **kw),
+    )
+    res_missing = await mgr.handle_webhook(
+        trigger_id,
+        body,
+        {"X-Hub-Signature-256": sig, "X-GitHub-Delivery": "deliv-missing"},
+    )
+    assert res_missing == {"error": "trigger_not_found", "status": "rejected"}
+
+
+@pytest.mark.asyncio
+async def test_webhook_locked_claim_returns_submission_pending(trigger_store, monkeypatch):
+    mgr = acp_triggers._get_trigger_manager()
+    trigger_id, body, sig = _create_ephemeral_github_trigger(mgr)
+    monkeypatch.setenv("ACP_WEBHOOK_MAX_PER_MINUTE", "10")
+
+    def locked_claim(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(mgr._db, "claim_webhook_delivery", locked_claim)
+    res_claim_locked = await mgr.handle_webhook(
+        trigger_id,
+        body,
+        {"X-Hub-Signature-256": sig, "X-GitHub-Delivery": "deliv-claim-locked"},
+    )
+    assert res_claim_locked == {"error": "submission_pending", "status": "error"}
+
+
+@pytest.mark.asyncio
+async def test_webhook_locked_finish_preserves_failed_and_pending_outcomes(trigger_store, monkeypatch):
+    mgr = acp_triggers._get_trigger_manager()
+    trigger_id, body, sig = _create_ephemeral_github_trigger(mgr)
+    monkeypatch.setenv("ACP_WEBHOOK_MAX_PER_MINUTE", "10")
+
+    submit_outcome: list[str] = ["fail"]
+
+    async def scripted_submit(*args, **kwargs):
+        if submit_outcome[0] == "fail":
+            raise RuntimeError("scheduler down")
+        return "task-ok"
+
+    def locked_finish(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(mgr, "_submit_acp_run", scripted_submit)
+    monkeypatch.setattr(mgr._db, "finish_webhook_delivery", locked_finish)
+
+    # finish_webhook_delivery sqlite3.OperationalError in finally must not mask submission_failed
+    res_fail = await mgr.handle_webhook(
+        trigger_id,
+        body,
+        {"X-Hub-Signature-256": sig, "X-GitHub-Delivery": "deliv-1"},
+    )
+    assert res_fail == {"error": "submission_failed", "status": "error"}
+
+    # On successful submission, locked finish returns submission_pending (HTTP 503) rather than 500
+    submit_outcome[0] = "ok"
+    res_pending = await mgr.handle_webhook(
+        trigger_id,
+        body,
+        {"X-Hub-Signature-256": sig, "X-GitHub-Delivery": "deliv-2"},
+    )
+    assert res_pending == {"error": "submission_pending", "status": "error"}

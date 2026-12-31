@@ -163,6 +163,28 @@ async def test_cancelled_disconnect_finishes_cleanup_before_reconnect(tmp_path):
         await backend.disconnect()
 
 
+async def test_repeatedly_cancelled_disconnect_still_drains_and_closes_before_reconnect(tmp_path):
+    backend = make_backend(tmp_path, 2)
+    await backend.connect()
+    try:
+        async with backend._get_read_connection() as reader:
+            closing = asyncio.create_task(backend.disconnect())
+            await asyncio.sleep(0)
+            closing.cancel()
+            await asyncio.sleep(0)
+            closing.cancel()
+            await asyncio.sleep(0)
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(closing, 2)
+        assert not backend.get_status()["connected"]
+        with pytest.raises(ValueError):
+            await reader.execute("SELECT 1")
+        await backend.connect()
+        assert len(backend._read_pool) == 2
+    finally:
+        await backend.disconnect()
+
+
 async def test_cancelled_woken_reader_forwards_wakeup_to_next_queued_reader(tmp_path):
     backend = make_backend(tmp_path, 1)
     await backend.connect()
