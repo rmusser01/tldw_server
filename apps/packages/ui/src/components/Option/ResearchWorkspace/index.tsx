@@ -77,7 +77,7 @@ import { trackResearchWorkspaceTelemetry } from "@/utils/research-workspace-tele
 import { WorkspaceHeader } from "./WorkspaceHeader"
 import { WorkspaceBanner } from "./WorkspaceBanner"
 import { WorkspaceStatusBar } from "./WorkspaceStatusBar"
-import { ChatPane } from "./ChatPane"
+import { ChatPane, type WorkspaceDiscussArtifactDetail } from "./ChatPane"
 import { WorkspaceShortcutsModal } from "./WorkspaceShortcutsModal"
 import {
   TransferSourcesModal,
@@ -890,7 +890,7 @@ const ResearchWorkspaceSkeleton: React.FC<{ isMobile: boolean }> = ({
   return (
     <div
       data-testid="research-workspace-skeleton"
-      className="flex h-full flex-col bg-bg px-3 py-3"
+      className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col bg-bg px-3 py-3"
     >
       <div className="border-b border-border pb-3">
         <Skeleton.Input active={animateSkeleton} size="small" className="w-[220px] max-w-full" />
@@ -1011,7 +1011,7 @@ class ResearchWorkspaceErrorBoundary extends React.Component<
       : null
 
     return (
-      <div className="flex h-full items-center justify-center p-6">
+      <div className="flex h-full min-h-0 w-full min-w-0 flex-1 items-center justify-center p-6">
         <div className="w-full max-w-md rounded-lg border border-border bg-surface p-5 text-center shadow-card">
           <h2 className="text-base font-semibold text-text">
             Something went wrong
@@ -1278,6 +1278,11 @@ const ResearchWorkspaceBody: React.FC = () => {
   const workspaceName = useWorkspaceStore((s) => s.workspaceName) || ""
   const serverWorkspace = useWorkspaceStore((s) => s.serverWorkspace)
   const workspaceScopeKey = serverWorkspace?.scopeKey
+  const [discussion, setDiscussion] = React.useState<{
+    workspaceId: typeof workspaceId
+    scopeKey: typeof workspaceScopeKey
+    detail: WorkspaceDiscussArtifactDetail
+  } | null>(null)
   const activeCitationPreviewRequest =
     citationPreviewRequest &&
     citationPreviewRequest.workspaceId === workspaceId &&
@@ -1286,6 +1291,7 @@ const ResearchWorkspaceBody: React.FC = () => {
       : null
   React.useLayoutEffect(() => {
     setCitationPreviewRequest(null)
+    setDiscussion(null)
   }, [workspaceId, workspaceScopeKey])
   const studyMaterialsPolicy = useWorkspaceStore((s) => s.studyMaterialsPolicy)
   const activeDeepResearchReturnContext =
@@ -2730,6 +2736,19 @@ const ResearchWorkspaceBody: React.FC = () => {
   )
 
   React.useEffect(() => {
+    // Studio may be the first mobile tab, before Chat has mounted.
+    const discuss = (event: Event) => {
+      const { detail } = event as CustomEvent<WorkspaceDiscussArtifactDetail>
+      if (!detail || typeof detail.content !== "string" || !detail.content.trim() ||
+        typeof detail.artifactType !== "string" || typeof detail.title !== "string") return
+      setDiscussion({ workspaceId, scopeKey: workspaceScopeKey, detail })
+      focusWorkspacePane("chat")
+    }
+    window.addEventListener("research-workspace:discuss-artifact", discuss)
+    return () => window.removeEventListener("research-workspace:discuss-artifact", discuss)
+  }, [focusWorkspacePane, workspaceId, workspaceScopeKey])
+
+  React.useEffect(() => {
     if (initialRouteTabAppliedRef.current) return
     initialRouteTabAppliedRef.current = true
 
@@ -3844,7 +3863,9 @@ const ResearchWorkspaceBody: React.FC = () => {
       ),
       children: (
         <ChatPane
-          onRequestChat={() => focusWorkspacePane("chat")}
+          discussion={discussion && discussion.workspaceId === workspaceId && discussion.scopeKey === workspaceScopeKey
+            ? discussion.detail : null}
+          onDiscussionConsumed={() => setDiscussion(null)}
           provenanceEnabled={provenanceEnabled}
           statusGuardrailsEnabled={statusGuardrailsEnabled}
           contentWidthMode={isMobile ? "full" : desktopChatContentWidthMode}
@@ -4329,7 +4350,10 @@ const ResearchWorkspaceBody: React.FC = () => {
   const activeMobileTabIndex = Math.max(0, mobileTabOrder.indexOf(activeTab))
 
   return (
-    <div className="relative flex h-full min-h-0 flex-col overflow-hidden bg-[radial-gradient(circle_at_top_left,var(--surface-2),var(--bg)_45%)] text-text">
+    <div
+      data-testid="research-workspace-root"
+      className="relative flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden bg-[radial-gradient(circle_at_top_left,var(--surface-2),var(--bg)_45%)] text-text"
+    >
       {messageContextHolder}
       <WebArticleCaptureModal capture={webCapture} />
       <a

@@ -529,7 +529,8 @@ class TTSAdapter(ABC):
             await register_result
         rm_ref = self._weak_identity_token(resource_manager)
         if rm_ref is None:
-            rm_ref = lambda: resource_manager  # noqa: E731
+            def rm_ref():
+                return resource_manager
         self._managed_model_registrations[(provider, model_key)] = (
             rm_ref,
             self._weak_identity_token(model_instance),

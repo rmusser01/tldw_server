@@ -280,21 +280,21 @@ def test_mcp_accepts_exact_encoded_result_boundary(export_db, monkeypatch):
 def test_download_releases_snapshot_before_send_and_always_closes_spool(export_db, monkeypatch, disconnect):
     from starlette.requests import ClientDisconnect
 
-    from tldw_Server_API.app.api.v1.endpoints import flashcards
+    import tempfile
     from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import current_operation_holds_connection
 
     _seed(export_db, 2)
     with export_db.transaction() as conn:
         conn.execute("UPDATE flashcards SET back = ? WHERE front = 'Card1'", ("x" * 1_100_000,))
     files = []
-    spool = flashcards.SpooledTemporaryFile
+    spool = tempfile.SpooledTemporaryFile
 
     def track_file(*args, **kwargs):
         output = spool(*args, **kwargs)
         files.append(output)
         return output
 
-    monkeypatch.setattr(flashcards, "SpooledTemporaryFile", track_file)
+    monkeypatch.setattr(tempfile, "SpooledTemporaryFile", track_file)
 
     app = FastAPI()
     app.add_middleware(ChaChaOperationMiddleware)

@@ -47,7 +47,10 @@ class RagSecurityAuditStore:
             conn.execute("""CREATE TABLE IF NOT EXISTS rag_audit_maintenance (
                 singleton INTEGER PRIMARY KEY CHECK(singleton=1), last_checked REAL NOT NULL, archived INTEGER NOT NULL)""")
             conn.execute("INSERT OR IGNORE INTO rag_audit_maintenance VALUES (1, ?, 0)", (time.time(),))
-        return conn.execute("SELECT last_checked, archived FROM rag_audit_maintenance WHERE singleton=1").fetchone()
+        checked, archived = conn.execute(
+            "SELECT last_checked, archived FROM rag_audit_maintenance WHERE singleton=1"
+        ).fetchone()
+        return checked, bool(archived)
 
     def append(self, rows: Iterable[dict[str, Any]]) -> None:
         """Commit a page atomically, streaming the bindings into SQLite."""

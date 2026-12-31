@@ -3,6 +3,7 @@
 import io
 import json
 import math
+import struct
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -281,7 +282,7 @@ def _propose_framing(
                     )
                     else 0
                 )
-                for rgba in thumb.getdata()
+                for rgba in struct.iter_unpack("4B", thumb.tobytes())
             ]
         )
         if detected := mask.getbbox():
@@ -314,12 +315,18 @@ def propose_visual_controls(samples: Sequence[Image.Image]) -> dict[str, Any]:
             for x in range(24):
                 if 0 < x < 23 and 0 < y < 23:
                     continue
-                red, green, blue, alpha = rgba.getpixel((x, y))
+                pixel = rgba.getpixel((x, y))
+                if not isinstance(pixel, tuple):
+                    raise VisualMediaError("invalid_rgba_pixel")
+                red, green, blue, alpha = pixel
                 total += 1
                 if alpha < 16:
                     transparent += 1
                     continue
-                hue, saturation, value = hsv.getpixel((x, y))
+                hsv_pixel = hsv.getpixel((x, y))
+                if not isinstance(hsv_pixel, tuple):
+                    raise VisualMediaError("invalid_hsv_pixel")
+                hue, saturation, value = hsv_pixel
                 key = (hue // 16, saturation // 64, value // 64)
                 buckets[key] += 1
                 summed = rgb_totals.setdefault(key, [0, 0, 0])
@@ -397,7 +404,11 @@ def validate_persona_video_output(
         _sample_image(path, info, time, cancelled=cancelled).getchannel("A").getextrema()
         for time in _timestamps(info, 3)
     )
-    extrema = list(sampled)
+    extrema: list[tuple[int, int]] = []
+    for low, high in sampled:
+        if not isinstance(low, int) or not isinstance(high, int):
+            raise VisualMediaError("invalid_decoded_video_alpha")
+        extrema.append((low, high))
     if not any(low < 16 and high >= 32 for low, high in extrema) or any(low == 255 for low, _ in extrema):
         raise VisualMediaError("invalid_decoded_video_alpha")
     return info

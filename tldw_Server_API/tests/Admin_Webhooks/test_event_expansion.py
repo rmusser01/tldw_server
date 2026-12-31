@@ -50,8 +50,8 @@ from tldw_Server_API.app.core.DB_Management.admin_webhooks_repository import (
     RuntimeHeartbeatWrite,
     StoredWebhookDelivery,
     StoredWebhookEvent,
-    TestAttemptCompletion,
-    TestAttemptReservation,
+    TestAttemptCompletion as _TestAttemptCompletion,
+    TestAttemptReservation as _TestAttemptReservation,
     WebhookRepositoryError,
     _attempt_from_row,
     _heartbeat_from_row,
@@ -307,8 +307,8 @@ def test_repository_record_contracts_are_closed_and_validate_invariants() -> Non
             PendingJobsDisposition,
             RuntimeHeartbeatWrite,
             RetentionBatchResult,
-            TestAttemptCompletion,
-            TestAttemptReservation,
+            _TestAttemptCompletion,
+            _TestAttemptReservation,
         )
     )
 
@@ -337,7 +337,7 @@ def test_redelivery_replay_metadata_has_one_typed_canonical_coordinate() -> None
 
 @pytest.mark.unit
 def test_test_attempt_completion_allows_only_terminal_no_jobs_shapes() -> None:
-    succeeded = TestAttemptCompletion(
+    succeeded = _TestAttemptCompletion(
         attempt_state=AttemptState.SUCCEEDED,
         delivery_state=DeliveryState.SUCCEEDED,
         status_code=204,
@@ -345,7 +345,7 @@ def test_test_attempt_completion_allows_only_terminal_no_jobs_shapes() -> None:
         reason_code=None,
         finished_at=NOW,
     )
-    interrupted = TestAttemptCompletion(
+    interrupted = _TestAttemptCompletion(
         attempt_state=AttemptState.OUTCOME_UNKNOWN,
         delivery_state=DeliveryState.DEAD,
         status_code=None,
@@ -356,7 +356,7 @@ def test_test_attempt_completion_allows_only_terminal_no_jobs_shapes() -> None:
     assert succeeded.delivery_state is DeliveryState.SUCCEEDED
     assert interrupted.attempt_state is AttemptState.OUTCOME_UNKNOWN
     with pytest.raises(ValueError, match="test completion"):
-        TestAttemptCompletion(
+        _TestAttemptCompletion(
             attempt_state=AttemptState.RETRYABLE,
             delivery_state=DeliveryState.RETRY_WAIT,
             status_code=503,
@@ -1596,7 +1596,7 @@ async def exercise_task9_test_attempt_contract(
         token,
         reservation,
     ) = await start("task9-success", NOW)
-    assert isinstance(reservation, TestAttemptReservation)
+    assert isinstance(reservation, _TestAttemptReservation)
     assert reservation.start_owner is True
     assert reservation.snapshot.delivery.delivery.state is DeliveryState.PROCESSING
     assert reservation.snapshot.delivery.delivery.kind is DeliveryKind.TEST
@@ -1658,7 +1658,7 @@ async def exercise_task9_test_attempt_contract(
                 expires_at=NOW + timedelta(hours=72),
             )
 
-    success = TestAttemptCompletion(
+    success = _TestAttemptCompletion(
         attempt_state=AttemptState.SUCCEEDED,
         delivery_state=DeliveryState.SUCCEEDED,
         status_code=204,

@@ -1,4 +1,4 @@
-import { App, message as staticMessage } from "antd"
+import * as antd from "antd"
 import type { ArgsProps, MessageInstance, MessageType, NoticeType, TypeOpen } from "antd/es/message/interface"
 import { useMemo, type ReactNode } from "react"
 import { useAnnounce } from "./useAnnounce"
@@ -56,15 +56,39 @@ export const useAnnouncingMessage = (base: MessageInstance): AnnouncingMessageIn
   }, [announce, base])
 }
 
+const resolveAntdApp = (): typeof antd.App | undefined => {
+  try {
+    return Object.prototype.hasOwnProperty.call(antd, "App") ? antd.App : undefined
+  } catch {
+    return undefined
+  }
+}
+
+const resolveStaticMessage = (): MessageInstance => {
+  try {
+    return Object.prototype.hasOwnProperty.call(antd, "message")
+      ? antd.message
+      : ({} as MessageInstance)
+  } catch {
+    return {} as MessageInstance
+  }
+}
+
+const antdApp = resolveAntdApp()
+const useAntdAppSafe: () => Partial<ReturnType<typeof antd.App.useApp>> =
+  typeof antdApp?.useApp === "function"
+    ? antdApp.useApp
+    : () => ({})
+
 export const useAntdMessage = (): AnnouncingMessageInstance => {
-  const app = App.useApp()
+  const app = useAntdAppSafe()
   const appMessage = app?.message as Partial<MessageInstance> | undefined
   const base = (
     appMessage &&
     typeof appMessage.open === "function" &&
     typeof appMessage.success === "function" &&
     typeof appMessage.error === "function"
-  ) ? appMessage as MessageInstance : staticMessage
+  ) ? appMessage as MessageInstance : resolveStaticMessage()
 
   return useAnnouncingMessage(base)
 }

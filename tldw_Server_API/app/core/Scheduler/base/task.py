@@ -69,7 +69,7 @@ class Task:
     metadata: dict[str, Any] = field(default_factory=dict)
 
     # Metadata
-    created_at: datetime = field(default_factory=datetime.utcnow)
+    created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc).replace(tzinfo=None))
     updated_at: Optional[datetime] = None
     queued_at: Optional[datetime] = None
     started_at: Optional[datetime] = None

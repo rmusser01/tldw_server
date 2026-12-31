@@ -146,7 +146,10 @@ def _read_key(obj: dict[str, Any], passphrase: str) -> bytes | None:
         return None
     if params not in (_SCRYPT_PARAMS, {**_SCRYPT_PARAMS, "n": 2**12}):
         return None
-    salt = base64.b64decode(obj.get("salt") or "", validate=True)
+    raw_salt = obj.get("salt")
+    if not isinstance(raw_salt, str) or not raw_salt:
+        return None
+    salt = base64.b64decode(raw_salt, validate=True)
     if not 8 <= len(salt) <= 64:
         return None
     return hashlib.scrypt(passphrase.encode("utf-8"), salt=salt, **params)
@@ -166,9 +169,18 @@ def decrypt_payload_if_present(enc_json: str | None) -> dict[str, Any] | None:
         if not isinstance(obj, dict):
             return None
         raw: bytes | None
-        if obj.get("alg") == "none" and obj.get("b64") and "kdf" not in obj:
-            raw = base64.b64decode(obj["b64"], validate=True)
-        elif obj.get("alg") == "AESGCM" and obj.get("ct") and obj.get("nonce"):
+        b64_val = obj.get("b64")
+        ct_val = obj.get("ct")
+        nonce_val = obj.get("nonce")
+        if obj.get("alg") == "none" and isinstance(b64_val, str) and b64_val and "kdf" not in obj:
+            raw = base64.b64decode(b64_val, validate=True)
+        elif (
+            obj.get("alg") == "AESGCM"
+            and isinstance(ct_val, str)
+            and ct_val
+            and isinstance(nonce_val, str)
+            and nonce_val
+        ):
             key = _read_key(obj, key_str)
             if key is None:
                 return None

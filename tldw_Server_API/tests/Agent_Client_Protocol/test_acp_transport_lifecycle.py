@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 from types import SimpleNamespace
 
 import pytest
 
+from tldw_Server_API.app.core.Agent_Client_Protocol import sandbox_runner_client, stdio_client
 from tldw_Server_API.app.core.Agent_Client_Protocol.config import ACPRunnerConfig, ACPSandboxConfig
 from tldw_Server_API.app.core.Agent_Client_Protocol.runner_client import ACPRunnerClient
 from tldw_Server_API.app.core.Agent_Client_Protocol.sandbox_runner_client import ACPSandboxRunnerManager
@@ -17,10 +19,13 @@ from tldw_Server_API.app.core.Agent_Client_Protocol.stream_client import ACPStre
 class Peer:
     """Supply stdout bytes and control write completion independently of replies."""
 
+    client: ACPStdioClient | ACPStreamClient
+
     def __init__(self):
         self.frames = asyncio.Queue()
         self.incoming = asyncio.Queue()
         self.stdout = asyncio.StreamReader()
+        self.stderr = asyncio.StreamReader()
         self.release_write = asyncio.Event()
         self.release_write.set()
         self.break_write = False
@@ -64,7 +69,7 @@ async def peer(request, monkeypatch):
                 proc.returncode = 0
 
             peer.stdout = asyncio.StreamReader()
-            proc = SimpleNamespace(stdin=peer, stdout=peer.stdout, stderr=None, returncode=None,
+            proc = SimpleNamespace(stdin=peer, stdout=peer.stdout, stderr=peer.stderr, returncode=None,
                                    terminate=terminate, wait=wait)
             return proc
 
@@ -83,6 +88,84 @@ async def peer(request, monkeypatch):
         if peer.reader is not None:
             peer.reader.cancel()
             await asyncio.gather(peer.reader, return_exceptions=True)
+
+
+@pytest.mark.parametrize("debug_enabled", [True, False])
+async def test_stderr_metadata_only_and_rpc_continues(
+    peer: Peer, monkeypatch: pytest.MonkeyPatch, debug_enabled: bool
+) -> None:
+    """No diagnostic content may reach the logger, even before level filtering."""
+    marker = "synthetic-private-α"
+    encoded = base64.b64encode(marker.encode()).decode()
+    messages: list[str] = []
+    log_inputs: list[str] = []
+    conversions: list[str] = []
+
+    class FrameData(str):
+        """Track conversion of sandbox payloads even when debug is disabled."""
+
+        def encode(self, encoding: str = "utf-8", errors: str = "strict") -> bytes:
+            conversions.append("encode")
+            return super().encode(encoding, errors)
+
+        def __repr__(self) -> str:
+            conversions.append("repr")
+            return super().__repr__()
+
+        def __format__(self, spec: str) -> str:
+            conversions.append("format")
+            return super().__format__(spec)
+
+    def debug(template: str, *args: object) -> None:
+        log_inputs.extend(map(str, (template, *args)))
+        if debug_enabled:
+            messages.append(template.format(*args))
+
+    client = peer.client
+    module = stdio_client if isinstance(client, ACPStdioClient) else sandbox_runner_client
+    monkeypatch.setattr(module, "logger", SimpleNamespace(debug=debug))
+    async with asyncio.timeout(2):
+        call = asyncio.create_task(client.call("agent/list"))
+        request = await peer.frames.get()
+        if isinstance(client, ACPStdioClient):
+            lengths = [len(marker.encode()) + 1]
+            peer.stderr.feed_data(marker.encode() + b"\n")
+            peer.stderr.feed_eof()
+            assert client._stderr_task is not None
+            await client._stderr_task
+        else:
+            lengths = [len(marker), len(encoded)]
+            for _ in range(64):
+                peer.incoming.put_nowait({"type": "stderr", "encoding": "utf8", "data": FrameData(marker)})
+                peer.incoming.put_nowait({"type": "stderr", "encoding": "base64", "data": FrameData(encoded)})
+        await peer.send({"id": request["id"], "result": {"ok": True}})
+        assert (await call).result == {"ok": True}
+        failed = asyncio.create_task(client.call("unknown"))
+        request = await peer.frames.get()
+        await peer.send({"id": request["id"], "error": {"code": -32601, "message": "unknown method"}})
+        with pytest.raises(ACPResponseError) as exc:
+            await failed
+        assert exc.value.code == -32601
+    assert all("synthetic-private" not in value and encoded not in value for value in log_inputs)
+    assert not conversions
+    if debug_enabled:
+        for length in lengths:
+            assert any("stderr" in message and str(length) in message for message in messages)
+
+
+@pytest.mark.parametrize("peer", ["stdio"], indirect=True)
+async def test_oversized_stderr_drains_and_resumes_at_next_complete_line(peer: Peer) -> None:
+    """An oversized line must not kill the reader or deliver a partial tail."""
+    lines: list[str] = []
+    assert isinstance(peer.client, ACPStdioClient) and peer.client._stderr_task is not None
+    peer.client.set_stderr_handler(lines.append)
+    peer.stderr.feed_data(b"x" * 300_000)
+    await asyncio.sleep(0)
+    peer.stderr.feed_data(b"tail\r\nnext\nfinal")
+    peer.stderr.feed_eof()
+    await asyncio.wait_for(peer.client._stderr_task, timeout=2)
+    assert peer.stderr.at_eof()
+    assert lines == ["next", "final"]
 
 
 async def test_deadline_includes_waiting_for_write(peer):

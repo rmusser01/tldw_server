@@ -133,9 +133,10 @@ class TestGetNoteTagEdges:
 
 
 class TestGraphSeedLookups:
-    def test_get_note_ids_by_tag_for_graph_finds_older_match_with_limit(self, db):
+    def test_get_note_ids_by_tag_for_graph_finds_older_match_with_limit(self, db, monkeypatch):
         for index in range(5):
             _make_note(db, title=f"Recent {index}")
+        monkeypatch.setattr(db.ctx, "utc_now_iso", lambda: "2000-01-01T00:00:00.000Z")
         matching = _make_note(db, title="Older tagged")
         kw_id = db.add_keyword("deep-tag")
         db.link_note_to_keyword(matching, kw_id)

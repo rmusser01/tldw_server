@@ -4,6 +4,7 @@ session cap (eviction order, bounded blacklisting, revoke reasons) on SQLite."""
 from __future__ import annotations
 
 import uuid
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -303,7 +304,7 @@ async def test_workflows_require_online_uses_live_predicate(
 
     # No core scheduler is attached: a schedule that passes the presence gate stops at
     # "pending" (nothing to submit to); one that fails it is marked "skipped_offline".
-    await svc._run_schedule("s1", user_id=uid)  # type: ignore[attr-defined]
+    await svc._run_schedule("s1", user_id=uid)  # type: ignore[attr-defined]  # Invoke the private scheduler entry point directly to test its presence check.
 
     assert history[-1].get("last_status") == ("pending" if expect_run else "skipped_offline")
 
@@ -346,8 +347,8 @@ async def test_reading_digest_require_online_uses_live_predicate(
 
     jobs = _Jobs()
     sched = mod._ReadingDigestScheduler()
-    monkeypatch.setattr(sched, "_get_db", lambda _uid: _StubDB())
-    sched._jobs = jobs  # type: ignore[assignment]
+    monkeypatch.setattr(sched, "_get_db", lambda _uid: nullcontext(_StubDB()))
+    sched._jobs = jobs  # type: ignore[assignment]  # Capture scheduled jobs with the in-memory test recorder.
 
     await sched._run_schedule("d1", user_id=uid)
 

@@ -405,7 +405,7 @@ export const WorkspaceAgentTaskHandoffModal: React.FC<
         )
       ]}
       centered
-      maskClosable={!submitting}
+      mask={{ closable: !submitting }}
       keyboard={!submitting}
     >
       <div className="space-y-4">

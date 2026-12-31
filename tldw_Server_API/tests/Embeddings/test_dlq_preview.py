@@ -119,8 +119,8 @@ async def test_filter_precedes_kdf_and_pipelines_only_matches(queue, envelope, m
     state_batches = []
     original = queue.pipeline
 
-    def pipeline():
-        pipe = original()
+    def pipeline(*args, **kwargs):
+        pipe = original(*args, **kwargs)
         state_batches.append(pipe)
         return pipe
 
@@ -241,3 +241,40 @@ async def test_pagination_returns_each_selected_id_once(flags, size, filtered):
             break
     assert cursor is None
     assert selected == expected[::-1]
+
+
+@pytest.mark.asyncio
+async def test_bad_sidecar_type_does_not_suppress_sibling_quarantine_state(queue):
+    good_id = await queue.xadd(STREAM, {"job_id": "target"})
+    bad_id = await queue.xadd(STREAM, {"job_id": "target"})
+    await queue.hset(f"dlqstate:{STREAM}:{good_id}", mapping={"state": "quarantined"})
+    await queue.set(f"dlqstate:{STREAM}:{bad_id}", "not-a-hash")
+    page = await _list()
+    by_id = {item["entry_id"]: item["dlq_state"] for item in page["items"]}
+    assert by_id[good_id] == "quarantined"
+    assert by_id[bad_id] is None
+
+
+def test_redact_obj_preserves_none_and_finite_floats_and_handles_non_string_keys():
+    redacted = api._redact_obj(
+        {
+            "retry_count": None,
+            "failed_at": 1750000000.5,
+            "status_code": float("nan"),
+            123: "ignored",
+        }
+    )
+    assert redacted == {
+        "retry_count": None,
+        "failed_at": 1750000000.5,
+        "status_code": "***REDACTED***",
+    }
+
+
+@pytest.mark.parametrize("field", ["salt", "ct", "nonce"])
+def test_non_string_crypto_fields_rejected_before_kdf(field, envelope, monkeypatch):
+    obj = json.loads(envelope)
+    obj[field] = ["not-a-string"]
+    monkeypatch.setattr(hashlib, "scrypt", lambda *a, **kw: pytest.fail("unexpected scrypt"))
+    assert dlq_crypto.decrypt_payload_if_present(json.dumps(obj)) is None
+    assert dlq_crypto.decrypt_payload_if_present(json.dumps({"alg": "none", "b64": 12345})) is None
