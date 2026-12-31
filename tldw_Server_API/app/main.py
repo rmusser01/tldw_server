@@ -2055,8 +2055,13 @@ def _apply_runtime_cors_headers(request: Request, response: Any) -> Any:
 from tldw_Server_API.app.api.v1.utils.exception_handlers import (  # noqa: E402, I001
     admin_refusal_exception_handler as _admin_refusal_handler,
     client_disconnect_handler as _client_disconnect_handler,
+    connection_unavailable_exception_handler as _connection_unavailable_handler,
     global_unhandled_exception_handler as _global_handler,
     tts_public_http_exception_handler as _tts_public_http_handler,
+)
+from tldw_Server_API.app.api.v1.utils.http_errors import (
+    _DATABASE_ERROR_TYPES as _STORE_ERROR_TYPES,
+    no_connection_was_available as _no_connection_was_available,
 )
 from tldw_Server_API.app.core.exceptions import ChatConfigurationError, TTSPublicHTTPException
 
@@ -2141,6 +2146,25 @@ async def _admin_refusal_exception_handler(request: Request, exc: ChatConfigurat
         raise exc
     response = await _admin_refusal_handler(request, exc)
     return _apply_runtime_cors_headers(request, response)
+
+
+async def _connection_unavailable_exception_handler(request: Request, exc: Exception):
+    # Stores wrap a failed checkout in their own error, so the error types listed in http_errors come here; one with
+    # another cause goes on to the catch-all handler. So does an error on a WebSocket, which has no method and, once
+    # accepted, no HTTP response, and on a standalone Slides route, as above. Once a response has started, Starlette
+    # raises a RuntimeError from the store's error instead of calling this.
+    if (
+        request.scope["type"] != "http"
+        or is_standalone_sensitive_route(request.method, request.url.path)
+        or not _no_connection_was_available(exc)
+    ):
+        raise exc
+    response = await _connection_unavailable_handler(request, exc)
+    return _apply_runtime_cors_headers(request, response)
+
+
+for _store_error_type in _STORE_ERROR_TYPES:
+    app.add_exception_handler(_store_error_type, _connection_unavailable_exception_handler)
 
 
 @app.exception_handler(TTSPublicHTTPException)
