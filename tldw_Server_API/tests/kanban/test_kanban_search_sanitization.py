@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+from loguru import logger
 
 from tldw_Server_API.app.api.v1.endpoints.kanban import kanban_search
 
@@ -23,7 +24,7 @@ _SENSITIVE_MARKERS = (
 
 def _patch_logger(monkeypatch: pytest.MonkeyPatch) -> _LoggerStub:
     logger_stub = _LoggerStub()
-    monkeypatch.setattr(kanban_search, "logger", logger_stub, raising=True)
+    monkeypatch.setattr(logger, "warning", logger_stub.warning)
     return logger_stub
 
 

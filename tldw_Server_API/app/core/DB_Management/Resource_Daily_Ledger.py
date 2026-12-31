@@ -103,6 +103,9 @@ class ResourceDailyLedger:
                     ):
                         raise SchemaReadinessError("PostgreSQL daily ledger idempotency requires owner migration")
                 elif is_pg:
+                    # IF NOT EXISTS alone can race on catalog uniqueness during cold
+                    # starts. Serialize the entire owner migration, including indexes.
+                    await conn.execute("SELECT pg_advisory_xact_lock(hashtext('resource_daily_ledger:eval_guard'))")
                     await conn.execute(
                         """
                         CREATE TABLE IF NOT EXISTS resource_daily_ledger (
@@ -125,10 +128,8 @@ class ResourceDailyLedger:
                         "CREATE INDEX IF NOT EXISTS idx_ledger_lookup ON resource_daily_ledger (entity_scope, entity_value, category, day_utc)"
                     )
                     if not await conn.fetchval(PG_EVAL_GUARD_READY):
-                        await conn.execute("SELECT pg_advisory_xact_lock(hashtext('resource_daily_ledger:eval_guard'))")
-                        if not await conn.fetchval(PG_EVAL_GUARD_READY):
-                            await conn.execute(PG_EVAL_GUARD_FUNCTION)
-                            await conn.execute(PG_EVAL_GUARD_TRIGGER)
+                        await conn.execute(PG_EVAL_GUARD_FUNCTION)
+                        await conn.execute(PG_EVAL_GUARD_TRIGGER)
                 else:
                     await conn.execute(
                         """
@@ -312,7 +313,7 @@ class ResourceDailyLedger:
                     "DELETE FROM resource_daily_ledger WHERE day_utc=$1 AND entity_scope=$2 AND entity_value=$3 "
                     "AND category=$4 AND op_id=$5 AND units=$6 AND id=$7"
                 )
-                day = date.fromisoformat(day_utc)
+                day: date | str = date.fromisoformat(day_utc)
             else:
                 query = (
                     "DELETE FROM resource_daily_ledger WHERE day_utc=? AND entity_scope=? AND entity_value=? "

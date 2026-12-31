@@ -238,6 +238,9 @@ def capture_server_origin_mutation(
     if not server_frontend_mutation_enabled_for_policy(dataset.encryption_policy):
         raise SyncServerOriginMutationNotSupportedError(dataset, domain)
 
+    note_version = existing_note["version"] if existing_note is not None else None
+    if note_version is not None and not isinstance(note_version, int):
+        raise SyncStoreError("notes_first_link_source_changed")
     if existing_note is not None:
         from .materializers.notes import NotesMaterializer
         from .notes_first_link import capture_existing_note_head
@@ -267,7 +270,7 @@ def capture_server_origin_mutation(
             routing_metadata=routing_metadata,
             expected_product_version=expected_product_version,
             expected_base_server_cursor=expected_base_server_cursor,
-            expected_note_version=existing_note["version"] if existing_note is not None else None,
+            expected_note_version=note_version,
         )
 
     try:
@@ -1145,7 +1148,7 @@ def _chat_not_published(guarded: SyncV2Store, dataset: SyncDataset, described: A
         or "chat.conversation" not in dataset.domains
     ):
         return False
-    chat = ("chat.conversation", described.parent_id)
+    chat: tuple[SyncDomain, str] = ("chat.conversation", described.parent_id)
     return (
         guarded.get_current_head(dataset.dataset_id, *chat) is None
         and guarded.get_object_state(dataset.dataset_id, *chat) is None

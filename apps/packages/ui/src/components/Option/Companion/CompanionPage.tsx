@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom"
 import { useTranslation } from "react-i18next"
 import { ArrowLeft, RefreshCw } from "lucide-react"
 
+import { smoothScrollBehavior } from "@/utils/reduced-motion"
 import FeatureEmptyState from "@/components/Common/FeatureEmptyState"
 import { useConnectionUxState } from "@/hooks/useConnectionState"
 import { useServerCapabilities } from "@/hooks/useServerCapabilities"
@@ -353,7 +354,7 @@ export const CompanionPage = ({
           : null) ??
         document.getElementById(`companion-section-${deepLinkParams.section}`)
       if (target && typeof target.scrollIntoView === "function") {
-        target.scrollIntoView({ behavior: "smooth", block: "nearest" })
+        target.scrollIntoView({ behavior: smoothScrollBehavior(), block: "nearest" })
       }
     }
   }, [

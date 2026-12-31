@@ -38,7 +38,7 @@ def media_owner(tmp_path, request, media_app):
         user = get_single_user_instance()
     else:
         user = User(id=401, username="reader", permissions=[MEDIA_READ])
-    pool = SimpleNamespace(pool=True, fetchone=AsyncMock(return_value=None), fetchall=AsyncMock(return_value=[]))
+    pool = SimpleNamespace(pool=True, fetchall=AsyncMock(return_value=[]))
     db = MediaDatabase(db_path=str(tmp_path / "media.db"), client_id=str(user.id))
     opened = []
 
@@ -96,13 +96,15 @@ def test_media_writes_require_the_matching_permission_before_db_access(
     assert denied.status_code == 403, denied.text
     assert permission in denied.json()["detail"]
     assert not opened
+    assert pool.fetchall.await_count == 0
     assert api.list_document_versions(db, media_id, include_content=True) == before
 
     user.permissions.append(permission)
     allowed = client.request(method, url, json=payload)
     assert allowed.status_code == status, allowed.text
     assert opened == [user.id]
-    assert pool.fetchone.await_args.args[1:] == (user.id, permission)
+    assert pool.fetchall.await_args is not None
+    assert pool.fetchall.await_args.args[1:] == (user.id, permission, user.id, permission)
     if method == "PUT" and not suffix:
         assert allowed.json()["media_id"] == media_id
         versions = api.list_document_versions(db, media_id, include_content=True)

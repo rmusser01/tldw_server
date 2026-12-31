@@ -8,7 +8,12 @@ properties that make it so.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import secrets
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import pytest
 
@@ -102,3 +107,137 @@ def test_reset_forces_the_next_derivation_to_run_again() -> None:
 
     assert not crypto_utils._HMAC_KEY_CACHE
     assert derive_hmac_key_from_source(secret) == _uncached(secret)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_warm_fallback_cannot_escape_test_mode(monkeypatch):
+    settings = SimpleNamespace(AUTH_MODE="multi_user")
+    monkeypatch.setenv("TEST_MODE", "1")
+    await crypto_utils.prepare_hmac_keys(settings)
+    assert crypto_utils.derive_hmac_key_candidates(settings)
+    monkeypatch.delenv("TEST_MODE")
+    monkeypatch.delenv("TLDW_TEST_MODE", raising=False)
+    monkeypatch.delenv("TLDW_ALLOW_TEST_FALLBACK_KEYS", raising=False)
+    with pytest.raises(ValueError, match="configured secret"):
+        await crypto_utils.prepare_hmac_keys(settings)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_cancelled_cold_lookup_leaves_a_single_derivation_for_waiters(monkeypatch):
+    """A burst must not occupy one default executor thread per waiting request."""
+    settings = SimpleNamespace(AUTH_MODE="multi_user", JWT_SECRET_KEY=secrets.token_hex(32))
+    started = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+    submitted = 0
+    submit = loop.run_in_executor
+    real_kdf = hashlib.pbkdf2_hmac
+    calls = []
+
+    def track_submission(*args, **kwargs):
+        nonlocal submitted
+        submitted += 1
+        return submit(*args, **kwargs)
+
+    def blocked(*args, **kwargs):
+        calls.append(args[2])
+        loop.call_soon_threadsafe(started.set)
+        assert release.wait(5)
+        return real_kdf(*args, **kwargs)
+
+    monkeypatch.setattr(hashlib, "pbkdf2_hmac", blocked)
+    monkeypatch.setattr(loop, "run_in_executor", track_submission)
+    first = asyncio.create_task(crypto_utils.prepare_hmac_keys(settings))
+    try:
+        await asyncio.wait_for(started.wait(), 3)
+        followers = [asyncio.create_task(crypto_utils.prepare_hmac_keys(settings)) for _ in range(8)]
+        await asyncio.sleep(0)
+        pending_workers = submitted
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+    finally:
+        release.set()
+    await asyncio.wait_for(asyncio.gather(*followers), 5)
+    assert pending_workers == 1
+    assert len(calls) == len(set(calls)) == 2
+    assert len(crypto_utils.derive_hmac_key_candidates(settings)) == 2
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_reset_detaches_running_derivation_and_failure_can_retry(monkeypatch):
+    """No old result is retained after a reset, and no failed reservation persists."""
+    started = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+    real_kdf = hashlib.pbkdf2_hmac
+
+    def blocked(*args, **kwargs):
+        loop.call_soon_threadsafe(started.set)
+        assert release.wait(5)
+        return real_kdf(*args, **kwargs)
+
+    def unavailable(*args, **kwargs):
+        raise RuntimeError("synthetic KDF failure")
+
+    monkeypatch.setattr(hashlib, "pbkdf2_hmac", blocked)
+    old = asyncio.create_task(asyncio.to_thread(derive_hmac_key_from_source, "old"))
+    try:
+        await asyncio.wait_for(started.wait(), 3)
+        reset_hmac_key_cache()
+    finally:
+        release.set()
+    assert await old
+    assert not crypto_utils._HMAC_KEY_CACHE
+    monkeypatch.setattr(hashlib, "pbkdf2_hmac", unavailable)
+    with pytest.raises(RuntimeError, match="synthetic KDF failure"):
+        await asyncio.to_thread(derive_hmac_key_from_source, "old")
+    monkeypatch.setattr(hashlib, "pbkdf2_hmac", real_kdf)
+    assert await asyncio.to_thread(derive_hmac_key_from_source, "old") == _uncached(b"old")
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_executor_rejection_releases_cold_reservation(monkeypatch):
+    """A pool that is shutting down cannot strand the next caller."""
+    settings = SimpleNamespace(AUTH_MODE="multi_user", JWT_SECRET_KEY=secrets.token_hex(32))
+
+    def reject(*args, **kwargs):
+        raise RuntimeError("synthetic executor rejection")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(asyncio.get_running_loop(), "run_in_executor", reject)
+        with pytest.raises(RuntimeError, match="synthetic executor rejection"):
+            await crypto_utils.prepare_hmac_keys(settings)
+    await asyncio.wait_for(crypto_utils.prepare_hmac_keys(settings), 2)
+    assert len(crypto_utils.derive_hmac_key_candidates(settings)) == 2
+
+
+@pytest.mark.unit
+def test_sync_worker_can_finish_a_derivation_queued_behind_it(monkeypatch):
+    """A synchronous caller occupying the last executor slot must be able to make progress."""
+    source = b"server-configuration"
+    expected = _uncached(source)
+    original = hashlib.pbkdf2_hmac
+    calls = 0
+
+    def tracked(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(hashlib, "pbkdf2_hmac", tracked)
+    key = hashlib.sha256(source).digest(), False
+    queued, owner = crypto_utils._reserve_hmac_key(key)
+    assert owner
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        reader = pool.submit(derive_hmac_key_from_source, source)
+        try:
+            assert reader.result(timeout=2) == expected
+        finally:
+            # The queued job may still start after the earlier reader finishes.
+            assert crypto_utils._derive_reserved_key(source, key, queued) == expected
+    assert calls == 1

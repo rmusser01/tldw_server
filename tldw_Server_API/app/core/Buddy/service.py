@@ -7,6 +7,7 @@ import json
 import re
 import shutil
 import uuid
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -31,6 +32,7 @@ _MAX_MANIFEST_DEPTH = 64
 def _check_manifest_depth(value: object, depth: int = 1) -> None:
     if depth > _MAX_MANIFEST_DEPTH:
         raise ValueError("The avatar manifest is nested too deeply.")
+    children: Iterable[object]
     if isinstance(value, dict):
         children = value.values()
     elif isinstance(value, list):
@@ -220,8 +222,8 @@ class BuddyService:
             raise ValueError("Artwork exceeds Buddy snapshot limits")
 
         visual_service = PersonaVisualService(self.db)
-        assets = []
-        mapped_ids = {}
+        assets: list[dict[str, Any]] = []
+        mapped_ids: dict[str, str] = {}
         for source_id, content, mime_type in source_assets:
             mime_type = visual_service._normalize_mime_type(mime_type)
             if len(content) > MAX_VISUAL_UPLOAD_BYTES:

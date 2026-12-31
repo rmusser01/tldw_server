@@ -99,7 +99,7 @@ class TransformersTokenizer:
     def tokenizer(self):
         """Lazy-load the tokenizer when first accessed."""
         if self._tokenizer is None:
-            if not self.available:
+            if not self.available or self._transformers is None:
                 raise ImportError(
                     "transformers library not found. Please install it for token-based chunking: "
                     "pip install transformers"
@@ -173,6 +173,8 @@ class TiktokenTokenizer:
         A UTF-8 scalar split across tokens belongs to each intersecting window.
         Counts still describe the original token IDs in that window.
         """
+        if self._enc is None:
+            return None
         encoded = text.encode("utf-8", errors="surrogatepass")
         spans = []
         byte_pos = char_pos = 0

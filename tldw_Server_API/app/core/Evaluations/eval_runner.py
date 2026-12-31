@@ -209,6 +209,37 @@ def _split_provider_prefix(api_name: str, value: str) -> tuple[str, str]:
     return (normalize_provider(match[1]), match[2]) if match and _is_known_provider(match[1]) else (api_name, value)
 
 
+# Advanced pass-through keys accepted from a rag_pipeline spec's optional 'advanced' block.
+_RAG_PIPELINE_ALLOWED_ADV_KEYS = frozenset({
+    # Search/expansion/cache
+    "expand_query","expansion_strategies","spell_check","enable_cache","cache_threshold","adaptive_cache",
+    # Security/filters
+    "enable_security_filter","detect_pii","redact_pii","sensitivity_level","content_filter",
+    # Tables/VLM
+    "enable_table_processing","table_method","enable_vlm_late_chunking","vlm_backend","vlm_detect_tables_only","vlm_max_pages","vlm_late_chunk_top_k_docs",
+    # Context/chunking
+    "enable_enhanced_chunking","chunk_type_filter","enable_parent_expansion","parent_context_size","include_parent_document","sibling_window","include_sibling_chunks",
+    # Advanced retrieval
+    "enable_multi_vector_passages","mv_span_chars","mv_stride","mv_max_spans","mv_flatten_to_spans","enable_numeric_table_boost",
+    # Reranking extras
+    "reranking_model","rerank_min_relevance_prob","rerank_sentinel_margin",
+    # Citations/generation guardrails
+    "enable_citations","citation_style","include_page_numbers","enable_chunk_citations","strict_extractive","require_hard_citations","enable_numeric_fidelity","numeric_fidelity_behavior",
+    # Generation extras
+    "enable_abstention","abstention_behavior","enable_multi_turn_synthesis","synthesis_time_budget_sec","synthesis_draft_tokens","synthesis_refine_tokens",
+    # Post-verification/adaptive
+    "enable_post_verification","adaptive_max_retries","adaptive_unsupported_threshold","adaptive_max_claims","adaptive_time_budget_sec","low_confidence_behavior","adaptive_advanced_rewrites","adaptive_rerun_on_low_confidence","adaptive_rerun_include_generation","adaptive_rerun_bypass_cache","adaptive_rerun_time_budget_sec","adaptive_rerun_doc_budget",
+    # Observability/perf
+    "enable_monitoring","enable_observability","trace_id","enable_performance_analysis","timeout_seconds",
+    # Namespace and UX
+    "index_namespace","highlight_results","highlight_query_terms","track_cost","debug_mode",
+    # Claims/factuality
+    "enable_claims","claim_extractor","claim_verifier","claims_top_k","claims_conf_threshold","claims_max","nli_model","claims_concurrency",
+    # Filtering/date/media type
+    "enable_date_filter","date_range","filter_media_types",
+})
+
+
 class EvaluationRunner:
     """Manages asynchronous evaluation execution"""
 
@@ -669,6 +700,36 @@ class EvaluationRunner:
                 grid = grid[:max_trials]
         return grid
 
+    @staticmethod
+    def _rag_custom_metrics(rp: dict[str, Any]) -> tuple[bool, Any, float]:
+        # Metrics helpers (lazy-load only if enabled)
+        enable_custom_metrics = True
+        try:
+            enable_custom_metrics = bool(rp.get("custom_metrics", True))
+        except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS:
+            enable_custom_metrics = True
+
+        custom_metrics = None
+        if enable_custom_metrics:
+            try:
+                custom_metrics = get_custom_metrics()
+            except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as e:
+                logger.debug(f"Custom metrics initialization skipped: {e}")
+                custom_metrics = None
+
+        # Resolve custom metrics timeout (seconds)
+        metrics_timeout: float = 2.0
+        try:
+            if rp.get("custom_metrics_timeout_seconds") is not None:
+                metrics_timeout = float(rp.get("custom_metrics_timeout_seconds"))
+            else:
+                env_val = os.getenv("TLDW_CUSTOM_METRICS_TIMEOUT_SECONDS")
+                if env_val:
+                    metrics_timeout = float(env_val)
+        except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS:
+            metrics_timeout = 2.0
+        return enable_custom_metrics, custom_metrics, metrics_timeout
+
     async def _execute_rag_pipeline_run(
         self,
         run_id: str,
@@ -696,32 +757,7 @@ class EvaluationRunner:
         leaderboard = []
         built_collections: list[str] = []
 
-        # Metrics helpers (lazy-load only if enabled)
-        enable_custom_metrics = True
-        try:
-            enable_custom_metrics = bool(rp.get("custom_metrics", True))
-        except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS:
-            enable_custom_metrics = True
-
-        custom_metrics = None
-        if enable_custom_metrics:
-            try:
-                custom_metrics = get_custom_metrics()
-            except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as e:
-                logger.debug(f"Custom metrics initialization skipped: {e}")
-                custom_metrics = None
-
-        # Resolve custom metrics timeout (seconds)
-        metrics_timeout: float = 2.0
-        try:
-            if rp.get("custom_metrics_timeout_seconds") is not None:
-                metrics_timeout = float(rp.get("custom_metrics_timeout_seconds"))
-            else:
-                env_val = os.getenv("TLDW_CUSTOM_METRICS_TIMEOUT_SECONDS")
-                if env_val:
-                    metrics_timeout = float(env_val)
-        except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS:
-            metrics_timeout = 2.0
+        enable_custom_metrics, custom_metrics, metrics_timeout = self._rag_custom_metrics(rp)
 
         # Resolve the user scope used by vector-store operations.
         resolved_user_id = self._resolve_rag_pipeline_user_id(run_user_id, eval_config)
@@ -786,34 +822,7 @@ class EvaluationRunner:
                 # Advanced pass-through from an optional 'advanced' block
                 adv = rp.get("advanced") or {}
                 if isinstance(adv, dict):
-                    allowed_adv_keys = {
-                        # Search/expansion/cache
-                        "expand_query","expansion_strategies","spell_check","enable_cache","cache_threshold","adaptive_cache",
-                        # Security/filters
-                        "enable_security_filter","detect_pii","redact_pii","sensitivity_level","content_filter",
-                        # Tables/VLM
-                        "enable_table_processing","table_method","enable_vlm_late_chunking","vlm_backend","vlm_detect_tables_only","vlm_max_pages","vlm_late_chunk_top_k_docs",
-                        # Context/chunking
-                        "enable_enhanced_chunking","chunk_type_filter","enable_parent_expansion","parent_context_size","include_parent_document","sibling_window","include_sibling_chunks",
-                        # Advanced retrieval
-                        "enable_multi_vector_passages","mv_span_chars","mv_stride","mv_max_spans","mv_flatten_to_spans","enable_numeric_table_boost",
-                        # Reranking extras
-                        "reranking_model","rerank_min_relevance_prob","rerank_sentinel_margin",
-                        # Citations/generation guardrails
-                        "enable_citations","citation_style","include_page_numbers","enable_chunk_citations","strict_extractive","require_hard_citations","enable_numeric_fidelity","numeric_fidelity_behavior",
-                        # Generation extras
-                        "enable_abstention","abstention_behavior","enable_multi_turn_synthesis","synthesis_time_budget_sec","synthesis_draft_tokens","synthesis_refine_tokens",
-                        # Post-verification/adaptive
-                        "enable_post_verification","adaptive_max_retries","adaptive_unsupported_threshold","adaptive_max_claims","adaptive_time_budget_sec","low_confidence_behavior","adaptive_advanced_rewrites","adaptive_rerun_on_low_confidence","adaptive_rerun_include_generation","adaptive_rerun_bypass_cache","adaptive_rerun_time_budget_sec","adaptive_rerun_doc_budget",
-                        # Observability/perf
-                        "enable_monitoring","enable_observability","trace_id","enable_performance_analysis","timeout_seconds",
-                        # Namespace and UX
-                        "index_namespace","highlight_results","highlight_query_terms","track_cost","debug_mode",
-                        # Claims/factuality
-                        "enable_claims","claim_extractor","claim_verifier","claims_top_k","claims_conf_threshold","claims_max","nli_model","claims_concurrency",
-                        # Filtering/date/media type
-                        "enable_date_filter","date_range","filter_media_types",
-                    }
+                    allowed_adv_keys = _RAG_PIPELINE_ALLOWED_ADV_KEYS
                     for k, v in adv.items():
                         if k in allowed_adv_keys:
                             upr_args_common[k] = v
@@ -1078,7 +1087,7 @@ class EvaluationRunner:
                 if not scored_samples:
                     config_score = None
 
-                config_summary = {
+                config_summary: dict[str, object] = {
                     "config_id": cfg_id,
                     "config": cfg,
                     "aggregate": {
@@ -1393,8 +1402,8 @@ class EvaluationRunner:
         # Ratios for types
         type_ratios = {}
         if total_chunks > 0:
-            for k, v in type_counts.items():
-                type_ratios[k] = v / total_chunks
+            for kind, frequency in type_counts.items():
+                type_ratios[kind] = frequency / total_chunks
         chunk_stats = {
             "total_chunks": total_chunks,
             "cohesion_mean": statistics.mean(adj_sims) if adj_sims else 0.0,

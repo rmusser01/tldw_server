@@ -9,6 +9,7 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
+from loguru import logger
 
 from tldw_Server_API.app.core.Agent_Client_Protocol.stdio_client import ACPResponseError
 from tldw_Server_API.app.services.acp_runtime_policy_service import ACPRuntimePolicySnapshot
@@ -767,7 +768,7 @@ def test_acp_session_prompt_sanitizes_runtime_errors(client_user_only, monkeypat
         error_logs.append((args, kwargs))
 
     monkeypatch.setattr(acp_endpoints, "get_runner_client", _get_runner_client)
-    monkeypatch.setattr(acp_endpoints.logger, "error", _capture_error)
+    monkeypatch.setattr(logger, "error", _capture_error)
 
     resp = client_user_only.post(
         "/api/v1/acp/sessions/prompt",
@@ -798,7 +799,7 @@ def test_acp_session_cancel_sanitizes_runtime_errors(client_user_only, monkeypat
         error_logs.append((args, kwargs))
 
     monkeypatch.setattr(acp_endpoints, "get_runner_client", _get_runner_client)
-    monkeypatch.setattr(acp_endpoints.logger, "error", _capture_error)
+    monkeypatch.setattr(logger, "error", _capture_error)
 
     resp = client_user_only.post(
         "/api/v1/acp/sessions/cancel",
@@ -829,7 +830,7 @@ def test_acp_session_close_sanitizes_runtime_errors(client_user_only, monkeypatc
         error_logs.append((args, kwargs))
 
     monkeypatch.setattr(acp_endpoints, "get_runner_client", _get_runner_client)
-    monkeypatch.setattr(acp_endpoints.logger, "error", _capture_error)
+    monkeypatch.setattr(logger, "error", _capture_error)
 
     resp = client_user_only.post(
         "/api/v1/acp/sessions/close",

@@ -1,5 +1,6 @@
 import fs from "node:fs"
 import path from "node:path"
+import * as ts from "typescript"
 import { describe, expect, it } from "vitest"
 
 const WATCHLISTS_ROOT = path.resolve(__dirname, "..")
@@ -136,69 +137,26 @@ const extractTopLevelDeclarationIdentifiers = (source: string): SymbolIdentifier
   return identifiers
 }
 
-const findMatchingBrace = (source: string, startIndex: number): number => {
-  let depth = 0
-  for (let index = startIndex; index < source.length; index += 1) {
-    const char = source[index]
-    if (char === "{") depth += 1
-    if (char === "}") {
-      depth -= 1
-      if (depth === 0) return index
-    }
-  }
-  return -1
-}
-
-const extractTopLevelInterfacePropertyNames = (body: string): string[] => {
-  const names: string[] = []
-  const lines = body.split(/\r?\n/)
-  let braceDepth = 0
-
-  for (const line of lines) {
-    if (braceDepth === 0) {
-      const propertyMatch = /^\s*(?:readonly\s+)?([A-Za-z_$][\w$]*)\??\s*:/.exec(line)
-      if (propertyMatch) {
-        names.push(propertyMatch[1])
+const findDuplicateInterfaceProperties = (source: string, fileName: string) => {
+  const issues: Array<{ name: string; duplicates: string[] }> = []
+  const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest)
+  const visit = (node: ts.Node) => {
+    if (ts.isInterfaceDeclaration(node)) {
+      const seen = new Set<string>()
+      const duplicates = new Set<string>()
+      for (const member of node.members) {
+        if (!ts.isPropertySignature(member) || ts.isComputedPropertyName(member.name)) continue
+        const name = member.name.text
+        if (seen.has(name)) duplicates.add(name)
+        seen.add(name)
+      }
+      if (duplicates.size) {
+        issues.push({ name: node.name.text, duplicates: [...duplicates].sort() })
       }
     }
-
-    for (const char of line) {
-      if (char === "{") braceDepth += 1
-      if (char === "}") braceDepth = Math.max(0, braceDepth - 1)
-    }
+    ts.forEachChild(node, visit)
   }
-
-  return names
-}
-
-const findDuplicateInterfaceProperties = (source: string): Array<{ name: string; duplicates: string[] }> => {
-  const issues: Array<{ name: string; duplicates: string[] }> = []
-  const interfaceRegex = /^\s*(?:export\s+)?interface\s+([A-Za-z_$][\w$]*)\b/gm
-
-  for (const match of source.matchAll(interfaceRegex)) {
-    const interfaceName = match[1]
-    const interfaceIndex = match.index ?? -1
-    if (interfaceIndex < 0) continue
-    const bodyStart = source.indexOf("{", interfaceIndex)
-    if (bodyStart < 0) continue
-    const bodyEnd = findMatchingBrace(source, bodyStart)
-    if (bodyEnd < 0) continue
-    const body = source.slice(bodyStart + 1, bodyEnd)
-
-    const propertyCounts = new Map<string, number>()
-    for (const propertyName of extractTopLevelInterfacePropertyNames(body)) {
-      propertyCounts.set(propertyName, (propertyCounts.get(propertyName) || 0) + 1)
-    }
-
-    const duplicates = [...propertyCounts.entries()]
-      .filter(([, count]) => count > 1)
-      .map(([propertyName]) => propertyName)
-      .sort()
-    if (duplicates.length > 0) {
-      issues.push({ name: interfaceName, duplicates })
-    }
-  }
-
+  visit(file)
   return issues
 }
 
@@ -243,11 +201,24 @@ describe("Watchlists static type guard", () => {
     expect(issues).toEqual([])
   })
 
+  it("distinguishes callback parameters from duplicate interface properties", () => {
+    const props = `interface Props {
+      sources?: string[]
+      onCreate: (
+        sources: string[]
+      ) => void
+    }`
+    expect(findDuplicateInterfaceProperties(props, "props.ts")).toEqual([])
+    expect(findDuplicateInterfaceProperties(
+      props.replace("onCreate:", "readonly sources: string[]; onCreate:"), "props.ts"
+    )).toEqual([{ name: "Props", duplicates: ["sources"] }])
+  })
+
   it("prevents duplicate interface property keys in watchlists source files", () => {
     const issues = readWatchlistsSourceFiles()
       .map((filePath) => {
         const source = fs.readFileSync(filePath, "utf8")
-        const duplicates = findDuplicateInterfaceProperties(source)
+        const duplicates = findDuplicateInterfaceProperties(source, filePath)
         if (duplicates.length === 0) return null
         const detail = duplicates
           .map((item) => `${item.name}: ${item.duplicates.join(", ")}`)
