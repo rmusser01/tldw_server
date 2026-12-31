@@ -82,6 +82,7 @@ import {
   normalizeLegacyBriefingContract,
   toCanonicalWatchlistJobPayload
 } from "../shared/briefing-contract"
+import { findActiveSourceUsage } from "../SourcesTab/source-usage"
 
 interface JobFormModalProps {
   open: boolean
@@ -1796,9 +1797,17 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
     if (!isEditing || watchlistId == null || scope.all_watchlist_sources || !scope.sources?.length) {
       return 0
     }
-    const selectedIds = new Set(scope.sources)
-    return scopeSources.filter((source) => source.active && !selectedIds.has(source.id)).length
-  }, [isEditing, watchlistId, scope.all_watchlist_sources, scope.sources, scopeSources])
+    const draftMonitor = {
+      id: initialValues?.id ?? 0,
+      name: "",
+      active: true,
+      scope,
+      watchlist_id: watchlistId
+    }
+    return scopeSources.filter(
+      (source) => source.active && findActiveSourceUsage([draftMonitor], source).length === 0
+    ).length
+  }, [initialValues?.id, isEditing, watchlistId, scope, scopeSources])
 
   const scopedPreviewCandidates = useMemo(() => {
     if (scope.all_watchlist_sources) return previewCandidates

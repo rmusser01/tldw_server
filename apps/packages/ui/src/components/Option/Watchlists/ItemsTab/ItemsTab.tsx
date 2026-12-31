@@ -547,6 +547,14 @@ export const ItemsTab: React.FC = () => {
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [filtersOpen, setFiltersOpen] = useState(false)
   const [checkingFeeds, setCheckingFeeds] = useState(false)
+  const checkFeedsTokenRef = useRef<symbol | null>(null)
+  useEffect(() => {
+    checkFeedsTokenRef.current = null
+    setCheckingFeeds(false)
+    return () => {
+      checkFeedsTokenRef.current = null
+    }
+  }, [selectedWatchlistId, accountGeneration])
   const [deletingSelected, setDeletingSelected] = useState(false)
   const [deletingItemId, setDeletingItemId] = useState<number | null>(null)
   const deletingItemIdRef = useRef<number | null>(null)
@@ -1957,10 +1965,13 @@ export const ItemsTab: React.FC = () => {
       options?: { watchlist_id?: number; all_watchlist_sources?: boolean },
       fallbackCount = 0
     ) => {
+      if (checkFeedsTokenRef.current) return
+      const token = Symbol("items-check-feeds")
+      checkFeedsTokenRef.current = token
       setCheckingFeeds(true)
       try {
         const result = await checkWatchlistSourcesNow(sourceIds, options)
-        if (!isCurrentAccount()) return
+        if (checkFeedsTokenRef.current !== token || !isCurrentAccount()) return
         void invalidateWatchlists("items", "items-counts", "sources", "overview")
         const checkedCount =
           typeof result.total === "number"
@@ -2009,20 +2020,23 @@ export const ItemsTab: React.FC = () => {
           )
         }
       } catch (error) {
-        if (!isCurrentAccount()) return
+        if (checkFeedsTokenRef.current !== token || !isCurrentAccount()) return
         console.error("Failed to check feeds:", error)
         message.error(
           t("watchlists:items.checkFeeds.error", "Could not check feeds. Try again later.")
         )
       } finally {
-        setCheckingFeeds(false)
+        if (checkFeedsTokenRef.current === token) {
+          checkFeedsTokenRef.current = null
+          setCheckingFeeds(false)
+        }
       }
     },
     [invalidateWatchlists, isCurrentAccount, message, t]
   )
 
   const handleCheckFeeds = useCallback(() => {
-    if (checkingFeeds) return
+    if (checkingFeeds || checkFeedsTokenRef.current) return
     if (selectedSourceId != null) {
       void runCheckFeedsRequest(
         [selectedSourceId],
@@ -2127,8 +2141,8 @@ export const ItemsTab: React.FC = () => {
       } else if (selectedGroupId != null) {
         scopeDraft.group_id = selectedGroupId
       }
-      if (searchQuery) {
-        scopeDraft.q = searchQuery
+      if (effectiveSearchQuery) {
+        scopeDraft.q = effectiveSearchQuery
       }
       if (statusFilter !== "all") {
         scopeDraft.status = statusFilter
@@ -2207,7 +2221,7 @@ export const ItemsTab: React.FC = () => {
       invalidateWatchlists,
       isCurrentAccount,
       message,
-      searchQuery,
+      effectiveSearchQuery,
       selectedGroupId,
       selectedSourceId,
       selectedWatchlistId,

@@ -129,6 +129,40 @@ describe("watchlist item delete, restore, and watchlist-wide check-now service c
     })
   })
 
+  it("chunks restoreScrapedItems requests exceeding 5000 IDs and merges results", async () => {
+    const ids = Array.from({ length: 5002 }, (_, index) => index + 1)
+    mocks.bgRequest
+      .mockResolvedValueOnce({
+        restored_count: 4999,
+        restored_ids: ids.slice(0, 4999),
+        expired_ids: [5000]
+      })
+      .mockResolvedValueOnce({
+        restored_count: 2,
+        restored_ids: [5001, 5002],
+        expired_ids: []
+      })
+
+    const result = await restoreScrapedItems(ids)
+
+    expect(mocks.bgRequest).toHaveBeenCalledTimes(2)
+    expect(mocks.bgRequest).toHaveBeenNthCalledWith(1, {
+      path: "/api/v1/watchlists/items/restore",
+      method: "POST",
+      body: { item_ids: ids.slice(0, 5000) }
+    })
+    expect(mocks.bgRequest).toHaveBeenNthCalledWith(2, {
+      path: "/api/v1/watchlists/items/restore",
+      method: "POST",
+      body: { item_ids: [5001, 5002] }
+    })
+    expect(result).toEqual({
+      restored_count: 5001,
+      restored_ids: [...ids.slice(0, 4999), 5001, 5002],
+      expired_ids: [5000]
+    })
+  })
+
   it("sends watchlist-wide check-now without source_ids when all_watchlist_sources and watchlist_id are set", async () => {
     const response = {
       items: [],
