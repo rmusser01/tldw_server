@@ -98,6 +98,32 @@ describe("persona visual asset loader", () => {
     expect(mocks.revokeObjectURL).toHaveBeenCalledTimes(1)
   })
 
+  it("checks cached bytes for animation before lending a PNG to a reduced-motion cue", async () => {
+    const still = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="
+    const animated = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACGFjVEwAAAACAAAAAPONk3AAAAAaZmNUTAAAAAAAAAABAAAAAQAAAAAAAAAAAAEACgAAWn8w0AAAAA1JREFUeJxj+M/A8B8ABQAB/4mZPR0AAAAaZmNUTAAAAAEAAAABAAAAAQAAAAAAAAAAAAEACgAAwQzaBAAAABFmZEFUAAAAAnicY2D4z/AfAAQBAf9i5+mcAAAAAElFTkSuQmCC"
+    for (const encoded of [still, animated]) {
+      const bytes = Uint8Array.from(atob(encoded), (byte) => byte.charCodeAt(0))
+      const asset = await assetFor(bytes)
+      mocks.fetchWithAuth.mockResolvedValueOnce(successfulByteResponse(bytes))
+      const base = await acquirePersonaVisualAsset(asset)
+      const cue = acquirePersonaVisualAsset(asset, { stillPngOnly: true })
+      if (encoded === still) (await cue).release()
+      else await expect(cue).rejects.toMatchObject({ code: "static_asset_unsupported" })
+      base.release()
+    }
+    expect(mocks.fetchWithAuth).toHaveBeenCalledTimes(2)
+  })
+
+  it("isolates matching asset ids and checksums across pinned owners", async () => {
+    const asset = await assetFor()
+    mocks.fetchWithAuth.mockResolvedValue(successfulByteResponse(pngBytes))
+    const config = { serverUrl: "https://one.test", authMode: "multi-user" as const }
+    const scopes = [1, 2].map((userId) => ({ config, userId }))
+    const handles = await Promise.all(scopes.map(requestScope => acquirePersonaVisualAsset(asset, { requestScope })))
+    expect(mocks.fetchWithAuth.mock.calls.map(([, init]) => init.requestScope)).toEqual(scopes)
+    for (const handle of handles) handle.release()
+  })
+
   it("shares an immutable asset acquisition until every handle is released", async () => {
     const asset = await assetFor()
     mocks.fetchWithAuth.mockResolvedValueOnce(successfulByteResponse(pngBytes))

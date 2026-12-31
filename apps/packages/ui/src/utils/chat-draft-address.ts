@@ -41,10 +41,13 @@ export const chatDraftAddressKey = (address: ChatDraftAddress): string =>
 export const conversationDraftKey = (surfaceKey: string, address: ChatDraftAddress): string =>
   `${surfaceKey}:conversation:${encodeURIComponent(chatDraftAddressKey(address))}`;
 
-export const freshChatDraftAddress = (temporary: boolean): ChatDraftAddress => ({
+export const freshChatDraftAddress = (
+  temporary: boolean,
+  scope: ChatScope = { type: 'global' }
+): ChatDraftAddress => ({
   kind: 'fresh',
   id: crypto.randomUUID(),
-  scope: { type: 'global' },
+  scope,
   temporary,
 });
 

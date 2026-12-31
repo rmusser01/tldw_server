@@ -420,7 +420,8 @@ def test_video_review_job_fences_stale_or_cancelled_work(
             lease_seconds=60, worker_id="test-video-review",
         )
         assert job["id"] == submitted.json()["job_id"]
-        review_lookup = persona_db.get_persona_visual_pack_current_review
+        store = persona_db.persona_state_store
+        review_lookup = store.get_persona_visual_pack_current_review
         error = "review_conflict"
         if interruption == "stale_revision":
             persona_db.update_persona_visual_pack_manifest(
@@ -438,7 +439,7 @@ def test_video_review_job_fences_stale_or_cancelled_work(
                 )
                 return review_lookup(**kwargs)
 
-            monkeypatch.setattr(persona_db, "get_persona_visual_pack_current_review", review_newer_revision)
+            monkeypatch.setattr(store, "get_persona_visual_pack_current_review", review_newer_revision)
         else:
             create_review = persona_db.create_persona_visual_pack_review
 
@@ -1048,6 +1049,27 @@ def test_upload_rejects_oversized_asset_before_service_call(persona_db: Characte
     assert response.json()["detail"]["code"] == "upload_too_large"
 
 
+def test_activation_rejects_malformed_nested_manifest_in_stored_draft(persona_db: CharactersRAGDB) -> None:
+    """A saved malformed fallback is an ordinary field error and never activates the draft."""
+    with _client_for_user(1, persona_db) as client:
+        persona_id = _create_persona(client, name="Invalid Fallback Persona")
+        pack = _create_visual_pack(client, persona_id)
+        asset = _upload_png(client, persona_id, pack["id"])
+        manifest = _valid_manifest(asset["id"])
+        manifest["fallbacks"] = {"idle": [[]]}
+        url = f"/api/v1/persona/profiles/{persona_id}/visual-packs/{pack['id']}"
+        saved = client.patch(f"{url}/manifest", json={"manifest": manifest, "expected_version": pack["version"]})
+        assert saved.status_code == 200, saved.text
+        response = client.post(
+            f"{url}/activate",
+            json={"expected_version": saved.json()["version"], "reviewed_fingerprint": "a" * 64},
+        )
+        assert response.status_code == 400, response.text
+        assert response.json()["detail"]["code"] == "invalid_manifest"
+        assert "Fallback idle" in response.json()["detail"]["message"]
+        assert client.get(url).json()["status"] == "draft"
+
+
 def test_activation_rejects_manifest_without_required_states(persona_db: CharactersRAGDB) -> None:
     with _client_for_user(1, persona_db) as client:
         persona_id = _create_persona(client, name="Invalid Manifest Persona")
@@ -1142,6 +1164,62 @@ def test_visual_asset_content_enforces_owner_and_nested_path_boundaries(
     assert wrong_persona.status_code == 404
     assert wrong_pack.status_code == 404
     assert wrong_owner.status_code == 404
+
+
+def test_candidate_and_activation_beyond_first_asset_page(persona_db: CharactersRAGDB) -> None:
+    """A late frame is visible through preview, acceptance, review and activation."""
+    with _client_for_user(1, persona_db) as client:
+        persona_id = _create_persona(client, name="Large pack")
+        pack = _create_visual_pack(client, persona_id)
+        scope = {"persona_id": persona_id, "pack_id": pack["id"], "user_id": "1"}
+        with persona_db.transaction():
+            for index in range(500):
+                persona_db.create_persona_visual_asset(
+                    **scope,
+                    asset_id=f"extra-{index}",
+                    asset_role="frame",
+                    storage_key=f"extra-{index}.png",
+                    original_filename=None,
+                    mime_type="image/png",
+                    byte_size=1,
+                    checksum_sha256="a" * 64,
+                )
+        frame = _upload_png(client, persona_id, pack["id"])
+        candidate = persona_db.create_persona_visual_candidate(
+            **scope,
+            job_id="late",
+            proposed_manifest_patch=_valid_manifest(frame["id"]),
+            generated_asset_ids=[frame["id"]],
+        )
+        path = f"/api/v1/persona/profiles/{persona_id}/visual-packs/{pack['id']}"
+        accepted = client.post(f"{path}/candidates/{candidate['id']}/review", json={"status": "accepted"})
+        assert accepted.status_code == 200, accepted.text  # nosec B101
+        assert [row["id"] for row in accepted.json()["generated_assets"]] == [frame["id"]]  # nosec B101
+        detail = client.get(path).json()
+        assert len(detail["assets"]) == 501  # nosec B101
+        activated = _review_and_activate(client, persona_id, detail)
+        assert activated.status_code == 200, activated.text  # nosec B101
+        assert frame["id"] in {row["id"] for row in activated.json()["assets"]}  # nosec B101
+
+
+def test_candidate_and_activation_reject_absent_asset(persona_db: CharactersRAGDB) -> None:
+    """A well-formed manifest cannot refer to a nonexistent pack asset."""
+    with _client_for_user(1, persona_db) as client:
+        persona_id = _create_persona(client, name="Missing frame")
+        pack = _create_visual_pack(client, persona_id)
+        path = f"/api/v1/persona/profiles/{persona_id}/visual-packs/{pack['id']}"
+        scope = {"persona_id": persona_id, "pack_id": pack["id"], "user_id": "1"}
+        manifest = _valid_manifest("absent")
+        candidate = persona_db.create_persona_visual_candidate(
+            **scope, job_id="missing", proposed_manifest_patch=manifest, generated_asset_ids=["absent"]
+        )
+        accepted = client.post(f"{path}/candidates/{candidate['id']}/review", json={"status": "accepted"})
+        assert accepted.status_code == 400 and accepted.json()["detail"]["code"] == "invalid_manifest"  # nosec B101
+        draft = persona_db.update_persona_visual_pack_manifest(**scope, manifest=manifest)
+        activated = client.post(
+            f"{path}/activate", json={"expected_version": draft["version"], "reviewed_fingerprint": "a" * 64}
+        )
+        assert activated.status_code == 400 and activated.json()["detail"]["code"] == "invalid_manifest"  # nosec B101
 
 
 def test_accept_and_reject_generated_candidates(persona_db: CharactersRAGDB) -> None:
@@ -2500,7 +2578,7 @@ def test_import_commit_status_is_scoped(persona_db: CharactersRAGDB, tmp_path: P
                 "status": "completed",
                 "stage": "completed",
                 "pack_id": imported_pack["id"],
-                "progress": {"asset_count": 1},
+                "progress": {"asset_count": 1, "_import_receipt": {"id_maps": {"assets": {"old": "new"}}}},
             },
             owner_user_id="1",
         )

@@ -30,18 +30,24 @@ from .backends import (
 )
 from .errors import LspToolError
 from .models import LspDiagnostic, LspPosition, LspRange
+from .pylsp import PylspLspBackend
+from .ruff import RuffLspBackend
 
+# Each production backend implements only the operations it advertises.
+RuffBackend = RuffLspBackend | LspBackend
+PylspBackend = PylspLspBackend | LspBackend
+RoutedBackend = RuffBackend | PylspBackend
 ToolPayload = dict[str, object]
 
 
 class LspCapabilityRouter:
     """Route stable `lsp.*` tool calls to the preferred backend."""
 
-    def __init__(self, *, ruff: LspBackend | None = None, pylsp: LspBackend | None = None):
-        self._backends: dict[str, LspBackend | None] = {"ruff": ruff, "pylsp": pylsp}
+    def __init__(self, *, ruff: RuffBackend | None = None, pylsp: PylspBackend | None = None):
+        self._backends: dict[str, RoutedBackend | None] = {"ruff": ruff, "pylsp": pylsp}
 
     @property
-    def backends(self) -> dict[str, LspBackend | None]:
+    def backends(self) -> dict[str, RoutedBackend | None]:
         """Return a shallow copy of configured backend references."""
 
         return dict(self._backends)
@@ -148,7 +154,7 @@ class LspCapabilityRouter:
             ) from exc
         return _result_envelope(tool_name=tool_name, backend_name=backend.name, result=result)
 
-    async def _select_backend(self, tool_name: str) -> LspBackend:
+    async def _select_backend(self, tool_name: str) -> RoutedBackend:
         backend_name = _preferred_backend_name(tool_name)
         backend = self._backends.get(backend_name)
         if backend is None:

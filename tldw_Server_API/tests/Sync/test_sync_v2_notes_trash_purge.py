@@ -28,6 +28,7 @@ from __future__ import annotations
 import importlib
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
@@ -223,6 +224,54 @@ def _assert_phone_edit_kept(service: SyncV2Service, db: CharactersRAGDB, note_id
 # ---------------------------------------------------------------------------
 # A note Sync never saw
 # ---------------------------------------------------------------------------
+
+
+def test_retention_product_rollback_preserves_versioned_restore(
+    chacha_db: CharactersRAGDB, sync_service: SyncV2Service, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An applied retention tombstone must still match Trash if the product commit fails."""
+    from contextlib import contextmanager
+
+    from tldw_Server_API.app.core.Notes.trash_purge import purge_trashed_note
+    from tldw_Server_API.app.core.Sync.v2.server_origin import (
+        SyncServerOriginRestoreConflictError,
+        capture_server_origin_note_restore,
+    )
+
+    note_id = "retention-rollback"
+    version = _trashed_outside_sync(chacha_db, note_id)
+    assert version > 1
+    savepoint = chacha_db.savepoint_transaction
+
+    @contextmanager
+    def fail_commit() -> Iterator[None]:
+        with savepoint():
+            yield
+            assert _state(sync_service, NOTE, note_id).deleted
+            raise RuntimeError("product commit failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(chacha_db, "savepoint_transaction", fail_commit)
+        with pytest.raises(RuntimeError, match="product commit failed"):
+            purge_trashed_note(
+                chacha_db, user_id=USER, note_id=note_id, expected_version=version,
+                reason="retention_purged", sync_service=sync_service, defer_unpublished=True,
+            )
+
+    retained = chacha_db.get_note_by_id(note_id, include_deleted=True)
+    assert retained["deleted"] and retained["version"] == version
+    assert _state(sync_service, NOTE, note_id).object_revision == version
+    with pytest.raises(SyncServerOriginRestoreConflictError):
+        capture_server_origin_note_restore(
+            sync_service, user_id=USER, object_id=note_id, note=retained,
+            expected_version=version - 1, source="notes_api",
+        )
+    restored = capture_server_origin_note_restore(
+        sync_service, user_id=USER, object_id=note_id, note=retained,
+        expected_version=version, source="notes_api",
+    )
+    assert restored.envelope.apply_status == "applied"
+    assert chacha_db.get_note_by_id(note_id)["version"] == version + 1
 
 
 def test_purging_a_note_sync_never_saw_publishes_one_id_only_tombstone(
@@ -941,13 +990,13 @@ def test_the_retention_job_publishes_its_purge_as_retention_purged(
     assert _blocker(sync_service) is None
 
 
-def test_the_retention_job_records_a_tombstone_sync_failed_to_take_after_the_purge(
+def test_retention_rolls_back_an_unseen_purge_when_append_fails(
     notes_client: TestClient, sync_service: SyncV2Service, chacha_db: CharactersRAGDB, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The job cannot defer a purge that already happened; its tombstone waits in the outbox (decision 35)."""
+    """Unlike a manual purge, retention can retry the entire operation next pass."""
     from tldw_Server_API.app.services.notes_trash_purge_service import purge_owner_trash
 
-    _trashed_outside_sync(chacha_db, "expired-legacy")
+    version = _trashed_outside_sync(chacha_db, "expired-legacy")
     original = SyncDatabase.insert_envelope
 
     def unavailable(*_args, **_kwargs):
@@ -959,13 +1008,146 @@ def test_the_retention_job_records_a_tombstone_sync_failed_to_take_after_the_pur
         chacha_db, owner_id=USER, cutoff="2999-01-01T00:00:00.000Z", batch_size=10, sync_service=sync_service
     )
 
-    assert (result.purged_ids, result.published_ids, result.deferred_ids) == (["expired-legacy"], [], [])
+    assert (result.purged_ids, result.published_ids, result.deferred_ids) == ([], [], ["expired-legacy"])
     assert _note_entries(sync_service, "expired-legacy") == []
-    assert _outbox(chacha_db) == [(NOTE, "expired-legacy", "tombstone", "pending")]
+    row = chacha_db.get_note_by_id("expired-legacy", include_deleted=True)
+    assert row["deleted"] and row["version"] == version
+    assert _outbox(chacha_db) == []
 
     monkeypatch.setattr(SyncDatabase, "insert_envelope", original)
-    assert _drain(chacha_db, sync_service) == SyncOutboxDrainResult(published=1)
+    retry = purge_owner_trash(
+        chacha_db, owner_id=USER, cutoff="2999-01-01T00:00:00.000Z", batch_size=10, sync_service=sync_service
+    )
+    assert retry.purged_ids == retry.published_ids == ["expired-legacy"]
+    assert chacha_db.get_note_by_id("expired-legacy", include_deleted=True) is None
+    assert _drain(chacha_db, sync_service).published == 0
 
     head = sync_service.store.get_current_head(_dataset_id(sync_service), NOTE, "expired-legacy")
     assert (head.operation, head.payload["reason"]) == ("tombstone", "retention_purged")
     assert _outbox(chacha_db) == []
+
+
+@pytest.mark.parametrize("enrolled", [False, True])
+def test_stale_native_restore_cannot_recreate_purged_note(
+    chacha_db: CharactersRAGDB, sync_service: SyncV2Service, monkeypatch: pytest.MonkeyPatch, enrolled: bool
+) -> None:
+    from tldw_Server_API.app.core.Notes import trash_purge
+    from tldw_Server_API.app.core.Sync.v2 import server_origin
+
+    monkeypatch.setattr(trash_purge, "cleanup_local_note_attachments", lambda *_: None)
+    note_id = "restore-race"
+    if enrolled:
+        for operation, payload in [
+            ("upsert", {"title": "Original", "content": "body"}),
+            ("tombstone", {"deleted_at": sync_service.clock(), "reason": "user_deleted"}),
+        ]:
+            server_origin.capture_server_origin_mutation(
+                sync_service, user_id=USER, domain=NOTE, object_id=note_id,
+                operation=operation, payload=payload, source="server_api",
+            )
+    else:
+        _trashed_outside_sync(chacha_db, note_id)
+    stale = chacha_db.get_note_by_id(note_id, include_deleted=True)
+    assert trash_purge.purge_trashed_note(
+        chacha_db, user_id=USER, note_id=note_id, expected_version=stale["version"],
+        reason="user_purged", sync_service=sync_service,
+    ).purged
+    before = _note_entries(sync_service, note_id)
+    with pytest.raises(SyncStoreError):
+        server_origin.capture_server_origin_note_restore(
+            sync_service, user_id=USER, object_id=note_id, note=stale,
+            expected_version=stale["version"], source="server_api",
+        )
+    assert _note_entries(sync_service, note_id) == before
+    assert chacha_db.get_note_by_id(note_id, include_deleted=True) is None
+
+
+@pytest.mark.parametrize("outcome", ["restored", "archived", "purged"])
+def test_pending_snapshot_cannot_replay_after_restore_or_archive(
+    sync_service: SyncV2Service, chacha_db: CharactersRAGDB, monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    from dataclasses import replace
+
+    from tldw_Server_API.app.core.Notes import trash_purge
+    from tldw_Server_API.app.core.Sync.v2 import server_origin
+    from tldw_Server_API.app.core.Sync.v2.store import SyncV2Store
+
+    note_id = "pending-restore"
+    monkeypatch.setattr(trash_purge, "cleanup_local_note_attachments", lambda *_: None)
+    for operation, payload in [
+        ("upsert", {"title": "Original", "content": "body"}),
+        ("tombstone", {"deleted_at": sync_service.clock(), "reason": "user_deleted"}),
+    ]:
+        server_origin.capture_server_origin_mutation(
+            sync_service, user_id=USER, domain=NOTE, object_id=note_id,
+            operation=operation, payload=payload, source="server_api",
+        )
+    row = chacha_db.get_note_by_id(note_id, include_deleted=True)
+    with monkeypatch.context() as pause:
+        pause.setattr(sync_service, "_materialize_envelope", lambda *args, **kwargs: None)
+        with pytest.raises(server_origin.SyncServerOriginMaterializationError):
+            server_origin.capture_server_origin_note_restore(
+                sync_service, user_id=USER, object_id=note_id, note=row,
+                expected_version=row["version"], source="server_api",
+            )
+    pending = sync_service.store.get_current_head(_dataset_id(sync_service), NOTE, note_id)
+    assert pending.apply_status == "pending" and pending.routing_metadata["restore_intent"]
+    with pytest.raises(trash_purge.ConflictError):
+        trash_purge.purge_trashed_note(
+            chacha_db, user_id=USER, note_id=note_id, expected_version=row["version"],
+            reason="user_purged", sync_service=sync_service,
+        )
+    if outcome == "purged":
+        # The owner can purge locally when the Sync service is unavailable.
+        assert trash_purge.purge_trashed_note(
+            chacha_db, user_id=USER, note_id=note_id, expected_version=row["version"],
+            reason="user_purged", sync_service=None,
+        ).purged
+        with pytest.raises(server_origin.SyncServerOriginMaterializationError):
+            server_origin.complete_server_origin_capture(sync_service, pending)
+        assert chacha_db.get_note_by_id(note_id, include_deleted=True) is None
+        return
+    if outcome == "archived":
+        original = SyncV2Store.get_dataset
+        monkeypatch.setattr(
+            SyncV2Store, "get_dataset",
+            lambda self, *args, **kw: replace(original(self, *args, **kw), archived_at=sync_service.clock()),
+        )
+    else:
+        server_origin.complete_server_origin_capture(sync_service, pending)
+        assert chacha_db.get_note_by_id(note_id)["version"] == row["version"] + 1
+    monkeypatch.setattr(sync_service, "_materialize_envelope", lambda *a, **kw: pytest.fail("stale replay"))
+    if outcome == "archived":
+        with pytest.raises(SyncStoreError):
+            server_origin.complete_server_origin_capture(sync_service, pending)
+        assert chacha_db.get_note_by_id(note_id, include_deleted=True)["deleted"]
+    else:
+        assert server_origin.complete_server_origin_capture(sync_service, pending).apply_status == "applied"
+
+
+@pytest.mark.parametrize("empty", [False, True])
+@pytest.mark.parametrize("expected", [None, str(USER), "different-owner"])
+def test_permanent_delete_checks_captured_account_before_mutating(
+    notes_client, chacha_db, sync_service, monkeypatch, empty, expected,
+):
+    async def principal(request):
+        return SimpleNamespace(user_id=USER)
+
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.auth_deps.get_auth_principal", principal)
+    version = _trashed_outside_sync(chacha_db, "account-bound")
+    headers = {} if expected is None else {"X-TLDW-Expected-User-ID": expected}
+    if empty:
+        result = notes_client.post("/api/v1/notes/trash/empty", headers=headers)
+    else:
+        headers["expected-version"] = str(version)
+        result = notes_client.delete("/api/v1/notes/account-bound/purge", headers=headers)
+
+    row = chacha_db.get_note_by_id("account-bound", include_deleted=True)
+    if expected == "different-owner":
+        assert result.status_code == 412, result.text
+        assert row is not None and row["deleted"] and row["version"] == version
+        assert _log(sync_service) == []
+    else:
+        assert result.status_code == 200, result.text
+        assert row is None
+        assert _log(sync_service) == [(NOTE, "tombstone", "account-bound", "applied")]

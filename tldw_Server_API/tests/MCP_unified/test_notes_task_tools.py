@@ -35,6 +35,7 @@ class _FakeTaskDB:
 
     def __init__(self) -> None:
         self.client_id = "7"
+        self.note_store = self  # The real note store is an attribute of the database.
         self.notes: dict[str, dict[str, Any]] = {
             "note-1": {"id": "note-1", "title": "Inbox", "version": 1, "content": "- [ ] Seed\n"},
             "note-2": {"id": "note-2", "title": "Later", "version": 3, "content": ""},
@@ -154,6 +155,7 @@ class _FakeTaskDB:
         owner_user_id: str | None = None,  # noqa: ARG002
         dataset_id: str | None = None,  # noqa: ARG002
         note_id: str | None = None,
+        note_ids: list[str] | None = None,
         status: str | None = None,
         projection_status: str | None = None,
         query: str | None = None,
@@ -166,6 +168,8 @@ class _FakeTaskDB:
         rows = list(self.tasks.values())
         if note_id is not None:
             rows = [task for task in rows if task["note_id"] == note_id]
+        if note_ids is not None:
+            rows = [task for task in rows if task["note_id"] in note_ids]
         if status is not None:
             rows = [task for task in rows if task["status"] == status]
         if projection_status is not None:
@@ -1103,3 +1107,42 @@ async def test_follow_up_reconciliation_events_do_not_inherit_direct_tool_idempo
     finally:
         for handle in opened_dbs:
             handle.close_all_connections()
+
+
+@pytest.mark.asyncio
+async def test_scoped_reconciliation_budget_is_independent_of_page_size() -> None:
+    module, _db, service = _module_with_fakes()
+    listed = await module.execute_tool(
+        "notes.tasks.list",
+        {"limit": 1, "reconcile_limit": 2},
+        context=_ctx(persona_scope={"explicit_ids": {"note_id": ["note-3", "note-1", "note-2"]}}),
+    )
+    assert service.ensure_note_calls == ["note-1", "note-2"]
+    assert listed["reconciliation"]["processed_notes"] == 2
+    assert listed["reconciliation"]["remaining_stale_notes"] == 1
+    assert listed["reconciliation"]["status"] == "incomplete"
+
+
+@pytest.mark.asyncio
+async def test_empty_explicit_note_scope_stays_empty() -> None:
+    module, _db, service = _module_with_fakes()
+    listed = await module.execute_tool(
+        "notes.tasks.list", {}, context=_ctx(persona_scope={"explicit_ids": {"note_id": []}})
+    )
+    assert listed["tasks"] == []
+    assert service.ensure_note_calls == []
+    assert service.reconcile_stale_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_scoped_reconciliation_propagates_live_note_conflicts(monkeypatch: pytest.MonkeyPatch) -> None:
+    module, _db, service = _module_with_fakes()
+
+    def conflict(**_kwargs: Any) -> None:
+        raise ConflictError("Note version mismatch", entity="notes", entity_id="note-1")
+
+    monkeypatch.setattr(service, "ensure_note_reconciled", conflict)
+    with pytest.raises(ConflictError, match="Note version mismatch"):
+        await module.execute_tool(
+            "notes.tasks.list", {}, context=_ctx(persona_scope={"explicit_ids": {"note_id": ["note-1"]}})
+        )

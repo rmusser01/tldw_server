@@ -289,11 +289,11 @@ def test_repair_stale_row_dry_run_plans_delete_without_mutation(monkeypatch) -> 
 def test_repair_stale_row_delete_calls_orchestrator(monkeypatch) -> None:
     deleted_session_ids: list[str] = []
 
-    def _delete_vz_session_control(session_id: str) -> bool:
+    def _delete_vz_session_control(session_id: str, vm_id: str) -> bool:
         deleted_session_ids.append(session_id)
         return True
 
-    orch = SimpleNamespace(delete_vz_session_control=_delete_vz_session_control)
+    orch = SimpleNamespace(delete_idle_vz_session_control=_delete_vz_session_control)
     service = _service_with_orchestrator(orch)
     monkeypatch.setattr(service, "_active_session_run_count", lambda session_id: 0)
     monkeypatch.setattr(
@@ -322,11 +322,11 @@ def test_repair_stale_row_delete_calls_orchestrator(monkeypatch) -> None:
 def test_repair_unhealthy_row_delete_calls_orchestrator(monkeypatch) -> None:
     deleted_session_ids: list[str] = []
 
-    def _delete_vz_session_control(session_id: str) -> bool:
+    def _delete_vz_session_control(session_id: str, vm_id: str) -> bool:
         deleted_session_ids.append(session_id)
         return True
 
-    orch = SimpleNamespace(delete_vz_session_control=_delete_vz_session_control)
+    orch = SimpleNamespace(delete_idle_vz_session_control=_delete_vz_session_control)
     service = _service_with_orchestrator(orch)
     monkeypatch.setattr(service, "_active_session_run_count", lambda session_id: 0)
     monkeypatch.setattr(
@@ -364,11 +364,11 @@ def test_repair_unhealthy_row_delete_calls_orchestrator(monkeypatch) -> None:
 def test_repair_disabled_delete_flags_suppress_actions_and_mutation(monkeypatch) -> None:
     deleted_session_ids: list[str] = []
 
-    def _delete_vz_session_control(session_id: str) -> bool:
+    def _delete_vz_session_control(session_id: str, vm_id: str) -> bool:
         deleted_session_ids.append(session_id)
         return True
 
-    orch = SimpleNamespace(delete_vz_session_control=_delete_vz_session_control)
+    orch = SimpleNamespace(delete_idle_vz_session_control=_delete_vz_session_control)
     service = _service_with_orchestrator(orch)
     monkeypatch.setattr(service, "_active_session_run_count", lambda session_id: 0)
     monkeypatch.setattr(
@@ -409,11 +409,11 @@ def test_repair_disabled_delete_flags_suppress_actions_and_mutation(monkeypatch)
 def test_repair_delete_false_reports_missing_without_incrementing_deleted(monkeypatch) -> None:
     deleted_session_ids: list[str] = []
 
-    def _delete_vz_session_control(session_id: str) -> bool:
+    def _delete_vz_session_control(session_id: str, vm_id: str) -> bool:
         deleted_session_ids.append(session_id)
         return False
 
-    orch = SimpleNamespace(delete_vz_session_control=_delete_vz_session_control)
+    orch = SimpleNamespace(delete_idle_vz_session_control=_delete_vz_session_control)
     service = _service_with_orchestrator(orch)
     monkeypatch.setattr(service, "_active_session_run_count", lambda session_id: 0)
     monkeypatch.setattr(
@@ -448,10 +448,10 @@ def test_repair_delete_false_reports_missing_without_incrementing_deleted(monkey
 
 
 def test_repair_delete_exception_maps_to_structured_error(monkeypatch) -> None:
-    def _delete_vz_session_control(session_id: str) -> bool:
+    def _delete_vz_session_control(session_id: str, vm_id: str) -> bool:
         raise RuntimeError("database locked")
 
-    orch = SimpleNamespace(delete_vz_session_control=_delete_vz_session_control)
+    orch = SimpleNamespace(delete_idle_vz_session_control=_delete_vz_session_control)
     service = _service_with_orchestrator(orch)
     monkeypatch.setattr(service, "_active_session_run_count", lambda session_id: 0)
     monkeypatch.setattr(

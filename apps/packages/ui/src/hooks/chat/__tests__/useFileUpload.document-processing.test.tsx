@@ -49,7 +49,8 @@ const useHarness = ({
     maxContextFileSizeBytes: 20 * 1024 * 1024,
     maxContextFileSizeLabel: "20 MB",
     notification: { error: vi.fn() },
-    t: (_key: string, fallback: string) => fallback,
+    t: (_key: string, fallback: string | { defaultValue: string }) =>
+      typeof fallback === "string" ? fallback : fallback.defaultValue,
     uploadedFiles,
     setUploadedFiles,
     contextFiles,
@@ -140,8 +141,12 @@ describe("useFileUpload document processing", () => {
     })
   })
 
-  it("marks uploaded documents blocked when backend preflight fails", async () => {
-    preflightDocumentUpload.mockRejectedValueOnce(new Error("preflight down"))
+  it.each([
+    [new Error("internal failure"), "Remove the file and attach it again."],
+    [{ status: 401, message: "internal failure" }, "Sign in again or check your API key in Settings."],
+    [new TypeError("Failed to fetch"), "Check the server connection and try again."]
+  ])("gives recovery guidance for a failed attachment check (%s)", async (error, recovery) => {
+    preflightDocumentUpload.mockRejectedValueOnce(error)
     const { result } = renderHook(() => useHarness())
 
     await act(async () => {
@@ -156,14 +161,32 @@ describe("useFileUpload document processing", () => {
         filename: "notes.pdf",
         processingMode: "add_to_chat",
         processingStatus: "blocked",
-        processingBlockedReason:
-          "Document preflight failed. Try again or remove the file."
+        processingBlockedReason: `Could not check this attachment. ${recovery}`
       })
     })
     expect(result.current.contextFiles[0]).toMatchObject({
       id: "file-1",
       processingStatus: "blocked"
     })
+  })
+
+  it("does not restore a removed document when its check fails later", async () => {
+    let rejectPreflight!: (error: Error) => void
+    preflightDocumentUpload.mockImplementationOnce(() => new Promise((_, reject) => {
+      rejectPreflight = reject
+    }))
+    const { result } = renderHook(() => useHarness())
+
+    await act(async () => {
+      await result.current.handleFileUpload(
+        new File(["hello"], "notes.pdf", { type: "application/pdf" })
+      )
+      await result.current.removeUploadedFile("file-1")
+      rejectPreflight(new Error("internal failure"))
+    })
+
+    expect(result.current.uploadedFiles).toEqual([])
+    expect(result.current.contextFiles).toEqual([])
   })
 
   it("cleans up draft-backed document processing when a file is removed", async () => {

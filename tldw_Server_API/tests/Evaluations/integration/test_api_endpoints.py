@@ -327,27 +327,67 @@ class TestBatchEvaluationEndpoint:
     """Integration tests for batch evaluation."""
 
     @pytest.mark.asyncio
-    async def test_batch_evaluation_mixed_types(self, async_api_client, auth_headers):
-        """Test batch evaluation with different evaluation types."""
-        batch_data = SampleDataGenerator.generate_batch_evaluation_request(size=3)
+    @pytest.mark.parametrize(
+        ("fail_middle", "continue_on_error", "statuses"),
+        [
+            (False, False, ["completed", "completed", "completed"]),
+            (True, False, ["completed", "failed"]),
+            (True, True, ["completed", "failed", "completed"]),
+        ],
+        ids=["success", "stop-on-error", "continue-on-error"],
+    )
+    async def test_geval_batch_results(
+        self, async_api_client, auth_headers, monkeypatch, fail_middle, continue_on_error, statuses
+    ):
+        """Exercise ordered batch processing with only the external judge replaced."""
+        from tldw_Server_API.app.core.Evaluations import ms_g_eval
 
+        items = [
+            {
+                "source_text": f"The {place} observatory opened a new telescope last week.",
+                "summary": f"A telescope opened in {place}.",
+                "metrics": ["coherence"],
+                "model": "gpt-4o-mini",
+            }
+            for place in ("Northfield", "Eastbrook", "Westport")
+        ]
+        prompts = []
+
+        def judge(*, messages, **_kwargs):
+            """Fail only the second item with a non-retryable provider error."""
+            prompt = messages[-1]["content"]
+            prompts.append(prompt)
+            if fail_middle and items[1]["source_text"] in prompt:
+                raise ms_g_eval.ChatAPIError(message="Rejected judge input", status_code=400)
+            return {"choices": [{"message": {"content": "2"}}]}
+
+        monkeypatch.setattr(ms_g_eval, "perform_chat_api_call", judge)
         response = await async_api_client.post(
             "/api/v1/evaluations/batch",
-            json=batch_data,
-            headers=auth_headers
+            json={
+                "evaluation_type": "geval",
+                "items": items,
+                "parallel_workers": 1,
+                "continue_on_error": continue_on_error,
+            },
+            headers=auth_headers,
         )
 
         assert response.status_code == 200
         result = response.json()
-
-        # Should have results for all evaluations
-        assert "results" in result
-        assert len(result["results"]) == len(batch_data["items"])
-
-        # Each result should have status
-        for eval_result in result["results"]:
-            assert "status" in eval_result
-            assert "evaluation_id" in eval_result
+        assert result["total_items"] == len(items)
+        assert result["successful"] == statuses.count("completed")
+        assert result["failed"] == statuses.count("failed")
+        assert [row["status"] for row in result["results"]] == statuses
+        assert len(prompts) == len(statuses)
+        for item, prompt, row in zip(items[:len(statuses)], prompts, result["results"], strict=True):
+            assert item["source_text"] in prompt
+            assert item["summary"] in prompt
+            if row["status"] == "completed":
+                assert row["evaluation_id"]
+            else:
+                assert row["evaluation_id"] is None
+                assert row["error"] == "Evaluation item failed"
 
     @pytest.mark.asyncio
     async def test_batch_evaluation_rate_limit_headers(self, async_api_client, auth_headers):
@@ -566,17 +606,9 @@ class TestWebhookEndpoints:
     @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_webhook_delivery_on_evaluation(
-        self, async_api_client, auth_headers, webhook_receiver_server, monkeypatch
+        self, async_api_client, auth_headers, webhook_receiver_server, local_webhook_target
     ):
-        """Test webhook delivery to a real local receiver (only the SSRF resolver is stubbed)."""
-        from tldw_Server_API.app.core.Evaluations import webhook_manager as _wm
-
-        # The receiver is a loopback server, which the delivery-time SSRF check refuses by
-        # design; stub only that resolver so the real delivery path still runs.
-        async def _loopback_target(url):
-            return url, {}
-
-        monkeypatch.setattr(_wm.webhook_validator, "resolve_safe_delivery_target_async", _loopback_target)
+        """Test webhook delivery to a real local receiver with a fixture-only target."""
         from tldw_Server_API.app.core.Evaluations.webhook_manager import webhook_manager, WebhookEvent
         import asyncio
 

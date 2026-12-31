@@ -5,6 +5,7 @@ from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
+from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_search_repository import MediaSearchRepository
@@ -25,7 +26,7 @@ def search_db():
           deleted INTEGER DEFAULT 0, system_operation_id TEXT, visibility TEXT,
           owner_user_id INTEGER, team_id INTEGER, org_id INTEGER);
         CREATE TABLE DocumentVersions(id INTEGER PRIMARY KEY, media_id INTEGER,
-          version_number INTEGER, safe_metadata TEXT, deleted INTEGER);
+          version_number INTEGER, safe_metadata TEXT, analysis_content TEXT, deleted INTEGER);
         CREATE VIRTUAL TABLE media_fts USING fts5(title, content);
         CREATE TABLE Keywords(id INTEGER PRIMARY KEY, keyword TEXT COLLATE NOCASE, uuid TEXT,
           version INTEGER DEFAULT 1, deleted INTEGER DEFAULT 0);
@@ -119,15 +120,21 @@ def test_fallback_retains_media_ids_keywords_and_trash_controls(search_db):
     assert ([row["id"] for row in rows], total) == ([6, 5, 3, 1], 4)
 
 
-def test_result_only_fts_failure_recounts_literal_results(search_db):
+@pytest.mark.parametrize("include_analysis", [False, True])
+def test_result_only_fts_failure_recounts_literal_results(search_db, include_analysis):
     repo, connection, _, db = search_db
+    page_failures = 0
+
     def execute(sql, params):
-        if "media_fts MATCH" in sql and "SELECT DISTINCT" in sql:
+        nonlocal page_failures
+        if " MATCH ?" in sql and " LIMIT ? OFFSET ?" in sql:
+            page_failures += 1
             raise sqlite3.OperationalError("fts5: syntax error")
         return connection.execute(sql, params)
     db.execute_query = execute
     # FTS matches separate tokens; literal fallback must not reuse that count.
-    rows, total = repo.search("blue AND harbor")
+    rows, total = repo.search("blue AND harbor", include_analysis=include_analysis)
+    assert page_failures == 1
     assert (rows, total) == ([], 0)
 
 
@@ -157,7 +164,8 @@ def test_missing_fts_table_uses_same_filtered_fallback(search_db):
 
 
 @pytest.mark.parametrize("failure", ["missing_index", "page_parser_error"])
-def test_fallback_field_alternatives_keep_every_filter_and_page_count(search_db, failure):
+@pytest.mark.parametrize("include_analysis", [False, True])
+def test_fallback_field_alternatives_keep_every_filter_and_page_count(search_db, failure, include_analysis):
     repo, connection, add, db = search_db
     add(7, "unrelated", author="Harbor archivist")
     add(8, "unrelated", author="Harbor hidden", owner=2)
@@ -167,12 +175,15 @@ def test_fallback_field_alternatives_keep_every_filter_and_page_count(search_db,
     add(12, "unrelated", author="Harbor outside IDs")
     connection.execute("INSERT INTO Keywords(id, keyword, uuid) VALUES(1, 'retain', 'kw-1')")
     connection.executemany("INSERT INTO MediaKeywords VALUES(?, 1)", [(i,) for i in (1, 3, 7, 8, 9, 10, 12)])
+    page_failures = 0
     if failure == "missing_index":
         connection.execute("DROP TABLE media_fts")
     else:
 
         def execute(sql, params):
-            if " MATCH ?" in sql and sql.startswith("SELECT DISTINCT"):
+            nonlocal page_failures
+            if " MATCH ?" in sql and " LIMIT ? OFFSET ?" in sql:
+                page_failures += 1
                 raise sqlite3.OperationalError("fts5: syntax error")
             return connection.execute(sql, params)
 
@@ -190,6 +201,7 @@ def test_fallback_field_alternatives_keep_every_filter_and_page_count(search_db,
                 media_ids_filter=list(range(1, 12)),
                 include_trash=include_inactive,
                 include_deleted=include_inactive,
+                include_analysis=include_analysis,
                 results_per_page=2,
                 page=page,
             )
@@ -197,6 +209,7 @@ def test_fallback_field_alternatives_keep_every_filter_and_page_count(search_db,
         ]
         assert [total for _, total in pages] == [len(expected)] * len(pages)
         assert [row["id"] for rows, _ in pages for row in rows] == expected
+    assert (page_failures > 0) == (failure == "page_parser_error")
 
 
 def test_fallback_retains_team_org_visibility_and_date_exclusion(search_db):
@@ -257,3 +270,36 @@ def test_fts_boolean_query_and_ranking_do_not_use_literal_like_fallback(search_d
     assert ([row["id"] for row in rows], total) == ([1], 1)
     assert "relevance_score" in rows[0]
     assert not any(" LIKE " in sql for sql in statements)
+
+
+@pytest.mark.parametrize("fallback", [False, True], ids=["fts", "literal-fallback"])
+def test_private_search_logs_only_bounded_operation_details(search_db, fallback: bool) -> None:
+    """Even SQLite's FTS syntax error can contain a private token."""
+    repo, connection, add, db = search_db
+    db.db_path_str = "/privatecanarypath/media.db"
+    term = "privatecanaryterm-privatecanarycolumn" if fallback else "privatecanaryterm"
+    add(7, term, title="privatecanarytitle")
+    add(8, term, title="privatecanaryforeign", owner=2)
+    connection.execute("INSERT INTO Keywords(id, keyword, uuid) VALUES(1, 'privatecanarytag', 'kw-1')")
+    connection.executemany("INSERT INTO MediaKeywords VALUES(?,1)", [(7,), (8,)])
+
+    output: list[str] = []
+    sink = logger.add(output.append, level="DEBUG", format="{level} {message} {extra}", diagnose=True)
+    try:
+        rows, total = repo.search(
+            term,
+            media_types=["document", "privatecanarytype"],
+            must_have_keywords=["privatecanarytag"],
+            media_ids_filter=[7, 8, "privatecanaryuuid"],
+            boost_fields={"title": "privatecanaryboost", "content": "-Infinity"},
+            sort_by="relevance",
+        )
+    finally:
+        logger.remove(sink)
+
+    assert (total, [(row["id"], row["title"]) for row in rows]) == (1, [(7, "privatecanarytitle")])
+    logs = "".join(output)
+    assert "match_count=1" in logs and "result_count=1" in logs
+    assert ("Media search FTS fallback" in logs) is fallback
+    assert "privatecanary" not in logs.lower() and "-Infinity" not in logs
+    assert "SELECT " not in logs

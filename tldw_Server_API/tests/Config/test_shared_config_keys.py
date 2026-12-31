@@ -10,7 +10,6 @@ from __future__ import annotations
 import configparser
 import contextlib
 from pathlib import Path
-
 from types import SimpleNamespace
 
 import pydantic
@@ -25,13 +24,15 @@ from tldw_Server_API.app.core.AuthNZ import settings as authnz_settings
 from tldw_Server_API.app.core.AuthNZ.db_config import AuthDatabaseConfig
 from tldw_Server_API.app.core.Chat import command_router
 from tldw_Server_API.app.core.config_sections import auth as auth_section
+from tldw_Server_API.app.core.config_sections import rag as rag_section
 from tldw_Server_API.app.core.config_sections import redis as redis_section
 from tldw_Server_API.app.core.config_sections.auth import (
+    api_key_env,
     auth_mode_env,
+    jwt_secret_key_env,
     load_auth_config,
     resolve_access_token_expire_minutes,
     resolve_auth_mode,
-    jwt_secret_key_env,
     resolve_database_url,
     resolve_jwt_secret_key,
     resolve_redis_url,
@@ -39,10 +40,8 @@ from tldw_Server_API.app.core.config_sections.auth import (
     resolve_single_user_fixed_id,
     single_user_api_key_env,
     single_user_fixed_id_env,
-    api_key_env,
 )
 from tldw_Server_API.app.core.config_sections.database import database_url_env
-from tldw_Server_API.app.core.config_sections import rag as rag_section
 from tldw_Server_API.app.core.config_sections.precedence import Resolved
 from tldw_Server_API.app.core.DB_Management import db_path_utils
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseConfig
@@ -52,8 +51,8 @@ from tldw_Server_API.app.core.Evaluations.config_validator import (
 from tldw_Server_API.app.core.External_Sources import connectors_service
 from tldw_Server_API.app.core.Setup import setup_manager
 from tldw_Server_API.app.core.Sync.v2 import security as sync_security
-from tldw_Server_API.app.core.Web_Scraping import browser_transport
 from tldw_Server_API.app.core.Watchlists import websub
+from tldw_Server_API.app.core.Web_Scraping import browser_transport
 from tldw_Server_API.app.services import (
     claims_review_metrics_scheduler as claims_scheduler,
 )
@@ -91,6 +90,18 @@ def _parser(auth_mode: str | None, *, full: bool = False) -> configparser.Config
 _REAL_CONFIG = config.load_comprehensive_config
 
 
+@pytest.fixture(autouse=True)
+def isolate_dotenv(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Keep absent test keys absent in both the config and AuthNZ readers."""
+    env_file = tmp_path / "empty.env"
+    env_file.touch()
+    monkeypatch.setenv("TLDW_ENV_FILE", str(env_file))
+    monkeypatch.setenv("TLDW_ENV_FILE_EXCLUSIVE", "1")
+    # AuthNZ captures its dotenv path when the settings class is defined.
+    monkeypatch.setattr(authnz_settings, "AUTHNZ_DEFAULT_ENV_FILE", env_file)
+    monkeypatch.setitem(authnz_settings.Settings.model_config, "env_file", str(env_file))
+
+
 @pytest.fixture
 def apply_case(monkeypatch, tmp_path):
     def apply(case: str) -> configparser.ConfigParser:
@@ -105,6 +116,8 @@ def apply_case(monkeypatch, tmp_path):
             monkeypatch.delenv(key, raising=False)
         monkeypatch.setattr(config, "_load_env_files_early", lambda: None)
         full = _parser(cfg_mode, full=True)
+        # The validator's missing-key assertion must not depend on the host config.
+        full.remove_option("AuthNZ", "single_user_api_key")
         monkeypatch.setattr(config, "load_comprehensive_config", lambda: full)
         monkeypatch.setattr(browser_transport, "load_comprehensive_config", lambda: full)
         minimal = _parser(cfg_mode)
@@ -773,16 +786,23 @@ def test_sandbox_streams_fanout_url_today(monkeypatch, redis_env, state, sandbox
         monkeypatch.delenv("SANDBOX_REDIS_URL", raising=False)
     else:
         monkeypatch.setenv("SANDBOX_REDIS_URL", sandbox_url)
+    import threading
+
     seen: list[str] = []
+    attempted = threading.Event()
 
     def refuse(*, preferred_url, **_kwargs):
         seen.append(preferred_url)
+        attempted.set()
         raise OSError("blocked")
 
     monkeypatch.setattr(streams, "create_sync_redis_client", refuse)
-    streams.RunStreamHub()
-    assert len(seen) == 1
-    assert seen[0] == expected
+    hub = streams.RunStreamHub()
+    try:
+        assert attempted.wait(2.0), "Timed out waiting for Redis fan-out connection attempt"
+        assert seen[0] == expected
+    finally:
+        hub.stop_redis_fanout()
 
 
 REDIS_AUTHNZ_RESOLVED = {

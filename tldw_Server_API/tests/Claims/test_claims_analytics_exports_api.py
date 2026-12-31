@@ -1198,13 +1198,14 @@ def test_persisted_filter_parser_rejects_oversized_json_before_decoding(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     oversized = '{"provider":"' + ("x" * 9000) + '"}'
-    monkeypatch.setattr(
-        claims_service.json,
-        "loads",
-        lambda _value: pytest.fail("oversized persisted filters must not be decoded"),
-    )
-
-    assert claims_service._parse_persisted_claims_export_filters(oversized) is None
+    # json.loads is process-wide: undo the patch before fixture teardown parses anything.
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            claims_service.json,
+            "loads",
+            lambda _value: pytest.fail("oversized persisted filters must not be decoded"),
+        )
+        assert claims_service._parse_persisted_claims_export_filters(oversized) is None
 
 
 def test_list_replaces_oversized_persisted_pagination_with_none(
@@ -1235,13 +1236,14 @@ def test_persisted_pagination_parser_rejects_oversized_json_before_decoding(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     oversized = '{"offset":"' + ("x" * 9000) + '"}'
-    monkeypatch.setattr(
-        claims_service.json,
-        "loads",
-        lambda _value: pytest.fail("oversized persisted pagination must not be decoded"),
-    )
-
-    assert claims_service._parse_persisted_claims_export_pagination(oversized) is None
+    # json.loads is process-wide: undo the patch before fixture teardown parses anything.
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            claims_service.json,
+            "loads",
+            lambda _value: pytest.fail("oversized persisted pagination must not be decoded"),
+        )
+        assert claims_service._parse_persisted_claims_export_pagination(oversized) is None
 
 
 def test_list_jobs_outage_returns_artifacts_with_null_job_status(

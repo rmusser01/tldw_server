@@ -64,6 +64,7 @@ from tldw_Server_API.app.services.admin_guardrails_service import step_up_transa
 from tldw_Server_API.app.services.storage_quota_service import (
     STORAGE_QUOTA_KEY,
     with_resolved_storage_quota,
+    with_resolved_storage_quotas,
 )
 
 
@@ -360,10 +361,7 @@ async def export_users(
             search=search,
             org_ids=org_ids,
         )
-        # ponytail: up to ~5 resolver queries per user on a cold 60 s cache when quotas are on
-        # (free when off); batch by user ids (one user_config_overrides IN-query plus the
-        # membership queries) if exports pass a few thousand users
-        users = [await with_resolved_storage_quota(u) for u in users]
+        users = await with_resolved_storage_quotas(users)
         if format == "json":
             content = svc_build_users_json(users, total=total, limit=limit, offset=offset)
             media_type = "application/json"
@@ -682,6 +680,8 @@ async def reset_user_password(
                 metadata_raw = None
             existing_metadata = _parse_user_metadata(metadata_raw)
 
+        if not await password_service.check_password_history(user_id, temporary_password, db, is_postgres=is_pg):
+            raise HTTPException(status_code=400, detail="Choose a password different from recent passwords")
         existing_metadata["force_password_change"] = force_password_change
         existing_metadata["password_reset_at"] = datetime.now(timezone.utc).isoformat()
         metadata_json = json.dumps(existing_metadata)
@@ -713,6 +713,7 @@ async def reset_user_password(
                 (password_hash, metadata_json, user_id),
             )
 
+        await password_service.add_to_password_history(user_id, password_hash, db, is_postgres=is_pg)
         await _emit_admin_account_audit_event(
             actor_id=principal.user_id,
             target_user_id=user_id,

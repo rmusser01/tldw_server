@@ -55,7 +55,9 @@ vi.mock("antd", () => {
       <div>{description}</div>
     ),
     Modal,
-    Tag: ({ children }: { children?: React.ReactNode }) => <span>{children}</span>,
+    Tag: ({ children, className }: React.HTMLAttributes<HTMLSpanElement>) => (
+      <span className={className}>{children}</span>
+    ),
     Tooltip: ({ children }: { children?: React.ReactNode }) => <>{children}</>
   }
 })
@@ -93,7 +95,7 @@ describe("TtsClipsDrawer gateway metadata", () => {
     testState.clips = []
   })
 
-  it("shows compact requested, actual, and fallback provenance", () => {
+  it("shows clip metadata and backend provenance with shared captions", () => {
     testState.clips = [
       makeClip({
         requestedBackend: "gateway:company-proxy",
@@ -104,11 +106,16 @@ describe("TtsClipsDrawer gateway metadata", () => {
 
     render(<TtsClipsDrawer open onClose={vi.fn()} />)
 
-    expect(screen.getByText("Requested gateway:company-proxy")).toBeInTheDocument()
+    expect(
+      screen.getByText("1 segments").closest(".text-caption")
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText("Requested gateway:company-proxy")
+    ).toHaveClass("!text-caption")
     expect(
       screen.getByText("Actual gateway:company-proxy, openrouter")
-    ).toBeInTheDocument()
-    expect(screen.getByText("Fallback used")).toBeInTheDocument()
+    ).toHaveClass("!text-caption")
+    expect(screen.getByText("Fallback used")).toHaveClass("!text-caption")
   })
 
   it("keeps old records readable without empty provenance labels", () => {
@@ -116,9 +123,17 @@ describe("TtsClipsDrawer gateway metadata", () => {
 
     render(<TtsClipsDrawer open onClose={vi.fn()} />)
 
-    expect(screen.getByText("Hello")).toBeInTheDocument()
+    expect(screen.getByText("Hello")).toHaveClass("text-body")
     expect(screen.queryByText(/^Requested /)).not.toBeInTheDocument()
     expect(screen.queryByText(/^Actual /)).not.toBeInTheDocument()
     expect(screen.queryByText("Fallback used")).not.toBeInTheDocument()
+  })
+
+  it("uses shared body text for the empty drawer guidance", () => {
+    render(<TtsClipsDrawer open onClose={vi.fn()} />)
+
+    expect(
+      screen.getByText("Generate chat audio to save it here.")
+    ).toHaveClass("text-body")
   })
 })

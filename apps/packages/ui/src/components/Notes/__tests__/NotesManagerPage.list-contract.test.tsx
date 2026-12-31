@@ -334,7 +334,7 @@ describe("NotesManagerPage list contract (NL-01, #3103)", { timeout: 60_000 }, (
     renderPage()
     await screen.findByText("Showing 1-20 of 105", {}, LIST_TIMEOUT)
 
-    fireEvent.click(screen.getByTitle("2"))
+    fireEvent.click(screen.getByRole("button", { name: "Page 2" }))
 
     expect(await screen.findByText("Showing 21-40 of 105", {}, LIST_TIMEOUT)).toBeInTheDocument()
     await waitFor(() => {
@@ -350,7 +350,7 @@ describe("NotesManagerPage list contract (NL-01, #3103)", { timeout: 60_000 }, (
     installNotesServer(notes)
     renderPage()
     await screen.findByText("Showing 1-20 of 21", {}, LIST_TIMEOUT)
-    fireEvent.click(screen.getByTitle("2"))
+    fireEvent.click(screen.getByRole("button", { name: "Page 2" }))
     await screen.findByText("Showing 21-21 of 21", {}, LIST_TIMEOUT)
 
     // The only note on page 2 is deleted, so page 2 no longer exists.

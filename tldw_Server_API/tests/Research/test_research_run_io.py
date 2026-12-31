@@ -283,6 +283,9 @@ async def test_discovery_cold_snapshot_store_leaves_asgi_responsive(tmp_path):
         return True
 
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local") as client:
+        # Warm the real rate-limit/auth dependencies, not the snapshot store.
+        assert (await client.get("/api/v1/research/sources")).status_code == 200
+        assert not entered.is_set()
         task = asyncio.create_task(
             client.post("/api/v1/research/discovery/search", json={"query": "papers", "source_ids": ["openalex"]})
         )
@@ -493,7 +496,8 @@ async def test_failed_producer_returns_one_sanitized_error_and_observes_task(res
     from contextlib import closing
 
     app, service, db, run_id = research_app
-    monkeypatch.setattr(research_runs, "is_test_mode", lambda: False)
+    # The producer must stop inside the outer one-second deadline on its own.
+    monkeypatch.setenv("RESEARCH_RUNS_SSE_TEST_MAX_SECONDS", "30")
     monkeypatch.delenv("STREAM_MAX_DURATION_S", raising=False)
     original = service.list_run_events_after
     polls = []

@@ -97,7 +97,7 @@ vi.mock("@/store/workspace", () => ({
     setItem: vi.fn().mockResolvedValue(undefined),
     removeItem: vi.fn().mockResolvedValue(undefined)
   }),
-  useWorkspaceStore: (
+  useWorkspaceStore: Object.assign((
     selector: (state: {
       storeHydrated?: boolean
       workspaceId: string | null
@@ -164,7 +164,7 @@ vi.mock("@/store/workspace", () => ({
       focusChatMessageById: testState.focusChatMessageById,
       focusWorkspaceNote: testState.focusWorkspaceNote,
       setSourceStatusByMediaId: testState.setSourceStatusByMediaId
-    })
+    }), { subscribe: vi.fn(() => () => {}) })
 }))
 
 vi.mock("@/utils/use-research-workspace-prefill", () => ({
@@ -430,5 +430,21 @@ describe("ResearchWorkspace desktop layout guardrails", () => {
     expect(extensionWrapperClassName?.split(/\s+/)).toEqual(
       expect.arrayContaining(["h-full", "min-h-0", "flex-1", "overflow-hidden"])
     )
+  })
+
+  it("fills the full width of the horizontal route flex container on desktop", () => {
+    render(<ResearchWorkspace />)
+
+    const root = screen.getByTestId("research-workspace-root")
+    expect(root).toHaveClass("w-full", "min-w-0", "flex-1")
+  })
+
+  it("fills the full width of the horizontal route flex container while hydrating", () => {
+    testState.storeHydrated = false
+
+    render(<ResearchWorkspace />)
+
+    const skeleton = screen.getByTestId("research-workspace-skeleton")
+    expect(skeleton).toHaveClass("w-full", "min-w-0", "flex-1")
   })
 })

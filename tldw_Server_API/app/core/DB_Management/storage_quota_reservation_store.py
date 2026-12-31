@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from decimal import Decimal
+from itertools import batched
 from typing import TYPE_CHECKING, Any
 
 from tldw_Server_API.app.core.AuthNZ.exceptions import StorageError
@@ -223,6 +224,41 @@ class NativeQuotaReservationStore:
         except Exception as exc:
             raise NativeQuotaUnavailableError("Native retained storage usage is unavailable") from exc
 
+    @staticmethod
+    def _validated_usage(row: Any) -> dict[str, int]:
+        """Validate SQLite integer and PostgreSQL numeric ledger aggregates."""
+        if (
+            row is None
+            or type(row["bytes"]) not in (int, Decimal)
+            or type(row["count"]) is not int
+            or row["bytes"] < 0
+            or int(row["bytes"]) != row["bytes"]
+        ):
+            raise ValueError("invalid_native_quota_usage")
+        return {"bytes": int(row["bytes"]), "count": row["count"]}
+
+    async def usage_by_user(self, user_ids: list[int]) -> dict[int, dict[str, int]]:
+        """Read one aggregate per current account, including users with no active reservations."""
+        query = (
+            "SELECT u.id AS user_id, COALESCE(SUM(n.size_bytes), 0) AS bytes, COUNT(n.user_id) AS count "
+            "FROM users u LEFT JOIN native_chat_quota_reservations n "
+            "ON n.user_id = u.id AND n.user_uuid = CAST(u.uuid AS TEXT) AND n.state = 'active' "
+            "WHERE u.id IN ({placeholders}) GROUP BY u.id"
+        )
+        usage = {}
+        try:
+            # Stay below the 999-parameter limit of older SQLite builds.
+            for batch in batched(dict.fromkeys(user_ids), 500):
+                placeholders = ", ".join("?" for _ in batch)
+                rows = await self.db_pool.fetchall(query.format(placeholders=placeholders), *batch)
+                for row in rows:
+                    usage[row["user_id"]] = self._validated_usage(row)
+            if usage.keys() != set(user_ids):
+                raise ValueError("incomplete_native_quota_usage")
+            return usage
+        except Exception as exc:
+            raise NativeQuotaUnavailableError("Native retained storage usage is unavailable") from exc
+
     async def usage(
         self, *, user_id: int | None = None, org_id: int | None = None, team_id: int | None = None
     ) -> dict[str, int]:
@@ -243,16 +279,7 @@ class NativeQuotaReservationStore:
         else:
             raise ValueError("native_quota_owner_required")
         try:
-            row = await self.db_pool.fetchone(query, identity)
-            if (
-                row is None
-                or type(row.get("bytes")) not in (int, Decimal)
-                or type(row.get("count")) is not int
-                or row["bytes"] < 0
-                or int(row["bytes"]) != row["bytes"]
-            ):
-                raise ValueError("invalid_native_quota_usage")
-            return {"bytes": int(row["bytes"]), "count": row["count"]}
+            return self._validated_usage(await self.db_pool.fetchone(query, identity))
         except Exception as exc:
             raise NativeQuotaUnavailableError("Native retained storage usage is unavailable") from exc
 

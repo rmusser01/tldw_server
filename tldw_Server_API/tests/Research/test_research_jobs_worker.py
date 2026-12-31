@@ -2460,3 +2460,38 @@ async def test_packaging_job_rejects_uncited_claims(tmp_path):
             research_db_path=tmp_path / "research.db",
             outputs_dir=tmp_path / "outputs",
         )
+
+
+@pytest.mark.asyncio
+async def test_external_only_collection_fails_when_both_external_providers_fail(tmp_path):
+    from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchSessionsDB
+    from tldw_Server_API.app.core.Research.artifact_store import ResearchArtifactStore
+    from tldw_Server_API.app.core.Research.broker import ResearchBroker
+    from tldw_Server_API.app.core.Research.jobs import handle_research_phase_job
+
+    db = ResearchSessionsDB(tmp_path / "research.db")
+    session = db.create_session(
+        owner_user_id="1", query="External evidence", source_policy="external_only",
+        autonomy_mode="autonomous", limits_json={}, phase="collecting", status="queued",
+    )
+    store = ResearchArtifactStore(base_dir=tmp_path / "outputs", db=db)
+    store.write_json(
+        owner_user_id="1", session_id=session.id, artifact_name="approved_plan.json",
+        payload={"query": session.query, "focus_areas": ["one", "two"],
+                 "source_policy": session.source_policy, "autonomy_mode": session.autonomy_mode,
+                 "stop_criteria": {"min_cited_sections": 1}},
+        phase="collecting", job_id=None,
+    )
+    local = _ProviderStub([{"id": "private", "title": "Local hit"}])
+    academic = _ProviderStub(error=RuntimeError("academic unavailable"))
+    web = _ProviderStub(error=RuntimeError("web unavailable"))
+    with pytest.raises(ValueError, match="all attempted collection lanes failed"):
+        await handle_research_phase_job(
+            {"id": 71, "payload": {"session_id": session.id, "phase": "collecting", "policy_version": 1}},
+            research_db_path=tmp_path / "research.db", outputs_dir=tmp_path / "outputs",
+            broker=ResearchBroker(local_provider=local, academic_provider=academic, web_provider=web),
+        )
+    assert not local.calls
+    assert [call["focus_area"] for call in academic.calls] == ["one", "two"]
+    assert [call["focus_area"] for call in web.calls] == ["one", "two"]
+    assert store.read_json(session_id=session.id, artifact_name="collection_summary.json") is None

@@ -23,8 +23,13 @@ export function sourcesValueLine(
   return { value: parts.join(" · "), reason: i.savedRoleplay && attached ? savedRoleplayBlocked(t) : null }
 }
 
-export function webSearchRowState(i: { on: boolean; sourcesOnly: boolean; savedRoleplay: boolean }, t: TFunction): RowState {
-  const reason = i.sourcesOnly
+export function webSearchRowState(
+  i: { on: boolean; sourcesOnly: boolean; savedRoleplay: boolean; unavailable?: boolean },
+  t: TFunction
+): RowState {
+  const reason = i.unavailable
+    ? t("playground:composer.tools.webSearchUnavailable", "This server doesn't offer web search")
+    : i.sourcesOnly
     ? t("playground:composer.tools.webSearchSourcesOnly", "Can't search the web while answers come only from your sources")
     : i.savedRoleplay
       ? savedRoleplayBlocked(t)
@@ -38,6 +43,11 @@ export function webSearchRowState(i: { on: boolean; sourcesOnly: boolean; savedR
   }
 }
 
+/** Whether the server offers web search: null only while capabilities load; a failed load counts as no. */
+export function webSearchSupport(loading: boolean, capabilities: { hasWebSearch?: boolean } | null | undefined): boolean | null {
+  return loading ? null : Boolean(capabilities?.hasWebSearch)
+}
+
 export function characterValueLine(i: { name: string | null; sceneOn: boolean }, t: TFunction): string {
   if (!i.name) return t("playground:composer.tools.characterNone", "None")
   return i.sceneOn ? t("playground:composer.tools.characterSceneOn", "{{name}} · scene on", { name: i.name }) : i.name
@@ -46,7 +56,7 @@ export function characterValueLine(i: { name: string | null; sceneOn: boolean },
 export function interactiveRowState(i: { on: boolean; savedRoleplay: boolean; sending: boolean }, t: TFunction): RowState {
   const reason = i.savedRoleplay ? savedRoleplayBlocked(t) : null
   return {
-    value: t("playground:composer.tools.interactiveHint", "Answer with an interactive view"),
+    value: t("playground:composer.tools.interactiveHint", "Reply with buttons and forms where useful"),
     canTurnOn: !i.sending && (i.on || reason === null),
     reason
   }

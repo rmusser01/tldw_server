@@ -207,6 +207,7 @@ def present_chat_tools(
             continue
 
         if "function_declarations" in tool and isinstance(tool.get("function_declarations"), list):
+            remaining = set(allowed_names)
             filtered_declarations: list[dict[str, Any]] = []
             for declaration in tool.get("function_declarations") or []:
                 if not isinstance(declaration, dict):
@@ -215,8 +216,9 @@ def present_chat_tools(
                 if not isinstance(raw_name, str):
                     continue
                 cleaned = raw_name.strip()
-                if cleaned not in allowed_names:
+                if cleaned not in remaining:
                     continue
+                remaining.remove(cleaned)
                 filtered_declarations.append(dict(declaration))
                 seen_names.add(cleaned)
                 effective_tool_names.append(cleaned)
@@ -264,19 +266,12 @@ def present_chat_tools(
             tool_choice=None,
         )
 
-    run_tool = [tool for tool in filtered_tools if _tool_name(tool) == _RUN_TOOL_NAME]
-    other_tools = [tool for tool in filtered_tools if _tool_name(tool) != _RUN_TOOL_NAME]
+    # Promote run inside its native group before ordering groups by their first name.
     presented_tools = [
-        _present_tool(tool, eligible=True, is_run=True) for tool in run_tool
+        _present_tool(tool, eligible=True, is_run=_tool_name(tool) == _RUN_TOOL_NAME) for tool in filtered_tools
     ]
-    presented_tools.extend(
-        _present_tool(tool, eligible=True, is_run=False) for tool in other_tools
-    )
-    presented_effective_names: list[str] = []
-    for tool in presented_tools:
-        for tool_name in tool_names_from_definitions(tool):
-            if tool_name not in presented_effective_names:
-                presented_effective_names.append(tool_name)
+    presented_tools.sort(key=lambda tool: _tool_name(tool) != _RUN_TOOL_NAME)
+    presented_effective_names = [name for tool in presented_tools for name in tool_names_from_definitions(tool)]
 
     return ChatRunFirstPresentation(
         llm_tools=presented_tools,

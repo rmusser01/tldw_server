@@ -340,12 +340,22 @@ def test_progress_remains_readable_while_a_media_delete_waits_for_the_copy(libra
         deleting.set()
         return config()
 
-    async def fake_generation(**kwargs):
-        return None
+    publish_off_loop = media_embeddings._media_embeddings._publish_off_loop
+
+    async def publishing(operation, **kwargs):
+        deleting.set()
+        await publish_off_loop(operation, **kwargs)
+
+    async def fake_vectors(*, texts, **kwargs):
+        return [[0.5, 0.25] for _ in texts]
 
     monkeypatch.setattr(Collection, "get", pause_second_page)
-    monkeypatch.setattr(media_embeddings._media_embeddings, "_user_embedding_config", deletion_config)
-    monkeypatch.setattr(reprocess, "_generate_embeddings", fake_generation)
+    if operation == "delete":
+        monkeypatch.setattr(media_embeddings._media_embeddings, "_user_embedding_config", deletion_config)
+    else:
+        # Reprocessing preserves the old rows until the real generation writer publishes.
+        monkeypatch.setattr(media_embeddings._media_embeddings, "_publish_off_loop", publishing)
+        monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.provider_runtime.create_embeddings_batch_async", fake_vectors)
     with ThreadPoolExecutor(max_workers=3) as pool:
         copying = pool.submit(import_existing, client, dest, media_ids=[mid])
         try:
@@ -374,7 +384,12 @@ def test_progress_remains_readable_while_a_media_delete_waits_for_the_copy(libra
         assert copying.result(timeout=5).json()["upserted"] == 5  # nosec B101
         assert removal.result(timeout=5).status_code == 200  # nosec B101
     assert rows(manager, dest) == expected  # nosec B101
-    assert manager.get_collection(SOURCE).count() == 0  # nosec B101
+    if operation == "delete":
+        assert manager.get_collection(SOURCE).count() == 0  # nosec B101
+    else:
+        replacement = rows(manager, SOURCE)
+        assert list(replacement) == [f"media_{mid}_chunk_0"]  # nosec B101
+        assert replacement != expected  # nosec B101
 
 
 def test_new_destination_and_nullable_historical_documents(library):

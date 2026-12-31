@@ -150,8 +150,11 @@ def test_overlapping_windows_keep_source_and_normalized_rendering(monkeypatch):
 @given(st.text(alphabet="aअคำ語!?。।|… \t\n", max_size=100), st.sampled_from(["en", "th", "hi", "ja"]))
 @settings(max_examples=60)
 def test_regex_spans_cover_all_non_whitespace_in_order(source, language):
-    strategy = SentenceChunkingStrategy(language)
-    strategy.pysbd_available = strategy.pythainlp_available = False
+    # This property tests regex spans, not optional tokenizer initialization.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setitem(sys.modules, "pysbd", None)
+        patch.setitem(sys.modules, "pythainlp.tokenize", None)
+        strategy = SentenceChunkingStrategy(language)
     records = strategy.chunk_with_metadata(source, max_size=1)
     end = 0
     for record in records:

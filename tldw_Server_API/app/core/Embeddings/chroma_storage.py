@@ -70,6 +70,11 @@ class StorageSession:
         if self._depth:
             self._depth += 1
             return self
+        # SDK shutdown can trigger a finalizer on this thread. At depth
+        # zero the outer call still owns the descriptor until cleanup ends.
+        if self._fd is not None:
+            self._thread_lock.release()
+            raise ChromaStorageError("vector_busy", retryable=True)
         try:
             # The parent must already exist; readers never mkdir, even for locks.
             flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)

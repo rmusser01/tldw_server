@@ -108,6 +108,16 @@ Capability notes:
 Presentation Studio clients should treat saved presentation content as the source of truth and
 rendered `mp4`/`webm` artifacts as versioned derivatives.
 
+`POST /api/v1/slides/generate/from-chat` reads all live, nonempty messages in chronological
+order, without attachments. It counts the sender, colon, space, message text and separating
+newlines against `max_source_chars` (default `SLIDES_MAX_SOURCE_CHARS`, 200,000). With
+`enable_chunking`, the read limit is the larger of that budget and
+`SLIDES_MAX_SOURCE_CHUNKS × 4,000 × TOKEN_CHAR_APPROX_DIVISOR` (320,000 by default).
+The database read is capped at 2,147,483,646 characters to leave room for an overflow
+check. Generation still applies its token or chunk limits. Oversized sources return HTTP 413
+(`input_too_large`) without generating a partial deck. Empty chats return HTTP 404
+(`conversation_empty`).
+
 #### Reading List - `/api/v1/reading`
 
 Reading List supports URL capture, clean text extraction, tagging, import/export, and actions (summarize/TTS).
@@ -145,6 +155,10 @@ See: [Chatbook API Documentation](Chatbook_API_Documentation.md)
 - Realtime inbox stream: `GET /api/v1/notifications/stream` (SSE with `Last-Event-ID` / `after` cursoring)
 
 See: [Reminder Tasks and Notifications API](Reminder_Notifications_API.md)
+
+#### Personal collections
+
+Create, edit, reorder, archive and restore named personal collections at `/api/v1/personal-collections`. A Chatbook device can enroll independently to exchange these records. [Personal Collections API](Personal_Collections_API.md)
 
 #### Collections Feeds - `/api/v1/collections/feeds`
 

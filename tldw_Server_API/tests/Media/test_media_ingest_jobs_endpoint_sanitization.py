@@ -1,3 +1,5 @@
+import shutil
+
 import pytest
 
 from tldw_Server_API.app.api.v1.endpoints.media import ingest_jobs
@@ -23,7 +25,7 @@ def test_cleanup_dir_failure_log_is_sanitized(monkeypatch):
         assert ignore_errors is True
         raise RuntimeError("cleanup exploded at /private/ingest/leaked")
 
-    monkeypatch.setattr(ingest_jobs.shutil, "rmtree", _raise_cleanup)
+    monkeypatch.setattr(shutil, "rmtree", _raise_cleanup)
 
     ingest_jobs._cleanup_dir("/private/ingest/leaked")
 

@@ -68,10 +68,11 @@ describe("Playground saved chat that fails to load (CS-06)", { timeout: 60_000 }
       HARNESS_WAIT
     )
     await waitFor(
-      () => expect(visibleNotifications().join(" ")).toContain("Couldn't load this conversation."),
+      () => expect(visibleNotifications().join(" ")).toContain("Could not load this chat."),
       HARNESS_WAIT
     )
     expect(visibleNotifications().join(" ")).not.toMatch(/GET |\/api\/v1\//)
+    expect(visibleNotifications().join(" ")).toContain("Reopen this chat and try again.")
     // The raw line stays available as the technical detail.
     expect(useStoreMessageOption.getState().serverChatLoadError).toContain(
       "/api/v1/chats/saved-chat/messages"

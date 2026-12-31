@@ -7,7 +7,6 @@ system rather than replacing it.
 """
 
 import ast
-import contextlib
 import json
 import re
 from enum import StrEnum
@@ -510,7 +509,8 @@ Instructions:
                 "question": question,
                 "choices": choices_text,
                 "correct_answer": str(correct_answer),
-                "response": BenchmarkInput.MODEL_RESPONSE
+                "response": BenchmarkInput.MODEL_RESPONSE,
+                **({"require_reasoning": True} if self.require_reasoning else {}),
             },
             "scoring_criteria": {
                 "accuracy": "Correct answer selection",
@@ -865,7 +865,7 @@ class NextTokenCapture:
             Dict with parsed token probabilities and analysis
         """
         result = {
-            "generated_token": "",
+            "generated_token": "",  # nosec B105 - Empty model output before logprob parsing.
             "generated_text": "",
             "top_tokens": [],
             "probability_distribution": {},
@@ -889,7 +889,7 @@ class NextTokenCapture:
 
                 if "top_logprobs" in logprobs and logprobs["top_logprobs"]:
                     # First element contains the top K tokens for the next position
-                    top_probs = logprobs["top_logprobs"][0]
+                    top_probs = logprobs["top_logprobs"][0] or {}
 
                     # Convert log probabilities to probabilities
                     import math
@@ -953,26 +953,26 @@ class NextTokenCapture:
         Returns:
             Analysis of the token distribution
         """
+        top_tokens = logprobs_data.get("top_tokens")
+        if not top_tokens:
+            # Empty sums are zero, but certainty requires an observed distribution.
+            return {
+                "status": "unavailable",
+                "entropy": None,
+                "top_token": None,  # nosec B105 - No vocabulary item was observed.
+                "top_probability": None,
+                "concentration": None,
+                "alternative_count": 0,
+                "cumulative_top3": 0.0,
+                "cumulative_top5": 0.0,
+            }
+
         analysis = {
-            "entropy": 0.0,
-            "top_token": None,
-            "top_probability": 0.0,
-            "concentration": "low",  # low, medium, high
-            "alternative_count": 0,
-            "cumulative_top3": 0.0,
-            "cumulative_top5": 0.0
+            "status": "available",
+            "top_token": top_tokens[0]["token"],
+            "top_probability": top_tokens[0]["probability"],
+            "alternative_count": len(top_tokens) - 1,
         }
-
-        if not logprobs_data.get("top_tokens"):
-            return analysis
-
-        top_tokens = logprobs_data["top_tokens"]
-
-        # Get top token info
-        if top_tokens:
-            analysis["top_token"] = top_tokens[0]["token"]
-            analysis["top_probability"] = top_tokens[0]["probability"]
-            analysis["alternative_count"] = len(top_tokens) - 1
 
         # Calculate entropy (measure of uncertainty)
         import math
@@ -1009,26 +1009,30 @@ class NextTokenCapture:
             f"Prompt: '{prompt}'",
             f"Generated: '{logprobs_data.get('generated_text', 'N/A')}'",
             "",
-            "Top 10 Next Token Predictions:",
-            "-" * 40
         ]
+        if analysis.get("status") == "unavailable":
+            lines.append("Token distribution unavailable (no token probabilities returned).")
+        else:
+            lines.extend(["Top 10 Next Token Predictions:", "-" * 40])
 
-        for i, token_data in enumerate(logprobs_data.get("top_tokens", [])[:10], 1):
-            token = token_data["token"]
-            prob = token_data["probability"]
-            percent = token_data["percentage"]
+            for i, token_data in enumerate(logprobs_data.get("top_tokens", [])[:10], 1):
+                token = token_data["token"]
+                prob = token_data["probability"]
+                percent = token_data["percentage"]
 
-            # Escape special characters for display
-            display_token = repr(token)[1:-1]  # Remove quotes from repr
-            lines.append(f"{i:2}. '{display_token}': {percent} (prob: {prob:.4f})")
+                # Escape special characters for display
+                display_token = repr(token)[1:-1]  # Remove quotes from repr
+                lines.append(f"{i:2}. '{display_token}': {percent} (prob: {prob:.4f})")
 
+            lines.extend([
+                "",
+                "Distribution Analysis:",
+                "-" * 40,
+                f"Entropy: {analysis['entropy']:.3f}",
+                f"Top token probability: {analysis['top_probability']:.3f}",
+                f"Concentration: {analysis['concentration']}",
+            ])
         lines.extend([
-            "",
-            "Distribution Analysis:",
-            "-" * 40,
-            f"Entropy: {analysis['entropy']:.3f}",
-            f"Top token probability: {analysis['top_probability']:.3f}",
-            f"Concentration: {analysis['concentration']}",
             f"Cumulative top 3: {analysis['cumulative_top3']:.3f}",
             f"Cumulative top 5: {analysis['cumulative_top5']:.3f}"
         ])
@@ -1146,49 +1150,25 @@ Score Distribution:
 
 # Dataset Loading Utilities
 def load_dataset_from_json(file_path: str) -> list[dict[str, Any]]:
-    """Load dataset from JSON file."""
-    with open(file_path) as f:
-        data = json.load(f)
+    """Read the shared benchmark JSON envelopes."""
+    from tldw_Server_API.app.core.Evaluations.benchmark_loaders import DatasetLoader
 
-    # Handle different JSON structures
-    if isinstance(data, list):
-        return data
-    elif isinstance(data, dict):
-        # Check for common keys that contain the actual data
-        for key in ['data', 'items', 'questions', 'examples', 'samples']:
-            if key in data and isinstance(data[key], list):
-                return data[key]
-
-    # If structure is unclear, wrap in list
-    return [data]
+    return DatasetLoader.load_json(file_path)
 
 
 def load_dataset_from_jsonl(file_path: str) -> list[dict[str, Any]]:
-    """Load dataset from JSONL file."""
-    data = []
-    with open(file_path) as f:
-        for line in f:
-            if line.strip():
-                data.append(json.loads(line))
-    return data
+    """Read newline-delimited benchmark objects."""
+    from tldw_Server_API.app.core.Evaluations.benchmark_loaders import DatasetLoader
+
+    return DatasetLoader.load_jsonl(file_path)
 
 
 def load_dataset_from_url(url: str, format: str = "auto") -> list[dict[str, Any]]:
-    """Load dataset from URL using centralized HTTP client."""
-    from tldw_Server_API.app.core.http_client import fetch, fetch_json
+    """Use the same record parser as local datasets."""
+    from urllib.parse import urlsplit
+
+    from tldw_Server_API.app.core.Evaluations.benchmark_loaders import DatasetLoader
 
     if format == "auto":
-        # best-effort detect based on extension
-        format = "jsonl" if url.endswith('.jsonl') else "json"
-
-    if format == "jsonl":
-        r = fetch(method="GET", url=url, timeout=15)
-        try:
-            lines = r.text.strip().split('\n')
-            return [json.loads(line) for line in lines if line]
-        finally:
-            with contextlib.suppress(Exception):
-                r.close()
-    else:
-        data = fetch_json(method="GET", url=url, timeout=15)
-        return data if isinstance(data, list) else [data]
+        format = "jsonl" if urlsplit(url).path.lower().endswith(".jsonl") else "json"
+    return list(DatasetLoader.iter_rows(url, format))

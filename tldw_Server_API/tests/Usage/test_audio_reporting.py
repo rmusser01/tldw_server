@@ -4,6 +4,7 @@ import io
 import sqlite3
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, Mock
 
 import numpy as np
 import pytest
@@ -57,6 +58,19 @@ async def test_daily_and_monthly_minutes_come_from_the_ledger(ledger: dict) -> N
     ledger["today"], ledger["month"] = 600.0, 5400.0
     assert await audio_quota.get_daily_minutes_used(7) == 10.0
     assert await audio_quota.get_monthly_minutes_used(7) == 90.0
+
+
+@pytest.mark.parametrize("reader", ["get_daily_minutes_used", "get_monthly_minutes_used"])
+async def test_mocked_reporting_does_not_initialize_real_ledger(ledger: dict, monkeypatch, reader: str) -> None:
+    constructor = Mock(side_effect=RuntimeError("real database initialization is not allowed in this unit test"))
+    get_pool = AsyncMock(side_effect=AssertionError("real pool access is not allowed in this unit test"))
+    monkeypatch.setattr(audio_quota, "_daily_ledger", None)
+    monkeypatch.setattr(audio_quota, "ResourceDailyLedger", constructor)
+    monkeypatch.setattr(audio_quota, "get_db_pool", get_pool)
+
+    assert await getattr(audio_quota, reader)(7) == 0.0
+    get_pool.assert_not_called()
+    constructor.assert_not_called()
 
 
 async def test_monthly_minutes_exhausted_only_with_a_limit(ledger: dict, monkeypatch: pytest.MonkeyPatch) -> None:

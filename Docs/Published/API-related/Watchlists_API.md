@@ -68,6 +68,12 @@ Jobs and filters:
 - `PATCH /jobs/{job_id}/filters` (replace)
 - `POST /jobs/{job_id}/filters:add` (append)
 
+The append endpoint adds each batch in request order and keeps duplicates.
+Concurrent appends keep both batches. Each response returns the stored filters
+at the time its batch was applied. An empty batch reads the current filters
+without changing the job. Appending preserves the job's `require_include`
+setting. Use `PATCH /jobs/{job_id}/filters` to replace the rules and settings.
+
 Runs:
 - `POST /jobs/{job_id}/run`
 - `GET /jobs/{job_id}/runs`
@@ -104,6 +110,7 @@ Outputs:
 Content alerts:
 - `GET /{watchlist_id}/content-alert-rules`
 - `POST /{watchlist_id}/content-alert-rules`
+- `POST /{watchlist_id}/content-alert-rules/preview` (read-only trial)
 - `PATCH /{watchlist_id}/content-alert-rules/{rule_id}`
 - `DELETE /{watchlist_id}/content-alert-rules/{rule_id}`
 - `GET /{watchlist_id}/alerts`
@@ -112,13 +119,18 @@ Content alerts:
 
 Templates:
 - `GET /templates`
-- `GET /templates/{template_name}`
+- `GET /templates/{template_name}` (optional `version` query parameter)
+- `GET /templates/{template_name}/versions`
 - `POST /templates` (create or update)
 - `POST /templates/validate` (syntax check only)
 - `POST /templates/preview` (render against run context)
 - `POST /templates/compose/section` (manual inline section generation)
 - `POST /templates/compose/flow-check` (manual final flow-check diff)
 - `DELETE /templates/{template_name}`
+
+In multi-user mode each account has its own names, revisions and composer metadata. Manual outputs and scheduled briefings use the owner's templates. A name private to another account returns 404. Release templates are shared and read-only. Saving or deleting one returns 403. Choose a different name to save a personal copy.
+
+Single-user mode keeps the original template directory. Multi-user deployments leave old ownerless files and Collections imports in place and hide them from users. See [ADR-342](../ADR/342-watchlist-template-ownership.md) for the offline ownership check, migration and rollback procedure.
 
 Scoped list filters:
 - `GET /sources?watchlist_id=<id>`
@@ -187,6 +199,10 @@ Create a source (RSS):
 }
 ```
 
+Watchlists fetches the URL before saving an RSS source. It recognizes RSS documents with a channel, RSS 1.0 (RDF), and Atom 1.0, including feeds with zero entries. A feed can have any filename or content type. For a homepage or article, select **Website** in the UI or send `source_type: "site"`.
+
+A single create or edit returns HTTP 422 with a reason when the server cannot verify the feed. Enter the publisher's direct feed URL or retry if the publisher is temporarily unavailable. Verification follows the server's outbound network policy and allows up to eight seconds and 8 MiB per feed. Changing an RSS URL or switching a Website source to RSS runs the check again. Editing a name or tags does not require the publisher to be online.
+
 Create a source (site + scrape rules):
 ```json
 {
@@ -207,6 +223,10 @@ Create a source (site + scrape rules):
   }
 }
 ```
+
+To switch a scheduled monitor to manual, send `{"schedule_expr": null}` to `PATCH /jobs/{job_id}`. This clears the next scheduled time and disables the linked schedule. An omitted schedule leaves the existing cadence unchanged. Setting `active` alone cannot restart a manual schedule. Set a new cron expression to resume recurring checks.
+
+When a job filter's `require_include` is omitted or null, both preview and execution inherit the organization or server setting. Explicit true or false overrides that default.
 
 Create a job:
 ```json
@@ -366,6 +386,8 @@ Actions: `include`, `exclude`, `flag`
 - Job filters payload (`job_filters.require_include`)
 - Org/admin default (when the job value is unset)
 
+Organization admins can read and change the default with `GET` and `PATCH` on `/api/v1/admin/orgs/{org_id}/watchlists/settings`. Send `{"require_include_default": false}` to turn it off. The update preserves other Watchlists settings and organization metadata. If the stored metadata or its `watchlists` entry cannot be merged as a JSON object, PATCH returns HTTP 409 with `invalid_organization_metadata` and leaves the record unchanged.
+
 Decision summary:
 
 | Effective `require_include` | Any active include rule | Include match found | Result |
@@ -401,6 +423,12 @@ curl -X POST "$BASE/api/v1/watchlists/sources/import" \
   -F "tags=research" \
   -F "tags=ai"
 ```
+
+OPML imports check each new `xmlUrl`. Bulk creation and OPML import return HTTP 200 with a result for each entry. A rejected entry has `status: "error"` and an explanation in `error`. The other valid entries are saved.
+
+Single-source creation and successful bulk entries return `was_created` for a new source record and `was_attached` for a newly inserted watchlist membership.
+
+`DELETE /api/v1/watchlists/{watchlist_id}/sources/{source_id}` returns HTTP 204 after detaching a source from that watchlist. Both IDs must belong to the authenticated user. Repeating the call is safe. The source and its other watchlist memberships are preserved.
 
 Export all sources as OPML:
 ```bash
@@ -463,7 +491,9 @@ Sharing policy is controlled by `WATCHLIST_SHARING_MODE`:
 
 Watchlist content alerts are user-facing notifications created when newly collected Watchlist items match user-defined descriptors, classifications, entities, keywords, CVEs, IOCs, or source constraints. Alert records preserve matched evidence, item/run/job/source IDs, snippets, and review state.
 
-Existing run-stat alert rules remain pipeline health behavior. Conditions such as no items, high error rate, item thresholds, or run failure should be shown as health issues, not unqualified content alerts. Topic Monitoring remains an internal dependency/reference for matching and notification patterns; product Watchlists do not store user-facing rules in the separate `monitoring_watchlists` model.
+Each run takes a snapshot of all enabled content rules when it first evaluates an ingested item for that Watchlist. Source refreshes resolve memberships once per source. New or edited rules take effect in the next snapshot; until then an edited rule keeps matching as it was. Before recording a match, the server checks that the rule still exists and remains enabled, so a deleted or disabled rule stops producing alerts at once. Concurrent matches for the same Watchlist, rule and item produce one stored alert and only the creator dispatches a notification.
+
+Run health is available through overview counts, run status and source outcomes. The legacy run-stat rule store and router were retired under ADR-141. Product Watchlists use the Watchlists content rules and notifications, independent of Topic Monitoring.
 
 ## Updates triage
 
@@ -536,12 +566,14 @@ Outputs can render templates (Markdown or HTML). Set `template_name` to use a na
 Output provenance:
 - Generated Watchlists outputs include `metadata.origin="watchlists"`.
 - New outputs include `metadata.watchlist_id`, `metadata.job_id`, `metadata.run_id`, `metadata.item_ids`, and `metadata.version`.
+- Concurrent manual requests for one owner's run receive distinct versions. The main report and its generated variants share that request's version. Deleting a report preserves its issued version. A failure after reservation can leave a gap.
 - `GET /outputs?watchlist_id=<id>` filters by the Watchlist's jobs. Older outputs that do not yet carry `metadata.watchlist_id` are still returned when their stored `job_id` belongs to the requested Watchlist.
 - `GET /outputs?run_id=<id>` and `GET /outputs?job_id=<id>` remain supported and can be combined with `watchlist_id`.
 
 Stage 5 defensible report fields on `POST /outputs`:
 - `item_ids` selects items from a single run by default. An empty list or a missing item returns HTTP 400 with `items_not_found`. Items from another run return `items_must_belong_to_run`. Omitting the field keeps the default selection of collected items.
 - Set `selection_watchlist_id` to combine updates from multiple runs in one owned Watchlist. Send unique `item_ids` in display order and use a contributing `run_id` for storage and versioning. Each evidence row records its source, run and monitor. The server rejects missing or out-of-scope updates. Combined reports include only selected material and use no inherited processing or delivery settings. They support text rendering only, with no excluded trail, external delivery, audio, enrichment or media ingestion.
+- For a private manual report, send `"deliveries": {"email": {"enabled": false}, "chatbook": {"enabled": false}}`, `"generate_audio": false` and `"generate_tts": false`. The Watchlists editors send these overrides on creation and regeneration. Other API clients that omit them can inherit the monitor’s delivery and audio settings.
 - `report_preset`: `auto`, `cti_osint`, `news_briefing`, or `general_research`. `auto` resolves from the Watchlist domain when available.
 - `include_evidence_table`: include immutable evidence rows in the render context. Default `true`.
 - `include_excluded_items`: capture same-run excluded/unselected items in the evidence snapshot. Default `true`.
