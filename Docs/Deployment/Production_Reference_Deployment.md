@@ -224,7 +224,7 @@ export GRAFANA_ADMIN_PASSWORD
 MONITORING_COMPOSE=(docker compose --env-file "$PRODUCTION_ENV_FILE" -f Dockerfiles/Monitoring/docker-compose.production.yml)
 LEGACY_METRICS_VOLUME=tldw-production-monitoring_metrics_credential
 
-"${MONITORING_COMPOSE[@]}" down
+"${MONITORING_COMPOSE[@]}" down --remove-orphans
 if docker volume inspect "$LEGACY_METRICS_VOLUME" >/dev/null 2>&1; then
   legacy_metrics_matches="$(
     docker volume ls -q \
@@ -239,14 +239,20 @@ fi
 ```
 
 `Dockerfiles/Monitoring/docker-compose.production.yml` gives the exact-mode-0600
-regular host file only to a fail-stop credential-init container. It rejects
+regular host file only to a credential-init container. It rejects
 empty files and files larger than 16 KiB. The init container has no network, a
 read-only root filesystem, no-new-privileges, and only the capabilities needed
 to read the owner-only bind, set ownership, and drop to the pinned Prometheus
 identity. It atomically stages a mode-0400 copy in a bounded local-driver tmpfs,
-proves that identity can read a nonempty credential, and exits. Prometheus starts
-only after that successful proof and mounts only the staged tmpfs read-only at
-`/run/secrets`; no plaintext is stored as ordinary named-volume data.
+proves that identity can read a nonempty credential, and keeps running as that
+identity. It has to stay: Docker empties a tmpfs volume when the last container
+that uses it exits. Prometheus starts only after the init container is healthy
+and mounts only the staged tmpfs read-only at `/run/secrets`; no plaintext is
+stored as ordinary named-volume data. If the key file is rejected, `up` fails,
+Prometheus does not start, and
+`"${MONITORING_COMPOSE[@]}" logs metrics-credential-init` says why. Correct the
+file and repeat the commands above from `down`, which also ends the init
+container's retries.
 
 The tmpfs uses a new logical volume identity so an upgrade cannot reuse the
 disk-backed `metrics_credential` volume from an earlier release. The startup
@@ -265,15 +271,17 @@ uses the staged key as a Bearer credential for `/api/v1/metrics/text`. The legac
 `docker-compose.monitoring.yml` is a non-production customization overlay and is
 not compatible with the standalone production boundary.
 
-An ordinary Prometheus reload is insufficient because the one-shot init service
-must first replace the staged tmpfs copy. To rotate without revoking the working
-credential prematurely, use an administrator token to create an additional
+An ordinary Prometheus reload or restart is insufficient because the init service
+must first replace the staged tmpfs copy. The transaction below stops both
+containers, which empties the tmpfs, so Prometheus starts again only after the
+new file is staged; scrapes pause for those seconds. To rotate without revoking
+the working credential prematurely, use an administrator token to create an additional
 `read`-scoped key for the same dedicated principal whose only permission is
 `system.logs`. Set `TLDW_METRICS_USER_ID` and
 `TLDW_OLD_METRICS_API_KEY_ID` to that principal and its currently staged key,
 then run this transaction. The create response is captured rather than printed.
-The old key stays active until the new file is staged, Prometheus is restarted,
-and its `tldw_server` target reports healthy:
+The old key stays active until the new file is staged, Prometheus is started
+again, and its `tldw_server` target reports healthy:
 
 ```bash
 set -euo pipefail
@@ -310,8 +318,8 @@ PY
 }
 
 stage_and_restart() {
-  "${MONITORING_COMPOSE[@]}" run --rm --no-deps metrics-credential-init &&
-    "${MONITORING_COMPOSE[@]}" restart prometheus
+  "${MONITORING_COMPOSE[@]}" stop prometheus metrics-credential-init &&
+    "${MONITORING_COMPOSE[@]}" up -d prometheus
 }
 
 wait_for_tldw_target() {
@@ -388,7 +396,7 @@ cleanup_metrics_rotation() {
       printf '%s\n' 'Old credential is healthy but the new key could not be revoked; manual recovery required.' >&2
     fi
   else
-    printf '%s\n' 'Old credential recovery was not verified; the new key remains active and manual recovery required.' >&2
+    printf '%s\n' 'Old credential recovery was not verified; the new key remains active, Prometheus may be stopped, and manual recovery required.' >&2
   fi
 
   rm -f -- "${TLDW_OLD_METRICS_API_KEY_FILE:-}"
@@ -458,10 +466,11 @@ For monitoring retirement, use the canonical `down` command without `-v`:
 
 ```bash
 docker compose --env-file "$PRODUCTION_ENV_FILE" \
-  -f Dockerfiles/Monitoring/docker-compose.production.yml down
+  -f Dockerfiles/Monitoring/docker-compose.production.yml down --remove-orphans
 ```
 
-`down` removes the monitoring containers and unmounts the credential tmpfs, so
+`down --remove-orphans` removes the monitoring containers, including one left over
+from an interrupted `run`, and unmounts the credential tmpfs, so
 its staged plaintext bytes disappear. Omitting `-v` preserves Grafana data and
 any operator-added durable Prometheus volume; the tmpfs volume object carries no
 ordinary on-disk credential payload into the next mount.
