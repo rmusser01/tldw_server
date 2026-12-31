@@ -3017,7 +3017,8 @@ async def update_source(
     except WatchlistSourceConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except KeyError as exc:
-        raise HTTPException(status_code=404, detail="source_not_found") from exc
+        detail = "watchlist_not_found" if exc.args and exc.args[0] == "watchlist_not_found" else "source_not_found"
+        raise HTTPException(status_code=404, detail=detail) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="source_update_failed") from exc
     except (_DatabaseError, RuntimeError, sqlite3.Error) as exc:

@@ -204,6 +204,28 @@ def test_local_asset_approval_applies_on_export_and_import(pack_case, monkeypatc
         packs.build_audio_pack_manifest(bundle_id="cpu_local", installed_assets=[{"path": str(model)}])
 
 
+@pytest.mark.parametrize("winerror", [1921, 5])
+def test_windows_asset_resolution_errors(pack_case, monkeypatch, winerror):
+    """Only an unresolvable link, not access denied, is portable."""
+    model, store = pack_case
+    original_stat = Path.stat
+
+    def stat_asset(path, *args, **kwargs):
+        if path == model:
+            error = OSError("asset stat failed")
+            error.winerror = winerror
+            raise error
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat_asset)
+    result = packs.validate_audio_pack_manifest("sample.json")
+    if winerror == 1921:
+        assert result["compatible"] and "not present" in result["warnings"][0]
+    else:
+        assert not result["compatible"]
+        assert "asset_checksum_unverifiable" in result["issue_codes"]
+
+
 @pytest.mark.parametrize("layout", ["non_directory_parent", "symlink_loop"])
 def test_unresolvable_asset_on_another_host_is_portable(pack_case, tmp_path, layout):
     model, store = pack_case

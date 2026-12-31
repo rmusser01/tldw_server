@@ -21,7 +21,12 @@ from tldw_Server_API.app.api.v1.schemas.collections_feeds_schemas import (
 from tldw_Server_API.app.api.v1.schemas.pagination import PagePaginationMeta
 from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
-from tldw_Server_API.app.core.DB_Management.Watchlists_DB import JobRow, SourceRow, WatchlistJobChangedError, WatchlistsDatabase
+from tldw_Server_API.app.core.DB_Management.Watchlists_DB import (
+    JobRow,
+    SourceRow,
+    WatchlistJobChangedError,
+    WatchlistsDatabase,
+)
 from tldw_Server_API.app.core.exceptions import APIValidationError, WatchlistSourceConflictError
 from tldw_Server_API.app.core.Personalization import (
     record_watchlist_source_deleted,
@@ -346,6 +351,7 @@ async def create_feed_subscription(
         )
 
     failure_log = "collections_feeds_create_source_failed"
+    was_created = False
     try:
         with db.transaction() as conn:
             watchlist_id = db.ensure_default_watchlist(connection=conn).id
@@ -358,53 +364,60 @@ async def create_feed_subscription(
                 watchlist_id=watchlist_id,
                 connection=conn,
             )
-            if not source.was_created:
+            was_created = bool(source.was_created)
+            if not was_created:
                 existing = _parse_settings(source.settings_json)
-                job_id = _extract_job_id(existing)
-                if not _is_feed_source(existing) or not job_id:
+                if not _is_feed_source(existing):
                     raise WatchlistSourceConflictError("This URL already belongs to another saved source.")
+                job_id = _extract_job_id(existing)
+                if not job_id or not (0 < job_id < 2**63):
+                    raise WatchlistSourceConflictError("The linked polling job is missing.")
                 try:
                     job = db.get_job(job_id, connection=conn)
                 except KeyError as exc:
                     raise WatchlistSourceConflictError("The linked polling job is missing.") from exc
                 if not job.belongs_to_collections_feed(source):
                     raise WatchlistSourceConflictError("The polling job does not belong to this feed.")
-                return _to_feed_response(source, job_row=job, settings=existing)
-
-            failure_log = "collections_feeds_create_job_failed"
-            job = db.create_job(
-                name=f"Feed: {name}",
-                description=f"Collections feed subscription for {source.url}",
-                scope_json=json.dumps({"sources": [int(source.id)]}),
-                schedule_expr=schedule_expr,
-                schedule_timezone=schedule_timezone,
-                active=payload.active,
-                max_concurrency=None,
-                per_host_delay_ms=None,
-                retry_policy_json=json.dumps({}),
-                output_prefs_json=json.dumps(output_prefs),
-                watchlist_id=watchlist_id,
-                collections_feed=source,
-                connection=conn,
-            )
-            failure_log = "collections_feeds_binding_failed"
-            settings["collections_feed_job_id"] = int(job.id)
-            source = db.update_source(source.id, {"settings_json": json.dumps(settings)}, connection=conn)
-            settings = _parse_settings(source.settings_json)
-            if not _is_feed_source(settings) or _extract_job_id(settings) != job.id:
-                raise RuntimeError("feed_binding_not_persisted")
+                settings = existing
+            else:
+                failure_log = "collections_feeds_create_job_failed"
+                next_run = _compute_next_run(schedule_expr, schedule_timezone)
+                job = db.create_job(
+                    name=f"Feed: {name}",
+                    description=f"Collections feed subscription for {source.url}",
+                    scope_json=json.dumps({"sources": [int(source.id)]}),
+                    schedule_expr=schedule_expr,
+                    schedule_timezone=schedule_timezone,
+                    active=payload.active,
+                    max_concurrency=None,
+                    per_host_delay_ms=None,
+                    retry_policy_json=json.dumps({}),
+                    output_prefs_json=json.dumps(output_prefs),
+                    watchlist_id=watchlist_id,
+                    collections_feed=source,
+                    next_run_at=next_run,
+                    connection=conn,
+                )
+                failure_log = "collections_feeds_binding_failed"
+                settings["collections_feed_job_id"] = int(job.id)
+                source = db.update_source(source.id, {"settings_json": json.dumps(settings)}, connection=conn)
+                settings = _parse_settings(source.settings_json)
+                if not _is_feed_source(settings) or _extract_job_id(settings) != job.id:
+                    raise RuntimeError("feed_binding_not_persisted")
     except WatchlistSourceConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (*_COLLECTIONS_FEEDS_NONCRITICAL_EXCEPTIONS, DatabaseError) as exc:
         logger.error(failure_log)
         raise HTTPException(status_code=400, detail="feed_create_failed") from exc
 
-    next_run = _compute_next_run(job.schedule_expr, job.schedule_timezone)
-    if next_run:
-        db.set_job_history(job_id=int(job.id), next_run_at=next_run)
+    if not was_created:
+        return _to_feed_response(source, job_row=job, settings=settings)
+
+    try:
+        _register_schedule(db, job, current_user=current_user)
         job = db.get_job(int(job.id))
-    _register_schedule(db, job, current_user=current_user)
-    job = db.get_job(int(job.id))
+    except (DatabaseError, *_COLLECTIONS_FEEDS_NONCRITICAL_EXCEPTIONS):
+        logger.error("collections_feeds_schedule_sync_failed")
 
     response = _to_feed_response(source, job_row=job, settings=settings)
     _Personalization.record_watchlist_source_created(

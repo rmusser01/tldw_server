@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from tldw_Server_API.app.core.AuthNZ.migrations import apply_authnz_migrations, migration_077_create_sharing_tables
+from tldw_Server_API.app.core.AuthNZ.migrations import apply_authnz_migrations
 
 pytestmark = pytest.mark.unit
 
@@ -26,33 +26,11 @@ def test_fresh_sqlite_db_has_the_user_ts_index(tmp_path: Path) -> None:
 
 
 def _create_legacy_llm_usage_log_database(db_path: Path) -> None:
-    """A version-98 database: llm_usage_log exists with only the pre-migration-99 indexes."""
+    """Recreate the pre-99 index set while retaining the full version-98 schema."""
+    apply_authnz_migrations(db_path, target_version=98)
     with sqlite3.connect(db_path) as conn:
-        migration_077_create_sharing_tables(conn)
-        conn.execute("""
-            CREATE TABLE llm_usage_log (
-                id INTEGER PRIMARY KEY,
-                ts TIMESTAMP NOT NULL,
-                user_id INTEGER,
-                operation TEXT,
-                request_id TEXT
-            )
-            """)
-        conn.execute("CREATE INDEX idx_llm_usage_log_ts ON llm_usage_log(ts)")
-        conn.execute("CREATE INDEX idx_llm_usage_log_user ON llm_usage_log(user_id)")
-        conn.execute(
-            """
-            CREATE TABLE schema_migrations (
-                version INTEGER PRIMARY KEY,
-                name TEXT NOT NULL,
-                applied_at TIMESTAMP NOT NULL
-            )
-            """
-        )
-        conn.execute(
-            "INSERT INTO schema_migrations (version, name, applied_at) "
-            "VALUES (98, 'legacy current', CURRENT_TIMESTAMP)"
-        )
+        # Fresh installs now create this index before migration 99.
+        conn.execute("DROP INDEX IF EXISTS idx_llm_usage_log_user_ts")
 
 
 def test_sqlite_db_migrated_before_the_index_was_added_still_gets_it(tmp_path: Path) -> None:
@@ -61,5 +39,7 @@ def test_sqlite_db_migrated_before_the_index_was_added_still_gets_it(tmp_path: P
     _create_legacy_llm_usage_log_database(db_path)
     assert "idx_llm_usage_log_user_ts" not in _index_names(db_path)
 
+    apply_authnz_migrations(db_path, target_version=99)
+    assert "idx_llm_usage_log_user_ts" in _index_names(db_path)
     apply_authnz_migrations(db_path)
     assert "idx_llm_usage_log_user_ts" in _index_names(db_path)

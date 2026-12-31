@@ -1391,8 +1391,8 @@ class WorkflowsDatabase:
         if backend is None:
             raise RuntimeError("PostgreSQL backend required")
         ready = backend.execute(
-            "SELECT to_regclass('public.idx_runs_audio_request_scoped') IS NOT NULL "
-            "AND to_regclass('public.idx_runs_audio_history_scoped') IS NOT NULL",
+            "SELECT to_regclass('idx_runs_audio_request_scoped') IS NOT NULL "
+            "AND to_regclass('idx_runs_audio_history_scoped') IS NOT NULL",
             connection=conn,
         ).scalar
         if ready:
@@ -1400,7 +1400,7 @@ class WorkflowsDatabase:
         # Multiple workers can enter bootstrap together after an upgrade.
         backend.execute("SELECT pg_advisory_xact_lock(hashtext('workflow_audio_indexes'))", connection=conn)
         if not backend.execute(
-            "SELECT to_regprocedure('public.workflow_audio_json(text)') IS NOT NULL", connection=conn
+            "SELECT to_regprocedure('workflow_audio_json(text)') IS NOT NULL", connection=conn
         ).scalar:
             backend.execute(POSTGRES_JSON_HELPER, connection=conn)
         for statement in audio_indexes(postgres=True):

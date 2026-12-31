@@ -119,13 +119,18 @@ Content alerts:
 
 Templates:
 - `GET /templates`
-- `GET /templates/{template_name}`
+- `GET /templates/{template_name}` (optional `version` query parameter)
+- `GET /templates/{template_name}/versions`
 - `POST /templates` (create or update)
 - `POST /templates/validate` (syntax check only)
 - `POST /templates/preview` (render against run context)
 - `POST /templates/compose/section` (manual inline section generation)
 - `POST /templates/compose/flow-check` (manual final flow-check diff)
 - `DELETE /templates/{template_name}`
+
+In multi-user mode each account has its own names, revisions and composer metadata. Manual outputs and scheduled briefings use the owner's templates. A name private to another account returns 404. Release templates are shared and read-only. Saving or deleting one returns 403. Choose a different name to save a personal copy.
+
+Single-user mode keeps the original template directory. Multi-user deployments leave old ownerless files and Collections imports in place and hide them from users. See [ADR-342](../ADR/342-watchlist-template-ownership.md) for the offline ownership check, migration and rollback procedure.
 
 Scoped list filters:
 - `GET /sources?watchlist_id=<id>`
@@ -520,7 +525,7 @@ The selected Watchlist review queue is user-facing "Updates" copy in the WebUI w
 - `has_alert`, `alert_status`, `alert_severity`, and `alert_rule_id` for content-alert-aware review queues.
 - `include_alert_summary=true` to attach compact alert context to each returned item.
 
-`GET /items/smart-counts` accepts the same Watchlist, source, search, date, status, and alert filters. It also supports `queue_run_id` for queued-count scoping.
+`GET /items/smart-counts` accepts the same Watchlist, source, search, date, status, and alert filters. It also supports `queue_run_id` for queued-count scoping. Item pages, smart counts and batch scopes treat `%`, `_` and `\` as literal characters when searching titles, summaries and article text.
 
 A run records an article every time it meets it. Outside a `run_id` or `job_id` scope, lists and counts show each article once per Watchlist: full text first, then the latest failed or filtered copy, then a repeat. A repeat keeps the read state; getting the full text makes an article unread again. Articles left out by filters are not unread unless `status=filtered` is asked for.
 
@@ -536,6 +541,8 @@ Batch triage uses `POST /items/batch-update`. Provide exactly one of:
 - `scope`: all-filtered item criteria using `run_id`, `job_id`, `source_id`, `status`, `reviewed`, `queued_for_briefing`, `q`, `search`, `since`, `until`, `has_alert`, `alert_status`, `alert_severity`, or `alert_rule_id`.
 
 The batch payload may set `reviewed`, `status`, and/or `queued_for_briefing`. `limit` defaults to `500` and is capped at `5000`. Responses include `matched`, `changed`, `unchanged`, `failed`, ID lists, `capped`, `exhausted`, and the effective `limit` so clients can explain partial results.
+
+Explicit IDs keep their first occurrence in request order. Missing and out-of-scope IDs within the limit appear in `failed_ids`. Filtered batches use newest creation time first, with higher item IDs first for ties. The selected changes commit together. A database failure rolls back the entire set.
 
 Saved item views are Watchlist-scoped and persist via `/{watchlist_id}/item-views`. Each view stores `name`, `filters`, `sort`, `is_default`, timestamps, and the owning `watchlist_id`. Filters are intentionally the same server-backed item filters used by the Updates queue.
 
@@ -595,8 +602,8 @@ Stage 5 defensible report fields on `POST /outputs`:
 - `require_reviewed_items`: warn when included Updates have not been reviewed. Default `false`.
 - `allow_weak_evidence`: allow generation when readiness is `warning`. Set `false` to reject weak evidence with `422 report_readiness_warning`.
 - `template_name` and `template_version`: render a stored Watchlists template. Built-in Stage 5 templates include `cti_osint_report_markdown` and `news_briefing_markdown`.
-- `summarize` and `summarize_prompt`: summarize each included item with the LLM before rendering. In `summarize_prompt`, and in `briefing_summary.prompt` and `briefing_summary.per_group_prompt`, the first `{text}` marks where the text goes; without it the text is appended after the prompt. Other braces are literal. With `summarize`, a user over an LLM quota gets a 402 and no output is created, unless the summaries' provider (`llm_provider`, else the job's `output_prefs.llm.provider`) runs on a key the user stored that bills them (see `Docs/User_Guides/Server/BYOK_User_Guide.md`): then the summaries run on that key, do not count, and the output is created. Briefing summaries and topic grouping run after the response, on the server's key, so a refusal there sets the output's `metadata.enrichment_status` to `failed` and `metadata.enrichment_error` to the 402 text (see `Docs/Operations/Usage_Quotas.md`).
-- Article summaries use the stored full text when available, then the feed summary or title. If the provider returns no usable answer, templates can still display the original excerpt. A later request calls the provider again.
+- `summarize` and `summarize_prompt`: summarize each included item with the LLM before rendering. The model receives up to 12,000 characters from the first nonblank field in order of preference (article content, feed summary, title). After the quota check, each item can reuse its last successful summary for the same owner, source text, provider, model, prompt and template revision. Empty responses and failures are retried on the next output. In `summarize_prompt`, and in `briefing_summary.prompt` and `briefing_summary.per_group_prompt`, the first `{text}` marks where the text goes; without it the text is appended after the prompt. Other braces are literal. With `summarize`, a user over an LLM quota gets a 402 and no output is created, unless the summaries' provider (`llm_provider`, else the job's `output_prefs.llm.provider`) runs on a key the user stored that bills them (see `Docs/User_Guides/Server/BYOK_User_Guide.md`): then the summaries run on that key, do not count, and the output is created. Briefing summaries and topic grouping run after the response, on the server's key, so a refusal there sets the output's `metadata.enrichment_status` to `failed` and `metadata.enrichment_error` to the 402 text (see `Docs/Operations/Usage_Quotas.md`).
+- Default Markdown and HTML outputs display the generated article summary when available and fall back to the feed excerpt otherwise. Templates can access the generated text as `item.llm_summary` and the original excerpt as `item.summary`, including in groups. A request without an explicit model uses the same resolved model for cache lookup and generation.
 - Deferred group and briefing summaries record a failed phase when the provider gives no usable answer. Successful group replies remain available in `metadata.enriched_groups`. The Scheduler can retry transient provider failures and rate limits once. A permanent provider error or quota/policy refusal leaves the output available with failed enrichment.
 
 Create a CTI/OSINT report from queued Updates:

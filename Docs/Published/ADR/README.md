@@ -30,6 +30,8 @@ Small bug fixes, local implementation details, product copy, temporary experimen
 
 ## Index
 
+The proposed decision for Sync conflict recovery reserves the request and its journal identities before product projection. [ADR-294](294-sync-conflict-resolution-journal-reservations.md)
+
 The proposed decision for single-user Docker credential persistence and rotation is [ADR-159](159-container-single-user-bootstrap-state.md).
 
 The proposed persona robustness recipe contract covers admission, trace identity and supervised results. [ADR-134](134-persona-recipe-admission-and-reporting.md)
@@ -142,6 +144,7 @@ The proposed setup provisioning contract covers operation-specific polling and i
 | [ADR-097](097-moderation-killable-stdlib-regex-execution.md) | Accepted | Execute Moderation runtime matching/redaction with stdlib `re` in a parent-supervised killable child and fail closed with sanitized admin incidents. |
 | [ADR-107](107-chunker-execution-live-context-boundary.md) | Accepted | Delegate Chunker's three execution paths to an internal service with neutral helpers and a live context, without importing the facade or sibling pipelines. |
 | [ADR-109](109-watchlists-partial-runs.md) | Proposed | A Watchlists run with both failing and usable sources ends `partial`, briefs on what was collected, and is never presented as success. |
+| [ADR-303](303-watchlist-fetch-controls.md) | Proposed | Watchlist runs bound source workers, pace each host and retry individual fetches within the job budget. |
 | [ADR-110](110-embeddings-adapter-execution.md) | Proposed | Run default embeddings provider execution through the adapter registry (`aembed`), refuse unimplemented providers with 400, and keep one `create_embeddings_batch_async`. |
 | [ADR-111](111-merge-queue-batching.md) | Proposed | The dev merge queue tests up to MERGE_QUEUE_BATCH_MAX armed PRs on one candidate and lands them with one never-forced fast-forward made by a GitHub App token (amends ADR-063's no-App-key rule); a red batch sends its members one at a time. |
 | [ADR-112](112-file-artifact-export-cleanup-ownership.md) | Proposed | Retain owner-scoped cleanup references for retired temporary file exports until the filesystem result is known. |
@@ -212,9 +215,12 @@ The proposed setup provisioning contract covers operation-specific polling and i
 | [ADR-318](318-reading-list-content-sync.md) | Accepted | Native Reading List content, scoped relationships and verified kept copies. |
 | [ADR-324](324-dev-pr-backend-static-ratchets.md) | Proposed | Amend ADR-106 dev PR backend sanity checks to enforce blocking diff-gated `ruff`/`mypy` ratchets and the bare-Python pure-AST lint suite shared with `run_local_ci.py`. |
 | [ADR-325](325-frontend-hooks-monolith-and-strict-ts-ratchets.md) | Proposed | Promote React hooks and `no-explicit-any` to ratcheted ESLint errors, enforce tight auto-shrink ceilings on `frozenUiFiles`, and require `strict: true` TypeScript on newly added frontend source files. |
+| [ADR-327](327-chatbook-export-cleanup-checkpoint.md) | Proposed | Retain expired Chatbook archive paths through retryable physical cleanup. |
 | [ADR-332](332-prompt-studio-four-variant-scoring.md) | Proposed | Compare two saved versions with identical training examples in one Studio job and recommend only from complete four-way evidence. |
 | [ADR-333](333-visual-state-tool.md) | Accepted | Negotiate scoped, ephemeral provider expressions for opted-in native character streams. |
 | [ADR-334](334-persona-shell-links.md) | Accepted | Require explicit authenticated, per-view links for Persona shell reactions to character chats. |
+| [ADR-342](342-watchlist-template-ownership.md) | Proposed | Keep editable Watchlist templates and their revisions per account and publish only read-only release defaults. |
+| [ADR-362](362-watchlists-creation-boundaries.md) | Proposed | Keep Watchlists drafts opt-in and account-scoped, and keep each report item linked to its original run. |
 
 The proposed [ADR-298](298-data-subject-intake-replay.md) covers authorized retries of data subject requests.
 

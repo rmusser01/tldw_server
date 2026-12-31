@@ -74,10 +74,11 @@ def audio_lookup(
         _audio_source(postgres),
     ]
     params = [tenant_id, user_id, str(run_id)[:32], str(run_id)]
-    if audio_request_id:
+    normalized_request = audio_request_id.strip() if audio_request_id else ""
+    if normalized_request:
         request = _field("audio_request_id", postgres)
         clauses.extend([f"substr(trim({request}), 1, 128) = ?", f"trim({request}) = ?"])
-        params.extend([audio_request_id[:128], audio_request_id])
+        params.extend([normalized_request[:128], normalized_request])
     if job_id is not None:
         job = _field("watchlist_job_id", postgres)
         clauses.append(f"({job} IS NULL OR {job} = ?)")

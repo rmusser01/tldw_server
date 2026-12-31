@@ -224,7 +224,9 @@ Notes:
 - `PROFILE_BATCH_TIMEOUT_SECONDS`: Soft timeout threshold for batch profile reads (default `10`). Breaches emit metrics/log warnings.
 
 ## Jobs Backend / Worker
-- `JOBS_DB_URL`: PostgreSQL DSN for the core Jobs backend (e.g., `postgresql://user:pass@host:5432/jobs`). When unset, SQLite is used (Databases/jobs.db).
+- A PostgreSQL DSN in `JOBS_DB_URL` selects PostgreSQL and takes precedence over `JOBS_DB_PATH`.
+- For SQLite, set `JOBS_DB_PATH` to the database file. Relative paths resolve from the project root and the default is `Databases/jobs.db`. A SQLite URL in `JOBS_DB_URL` selects SQLite but does not supply the filename. The shared API dependency warns on an unsupported URL scheme and uses the same SQLite path or default.
+- Study Suggestions, Data Tables and Media Ingestion share up to four Jobs managers per API process. Changing the SQLite path selects a manager for the new file even when the URL stays fixed.
 - `JOBS_LEASE_SECONDS`: Default lease granted when acquiring a job (default `60`).
 - `JOBS_LEASE_RENEW_SECONDS`: Renewal cadence while a worker processes a job (default `30`).
 - `JOBS_LEASE_RENEW_JITTER_SECONDS`: Jitter (seconds) applied to renewals to avoid herd behavior (default `5`).
@@ -924,6 +926,8 @@ Notes:
 - `WATCHLIST_OUTPUT_DEFAULT_TTL_SECONDS`: Default retention (seconds) applied to persisted outputs. `0` keeps outputs indefinitely. Defaults to `0`.
 - `WATCHLIST_OUTPUT_TEMP_TTL_SECONDS`: Retention (seconds) for temporary outputs (`temporary=true`). Defaults to `86400` (24h).
 - `WATCHLIST_TEMPLATE_DIR`: Override directory for watchlist templates (defaults to `Config_Files/templates/watchlists`).
+- `WATCHLIST_MAX_CONCURRENCY`: Server-wide ceiling on concurrent source fetch workers per Watchlist run (minimum `1`, default `8`; also configurable via `[watchlist]` `WATCHLIST_MAX_CONCURRENCY`).
+- `WATCHLIST_PER_HOST_DELAY_MS`: Server-wide minimum delay in milliseconds between Watchlist fetches to the same host (minimum `0`, default `0`; also configurable via `[watchlist]` `WATCHLIST_PER_HOST_DELAY_MS`).
 - `EMAIL_PROVIDER`: Delivery backend for NotificationsService (`mock`, `smtp`, ...). Defaults to `mock` for local setups.
 - `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_USE_TLS`: SMTP settings consumed by NotificationsService when `EMAIL_PROVIDER=smtp`.
 

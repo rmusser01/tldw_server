@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import math
-import os
 from collections import deque
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
@@ -14,6 +13,10 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from tldw_Server_API.app.core.config_sections.watchlists import (
+    get_watchlist_max_concurrency,
+    get_watchlist_per_host_delay_ms,
+)
 from tldw_Server_API.app.core.exceptions import NetworkError, ResponseTooLargeError
 from tldw_Server_API.app.core.Utils.backoff import parse_retry_after_seconds
 
@@ -70,14 +73,8 @@ class RunFetchControls:
             retry_policy=json.loads(job.retry_policy_json or "null"),
         )
 
-        def limit(key: str, default: int) -> int:
-            raw = os.getenv(key)
-            if raw is None:
-                raw = config.get("watchlist", key, fallback=str(default))
-            return int(raw)
-
-        ceiling = max(1, limit("WATCHLIST_MAX_CONCURRENCY", 8))
-        floor = max(0, limit("WATCHLIST_PER_HOST_DELAY_MS", 0))
+        ceiling = get_watchlist_max_concurrency(config_parser=config)
+        floor = get_watchlist_per_host_delay_ms(config_parser=config)
         self.workers = min(settings.max_concurrency or 1, ceiling)
         self.interval = max(settings.per_host_delay_ms or 0, floor) / 1000
         from tldw_Server_API.app.core.http_client import RetryPolicy

@@ -637,355 +637,7 @@ _ARTICLE_SUMMARY_BATCH_SIZE = 400
 _SAVED_VIEW_DEFAULT_INDEX = "ux_watchlist_item_saved_views_default"
 _OUTPUT_PRESET_DEFAULT_INDEX = "ux_watchlist_output_presets_default"
 
-_WATCHLIST_RETIREMENT_RLS_DDL = """
-    ALTER TABLE watchlist_schedule_retirements ENABLE ROW LEVEL SECURITY;
-    ALTER TABLE watchlist_schedule_retirements FORCE ROW LEVEL SECURITY;
-    DROP POLICY IF EXISTS watchlist_retirements_owner ON watchlist_schedule_retirements;
-    CREATE POLICY watchlist_retirements_owner ON watchlist_schedule_retirements
-        USING (user_id = NULLIF(current_setting('app.current_user_id', true), ''))
-        WITH CHECK (user_id = NULLIF(current_setting('app.current_user_id', true), ''));
-    DROP POLICY IF EXISTS watchlist_retirements_discovery ON watchlist_schedule_retirements;
-    CREATE POLICY watchlist_retirements_discovery ON watchlist_schedule_retirements
-        FOR SELECT USING (
-            NULLIF(current_setting('app.current_user_id', true), '') IS NULL
-            AND current_setting('app.is_admin', true) = '1'
-        );
-"""
-
-# Complete read/write dependencies of published-cluster Watchlists evaluation,
-# including the notification insert's readback (not the generic startup sentinel).
-_CLUSTER_WATCHLIST_COLUMNS = {
-    "watchlist_clusters": {"job_id", "cluster_id", "created_at"},
-    "scrape_jobs": {"id", "user_id"},
-    "claim_clusters": {"id", "user_id", "canonical_claim_text", "updated_at", "watchlist_count"},
-    "claim_cluster_membership": {"cluster_id"},
-    "claims_notifications": {
-        "id",
-        "user_id",
-        "kind",
-        "target_user_id",
-        "target_review_group",
-        "resource_type",
-        "resource_id",
-        "payload_json",
-        "created_at",
-        "delivered_at",
-    },
-}
-
-
-@_decorate_watchlists_public_operations
-class WatchlistsDatabase:
-    # Keep track of schema initialization per DB path to avoid redundant ALTER checks/noise
-    _schema_init_keys: set[str] = set()
-
-    def __init__(self, user_id: int | str, backend: DatabaseBackend | None = None):
-        self.user_id = str(user_id)
-        self._local = threading.local()
-        db_key: str | None = None
-        self._backend: DatabaseBackend
-        self._uses_shared_content_backend = False
-        if backend is None:
-            backend, db_key, uses_shared_backend = self._resolve_backend()
-            self._uses_shared_content_backend = uses_shared_backend
-        else:
-            # Use the backend target, not object identity, so Python id reuse cannot
-            # skip schema setup for a fresh externally supplied database.
-            db_key = self._backend_target_key(backend) or f"backend:{id(backend)}"
-        self._backend = backend
-        self._ensure_schema_for_key(backend, db_key)
-
-    @classmethod
-    def for_user(cls, user_id: int | str) -> WatchlistsDatabase:
-        return cls(user_id=user_id)
-
-    @classmethod
-    def open_existing(
-        cls,
-        *,
-        user_id: str,
-        backend: DatabaseBackend,
-    ) -> WatchlistsDatabase | None:
-        """Borrow validated Media storage without creating or repairing schema.
-
-        Only missing evaluator tables/columns mean absence. Access/storage errors
-        propagate to the caller's best-effort boundary. The caller retains backend
-        ownership; this handle never resolves global routing or closes storage.
-        """
-        for table, required in _CLUSTER_WATCHLIST_COLUMNS.items():
-            if backend.backend_type == BackendType.POSTGRESQL:
-                # information_schema hides inaccessible tables/columns, conflating
-                # permission denial with absence. pg_catalog does not filter ACLs.
-                columns = backend.execute(
-                    "SELECT a.attname AS name FROM pg_catalog.pg_attribute a "
-                    "JOIN pg_catalog.pg_class c ON c.oid = a.attrelid "
-                    "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
-                    "WHERE n.nspname = 'public' AND c.relname = ? "
-                    "AND c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped",
-                    (table,),
-                ).rows
-            else:
-                columns = backend.get_table_info(table)
-            if not required.issubset({column["name"] for column in columns}):
-                return None
-
-        # Resolve actual read privileges without loading any rows or claim text.
-        for table, required in _CLUSTER_WATCHLIST_COLUMNS.items():
-            identifiers = ", ".join(backend.escape_identifier(column) for column in sorted(required))
-            probe = "SELECT {columns} FROM {table} WHERE 1 = 0"
-            backend.execute(
-                probe.replace("{columns}", identifiers).replace("{table}", backend.escape_identifier(table))
-            )
-
-        return cls._borrow_backend(user_id, backend)
-
-    @classmethod
-    def _borrow_backend(cls, user_id: str, backend: DatabaseBackend) -> WatchlistsDatabase:
-        instance = cls.__new__(cls)
-        instance.user_id = user_id
-        instance._local = threading.local()
-        instance._backend = backend
-        # All properties, decorated operations and transactions share this pin:
-        # _refresh_backend_if_needed returns _backend without resolving globals.
-        instance._uses_shared_content_backend = False
-        return instance
-
-    @staticmethod
-    def shared_retirement_backend() -> DatabaseBackend | None:
-        parser = load_comprehensive_config()
-        if load_content_db_settings(parser).backend_type != BackendType.POSTGRESQL:
-            return None
-        backend: DatabaseBackend | None = get_content_backend(parser)
-        if backend is None or backend.backend_type != BackendType.POSTGRESQL:
-            raise _DatabaseError("Watchlists retirement content backend unavailable")
-        return backend
-
-    @staticmethod
-    def _prepare_shared_retirement_journal(backend: DatabaseBackend) -> bool:
-        state = backend.execute(
-            "SELECT c.relrowsecurity AND c.relforcerowsecurity AND "
-            "(SELECT count(*) FROM pg_catalog.pg_policy p WHERE p.polrelid = c.oid AND "
-            "((p.polname = 'watchlist_retirements_owner' AND p.polcmd = '*') OR "
-            "(p.polname = 'watchlist_retirements_discovery' AND p.polcmd = 'r'))) = 2 AS ready "
-            "FROM pg_catalog.pg_class c WHERE c.oid = to_regclass('watchlist_schedule_retirements')"
-        ).first
-        if state is None:
-            return False
-        # Recovery can encounter an existing journal before Watchlists schema setup.
-        if not state["ready"]:
-            backend.create_tables(_WATCHLIST_RETIREMENT_RLS_DDL)
-        return True
-
-    @staticmethod
-    def list_shared_retirement_owners(backend: DatabaseBackend) -> list[str]:
-        if not WatchlistsDatabase._prepare_shared_retirement_journal(backend):
-            return []
-        rows = backend.execute("SELECT DISTINCT user_id FROM watchlist_schedule_retirements ORDER BY user_id").rows
-        return [str(row["user_id"]) for row in rows]
-
-    @classmethod
-    @contextlib.contextmanager
-    def open_retirement_store(
-        cls, user_id: int, *, shared_backend: DatabaseBackend | None,
-    ) -> Generator[WatchlistsDatabase | None, None, None]:
-        if shared_backend is not None:
-            yield cls._borrow_backend(str(user_id), shared_backend)
-            return
-        path = DatabasePaths.resolve_user_base_directory(user_id) / DatabasePaths.MEDIA_DB_NAME
-        config = DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(path))
-        with SQLiteBackend.open_existing(config) as backend:
-            if backend is None or not backend.table_exists("watchlist_schedule_retirements"):
-                yield None
-            else:
-                yield cls._borrow_backend(str(user_id), backend)
-
-    @property
-    def backend(self) -> DatabaseBackend:
-        pinned_backend = getattr(self._local, "backend_pin", None)
-        if pinned_backend is not None:
-            return pinned_backend
-        return self._refresh_backend_if_needed()
-
-    def _refresh_backend_if_needed(self) -> DatabaseBackend:
-        if not self._uses_shared_content_backend:
-            # A dependency constructed on a worker may serve its first query
-            # on a different thread with a stale cached connection.
-            if getattr(self, "_sqlite_identity", None) and not getattr(self._local, "checked_file", False):
-                if sqlite_file_identity(self._backend) != self._sqlite_identity:
-                    raise _DatabaseError("Watchlists database changed during request setup")
-                self._local.checked_file = True
-            return self._backend
-
-        current_key = self._backend_target_key(self._backend)
-        refreshed_backend, refreshed_key, uses_shared_backend = self._resolve_backend()
-        if refreshed_key != current_key:
-            self._ensure_schema_for_key(refreshed_backend, refreshed_key)
-        self._uses_shared_content_backend = uses_shared_backend
-        self._backend = refreshed_backend
-        return self._backend
-
-    def _backend_target_key(self, backend: DatabaseBackend | None) -> str | None:
-        return backend_target_key(backend)
-
-    def _ensure_schema_for_key(self, backend: DatabaseBackend, db_key: str | None) -> None:
-        """Serialize upgrades per target and publish a changed backend only on success."""
-        with _schema_locks[hash(db_key) % len(_schema_locks)]:
-            if backend.backend_type == BackendType.POSTGRESQL and db_key in self._schema_init_keys:
-                return
-            previous = getattr(self._local, "backend_pin", None)
-            self._local.backend_pin = backend
-            try:
-                self._ensure_schema_deduplicated()
-            finally:
-                self._local.backend_pin = previous
-            if db_key:
-                self._schema_init_keys.add(db_key)
-
-    def _watchlists_schema_present(self) -> bool:
-        """Compile a zero-row read to detect inode reuse without catalogue probes.
-
-        INDEXED BY also requires the two partial indexes added to older stores,
-        and the article summary columns distinguish older databases that already
-        contained all the tables. No user rows are read. A missing object makes
-        ensure_once retry setup.
-        """
-        self.backend.execute(
-            """
-            SELECT sources.last_success_at, scrape_jobs.watchlist_id, scraped_items.queued_for_briefing,
-                   scraped_items.article_summary_fingerprint, scraped_items.article_summary_text,
-                   scraped_items.article_summary_user_id, scraped_items.article_summary_job_created_at
-            FROM sources, watchlists, scrape_jobs, scraped_items, feed_websub_subscriptions,
-                 deleted_jobs, watchlist_defaults, watchlist_undo_conflicts,
-                 watchlist_identity_highwater, watchlist_legacy_source_ids
-            UNION ALL SELECT 1, 1, 1, 1, 1, 1, 1 FROM watchlist_item_saved_views
-                INDEXED BY ux_watchlist_item_saved_views_default WHERE is_default <> 0
-            UNION ALL SELECT 1, 1, 1, 1, 1, 1, 1 FROM watchlist_output_presets
-                INDEXED BY ux_watchlist_output_presets_default WHERE is_default <> 0
-            LIMIT 0
-            """
-        )
-        return True
-
-    def _ensure_schema_deduplicated(self) -> None:
-        """Materialize a fresh file before ensure_once takes its device/inode key."""
-        if self.backend.backend_type == BackendType.POSTGRESQL:
-            self._ensure_schema_and_tag_identity()
-            return
-        self._sqlite_identity = sqlite_file_identity(self.backend)
-        self._local.checked_file = True
-        path = self._sqlite_identity[0] if self._sqlite_identity else None
-        ensure_once(
-            "watchlists", path, self._ensure_schema_and_tag_identity,
-            verify=self._watchlists_schema_present,
-        )
-
-    def _ensure_schema_and_tag_identity(self) -> None:
-        self.ensure_schema()
-        ensure_tag_identity(self.backend, WATCHLIST_TAGS)
-        self._normalize_stored_publish_dates()
-        self._label_auto_paused_sources()
-
-    def _normalize_stored_publish_dates(self) -> None:
-        """Convert publish dates stored as feed text, so they order with new rows.
-
-        Text that cannot be read is kept; ordering uses collection time for it.
-        """
-        rows = self.backend.execute(
-            "SELECT id, published_at FROM scraped_items "
-            "WHERE published_at IS NOT NULL AND SUBSTR(published_at, 1, 1) NOT BETWEEN '0' AND '9'"
-        ).rows
-        updates = [(iso, row["id"]) for row in rows if (iso := normalize_published_at(row["published_at"]))]
-        if updates:
-            with self.backend.transaction() as connection:
-                self.backend.execute_many(
-                    "UPDATE scraped_items SET published_at = ? WHERE id = ?", updates, connection=connection
-                )
-
-    def _label_auto_paused_sources(self) -> None:
-        """Label feeds that were switched off for repeated errors before ``paused`` existed."""
-        self.backend.execute(
-            "UPDATE sources SET status = REPLACE(status, 'error', 'paused') "
-            "WHERE active = 0 AND consec_errors >= 10 AND SUBSTR(status, 1, 5) = 'error'",
-            (),
-        )
-
-    def ensure_schema_once(self) -> None:
-        """Recheck the current target using the same guard as construction."""
-        self._ensure_schema_for_key(self.backend, self._backend_target_key(self.backend))
-
-    @contextlib.contextmanager
-    def _operation_backend_pin(self) -> Generator[DatabaseBackend, None, None]:
-        previous_backend = getattr(self._local, "backend_pin", None)
-        if previous_backend is None:
-            self._local.backend_pin = self._refresh_backend_if_needed()
-        try:
-            yield self._local.backend_pin
-        finally:
-            if previous_backend is None:
-                with contextlib.suppress(AttributeError):
-                    del self._local.backend_pin
-            else:
-                self._local.backend_pin = previous_backend
-
-    @contextlib.contextmanager
-    def transaction(self) -> Generator[Any, None, None]:
-        """Pin the active backend for the duration of a transactional operation."""
-        backend = self.backend
-        previous_backend = getattr(self._local, "backend_pin", None)
-        self._local.backend_pin = backend
-        try:
-            with backend.transaction() as conn:
-                yield conn
-        finally:
-            if previous_backend is None:
-                with contextlib.suppress(AttributeError):
-                    del self._local.backend_pin
-            else:
-                self._local.backend_pin = previous_backend
-
-    def _resolve_backend(self) -> tuple[DatabaseBackend, str | None, bool]:
-        resolved = get_content_backend(load_comprehensive_config())
-        if resolved is not None:
-            return resolved, self._backend_target_key(resolved), True
-
-        db_path = str(DatabasePaths.get_media_db_path(int(self.user_id)))
-        cfg = DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=db_path)
-        return DatabaseBackendFactory.create_backend(cfg), db_path, False
-
-    def _execute_insert(
-        self, query: str, params: tuple[Any, ...], connection: Any | None = None
-    ) -> Any:
-        if self.backend.backend_type == BackendType.POSTGRESQL:
-            prepared_query, prepared_params = prepare_backend_statement(
-                BackendType.POSTGRESQL,
-                query,
-                params,
-                apply_default_transform=True,
-                ensure_returning=True,
-            )
-            return self.backend.execute(prepared_query, prepared_params, connection=connection)
-        return self.backend.execute(query, params, connection=connection)
-
-    @staticmethod
-    def _extract_lastrowid(result: Any) -> int | None:
-        try:
-            if result is None:
-                return None
-            lastrowid = getattr(result, "lastrowid", None)
-            if lastrowid:
-                return int(lastrowid)
-            first = getattr(result, "first", None)
-            if isinstance(first, dict) and first.get("id") is not None:
-                return int(first.get("id"))
-        except _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS:
-            return None
-        return None
-
-    def ensure_schema(self) -> None:
-        backend = self.backend
-        postgres = backend.backend_type == BackendType.POSTGRESQL
-        if postgres:
-            ddl = """
+_POSTGRES_SCHEMA_DDL = """
             CREATE TABLE IF NOT EXISTS sources (
                 id BIGSERIAL PRIMARY KEY,
                 user_id TEXT NOT NULL,
@@ -1360,8 +1012,9 @@ class WatchlistsDatabase:
             );
             CREATE INDEX IF NOT EXISTS idx_deleted_jobs_expires ON deleted_jobs(expires_at);
             """
-        else:
-            ddl = """
+
+
+_SQLITE_SCHEMA_DDL = """
             CREATE TABLE IF NOT EXISTS sources (
                 id INTEGER PRIMARY KEY,
                 user_id TEXT NOT NULL,
@@ -1737,7 +1390,396 @@ class WatchlistsDatabase:
             );
             CREATE INDEX IF NOT EXISTS idx_deleted_jobs_expires ON deleted_jobs(expires_at);
             """
-        backend.create_tables(ddl + _WATCHLIST_RETIREMENT_RLS_DDL if postgres else ddl)
+
+
+_WATCHLIST_RETIREMENT_RLS_DDL = """
+    ALTER TABLE watchlist_schedule_retirements ENABLE ROW LEVEL SECURITY;
+    ALTER TABLE watchlist_schedule_retirements FORCE ROW LEVEL SECURITY;
+    DROP POLICY IF EXISTS watchlist_retirements_owner ON watchlist_schedule_retirements;
+    CREATE POLICY watchlist_retirements_owner ON watchlist_schedule_retirements
+        USING (user_id = NULLIF(current_setting('app.current_user_id', true), ''))
+        WITH CHECK (user_id = NULLIF(current_setting('app.current_user_id', true), ''));
+    DROP POLICY IF EXISTS watchlist_retirements_discovery ON watchlist_schedule_retirements;
+    CREATE POLICY watchlist_retirements_discovery ON watchlist_schedule_retirements
+        FOR SELECT USING (
+            NULLIF(current_setting('app.current_user_id', true), '') IS NULL
+            AND current_setting('app.is_admin', true) = '1'
+        );
+"""
+
+# Complete read/write dependencies of published-cluster Watchlists evaluation,
+# including the notification insert's readback (not the generic startup sentinel).
+_CLUSTER_WATCHLIST_COLUMNS = {
+    "watchlist_clusters": {"job_id", "cluster_id", "created_at"},
+    "scrape_jobs": {"id", "user_id"},
+    "claim_clusters": {"id", "user_id", "canonical_claim_text", "updated_at", "watchlist_count"},
+    "claim_cluster_membership": {"cluster_id"},
+    "claims_notifications": {
+        "id",
+        "user_id",
+        "kind",
+        "target_user_id",
+        "target_review_group",
+        "resource_type",
+        "resource_id",
+        "payload_json",
+        "created_at",
+        "delivered_at",
+    },
+}
+
+
+@_decorate_watchlists_public_operations
+class WatchlistsDatabase:
+    # Keep track of schema initialization per DB path to avoid redundant ALTER checks/noise
+    _schema_init_keys: set[str] = set()
+
+    def __init__(self, user_id: int | str, backend: DatabaseBackend | None = None):
+        self.user_id = str(user_id)
+        self._local = threading.local()
+        db_key: str | None = None
+        self._backend: DatabaseBackend
+        self._uses_shared_content_backend = False
+        if backend is None:
+            backend, db_key, uses_shared_backend = self._resolve_backend()
+            self._uses_shared_content_backend = uses_shared_backend
+        else:
+            # Use the backend target, not object identity, so Python id reuse cannot
+            # skip schema setup for a fresh externally supplied database.
+            db_key = self._backend_target_key(backend) or f"backend:{id(backend)}"
+        self._backend = backend
+        self._ensure_schema_for_key(backend, db_key)
+
+    @classmethod
+    def for_user(cls, user_id: int | str) -> WatchlistsDatabase:
+        return cls(user_id=user_id)
+
+    @classmethod
+    def open_existing(
+        cls,
+        *,
+        user_id: str,
+        backend: DatabaseBackend,
+    ) -> WatchlistsDatabase | None:
+        """Borrow validated Media storage without creating or repairing schema.
+
+        Only missing evaluator tables/columns mean absence. Access/storage errors
+        propagate to the caller's best-effort boundary. The caller retains backend
+        ownership; this handle never resolves global routing or closes storage.
+        """
+        for table, required in _CLUSTER_WATCHLIST_COLUMNS.items():
+            if backend.backend_type == BackendType.POSTGRESQL:
+                # information_schema hides inaccessible tables/columns, conflating
+                # permission denial with absence. pg_catalog does not filter ACLs.
+                columns = backend.execute(
+                    "SELECT a.attname AS name FROM pg_catalog.pg_attribute a "
+                    "JOIN pg_catalog.pg_class c ON c.oid = a.attrelid "
+                    "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+                    "WHERE n.nspname = 'public' AND c.relname = ? "
+                    "AND c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped",
+                    (table,),
+                ).rows
+            else:
+                columns = backend.get_table_info(table)
+            if not required.issubset({column["name"] for column in columns}):
+                return None
+
+        # Resolve actual read privileges without loading any rows or claim text.
+        for table, required in _CLUSTER_WATCHLIST_COLUMNS.items():
+            identifiers = ", ".join(backend.escape_identifier(column) for column in sorted(required))
+            probe = "SELECT {columns} FROM {table} WHERE 1 = 0"
+            backend.execute(
+                probe.replace("{columns}", identifiers).replace("{table}", backend.escape_identifier(table))
+            )
+
+        return cls._borrow_backend(user_id, backend)
+
+    @classmethod
+    def _borrow_backend(cls, user_id: str, backend: DatabaseBackend) -> WatchlistsDatabase:
+        instance = cls.__new__(cls)
+        instance.user_id = user_id
+        instance._local = threading.local()
+        instance._backend = backend
+        # All properties, decorated operations and transactions share this pin:
+        # _refresh_backend_if_needed returns _backend without resolving globals.
+        instance._uses_shared_content_backend = False
+        return instance
+
+    @staticmethod
+    def shared_retirement_backend() -> DatabaseBackend | None:
+        parser = load_comprehensive_config()
+        if load_content_db_settings(parser).backend_type != BackendType.POSTGRESQL:
+            return None
+        backend: DatabaseBackend | None = get_content_backend(parser)
+        if backend is None or backend.backend_type != BackendType.POSTGRESQL:
+            raise _DatabaseError("Watchlists retirement content backend unavailable")
+        return backend
+
+    @staticmethod
+    def _prepare_shared_retirement_journal(backend: DatabaseBackend) -> bool:
+        state = backend.execute(
+            "SELECT c.relrowsecurity AND c.relforcerowsecurity AND "
+            "(SELECT count(*) FROM pg_catalog.pg_policy p WHERE p.polrelid = c.oid AND "
+            "((p.polname = 'watchlist_retirements_owner' AND p.polcmd = '*') OR "
+            "(p.polname = 'watchlist_retirements_discovery' AND p.polcmd = 'r'))) = 2 AS ready "
+            "FROM pg_catalog.pg_class c WHERE c.oid = to_regclass('watchlist_schedule_retirements')"
+        ).first
+        if state is None:
+            return False
+        # Recovery can encounter an existing journal before Watchlists schema setup.
+        if not state["ready"]:
+            backend.create_tables(_WATCHLIST_RETIREMENT_RLS_DDL)
+        return True
+
+    @staticmethod
+    def list_shared_retirement_owners(backend: DatabaseBackend) -> list[str]:
+        if not WatchlistsDatabase._prepare_shared_retirement_journal(backend):
+            return []
+        rows = backend.execute("SELECT DISTINCT user_id FROM watchlist_schedule_retirements ORDER BY user_id").rows
+        return [str(row["user_id"]) for row in rows]
+
+    @classmethod
+    @contextlib.contextmanager
+    def open_retirement_store(
+        cls, user_id: int, *, shared_backend: DatabaseBackend | None,
+    ) -> Generator[WatchlistsDatabase | None, None, None]:
+        if shared_backend is not None:
+            yield cls._borrow_backend(str(user_id), shared_backend)
+            return
+        path = DatabasePaths.resolve_user_base_directory(user_id) / DatabasePaths.MEDIA_DB_NAME
+        config = DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(path))
+        with SQLiteBackend.open_existing(config) as backend:
+            if backend is None or not backend.table_exists("watchlist_schedule_retirements"):
+                yield None
+            else:
+                yield cls._borrow_backend(str(user_id), backend)
+
+    @property
+    def backend(self) -> DatabaseBackend:
+        pinned_backend = getattr(self._local, "backend_pin", None)
+        if pinned_backend is not None:
+            return pinned_backend
+        return self._refresh_backend_if_needed()
+
+    def _refresh_backend_if_needed(self) -> DatabaseBackend:
+        if not self._uses_shared_content_backend:
+            # A dependency constructed on a worker may serve its first query
+            # on a different thread with a stale cached connection.
+            if getattr(self, "_sqlite_identity", None) and not getattr(self._local, "checked_file", False):
+                if sqlite_file_identity(self._backend) != self._sqlite_identity:
+                    raise _DatabaseError("Watchlists database changed during request setup")
+                self._local.checked_file = True
+            return self._backend
+
+        current_key = self._backend_target_key(self._backend)
+        refreshed_backend, refreshed_key, uses_shared_backend = self._resolve_backend()
+        if refreshed_key != current_key:
+            self._ensure_schema_for_key(refreshed_backend, refreshed_key)
+        self._uses_shared_content_backend = uses_shared_backend
+        self._backend = refreshed_backend
+        return self._backend
+
+    def _backend_target_key(self, backend: DatabaseBackend | None) -> str | None:
+        return backend_target_key(backend)
+
+    def _ensure_schema_for_key(self, backend: DatabaseBackend, db_key: str | None) -> None:
+        """Serialize upgrades per target and publish a changed backend only on success."""
+        with _schema_locks[hash(db_key) % len(_schema_locks)]:
+            if backend.backend_type == BackendType.POSTGRESQL and db_key in self._schema_init_keys:
+                return
+            previous = getattr(self._local, "backend_pin", None)
+            self._local.backend_pin = backend
+            try:
+                self._ensure_schema_deduplicated()
+            finally:
+                self._local.backend_pin = previous
+            if db_key:
+                self._schema_init_keys.add(db_key)
+
+    def _watchlists_schema_present(self) -> bool:
+        """Compile a zero-row read to detect inode reuse without catalogue probes.
+
+        INDEXED BY also requires the two partial indexes added to older stores,
+        and the article summary columns distinguish older databases that already
+        contained all the tables. No user rows are read. A missing object makes
+        ensure_once retry setup.
+        """
+        self.backend.execute(
+            """
+            SELECT sources.last_success_at, scrape_jobs.watchlist_id, scraped_items.queued_for_briefing,
+                   scraped_items.article_summary_fingerprint, scraped_items.article_summary_text,
+                   scraped_items.article_summary_user_id, scraped_items.article_summary_job_created_at
+            FROM sources, watchlists, scrape_jobs, scraped_items, feed_websub_subscriptions,
+                 deleted_jobs, watchlist_defaults, watchlist_undo_conflicts,
+                 watchlist_identity_highwater, watchlist_legacy_source_ids
+            UNION ALL SELECT 1, 1, 1, 1, 1, 1, 1 FROM watchlist_item_saved_views
+                INDEXED BY ux_watchlist_item_saved_views_default WHERE is_default <> 0
+            UNION ALL SELECT 1, 1, 1, 1, 1, 1, 1 FROM watchlist_output_presets
+                INDEXED BY ux_watchlist_output_presets_default WHERE is_default <> 0
+            LIMIT 0
+            """
+        )
+        return True
+
+    def _ensure_schema_deduplicated(self) -> None:
+        """Materialize a fresh file before ensure_once takes its device/inode key."""
+        if self.backend.backend_type == BackendType.POSTGRESQL:
+            self._ensure_schema_and_tag_identity()
+            return
+        self._sqlite_identity = sqlite_file_identity(self.backend)
+        self._local.checked_file = True
+        path = self._sqlite_identity[0] if self._sqlite_identity else None
+        ensure_once(
+            "watchlists", path, self._ensure_schema_and_tag_identity,
+            verify=self._watchlists_schema_present,
+        )
+
+    def _ensure_schema_and_tag_identity(self) -> None:
+        self.ensure_schema()
+        ensure_tag_identity(self.backend, WATCHLIST_TAGS)
+        self._normalize_stored_publish_dates()
+        self._label_auto_paused_sources()
+
+    def _normalize_stored_publish_dates(self) -> None:
+        """Convert publish dates stored as feed text, so they order with new rows.
+
+        Text that cannot be read is kept; ordering uses collection time for it.
+        """
+        rows = self.backend.execute(
+            "SELECT id, published_at FROM scraped_items "
+            "WHERE published_at IS NOT NULL AND SUBSTR(published_at, 1, 1) NOT BETWEEN '0' AND '9'"
+        ).rows
+        updates = [(iso, row["id"]) for row in rows if (iso := normalize_published_at(row["published_at"]))]
+        if updates:
+            with self.backend.transaction() as connection:
+                self.backend.execute_many(
+                    "UPDATE scraped_items SET published_at = ? WHERE id = ?", updates, connection=connection
+                )
+
+    def _label_auto_paused_sources(self) -> None:
+        """Label feeds that were switched off for repeated errors before ``paused`` existed."""
+        self.backend.execute(
+            "UPDATE sources SET status = REPLACE(status, 'error', 'paused') "
+            "WHERE active = 0 AND consec_errors >= 10 AND SUBSTR(status, 1, 5) = 'error'",
+            (),
+        )
+
+    def ensure_schema_once(self) -> None:
+        """Recheck the current target using the same guard as construction."""
+        self._ensure_schema_for_key(self.backend, self._backend_target_key(self.backend))
+
+    @contextlib.contextmanager
+    def _operation_backend_pin(self) -> Generator[DatabaseBackend, None, None]:
+        previous_backend = getattr(self._local, "backend_pin", None)
+        if previous_backend is None:
+            self._local.backend_pin = self._refresh_backend_if_needed()
+        try:
+            yield self._local.backend_pin
+        finally:
+            if previous_backend is None:
+                with contextlib.suppress(AttributeError):
+                    del self._local.backend_pin
+            else:
+                self._local.backend_pin = previous_backend
+
+    @contextlib.contextmanager
+    def transaction(self) -> Generator[Any, None, None]:
+        """Pin the active backend for the duration of a transactional operation."""
+        backend = self.backend
+        previous_backend = getattr(self._local, "backend_pin", None)
+        self._local.backend_pin = backend
+        try:
+            with backend.transaction() as conn:
+                yield conn
+        finally:
+            if previous_backend is None:
+                with contextlib.suppress(AttributeError):
+                    del self._local.backend_pin
+            else:
+                self._local.backend_pin = previous_backend
+
+    def _resolve_backend(self) -> tuple[DatabaseBackend, str | None, bool]:
+        resolved = get_content_backend(load_comprehensive_config())
+        if resolved is not None:
+            return resolved, self._backend_target_key(resolved), True
+
+        db_path = str(DatabasePaths.get_media_db_path(int(self.user_id)))
+        cfg = DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=db_path)
+        return DatabaseBackendFactory.create_backend(cfg), db_path, False
+
+    def _execute_insert(
+        self, query: str, params: tuple[Any, ...], connection: Any | None = None
+    ) -> Any:
+        if self.backend.backend_type == BackendType.POSTGRESQL:
+            prepared_query, prepared_params = prepare_backend_statement(
+                BackendType.POSTGRESQL,
+                query,
+                params,
+                apply_default_transform=True,
+                ensure_returning=True,
+            )
+            return self.backend.execute(prepared_query, prepared_params, connection=connection)
+        return self.backend.execute(query, params, connection=connection)
+
+    @staticmethod
+    def _extract_lastrowid(result: Any) -> int | None:
+        try:
+            if result is None:
+                return None
+            lastrowid = getattr(result, "lastrowid", None)
+            if lastrowid:
+                return int(lastrowid)
+            first = getattr(result, "first", None)
+            if isinstance(first, dict) and first.get("id") is not None:
+                return int(first.get("id"))
+        except _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS:
+            return None
+        return None
+
+    def ensure_schema(self) -> None:
+        backend = self.backend
+        postgres = backend.backend_type == BackendType.POSTGRESQL
+        ddl = _POSTGRES_SCHEMA_DDL + _WATCHLIST_RETIREMENT_RLS_DDL if postgres else _SQLITE_SCHEMA_DDL
+        backend.create_tables(ddl)
+        self._ensure_legacy_columns(postgres=postgres)
+        self._ensure_preference_default_indexes()
+        ensure_watchlist_identities(self.backend)
+
+    def _ensure_postgres_feed_predicate_function(self) -> None:
+        """Create the permanent PG < 16 JSONB feed-marker helper once at schema init."""
+        try:
+            with self.backend.transaction() as conn:
+                info = getattr(conn, "info", None)
+                server_version = getattr(info, "server_version", None)
+                if isinstance(server_version, int) and server_version >= 160000:
+                    return
+                self.backend.execute(
+                    """
+                    DO $$
+                    BEGIN
+                        CREATE OR REPLACE FUNCTION watchlists_is_feed(settings TEXT)
+                        RETURNS BOOLEAN LANGUAGE plpgsql IMMUTABLE STRICT AS $fn$
+                        DECLARE parsed JSONB;
+                        BEGIN
+                            parsed := settings::jsonb;
+                            RETURN parsed ->> 'collections_origin' = 'feed'
+                                OR parsed #>> '{collections,origin}' = 'feed';
+                        EXCEPTION WHEN data_exception THEN RETURN FALSE;
+                        END; $fn$;
+                    EXCEPTION WHEN unique_violation THEN
+                        NULL;
+                    END; $$;
+                    """,
+                    (),
+                    connection=conn,
+                )
+        except (*_WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS, _DatabaseError) as exc:
+            logger.warning(
+                "Skipping watchlists_is_feed helper creation error_type={}",
+                type(exc).__name__,
+            )
+
+    def _ensure_legacy_columns(self, *, postgres: bool) -> None:
         # Only mark the upgrade complete after every required column and index
         # is present. A failed discovery or ALTER must be retried next time.
         watchlist_id_type = "BIGINT" if postgres else "INTEGER"
@@ -1749,11 +1791,20 @@ class WatchlistsDatabase:
                 "watchlist_id": watchlist_id_type,
             },
             "sources": {
-                "defer_until": "TEXT", "consec_not_modified": "INTEGER DEFAULT 0",
-                "consec_errors": "INTEGER DEFAULT 0", "last_success_at": "TEXT",
+                "defer_until": "TEXT",
+                "consec_not_modified": "INTEGER DEFAULT 0",
+                "consec_errors": "INTEGER DEFAULT 0",
+                "last_success_at": "TEXT",
             },
             "scrape_run_items": {"source_id": "INTEGER"},
-            "scraped_items": {"content": "TEXT", "queued_for_briefing": "INTEGER NOT NULL DEFAULT 0"},
+            "scraped_items": {
+                "content": "TEXT",
+                "queued_for_briefing": "INTEGER NOT NULL DEFAULT 0",
+                "article_summary_fingerprint": "TEXT",
+                "article_summary_text": "TEXT",
+                "article_summary_user_id": "TEXT",
+                "article_summary_job_created_at": "TEXT",
+            },
             "watchlists": {"paused_job_ids_json": "TEXT"},
         }
         for table, columns in upgrades.items():
@@ -1764,7 +1815,7 @@ class WatchlistsDatabase:
             if postgres:
                 for column, definition in missing:
                     self.backend.execute(
-                        f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {definition}", ()  # nosec B608
+                        f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {definition}", ()  # nosec B608 - fixed schema table/column identifiers
                     )
             else:
                 with self.backend.transaction() as conn:
@@ -1772,33 +1823,13 @@ class WatchlistsDatabase:
                     for column, definition in missing:
                         if column not in live:
                             self.backend.execute(
-                                f"ALTER TABLE {table} ADD COLUMN {column} {definition}", (), connection=conn  # nosec B608
+                                f"ALTER TABLE {table} ADD COLUMN {column} {definition}", (), connection=conn  # nosec B608 - fixed schema table/column identifiers
                             )
+        if postgres:
+            self._ensure_postgres_feed_predicate_function()
         self.backend.execute(
             "CREATE INDEX IF NOT EXISTS idx_jobs_user_watchlist ON scrape_jobs(user_id, watchlist_id)", ()
         )
-        self._ensure_preference_default_indexes()
-        self._ensure_article_summary_columns()
-        ensure_watchlist_identities(self.backend)
-
-    def _ensure_article_summary_columns(self) -> None:
-        """Upgrade existing rows in place, leaving generated summaries empty until first use."""
-        backend = self.backend
-        columns = {column["name"] for column in backend.get_table_info("scraped_items")}
-        for name in (
-            "article_summary_fingerprint",
-            "article_summary_text",
-            "article_summary_user_id",
-            "article_summary_job_created_at",
-        ):
-            if name in columns:
-                continue
-            try:
-                backend.execute(f"ALTER TABLE scraped_items ADD COLUMN {name} TEXT")
-            except _DatabaseError:
-                # A concurrent startup may already have added this column.
-                if name not in {column["name"] for column in backend.get_table_info("scraped_items")}:
-                    raise
 
     def _ensure_preference_default_indexes(self) -> None:
         """Keep the first listed historical default per scope and enforce that choice on future writes."""
@@ -2555,26 +2586,36 @@ class WatchlistsDatabase:
         self.get_watchlist(watchlist_id, connection=connection)
         now = _utcnow_iso()
         id_sql = next_watchlist_id_sql(self.backend, "source")
-        result = self._execute_insert(
-            f"""
-            INSERT INTO sources (id, user_id, name, url, source_type, active, created_at, updated_at)
-            VALUES ({id_sql}, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, url) DO NOTHING
-            """,  # nosec B608 - id_sql contains only fixed backend allocation expressions
-            (self.user_id, name, url, source_type, int(active), now, now),
-            connection=connection,
-        )
-        if not result.rowcount:
+        lock_clause = " FOR SHARE" if self.backend.backend_type == BackendType.POSTGRESQL else ""
+        for attempt in range(2):
+            result = self._execute_insert(
+                f"""
+                INSERT INTO sources (id, user_id, name, url, source_type, active, created_at, updated_at)
+                VALUES ({id_sql}, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, url) DO NOTHING
+                """,  # nosec B608 - id_sql contains only fixed backend allocation expressions
+                (self.user_id, name, url, source_type, int(active), now, now),
+                connection=connection,
+            )
+            if result.rowcount:
+                break
             row = self.backend.execute(
-                "SELECT id FROM sources WHERE user_id = ? AND url = ?",
+                f"""
+                SELECT id, user_id, name, url, source_type, active, settings_json, last_scraped_at, etag,
+                       last_modified, defer_until, status, consec_not_modified, consec_errors, last_success_at,
+                       created_at, updated_at
+                FROM sources WHERE user_id = ? AND url = ?{lock_clause}
+                """,  # nosec B608 - fixed lock clause
                 (self.user_id, url),
                 connection=connection,
             ).first
-            if not row:
+            if row:
+                tags_map = self._fetch_tags_for_source_ids([int(row["id"])], connection=connection)
+                existing = SourceRow(**row, tags=tags_map.get(int(row["id"]), []))
+                if existing.source_type != source_type:
+                    raise WatchlistSourceConflictError()
+                return existing
+            if attempt == 1:
                 raise RuntimeError("feed_source_disappeared")
-            existing = self.get_source(row["id"], connection=connection)
-            if existing.source_type != source_type:
-                raise WatchlistSourceConflictError()
-            return existing
 
         source_id = self._extract_lastrowid(result)
         if not source_id:
@@ -2914,23 +2955,8 @@ class WatchlistsDatabase:
                         (settings_json::jsonb ->> 'collections_origin' = 'feed'
                          OR settings_json::jsonb #>> '{collections,origin}' = 'feed') END"""
                 else:
-                    # Older PostgreSQL cannot validate JSON without casting. Keep
-                    # the exception boundary local to this pooled session.
-                    self.backend.execute(
-                        """
-                        CREATE OR REPLACE FUNCTION pg_temp.watchlists_is_feed(settings TEXT)
-                        RETURNS BOOLEAN LANGUAGE plpgsql IMMUTABLE STRICT AS $$
-                        DECLARE parsed JSONB;
-                        BEGIN
-                            parsed := settings::jsonb;
-                            RETURN parsed ->> 'collections_origin' = 'feed'
-                                OR parsed #>> '{collections,origin}' = 'feed';
-                        EXCEPTION WHEN data_exception THEN RETURN FALSE;
-                        END; $$
-                        """,
-                        connection=conn,
-                    )
-                    marker = "pg_temp.watchlists_is_feed(settings_json)"
+                    # Created once during PG schema init; no DDL on read path.
+                    marker = "watchlists_is_feed(settings_json)"
                 return self._source_page(f"{where} AND {marker}", params, limit, offset, connection=conn)
         marker = """CASE WHEN json_valid(settings_json) THEN
             (json_extract(settings_json, '$.collections_origin') = 'feed'
@@ -3631,6 +3657,7 @@ class WatchlistsDatabase:
         job_filters_json: str | None = None,
         watchlist_id: int | None = None,
         collections_feed: SourceRow | None = None,
+        next_run_at: str | None = None,
         connection: Any | None = None,
     ) -> JobRow:
         now = _utcnow_iso()
@@ -3647,8 +3674,8 @@ class WatchlistsDatabase:
             f"""
             INSERT INTO scrape_jobs (id, user_id, name, description, scope_json, schedule_expr, active, max_concurrency,
             per_host_delay_ms, retry_policy_json, output_prefs_json, job_filters_json, schedule_timezone, watchlist_id,
-            created_at, updated_at, collections_feed_binding_json)
-            VALUES ({id_sql}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            created_at, updated_at, next_run_at, collections_feed_binding_json)
+            VALUES ({id_sql}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,  # nosec B608 - id_sql contains only fixed backend allocation expressions
             (
                 self.user_id,
@@ -3666,6 +3693,7 @@ class WatchlistsDatabase:
                 target_watchlist_id,
                 now,
                 now,
+                next_run_at,
                 binding,
             ),
             connection=connection,
@@ -3676,6 +3704,8 @@ class WatchlistsDatabase:
         return self.get_job(new_id, connection=connection)
 
     def get_job(self, job_id: int, *, connection: Any | None = None) -> JobRow:
+        if isinstance(job_id, bool) or not isinstance(job_id, int) or not (0 < job_id < 2**63):
+            raise KeyError("job_not_found")
         row = self.backend.execute(
             """
             SELECT id, user_id, name, description, scope_json, schedule_expr, schedule_timezone, active,

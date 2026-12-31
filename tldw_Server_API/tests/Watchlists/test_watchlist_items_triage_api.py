@@ -229,11 +229,17 @@ def test_items_endpoint_rejects_unsupported_triage_sort_and_preserves_static_cou
 
 
 def test_items_batch_update_endpoint_handles_ids_scope_and_caps(client_with_user, monkeypatch):
+    from tldw_Server_API.app.core.Personalization import companion_activity
+
     activity_items = []
-    monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.watchlists.record_watchlist_item_updated",
-        lambda **kwargs: activity_items.append(kwargs["item"]),
-    )
+    orig_item_meta = companion_activity._watchlist_item_metadata
+
+    def _capture_item_meta(item):
+        activity_items.append(item)
+        return orig_item_meta(item)
+
+    monkeypatch.setattr(companion_activity, "_watchlist_item_metadata", _capture_item_meta)
+    monkeypatch.setattr(companion_activity, "record_companion_activity", lambda **kwargs: None)
     client = client_with_user
     seeded = _seed_items_and_alert(client)
     watchlist_id = int(seeded["watchlist"]["id"])

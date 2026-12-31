@@ -250,3 +250,15 @@ async def test_exhausted_article_retries_do_not_abort_remaining_rss_items(setup_
     assert result["source_statuses"][0]["items_found"] == 2
     assert result["source_statuses"][0]["items_ingested"] == 1
     assert db.get_source(sources[0].id).consec_errors == 0
+
+
+def test_blank_fetch_control_env_vars_use_defaults(monkeypatch):
+    from types import SimpleNamespace
+    from tldw_Server_API.app.core.Watchlists.fetch_controls import RunFetchControls
+
+    monkeypatch.setenv("WATCHLIST_MAX_CONCURRENCY", "")
+    monkeypatch.setenv("WATCHLIST_PER_HOST_DELAY_MS", "   ")
+    job = SimpleNamespace(max_concurrency=4, per_host_delay_ms=250, retry_policy_json="{}")
+    controls = RunFetchControls(job, lambda: False)
+    assert controls.workers == 4
+    assert controls.interval == 0.25

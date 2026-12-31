@@ -229,7 +229,7 @@ async def list_user_overrides() -> ModerationUserOverridesResponse:
 )
 async def get_user_override(user_id: str) -> ModerationUserOverrideLookupResponse:
     """Return the per-user moderation override for the given user id."""
-    data = await _read_policy(lambda: get_moderation_service().list_user_overrides().get(str(user_id)))
+    data = await _read_policy(lambda: get_moderation_service().get_user_override(user_id))
     if data is None:
         return ModerationUserOverrideLookupResponse(exists=False, override={})
     return ModerationUserOverrideLookupResponse(exists=True, override=data)
@@ -269,7 +269,7 @@ def _set_override(user_id: str, override: ModerationUserOverride) -> tuple[dict[
         )
     data = status_dict.get("override")
     if data is None:
-        data = svc.list_user_overrides().get(str(user_id), {})
+        data = svc.get_user_override(user_id) or {}
     # Surface whether the change was persisted
     if isinstance(data, dict):
         data = {**data, "persisted": bool(status_dict.get("persisted", False))}

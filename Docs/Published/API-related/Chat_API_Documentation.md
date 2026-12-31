@@ -135,6 +135,7 @@ Provider-specific extensions:
 
 Saved grammar resource notes:
 - Grammars are user-scoped and stored in the chat domain.
+- In library mode, omitting `grammar_id` returns HTTP 422. If the grammar is missing, archived, deleted or belongs to another user, the server returns HTTP 400 with `Invalid request.` before calling the provider. When retrying, the server reloads the saved grammar and returns the same error if it is no longer available.
 - Grammar records expose `validation_status` as `unchecked | valid | invalid`.
 - PATCH accepts `is_archived`, `validation_error`, and `last_validated_at`. Send `null` to clear a description, error, or validation timestamp. List archived grammars with `include_archived=true`.
 - To protect an edit against concurrent changes, include the version returned by GET. A stale edit receives HTTP 409. Fetch the current record before retrying.
@@ -338,6 +339,13 @@ A stream's usage (the provider's token counts for the whole request) arrives on 
 - Stored content includes text and validated/decoded images. Invalid images are saved as placeholders to preserve turn continuity.
 - Persistence guard: When `save_to_db=true` but no valid character/chat context is present (e.g., missing `character_id`/`conversation_id`), the server safely disables persistence for that request and returns a normal response. A warning is logged; no partial/invalid writes occur.
 
+### Saving RAG context
+
+For `POST /api/v1/chat/messages/{message_id}/rag-context`, send the same `message_id` in the path and JSON body.
+If the IDs differ, the server returns HTTP 400 and leaves both messages unchanged. For a workspace conversation,
+include `scope_type=workspace` and its `workspace_id`. The server preserves a supplied `rag_context.timestamp`
+and adds the current UTC time when it is omitted.
+
 ### Persistence Behavior
 
 | Setting / Source                          | Value / Example                 | Effect / Notes                                        | Precedence |
@@ -407,6 +415,7 @@ Prompt cost guardrails (optional):
 - Disabled by default. Enable with `CHAT_PROMPT_GUARDRAILS_ENABLED=1` or `[Chat-Module] prompt_guardrails_enabled = true`.
 - Warning thresholds add bounded `tldw_prompt_guardrails` metadata to non-streaming chat responses and log equivalent diagnostics for streaming/character-chat paths.
 - Hard caps such as `prompt_guardrails_block_total_estimated_tokens` reject before provider dispatch with `413` and never include raw prompt text in the response.
+- Automatic tool continuation checks the expanded prompt again before the second call. Warnings appear under `tldw_tool_auto_continue.prompt_guardrails`. A block returns `413` and the completed first call still counts toward usage. On success, public `usage` describes the final reply while billing and quotas count both completed calls.
 - The same prompt-size checks apply to local providers such as vLLM and llama.cpp; for local inference these are runtime/cache-efficiency diagnostics rather than third-party billing claims.
 
 Queued execution (optional):

@@ -441,7 +441,7 @@ class TestOutputRetentionTTL:
 
         mock_cdb = MagicMock()
         now_iso = datetime.now(timezone.utc).isoformat()
-        mock_cdb.list_due_output_paths.side_effect = [{100: "expired_output.md"}, {}]
+        mock_cdb.iter_due_output_paths.side_effect = [[(100, "expired_output.md")], []]
 
         paths = find_outputs_to_purge(
             mock_cdb,
@@ -459,7 +459,7 @@ class TestOutputRetentionTTL:
 
         mock_cdb = MagicMock()
         now_iso = datetime.now(timezone.utc).isoformat()
-        mock_cdb.list_due_output_paths.return_value = {}
+        mock_cdb.iter_due_output_paths.return_value = []
 
         paths = find_outputs_to_purge(
             mock_cdb,

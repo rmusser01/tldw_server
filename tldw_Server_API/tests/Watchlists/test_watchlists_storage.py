@@ -259,14 +259,14 @@ async def test_mcp_source_edit_and_replay_roll_back_when_attachment_fails(backen
 @pytest.mark.asyncio
 async def test_http_source_replay_replaces_only_explicit_sets_and_patch_failure_surfaces(backend, monkeypatch):
     from tldw_Server_API.app.api.v1.endpoints import watchlists
+    from tldw_Server_API.app.core.Personalization import companion_activity
 
     db = WatchlistsDatabase(1, backend)
     user = SimpleNamespace(id=1)
     group = db.create_group("original", None, None)
     fields = {"name": "original", "url": "https://example.org/feed", "source_type": "site"}
     saved = db.create_source(**fields, tags=["old"], group_ids=[group.id])
-    monkeypatch.setattr(watchlists, "record_watchlist_source_created", lambda **kwargs: None)
-    monkeypatch.setattr(watchlists, "record_watchlist_source_updated", lambda **kwargs: None)
+    monkeypatch.setattr(companion_activity, "record_companion_activity", lambda **kwargs: None)
     replay = await watchlists.create_source(watchlists.SourceCreateRequest(**fields, tags=[]), user, db)
     assert replay.id == saved.id and replay.tags == [] and replay.group_ids == [group.id]
     _fail_insert(monkeypatch, backend, "source_tags")
