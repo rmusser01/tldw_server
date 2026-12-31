@@ -88,6 +88,7 @@ from tldw_Server_API.app.core.Sharing.shared_workspace_clone_operations import (
     build_clone_admission_command,
     project_clone_operation,
 )
+from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 
 from ..schemas.sharing_schemas import (
     AdminShareListResponse,
@@ -447,7 +448,7 @@ async def _verify_workspace_ownership(workspace_id: str, user: User) -> None:
         # In single-user mode, workspace validation may not be available
         from ....core.AuthNZ.settings import get_settings
 
-        if get_settings().auth_mode == "single_user":
+        if get_settings().AUTH_MODE == "single_user":
             logger.warning("Workspace ownership check skipped in single-user mode")
             return
         logger.error("Workspace ownership check failed")
@@ -1311,7 +1312,7 @@ def _recipient_source_model(
         citation_ready=bool(readiness.get("citation_ready")),
         retrieval_ready=_source_is_retrieval_ready(source_status),
         position=_safe_position(source.get("position")),
-        added_at=source.get("added_at") or None,
+        added_at=parse_iso_utc(source.get("added_at")),  # PostgreSQL stores it without a zone
     )
 
 

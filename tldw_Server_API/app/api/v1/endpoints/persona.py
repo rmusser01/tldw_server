@@ -1863,14 +1863,9 @@ def _persona_visual_generated_assets_for_candidate(
     user_id: str,
 ) -> list[dict[str, Any]]:
     generated_ids = {str(item) for item in list(candidate.get("generated_asset_ids") or [])}
-    if not generated_ids:
-        return []
-    assets = db.list_persona_visual_assets(
-        pack_id=pack_id,
-        persona_id=persona_id,
-        user_id=user_id,
+    return db.persona_state_store.read_persona_visual_assets(
+        pack_id=pack_id, persona_id=persona_id, user_id=user_id, asset_ids=generated_ids
     )
-    return [asset for asset in assets if str(asset.get("id") or "") in generated_ids]
 
 
 def _persona_visual_service_error_to_http(exc: PersonaVisualServiceError) -> HTTPException:
@@ -2195,6 +2190,8 @@ def _compose_persona_visual_import_commit_response(
     job: dict[str, Any] | None,
     persona_id: str,
 ) -> PersonaVisualPortabilityJobResponse:
+    progress = dict(_persona_visual_json_field(portability_job, "progress_json", {}))
+    progress.pop("_import_receipt", None)
     visual_status = str(portability_job["status"])
     job_status = visual_status or str((job or {}).get("status") or "queued")
     return PersonaVisualPortabilityJobResponse(
@@ -2206,7 +2203,7 @@ def _compose_persona_visual_import_commit_response(
         status=job_status,
         visual_status=visual_status,
         stage=str(portability_job["stage"]),
-        progress=_persona_visual_json_field(portability_job, "progress_json", {}),
+        progress=progress,
         warnings=_persona_visual_json_field(portability_job, "warnings_json", []),
         archive_sha256=portability_job.get("archive_sha256"),
         canonical_payload_fingerprint=portability_job.get("canonical_payload_fingerprint"),
@@ -3510,7 +3507,7 @@ async def list_persona_visual_packs(
         for pack in packs:
             pack_id = str(pack.get("id") or "")
             assets = await _run_persona_db_call(
-                db.list_persona_visual_assets,
+                db.persona_state_store.read_persona_visual_assets,
                 pack_id=pack_id,
                 persona_id=persona_id,
                 user_id=user_id,
@@ -3939,7 +3936,7 @@ async def get_persona_visual_pack(
         if pack is None:
             raise HTTPException(status_code=404, detail="Persona visual pack not found")
         assets = await _run_persona_db_call(
-            db.list_persona_visual_assets,
+            db.persona_state_store.read_persona_visual_assets,
             pack_id=pack_id,
             persona_id=persona_id,
             user_id=user_id,
@@ -4004,7 +4001,7 @@ async def update_persona_visual_pack_manifest(
             expected_version=payload.expected_version,
         )
         assets = await _run_persona_db_call(
-            db.list_persona_visual_assets,
+            db.persona_state_store.read_persona_visual_assets,
             pack_id=pack_id,
             persona_id=persona_id,
             user_id=user_id,
@@ -4221,7 +4218,7 @@ async def review_persona_visual_pack(
         if pack is None:
             raise HTTPException(status_code=404, detail="Persona visual pack not found")
         assets = await _run_persona_db_call(
-            db.list_persona_visual_assets,
+            db.persona_state_store.read_persona_visual_assets,
             pack_id=pack_id,
             persona_id=persona_id,
             user_id=user_id,
