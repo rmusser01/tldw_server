@@ -103,13 +103,13 @@ def test_phase6_workflow_exports():
          "(web_search_results_dict: 'dict', sub_query_dict: 'dict', search_params: 'dict', "
          "cancel_event: 'asyncio.Event | None' = None) -> 'dict'"),
         (workflow, "search_result_relevance", True,
-         "(search_results: 'list[dict]', original_question: 'str', sub_questions: 'list[str]', api_endpoint: 'str', "
+         "(search_results: 'list[dict]', original_question: 'str', sub_questions: 'list[str]', api_endpoint: 'str | None', "
          "cancel_event: 'asyncio.Event | None' = None) -> 'dict[str, dict]'"),
         (workflow, "search_discussions", True,
          "(query: 'str', platforms: 'list[str] | None' = None, max_results: 'int' = 10, "
          "search_engine: 'str' = 'duckduckgo') -> 'list[dict[str, Any]]'"),
         (workflow, "review_and_select_results", False,
-         "(web_search_results_dict: 'dict', selector: 'callable | None' = None) -> 'dict'"),
+         "(web_search_results_dict: 'dict', selector: 'Callable[[dict], bool] | None' = None) -> 'dict'"),
         (workflow, "aggregate_results", False,
          "(relevant_results: 'dict[str, dict]', question: 'str', sub_questions: 'list[str]', "
          "api_endpoint: 'str | None') -> 'FinalAnswerDict'"),

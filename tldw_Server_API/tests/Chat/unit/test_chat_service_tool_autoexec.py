@@ -25,7 +25,7 @@ from tldw_Server_API.app.core.Chat.tool_auto_exec import (
     ToolExecutionRecord,
 )
 from tldw_Server_API.app.core.Chat.tool_execution_service import request_declares_local_tool_use
-from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError
 from tldw_Server_API.app.core.LLM_Calls import bounded_daemon as bounded_daemon_module
 from tldw_Server_API.app.core.LLM_Calls.structured_generation import (
     StructuredGenerationParseError,
@@ -3247,21 +3247,30 @@ async def test_non_stream_auto_continue_failure_is_non_fatal(monkeypatch: pytest
 
 @pytest.mark.asyncio
 @pytest.mark.unit
-async def test_non_stream_auto_continue_policy_refusal_reaches_the_caller_not_the_provider_health(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        LLMPolicyRefusal("Tool output violates moderation policy"),
+        LLMQuotaExceededError(
+            category="llm_calls_day", current=1, limit=1, message="Daily LLM call limit reached", retry_after=60
+        ),
+    ],
+    ids=["policy", "daily_calls"],
+)
+async def test_non_stream_auto_continue_refusal_reaches_the_caller_not_the_provider_health(
+    monkeypatch: pytest.MonkeyPatch, refusal: LLMPolicyRefusal | LLMQuotaExceededError
 ) -> None:
-    """A gateway policy refusal of the continuation is the caller's 400, as a quota refusal is (TASK-13950.13)."""
-    refusal = LLMPolicyRefusal("Tool output violates moderation policy")
+    """A refused continuation is the caller's 400 or 402, never a provider failure (TASK-13950.13, TASK-16954)."""
     save_message_fn, saved_payloads = _auto_continue_followup_raises(monkeypatch, refusal)
     provider_manager = _ProviderManagerStub("anthropic")
 
-    with pytest.raises(LLMPolicyRefusal) as raised:
+    with pytest.raises(type(refusal)) as raised:
         await _run_execute_non_stream_call(
             llm_call_func=_build_llm_response_with_tool_calls,
             save_message_fn=save_message_fn,
             provider_manager=provider_manager,
         )
 
-    assert (raised.value.status_code, raised.value.detail) == (400, "Tool output violates moderation policy")
+    assert (raised.value.status_code, raised.value.detail) == (refusal.status_code, refusal.detail)
     assert [p["role"] for p in saved_payloads] == ["assistant", "tool"]
     assert provider_manager.failures == []

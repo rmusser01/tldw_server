@@ -9,6 +9,8 @@ from tldw_Server_API.app.core.testing import is_production_like_env, is_truthy
 _REQUIRED_AUTH_POLICIES = (
     "authnz.default",
     "authnz.forgot_password",
+    "authnz.resend_verification",
+    "authnz.resend_verification.email",
     "authnz.magic_link.request",
     "authnz.magic_link.email",
 )
@@ -16,6 +18,7 @@ _REQUIRED_AUTH_PATHS = (
     "/api/v1/auth/login",
     "/api/v1/auth/refresh",
     "/api/v1/auth/forgot-password",
+    "/api/v1/auth/resend-verification",
     "/api/v1/auth/magic-link/request",
 )
 

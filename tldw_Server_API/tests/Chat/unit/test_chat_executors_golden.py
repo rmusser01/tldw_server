@@ -923,6 +923,10 @@ def _dump(obj: Any) -> str:
 @pytest.mark.parametrize("case", list(GOLDEN_CASES))
 async def test_golden_case_matches(case: str, monkeypatch: pytest.MonkeyPatch) -> None:
     actual = await run_case(case, monkeypatch)
+    if case == "S08_streams_unified":
+        # The locked snapshot includes the final cleanup call.
+        settled = ["track_streaming", "conv-golden", 7]
+        assert actual["metrics"][-1] == settled and actual["metrics"].count(settled) == 1
     if os.environ.get(WRITE_ENV) == "1":
         golden = _load_golden()
         golden[case] = actual
