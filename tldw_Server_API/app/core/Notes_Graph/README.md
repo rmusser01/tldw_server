@@ -18,6 +18,19 @@ Notes_Graph builds bounded authoritative graph views over notes using manual not
 - Suggestion API reference: `Docs/API/Notes_Graph_Suggestions.md`.
 - Related tests: `tldw_Server_API/tests/Notes_Graph/`, including `evaluation/` for privacy and deterministic quality gates.
 
+## Graph filters
+
+`GET /notes/graph` and `GET /notes/{note_id}/neighbors` accept repeated
+`edge_types` values, comma-separated names or a mix. Empty entries are
+ignored. Omitting the selection or passing only blanks uses the legacy
+non-semantic edges. Neighbors always uses the path note with radius one.
+
+`time_start` and `time_end` are inclusive ISO-8601 instants applied to
+`time_range_field` (`updated_at` by default, or `created_at`). Both bounds and
+stored timestamps without an offset are UTC. Explicit offsets are converted
+to UTC before comparison. The focus note remains visible. In-memory filtering
+retains legacy notes whose timestamp cannot be read.
+
 ## Responsibilities
 
 - Read explicit manual links from canonical `notes.link` product/Sync state.

@@ -272,23 +272,23 @@ async def test_backends_close_client_on_initialize_failure_and_detect_crash_in_s
     with pytest.raises(LspToolError) as exc:
         await failing_ruff.format_preview(FormatPreviewRequest(file_path="app.py"))
     assert exc.value.reason_code == "backend_unhealthy"
-    assert failing_ruff._client is None  # noqa: SLF001
-    assert failing_ruff._initialized is False  # noqa: SLF001
+    assert failing_ruff._client is None
+    assert failing_ruff._initialized is False
 
     crashing_pylsp = PylspLspBackend(
         workspace_root=tmp_path,
         argv=(sys.executable, str(FAKE_SERVER)),
     )
     try:
-        await crashing_pylsp._ensure_initialized()  # noqa: SLF001
+        await crashing_pylsp._ensure_initialized()
         with pytest.raises(LspToolError):
-            await crashing_pylsp._request("test/crash")  # noqa: SLF001
+            await crashing_pylsp._request("test/crash")
         status = await crashing_pylsp.status()
     finally:
         await crashing_pylsp.close()
 
     assert status.healthy is False
-    assert crashing_pylsp._initialized is False  # noqa: SLF001
+    assert crashing_pylsp._initialized is False
 
 
 def _real_backend_argv(backend_id: str, tmp_path: Path) -> tuple[str, ...]:

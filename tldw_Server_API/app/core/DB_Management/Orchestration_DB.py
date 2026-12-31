@@ -61,7 +61,7 @@ class CanonicalWorkspaceBridgeConflictError(ValueError):
     """Raised when a canonical workspace bridge would create an ambiguous link."""
 
 
-_SCHEMA_VERSION = 5
+_SCHEMA_VERSION = 6
 CANONICAL_WORKSPACE_ID_METADATA_KEY = "canonical_workspace_id"
 CANONICAL_WORKSPACE_SOURCE_METADATA_KEY = "canonical_workspace_source"
 CANONICAL_WORKSPACE_LINK_STATUS_METADATA_KEY = "link_status"
@@ -430,6 +430,11 @@ class OrchestrationDB:
                 execute_sqlite_schema(conn, _SCHEMA_V5_SQL)
                 current_version = 5
 
+            if current_version < 6:
+                # Reviewer names cannot disambiguate prior attempts. Leave old votes unlinked.
+                conn.execute("ALTER TABLE reviews ADD COLUMN run_id INTEGER REFERENCES runs(id) ON DELETE SET NULL")
+                conn.execute("CREATE UNIQUE INDEX idx_reviews_run ON reviews(run_id) WHERE run_id IS NOT NULL")
+
     def _migrate_v1_to_v2(self, conn: sqlite3.Connection) -> None:
         """Apply v2 schema additions: workspace tables + projects.workspace_id."""
         logger.info("Orchestration DB: migrating schema v1 → v2")
@@ -697,10 +702,9 @@ class OrchestrationDB:
         if not unique_ids:
             return {}
         conn = self._get_conn()
-        placeholders = ",".join("?" for _ in unique_ids)
         rows = conn.execute(
-            f"SELECT * FROM acp_workspaces WHERE user_id = ? AND id IN ({placeholders})",  # nosec B608
-            [self._user_id, *unique_ids],
+            "SELECT * FROM acp_workspaces WHERE user_id = ? AND id IN (SELECT value FROM json_each(?))",
+            (self._user_id, json.dumps(unique_ids)),
         ).fetchall()
         return {int(row["id"]): self._row_to_workspace(row) for row in rows}
 
@@ -1248,7 +1252,7 @@ class OrchestrationDB:
     def get_task(self, task_id: int) -> AgentTask | None:
         self._ensure_schema()
         conn = self._get_conn()
-        row = conn.execute(
+        row: sqlite3.Row | None = conn.execute(
             "SELECT * FROM tasks WHERE id = ? AND user_id = ?",
             (task_id, self._user_id),
         ).fetchone()
@@ -1285,7 +1289,7 @@ class OrchestrationDB:
 
     def _owned_task_row(self, conn: sqlite3.Connection, task_id: int) -> sqlite3.Row:
         """Read an owned task using the caller's connection."""
-        row = conn.execute(
+        row: sqlite3.Row | None = conn.execute(
             "SELECT * FROM tasks WHERE id = ? AND user_id = ?",
             (task_id, self._user_id),
         ).fetchone()
@@ -1301,7 +1305,7 @@ class OrchestrationDB:
         if not is_valid_transition(current, new_status):
             raise InvalidTransitionError(f"Invalid transition from {current.value} to {new_status.value}")
 
-        updated = conn.execute(
+        updated: sqlite3.Row | None = conn.execute(
             "UPDATE tasks SET status = ?, updated_at = ? "
             "WHERE id = ? AND user_id = ? AND status = ? AND review_count = ? RETURNING *",
             (new_status.value, _now_iso(), row["id"], self._user_id, current.value, row["review_count"]),
@@ -1361,10 +1365,11 @@ class OrchestrationDB:
         run_id: int,
     ) -> sqlite3.Row | None:
         """Return a run row only when its parent task belongs to this DB user."""
-        return conn.execute(
+        row: sqlite3.Row | None = conn.execute(
             "SELECT r.* FROM runs r " "JOIN tasks t ON t.id = r.task_id " "WHERE r.id = ? AND t.user_id = ?",
             (run_id, self._user_id),
         ).fetchone()
+        return row
 
     @staticmethod
     def _validate_run_transition(current: RunStatus, target: RunStatus) -> None:
@@ -1386,7 +1391,9 @@ class OrchestrationDB:
             (task_id, RunStatus.RUNNING.value),
         ).fetchone() is not None
 
-    def begin_dispatch(self, task_id: int, *, agent_type: str | None = None) -> tuple[AgentTask, AgentRun]:
+    def begin_dispatch(
+        self, task_id: int, *, agent_type: str | None = None, expected_task: AgentTask | None = None,
+    ) -> tuple[AgentTask, AgentRun]:
         """Claim one dispatch and its task transition before opening the runner session."""
         self._ensure_schema()
         conn = self._get_conn()
@@ -1395,6 +1402,8 @@ class OrchestrationDB:
             task = self._owned_task_row(conn, task_id)
             if self._has_active_run(conn, task_id):
                 raise OrchestrationConflictError("Task already has a running run")
+            if expected_task is not None and self._row_to_task(task) != expected_task:
+                raise OrchestrationConflictError("Task changed during dispatch preflight")
             if TaskStatus(task["status"]) == TaskStatus.IN_PROGRESS:
                 revision = conn.execute(
                     "SELECT approved FROM reviews WHERE task_id = ? ORDER BY id DESC LIMIT 1",
@@ -1410,6 +1419,25 @@ class OrchestrationDB:
                 task = self._update_task_status(conn, task, TaskStatus.IN_PROGRESS)
             run = self._insert_run(conn, task_id, agent_type or task["agent_type"], None)
             return self._row_to_task(task), run
+
+    def release_dispatch_claim(self, run_id: int, previous: AgentTask) -> None:
+        """Undo only this owner's still-unbound attempt after an admission refusal."""
+        self._ensure_schema()
+        conn = self._get_conn()
+        with conn:
+            removed = conn.execute(
+                "DELETE FROM runs WHERE id = ? AND task_id = ? AND status = ? AND session_id IS NULL "
+                "AND EXISTS (SELECT 1 FROM tasks t WHERE t.id = runs.task_id AND t.user_id = ?)",
+                (run_id, previous.id, RunStatus.RUNNING.value, self._user_id),
+            )
+            if removed.rowcount:
+                # Never rewind a concurrent review or triage decision.
+                conn.execute(
+                    "UPDATE tasks SET status = ?, updated_at = ? "
+                    "WHERE id = ? AND user_id = ? AND status = ? AND review_count = ?",
+                    (previous.status.value, _now_iso(), previous.id, self._user_id,
+                     TaskStatus.IN_PROGRESS.value, previous.review_count),
+                )
 
     def begin_review(self, task_id: int, *, review_count: int, agent_type: str) -> AgentRun:
         """Claim the current review before opening its automated reviewer session."""
@@ -1530,6 +1558,8 @@ class OrchestrationDB:
                 if run is None:
                     run = self._settle_run(conn, run_id, RunStatus.FAILED, error=error)
                 next_status = TaskStatus.TRIAGE
+            if run is None:
+                raise OrchestrationNotFoundError(f"Run {run_id} not found")
             task = self._owned_task_row(conn, run["task_id"])
             updated = self._update_task_status(conn, task, next_status)
         return self._row_to_task(updated)
@@ -1544,6 +1574,7 @@ class OrchestrationDB:
             raise OrchestrationNotFoundError(f"Run {run_id} not found")
         self._validate_run_transition(RunStatus(row["status"]), target)
         identity = (run_id, row["status"], self._user_id)
+        updated: sqlite3.Row | None
         if target == RunStatus.COMPLETED:
             updated = conn.execute(
                 "UPDATE runs "
@@ -1588,6 +1619,7 @@ class OrchestrationDB:
         reviewer: str | None = None,
         *,
         expected_review_count: int | None = None,
+        run_id: int | None = None,
     ) -> AgentTask:
         self._ensure_schema()
         conn = self._get_conn()
@@ -1622,13 +1654,24 @@ class OrchestrationDB:
             ).fetchone()
             if updated is None:
                 raise OrchestrationConflictError(f"Task {task_id} changed or its reviewer is still running")
+            if run_id is not None and conn.execute(
+                "SELECT 1 FROM runs WHERE id = ? AND task_id = ? AND status = ? AND agent_type = ? "
+                "AND NOT EXISTS (SELECT 1 FROM reviews WHERE run_id = runs.id)",
+                (run_id, task_id, RunStatus.COMPLETED.value, reviewer),
+            ).fetchone() is None:
+                raise OrchestrationConflictError(f"Run {run_id} cannot supply this review")
             conn.execute(
-                "INSERT INTO reviews (task_id, approved, feedback, reviewer, created_at) VALUES (?, ?, ?, ?, ?)",
-                (task_id, int(approved), feedback, reviewer, now),
+                "INSERT INTO reviews (task_id, approved, feedback, reviewer, created_at, run_id) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (task_id, int(approved), feedback, reviewer, now, run_id),
             )
         return self._row_to_task(updated)
 
     def list_reviews(self, task_id: int) -> list[dict[str, Any]]:
+        return self.review_history(task_id)[0]
+
+    def review_history(self, task_id: int) -> tuple[list[dict[str, Any]], dict[int, dict[str, Any]]]:
+        """Read chronological task votes and index only explicitly linked decisions."""
         self._ensure_schema()
         conn = self._get_conn()
         rows = conn.execute(
@@ -1638,8 +1681,10 @@ class OrchestrationDB:
             "ORDER BY r.id",
             (task_id, self._user_id),
         ).fetchall()
-        return [
-            {
+        reviews = []
+        by_run = {}
+        for r in rows:
+            review = {
                 "id": r["id"],
                 "task_id": r["task_id"],
                 "approved": bool(r["approved"]),
@@ -1647,33 +1692,41 @@ class OrchestrationDB:
                 "reviewer": r["reviewer"],
                 "created_at": r["created_at"],
             }
-            for r in rows
-        ]
+            reviews.append(review)
+            if r["run_id"] is not None:
+                by_run[r["run_id"]] = review
+        return reviews, by_run
 
     # ------------------------------------------------------------------
     # Summary
     # ------------------------------------------------------------------
 
     def get_project_summary(self, project_id: int) -> dict[str, Any]:
-        self._ensure_schema()
-        conn = self._get_conn()
-        rows = conn.execute(
-            "SELECT t.status, COUNT(*) as cnt FROM tasks t "
-            "JOIN projects p ON p.id = t.project_id "
-            "WHERE t.project_id = ? AND p.user_id = ? "
-            "GROUP BY t.status",
-            (project_id, self._user_id),
-        ).fetchall()
-        status_counts: dict[str, int] = {}
-        total = 0
-        for r in rows:
-            status_counts[r["status"]] = r["cnt"]
-            total += r["cnt"]
-        return {
-            "project_id": project_id,
-            "total_tasks": total,
-            "status_counts": status_counts,
+        """Return an empty summary for a project with no visible tasks."""
+        return self.get_project_summaries([project_id])[project_id]
+
+    def get_project_summaries(self, project_ids: list[int]) -> dict[int, dict[str, Any]]:
+        """Group visible task counts for the filtered page, including empty projects."""
+        summaries: dict[int, dict[str, Any]] = {
+            pid: {"project_id": pid, "total_tasks": 0, "status_counts": {}} for pid in project_ids
         }
+        if not summaries:
+            return summaries
+        self._ensure_schema()
+        rows = self._get_conn().execute(
+            """
+            SELECT t.project_id, t.status, COUNT(*) AS cnt
+              FROM tasks t JOIN projects p ON p.id = t.project_id
+             WHERE p.user_id = ? AND t.project_id IN (SELECT value FROM json_each(?))
+             GROUP BY t.project_id, t.status
+            """,
+            (self._user_id, json.dumps(list(summaries))),
+        )
+        for row in rows:
+            summary = summaries[row["project_id"]]
+            summary["status_counts"][row["status"]] = row["cnt"]
+            summary["total_tasks"] += row["cnt"]
+        return summaries
 
     # ------------------------------------------------------------------
     # Lifecycle

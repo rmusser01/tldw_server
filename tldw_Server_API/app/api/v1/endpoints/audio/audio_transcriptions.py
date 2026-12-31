@@ -10,7 +10,7 @@ import re
 import tempfile
 import time
 from pathlib import Path as PathLib
-from typing import Any, Optional
+from typing import Any, NoReturn, Optional, TypedDict
 from uuid import uuid4
 
 import soundfile as sf
@@ -19,14 +19,19 @@ from fastapi.responses import JSONResponse, Response
 from loguru import logger
 from starlette import status
 
+import tldw_Server_API.app.core.Billing.enforcement as _enforcement
+import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_policy as _stt_policy
+import tldw_Server_API.app.core.Usage.audio_quota as _audio_quota
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     TokenScopeGuard,
     User,
     check_rate_limit,
     get_auth_principal,
-    get_db_transaction,
     get_request_user,
     require_expected_user,
+)
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
+    get_db_transaction as get_db_transaction,
 )
 from tldw_Server_API.app.api.v1.API_Deps.billing_deps import get_billing_org_id, require_within_limit
 from tldw_Server_API.app.api.v1.API_Deps.personalization_deps import (
@@ -58,9 +63,6 @@ from tldw_Server_API.app.core.Metrics.stt_metrics import (
 from tldw_Server_API.app.core.Resource_Governance import cost_units
 from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.core.Usage import concurrency_quota, quota_checks
-import tldw_Server_API.app.core.Usage.audio_quota as _audio_quota
-import tldw_Server_API.app.core.Billing.enforcement as _enforcement
-import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_policy as _stt_policy
 
 TRANSCRIPTIONS_KEY = "limits.audio_concurrent_transcriptions"
 
@@ -99,7 +101,7 @@ _OPENAI_AUDIO_TRANSCRIPT_RESPONSE_CONTENT = {
     "text/plain": {},
     "text/vtt": {},
 }
-_OPENAI_AUDIO_TRANSCRIPT_RESPONSES = {
+_OPENAI_AUDIO_TRANSCRIPT_RESPONSES: dict[int | str, dict[str, Any]] = {
     status.HTTP_200_OK: {
         "description": "OpenAI-compatible transcript response in JSON, plain text, SRT, or VTT format.",
         "content": _OPENAI_AUDIO_TRANSCRIPT_RESPONSE_CONTENT,
@@ -129,6 +131,16 @@ _AUDIO_UPLOAD_SUFFIX_NORMALIZATION: dict[str, str] = {
     ".weba": ".webm",
     ".wave": ".wav",
 }
+
+
+class _BatchOptions(TypedDict):
+    model: str | None
+    language: str | None
+    task: str
+    word_timestamps: bool
+    prompt: str | None
+    hotwords: list[str] | None
+    base_dir: PathLib
 
 
 def _sniff_audio_upload_suffix(sample: bytes) -> str:
@@ -186,6 +198,36 @@ def _resolve_audio_upload_suffix(
         return _AUDIO_UPLOAD_SUFFIX_NORMALIZATION.get(guessed_suffix, guessed_suffix)
 
     return ".audio"
+
+
+async def _upload_stt_policy(principal: AuthPrincipal, user_id: int | None) -> _stt_policy.STTPolicy:
+    """Resolve policy before starting a job, saving any audio or holding a transcription slot."""
+    try:
+        return await _stt_policy.resolve_effective_stt_policy(principal=principal, user_id=user_id)
+    except _stt_policy.STTPolicyUnavailable as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+
+
+def _reject_unsupported_upload_type(file: UploadFile) -> None:
+    """Raise 415 when the upload's declared Content-Type is not an allowed audio type."""
+    allowed_types = {
+        "audio/wav",
+        "audio/x-wav",
+        "audio/mpeg",
+        "audio/mp3",
+        "audio/mp4",
+        "audio/m4a",
+        "audio/x-m4a",
+        "audio/flac",
+        "audio/ogg",
+        "audio/opus",
+        "audio/webm",
+    }
+    ctype = (file.content_type or "").split(";", 1)[0].strip().lower()
+    if file.content_type and ctype not in allowed_types:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=f"Unsupported media type: {file.content_type}"
+        )
 
 
 def _max_upload_bytes(limits: dict[str, Any]) -> int:
@@ -486,25 +528,7 @@ async def create_transcription(
     # Validate file presence
     if not file:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No audio file provided")
-    # Content-Type whitelist
-    allowed_types = {
-        "audio/wav",
-        "audio/x-wav",
-        "audio/mpeg",
-        "audio/mp3",
-        "audio/mp4",
-        "audio/m4a",
-        "audio/x-m4a",
-        "audio/flac",
-        "audio/ogg",
-        "audio/opus",
-        "audio/webm",
-    }
-    ctype = (file.content_type or "").split(";", 1)[0].strip().lower()
-    if file.content_type and ctype not in allowed_types:
-        raise HTTPException(
-            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=f"Unsupported media type: {file.content_type}"
-        )
+    _reject_unsupported_upload_type(file)
 
     job_heartbeat_task: Optional[asyncio.Task] = None
 
@@ -582,6 +606,13 @@ async def create_transcription(
     ok_job, msg_job = await _audio_quota.can_start_job(current_user.id)
     if not ok_job:
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=msg_job)
+    temp_audio_path = None
+    canonical_path = None
+    try:
+        effective_stt_policy = await _upload_stt_policy(principal, getattr(current_user, "id", None))
+    except Exception:
+        _emit_error_metrics(status_label="internal_error", reason="policy_resolution_failed")
+        raise
     # Record job start (best-effort)
     acquired_job_slot = False
     try:
@@ -595,18 +626,6 @@ async def create_transcription(
             rid,
         )
 
-    # Save uploaded file to temporary location and proceed with processing
-    temp_audio_path = None
-    canonical_path = None
-    try:
-        # pattern 1: the policy is the route's only AuthNZ read; no transaction held across the transcription.
-        effective_stt_policy = await _stt_policy.resolve_effective_stt_policy(
-            principal=principal,
-            user_id=int(current_user.id) if getattr(current_user, "id", None) is not None else None,
-        )
-    except Exception:
-        _emit_error_metrics(status_label="internal_error", reason="policy_resolution_failed")
-        raise
     # One of the user's direct-transcription slots, held until the finally below (TASK-13435).
     try:
         transcription_slot = await concurrency_quota.acquire_slot(
@@ -652,7 +671,7 @@ async def create_transcription(
             temp_audio_path = tmp_file.name
 
         # Convert to canonical 16k mono WAV for consistent processing; base_dir constrains output location.
-        def _raise_invalid_audio(cause: Exception | None = None) -> None:
+        def _raise_invalid_audio(cause: Exception | None = None) -> NoReturn:
             """Raise the canonical invalid_audio response for failed WAV preparation."""
             exc = HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -1010,7 +1029,7 @@ async def create_transcription(
                                 },
                             ),
                         )
-                    transcribe_kwargs = {
+                    transcribe_kwargs: _BatchOptions = {
                         "model": model_for_provider,
                         "language": language_for_provider,
                         "task": task_normalized,

@@ -11,6 +11,7 @@ import { TextSelectionPopover } from "../TextSelectionPopover"
 
 const mocks = vi.hoisted(() => ({
   synth: vi.fn<TldwApiClient["synthesizeSpeech"]>(),
+  selection: vi.fn(),
   played: vi.fn()
 }))
 vi.mock("@/services/tldw", () => ({
@@ -30,8 +31,7 @@ vi.mock("@/hooks/document-workspace/useDocumentOperation", () => ({
 vi.mock("@/services/tldw/audio-voices", () => ({ fetchTldwVoices: async () => [] }))
 vi.mock("@/services/tts", () => ({
   DEFAULT_TLDW_TTS_VOICE: "Bella",
-  getTldwTTSModel: async () => "configured",
-  getTldwTTSVoice: async () => "Bella"
+  getTldwTTSSelection: mocks.selection
 }))
 vi.mock("../PdfSearch", () => ({ PdfSearch: () => null }))
 vi.mock("../PdfViewer/PdfDocument", () => ({
@@ -78,6 +78,7 @@ beforeEach(() => {
   documents.getState().reset()
   documents.setState({ workspaceAuthority: "fixture" })
   open(42)
+  mocks.selection.mockReset().mockResolvedValue({ model: "configured", voice: "Bella" })
   mocks.synth.mockReset()
   mocks.played.mockReset()
   vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:fixture-audio")
@@ -186,7 +187,7 @@ it.each(["replace document", "leave reader"])(
   async (change) => {
     localStorage.setItem("tts-speed", "1.5")
     localStorage.setItem("tts-volume", "0.4")
-    localStorage.setItem("tts-voice", "Fixture Voice")
+    mocks.selection.mockResolvedValue({ model: "configured", voice: "Fixture Voice" })
     mocks.synth.mockResolvedValue(new ArrayBuffer(8))
     const reader = mount()
     fireEvent.click(await screen.findByRole("button", { name: "Listen" }))

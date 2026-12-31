@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urljoin
 
@@ -376,6 +377,27 @@ async def fetch_site_article_async(url: str) -> dict[str, Any] | None:
         return None
 
 
+@dataclass(frozen=True)
+class OfflineSite:
+    """Deterministic results for site discovery and preview without a network fetch."""
+
+    base_url: str
+
+    def top_links(self, top_n: int) -> list[str]:
+        return [self.base_url] * min(top_n, 3)
+
+    def preview_item(self) -> dict[str, str]:
+        return {
+            "title": "Test scraped item 1",
+            "url": f"{self.base_url.rstrip('/')}/test-item-1",
+            "summary": "Test summary from source preview.",
+        }
+
+
+def offline_site(base_url: str) -> OfflineSite | None:
+    return OfflineSite(base_url) if _is_test_mode() else None
+
+
 async def fetch_site_top_links(
     base_url: str,
     *,
@@ -400,9 +422,8 @@ async def fetch_site_top_links(
     if parsed_base.scheme.lower() not in {"http", "https"} or not parsed_base.netloc:
         return []
 
-    if _is_test_mode():
-        # Provide stable deterministic links
-        return [base_url] * min(top_n, 3)
+    if (offline := offline_site(base_url)) is not None:
+        return offline.top_links(top_n)
 
     if not _check_url_allowed_for_tenant(base_url, tenant_id):
         logger.debug(f"fetch_site_top_links blocked by URL policy: {base_url}")

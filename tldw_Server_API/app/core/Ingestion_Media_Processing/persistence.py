@@ -16,8 +16,9 @@ from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from io import BufferedReader
 from pathlib import Path as FilePath
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlparse
 from uuid import uuid4
 
@@ -26,6 +27,7 @@ from fastapi import BackgroundTasks, HTTPException, Request, UploadFile, status
 from loguru import logger
 from starlette.responses import JSONResponse
 
+from tldw_Server_API.app.core.AuthNZ.exceptions import QuotaExceededError, UserRegistrationException
 from tldw_Server_API.app.core.Claims_Extraction.claims_utils import (
     extract_claims_if_requested,
     persist_claims_if_applicable,
@@ -2685,7 +2687,7 @@ async def schedule_media_add_embeddings(
                 provenance_payload: dict[str, Any],
             ) -> None:
                 try:
-                    from tldw_Server_API.app.core.Embeddings.media_embeddings import (  # type: ignore
+                    from tldw_Server_API.app.core.Embeddings.media_embeddings import (
                         generate_embeddings_for_media,
                         get_media_content,
                     )
@@ -2867,6 +2869,44 @@ async def cleanup_superseded_original_files(
     return warnings
 
 
+class _OriginalFileReader:
+    """Digest the sequential copy made by the storage backend, including short reads."""
+
+    def __init__(self, source: BufferedReader) -> None:
+        self._source = source
+        self.digest = hashlib.sha256()
+        self._rewound = False
+
+    def seek(self, offset: int, whence: int = os.SEEK_SET) -> int:
+        """Reset on the next copy, keeping the digest after a final rewind."""
+        position = self._source.seek(offset, whence)
+        self._rewound = position == 0
+        return position
+
+    def _record(self, data: bytes | memoryview) -> None:
+        if data:
+            if self._rewound:
+                self.digest = hashlib.sha256()
+                self._rewound = False
+            self.digest.update(data)
+
+    def read(self, size: int = -1) -> bytes:
+        """The filesystem backend calls this on its existing reader thread."""
+        chunk = self._source.read(size)
+        self._record(chunk)
+        return chunk
+
+    def readinto(self, buffer: bytearray) -> int:
+        """Support backends that reuse a buffer for the copy."""
+        count = self._source.readinto(buffer)
+        self._record(memoryview(buffer)[:count])
+        return count
+
+    def __getattr__(self, name: str) -> Any:
+        """Forward other file attributes to the validated source."""
+        return getattr(self._source, name)
+
+
 async def _hash_and_store_original_file(
     storage: Any,
     source_file: FilePath,
@@ -2881,29 +2921,17 @@ async def _hash_and_store_original_file(
     if handle is None:
         raise InputError("Original file path rejected outside temp directory.")
     try:
-        # Compute checksum without loading the entire file into memory
-        hasher = hashlib.sha256()
-        while True:
-            chunk = handle.read(1024 * 1024)
-            if not chunk:
-                break
-            hasher.update(chunk)
-        checksum = hasher.hexdigest()
-        try:
-            handle.seek(0)
-        except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
-            raise InputError("Original file stream is not seekable for storage.") from None
-
-        # Store in permanent storage
+        # The safe opener uses open/fdopen with default buffering in binary read mode.
+        reader = _OriginalFileReader(cast(BufferedReader, handle))
         storage_path = await storage.store(
             user_id=user_id,
             media_id=media_id,
             # Each registration owns its blob, including concurrent reuploads.
             filename=f"original-{uuid4().hex}{source_file.suffix}",
-            data=handle,
+            data=reader,
             mime_type=mime_type,
         )
-        return storage_path, checksum
+        return storage_path, reader.digest.hexdigest()
     except PublishedFileCancelled as cancelled:
         from anyio import CancelScope
 
@@ -3185,24 +3213,37 @@ async def add_media_orchestrate(
                             get_storage_quota_service,
                         )
 
-                        quota_service = get_storage_quota_service()
-                        has_quota, info = await quota_service.check_quota(
-                            current_user.id,
-                            total_uploaded_bytes,
-                            raise_on_exceed=False,
-                        )
-                        if not has_quota:
-                            detail = (
-                                "Storage quota exceeded. "
-                                f"Current: {info['current_usage_mb']}MB, "
-                                f"New: {info['new_size_mb']}MB, "
-                                f"Quota: {info['quota_mb']}MB, "
-                                f"Available: {info['available_mb']}MB"
+                        # Only these handlers reach register_media_original below.
+                        # A specialized handler can retain a file and return earlier.
+                        checks_each_original = form_data.keep_original_file and form_data.media_type in {
+                            "audio",
+                            "video",
+                            "document",
+                            "pdf",
+                            "ebook",
+                            "email",
+                            "json",
+                            "code",
+                        }
+                        if not checks_each_original:
+                            quota_service = get_storage_quota_service()
+                            has_quota, info = await quota_service.check_quota(
+                                current_user.id,
+                                total_uploaded_bytes,
+                                raise_on_exceed=False,
                             )
-                            raise HTTPException(
-                                status_code=HTTP_413_TOO_LARGE,
-                                detail=detail,
-                            )
+                            if not has_quota:
+                                detail = (
+                                    "Storage quota exceeded. "
+                                    f"Current: {info['current_usage_mb']}MB, "
+                                    f"New: {info['new_size_mb']}MB, "
+                                    f"Quota: {info['quota_mb']}MB, "
+                                    f"Available: {info['available_mb']}MB"
+                                )
+                                raise HTTPException(
+                                    status_code=HTTP_413_TOO_LARGE,
+                                    detail=detail,
+                                )
                         # Record upload metrics
                         try:
                             reg = get_metrics_registry()
@@ -3533,7 +3574,6 @@ async def add_media_orchestrate(
 
                         try:
                             # Get file info
-                            file_size = source_file.stat().st_size
                             import mimetypes
 
                             upload_name = next(
@@ -3545,34 +3585,9 @@ async def add_media_orchestrate(
                             else:
                                 mime_type = mimetypes.guess_type(original_filename)[0] or "application/octet-stream"
 
-                            # Check storage quota before storing
-                            try:
-                                from tldw_Server_API.app.services.storage_quota_service import StorageQuotaService
+                            from tldw_Server_API.app.services.storage_quota_service import get_storage_quota_service
 
-                                quota_service = StorageQuotaService()
-                                await quota_service.initialize()
-
-                                has_quota, _info = await quota_service.check_quota(
-                                    user_id=int(current_user.id) if hasattr(current_user, "id") else 0,
-                                    new_bytes=file_size,
-                                    raise_on_exceed=False,
-                                )
-                                if not has_quota:
-                                    logger.warning(
-                                        f"Storage quota exceeded for user {user_id_str}, "
-                                        f"skipping original file storage for media_id={media_id}"
-                                    )
-                                    _ensure_warnings_list(result).append(
-                                        "Original file not stored: storage quota exceeded"
-                                    )
-                                    continue
-                            except ImportError:
-                                # Quota service not available, proceed without check
-                                pass
-                            except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as quota_err:
-                                # Non-fatal quota check failure - log and proceed
-                                logger.debug(f"Quota check failed, proceeding: {quota_err}")
-
+                            quota_service = get_storage_quota_service()
                             # Hash and store in permanent storage
                             storage_path, checksum = await _hash_and_store_original_file(
                                 storage,
@@ -3583,37 +3598,41 @@ async def add_media_orchestrate(
                                 mime_type=mime_type,
                             )
 
-                            # Insert database record
                             try:
-                                db.insert_media_file(
-                                    media_id=media_id,
-                                    file_type="original",
-                                    storage_path=storage_path,
-                                    original_filename=original_filename,
-                                    file_size=file_size,
-                                    mime_type=mime_type,
-                                    checksum=checksum,
-                                    replace_original=True,
+                                file_size = await storage.get_size(storage_path)
+                                await quota_service.register_media_original(
+                                    int(current_user.id), db, media_id=media_id, storage_path=storage_path,
+                                    original_filename=original_filename, file_size=file_size,
+                                    mime_type=mime_type, checksum=checksum,
                                 )
-                            except Exception:  # noqa: BLE001 - cleanup must run for any registration failure
-                                try:
-                                    deleted = await storage.delete(storage_path)
-                                    if not deleted:
+                            except (Exception, asyncio.CancelledError) as registration_error:
+                                # The two databases commit independently. A lost acknowledgement
+                                # cannot authorize deleting bytes already referenced by MediaFiles.
+                                if not isinstance(registration_error, QuotaExceededError) and any(
+                                    row.get("storage_path") == storage_path for row in db.get_media_files(media_id)
+                                ):
+                                    if isinstance(registration_error, asyncio.CancelledError):
+                                        raise
+                                    await quota_service.reconcile_media_originals(int(current_user.id), db)
+                                else:
+                                    try:
+                                        deleted = await storage.delete(storage_path)
+                                        if not deleted:
+                                            logger.warning(
+                                                "Stored original file {} was not deleted after registration failure "
+                                                "for media_id={}",
+                                                storage_path,
+                                                media_id,
+                                            )
+                                    except Exception as cleanup_err:  # noqa: BLE001 - cleanup failure must not mask registration error
                                         logger.warning(
-                                            "Stored original file {} was not deleted after registration failure "
-                                            "for media_id={}",
+                                            "Failed to delete stored original file {} after registration failure "
+                                            "for media_id={}: {}",
                                             storage_path,
                                             media_id,
+                                            cleanup_err,
                                         )
-                                except Exception as cleanup_err:  # noqa: BLE001 - cleanup failure must not mask registration error
-                                    logger.warning(
-                                        "Failed to delete stored original file {} after registration failure "
-                                        "for media_id={}: {}",
-                                        storage_path,
-                                        media_id,
-                                        cleanup_err,
-                                    )
-                                raise
+                                    raise
 
                             logger.info(f"Stored original file for media_id={media_id}: {storage_path}")
                             result["original_file_stored"] = True
@@ -3635,8 +3654,14 @@ async def add_media_orchestrate(
 
                         except asyncio.CancelledError:
                             raise
-                        except (StorageError, *_PERSISTENCE_NONCRITICAL_EXCEPTIONS) as store_err:
-                            reason = "Storage backend unavailable" if isinstance(store_err, StorageError) else str(store_err)
+                        except QuotaExceededError:
+                            result["original_file_stored"] = False
+                            _ensure_warnings_list(result).append("Original file not stored: storage quota exceeded")
+                        except (StorageError, UserRegistrationException, *_PERSISTENCE_NONCRITICAL_EXCEPTIONS) as store_err:
+                            reason = (
+                                "Storage backend unavailable"
+                                if isinstance(store_err, (StorageError, UserRegistrationException)) else str(store_err)
+                            )
                             logger.error("Failed to store original file for media_id={}: {}", media_id, reason)
                             # Non-fatal - don't fail the entire ingestion
                             result["original_file_stored"] = False
@@ -5814,6 +5839,71 @@ def _persist_doc_media_with_visuals(
     return media_id_local, media_uuid_local, db_message_local
 
 
+def _persist_email_child(
+    worker_db: MediaDatabase,
+    *,
+    source_key: str,
+    path_kind: str,
+    archive_worker: bool,
+    title: str,
+    content: str,
+    safe_metadata: str | None,
+    author: str,
+    chunks: list[dict[str, Any]] | None,
+    tenant_id: str,
+    form_data: Any,
+    keywords: list[str],
+    transcription_model: str | None,
+    chunk_options: dict[str, Any] | None,
+) -> tuple[Any, Any, Any]:
+    """Save a child and populate the native graph from the accepted Media version."""
+    media_id, media_uuid, message = _resolve_media_writer(worker_db).add_media_with_keywords(
+        url=_normalize_dedupe_url_for_db(source_key),
+        title=title,
+        media_type="email",
+        content=content,
+        keywords=keywords,
+        prompt=getattr(form_data, "custom_prompt", None),
+        analysis_content=None,
+        safe_metadata=safe_metadata,
+        transcription_model=transcription_model,
+        author=author,
+        overwrite=getattr(form_data, "overwrite_existing", False),
+        chunk_options=chunk_options,
+        chunks=chunks,
+    )
+    if not media_id:
+        return media_id, media_uuid, message
+
+    started = time.perf_counter()
+    outcome = "skipped_flag"
+    if _is_email_native_persist_enabled():
+        try:
+            # Archive workers reuse the handle even for nested attachments. Keep
+            # each graph transaction separate from the already accepted media.
+            with worker_db.transaction() if archive_worker else contextlib.nullcontext():
+                saved_metadata, saved_body = read_persisted_email_content(worker_db, int(media_id), tenant_id=tenant_id)
+                graph = worker_db.upsert_email_message_graph(
+                    media_id=int(media_id),
+                    metadata=saved_metadata,
+                    body_text=saved_body,
+                    tenant_id=tenant_id,
+                    provider="upload",
+                    source_key=source_key,
+                )
+            outcome = "success" if isinstance(graph, dict) and graph.get("email_message_id") else "noop"
+        except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as exc:
+            outcome = "error"
+            error_type = type(exc).__name__[:80]
+            logger.bind(path_kind=path_kind, error_type=error_type).warning(
+                "Email native persistence failed (error_type={})", error_type
+            )
+    _emit_email_native_persist_metric(
+        path_kind=path_kind, outcome=outcome, duration_seconds=time.perf_counter() - started
+    )
+    return media_id, media_uuid, message
+
+
 async def persist_doc_item_and_children(
     *,
     final_result: dict[str, Any],
@@ -5930,6 +6020,16 @@ async def persist_doc_item_and_children(
     model_used = metadata_for_db.get("parser_used", "Imported")
     if not model_used and media_type == "pdf":
         model_used = (final_result.get("analysis_details") or {}).get("parser", "Imported")
+
+    if media_type == "email":
+        write_email_child = functools.partial(
+            _persist_email_child,
+            tenant_id=resolved_email_tenant_id,
+            form_data=form_data,
+            keywords=final_keywords_list,
+            transcription_model=model_used,
+            chunk_options=resolved_chunk_options,
+        )
 
     default_title = FilePath(item_input_ref).stem if item_input_ref else "Untitled"
 
@@ -6246,98 +6346,27 @@ async def persist_doc_item_and_children(
                                         f"{parent_source}::child::" f"{child_meta.get('filename') or child_title}"
                                     )
 
-                                    def _db_child_worker(
-                                        child_url: str = child_url,
-                                        child_title: str = child_title,
-                                        child_content: str = child_content,
-                                        child_metadata_local: dict[str, Any] = (
-                                            child_meta if isinstance(child_meta, dict) else {}
-                                        ),
-                                        final_keywords: list[str] = final_keywords_list,
-                                        safe_child_meta_json_local: str | None = safe_child_meta_json,
-                                        model_used_local: str | None = model_used,
-                                        child_author_local: str = child_author,
-                                        child_chunks_for_sql_local: list[dict[str, Any]] | None = child_chunks_for_sql,
-                                        chunk_options_local: dict[str, Any] | None = resolved_chunk_options,
-                                        form_data_local: Any = form_data,
-                                        media_type_local: str = media_type,
-                                        client_id_local: str = client_id,
-                                        db_path_local: str = db_path,
-                                    ) -> Any:
-                                        def _persist_child(worker_db: MediaDatabase) -> Any:
-                                            media_writer = _resolve_media_writer(worker_db)
-                                            child_id_local, child_uuid_local, child_msg_local = (
-                                                media_writer.add_media_with_keywords(
-                                                    url=_normalize_dedupe_url_for_db(child_url),
-                                                    title=child_title,
-                                                    media_type=media_type_local,
-                                                    content=child_content,
-                                                    keywords=final_keywords,
-                                                    prompt=getattr(form_data_local, "custom_prompt", None),
-                                                    analysis_content=None,
-                                                    safe_metadata=safe_child_meta_json_local,
-                                                    transcription_model=model_used_local,
-                                                    author=child_author_local,
-                                                    overwrite=getattr(form_data_local, "overwrite_existing", False),
-                                                    chunk_options=chunk_options_local,
-                                                    chunks=child_chunks_for_sql_local,
-                                                )
-                                            )
-                                            if media_type_local == "email" and child_id_local:
-                                                native_persist_started = time.perf_counter()
-                                                if _is_email_native_persist_enabled():
-                                                    try:
-                                                        saved_metadata, saved_body = read_persisted_email_content(
-                                                            worker_db, int(child_id_local), tenant_id=resolved_email_tenant_id,
-                                                        )
-                                                        child_email_graph_local = worker_db.upsert_email_message_graph(
-                                                            media_id=int(child_id_local),
-                                                            metadata=saved_metadata,
-                                                            body_text=saved_body,
-                                                            tenant_id=resolved_email_tenant_id,
-                                                            provider="upload",
-                                                            source_key=str(child_url),
-                                                        )
-                                                        _emit_email_native_persist_metric(
-                                                            path_kind="attachment_child",
-                                                            duration_seconds=time.perf_counter() - native_persist_started,
-                                                            outcome=(
-                                                                "success"
-                                                                if isinstance(child_email_graph_local, dict)
-                                                                and child_email_graph_local.get("email_message_id")
-                                                                else "noop"
-                                                            ),
-                                                        )
-                                                    except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as exc:
-                                                        logger.bind(path_kind="attachment_child", error_type=type(exc).__name__[:80]).warning("Email native persistence failed (error_type={})", type(exc).__name__[:80])
-                                                        _emit_email_native_persist_metric(
-                                                            path_kind="attachment_child",
-                                                            duration_seconds=time.perf_counter() - native_persist_started,
-                                                            outcome="error",
-                                                        )
-                                                else:
-                                                    _emit_email_native_persist_metric(
-                                                        path_kind="attachment_child",
-                                                        duration_seconds=time.perf_counter() - native_persist_started,
-                                                        outcome="skipped_flag",
-                                                    )
-                                            return child_id_local, child_uuid_local, child_msg_local
-
-                                        return _with_media_db_session(
-                                            db_path=db_path_local,
-                                            client_id=client_id_local,
-                                            operation=_persist_child,
-                                            scope=email_scope,
-                                        )
-
-                                    (
-                                        child_id,
-                                        child_uuid,
-                                        child_msg,
-                                    ) = await loop.run_in_executor(  # type: ignore[arg-type]
+                                    write_child = functools.partial(
+                                        write_email_child,
+                                        source_key=child_url,
+                                        path_kind="attachment_child",
+                                        archive_worker=False,
+                                        title=child_title,
+                                        content=child_content,
+                                        safe_metadata=safe_child_meta_json,
+                                        author=child_author,
+                                        chunks=child_chunks_for_sql,
+                                    )
+                                    child_id, child_uuid, child_msg = await loop.run_in_executor(
                                         None,
                                         contextvars.copy_context().run,
-                                        _db_child_worker,
+                                        functools.partial(
+                                            _with_media_db_session,
+                                            db_path=db_path,
+                                            client_id=client_id,
+                                            operation=write_child,
+                                            scope=email_scope,
+                                        ),
                                     )
                                     await _enforce_chunk_consistency_after_persist(
                                         result=final_result,
@@ -6533,91 +6562,18 @@ async def persist_doc_item_and_children(
                                     )
                                     native_path_kind = "attachment_child" if parent_media_uuid else "archive_child"
 
-                                    def _db_child_arch_worker(
-                                        worker_db: MediaDatabase,
-                                        child_url_local: str = child_url,
-                                        child_title_local: str = child_title,
-                                        child_content_local: str = child_content,
-                                        child_metadata_local: dict[str, Any] = (
-                                            child_meta if isinstance(child_meta, dict) else {}
-                                        ),
-                                        final_keywords_local: list[str] = final_keywords_list,
-                                        safe_child_meta_json_local: str | None = safe_child_meta_json,
-                                        model_used_local: str | None = model_used,
-                                        child_author_local: str = child_author,
-                                        child_chunks_for_sql_local: list[dict[str, Any]] | None = child_chunks_for_sql,
-                                        media_type_local: str = media_type,
-                                        form_data_local: Any = form_data,
-                                        chunk_options_local: dict[str, Any] | None = resolved_chunk_options,
-                                        native_path_kind_local: str = native_path_kind,
-                                    ) -> Any:
-                                        def _persist_archive_child(worker_db: MediaDatabase) -> Any:
-                                            media_writer = _resolve_media_writer(worker_db)
-                                            child_id_local, child_uuid_local, child_msg_local = (
-                                                media_writer.add_media_with_keywords(
-                                                    url=_normalize_dedupe_url_for_db(child_url_local),
-                                                    title=child_title_local,
-                                                    media_type=media_type_local,
-                                                    content=child_content_local,
-                                                    keywords=final_keywords_local,
-                                                    prompt=getattr(form_data_local, "custom_prompt", None),
-                                                    analysis_content=None,
-                                                    safe_metadata=safe_child_meta_json_local,
-                                                    transcription_model=model_used_local,
-                                                    author=child_author_local,
-                                                    overwrite=getattr(form_data_local, "overwrite_existing", False),
-                                                    chunk_options=chunk_options_local,
-                                                    chunks=child_chunks_for_sql_local,
-                                                )
-                                            )
-                                            if media_type_local == "email" and child_id_local:
-                                                native_persist_started = time.perf_counter()
-                                                if _is_email_native_persist_enabled():
-                                                    try:
-                                                        with worker_db.transaction():
-                                                            saved_metadata, saved_body = read_persisted_email_content(
-                                                                worker_db, int(child_id_local), tenant_id=resolved_email_tenant_id,
-                                                            )
-                                                            child_email_graph_local = worker_db.upsert_email_message_graph(
-                                                                media_id=int(child_id_local),
-                                                                metadata=saved_metadata,
-                                                                body_text=saved_body,
-                                                                tenant_id=resolved_email_tenant_id,
-                                                                provider="upload",
-                                                                source_key=str(child_url_local),
-                                                            )
-                                                        _emit_email_native_persist_metric(
-                                                            path_kind=native_path_kind_local,
-                                                            duration_seconds=time.perf_counter() - native_persist_started,
-                                                            outcome=(
-                                                                "success"
-                                                                if isinstance(child_email_graph_local, dict)
-                                                                and child_email_graph_local.get("email_message_id")
-                                                                else "noop"
-                                                            ),
-                                                        )
-                                                    except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as exc:
-                                                        logger.bind(path_kind=native_path_kind_local, error_type=type(exc).__name__[:80]).warning("Email native persistence failed (error_type={})", type(exc).__name__[:80])
-                                                        _emit_email_native_persist_metric(
-                                                            path_kind=native_path_kind_local,
-                                                            duration_seconds=time.perf_counter() - native_persist_started,
-                                                            outcome="error",
-                                                        )
-                                                else:
-                                                    _emit_email_native_persist_metric(
-                                                        path_kind=native_path_kind_local,
-                                                        duration_seconds=time.perf_counter() - native_persist_started,
-                                                        outcome="skipped_flag",
-                                                    )
-                                            return child_id_local, child_uuid_local, child_msg_local
-
-                                        return _persist_archive_child(worker_db)
-
-                                    (
-                                        child_id,
-                                        child_uuid,
-                                        child_msg,
-                                    ) = await run_archive_operation(_db_child_arch_worker)
+                                    write_child = functools.partial(
+                                        write_email_child,
+                                        source_key=child_url,
+                                        path_kind=native_path_kind,
+                                        archive_worker=True,
+                                        title=child_title,
+                                        content=child_content,
+                                        safe_metadata=safe_child_meta_json,
+                                        author=child_author,
+                                        chunks=child_chunks_for_sql,
+                                    )
+                                    child_id, child_uuid, child_msg = await run_archive_operation(write_child)
                                     await _enforce_chunk_consistency_after_persist(
                                         result=final_result,
                                         form_data=form_data,

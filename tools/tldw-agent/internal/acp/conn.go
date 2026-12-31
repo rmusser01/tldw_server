@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"sync"
 	"sync/atomic"
 )
@@ -21,6 +22,7 @@ const defaultMaxConcurrentRequests = 64
 // Conn manages JSON-RPC communication over ACP stdio framing.
 type Conn struct {
 	reader *bufio.Reader
+	input  io.Closer
 	writer io.Writer
 
 	writeMu sync.Mutex
@@ -31,7 +33,8 @@ type Conn struct {
 	nextID            int64
 	closeErr          atomic.Value
 	closeOnce         sync.Once
-	closed            chan struct{}
+	lifetime          context.Context
+	closeLifetime     context.CancelFunc
 
 	handlerMu    sync.RWMutex
 	handler      RequestHandler
@@ -40,14 +43,19 @@ type Conn struct {
 	cancelSem    chan struct{}
 }
 
-// NewConn creates a new ACP connection.
+// NewConn takes ownership of the transport. Blocking endpoints must implement
+// io.Closer so a failure in either direction can interrupt the other.
 func NewConn(r io.Reader, w io.Writer) *Conn {
+	input, _ := r.(io.Closer)
+	lifetime, closeLifetime := context.WithCancel(context.Background())
 	return &Conn{
+		input:             input,
 		reader:            bufio.NewReader(r),
 		writer:            w,
 		pending:           make(map[string]chan *RPCMessage),
 		responseObservers: make(map[string]func()),
-		closed:            make(chan struct{}),
+		lifetime:          lifetime,
+		closeLifetime:     closeLifetime,
 		reqSem:            make(chan struct{}, defaultMaxConcurrentRequests),
 		cancelSem:         make(chan struct{}, 8),
 	}
@@ -78,23 +86,29 @@ func (c *Conn) SetNotificationHandler(handler NotificationHandler) {
 }
 
 // Run starts the read loop and blocks until EOF or error.
-func (c *Conn) Run() error {
+func (c *Conn) Run() (err error) {
+	// The first transport failure wins, including an asynchronous worker write
+	// that interrupts the read below. A clean EOF is normal for Run.
+	defer func() {
+		c.markClosed(err)
+		err = c.closeErr.Load().(error)
+		if err == io.EOF {
+			err = nil
+		}
+	}()
 	for {
 		payload, err := ReadLineMessage(c.reader)
 		if err != nil {
-			if err == io.EOF {
-				c.markClosed(io.EOF)
-				return nil
-			}
-			c.markClosed(err)
 			return err
 		}
-
+		select {
+		case <-c.lifetime.Done():
+			return nil
+		default:
+		}
 		var msg RPCMessage
 		if err := json.Unmarshal(payload, &msg); err != nil {
-			unmarshalErr := fmt.Errorf("unmarshal message: %w", err)
-			c.markClosed(unmarshalErr)
-			return unmarshalErr
+			return fmt.Errorf("unmarshal message: %w", err)
 		}
 
 		if msg.Method != "" {
@@ -108,37 +122,14 @@ func (c *Conn) Run() error {
 				continue
 			}
 
-			// Dispatch cancellation onto its own bounded reserved lane so overload
-			// never blocks Stop AND a slow downstream writer never stalls the reader loop.
-			if msg.Method == "session/cancel" {
-				msgCopy := msg
-				select {
-				case c.cancelSem <- struct{}{}:
-					go func(req RPCMessage) {
-						defer func() { <-c.cancelSem }()
-						resp, err := c.handleRequest(&req)
-						if err != nil {
-							resp = NewErrorResponse(req.ID, ErrInternal, err.Error())
-						}
-						if resp != nil {
-							if err := c.SendResponse(resp); err != nil {
-								c.markClosed(err)
-							}
-						}
-					}(msgCopy)
-				default:
-					overloadResp := NewErrorResponse(msg.ID, ErrOverloaded, "cancel queue overloaded")
-					if err := c.SendResponse(overloadResp); err != nil {
-						c.markClosed(err)
-						return err
-					}
-				}
-				continue
-			}
-
 			c.handlerMu.RLock()
 			sem := c.reqSem
 			c.handlerMu.RUnlock()
+			overload := "runner overloaded"
+			if msg.Method == "session/cancel" {
+				sem = c.cancelSem
+				overload = "cancel queue overloaded"
+			}
 			select {
 			case sem <- struct{}{}:
 				msgCopy := msg
@@ -155,9 +146,8 @@ func (c *Conn) Run() error {
 					}
 				}(msgCopy, sem)
 			default:
-				overloadResp := NewErrorResponse(msg.ID, ErrOverloaded, "runner overloaded")
+				overloadResp := NewErrorResponse(msg.ID, ErrOverloaded, overload)
 				if err := c.SendResponse(overloadResp); err != nil {
-					c.markClosed(err)
 					return err
 				}
 			}
@@ -190,12 +180,12 @@ func (c *Conn) CallRaw(ctx context.Context, method string, params json.RawMessag
 
 // callRaw closes an internal observer at the exact matched read boundary.
 func (c *Conn) callRaw(ctx context.Context, method string, params json.RawMessage, onResponse func()) (*RPCMessage, error) {
-	select {
-	case <-c.closed:
-		return nil, c.connectionClosedErr()
-	default:
-	}
+	return c.callWithStop(ctx, method, params, onResponse, nil)
+}
 
+// callWithStop serializes one optional prompt stop after the request write.
+// The worker remains occupied until settlement, even after forwarding Stop.
+func (c *Conn) callWithStop(ctx context.Context, method string, params json.RawMessage, onResponse func(), stop <-chan json.RawMessage) (*RPCMessage, error) {
 	id := atomic.AddInt64(&c.nextID, 1)
 	idRaw := json.RawMessage(fmt.Sprintf("%d", id))
 
@@ -209,6 +199,12 @@ func (c *Conn) callRaw(ctx context.Context, method string, params json.RawMessag
 	respCh := make(chan *RPCMessage, 1)
 	key := string(idRaw)
 	c.pendingMu.Lock()
+	select {
+	case <-c.lifetime.Done():
+		c.pendingMu.Unlock()
+		return nil, c.connectionClosedErr()
+	default:
+	}
 	c.pending[key] = respCh
 	if onResponse != nil {
 		c.responseObservers[key] = onResponse
@@ -216,33 +212,29 @@ func (c *Conn) callRaw(ctx context.Context, method string, params json.RawMessag
 	c.pendingMu.Unlock()
 	defer func() {
 		c.pendingMu.Lock()
+		delete(c.pending, key)
 		delete(c.responseObservers, key)
 		c.pendingMu.Unlock()
 	}()
-
 	if err := c.SendMessage(msg); err != nil {
-		c.pendingMu.Lock()
-		delete(c.pending, key)
-		c.pendingMu.Unlock()
 		return nil, err
 	}
-
-	select {
-	case <-ctx.Done():
-		c.pendingMu.Lock()
-		delete(c.pending, key)
-		c.pendingMu.Unlock()
-		return nil, ctx.Err()
-	case <-c.closed:
-		c.pendingMu.Lock()
-		delete(c.pending, key)
-		c.pendingMu.Unlock()
-		return nil, c.connectionClosedErr()
-	case resp, ok := <-respCh:
-		if !ok {
-			return nil, c.connectionClosedErr()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case raw := <-stop:
+			if err := c.NotifyRaw("session/cancel", raw); err != nil {
+				c.markClosed(err)
+				return nil, c.connectionClosedErr()
+			}
+			stop = nil
+		case resp, ok := <-respCh:
+			if !ok {
+				return nil, c.connectionClosedErr()
+			}
+			return resp, nil
 		}
-		return resp, nil
 	}
 }
 
@@ -291,9 +283,21 @@ func (c *Conn) send(msg interface{}) error {
 		return fmt.Errorf("marshal message: %w", err)
 	}
 
+	// Local rejections leave the stream intact. A failed write may have
+	// emitted a partial frame, so no caller can safely reuse the transport.
+	if err := validateLineMessage(data); err != nil {
+		return err
+	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	return WriteLineMessage(c.writer, data)
+	if c.lifetime.Err() != nil {
+		return c.connectionClosedErr()
+	}
+	if err := writeValidatedLine(c.writer, data); err != nil {
+		c.markClosed(err)
+		return c.connectionClosedErr()
+	}
+	return nil
 }
 
 func (c *Conn) handleRequest(msg *RPCMessage) (*RPCResponse, error) {
@@ -332,6 +336,7 @@ func (c *Conn) markClosed(err error) {
 	c.closeOnce.Do(func() {
 		c.closeErr.Store(err)
 		c.pendingMu.Lock()
+		c.closeLifetime()
 		pending := c.pending
 		c.pending = make(map[string]chan *RPCMessage)
 		c.responseObservers = make(map[string]func())
@@ -339,7 +344,15 @@ func (c *Conn) markClosed(err error) {
 		for _, ch := range pending {
 			close(ch)
 		}
-		close(c.closed)
+		// Unblock a read waiting on the next frame after a worker write fails.
+		if c.input != nil {
+			_ = c.input.Close()
+		}
+		// Duplex transports usually share a pointer. Value wrappers may
+		// contain slices, so only compare endpoints when safe.
+		if output, ok := c.writer.(io.Closer); ok && (!reflect.ValueOf(output).Comparable() || output != c.input) {
+			_ = output.Close()
+		}
 	})
 }
 
@@ -355,5 +368,5 @@ func (c *Conn) connectionClosedErr() error {
 	if errors.Is(inner, ErrConnectionClosed) {
 		return inner
 	}
-	return fmt.Errorf("%w: %v", ErrConnectionClosed, inner)
+	return fmt.Errorf("%w: %w", ErrConnectionClosed, inner)
 }

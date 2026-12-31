@@ -96,6 +96,10 @@ RERUN_KEYWORDS: tuple[str, ...] = (
     "reranking_model",
     "rerank_min_relevance_prob",
     "rerank_sentinel_margin",
+    "enable_knowledge_strips",
+    "strip_size_tokens",
+    "strip_min_relevance",
+    "max_strips",
     "enable_citations",
     "citation_style",
     "include_page_numbers",
@@ -126,6 +130,7 @@ RERUN_KEYWORDS: tuple[str, ...] = (
     "highlight_query_terms",
     "track_cost",
     "debug_mode",
+    "include_retrieval_diagnostics",
     "include_rerank_debug_documents",
 )
 RERUN_COMPUTED: dict[str, str] = {
@@ -317,7 +322,7 @@ def test_rerun_passes_the_frozen_argument_set() -> None:
 
 
 def test_rerun_chain_rewrite_reads_through_config_and_state() -> None:
-    src = ast.parse("f(a=rcfg.retrieval.a, b=state.b, c=False if rcfg.cache.d else state.c)").body[0].value  # type: ignore[attr-defined]
+    src = ast.parse("f(a=rcfg.retrieval.a, b=state.b, c=False if rcfg.cache.d else state.c)").body[0].value  # type: ignore[attr-defined]  # The fixed source is a single expression statement.
     got = {k.arg: ast.unparse(_Chain().visit(k.value)) for k in src.keywords}
     assert got == {"a": "a", "b": "b", "c": "False if d else c"}
 
@@ -441,7 +446,7 @@ def _slots_and_methods(cls: ast.ClassDef) -> set[str]:
     for s in cls.body:
         targets = s.targets if isinstance(s, ast.Assign) else [s.target] if isinstance(s, ast.AnnAssign) else []
         if any(isinstance(t, ast.Name) and t.id == "__slots__" for t in targets):
-            slots |= set(ast.literal_eval(s.value))  # type: ignore[arg-type]
+            slots |= set(ast.literal_eval(s.value))  # type: ignore[arg-type]  # The slots declaration is a literal assignment.
     return slots | {s.name for s in cls.body if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef))}
 
 

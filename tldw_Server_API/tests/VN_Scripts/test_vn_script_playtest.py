@@ -128,7 +128,10 @@ def test_playtest_reports_loop_truncation() -> None:
     program = {
         "schema_version": "vn_script_program.v1",
         "entry_label": "start",
-        "labels": {"start": [{"op": "jump", "target": "start"}]},
+        "labels": {
+            "start": [{"op": "jump", "target": "loop"}],
+            "loop": [{"op": "jump", "target": "start"}],
+        },
     }
 
     result = build_script_playtest(program, source="stored_draft", validation_diagnostics=_valid(), max_steps=3)
@@ -137,6 +140,9 @@ def test_playtest_reports_loop_truncation() -> None:
     assert "playtest_truncated" in warning_codes
     assert result["runtime_ready"] is False
     assert result["truncated"] is True
+    assert result["visited_labels"] == ["loop", "start"]
+    assert result["summary"]["visited_label_count"] == 2
+    assert result["summary"]["execution_segments"] == 1
 
 
 def test_playtest_carries_validation_blockers() -> None:
@@ -153,3 +159,57 @@ def test_playtest_carries_validation_blockers() -> None:
     assert result["valid"] is False
     assert result["runtime_ready"] is False
     assert result["validation_diagnostics"]["errors"][0]["code"] == "visual_slot_key_missing"
+
+
+def test_playtest_visits_only_executed_branches_before_generation_and_path_limits() -> None:
+    program = {
+        "schema_version": "vn_script_program.v1",
+        "entry_label": "start",
+        "variables": {"skip": {"type": "boolean", "default": False}},
+        "labels": {
+            "start": [
+                {"op": "jump", "target": "skipped", "if": {"var": "skip", "op": "eq", "value": True}},
+                {"op": "jump", "target": "fork"},
+            ],
+            "skipped": [{"op": "end"}],
+            "fork": [
+                {
+                    "op": "choice",
+                    "id": "route",
+                    "choices": [
+                        {"id": "left", "target": "left"},
+                        {"id": "right", "target": "right"},
+                    ],
+                }
+            ],
+            "left": [{"op": "jump", "target": "prompt"}],
+            "prompt": [{"op": "generate", "id": "intro", "prompt": "Write an introduction.", "on_cancel": "cancel"}],
+            "cancel": [{"op": "end"}],
+            "right": [{"op": "jump", "target": "ending"}],
+            "ending": [{"op": "end"}],
+        },
+    }
+
+    report = build_script_playtest(program, source="stored_draft", validation_diagnostics=_valid())
+    assert report["visited_labels"] == ["ending", "fork", "left", "prompt", "right", "start"]
+    assert report["unvisited_labels"] == ["cancel", "skipped"]
+    assert report["summary"]["generation_boundary_count"] == 1
+    assert report["summary"]["execution_segments"] == 3
+
+    limited = build_script_playtest(program, source="stored_draft", validation_diagnostics=_valid(), max_paths=2)
+    assert limited["truncated"] is True
+    assert limited["visited_labels"] == ["fork", "left", "prompt", "start"]
+    assert limited["unvisited_labels"] == ["cancel", "ending", "right", "skipped"]
+
+
+def test_playtest_does_not_visit_a_jump_target_before_its_first_runtime_step() -> None:
+    program = {
+        "entry_label": "start",
+        "labels": {"start": [{"op": "jump", "target": "next"}], "next": [{"op": "end"}]},
+    }
+
+    report = build_script_playtest(program, source="stored_draft", validation_diagnostics=_valid(), max_steps=1)
+
+    assert report["truncated"] is True
+    assert report["visited_labels"] == ["start"]
+    assert report["unvisited_labels"] == ["next"]

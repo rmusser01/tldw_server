@@ -217,18 +217,19 @@ class GoogleAdapter(ChatProvider):
             # Gemini handles system via systemInstruction; skip system messages here.
             if role == "system":
                 continue
-            if role == "tool" and (name := tool_names.get(m.get("tool_call_id"))):
+            tool_call_id = m.get("tool_call_id")
+            if role == "tool" and isinstance(tool_call_id, str) and (name := tool_names.get(tool_call_id)):
                 output = m.get("content")
                 try:
                     result = json.loads(output) if isinstance(output, str) else output
                 except ValueError:
                     result = output
                 response = result if isinstance(result, dict) else {"output": result}
-                part = {"functionResponse": {"name": name, "response": response}}
+                response_part = {"functionResponse": {"name": name, "response": response}}
                 if contents and "functionResponse" in contents[-1]["parts"][-1]:
-                    contents[-1]["parts"].append(part)
+                    contents[-1]["parts"].append(response_part)
                 else:
-                    contents.append({"role": "user", "parts": [part]})
+                    contents.append({"role": "user", "parts": [response_part]})
                 continue
             # Gemini uses "model" instead of "assistant"
             if role == "assistant":
@@ -317,13 +318,13 @@ class GoogleAdapter(ChatProvider):
                         args = json.loads(function.get("arguments") or "{}")
                     except (TypeError, ValueError):
                         args = {}
-                    part = {"functionCall": {"name": name, "args": args if isinstance(args, dict) else {}}}
+                    call_part: dict[str, object] = {"functionCall": {"name": name, "args": args if isinstance(args, dict) else {}}}
                     extra = call.get("extra_content")
                     google = extra.get("google") if isinstance(extra, dict) else None
                     signature = google.get("thought_signature") if isinstance(google, dict) else None
                     if isinstance(signature, str) and signature:
-                        part["thoughtSignature"] = signature
-                    parts.append(part)
+                        call_part["thoughtSignature"] = signature
+                    parts.append(call_part)
                     tool_names[call_id] = name
             contents.append({"role": role, "parts": parts or [{"text": ""}]})
         return contents
@@ -596,52 +597,6 @@ class GoogleAdapter(ChatProvider):
                     "provider_response": event,
                 })
         state["tool_index"] = tool_index
-
-    def normalize_error(self, exc: Exception):  # type: ignore[override]
-        """Delegate to the shared bounded error policy."""
-        return super().normalize_error(exc)
-
-        from tldw_Server_API.app.core.LLM_Calls.error_utils import (
-            get_http_error_text,
-            get_http_status_from_exception,
-            is_http_status_error,
-            log_http_400_body,
-        )
-        if is_http_status_error(exc):
-            from tldw_Server_API.app.core.exceptions import (
-                ChatAPIError,
-                ChatAuthenticationError,
-                ChatBadRequestError,
-                ChatProviderError,
-                ChatRateLimitError,
-            )
-            resp = getattr(exc, "response", None)
-            status = get_http_status_from_exception(exc)
-            body = None
-            try:
-                body = resp.json()
-            except (TypeError, ValueError, json.JSONDecodeError):
-                body = None
-            log_http_400_body(self.name, exc, body)
-            detail = None
-            if isinstance(body, dict) and isinstance(body.get("error"), dict):
-                err = body["error"]
-                msg = (err.get("message") or "").strip()
-                st = (err.get("status") or "").strip()
-                err.get("code")
-                detail = (f"{st} {msg}" if st else msg) or str(exc)
-            else:
-                detail = get_http_error_text(exc)
-            if status in (400, 404, 422):
-                return ChatBadRequestError(provider=self.name, message=str(detail))
-            if status in (401, 403):
-                return ChatAuthenticationError(provider=self.name, message=str(detail))
-            if status == 429:
-                return ChatRateLimitError(provider=self.name, message=str(detail))
-            if status and 500 <= status < 600:
-                return ChatProviderError(provider=self.name, message=str(detail), status_code=status)
-            return ChatAPIError(provider=self.name, message=str(detail), status_code=status or 500)
-        return super().normalize_error(exc)
 
     def chat(self, request: dict[str, Any], *, timeout: float | None = None) -> dict[str, Any]:
         request = self._bind_request_credentials(request)

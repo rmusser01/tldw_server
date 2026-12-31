@@ -25,7 +25,7 @@ from tldw_Server_API.tests.Telegram.test_telegram_approvals import (
     _FakeTelegramApprovalsRepo,
     _FakeTelegramRuntimeRepo,
 )
-from tldw_Server_API.tests.Telegram.test_telegram_jobs_and_delivery import (  # noqa: F401  (fixtures)
+from tldw_Server_API.tests.Telegram.test_telegram_jobs_and_delivery import (  # noqa: F401 -- pytest discovers the imported fixtures in this module
     _post_ask,
     _seed_telegram_bot,
     client,

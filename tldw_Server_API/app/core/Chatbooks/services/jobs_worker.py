@@ -47,7 +47,11 @@ from tldw_Server_API.app.core.Chatbooks.chatbook_models import (
     coerce_chatbook_export_version,
     queued_import_content_selections,
 )
-from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService, record_failed_import_result
+from tldw_Server_API.app.core.Chatbooks.chatbook_service import (
+    ChatbookService,
+    record_failed_import_result,
+    run_upload_operation,
+)
 from tldw_Server_API.app.core.Chatbooks.leased_execution import (
     CancelledChatbook,
     LostChatbookLease,
@@ -62,6 +66,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
+from tldw_Server_API.app.core.Jobs.worker_utils import coerce_int as _coerce_int
 
 _CHATBOOKS_DOMAIN = "chatbooks"
 _MAX_HYDRATION_JOB_WARNINGS = 100
@@ -105,13 +110,6 @@ def _normalize_user_id(value: Any) -> str:
     # correct; in multi-user mode a job with no owner raises instead of
     # opening another account's database.
     return str(resolve_user_id_value(value, allow_none=False))
-
-
-def _coerce_int(value: Any, default: int) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return int(default)
 
 
 def _get_db(user_id: str) -> CharactersRAGDB:
@@ -411,7 +409,7 @@ async def _handle_import(service: ChatbookService, payload: dict[str, Any], job_
             raise report_validation_failure("Invalid or potentially malicious import file")
         try:
             if is_database:
-                ok, msg, result = await asyncio.to_thread(
+                ok, msg, result = await run_upload_operation(
                     service.import_openwebui_db,
                     resolved_file_path,
                     selected_user_id=selected_user_id,
@@ -419,7 +417,7 @@ async def _handle_import(service: ChatbookService, payload: dict[str, Any], job_
                     prefix_imported=bool(payload.get("prefix_imported", False)),
                 )
             else:
-                ok, msg, result = await asyncio.to_thread(
+                ok, msg, result = await run_upload_operation(
                     service.import_openwebui_json,
                     resolved_file_path,
                     conflict_resolution,
@@ -453,7 +451,7 @@ async def _handle_import(service: ChatbookService, payload: dict[str, Any], job_
     if not resolved_file_path:
         raise report_validation_failure("Invalid or potentially malicious archive file")
     try:
-        ok, msg, result = await asyncio.to_thread(
+        ok, msg, result = await run_upload_operation(
             service._import_chatbook_sync,
             resolved_file_path,
             selections,

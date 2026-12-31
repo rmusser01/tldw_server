@@ -563,6 +563,14 @@ Respond with a JSON array of objects.
                 content=combined_content,
                 source=original_source,
                 score=avg_score,
+                # Cite the selected text under its original source, not the synthetic strip ID.
+                source_document_id=getattr(original_doc, "source_document_id", None) or doc_id,
+                source_document_metadata=getattr(original_doc, "source_document_metadata", {}),
+                page_number=getattr(original_doc, "page_number", None),
+                section_title=getattr(original_doc, "section_title", None),
+                paragraph_number=getattr(original_doc, "paragraph_number", None),
+                chunk_index=getattr(original_doc, "chunk_index", None),
+                total_chunks=getattr(original_doc, "total_chunks", None),
                 metadata={
                     **original_metadata,
                     "original_doc_id": doc_id,
@@ -644,7 +652,7 @@ async def process_knowledge_strips(
 
     result = await processor.process(query, documents, top_k=max_strips)
 
-    metadata = {
+    metadata: dict[str, Any] = {
         "knowledge_strips_enabled": True,
         "total_strips": result.total_strips,
         "relevant_strips": result.relevant_strips,

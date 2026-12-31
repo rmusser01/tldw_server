@@ -22,6 +22,7 @@ from tldw_Server_API.app.api.v1.schemas.research_runs_schemas import (
     ResearchRunResponse,
     ResearchWorkspaceRunResponse,
 )
+from tldw_Server_API.app.core.config_sections.server import stream_queue_maxsize
 from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchCheckpointConflict
 from tldw_Server_API.app.core.Infrastructure.distributed_lock import LockAcquisitionError
 from tldw_Server_API.app.core.Research.artifact_store import ResearchCleanupPending
@@ -184,7 +185,7 @@ async def stream_research_run_events(
     stream = SSEStream(
         heartbeat_interval_s=poll_interval,
         heartbeat_mode="data",
-        queue_maxsize=max(1, int(os.getenv("STREAM_QUEUE_MAXSIZE", "256"))),
+        queue_maxsize=stream_queue_maxsize(),
         max_duration_s=max_duration_s,
         labels={"component": "research", "endpoint": "research_run_events_sse"},
     )

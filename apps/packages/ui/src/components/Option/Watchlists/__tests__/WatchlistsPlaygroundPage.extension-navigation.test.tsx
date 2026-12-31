@@ -283,9 +283,6 @@ vi.mock("../TemplatesTab/TemplatesTab", () => ({
 vi.mock("../SettingsTab/SettingsTab", () => ({
   SettingsTab: () => <div>Settings tab</div>
 }))
-vi.mock("../shared/WatchlistsHealthBar", () => ({
-  WatchlistsHealthBar: () => <div data-testid="watchlists-health-bar" />
-}))
 
 describe("WatchlistsPlaygroundPage extension navigation", () => {
   beforeEach(() => {

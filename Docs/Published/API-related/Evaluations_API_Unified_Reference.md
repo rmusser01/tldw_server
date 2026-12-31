@@ -278,8 +278,22 @@ Not available on the unified router. Poll `GET /api/v1/evaluations/runs/{run_id}
 ## Specialized Evaluation Endpoints
 
 ### RAG Pipeline Presets
+
+Preset names belong to the authenticated user. Two users can each save a
+`Default` preset. Saving the same name again updates only that user's
+configuration and retains the creation time. Listing, reading, and deleting
+presets use the same owner scope.
+
+On upgrade, existing configurations, timestamps, and stored owner IDs stay
+intact. A legacy numeric JWT owner such as `user_17` shares the namespace of
+`17`. Other IDs such as `team` and `user_team` remain distinct. Legacy presets
+with a null or empty owner stay outside every user's API results. Only
+ownerless database calls access those presets. If a manually combined store
+already contains the same name under both numeric aliases, the upgrade
+fails without choosing a winner. Resolve the duplicate before retrying.
+
 `POST /api/v1/evaluations/rag/pipeline/presets`
-Create a named RAG pipeline preset.
+Create or update a named RAG pipeline preset.
 
 Request:
 ```json
@@ -287,7 +301,7 @@ Request:
 ```
 
 Responses:
-- `201` PipelinePresetResponse `{ "name": "...", "config": {..}, "created_at": 123, "updated_at": 123 }`
+- `200` PipelinePresetResponse `{ "name": "...", "config": {..}, "created_at": 123, "updated_at": 123 }`
 
 `GET /api/v1/evaluations/rag/pipeline/presets`
 List presets. Response `{ "items": [ {"name": "...", "config": {...}} ], "total": 1 }`
@@ -304,6 +318,12 @@ Cleanup ephemeral vector store collections. Response `{ "expired_count": 0, "del
 ### Embeddings A/B Tests
 `POST /api/v1/evaluations/embeddings/abtest`
 Create an embeddings A/B test. Request `{ "name": "string", "config": { "arms": [...], "media_ids": [], "chunking": {...}, "retrieval": {...}, "queries": [...] }, "run_immediately": false }`. Response `{ "test_id": "...", "status": "created" }`.
+
+For vector and hybrid retrieval, an arm can specify a positive integer `dimensions`. The service requests that width for documents and queries and checks both responses. Omit it or use `null` for the provider default. Hybrid searches check the query vector against the observed corpus width whenever the vector source is used.
+
+With `reuse_existing` enabled, each arm can reuse a collection from the same owner when the selected media content, available source revisions, chunking and embedding settings match. Selection order does not matter. Unverified legacy collections rebuild. If inputs change during a partial run or its saved scores lack input evidence, start a fresh execution with a new idempotency key. A retry cannot combine measurements from different snapshots.
+
+The SQLite-to-PostgreSQL evaluations migration copies each score run with its input identity. Using `--skip-table` for `embedding_abtests`, `embedding_abtest_score_runs` or `embedding_abtest_score_inputs` keeps the entire destination A/B test family intact. Replacing a parent would otherwise delete its dependent scores or receipts. Other evaluation tables still migrate.
 
 `POST /api/v1/evaluations/embeddings/abtest/{test_id}/run`
 Start execution. Response `{ "test_id": "...", "status": "running", "progress": { } }`.
@@ -550,7 +570,11 @@ curl -X POST "http://localhost:8000/api/v1/evaluations/batch" \
 ### Propositions Evaluation
 `POST /api/v1/evaluations/propositions`
 
-Evaluates proposition extraction quality with precision/recall/F1, density, and length metrics.
+Each nonblank extracted claim takes its highest-scoring unused reference at or above the threshold. Ties go to the earlier reference. Repeated claims can match repeated references one-to-one. Whitespace-only claims do not count. Two empty sets score 1, and just one empty set scores 0.
+
+The default is TF-IDF cosine similarity (`semantic`) at 0.7. If scikit-learn is unavailable or the corpus has no vectorizable words, scoring uses case-insensitive whitespace token sets (`jaccard`) at the same threshold. Zero is a valid threshold. Cosine scores within 1e-12 of 1 count as 1 to absorb floating-point roundoff. The response reports the requested and effective methods in `details`. The numeric `method` field is 1 for semantic scoring and 0 for Jaccard. The legacy `matched_reference_indices` field counts matched references.
+
+A request may include up to 4,096 claims across both lists, 8,192 characters per claim, 250,000 total characters and 1,000,000 comparisons. Comparison count is the product of the two list lengths. For proposition batches, sum these counts across items. The limits include blank claims and apply before scoring. Requests over budget return HTTP 422. A busy tokenization or scoring worker can return HTTP 503 on the single evaluation route.
 
 Request (example):
 ```json
@@ -575,25 +599,24 @@ curl -X POST "http://localhost:8000/api/v1/evaluations/propositions" \
       }'
 ```
 
-Example response:
+Example response for the curl request with scikit-learn available
 ```json
 {
   "precision": 0.50,
-  "recall": 1.00,
-  "f1": 0.67,
+  "recall": 0.50,
+  "f1": 0.50,
   "matched": 1,
   "total_extracted": 2,
   "total_reference": 2,
-  "claim_density_per_100_tokens": 2.3,
-  "avg_prop_len_tokens": 7.8,
+  "claim_density_per_100_tokens": 33.33333333333333,
+  "avg_prop_len_tokens": 3.0,
   "dedup_rate": 0.0,
   "details": {
-    "matches": [
-      {"extracted": "Cells contain nuclei", "reference": "Cells contain nuclei", "score": 1.0}
-    ],
-    "misses": [
-      {"extracted": "Mitochondria produce ATP", "closest": "Mitochondria produce energy", "score": 0.65}
-    ]
+    "matched_reference_indices": 1,
+    "threshold": 0.7,
+    "method": 1.0,
+    "requested_method": "semantic",
+    "effective_method": "semantic"
   },
   "metadata": {"evaluation_id": "eval_01HZZZZ", "evaluation_time": 0.21}
 }

@@ -11,6 +11,13 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Path, Request, status
 from loguru import logger
 
+import tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps as _Prompts_DB_Deps
+import tldw_Server_API.app.api.v1.utils.cache as _cache
+import tldw_Server_API.app.core.Chat.chat_helpers as _chat_helpers
+import tldw_Server_API.app.core.Chat.chat_service as _chat_service
+import tldw_Server_API.app.core.config as _config
+import tldw_Server_API.app.core.config_llm_providers as _config_llm_providers
+import tldw_Server_API.app.core.LLM_Calls.provider_metadata as _provider_metadata
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user, rbac_rate_limit
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.schemas.document_insights import (
@@ -38,13 +45,6 @@ from tldw_Server_API.app.core.LLM_Calls.structured_output import (
 )
 from tldw_Server_API.app.core.Prompt_Management.document_insights import prepare_document_insights_prompt
 from tldw_Server_API.app.core.Usage.llm_call_context import capture_llm_call_state, run_with_llm_call_state
-import tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps as _Prompts_DB_Deps
-import tldw_Server_API.app.api.v1.utils.cache as _cache
-import tldw_Server_API.app.core.Chat.chat_helpers as _chat_helpers
-import tldw_Server_API.app.core.Chat.chat_service as _chat_service
-import tldw_Server_API.app.core.LLM_Calls.provider_metadata as _provider_metadata
-import tldw_Server_API.app.core.config as _config
-import tldw_Server_API.app.core.config_llm_providers as _config_llm_providers
 
 router = APIRouter(tags=["Document Workspace"])
 
