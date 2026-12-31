@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from fastapi.routing import APIRoute
+
 from tldw_Server_API.app.api.v1.endpoints import workspaces as workspaces_ep
 from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import (
     WORKSPACES_DELETE_RATE_LIMIT_RESOURCE,
@@ -31,7 +33,7 @@ def test_workspace_routes_include_expected_rbac_rate_limits() -> None:
             for dependency in route.dependant.dependencies
         ]
         for route in workspaces_ep.router.routes
-        if getattr(route, "path", "").startswith("/")
+        if isinstance(route, APIRoute)  # WebSocket routes have no HTTP methods
     }
 
     assert WORKSPACES_READ_RATE_LIMIT_RESOURCE in route_resources[("/", "GET")]
