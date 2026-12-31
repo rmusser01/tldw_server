@@ -216,7 +216,8 @@ async def _check_second_answer(rcfg: RagRunConfig, state: PipelineState) -> None
         await claims.run_claims(rcfg, state)
     except (LLMPolicyRefusal, up.LLMQuotaExceededError) as exc:
         up.logger.warning("Number check left the second answer without a claim check: {}", type(exc).__name__)
-        state.result.metadata["claims"] = {"failure_code": "provider_unavailable", "verification_available": False}
+        if rcfg.verification.enable_claims:
+            state.result.metadata["claims"] = {"failure_code": exc.failure_code, "verification_available": False}
 
 
 def _new_passages(state: PipelineState, documents: list[up.Document]) -> int:

@@ -62,8 +62,8 @@ def prepare_claims_job(rcfg: RagRunConfig, state: "PipelineState") -> None:
             request_id=rcfg.observability.trace_id,
             endpoint="rag_claims",
         )
-    state.job_budget = None
-    if up.resolve_claims_job_budget is not None:
+    state.job_budget = getattr(state, "job_budget", None)  # checking a second answer spends the same budget
+    if state.job_budget is None and up.resolve_claims_job_budget is not None:
         settings_obj = None
         try:
             from tldw_Server_API.app.core.config import settings as _settings

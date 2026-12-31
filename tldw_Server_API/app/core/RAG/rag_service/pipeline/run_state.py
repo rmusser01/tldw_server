@@ -339,6 +339,7 @@ class PipelineState:
             setattr(self, name, getattr(getattr(rcfg, group), name))
         # Strict extractive answers never number passages, and claim checks still read this.
         self.context_docs = []
+        self.job_budget = None
 
     def __getattr__(self, name: str) -> Any:
         """Only reached for an unset slot or an unknown name."""

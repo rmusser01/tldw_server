@@ -727,34 +727,57 @@ async def test_numeric_retry_needs_a_new_passage_in_the_prompt(monkeypatch: pyte
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("refused", [False, True], ids=["checked", "check-refused"])
+@pytest.mark.parametrize("failure", [None, _REFUSED, _LIMIT_REACHED], ids=["checked", "refused", "limit-reached"])
 async def test_numeric_retry_checks_the_claims_of_the_second_answer(
-    monkeypatch: pytest.MonkeyPatch, refused: bool
+    monkeypatch: pytest.MonkeyPatch, failure: LLMPolicyRefusal | LLMQuotaExceededError | None
 ) -> None:
     """Verdicts on the first answer must not describe the second one."""
     checked: list[str] = []
+    budgets: list[object] = []
 
     class Engine:
         def __init__(self, _analyze: object) -> None:
             pass
 
-        async def run(self, *, answer: str, **_kwargs: object) -> dict[str, object]:
+        async def run(self, *, answer: str, job_budget: object, **_kwargs: object) -> dict[str, object]:
             checked.append(answer)
-            if refused and len(checked) > 1:
-                raise _REFUSED
+            budgets.append(job_budget)
+            if failure and len(checked) > 1:
+                raise failure
             return {"claims": [{"text": answer}], "summary": {"supported": len(checked)}, "verifications": []}
 
     monkeypatch.setattr(up, "_resolve_claims_engine", lambda: Engine)
     first = [Document("first", _AURORA, {}, score=1.0)]
     more = [Document("number", _NUMERIC, {}, score=0.8)]
 
-    result, _, _ = await _retry_for_number(monkeypatch, first, more, enable_claims=True)
+    result, _, _ = await _retry_for_number(monkeypatch, first, more, enable_claims=True, claims_budget_tokens=100)
 
     second = f"{_NUMERIC} Answer 2."
     assert result.generated_answer == second and checked[-1] == second  # nosec B101 - pytest assertion
-    if refused:
-        assert result.metadata["claims"]["verification_available"] is False  # nosec B101 - pytest assertion
+    assert budgets[0] is not None and budgets[1] is budgets[0]  # nosec B101 - pytest assertion
+    if failure:
+        assert result.metadata["claims"] == {  # nosec B101 - pytest assertion
+            "failure_code": failure.failure_code,
+            "verification_available": False,
+        }
         assert "factuality" not in result.metadata  # nosec B101 - pytest assertion
     else:
         assert result.metadata["claims"] == [{"text": second}]  # nosec B101 - pytest assertion
         assert result.metadata["factuality"] == {"supported": 2}  # nosec B101 - pytest assertion
+
+
+@pytest.mark.asyncio
+async def test_numeric_retry_reports_no_claims_when_they_are_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A refused groundedness check must not look like a failed claim check."""
+    from unittest.mock import AsyncMock
+
+    grounded = types.SimpleNamespace(is_grounded=True, confidence=0.5)
+    check = AsyncMock(side_effect=[(grounded, {"answer": 1}), _REFUSED])
+    monkeypatch.setattr(up, "check_fast_groundedness", check)
+    first = [Document("first", _AURORA, {}, score=1.0)]
+    more = [Document("number", _NUMERIC, {}, score=0.8)]
+
+    result, _, _ = await _retry_for_number(monkeypatch, first, more, enable_fast_hallucination_check=True)
+
+    assert check.await_count == 2 and result.generated_answer == f"{_NUMERIC} Answer 2."  # nosec B101 - pytest assertion
+    assert not {"claims", "fast_groundedness"} & set(result.metadata)  # nosec B101 - pytest assertion
