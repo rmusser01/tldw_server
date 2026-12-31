@@ -560,8 +560,56 @@ async def test_numeric_retry_obeys_strip_selection(
     numeric = result.metadata["numeric_fidelity"]
     assert ("99" in numeric["missing"]) is not adopted  # nosec B101 - pytest assertion
     assert numeric.get("retry_docs_added", 0) == int(adopted)  # nosec B101 - pytest assertion
+    assert [d["id"] for d in result.metadata["why_these_sources"]["top_contexts"]] == ids  # nosec B101 - pytest assertion
     if enabled:
         assert result.metadata["knowledge_strips"]["resulting_docs"] == len(ids)  # nosec B101 - pytest assertion
         assert result.metadata["knowledge_strips"]["filtered_strips"] == len(ids)  # nosec B101 - pytest assertion
-        assert [d["id"] for d in result.metadata["why_these_sources"]["top_contexts"]] == ids  # nosec B101 - pytest assertion
         assert result.metadata["source_status"]["media_db"]["count"] == len(ids)  # nosec B101 - pytest assertion
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [True, False], ids=["strips", "documents"])
+async def test_numeric_retry_keeps_first_answer_when_new_sources_cannot_be_cited(
+    monkeypatch: pytest.MonkeyPatch, enabled: bool
+) -> None:
+    """An answer whose sources cannot be cited must not replace one with working citations."""
+    from unittest.mock import AsyncMock, Mock
+
+    retrievers = [
+        Mock(retrievers={DataSource.MEDIA_DB: object()}, retrieve=AsyncMock(return_value=[document]))
+        for document in (Document("first", _AURORA, {}, score=1.0), Document("number", _NUMERIC, {}, score=0.8))
+    ]
+    monkeypatch.setattr(up, "MultiDatabaseRetriever", Mock(side_effect=retrievers))
+    answers = [{"answer": f"{_NUMERIC} Answer {number}.", "provider": f"provider-{number}"} for number in (1, 2)]
+    monkeypatch.setattr(up, "AnswerGenerator", Mock(return_value=Mock(generate=AsyncMock(side_effect=answers))))
+    cite = up.CitationGenerator.generate_citations
+
+    async def cite_one_document(self: object, documents: list[Document], *args: object, **kwargs: object) -> object:
+        if len(documents) > 1:
+            raise ValueError("cannot cite")
+        return await cite(self, documents, *args, **kwargs)
+
+    monkeypatch.setattr(up.CitationGenerator, "generate_citations", cite_one_document)
+    result = await up.unified_rag_pipeline(
+        query="aurora lights",
+        sources=["media_db"],
+        media_db_path="media.db",
+        search_mode="fts",
+        enable_cache=False,
+        enable_reranking=False,
+        enable_generation=True,
+        enable_citations=True,
+        enable_chunk_citations=True,
+        enable_knowledge_strips=enabled,
+        strip_size_tokens=5,
+        strip_min_relevance=0.9,
+        enable_numeric_fidelity=True,
+        numeric_fidelity_behavior="retry",
+    )
+
+    ids = ["first_filtered" if enabled else "first"]
+    assert result.generated_answer == f"{_NUMERIC} Answer 1."  # nosec B101 - pytest assertion
+    assert result.metadata["provider"] == "provider-1"  # nosec B101 - pytest assertion
+    assert [doc["id"] for doc in result.documents] == ids  # nosec B101 - pytest assertion
+    assert [c["chunk_id"] for c in result.citations if c["type"] == "chunk"] == ids  # nosec B101 - pytest assertion
+    assert result.errors == ["Citation generation failed: cannot cite"]  # nosec B101 - pytest assertion

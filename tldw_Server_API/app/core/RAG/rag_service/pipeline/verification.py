@@ -181,25 +181,17 @@ def _adopt_second_answer(
         )
 
 
-async def _retry_numeric_strips(rcfg: RagRunConfig, state: PipelineState, additions: list[up.Document]) -> None:
-    """Publish replacement evidence only when the retry used a qualifying new source."""
-    candidates = {doc.id: doc for doc in state.numeric_strip_candidates}
-    for doc in additions:
-        candidates.setdefault(doc.id, doc)
-
+def _retry_state(rcfg: RagRunConfig, state: PipelineState, documents: list[up.Document]) -> PipelineState:
+    """Hold replacement evidence apart from the current answer until it is adopted."""
     retry = PipelineState(rcfg)
     retry.query = state.query
     retry.top_k = state.top_k
-    retry.result = up.UnifiedSearchResult(documents=list(candidates.values()), query=state.query)
-    await post_retrieval.select_knowledge_strips(rcfg, retry)
-    if not retry.result.metadata.get("knowledge_strips", {}).get("filtered_strips"):
-        state.result.errors.extend(retry.result.errors)
-        return
-    original_ids = {doc.id for doc in state.result.documents}
-    added = sum(doc.id not in original_ids for doc in retry.result.documents[:5])
-    if not added:
-        return
+    retry.result = up.UnifiedSearchResult(documents=documents, query=state.query)
+    return retry
 
+
+async def _replace_answer(rcfg: RagRunConfig, state: PipelineState, retry: PipelineState, added: int) -> None:
+    """Adopt a second answer from the retry's documents, but only once those are cited without errors."""
     reply = await _second_answer(rcfg, state, retry.result.documents)
     if reply is None:
         return
@@ -214,18 +206,34 @@ async def _retry_numeric_strips(rcfg: RagRunConfig, state: PipelineState, additi
     _adopt_second_answer(state, reply, retry.result.documents, added)
 
 
+async def _retry_numeric_strips(rcfg: RagRunConfig, state: PipelineState, additions: list[up.Document]) -> None:
+    """Publish replacement evidence only when the retry used a qualifying new source."""
+    candidates = {doc.id: doc for doc in state.numeric_strip_candidates}
+    for doc in additions:
+        candidates.setdefault(doc.id, doc)
+
+    retry = _retry_state(rcfg, state, list(candidates.values()))
+    await post_retrieval.select_knowledge_strips(rcfg, retry)
+    if not retry.result.metadata.get("knowledge_strips", {}).get("filtered_strips"):
+        state.result.errors.extend(retry.result.errors)
+        return
+    original_ids = {doc.id for doc in state.result.documents}
+    added = sum(doc.id not in original_ids for doc in retry.result.documents[:5])
+    if added:
+        await _replace_answer(rcfg, state, retry, added)
+
+
 async def _retry_numeric_documents(rcfg: RagRunConfig, state: PipelineState, additions: list[up.Document]) -> None:
-    """Merge the additions with the current documents and cite them when a second answer uses them."""
+    """Answer again from the current documents merged with the additions."""
     by_id: dict[str, up.Document] = {getattr(doc, "id", ""): doc for doc in (state.result.documents or [])}
     for doc in additions:
         current = by_id.get(getattr(doc, "id", ""))
         if current is None or float(getattr(doc, "score", 0.0)) > float(getattr(current, "score", 0.0)):
             by_id[getattr(doc, "id", "")] = doc
     documents = sorted(by_id.values(), key=lambda doc: getattr(doc, "score", 0.0), reverse=True)[: max(state.top_k, 10)]
-    reply = await _second_answer(rcfg, state, documents)
-    if reply is not None:
-        _adopt_second_answer(state, reply, documents, len(additions))
-        await post_retrieval.cite_selected_sources(rcfg, state)
+    retry = _retry_state(rcfg, state, documents)
+    post_retrieval._explain_sources(rcfg, retry)
+    await _replace_answer(rcfg, state, retry, len(additions))
 
 
 async def run_numeric_fidelity(rcfg: RagRunConfig, state: "PipelineState") -> None:
