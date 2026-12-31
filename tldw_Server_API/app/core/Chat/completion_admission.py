@@ -353,6 +353,29 @@ async def _existing_input_validation_request(
     return request_data.model_copy(deep=True, update={"messages": [*instructions, message]})
 
 
+async def _validate_chat_messages(state: ChatCompletionCall, *, post_injection: bool) -> None:
+    """Validate one version of the messages and report failures against the responsible phase."""
+    validation_start = time.time()
+    is_valid, error_message = await validate_request_payload(
+        state.validation_request_data,
+        max_messages=completion_settings.MAX_MESSAGES_PER_REQUEST,
+        max_images=completion_settings.MAX_IMAGES_PER_REQUEST,
+        max_text_length=completion_settings.MAX_TEXT_LENGTH,
+        enforce_image_max_bytes=state.enforce_image_size,
+        max_image_bytes=state.max_image_bytes,
+    )
+    state.metrics.metrics.validation_duration.record(time.time() - validation_start)
+
+    if not is_valid:
+        error_message = error_message or "Invalid request payload"
+        phase = "payload_post_injection" if post_injection else "payload"
+        state.metrics.track_validation_failure(phase, error_message)
+        logger.warning("Request validation failed ({}): {}", phase, error_message)
+        if any(term in error_message.lower() for term in ("too many", "too long", "too large")):
+            raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=error_message)
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error_message)
+
+
 async def validate_chat_completion_request(state: ChatCompletionCall, deps: Any) -> None:
     """Admission A1: derive the caller identity and validate the request payload, conversation, tools and limits."""
     state.native_history_selection = state.request_data.tldw_history_selection_v1 or state.request_data.tldw_history_server_existing_input_v1
@@ -369,24 +392,7 @@ async def validate_chat_completion_request(state: ChatCompletionCall, deps: Any)
 
     # Validate request payload using helper function before routing so auto model
     # selection sees the finalized request shape, including validated/injected tools.
-    validation_start = time.time()
-    is_valid, error_message = await validate_request_payload(
-        state.validation_request_data,
-        max_messages=completion_settings.MAX_MESSAGES_PER_REQUEST,
-        max_images=completion_settings.MAX_IMAGES_PER_REQUEST,
-        max_text_length=completion_settings.MAX_TEXT_LENGTH,
-        enforce_image_max_bytes=state.enforce_image_size,
-        max_image_bytes=state.max_image_bytes,
-    )
-    state.metrics.metrics.validation_duration.record(time.time() - validation_start)
-
-    if not is_valid:
-        error_message = error_message or "Invalid request payload"
-        state.metrics.track_validation_failure("payload", error_message)
-        logger.warning(f"Request validation failed: {error_message}")
-        if any(term in error_message.lower() for term in ("too many", "too long", "too large")):
-            raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=error_message)
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error_message)
+    await _validate_chat_messages(state, post_injection=False)
 
     try:
         if state.request_data.conversation_id:
@@ -629,7 +635,7 @@ async def admit_chat_completion_request(
                 )
             changed_index = await _apply_chat_slash_command(state)
             input_checked = True
-    await _revalidate_injected_request(state)
+    await _revalidate_injected_request(state, messages_changed=changed_index is not None)
     if state.media_analysis_id is not None:
         await prepare_saved_media_analysis(state)
         input_checked = False
@@ -662,9 +668,29 @@ def _reject_durable_slash_command(state: ChatCompletionCall) -> None:
 
 async def _apply_chat_slash_command(state: ChatCompletionCall) -> int | None:
     """Run an authorized command, returning the edited turn, or note a chat macro intent."""
+    messages_changed = False
     try:
         if command_router.commands_enabled() and state.request_data and state.request_data.messages:
-            last_user_idx, last_text = _latest_command_input(state)
+            # Locate the most recent user message text
+            last_user_idx = None
+            last_text = None
+            text_part = None
+            for idx in range(len(state.request_data.messages) - 1, -1, -1):
+                m = state.request_data.messages[idx]
+                if getattr(m, 'role', None) == 'user':
+                    if isinstance(m.content, str):
+                        last_text = m.content
+                        last_user_idx = idx
+                        break
+                    elif isinstance(m.content, list):
+                        for part in m.content:
+                            if getattr(part, 'type', None) == 'text' and isinstance(getattr(part, 'text', None), str):
+                                text_part = part
+                                last_text = part.text
+                                last_user_idx = idx
+                                break
+                        if last_user_idx is not None:
+                            break
             if last_user_idx is not None and isinstance(last_text, str):
                 parsed = command_router.parse_slash_command(last_text)
                 if parsed:
@@ -819,41 +845,23 @@ async def _apply_chat_slash_command(state: ChatCompletionCall) -> int | None:
                     except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as _ae:
                         logger.debug(f"Slash command audit log skipped: {_ae}")
 
-                    # Mutate request messages for injection (use moderated/sanitized text) when not blocked
-                    if not inj_mod.get('blocked'):
-                        if inj_mode == 'preface':
-                            # Prefix the user's message
-                            if isinstance(state.request_data.messages[last_user_idx].content, str):
-                                rest = (cmd_args or '').strip()
-                                new_user_text = (f"{moderated_content_text}\n\n{rest}" if rest else f"{moderated_content_text}")
-                                state.request_data.messages[last_user_idx].content = new_user_text
-                            else:
-                                parts = state.request_data.messages[last_user_idx].content
-                                for part in parts:
-                                    if getattr(part, 'type', None) == 'text':
-                                        rest = (cmd_args or '').strip()
-                                        part.text = (f"{moderated_content_text}\n\n{rest}" if rest else f"{moderated_content_text}")
-                                        break
-                        elif inj_mode == 'replace':
-                            # Replace the user's message entirely with the command result
-                            if isinstance(state.request_data.messages[last_user_idx].content, str):
-                                state.request_data.messages[last_user_idx].content = moderated_content_text
-                            else:
-                                parts = state.request_data.messages[last_user_idx].content
-                                for part in parts:
-                                    if getattr(part, 'type', None) == 'text':
-                                        part.text = moderated_content_text
-                                        break
+                    if not inj_mod["blocked"]:
+                        rest = (cmd_args or "").strip()
+                        if inj_mode == "preface":
+                            replacement = f"{moderated_content_text}\n\n{rest}" if rest else moderated_content_text
+                        elif inj_mode == "replace":
+                            replacement = moderated_content_text
                         else:
-                            # System injection and strip the command from user text
-                            if isinstance(state.request_data.messages[last_user_idx].content, str):
-                                state.request_data.messages[last_user_idx].content = (cmd_args or '').strip()
+                            replacement = rest
+
+                        if replacement != last_text:
+                            if text_part is None:
+                                state.request_data.messages[last_user_idx].content = replacement
                             else:
-                                parts = state.request_data.messages[last_user_idx].content
-                                for part in parts:
-                                    if getattr(part, 'type', None) == 'text':
-                                        part.text = (cmd_args or '').strip()
-                                        break
+                                text_part.text = replacement
+                            messages_changed = True
+
+                        if inj_mode not in ("preface", "replace"):
                             try:
                                 # Use model_construct to bypass schema validation for system-command injections;
                                 # the full payload is validated after mutation.
@@ -863,9 +871,10 @@ async def _apply_chat_slash_command(state: ChatCompletionCall) -> int | None:
                                     name="system-command",
                                 )
                                 state.request_data.messages.append(sys_msg)
+                                messages_changed = True
                             except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as inj_err:
                                 logger.debug(f"Failed to append system injection message: {inj_err}")
-                        return last_user_idx
+                        return last_user_idx if messages_changed else None
                 else:
                     candidate = command_router.extract_slash_candidate(last_text)
                     if candidate:
@@ -911,31 +920,13 @@ async def _apply_chat_slash_command(state: ChatCompletionCall) -> int | None:
         logger.debug(f"Slash command handling skipped due to error: {_cmd_err}")
     except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as _cmd_err:
         logger.debug(f"Slash command handling skipped due to error: {_cmd_err}")
-
     return None
 
 
-async def _revalidate_injected_request(state: ChatCompletionCall) -> None:
-    """Admission A3b: validate the request again after slash-command injection and bound its JSON size."""
-    # Recompute request payload after slash command injection and revalidate/rate-limit
-    validation_start = time.time()
-    is_valid, error_message = await validate_request_payload(
-        state.validation_request_data,
-        max_messages=completion_settings.MAX_MESSAGES_PER_REQUEST,
-        max_images=completion_settings.MAX_IMAGES_PER_REQUEST,
-        max_text_length=completion_settings.MAX_TEXT_LENGTH,
-        enforce_image_max_bytes=state.enforce_image_size,
-        max_image_bytes=state.max_image_bytes,
-    )
-    state.metrics.metrics.validation_duration.record(time.time() - validation_start)
-
-    if not is_valid:
-        error_message = error_message or "Invalid request payload"
-        state.metrics.track_validation_failure("payload_post_injection", error_message)
-        logger.warning(f"Request validation failed after slash command injection: {error_message}")
-        if any(term in error_message.lower() for term in ("too many", "too long", "too large")):
-            raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=error_message)
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error_message)
+async def _revalidate_injected_request(state: ChatCompletionCall, *, messages_changed: bool = True) -> None:
+    """Recheck edited messages and always measure the final request, including resolved tools."""
+    if messages_changed:
+        await _validate_chat_messages(state, post_injection=True)
 
     _measure_chat_request(state, record_size=True)
 
@@ -943,6 +934,7 @@ async def _revalidate_injected_request(state: ChatCompletionCall) -> None:
 def _measure_chat_request(state: ChatCompletionCall, *, record_size: bool = False) -> None:
     """Bound the full JSON envelope and estimate only the inference portion."""
     payload = state.validation_request_data.model_dump()
+    # ASCII escapes make the wire byte count equal to the character count.
     full_request_json = json.dumps(payload)
     if record_size:
         state.metrics.metrics.request_size_bytes.record(len(full_request_json.encode()))
@@ -959,13 +951,14 @@ def _measure_chat_request(state: ChatCompletionCall, *, record_size: bool = Fals
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid request.") from None
 
     # Rate, queue and billing estimates use only what can reach inference.
-    state.request_json = json.dumps({
-        key: value for key, value in payload.items() if value is None or key not in _PERSISTENCE_ONLY_FIELDS
-    })
-    try:
-        state._estimated_request_tokens = (
-            estimate_tokens_from_json(state.request_json) if state.request_json else 1000
+    inference_json = full_request_json
+    if any(payload.get(key) is not None for key in _PERSISTENCE_ONLY_FIELDS):
+        inference_json = json.dumps(
+            {key: value for key, value in payload.items() if value is None or key not in _PERSISTENCE_ONLY_FIELDS}
         )
+    state.request_json = inference_json
+    try:
+        state._estimated_request_tokens = estimate_tokens_from_json(inference_json) if inference_json else 1000
     except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
         state._estimated_request_tokens = 1000
 

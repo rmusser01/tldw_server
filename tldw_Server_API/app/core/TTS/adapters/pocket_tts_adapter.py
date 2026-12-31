@@ -7,6 +7,7 @@ import importlib
 import sys
 import tempfile
 from collections.abc import AsyncGenerator
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, Optional
 
@@ -304,10 +305,9 @@ class PocketTTSOnnxAdapter(TTSAdapter):
         voice_bytes = self._extract_voice_reference(request.voice_reference)
         voice_bytes = await self._prepare_voice_reference(voice_bytes, extras)
 
-        voice_path = self._write_temp_audio(voice_bytes)
         try:
             if request.stream:
-                audio_stream = self._stream_audio(engine, request, voice_path, extras)
+                audio_stream = self._stream_audio(engine, request, voice_bytes, extras)
                 return TTSResponse(
                     audio_stream=audio_stream,
                     format=request.format,
@@ -319,7 +319,9 @@ class PocketTTSOnnxAdapter(TTSAdapter):
                     model=request.model or "pocket-tts-onnx",
                 )
 
-            async with hold_tts_engine(self._engine_lock) as run:
+            cleanup = ExitStack()
+            async with hold_tts_engine(self._engine_lock, close=cleanup.close) as run:
+                voice_path = await run(self._write_temp_audio, voice_bytes, cleanup)
                 audio = await run(
                     engine.generate,
                     request.text,
@@ -347,6 +349,8 @@ class PocketTTSOnnxAdapter(TTSAdapter):
                 provider=self.PROVIDER_KEY,
                 model=request.model or "pocket-tts-onnx",
             )
+        except TTSInvalidVoiceReferenceError:
+            raise
         except Exception as exc:
             logger.error(
                 "PocketTTS generation failed; exception_type={}",
@@ -357,8 +361,6 @@ class PocketTTSOnnxAdapter(TTSAdapter):
                 provider=self.PROVIDER_KEY,
                 details={"error": str(exc)},
             ) from exc
-        finally:
-            Path(voice_path).unlink(missing_ok=True)
 
     async def _cleanup_resources(self) -> None:
         self._engine = None
@@ -449,13 +451,15 @@ class PocketTTSOnnxAdapter(TTSAdapter):
             )
         return prepared
 
-    def _write_temp_audio(self, audio_bytes: bytes) -> str:
+    def _write_temp_audio(self, audio_bytes: bytes, cleanup: ExitStack) -> str:
+        """Register removal with the engine owner before writing the prompt."""
         try:
             with tempfile.NamedTemporaryFile(
                 suffix=".wav",
                 delete=False,
                 prefix="pocket_tts_voice_",
             ) as tmp:
+                cleanup.callback(Path(tmp.name).unlink, missing_ok=True)
                 tmp.write(audio_bytes)
                 return tmp.name
         except Exception as exc:
@@ -478,7 +482,7 @@ class PocketTTSOnnxAdapter(TTSAdapter):
         self,
         engine: Any,
         request: TTSRequest,
-        voice_path: str,
+        voice_bytes: bytes,
         extras: dict[str, Any],
     ) -> AsyncGenerator[bytes, None]:
         writer = StreamingAudioWriter(
@@ -511,8 +515,13 @@ class PocketTTSOnnxAdapter(TTSAdapter):
         async def stream() -> AsyncGenerator[bytes, None]:
             sentinel = object()
             try:
-                async with hold_tts_engine(self._engine_lock) as run:
-                    generator = engine.stream(
+                # The response can outlive generate(). Create the file on first
+                # consumption and close the iterator before removing its reference.
+                cleanup = ExitStack()
+
+                def start_stream():
+                    voice_path = self._write_temp_audio(voice_bytes, cleanup)
+                    chunks = engine.stream(
                         request.text,
                         voice_path,
                         max_frames=max_frames,
@@ -520,6 +529,13 @@ class PocketTTSOnnxAdapter(TTSAdapter):
                         target_buffer_sec=target_buffer_sec,
                         max_chunk_frames=max_chunk_frames,
                     )
+                    close = getattr(chunks, "close", None)
+                    if callable(close):
+                        cleanup.callback(close)
+                    return chunks
+
+                async with hold_tts_engine(self._engine_lock, close=cleanup.close) as run:
+                    generator = await run(start_stream)
                     while True:
                         chunk = await run(next, generator, sentinel)
                         if chunk is sentinel:
@@ -542,7 +558,6 @@ class PocketTTSOnnxAdapter(TTSAdapter):
                 ) from exc
             finally:
                 writer.close()
-                Path(voice_path).unlink(missing_ok=True)
 
         return stream()
 
