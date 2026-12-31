@@ -367,16 +367,17 @@ async def test_stop_registered_workers_sets_events_and_waits_concurrently() -> N
 
     app = FastAPI()
 
+    both_stopping = asyncio.Barrier(2)
+
     async def _delayed_shutdown(stop_event: asyncio.Event) -> None:
         await stop_event.wait()
-        await asyncio.sleep(0.12)
+        await both_stopping.wait()  # Stopping the workers one by one would never get past this.
 
     stop_a = asyncio.Event()
     stop_b = asyncio.Event()
     task_a = asyncio.create_task(_delayed_shutdown(stop_a), name="worker-a-task")
     task_b = asyncio.create_task(_delayed_shutdown(stop_b), name="worker-b-task")
 
-    started = asyncio.get_running_loop().time()
     await stop_registered_workers(
         app,
         [
@@ -384,23 +385,22 @@ async def test_stop_registered_workers_sets_events_and_waits_concurrently() -> N
                 name="worker_a",
                 task=task_a,
                 stop_event=stop_a,
-                timeout_sec=1.0,
+                timeout_sec=5.0,
             ),
             ManagedWorker(
                 name="worker_b",
                 task=task_b,
                 stop_event=stop_b,
-                timeout_sec=1.0,
+                timeout_sec=5.0,
             ),
         ],
         stopped_names_attr="_tldw_stopped_worker_names",
         log_label="test worker",
     )
-    elapsed = asyncio.get_running_loop().time() - started
 
     assert stop_a.is_set() is True
     assert stop_b.is_set() is True
-    assert elapsed < 0.2
+    assert not task_a.cancelled() and not task_b.cancelled()
     assert app.state._tldw_stopped_worker_names == ["worker_a", "worker_b"]
 
 
