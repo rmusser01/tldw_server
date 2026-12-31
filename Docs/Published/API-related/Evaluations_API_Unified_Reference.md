@@ -278,8 +278,22 @@ Not available on the unified router. Poll `GET /api/v1/evaluations/runs/{run_id}
 ## Specialized Evaluation Endpoints
 
 ### RAG Pipeline Presets
+
+Preset names belong to the authenticated user. Two users can each save a
+`Default` preset. Saving the same name again updates only that user's
+configuration and retains the creation time. Listing, reading, and deleting
+presets use the same owner scope.
+
+On upgrade, existing configurations, timestamps, and stored owner IDs stay
+intact. A legacy numeric JWT owner such as `user_17` shares the namespace of
+`17`. Other IDs such as `team` and `user_team` remain distinct. Legacy presets
+with a null or empty owner stay outside every user's API results. Only
+ownerless database calls access those presets. If a manually combined store
+already contains the same name under both numeric aliases, the upgrade
+fails without choosing a winner. Resolve the duplicate before retrying.
+
 `POST /api/v1/evaluations/rag/pipeline/presets`
-Create a named RAG pipeline preset.
+Create or update a named RAG pipeline preset.
 
 Request:
 ```json
@@ -287,7 +301,7 @@ Request:
 ```
 
 Responses:
-- `201` PipelinePresetResponse `{ "name": "...", "config": {..}, "created_at": 123, "updated_at": 123 }`
+- `200` PipelinePresetResponse `{ "name": "...", "config": {..}, "created_at": 123, "updated_at": 123 }`
 
 `GET /api/v1/evaluations/rag/pipeline/presets`
 List presets. Response `{ "items": [ {"name": "...", "config": {...}} ], "total": 1 }`
@@ -310,6 +324,11 @@ For vector and hybrid retrieval, an arm can specify a positive integer `dimensio
 With `reuse_existing` enabled, each arm can reuse a collection from the same owner when the selected media content, available source revisions, chunking and embedding settings match. Selection order does not matter. Unverified legacy collections rebuild. If inputs change during a partial run or its saved scores lack input evidence, start a fresh execution with a new idempotency key. A retry cannot combine measurements from different snapshots.
 
 The SQLite-to-PostgreSQL evaluations migration copies each score run with its input identity. Using `--skip-table` for `embedding_abtests`, `embedding_abtest_score_runs` or `embedding_abtest_score_inputs` keeps the entire destination A/B test family intact. Replacing a parent would otherwise delete its dependent scores or receipts. Other evaluation tables still migrate.
+
+Both limits in `config.limits` are optional. Deployment quotas still apply to the full submitted definition.
+
+- `max_docs` selects the first N entries in `media_ids` before reading any content. Missing and blank documents consume their positions. Collection reuse, document counts and hybrid filtering use the remaining IDs. A bounded run fails if no usable document remains. In test mode only, omitting IDs can supply up to N synthetic documents from query text.
+- `timeout_s` sets one elapsed-time budget per execution attempt, covering validation, reads, embedding, retrieval, reranking and significance. Expiry marks the test `failed` without a job retry. In-flight asynchronous model calls receive cancellation. Synchronous work can finish its current operation before detecting expiry. An expired build discards its unpublished vectors and keeps earlier complete arms available. Completion-only cleanup runs after successful scoring.
 
 `POST /api/v1/evaluations/embeddings/abtest/{test_id}/run`
 Start execution. Response `{ "test_id": "...", "status": "running", "progress": { } }`.
