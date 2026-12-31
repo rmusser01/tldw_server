@@ -180,6 +180,7 @@ _RAG_NEW_UNIT = [
 _RAG_NEW_INTEGRATION = [
     "test_rag_ablate_api",
     "test_rag_batch_checkpoint_api",
+    "test_rag_batch_ownership",
     "test_rag_batch_resume_api",
     "test_rag_convenience_endpoint_credentials",
     "test_rag_doc_researcher_api",
