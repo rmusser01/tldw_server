@@ -549,7 +549,7 @@ async def test_numeric_retry_obeys_strip_selection(
 
     retrievers[1].retrieve.assert_awaited()
     first = _numbered(_AURORA)
-    assert contexts == ([first, f"{_AURORA}\n\n{retained}"] if retained else [first])  # nosec B101 - pytest assertion
+    assert contexts == ([first, _numbered(_AURORA, retained)] if retained else [first])  # nosec B101 - pytest assertion
     if enabled:
         adopted = bool(retained) and not empty_reply
         ids = ["first_filtered", "number_filtered"] if adopted else ["first_filtered"]

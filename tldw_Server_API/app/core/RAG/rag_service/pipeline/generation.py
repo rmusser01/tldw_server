@@ -507,6 +507,17 @@ def _numbered_context(documents: list[Any]) -> list[tuple[int, Any]]:
     return sorted(ranked, key=lambda pair: (pair[1].metadata["start_char"], pair[1].metadata["end_char"]))
 
 
+def numbered_passages(documents: list[Any]) -> str:
+    """Write passages with the numbers and page locations the answer has to cite."""
+    from ..response_writer import format_page_content, format_page_location
+
+    return "\n\n".join(
+        f"[{index}] {format_page_location(getattr(doc, 'metadata', {}) or {})}\n"
+        f"{format_page_content(getattr(doc, 'content', str(doc)), getattr(doc, 'metadata', {}) or {})}"
+        for index, doc in _numbered_context(documents)
+    )
+
+
 async def run_generation(rcfg: RagRunConfig, state: "PipelineState") -> None:
     """Answer generation under the rag.generation span, or the gated path."""
     if state.effective_enable_generation and not state.gated_generation:
@@ -600,13 +611,7 @@ async def run_generation(rcfg: RagRunConfig, state: "PipelineState") -> None:
                     if isinstance(_writer_policy, dict):
                         state.result.metadata["structured_writer"]["depth_policy"] = _writer_policy
                 else:
-                    from ..response_writer import format_page_content, format_page_location
-
-                    state.context = "\n\n".join(
-                        f"[{index}] {format_page_location(getattr(doc, 'metadata', {}) or {})}\n"
-                        f"{format_page_content(getattr(doc, 'content', str(doc)), getattr(doc, 'metadata', {}) or {})}"
-                        for index, doc in _numbered_context(state.context_docs)
-                    )
+                    state.context = numbered_passages(state.context_docs)
 
                 if rcfg.generation.enable_multi_turn_synthesis:
                     await synthesize_multi_turn(rcfg, state)

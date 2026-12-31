@@ -6,6 +6,7 @@ import time
 from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
 
 from . import post_retrieval
+from .generation import numbered_passages
 from .run_config import RagRunConfig
 from .run_state import PipelineState
 
@@ -141,7 +142,7 @@ async def _retry_numeric_strips(rcfg: RagRunConfig, state: PipelineState, additi
         provider=rcfg.generation.generation_provider,
         credential_runtime=rcfg.runtime.credential_runtime,
     )
-    context = "\n\n".join(doc.content for doc in context_docs)
+    context = numbered_passages(context_docs)
     response = await generator.generate(
         query=state.query,
         context=context,
@@ -287,12 +288,7 @@ async def run_numeric_fidelity(rcfg: RagRunConfig, state: "PipelineState") -> No
                                                     provider=rcfg.generation.generation_provider,
                                                     credential_runtime=rcfg.runtime.credential_runtime,
                                                 )
-                                                state.context = "\n\n".join(
-                                                    [
-                                                        getattr(d, "content", str(d))
-                                                        for d in (state.result.documents[:5] if state.result.documents else [])
-                                                    ]
-                                                )
+                                                state.context = numbered_passages(state.result.documents[:5])
                                                 regen = await state.generator.generate(
                                                     query=state.query,
                                                     context=state.context,

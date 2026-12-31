@@ -33,6 +33,7 @@ Implement the approved priority sequence from TASK-15504 for retained originals,
 User explicitly approved implementation and end-to-end verification on2026-11-15. Baseline a1ec6cc5d1. This task owns design, implementation plan, integration and UAT; child units own product changes. Preserve unrelated original-checkout work.
 Managed worktree /Users/macbook-dev/.codex/worktrees/political-pdf-vip-fixes/tldw_server2 on codex/political-pdf-vip-fixes. Three parallel implementation units own provenance, scoped RAG and chapter Jobs; coordinator owns cited-page review/export. Plan and NN/g severity ledger created. ADR assessment: no new ADR; extend existing owners under ADR-003,007,065.
 Final verification: integrated frontend TypeScript exit0; all29 changed production Python files Bandit0; focused regressions and independent reviews pass. Full repository suite, vector retrieval, participant usability study and full accessibility conformance not run. Final report records quality failures and all limits. Completed task plan removed per repository policy; durable design/retest evidence retained.
+2026-12-31, merge with dev (c4ec8cc8a31): the number check's second answer now gets numbered passages with page locations like the first one, on both retry paths. A knowledge strip is cited with its own page instead of the first page of its passage, and without a page when a passage has several pages and the strip cannot be placed. Duplicate key in the golden file and an unneeded size exception removed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
