@@ -58,6 +58,7 @@ from tldw_Server_API.app.core.exceptions import (
 from tldw_Server_API.app.core.http_client import RetryPolicy as _RetryPolicy
 from tldw_Server_API.app.core.Logging.log_context import ensure_request_id, ensure_traceparent, get_ps_logger
 from tldw_Server_API.app.core.testing import env_flag_enabled
+from tldw_Server_API.app.core.External_Sources.onedrive import InvalidOneDriveCursor, OneDrivePaginationUnavailable
 import tldw_Server_API.app.core.External_Sources as _External_Sources
 import tldw_Server_API.app.core.External_Sources.connectors_service as _connectors_service
 import tldw_Server_API.app.core.External_Sources.policy as _policy
@@ -696,7 +697,10 @@ async def browse_provider_sources(
         if provider == "drive":
             items, next_cursor = await conn.list_files(account_payload, parent_remote_id or "root", page_size=page_size, cursor=cursor)
         elif provider == "onedrive":
-            items, next_cursor = await conn.list_files(account_payload, parent_remote_id or "root", page_size=page_size, cursor=cursor)
+            account_payload.update(id=account_id, user_id=user_id)
+            items, next_cursor = await conn.list_files(
+                account_payload, parent_remote_id or "root", page_size=page_size, cursor=cursor
+            )
         elif provider == "notion":
             # Notion: treat parent_remote_id as workspace hint; we search globally for now
             items, next_cursor = await conn.list_sources(account_payload, parent_remote_id=parent_remote_id, page_size=page_size, cursor=cursor)
@@ -704,6 +708,10 @@ async def browse_provider_sources(
             items, next_cursor = await conn.list_collections(account_payload, cursor=cursor, page_size=page_size)
         else:
             items, next_cursor = [], None
+    except InvalidOneDriveCursor as exc:
+        raise HTTPException(status_code=400, detail="Invalid OneDrive cursor") from exc
+    except OneDrivePaginationUnavailable as exc:
+        raise HTTPException(status_code=503, detail="OneDrive pagination unavailable") from exc
     except Exception as e:
         logger.error("Connector browse failed")
         raise HTTPException(status_code=502, detail="Browse failed") from e
@@ -760,16 +768,20 @@ async def add_source(
     if not ok:
         raise HTTPException(status_code=HTTP_403_FORBIDDEN, detail=why or "Source denied by org policy")
 
-    row = await _connectors_service.create_source(
-        db,
-        account_id=account_id,
-        provider=provider,
-        remote_id=remote_id,
-        type_=type_,
-        path=path,
-        options=options,
-        enabled=True,
-    )
+    try:
+        row = await _connectors_service.create_source(
+            db,
+            account_id=account_id,
+            user_id=user_id,
+            provider=provider,
+            remote_id=remote_id,
+            type_=type_,
+            path=path,
+            options=options,
+            enabled=True,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=404, detail="Account not found") from exc
     if provider in {"onedrive", "drive"}:
         try:
             tokens = await _connectors_service.get_account_tokens(db, user_id, account_id)

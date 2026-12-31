@@ -55,7 +55,8 @@ def test_actual_reference_visibility_and_transferred_hidden_media(pg_source_db, 
         )
     with scoped_context(user_id=42, is_admin=False):
         assert db.execute_query("SELECT id FROM Media WHERE id = ?", (media,)).fetchone() is None
-        assert db.execute_query("SELECT id FROM Claims WHERE id = ?", (claim,)).fetchone()
+        # Claims follow their Media, so the proof must find a reference this user cannot read (TASK-17965).
+        assert db.execute_query("SELECT id FROM Claims WHERE id = ?", (claim,)).fetchone() is None
         if reference == "membership":
             assert db.execute_query(
                 "SELECT claim_id FROM claim_cluster_membership WHERE cluster_id = ?", (cluster["id"],)
@@ -74,6 +75,26 @@ def test_cleanup_fails_closed_if_deployed_policy_can_hide_references(pg_source_d
     seed(db)
     db.execute_query("ALTER TABLE " + table + " ENABLE ROW LEVEL SECURITY", commit=True)
     db.execute_query("ALTER TABLE " + table + " FORCE ROW LEVEL SECURITY", commit=True)
+    if table == "Claims":  # its own parent-visibility policy is known; anything else is drift
+        db.execute_query("DROP POLICY content_access ON Claims", commit=True)
+    with pytest.raises(importlib.import_module(TYPES).ClusterRebuildStorageError) as caught:
+        cleanup(db)
+    assert caught.value.code == "claims_cluster_corruption"
+
+
+@pytest.mark.parametrize(
+    "drift",
+    [
+        "ALTER POLICY content_access ON Claims TO pg_monitor",
+        "CREATE POLICY extra ON Claims AS RESTRICTIVE USING (false)",
+        "ALTER POLICY media_visibility_access ON Media USING (deleted = false)",
+        "ALTER POLICY content_access ON Claims USING (id IN (VALUES (1), (2)))",
+    ],
+)
+def test_cleanup_refuses_policies_an_admin_scope_cannot_see_through(pg_source_db, drift):
+    db = pg_source_db
+    seed(db)
+    db.execute_query(drift, commit=True)
     with pytest.raises(importlib.import_module(TYPES).ClusterRebuildStorageError) as caught:
         cleanup(db)
     assert caught.value.code == "claims_cluster_corruption"
@@ -275,7 +296,8 @@ def test_late_add_waits_on_destination_and_cannot_assign_deleted_cluster(pg_sour
             with pytest.raises(importlib.import_module(TYPES).ClusterRebuildStorageError) as caught:
                 future.result(timeout=5)
             assert caught.value.code == "claims_cluster_source_changed"
-        assert db.execute_query("SELECT claim_cluster_id FROM Claims WHERE id = ?", (claim,)).fetchone()[0] is None
+        with scoped_context(user_id=42, is_admin=False):
+            assert db.execute_query("SELECT claim_cluster_id FROM Claims WHERE id = ?", (claim,)).fetchone()[0] is None
         assert not db.execute_query("SELECT * FROM claim_cluster_membership").fetchall()
     finally:
         other.close_connection()
@@ -313,7 +335,8 @@ def test_reparenting_during_proof_never_locks_now_foreign_claim(pg_source_db, mo
     def race(conn, query, params=None):
         nonlocal changed
         if "FROM Claims" in query and "FOR UPDATE" in query and not changed:
-            with scoped_context(user_id=43, is_admin=False):
+            # Only an administrator can still move another owner's claim (TASK-17965).
+            with scoped_context(user_id=43, is_admin=True):
                 other.execute_query("UPDATE Claims SET media_id = ? WHERE id = ?", (foreign_media, claim), commit=True)
             changed = True
         return fetch(conn, query, params)
