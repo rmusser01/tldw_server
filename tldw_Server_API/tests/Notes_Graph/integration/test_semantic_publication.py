@@ -4285,7 +4285,7 @@ def test_postgres_activation_and_note_mutation_are_serialized_without_lost_dirti
 
         def mutation_transaction() -> None:
             try:
-                with db.transaction():
+                with db._keyword_publication():
                     assert db.note_store.update_note(
                         NOTE_ID,
                         {"content": "Body revised"},
@@ -4347,7 +4347,7 @@ def test_postgres_activation_and_note_mutation_are_serialized_without_lost_dirti
         second.start()
         assert second_started.wait(timeout=10)
         time.sleep(0.2)
-        assert second.is_alive(), "the second transaction did not wait on the Note lock"
+        assert second.is_alive(), "the second transaction did not wait for the first"
         release.set()
         for thread in threads:
             thread.join(timeout=10)
