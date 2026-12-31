@@ -423,7 +423,11 @@ async def test_current_product_schema_reopens_with_additive_receipts(runtime, si
     enqueue(jm, source)
     await process(jm, acquire(jm), source)
     db_path = DatabasePaths.get_chacha_db_path(1) if sink == "notes" else DatabasePaths.get_media_db_path(1)
-    version_query = "SELECT * FROM db_schema_version" if sink == "notes" else "SELECT * FROM schema_version"
+    # The repair marker tracks SQLite DDL, not a product migration.
+    version_query = (
+        "SELECT * FROM db_schema_version WHERE schema_name != 'chacha_sqlite_repairs_v1' ORDER BY schema_name"
+        if sink == "notes" else "SELECT * FROM schema_version"
+    )
     with sqlite3.connect(db_path) as conn:
         version = conn.execute(version_query).fetchall()
         conn.execute("DROP TABLE ingestion_sink_receipts")
@@ -432,6 +436,11 @@ async def test_current_product_schema_reopens_with_additive_receipts(runtime, si
     assert IngestionSinkReceipts(product, sink, source).identities() == []
     with sqlite3.connect(db_path) as conn:
         assert conn.execute(version_query).fetchall() == version
+        if sink == "notes":
+            marker = conn.execute(
+                "SELECT version FROM db_schema_version WHERE schema_name = 'chacha_sqlite_repairs_v1'"
+            ).fetchone()
+            assert marker == conn.execute("PRAGMA schema_version").fetchone()
         assert not conn.execute("PRAGMA foreign_key_check").fetchall()
     async with catalog.transaction() as db:
         (item,) = await list_source_items(db, source_id=source)
@@ -550,3 +559,67 @@ async def test_postgres_ingestion_sink_receipts_bootstrap_rls_and_crud(pg_restri
     finally:
         owner_db.close_connection()
         other_db.close_connection()
+
+
+async def test_rescan_reads_one_history_and_keeps_absent_and_degraded_bindings(runtime, monkeypatch):
+    """Exercise a no-op rescan and mixed changes on the real catalog and notes sink."""
+    from tldw_Server_API.app.core.Ingestion_Sources import service
+
+    path, catalog, jm = runtime
+    other = path.with_name("other.md")
+    other.write_text("# Other")
+    source = await make_source(catalog, path, "notes")
+
+    async def sync():
+        enqueue(jm, source)
+        job = acquire(jm)
+        await process(jm, job, source)
+        return jm.get_job(job["id"])["result"]
+
+    assert (await sync())["created"] == 2
+    reads = []
+    events = []
+    deserialize = service._deserialize_source_item_row
+    record = worker.record_ingestion_item_event
+
+    def decode(row):
+        reads.append(row["normalized_relative_path"])
+        return deserialize(row)
+
+    async def track_event(db, **kwargs):
+        events.append((kwargs["item_path"], kwargs["event_type"]))
+        return await record(db, **kwargs)
+
+    monkeypatch.setattr(worker, "record_ingestion_item_event", track_event)
+    with monkeypatch.context() as watch:
+        watch.setattr(service, "_deserialize_source_item_row", decode)
+        unchanged = await sync()
+    assert reads == ["note.md", "other.md"]
+    assert unchanged["unchanged"] == 2 and unchanged["processed"] == 0
+    assert not events
+
+    other.unlink()
+    assert (await sync())["deleted"] == 1
+    async with catalog.transaction() as db:
+        first, absent = await list_source_items(db, source_id=source)
+    assert not absent["present_in_source"]
+    other.write_text("# Other")
+    scan = worker._load_current_source_snapshot
+
+    async def partial_scan(**kwargs):
+        items, failures = await scan(**kwargs)
+        items.pop(path.name)
+        failures[path.name] = {"error": "extraction failed"}
+        return items, failures
+
+    monkeypatch.setattr(worker, "_load_current_source_snapshot", partial_scan)
+    events.clear()
+    mixed = await sync()
+    assert (mixed["created"], mixed["deleted"], mixed["degraded_items"]) == (1, 0, 1)
+    assert events == [("other.md", "created"), ("note.md", "ingestion_failed")]
+    async with catalog.transaction() as db:
+        degraded, recovered = await list_source_items(db, source_id=source)
+    assert degraded["sync_status"] == "degraded_ingestion_error"
+    assert degraded["binding"] == first["binding"]
+    assert degraded["content_hash"] == first["content_hash"]
+    assert recovered["present_in_source"] and recovered["binding"]["note_id"]

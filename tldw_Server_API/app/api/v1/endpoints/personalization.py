@@ -115,7 +115,7 @@ def personalization_opt_in(
 
 
 @router.post("/purge", response_model=PurgeResponse, tags=["personalization"], status_code=status.HTTP_200_OK)
-async def personalization_purge(
+def personalization_purge(
     db: PersonalizationDB = Depends(get_personalization_db_for_user),
     log: UsageEventLogger = Depends(get_usage_event_logger),
 ) -> PurgeResponse:
@@ -124,7 +124,16 @@ async def personalization_purge(
         raise HTTPException(status_code=404, detail="Personalization disabled")
     logger.info("Personalization purge called")
     try:
+        from tldw_Server_API.app.core.Personalization.companion_lifecycle import purge_companion_scope
+
+        reflection_purge = purge_companion_scope(user_id=log.user_id, scope="reflections", personalization_db=db)
         counts = db.purge_user(log.user_id)
+        purged_reflections = int(reflection_purge.get("deleted_counts", {}).get("reflections", 0) or 0)
+        purged_notifications = int(reflection_purge.get("deleted_counts", {}).get("notifications", 0) or 0)
+        if purged_reflections:
+            counts["companion_activity_events"] = int(counts.get("companion_activity_events", 0) or 0) + purged_reflections
+        if purged_notifications:
+            counts["companion_reflection_notifications"] = purged_notifications
         return PurgeResponse(
             status="ok",
             deleted_counts=counts,

@@ -420,7 +420,8 @@ def test_video_review_job_fences_stale_or_cancelled_work(
             lease_seconds=60, worker_id="test-video-review",
         )
         assert job["id"] == submitted.json()["job_id"]
-        review_lookup = persona_db.get_persona_visual_pack_current_review
+        store = persona_db.persona_state_store
+        review_lookup = store.get_persona_visual_pack_current_review
         error = "review_conflict"
         if interruption == "stale_revision":
             persona_db.update_persona_visual_pack_manifest(
@@ -438,7 +439,7 @@ def test_video_review_job_fences_stale_or_cancelled_work(
                 )
                 return review_lookup(**kwargs)
 
-            monkeypatch.setattr(persona_db, "get_persona_visual_pack_current_review", review_newer_revision)
+            monkeypatch.setattr(store, "get_persona_visual_pack_current_review", review_newer_revision)
         else:
             create_review = persona_db.create_persona_visual_pack_review
 
@@ -2517,7 +2518,7 @@ def test_import_commit_status_is_scoped(persona_db: CharactersRAGDB, tmp_path: P
                 "status": "completed",
                 "stage": "completed",
                 "pack_id": imported_pack["id"],
-                "progress": {"asset_count": 1},
+                "progress": {"asset_count": 1, "_import_receipt": {"id_maps": {"assets": {"old": "new"}}}},
             },
             owner_user_id="1",
         )
