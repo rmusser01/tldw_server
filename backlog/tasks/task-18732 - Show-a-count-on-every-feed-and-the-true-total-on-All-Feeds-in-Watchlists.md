@@ -31,6 +31,7 @@ Backend: get_item_smart_counts groups by source and returns by_source beside the
 UI: the feed list reads the same counts without the selected feed. With no feed selected both are one cached query. Badges are left out when an older server omits by_source.
 Verification: 118 Watchlists backend tests pass on SQLite; the per-feed check also passes on PostgreSQL 18. 1467 Watchlists UI tests pass; 20 fail the same way without this change (ItemsTab.chat-handoff 2, watchlists-translations-contract 18). Live on /watchlists with 52, 1 and 0 updates: All Feeds stays 53 for each selection; group, search and delete also checked.
 Not done: openapi.fingerprint.json is not regenerated, because the local environment does not reproduce the committed value even without this change. paths.d.ts needs no change.
+Independent review: requirement met; five findings fixed. Counts now match search text literally like the list (_ and % were wildcards), failed count requests are logged and show no number instead of 0, refresh restarts the feed counts when a feed is selected, badges stay in place while a filter changes, and a long error label can no longer reach the count. Rechecked on SQLite, PostgreSQL 18 and live on /watchlists.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
@@ -45,6 +46,6 @@ Every feed in the Watchlists feed list shows its own number of updates, and All 
 - [x] #2 Tests or verification recorded
 - [x] #3 Documentation updated when relevant
 - [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->

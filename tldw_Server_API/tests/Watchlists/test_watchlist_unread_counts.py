@@ -140,6 +140,12 @@ def check_each_feed_has_its_own_count(feed):
     for source_id, count in counts["by_source"].items():
         assert feed.db.list_items(watchlist_id=feed.lists[0], source_id=source_id)[1] == count  # nosec B101 - pytest assertion
 
+    # Searches match text literally, as the list does: "_" and "%" are not wildcards.
+    for search, matches in (("st_ry", {}), ("%", {}), ("story", {first.id: 1, feed.source.id: 1})):
+        found = feed.db.get_item_smart_counts(watchlist_id=feed.lists[0], search=search)
+        assert found["by_source"] == matches  # nosec B101 - pytest assertion
+        assert found["all"] == feed.db.list_items(watchlist_id=feed.lists[0], search=search)[1]  # nosec B101 - pytest assertion
+
 
 CHECKS = [
     check_repeats,

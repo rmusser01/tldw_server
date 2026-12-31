@@ -731,7 +731,15 @@ export const ItemsTab: React.FC = () => {
   // With none selected this is the same query as above, so it costs no extra request.
   const feedCountParams = { ...countParams, source_id: undefined, group_id: selectedGroupId ?? undefined }
   const feedCountsQuery = useWatchlistsQuery("items-counts", feedCountParams, ({ signal }) => loadCounts(feedCountParams, signal), {
-    refetchInterval: ITEMS_POLL_INTERVAL_MS
+    refetchInterval: ITEMS_POLL_INTERVAL_MS,
+    // Keep the numbers in place while a filter changes, but never another account's or Watchlist's.
+    placeholderData: (previous, previousQuery) => {
+      const [, generation, , params] = previousQuery?.queryKey ?? []
+      return generation === accountGeneration &&
+        (params as typeof countParams).watchlist_id === countParams.watchlist_id
+        ? previous
+        : undefined
+    }
   })
   // Backend /items/smart-counts already excludes filtered and repeated duplicate rows from unread/todayUnread.
   const smartCounts = smartCountsQuery.data ?? EMPTY_SMART_COUNTS
@@ -996,9 +1004,9 @@ export const ItemsTab: React.FC = () => {
       if (isError && data) message.error(t("watchlists:items.fetchError", "Failed to load updates"))
     })
     if (smartCountsStale) void reloadSmartCounts()
-    // Joins the request above when no feed is selected, since both are then one query.
-    if (feedCountsStale) void reloadFeedCounts({ cancelRefetch: false })
-  }, [feedCountsStale, reloadFeedCounts, reloadItems, reloadSmartCounts, reloadSources, smartCountsStale, t])
+    // With no feed selected both are one query, so join the request above instead of restarting it.
+    if (feedCountsStale) void reloadFeedCounts({ cancelRefetch: selectedSourceId != null })
+  }, [feedCountsStale, reloadFeedCounts, reloadItems, reloadSmartCounts, reloadSources, selectedSourceId, smartCountsStale, t])
 
   useEffect(() => {
     if (!sourcesQuery.error) return
@@ -1021,6 +1029,10 @@ export const ItemsTab: React.FC = () => {
   useEffect(() => {
     if (smartCountsQuery.error) console.error("Failed to load smart feed counts:", smartCountsQuery.error)
   }, [smartCountsQuery.error])
+
+  useEffect(() => {
+    if (feedCountsQuery.error) console.error("Failed to load feed counts:", feedCountsQuery.error)
+  }, [feedCountsQuery.error])
 
   useEffect(() => {
     if (!savedViewsQuery.error) return
@@ -3353,7 +3365,7 @@ export const ItemsTab: React.FC = () => {
             onExpandSources={expandVisibleSourcesIfNeeded}
             selectedSourceId={selectedSourceId}
             onSourceSelect={handleSourceSelect}
-            allFeedsCount={feedCountsQuery.data?.all ?? 0}
+            allFeedsCount={feedCountsQuery.data?.all}
             feedCounts={feedCountsQuery.data?.bySource}
             sourcesLoading={sourcesLoading}
             orderedSourcesCount={orderedSources.length}

@@ -7239,8 +7239,14 @@ class WatchlistsDatabase:
             where.append("si.created_at <= ?")
             params.append(until)
         if search:
-            like = f"%{search}%"
-            where.append("(si.title LIKE ? OR si.summary LIKE ? OR si.content LIKE ?)")
+            like = f"%{_escape_like_literal(str(search))}%"
+            where.append(
+                "("
+                "si.title LIKE ? ESCAPE '\\' OR "
+                "si.summary LIKE ? ESCAPE '\\' OR "
+                "si.content LIKE ? ESCAPE '\\'"
+                ")"
+            )
             params.extend([like, like, like])
         alert_filters_requested = alert_status is not None or alert_severity is not None or alert_rule_id is not None
         if has_alert is False and alert_filters_requested:

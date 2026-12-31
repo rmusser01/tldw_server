@@ -41,8 +41,9 @@ export interface ItemsSidebarProps {
   onExpandSources: () => void
   selectedSourceId: number | null
   onSourceSelect: (sourceId: number | null) => void
-  allFeedsCount: number
-  /** Updates per source id. Undefined while loading or when the server does not report them. */
+  /** Undefined until loaded. */
+  allFeedsCount?: number
+  /** Updates per source id. Undefined until loaded, or when the server does not report them. */
   feedCounts?: Record<string, number>
   sourcesLoading: boolean
   orderedSourcesCount: number
@@ -349,7 +350,7 @@ export const ItemsSidebar: React.FC<ItemsSidebarProps> = ({
                     <div className="flex items-center gap-2 text-xs text-text-subtle">
                       <span className="truncate">{getDomain(source.url) || source.url}</span>
                       {sourceVisual.color === "red" && (
-                        <span className="shrink-0 text-danger">{sourceVisual.label}</span>
+                        <span className="max-w-full shrink-0 truncate text-danger">{sourceVisual.label}</span>
                       )}
                     </div>
                   </div>

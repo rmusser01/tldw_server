@@ -1857,6 +1857,42 @@ describe("ItemsTab batch throughput controls", () => {
     )
     expect(screen.getByTestId("watchlists-items-smart-feed-all")).not.toHaveTextContent("53")
     expectFeedCounts()
+
+    // A new search keeps the numbers in place until its own arrive.
+    const pending = createDeferred<Record<string, unknown>>()
+    serviceMocks.fetchScrapedItemSmartCounts.mockReturnValue(pending.promise)
+    fireEvent.change(screen.getByPlaceholderText("Search updates..."), { target: { value: "gaza" } })
+    await waitFor(() =>
+      expect(serviceMocks.fetchScrapedItemSmartCounts).toHaveBeenCalledWith(
+        expect.objectContaining({ q: "gaza", source_id: undefined }),
+        expect.any(AbortSignal)
+      )
+    )
+    expectFeedCounts()
+    pending.resolve({
+      all: 4, today: 0, today_unread: 0, unread: 4, reviewed: 0, queued: 0, by_source: { "1": 4 }
+    })
+    await waitFor(() =>
+      expect(screen.getByTestId("watchlists-items-source-row-all")).toHaveTextContent(/Feeds4$/)
+    )
+    expect(screen.getByTestId("watchlists-items-source-count-2")).toHaveTextContent(/^0$/)
+  })
+
+  it("shows no All Feeds number when its count cannot be loaded", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {})
+    useWatchlistsStore.getState().setItemsSelectedSourceId(1)
+    serviceMocks.fetchScrapedItemSmartCounts.mockImplementation(
+      async (params?: Record<string, unknown>) => {
+        if (params?.source_id == null) throw new Error("offline")
+        return { all: 7, today: 0, today_unread: 0, unread: 7, reviewed: 0, queued: 0 }
+      }
+    )
+    render(<ItemsTab />)
+    await waitFor(() =>
+      expect(logged).toHaveBeenCalledWith("Failed to load feed counts:", expect.any(Error))
+    )
+    expect(screen.getByTestId("watchlists-items-source-row-all")).toHaveTextContent(/^All Feeds$/)
+    logged.mockRestore()
   })
 
   it("leaves feed badges out when the server does not report per-feed counts", async () => {
