@@ -230,6 +230,7 @@ class TestHandlerValidation:
         """Test that unregistered handlers are rejected."""
         config = SchedulerConfig(database_url=':memory:')
         scheduler = Scheduler(config)
+        scheduler.backend = MagicMock()
         scheduler._started = True
         scheduler.registry = TaskRegistry()
 
@@ -241,6 +242,7 @@ class TestHandlerValidation:
         """Test that invalid handler names are rejected."""
         config = SchedulerConfig(database_url=':memory:')
         scheduler = Scheduler(config)
+        scheduler.backend = MagicMock()
         scheduler._started = True
         scheduler.registry = TaskRegistry()
         scheduler.registry.register('valid_handler', lambda x: x)
@@ -369,6 +371,7 @@ class TestIntegrationSecurity:
         """Test that clearly malicious submissions are rejected."""
         config = SchedulerConfig(database_url=':memory:')
         scheduler = Scheduler(config)
+        scheduler.backend = MagicMock()
         scheduler._started = True
         scheduler.registry = TaskRegistry()
         scheduler.registry.register('test_handler', lambda x: x)

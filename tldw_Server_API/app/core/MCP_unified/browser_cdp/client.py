@@ -11,6 +11,10 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
+from websockets.exceptions import ConnectionClosed, PayloadTooBig
+
+_DEFAULT_MESSAGE_BYTES = 1 << 20
+_SCREENSHOT_ENVELOPE_BYTES = 4096
 
 
 class CDPClientError(RuntimeError):
@@ -31,6 +35,7 @@ class CDPClientConfig:
     observation_window_ms: int = 250
     max_events: int = 100
     max_snapshot_nodes: int = 200
+    # Decoded image budget. Only the screenshot connection allows base64 expansion.
     screenshot_max_bytes: int = 2_000_000
     allow_non_loopback: bool = False
 
@@ -126,8 +131,16 @@ class CDPBrowserClient:
         }
         timeout_seconds = max(float(self.config.request_timeout_seconds), 0.1)
         deadline = time.monotonic() + timeout_seconds
+        screenshot = method == "Page.captureScreenshot"
         try:
-            async with self._connect_websocket(page.websocket_url) as websocket:
+            if screenshot:
+                encoded_bytes = 4 * ((self.config.screenshot_max_bytes + 2) // 3)
+                connection = self._connect_websocket(
+                    page.websocket_url, max_size=encoded_bytes + _SCREENSHOT_ENVELOPE_BYTES
+                )
+            else:
+                connection = self._connect_websocket(page.websocket_url)
+            async with connection as websocket:
                 await websocket.send(json.dumps(message))
                 while True:
                     remaining = deadline - time.monotonic()
@@ -149,6 +162,15 @@ class CDPBrowserClient:
         except CDPClientError:
             raise
         except Exception as exc:
+            # recv() reports a local size rejection through the close frame we sent.
+            too_large = isinstance(exc, PayloadTooBig) or (
+                isinstance(exc, ConnectionClosed) and exc.sent is not None and exc.sent.code == 1009
+            )
+            if screenshot and too_large:
+                raise CDPClientError(
+                    "payload_too_large",
+                    f"CDP screenshot payload exceeds {self.config.screenshot_max_bytes} bytes",
+                ) from exc
             raise CDPClientError("cdp_unreachable", "Unable to communicate with CDP target") from exc
 
     async def observe_events(
@@ -225,7 +247,7 @@ class CDPBrowserClient:
             response.raise_for_status()
             return response.json()
 
-    def _connect_websocket(self, websocket_url: str) -> Any:
+    def _connect_websocket(self, websocket_url: str, *, max_size: int = _DEFAULT_MESSAGE_BYTES) -> Any:
         """Return a WebSocket async context manager for a CDP target."""
         import websockets
 
@@ -235,6 +257,7 @@ class CDPBrowserClient:
         )
         return websockets.connect(
             websocket_url,
+            max_size=max_size,
             open_timeout=max(float(self.config.request_timeout_seconds), 0.1),
             close_timeout=max(float(self.config.request_timeout_seconds), 0.1),
         )

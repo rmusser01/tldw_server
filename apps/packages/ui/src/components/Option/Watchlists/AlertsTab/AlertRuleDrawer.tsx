@@ -163,7 +163,7 @@ export const AlertRuleDrawer: React.FC<AlertRuleDrawerProps> = ({
           {t("watchlists:alerts.form.matchMode", "Match mode")}
           <Select
             aria-label={t("watchlists:alerts.form.matchMode", "Match mode")}
-            className="mt-1 !h-auto min-h-8 w-full [&_.ant-select-content-value]:!whitespace-normal"
+            className="mt-1 !h-auto min-h-8 w-full [&_.ant-select-content-has-value]:!whitespace-normal"
             value={ruleForm.rule_kind === "regex" ? "regex" : ruleForm.match_mode}
             aria-describedby="alert-match-description"
             virtual={false}
