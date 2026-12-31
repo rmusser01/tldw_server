@@ -28,10 +28,10 @@ const OptionChatWorkspace: React.FC = () => {
   }, [location.search, navigate])
 
   return (
-    <main className="mx-auto max-w-md px-6 py-16 text-center text-sm text-text-muted">
+    <div className="mx-auto max-w-md px-6 py-16 text-center text-sm text-text-muted">
       <h1 className="text-base font-semibold text-text">Opening Chat Workspace…</h1>
       <p className="mt-2">Redirecting into unified /chat workbench</p>
-    </main>
+    </div>
   )
 }
 

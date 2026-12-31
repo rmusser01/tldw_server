@@ -1,21 +1,22 @@
+"""Verify Resource Governor counters independently of other tests' traffic."""
+
 import pytest
+
+from tldw_Server_API.app.core.Metrics import metrics_manager
+from tldw_Server_API.app.core.Resource_Governance import MemoryResourceGovernor, RGRequest
 
 pytestmark = pytest.mark.rate_limit
 
-from tldw_Server_API.app.core.Resource_Governance import MemoryResourceGovernor, RGRequest
-from tldw_Server_API.app.core.Metrics.metrics_manager import get_metrics_registry
-
 
 @pytest.mark.asyncio
-async def test_rg_metrics_cardinality_and_counters():
+async def test_rg_metrics_cardinality_and_counters(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Count every observed outcome without depending on spare history capacity."""
+    monkeypatch.setenv("METRICS_RING_BUFFER_MAXLEN_OR_UNBOUNDED", "0")
+    monkeypatch.delenv("METRICS_CUMULATIVE_SERIES_MAX_PER_METRIC", raising=False)
+    monkeypatch.setattr(metrics_manager, "_metrics_registry", None)
+    reg = metrics_manager.get_metrics_registry()
     pols = {"p": {"requests": {"rpm": 1}, "tokens": {"per_min": 1}, "scopes": ["global", "user"]}}
-    rg = MemoryResourceGovernor(policies=pols)
-    reg = get_metrics_registry()
-
-    # Baseline stats
-    before_allow = reg.get_metric_stats("rg_decisions_total")
-    before_denials = reg.get_metric_stats("rg_denials_total")
-    before_refunds = reg.get_metric_stats("rg_refunds_total")
+    rg = MemoryResourceGovernor(policies=pols, time_source=lambda: 0.0)
 
     e = "user:card"
     # Allow one request
@@ -29,18 +30,12 @@ async def test_rg_metrics_cardinality_and_counters():
     assert d3.allowed and h3
     await rg.commit(h3, actuals={"tokens": 0})
 
-    # Assertions: counters moved
-    after_allow = reg.get_metric_stats("rg_decisions_total")
-    after_denials = reg.get_metric_stats("rg_denials_total")
-    after_refunds = reg.get_metric_stats("rg_refunds_total")
-    assert (not before_allow) or after_allow["count"] >= before_allow["count"] + 2
-    assert (not before_denials) or after_denials["count"] >= before_denials["count"] + 1
-    assert (not before_refunds) or after_refunds["count"] >= before_refunds["count"] + 1
-
-    # Cardinality guard: ensure no entity label recorded on these metrics
-    vals = reg.values.get("rg_decisions_total", [])
-    assert all("entity" not in mv.labels for mv in vals)
-    vals_deny = reg.values.get("rg_denials_total", [])
-    assert all("entity" not in mv.labels for mv in vals_deny)
-    vals_ref = reg.values.get("rg_refunds_total", [])
-    assert all("entity" not in mv.labels for mv in vals_ref)
+    # A shared ring can already be full, masking new events or retaining unrelated labels.
+    for name, expected in (("rg_decisions_total", 3), ("rg_denials_total", 1), ("rg_refunds_total", 1)):
+        stats = reg.get_metric_stats(name)
+        assert stats["count"] == expected
+        assert stats["sum"] == expected
+        assert reg.get_cumulative_counter_total(name) == expected
+        assert all("entity" not in event.labels for event in reg.values[name])
+    assert reg.get_metric_stats("rg_decisions_total", {"result": "allow"})["count"] == 2
+    assert reg.get_metric_stats("rg_decisions_total", {"result": "deny"})["count"] == 1

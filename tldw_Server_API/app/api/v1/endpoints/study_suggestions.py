@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-import threading
 from collections.abc import Callable, Iterable, Iterator
 from functools import partial
-from pathlib import Path
 from typing import Any, TypedDict, TypeVar
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -15,6 +13,7 @@ from loguru import logger
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_auth_principal, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user, try_get_media_db_for_user
+from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import get_job_manager
 from tldw_Server_API.app.api.v1.schemas.study_suggestions import (
     SuggestionActionRequest,
     SuggestionActionResponse,
@@ -47,6 +46,7 @@ from tldw_Server_API.app.core.StudySuggestions.actions import (
     release_generation_link_reservation,
     reserve_generation_link,
     resolve_lineage_equivalent_topic_selection,
+    resolve_review_follow_up,
     resolve_selected_topic_identity_groups,
     resolve_selected_topic_labels,
     resolve_selected_topic_normalization_version,
@@ -62,32 +62,6 @@ from tldw_Server_API.app.core.Workflows.adapters.content import run_flashcard_ge
 from tldw_Server_API.app.services.quiz_generator import generate_quiz_from_sources
 
 router = APIRouter(prefix="/study-suggestions", tags=["study-suggestions"])
-
-_job_manager_cache: dict[str, JobManager] = {}
-_job_manager_lock = threading.Lock()
-
-
-def get_job_manager() -> JobManager:
-    """Return a cached JobManager keyed by JOBS_DB_URL or JOBS_DB_PATH."""
-
-    import os
-
-    db_url = (os.getenv("JOBS_DB_URL") or "").strip()
-    db_path = (os.getenv("JOBS_DB_PATH") or "").strip()
-    cache_key = f"url:{db_url}" if db_url else f"path:{db_path or 'default'}"
-    with _job_manager_lock:
-        cached = _job_manager_cache.get(cache_key)
-        if cached is not None:
-            return cached
-        if db_url:
-            backend = "postgres" if db_url.startswith("postgres") else None
-            job_manager = JobManager(backend=backend, db_url=db_url)
-        elif db_path:
-            job_manager = JobManager(db_path=Path(db_path))
-        else:
-            job_manager = JobManager()
-        _job_manager_cache[cache_key] = job_manager
-        return job_manager
 
 
 def _serialize_job(job: dict[str, object]) -> dict[str, object]:
@@ -318,31 +292,14 @@ def _resolve_quiz_sources(
         workspace_id = quiz.get("workspace_id")
         workspace_tag = quiz.get("workspace_tag")
     elif anchor_type == "flashcard_review_session":
-        session = note_db.flashcard_store.get_flashcard_review_session(anchor_id)
-        if not session:
-            raise HTTPException(status_code=404, detail="Flashcard review session not found")
-        deck_id = session.get("deck_id")
-        if deck_id is None:
-            raise HTTPException(status_code=400, detail="Flashcard review session has no deck lineage for quiz follow-up")
-        deck = note_db.flashcard_store.get_deck(int(deck_id))
+        session, deck, cards = resolve_review_follow_up(note_db, anchor_id, for_quiz=True)
         workspace_id = str(deck.get("workspace_id") or "").strip() or None if deck else None
-        tag_filter = str(session.get("tag_filter") or "").strip() or None
-        if tag_filter:
-            cards = note_db.flashcard_store.list_flashcards(
-                deck_id=int(deck_id),
-                tag=tag_filter,
-                due_status="all",
-                limit=25,
-            )
-            sources = [
-                {"source_type": "flashcard_card", "source_id": str(card["uuid"])}
-                for card in cards
-                if str(card.get("uuid") or "").strip()
-            ]
-            if not sources:
-                sources = [{"source_type": "flashcard_deck", "source_id": str(int(deck_id))}]
+        if cards:
+            sources = [{"source_type": "flashcard_card", "source_id": str(card["uuid"])} for card in cards]
+        elif session.get("deck_id") is not None:
+            sources = [{"source_type": "flashcard_deck", "source_id": str(session["deck_id"])}]
         else:
-            sources = [{"source_type": "flashcard_deck", "source_id": str(int(deck_id))}]
+            raise HTTPException(status_code=400, detail="Flashcard review session has no deck lineage for quiz follow-up")
     else:
         raise HTTPException(status_code=400, detail="Quiz follow-up actions require quiz-attempt or flashcard-session lineage")
     if not sources:

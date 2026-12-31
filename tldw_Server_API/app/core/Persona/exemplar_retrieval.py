@@ -7,7 +7,6 @@ from typing import Any
 
 from tldw_Server_API.app.core.Persona.exemplar_turn_classifier import classify_persona_turn
 
-
 _BOUNDARY_KINDS = {"boundary"}
 _STYLE_KINDS = {"style", "scenario_demo"}
 _AUXILIARY_KINDS = {"catchphrase", "tool_behavior"}
@@ -78,7 +77,9 @@ def select_persona_exemplars(
     requested_persona_id = str(persona_id or "").strip()
     explicit_tags = _normalize_tag_list(requested_scenario_tags)
     explicit_tone = _normalize_text(requested_tone)
-    turn_classification = classify_persona_turn(current_turn_text) if str(current_turn_text or "").strip() else None
+    turn_classification = None
+    if (not explicit_tags or not explicit_tone) and str(current_turn_text or "").strip():
+        turn_classification = classify_persona_turn(current_turn_text)
     requested_tags = set(explicit_tags or (turn_classification.scenario_tags if turn_classification else []))
     normalized_tone = explicit_tone or (turn_classification.tone if turn_classification else None)
 
@@ -129,7 +130,7 @@ def select_persona_exemplars(
     ranked_candidates.sort(key=lambda item: item[0])
 
     selected: list[dict[str, Any]] = []
-    counts_by_bucket = {bucket: 0 for bucket in _CAPS_BY_BUCKET}
+    counts_by_bucket = dict.fromkeys(_CAPS_BY_BUCKET, 0)
 
     for _, candidate, bucket in ranked_candidates:
         cap = _CAPS_BY_BUCKET[bucket]

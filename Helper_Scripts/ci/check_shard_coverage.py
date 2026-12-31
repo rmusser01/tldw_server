@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Guard: every test file must be assigned to a CI full-suite shard.
 
-The sharded CI (`.github/workflows/ci.yml`) partitions the suite by explicit
-``matrix.shard[].paths`` lists. A test file that is not under any shard path is
-silently never collected -> the suite goes green while skipping it. This guard
-parses the shard paths out of the workflow, enumerates the test files on disk,
-and fails if any test file is covered by neither a shard, the ignore list, nor
-the baseline.
+The sharded CI (`.github/workflows/ci.yml`) partitions the suite into shards.
+Each shard's pytest arguments live in ``tldw_Server_API/tests/full_suite_shards.yml``
+(``--shards-file``); before that file existed they were ``matrix.shard[].paths``
+in ci.yml, and without the file this guard still reads them there. A test file
+that is not under any shard path is silently never collected -> the suite goes
+green while skipping it. This guard collects the shard paths, enumerates the
+test files on disk, and fails if any test file is covered by neither a shard,
+the ignore list, nor the baseline. With the data file it also fails on any
+problem ``full_suite_shards.validate`` reports.
 
 Two opt-out lists, with distinct meaning:
 
@@ -37,6 +40,13 @@ from pathlib import Path
 
 import yaml
 
+# Run by path (`python Helper_Scripts/ci/check_shard_coverage.py`), sys.path holds only this directory.
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from Helper_Scripts.ci import full_suite_shards  # noqa: E402 -- needs the repo root added just above.
+
 DEFAULT_CI_FILE = ".github/workflows/ci.yml"
 DEFAULT_TESTS_ROOT = "tldw_Server_API/tests"
 DEFAULT_IGNORE_FILE = "Helper_Scripts/ci/shard_coverage_ignore.txt"
@@ -51,7 +61,11 @@ def extract_shard_paths(ci_text: str) -> set[str]:
     coverage is tracked per file. ``paths`` may be a folded string (whitespace
     separated) or a list.
     """
-    doc = yaml.safe_load(ci_text) or {}
+    return extract_shard_paths_from_doc(yaml.safe_load(ci_text) or {})
+
+
+def extract_shard_paths_from_doc(doc: dict) -> set[str]:
+    """Return the union of all ``matrix.shard[].paths`` patterns in a parsed workflow."""
     patterns: set[str] = set()
     for job in (doc.get("jobs") or {}).values():
         if not isinstance(job, dict):
@@ -140,6 +154,7 @@ def main(argv: list[str]) -> int:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument("--ci-file", default=DEFAULT_CI_FILE)
+    parser.add_argument("--shards-file", default=full_suite_shards.DEFAULT_SHARDS_FILE)
     parser.add_argument("--tests-root", default=DEFAULT_TESTS_ROOT)
     parser.add_argument("--ignore-file", default=DEFAULT_IGNORE_FILE)
     parser.add_argument("--baseline-file", default=DEFAULT_BASELINE_FILE)
@@ -162,10 +177,25 @@ def main(argv: list[str]) -> int:
         print(f"[shard-coverage] tests root not found: {tests_root}", file=sys.stderr)
         return 2
 
-    patterns = extract_shard_paths(ci_file.read_text(encoding="utf-8"))
+    ci_doc = yaml.safe_load(ci_file.read_text(encoding="utf-8")) or {}
+    shards_file = repo_root / args.shards_file
+    if shards_file.exists():
+        try:
+            data = full_suite_shards.load(shards_file)
+        except full_suite_shards.ShardsError as exc:
+            print(f"[shard-coverage] {shards_file}: {exc}", file=sys.stderr)
+            return 1
+        problems = full_suite_shards.validate(ci_doc, data)
+        if problems:
+            print(f"[shard-coverage] FAIL — {args.shards_file} does not match {args.ci_file}:", file=sys.stderr)
+            for problem in problems:
+                print(f"  {problem}", file=sys.stderr)
+            return 1
+        ci_doc = full_suite_shards.merged_workflow(ci_doc, data)
+    patterns = extract_shard_paths_from_doc(ci_doc)
     if not patterns:
         print(
-            "[shard-coverage] No matrix.shard[].paths found — is this the sharded ci.yml?",
+            f"[shard-coverage] No shard paths found in {args.ci_file} or {args.shards_file}.",
             file=sys.stderr,
         )
         return 2
@@ -178,7 +208,8 @@ def main(argv: list[str]) -> int:
         header = (
             "# shard_coverage_baseline.txt — known-unshared test files at guard\n"
             "# introduction. The guard stays green on these but fails on a NEWLY\n"
-            "# unshared test. Shrink this list by assigning files to ci.yml shards.\n"
+            "# unshared test. Shrink this list by assigning files to shards in\n"
+            "# tldw_Server_API/tests/full_suite_shards.yml.\n"
             "# Regenerate with: python Helper_Scripts/ci/check_shard_coverage.py --write-baseline\n"
         )
         out_path.write_text(header + "\n".join(backlog) + ("\n" if backlog else ""), encoding="utf-8")
@@ -195,7 +226,7 @@ def main(argv: list[str]) -> int:
     if uncovered:
         print(
             "[shard-coverage] FAIL — these test files are in no shard (they will be "
-            "silently skipped). Add them to a shard in ci.yml, or (if intentionally run "
+            f"silently skipped). Add them to a shard in {args.shards_file}, or (if intentionally run "
             "elsewhere) to the ignore file:",
             file=sys.stderr,
         )

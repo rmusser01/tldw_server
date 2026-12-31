@@ -18,7 +18,7 @@ from dataclasses import dataclass
 
 from ..models import SyncDomain, SyncEnvelope, SyncObjectState
 from ..store import SyncV2Store
-from .base import MaterializationResult
+from .base import MaterializationResult, finish_metadata_replay
 
 
 @dataclass(slots=True)
@@ -82,6 +82,10 @@ class MetadataOnlyMaterializer:
             envelope.domain,
             envelope.object_id,
         )
+
+        replay = finish_metadata_replay(envelope, current_state, store=store)
+        if replay is not None:
+            return replay
 
         if envelope.operation == "upsert":
             if current_state is not None:
