@@ -170,6 +170,9 @@ _ITEM_PUBLISHED_SQL = (
 )
 
 _DEFAULT_WATCHLIST_NAME = "Imported Watchlist"
+# Monitors created by "check now", which user-facing lists and schedule recovery leave out.
+# Bind it: psycopg reads a literal % in parameterised SQL as a placeholder.
+_SYSTEM_JOB_NAME_PATTERN = "[System] Manual Source Refresh%"
 _WEBSUB_OPEN_STATES = ("pending", "verified", "subscribe_failed", "unsubscribing", "unsubscribe_failed")
 # Older callbacks can still finish their own cancellation. Only the newest token
 # for an owner/feed may receive deliveries or negotiate a positive lease.
@@ -1559,8 +1562,9 @@ class WatchlistsDatabase:
                  AND schedule_expr IS NOT NULL
                  AND TRIM(schedule_expr) <> ''
                  AND (wf_schedule_id IS NULL OR TRIM(wf_schedule_id) = '')
-                 AND name NOT LIKE '[System] Manual Source Refresh%'
-               ORDER BY user_id"""
+                 AND name NOT LIKE ?
+               ORDER BY user_id""",
+            (_SYSTEM_JOB_NAME_PATTERN,),
         ).rows
         return [str(row["user_id"]) for row in rows]
 
@@ -2390,17 +2394,17 @@ class WatchlistsDatabase:
             return summaries
         placeholders = ",".join("?" for _ in ids)
         params = (self.user_id, *ids)
-        for sql in (
-            """
+        for sql_params, sql in (
+            (params, """
             SELECT sj.watchlist_id, COUNT(*) AS unread
             FROM scraped_items si JOIN scrape_jobs sj ON sj.id = si.job_id
             WHERE sj.user_id = ? AND sj.watchlist_id IN ({placeholders}) AND si.reviewed = 0
               AND si.deleted_at IS NULL
               AND si.status <> 'filtered' AND NOT {repeated}
             GROUP BY sj.watchlist_id
-            """,
+            """),
             # Paused feeds are inactive but still need the user; other inactive feeds do not.
-            """
+            (params, """
             SELECT ws.watchlist_id, COUNT(*) AS feeds,
                    SUM(CASE WHEN SUBSTR(s.status, 1, 6) = 'paused'
                              OR (s.active = 1 AND (SUBSTR(s.status, 1, 5) = 'error'
@@ -2409,19 +2413,19 @@ class WatchlistsDatabase:
             FROM watchlist_sources ws JOIN sources s ON s.id = ws.source_id
             WHERE s.user_id = ? AND ws.watchlist_id IN ({placeholders})
             GROUP BY ws.watchlist_id
-            """,
-            """
+            """),
+            ((*params, _SYSTEM_JOB_NAME_PATTERN), """
             SELECT sj.watchlist_id, COUNT(*) AS monitors,
                    SUM(CASE WHEN sj.active = 1 AND LOWER(COALESCE(r.status, '')) IN ('failed', 'partial') THEN 1 ELSE 0 END) AS failing_monitors,
                    MIN(CASE WHEN sj.active = 1 THEN sj.next_run_at END) AS next_run_at
             FROM scrape_jobs sj
             LEFT JOIN scrape_runs r ON r.id = (SELECT MAX(latest.id) FROM scrape_runs latest WHERE latest.job_id = sj.id)
             WHERE sj.user_id = ? AND sj.watchlist_id IN ({placeholders})
-              AND sj.name NOT LIKE '[System] Manual Source Refresh%'
+              AND sj.name NOT LIKE ?
             GROUP BY sj.watchlist_id
-            """,
+            """),
         ):
-            for row in self.backend.execute(sql.format(placeholders=placeholders, repeated=self._repeated_item_clause()), params).rows:  # nosec B608
+            for row in self.backend.execute(sql.format(placeholders=placeholders, repeated=self._repeated_item_clause()), sql_params).rows:  # nosec B608
                 values = dict(row)
                 summaries[int(values.pop("watchlist_id"))].update(
                     {key: value if key == "next_run_at" else int(value or 0) for key, value in values.items()}
@@ -3901,7 +3905,8 @@ class WatchlistsDatabase:
         where = ["user_id = ?"]
         params: list[Any] = [self.user_id]
         if not include_system:
-            where.append("name NOT LIKE '[System] Manual Source Refresh%'")
+            where.append("name NOT LIKE ?")
+            params.append(_SYSTEM_JOB_NAME_PATTERN)
         if q:
             where.append("(name LIKE ? OR description LIKE ?)")
             like = f"%{q}%"
@@ -4236,9 +4241,9 @@ class WatchlistsDatabase:
                  AND schedule_expr IS NOT NULL
                  AND TRIM(schedule_expr) <> ''
                  AND (wf_schedule_id IS NULL OR TRIM(wf_schedule_id) = '')
-                 AND name NOT LIKE '[System] Manual Source Refresh%'
+                 AND name NOT LIKE ?
                ORDER BY id ASC""",
-            (self.user_id,),
+            (self.user_id, _SYSTEM_JOB_NAME_PATTERN),
         ).rows
         return [JobRow(**r) for r in rows]
 
@@ -4719,8 +4724,8 @@ class WatchlistsDatabase:
         ]
 
         # 2. Jobs summary
-        job_where = ["user_id = ?", "name NOT LIKE '[System] Manual Source Refresh%'"]
-        job_params: list[Any] = [self.user_id]
+        job_where = ["user_id = ?", "name NOT LIKE ?"]
+        job_params: list[Any] = [self.user_id, _SYSTEM_JOB_NAME_PATTERN]
         if wl_id is not None:
             job_where.append("watchlist_id = ?")
             job_params.append(wl_id)
