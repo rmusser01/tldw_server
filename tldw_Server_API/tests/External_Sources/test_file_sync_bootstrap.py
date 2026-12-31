@@ -416,7 +416,9 @@ async def test_pending_position_upgrades_legacy_postgres_state(isolated_test_env
             )
             source_id = source["id"]
             await svc.upsert_source_sync_state(db, source_id=source_id, webhook_metadata={"clientState": "opaque"})
+            # Recreate the pre-migration store, which had no recorded connector version.
             await db.execute("ALTER TABLE external_source_sync_state DROP COLUMN bootstrap_cursor")
+            await db.execute("DELETE FROM external_connector_migrations")
             await svc.upsert_source_sync_state(db, source_id=source_id, bootstrap_cursor="original")
             pending = await svc.upsert_source_sync_state(db, source_id=source_id, webhook_status="active")
             assert pending["bootstrap_cursor"] == "original" and pending["cursor"] is None

@@ -160,6 +160,12 @@ tldw-evals benchmark list
 tldw-evals benchmark run simple_bench --limit 10
 ```
 
+For scripts, use `tldw-evals health check --format json` or
+`tldw-evals benchmark list --output-format json`. Read the result as one JSON
+document from stdout and keep stderr separate for progress and diagnostics.
+Check the exit status too. An unhealthy report or an unscored evaluation can
+return a JSON result with a nonzero exit status.
+
 ## 📋 Features
 
 ### Core Capabilities
@@ -565,6 +571,22 @@ git push origin feature/new-benchmark
 ```
 
 ## 📊 Performance
+
+### Local CLI batch execution
+
+Run `tldw-evals eval batch items.jsonl --parallel 3 --output results.json`.
+The default is one worker. Choose 1–32 to bound simultaneous evaluations.
+Use one JSON object per line for large inputs. JSON arrays and formatted JSON
+documents are loaded in full. JSONL input and ordered replies share a window
+of at most one record per worker. A slow earlier record can delay more work.
+
+The output file and `--format json` each contain one array in input order.
+The CLI writes the file incrementally and replaces the destination after
+the complete array is written. A failed or unscored row retains its one-based
+position, and the batch exits nonzero after the remaining rows finish. Blank
+lines are ignored. Empty input fails without replacing an existing report.
+G-Eval updates its legacy `geval_results.json` file in input order for rows
+with saving enabled. Set `"save": false` on a row to skip this side effect.
 
 ### Optimization Tips
 - Use `--parallel` for faster processing

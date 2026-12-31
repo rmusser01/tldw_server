@@ -70,7 +70,7 @@ def test_artifacts_list_and_download_roundtrip(monkeypatch) -> None:
             "results.txt": b"hello world",
             "data.bin": bytes([0, 1, 2, 3, 4]),
         }
-        default_service.sandbox_service._orch.store_artifacts(run_id, payload)  # type: ignore[attr-defined]
+        default_service.sandbox_service._orch.store_artifacts(run_id, payload)  # type: ignore[attr-defined]  # The test uses the concrete sandbox orchestrator behind the service interface.
 
         # List artifacts
         lr = client.get(f"/api/v1/sandbox/runs/{run_id}/artifacts")

@@ -150,20 +150,14 @@ class AdminWebhookSettings:
             environ.get("TLDW_ADMIN_WEBHOOKS_ALLOW_HTTP_DEV", "false"),
             name="TLDW_ADMIN_WEBHOOKS_ALLOW_HTTP_DEV",
         )
-        if allow_http_dev and is_production_environment_mapping(environ):
+        runtime = runtime_environment(environ)
+        if allow_http_dev and runtime.is_production:
             raise ValueError("Webhook HTTP development override is forbidden in production")
         allow_e2e_loopback = _parse_strict_bool(
             environ.get("TLDW_ADMIN_WEBHOOKS_E2E_LOOPBACK", "false"),
             name="TLDW_ADMIN_WEBHOOKS_E2E_LOOPBACK",
         )
-        if allow_e2e_loopback and (
-            not allow_http_dev
-            or environ.get("ENABLE_ADMIN_E2E_TEST_MODE", "").strip().lower() != "true"
-            or environ.get("TEST_MODE", "").strip().lower() != "true"
-            or environ.get("PYTEST_CURRENT_TEST", "").strip()
-            != "admin-ui-real-backend-e2e"
-            or is_production_environment_mapping(environ)
-        ):
+        if allow_e2e_loopback and (not allow_http_dev or not runtime.isolated_admin_ui or runtime.is_production):
             raise ValueError(
                 "TLDW_ADMIN_WEBHOOKS_E2E_LOOPBACK requires the isolated admin real-backend test gates"
             )

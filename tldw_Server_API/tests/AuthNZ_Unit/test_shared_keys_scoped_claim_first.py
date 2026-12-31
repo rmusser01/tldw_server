@@ -31,7 +31,7 @@ async def test_require_org_manager_allows_admin_role_claim_without_membership_lo
     async def _fail_if_called(*_args, **_kwargs):  # pragma: no cover - should not run
         raise AssertionError("admin principal should bypass org membership lookup")
 
-    monkeypatch.setattr(shared_keys_scoped, "list_org_members", _fail_if_called)
+    monkeypatch.setattr(shared_keys_scoped, "get_org_member", _fail_if_called)
 
     await shared_keys_scoped._require_org_manager(
         _principal(user_id=7, roles=["admin"], is_admin=False),
@@ -65,14 +65,12 @@ async def test_require_org_manager_denies_missing_user_id_for_non_admin() -> Non
 async def test_require_team_manager_allows_lead_member(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def _fake_team_members(team_id: int):
+    async def _fake_team_member(team_id: int, user_id: int):
+        assert user_id == 42
         assert team_id == 25
-        return [
-            {"user_id": 5, "role": "member", "status": "active"},
-            {"user_id": 42, "role": "lead", "status": "active"},
-        ]
+        return {"user_id": 42, "role": "lead", "status": "active"}
 
-    monkeypatch.setattr(shared_keys_scoped, "list_team_members", _fake_team_members)
+    monkeypatch.setattr(shared_keys_scoped, "get_team_member", _fake_team_member)
 
     await shared_keys_scoped._require_team_manager(
         _principal(user_id=42, roles=["user"], is_admin=False),
@@ -84,11 +82,12 @@ async def test_require_team_manager_allows_lead_member(
 async def test_require_team_manager_denies_non_manager_member(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def _fake_team_members(team_id: int):
+    async def _fake_team_member(team_id: int, user_id: int):
+        assert user_id == 42
         assert team_id == 3
-        return [{"user_id": 42, "role": "member", "status": "active"}]
+        return {"user_id": 42, "role": "member", "status": "active"}
 
-    monkeypatch.setattr(shared_keys_scoped, "list_team_members", _fake_team_members)
+    monkeypatch.setattr(shared_keys_scoped, "get_team_member", _fake_team_member)
 
     with pytest.raises(HTTPException) as exc:
         await shared_keys_scoped._require_team_manager(
@@ -104,10 +103,11 @@ async def test_require_team_manager_denies_non_manager_member(
 async def test_require_team_manager_denies_inactive_lead(
     monkeypatch: pytest.MonkeyPatch, status: str | None,
 ) -> None:
-    async def team_members(_team_id: int) -> list[dict]:
-        return [{"user_id": 42, "role": "lead", "status": status}]
+    async def team_member(team_id: int, user_id: int) -> dict:
+        assert (team_id, user_id) == (3, 42)
+        return {"user_id": 42, "role": "lead", "status": status}
 
-    monkeypatch.setattr(shared_keys_scoped, "list_team_members", team_members)
+    monkeypatch.setattr(shared_keys_scoped, "get_team_member", team_member)
     with pytest.raises(HTTPException) as exc:
         await shared_keys_scoped._require_team_manager(
             _principal(user_id=42, roles=["user"]),

@@ -124,15 +124,21 @@ test("remembers gateway selections separately by surface, account, and server", 
   await page.getByRole("button", { name: "Add Render", exact: true }).first().click()
   await expect(page.getByRole("region", { name: "Render strips for A/B comparison" })).toBeVisible()
 
-  const switchAuthority = async (serverUrl: string, apiKey: string) => {
-    await page.evaluate(({ serverUrl, apiKey }) => {
-      const current = JSON.parse(localStorage.getItem("tldwConfig") || "{}")
-      localStorage.setItem("tldwConfig", JSON.stringify({
-        ...current, serverUrl, apiKey, apiKeyServerOrigin: new URL(serverUrl).origin
-      }))
+  // Keep account switches in this document. Preference writes still use the real shared storage.
+  const fixture = await page.evaluateHandle(() => {
+    const read = Storage.prototype.getItem
+    const initial = JSON.parse(localStorage.getItem("tldwConfig") || "{}")
+    let current = initial
+    Storage.prototype.getItem = function (key) {
+      return this === localStorage && key === "tldwConfig" ? JSON.stringify(current) : read.call(this, key)
+    }
+    return ({ serverUrl, apiKey }: { serverUrl: string; apiKey: string }) => {
+      current = { ...initial, serverUrl, apiKey, apiKeyServerOrigin: new URL(serverUrl).origin }
       window.dispatchEvent(new CustomEvent("tldw:config-updated", { detail: { authorityChanged: true } }))
-    }, { serverUrl, apiKey })
-  }
+    }
+  })
+  const switchAuthority = (serverUrl: string, apiKey: string) =>
+    fixture.evaluate((change, config) => change(config), { serverUrl, apiKey })
   await switchAuthority(primaryServer, keyB)
   await expect(backend(page, playgroundBackend)).toContainText(automatic)
   await expect(page.getByRole("region", { name: "Render strips for A/B comparison" })).toHaveCount(0)

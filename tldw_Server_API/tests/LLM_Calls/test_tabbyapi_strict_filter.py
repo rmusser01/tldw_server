@@ -1,5 +1,5 @@
 import pytest
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from tldw_Server_API.app.core.Chat.chat_orchestrator import chat_api_call
 
@@ -32,7 +32,7 @@ def test_tabbyapi_strict_filter_drops_top_k_from_payload_non_streaming():
 
     captured_payload = {}
 
-    def fake_request(_method, _url, **kwargs):
+    def fake_request(**kwargs):
         json = kwargs.get("json")
         captured_payload.clear()
         if json:
@@ -43,12 +43,9 @@ def test_tabbyapi_strict_filter_drops_top_k_from_payload_non_streaming():
         "tldw_Server_API.app.core.LLM_Calls.providers.local_adapters.load_settings",
         return_value=fake_settings,
     ), patch(
-        "tldw_Server_API.app.core.LLM_Calls.providers.local_adapters._hc_create_client"
-    ) as mock_client_cls:
-        mock_client = MagicMock()
-        mock_client.request.side_effect = fake_request
-        mock_client.close.return_value = None
-        mock_client_cls.return_value = mock_client
+        "tldw_Server_API.app.core.LLM_Calls.providers.local_adapters._LocalAdapterBase.http_fetcher",
+        new=staticmethod(fake_request),
+    ):
 
         chat_api_call(
             api_endpoint="tabbyapi",

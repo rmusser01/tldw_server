@@ -18,7 +18,7 @@ from loguru import logger
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 
 from .base import BackendType, DatabaseBackend, DatabaseConfig, DatabaseError, normalize_backend_name
-from .sqlite_backend import SQLiteBackend
+from .sqlite_backend import SQLiteBackend, _sqlite_file_path_from_uri
 
 # Try to import PostgreSQL backend if available
 try:
@@ -56,30 +56,6 @@ def _describe_sqlite_target(config: DatabaseConfig) -> str:
 
 def _snapshot_sqlite_config(config: DatabaseConfig) -> DatabaseConfig:
     return replace(config)
-
-
-def _sqlite_uri_to_file_path(
-    raw_uri: str,
-    *,
-    parsed: _url.ParseResult | None = None,
-) -> Optional[Path]:
-    if parsed is None:
-        try:
-            parsed = _url.urlparse(raw_uri)
-        except (TypeError, ValueError):
-            return None
-    if parsed.scheme != "file":
-        return None
-    path = _url.unquote(parsed.path or "")
-    if not path or path in {":memory:", "/:memory:"}:
-        return None
-    candidate = Path(path).expanduser()
-    try:
-        if candidate.is_absolute():
-            return candidate.resolve()
-        return (Path.cwd() / candidate).resolve()
-    except (OSError, RuntimeError, ValueError):
-        return candidate
 
 
 def _is_anonymous_memory_uri(raw_path: str) -> bool:
@@ -148,7 +124,7 @@ def _normalize_sqlite_target(raw_path: str) -> str:
             parsed = _url.urlparse(cleaned)
         except (TypeError, ValueError):
             parsed = None
-        maybe_file = _sqlite_uri_to_file_path(cleaned, parsed=parsed)
+        maybe_file = _sqlite_file_path_from_uri(cleaned, parsed=parsed)
         if maybe_file is not None:
             if parsed and parsed.query:
                 # Keep behavior-affecting URI options distinct in canonical identity.
