@@ -102,11 +102,16 @@ $env:TLDW_E2E_API_KEY = $env:TLDW_API_KEY
 ## Current integration limits
 
 Keep `WATCHLISTS_SMART_FOLDER_USERS` empty until the target installation passes the
-release checks. The SQLite integration run on the current dev branch encountered
-a comparison timeout during the 50,000-entry rebuild and a page p95 of 537 ms
-against the 500 ms budget on a separate run. Repeat the unchanged benchmark on
-a dedicated host. Inspect pending entries before retrying a rebuild. Never treat a
-timeout as permission to publish a partial set or mark a historical match read.
+release checks. Run the 50,000-entry cancellation, restart and rebuild test on
+the target database with representative storage. After both reordered arrivals
+and a clean rebuild, measure 30 pages of 50 groups. Check that page p95 is below
+500 ms and badge p95 is below 250 ms, with at most eight reads per page. See
+the [verification record](../superpowers/plans/2026-12-30-watchlists-smart-folders.md#release-follow-up-for-pr-6129).
+
+If first publication stalls on PostgreSQL, inspect the plan for repeated scans
+of the full article table or repeated aggregation of the same conflicts.
+Inspect pending entries before retrying a rebuild. Never treat a timeout as
+permission to publish a partial set or mark a historical match read.
 
 A change to an approved model or its input fields invalidates the prior permission.
 A provider may silently change the model behind an unchanged identifier. Pin model

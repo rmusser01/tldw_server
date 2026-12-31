@@ -22,7 +22,11 @@ ADR required: yes. [ADR-376](../../ADR/376-watchlists-smart-folders.md) records 
 | 2 | Run the official Watchlists and feed-binding fixtures against PostgreSQL, resolve any parity failures and verify transaction rollback and ownership. | In progress |
 | 3 | Repair the stale TypeScript test fixtures, check the full UI project and run targeted regressions. Resolve the HTTP mock guard and shared React lint failures from GitHub Actions. Update the PR and record any remaining release gate. | In progress |
 
-The initial SQLite rerun completed all 50,000 entries after removing the recursive reference that retained input data between evaluations. The first pass measured 97.76 ms page p95 and 51.48 ms badge p95 after reordered arrivals, with seven reads at most. After adding indexable folder and page boundaries, the SQLite rerun measured 105.52/89.51 ms page p95 and 104.88/67.85 ms badge p95 after reordered arrivals and a clean rebuild respectively, with seven reads at most. Both runs passed the original thresholds.
+All three 50,000-entry SQLite runs passed. Removing a recursive reference lets Python release article fields immediately. The final run, including the grouping change, measured 52.65/53.95 ms page p95 and 40.01/44.35 ms badge p95 after reordered arrivals and a clean rebuild respectively. Both phases used at most seven reads.
+
+PostgreSQL 18.7 exposed two costly nested loops on initial publication. The view now looks up the authorized item by owner and UID, and grouping tests membership in a single conflict set. With a low cardinality estimate, a 1,400-row rehearsal reduced conflict aggregation from 1,400 executions to one. The official fixtures passed all 36 non-scale Watchlists cases and six PostgreSQL feed-binding cases across focused runs. The PostgreSQL scale rerun is in progress.
+
+The shared UI typecheck, strict boundary and new-file checks passed. The revised components discard approval on disclosure changes and clear stale Undo actions on a batch change. Focused tests for both failed before the fixes. The CI Python 3.12 checks passed for 117 architecture cases, Ruff and mypy. Bandit reported only test assertions on the follow-up files.
 
 ## Original implementation
 

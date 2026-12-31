@@ -226,10 +226,12 @@ def get_folder(db: WatchlistsDatabase, uid: UUID, *, connection: Any = None, rev
     ).first
     if not row:
         raise KeyError("folder_not_found")
-    folder = Folder.model_validate_json(row["definition"])
-    if revision is not None:
-        return folder
-    return folder.model_copy(update={"active_revision": row["active_revision"], "scope_version": row["scope_version"]})
+    folder: Folder = Folder.model_validate_json(row["definition"])
+    if revision is None:
+        folder = folder.model_copy(
+            update={"active_revision": row["active_revision"], "scope_version": row["scope_version"]}
+        )
+    return folder
 
 
 def store_folder(db: WatchlistsDatabase, connection: Any, folder: Folder, seq: int, *, scope_changed: bool) -> None:
@@ -485,15 +487,16 @@ def install_scans(backend: DatabaseBackend, connection: Any) -> None:
               REFERENCES smart_folder_results(user_id,scan_uid,entry_uid) ON DELETE CASCADE)""")
     install_filing(backend, connection)
     exceptions = install_folder_exceptions(backend, connection)
-    heads = _begin_upgrade(backend, connection, "folder_heads")
-    if heads is not None:
+    postgres = backend.backend_type == BackendType.POSTGRESQL
+    heads = _begin_upgrade(backend, connection, "folder_heads", target=2 if postgres else 1)
+    if heads == 0:
         _install_heads(backend, execute)
     if prior is None and groups != 0 and not exceptions and heads is None:
         return
     if prior != 0:
         # PostgreSQL expands the result columns when a view is created.
         execute("DROP VIEW smart_folder_memberships")
-    _install_memberships(execute)
+    _install_memberships(execute, postgres=postgres)
 
 
 def _install_heads(backend: DatabaseBackend, execute: Any) -> None:
@@ -676,7 +679,17 @@ def _install_scan_tables(backend: DatabaseBackend, connection: Any) -> None:
             user_id, folder_uid, revision, arrival_seq DESC, entry_uid) WHERE live=1""")
 
 
-def _install_memberships(execute: Any) -> None:
+# On a first publication PostgreSQL can estimate one live result and repeat a
+# whole-feed scan for each entry. Keep the owner + UID seek inside the reader
+# view lookup. OFFSET 0 stops PostgreSQL flattening this parameterized subquery.
+_PG_READER = """JOIN LATERAL (
+    SELECT item.* FROM reader_items item
+    WHERE item.user_id=r.user_id AND item.owner_id=r.user_id AND item.uid=r.entry_uid OFFSET 0
+) si ON TRUE"""
+_READER = """JOIN reader_items si ON si.user_id=r.user_id AND si.owner_id=r.user_id AND si.uid=r.entry_uid"""
+
+
+def _install_memberships(execute: Any, *, postgres: bool) -> None:
     """Expose original proof separately from the mutable read projection."""
     from .Watchlists_DB import _READER_ELIGIBLE
 
@@ -698,8 +711,7 @@ def _install_memberships(execute: Any) -> None:
         JOIN smart_folder_scans a ON a.user_id=r.user_id AND a.scan_uid=r.scan_uid
         JOIN smart_folder_scope s ON s.user_id=r.user_id AND s.folder_uid=r.folder_uid
           AND s.source_uid=r.source_uid AND s.period=r.period AND s.left_seq IS NULL
-        JOIN reader_items si ON si.user_id=r.user_id AND si.owner_id=r.user_id
-           AND si.uid=r.entry_uid AND si.source_uid=r.source_uid
+        {_PG_READER if postgres else _READER} AND si.source_uid=r.source_uid
         LEFT JOIN smart_folder_inputs i ON i.user_id=r.user_id AND i.entry_uid=r.entry_uid
         LEFT JOIN reader_delivery_links l ON l.user_id=r.user_id AND l.entry_uid=r.entry_uid
         LEFT JOIN reader_delivery_events e ON e.user_id=r.user_id AND e.entry_uid=r.entry_uid
@@ -710,13 +722,15 @@ def _install_memberships(execute: Any) -> None:
 # Both previews and the live reader supply owner-filtered, authorized matches.
 # One feed supplying different occurrences at the same URL makes the whole key
 # ambiguous. Conflicting article links likewise cannot prove a single article.
+# Test membership in the conflict set once. A join can repeat the entire
+# aggregate for every occurrence when the first publication is underestimated.
 _GROUPED = """, conflicts AS (
     SELECT bucket,group_key FROM visible GROUP BY bucket,group_key
     HAVING COUNT(*)>COUNT(DISTINCT source_uid) OR COUNT(DISTINCT linked_uid)>1 OR MAX(ambiguous)>0
 ), grouped AS (
-    SELECT v.*,CASE WHEN c.group_key IS NOT NULL OR v.group_key IS NULL
+    SELECT v.*,CASE WHEN v.group_key IS NULL OR (v.bucket,v.group_key) IN (SELECT bucket,group_key FROM conflicts)
                     THEN v.entry_uid ELSE v.group_key END AS group_uid
-    FROM visible v LEFT JOIN conflicts c ON c.bucket=v.bucket AND c.group_key=v.group_key
+    FROM visible v
 ) """
 
 _STAGED_MATCHES = """WITH visible AS (
@@ -764,6 +778,13 @@ class ScanStore:
     def load(self) -> dict[str, Any] | None:
         """Use only opaque IDs owned by this reader."""
         return self.execute("SELECT * FROM smart_folder_scans WHERE user_id=? AND scan_uid=?", self.key).first
+
+    def _require_scan(self) -> dict[str, Any]:
+        """Require a persisted scan when continuing work inside its transaction."""
+        row = self.load()
+        if row is None:
+            raise FolderConflict("missing_scan_checkpoint")
+        return row
 
     def checkpoint(self) -> dict[str, Any]:
         """Read both sides of a worker checkpoint together, even after process restart."""
@@ -857,7 +878,7 @@ class ScanStore:
                         for source in selected
                     ],
                 )
-        row = self.load()
+        row = self._require_scan()
         if request.entry_uids and request.mode == "incremental":
             # Ignored entries still belong to their original reader. Accept
             # those for cleanup, never arbitrary or out-of-scope identifiers.
@@ -944,7 +965,7 @@ class ScanStore:
             + """) THEN 1 ELSE 0 END) AS drift """
             + query,
             (projection_version, *params),
-        ).first
+        ).one
         if (
             current["total"] != scan["total"]
             or current["retained"] != scan["staged_count"]
@@ -1037,7 +1058,7 @@ class ScanStore:
             """UPDATE smart_folder_scans SET state=?,cursor=?,before_seq=?
                WHERE user_id=? AND scan_uid=? RETURNING *""",
             (state, cursor, before, *self.key),
-        ).first
+        ).one
 
     def vectors(self, model_key: str, vectors: dict[str, list[float]]) -> None:
         """Pin preprocessing and dimensions across pages, and store matched inputs only."""
@@ -1095,7 +1116,7 @@ class ScanStore:
     def regroup(self, scan: dict[str, Any], threshold: float, *, live: bool, proposal: GroupPlan | None = None) -> None:
         """Revalidate all live heads before accepting any precomputed assignment."""
         groups = self._representatives(scan, live=live)
-        current = self.load()["model_key"]
+        current = self._require_scan()["model_key"]
         if (
             not proposal
             or (current is not None and proposal.model != current)
@@ -1175,7 +1196,7 @@ class ScanStore:
         group_counts = """SELECT COUNT(DISTINCT group_uid) AS group_count,
                       COUNT(DISTINCT CASE WHEN NOT context_read THEN group_uid END) AS unread_groups
                FROM grouped"""
-        groups = self.execute(matched + _GROUPED + group_counts, self.key).first
+        groups = self.execute(matched + _GROUPED + group_counts, self.key).one
         if published:
             return {**published, **groups}
         counts = self.execute(
@@ -1192,12 +1213,12 @@ class ScanStore:
                 COUNT(DISTINCT CASE WHEN matched*protected_article=1 THEN article_uid END) AS protected_articles
                 FROM smart_folder_results r WHERE user_id=? AND scan_uid=?""",
             self.key,
-        ).first
+        ).one
         counts["added"] = counts["matched"] - counts["unchanged"]
         counts["removed"] = 0
         if scan["folder_uid"] and scan["state"] in {"ready", "catching_up"}:
             query = "SELECT COUNT(*) FROM smart_folder_memberships WHERE user_id=? AND folder_uid=?"
-            params = (self.db.user_id, scan["folder_uid"])
+            params: tuple[str | int, ...] = (self.db.user_id, scan["folder_uid"])
             mode = json.loads(scan["request"])["mode"]
             if mode == "sample":
                 query += " AND entry_uid IN (SELECT entry_uid FROM smart_folder_results WHERE user_id=? AND scan_uid=?)"
@@ -1256,12 +1277,12 @@ class ScanStore:
             else:
                 # Every original target expired. Observe counts without
                 # changing the grouping of any unrelated live entry.
-                totals.update(self.execute(_READER_CLUSTERS + _CLUSTER_TOTALS, key).first)
+                totals.update(self.execute(_READER_CLUSTERS + _CLUSTER_TOTALS, key).one)
         elif targets:
             # Progress and deltas describe the affected subset. Group totals
             # describe the published reader, including untouched exact copies.
             counts = """SELECT COUNT(*) AS group_count,COALESCE(SUM(unread),0) AS unread_groups FROM heads"""
-            totals.update(self.execute(_HEADS + counts, key).first)
+            totals.update(self.execute(_HEADS + counts, key).one)
         self.execute(
             "UPDATE smart_folder_scans SET published_counts=? WHERE user_id=? AND scan_uid=?",
             (json.dumps(totals), *self.key),
@@ -1282,8 +1303,7 @@ class ScanStore:
 _SUMMARY = """si.uid,si.source_uid,s.name AS source_name,si.title,si.url,si.summary,
     si.published_at,si.arrival_seq,COALESCE(h.is_read,si.is_read) AS shared_read,si.reviewed,
     si.read_version,si.is_read AS source_read,si.read_origin,si.review_writer AS review_version"""
-_ORIGINAL = """JOIN reader_items si ON si.user_id=m.user_id AND si.owner_id=m.user_id AND si.uid=m.entry_uid
-               JOIN sources s ON s.user_id=si.owner_id AND s.uid=si.source_uid
+_SOURCE = """ JOIN sources s ON s.user_id=si.owner_id AND s.uid=si.source_uid
                LEFT JOIN reader_shared h ON h.user_id=m.user_id AND h.entry_uid=m.entry_uid"""
 
 # Neither article text nor explanations are needed to establish the visible
@@ -1346,6 +1366,8 @@ class FolderReader:
     def __init__(self, db: WatchlistsDatabase, conn: Any) -> None:
         self.owner = db.user_id
         self.execute = partial(db.backend.execute, connection=conn)
+        reader = _PG_READER if db.backend.backend_type == BackendType.POSTGRESQL else _READER
+        self.original = reader.replace("r.", "m.") + _SOURCE
         self.refreshed = False
 
     def refresh(self, uid: UUID | None, *, rebuild: bool = False) -> None:
@@ -1473,7 +1495,7 @@ class FolderReader:
     def sample(self, scan_uid: UUID) -> list[dict[str, Any]]:
         """Load titles for the bounded sample only, using retained copies."""
         return self.execute(
-            f"""SELECT {_SUMMARY},m.context_read AS is_read,m.reasons,m.period FROM smart_folder_results m {_ORIGINAL}
+            f"""SELECT {_SUMMARY},m.context_read AS is_read,m.reasons,m.period FROM smart_folder_results m {self.original}
                 WHERE m.user_id=? AND m.scan_uid=? AND m.in_window=1 AND si.status<>'ignored'
                 ORDER BY si.arrival_seq DESC,si.uid LIMIT 50""",  # nosec B608
             (self.owner, str(scan_uid)),
@@ -1538,7 +1560,7 @@ class FolderReader:
                    (m.stale OR m.content_version<>m.input_version) AS stale
             FROM ranked g JOIN smart_folder_memberships m ON m.user_id=g.user_id
                  AND m.scan_uid=g.scan_uid AND m.entry_uid=g.entry_uid
-            {_ORIGINAL}
+            {self.original}
             LEFT JOIN smart_folder_local p ON p.user_id=m.user_id AND p.folder_uid=m.folder_uid AND p.entry_uid=m.entry_uid
             WHERE g.position=1 OR (g.position>? AND g.position<=?)
             ORDER BY g.group_uid,g.position""",  # nosec B608
@@ -1584,7 +1606,10 @@ class FolderReader:
         ).scalar
         if not value:
             raise FolderConflict("stale_folder_page")
-        return json.loads(value)
+        snapshot = json.loads(value)
+        if not isinstance(snapshot, dict):
+            raise FolderConflict("stale_folder_page")
+        return snapshot
 
     def delete(self, uid: UUID, expected_revision: int) -> None:
         """Cascade only folder-owned data. Verified source and article rows survive."""
