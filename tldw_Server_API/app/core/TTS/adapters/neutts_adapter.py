@@ -158,6 +158,23 @@ class NeuTTSAdapter(TTSAdapter):
             auto_download=parse_bool(self.config.get("auto_download", True), default=True),
         )
 
+    async def encode_stored_reference(self, audio_path: Path) -> list[int]:
+        """Encode a stored voice on the same worker lock used by synthesis."""
+        engine = self._engine
+        if engine is None:
+            raise TTSProviderNotConfiguredError("NeuTTS not initialized", provider=self.provider_name)
+
+        def encode() -> list[int]:
+            codes = engine.encode_reference(str(audio_path))
+            if hasattr(codes, "tolist"):
+                codes = codes.tolist()
+            if not isinstance(codes, (list, tuple)):
+                raise TTSGenerationError("NeuTTS encoder returned invalid ref_codes", provider=self.provider_name)
+            return [int(code) for code in codes]
+
+        ref_codes: list[int] = await self._engine_call(encode)
+        return ref_codes
+
     async def get_capabilities(self) -> TTSCapabilities:
         return TTSCapabilities(
             provider_name="NeuTTS",
