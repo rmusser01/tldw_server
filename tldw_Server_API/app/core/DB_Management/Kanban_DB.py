@@ -7816,7 +7816,8 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
             f"""
             SELECT c.id, c.board_id, c.list_id, c.title FROM kanban_cards c
             JOIN kanban_boards b ON b.id = c.board_id
-            WHERE c.id IN ({card_slots}) AND c.deleted = 0 AND b.user_id = ?
+            WHERE c.id IN ({card_slots}) AND c.deleted = 0
+              AND b.user_id = ? AND b.deleted = 0
             """,  # nosec B608
             [*card_ids, self.user_id],
         ).fetchall()

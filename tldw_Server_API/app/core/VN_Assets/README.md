@@ -20,6 +20,10 @@ VN_Assets manages visual novel asset packs, asset-slot state, generated asset jo
 - Persist generated files safely and clean up blocked or unused generated assets.
 - Build asset manifests for runtime consumers.
 - Export, preview, and import portable asset-pack archives with conflict detection.
+  Each preview shares one ordered list of visible pack IDs between conflict reporting
+  and the update plan. Titles match after Unicode lowercasing and whitespace collapse.
+  The import rechecks the selected target against current data before applying updates.
+  Pack metadata requires SQLite ChaChaNotes even when AuthNZ runs on PostgreSQL.
 - Coordinate concurrency controls for backend asset generation.
 
 ## Module Map

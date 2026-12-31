@@ -60,6 +60,8 @@ async def test_scheduler_driver_gets_original_target_even_on_failure(
     diagnostics = (messages, config.to_dict(), repr(config), factory.get_backend_info(config), backend.get_status())
     assert "diag_" not in str(diagnostics)
     assert "diag_" not in str(raised.value)
+    # The type tells a missing grant from an unreachable server, and never holds connection details.
+    assert str(raised.value).endswith("(ValueError)")
 
 
 @pytest.mark.parametrize(

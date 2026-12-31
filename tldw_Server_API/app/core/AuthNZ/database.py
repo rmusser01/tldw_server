@@ -33,6 +33,7 @@ from tldw_Server_API.app.core.Audit.unified_audit_service import MandatoryAuditW
 from tldw_Server_API.app.core.AuthNZ.exceptions import (
     ConnectionPoolExhaustedError,
     DatabaseConcurrencyConflict,
+    DatabaseConnectionLostError,
     DatabaseError,
     DatabaseLockError,
     RollbackSignal,
@@ -207,6 +208,15 @@ async def await_cancellation_safe_cleanup(awaitable: Awaitable[_CleanupResult]) 
             raise failure from None
         raise failure
     return outcome[1]
+
+
+_POSTGRES_CONNECTION_FAILURES = (
+    asyncpg.InterfaceError,
+    asyncpg.PostgresConnectionError,
+    asyncpg.CannotConnectNowError,
+    ConnectionError,
+    TimeoutError,  # The pool's command timeout: the server stopped answering.
+)
 
 
 def _has_postgres_concurrency_sqlstate(exc: BaseException) -> bool:
@@ -990,6 +1000,8 @@ class DatabasePool:
         self._initialized = False
         self.data_subject_requests_schema = DataSubjectRequestSchema()
         self._lock = asyncio.Lock()
+        self.mcp_hub_schema_lock = asyncio.Lock()
+        self.mcp_hub_ready_for: tuple[object, str | None] | None = None
         # Track the event loop this pool is attached to (Postgres only)
         self._loop: asyncio.AbstractEventLoop | None = None
 
@@ -1324,6 +1336,7 @@ class DatabasePool:
                 )
                 exists = await cursor.fetchone()
 
+                migration_only = not exists and not schema_available
                 if not exists and schema_available:
                     logger.info("Creating SQLite schema...")
                     schema_sql = schema_file.read_text()
@@ -1332,8 +1345,16 @@ class DatabasePool:
                     logger.info("SQLite schema created successfully")
                 elif not exists and self._sqlite_fs_path == ":memory:":
                     raise DatabaseError("Packaged SQLite users schema is unavailable")
+                elif migration_only and self._sqlite_fs_path:
+                    # The retained-original upgrade below needs users on the first
+                    # open too. Run the file migrations before taking the write lock.
+                    await asyncio.to_thread(ensure_authnz_tables, Path(self._sqlite_fs_path))
                 else:
                     logger.debug("SQLite schema already exists")
+                from tldw_Server_API.app.core.DB_Management.authnz_usage_rollup_schema import (
+                    ADD_SQLITE_LATENCY_SAMPLES,
+                    needs_latency_samples,
+                )
                 from tldw_Server_API.app.core.DB_Management.Ingestion_Sources_DB import (
                     migrate_sqlite_ingestion_sources,
                 )
@@ -1345,6 +1366,10 @@ class DatabasePool:
                 await conn.execute("BEGIN IMMEDIATE")
                 await _repair_provider_usage_triggers(conn)
                 await migrate_sqlite_ingestion_sources(conn)
+                async with conn.execute("PRAGMA table_info(usage_daily)") as cursor:
+                    columns = {row[1] for row in await cursor.fetchall()}
+                if needs_latency_samples(columns):
+                    await conn.execute(ADD_SQLITE_LATENCY_SAMPLES)
                 await conn.execute(USAGE_ROLLUP_RETENTION_DDL)
                 await ensure_media_original_usage(conn, postgres=False)
                 for statement in native_quota_schema_statements(postgres=False):
@@ -1355,8 +1380,9 @@ class DatabasePool:
             # Ensure AuthNZ migrations are up to date (handles legacy columns)
             try:
                 if self._sqlite_fs_path and self._sqlite_fs_path != ":memory:":
-                    logger.info("SQLite schema harmonization: ensuring AuthNZ tables")
-                    await asyncio.to_thread(ensure_authnz_tables, Path(self._sqlite_fs_path))
+                    if not migration_only:
+                        logger.info("SQLite schema harmonization: ensuring AuthNZ tables")
+                        await asyncio.to_thread(ensure_authnz_tables, Path(self._sqlite_fs_path))
                     if should_enforce_sqlite_schema_strictness(self._sqlite_fs_path):
                         await asyncio.to_thread(
                             validate_required_sqlite_api_key_schema,
@@ -1540,6 +1566,10 @@ class DatabasePool:
                     if isinstance(primary_failure, SchemaReadinessError)
                     else None
                 )
+                if isinstance(primary_failure, _POSTGRES_CONNECTION_FAILURES) or (
+                    not acquired and isinstance(primary_failure, OSError)
+                ):
+                    raise DatabaseConnectionLostError("PostgreSQL transaction") from None
                 raise TransactionError("PostgreSQL transaction", reason) from None
             raise primary_failure from None
 
@@ -1944,6 +1974,7 @@ class DatabasePool:
                 self._sqlite_memory_anchor = None
             self.data_subject_requests_schema = DataSubjectRequestSchema()
             self._initialized = False
+            self.mcp_hub_ready_for = None
             self._repository_readiness = None
         logger.info("Database pool closed")
         if cancelled:
