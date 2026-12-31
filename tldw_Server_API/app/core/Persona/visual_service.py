@@ -138,8 +138,8 @@ class PersonaVisualService:
         checksum = hashlib.sha256(content_bytes).hexdigest()
 
         storage_path.parent.mkdir(parents=True, exist_ok=True)
-        storage_path.write_bytes(content_bytes)
         try:
+            storage_path.write_bytes(content_bytes)
             asset = self._db.create_persona_visual_asset(
                 asset_id=asset_id,
                 pack_id=pack_id,
@@ -168,7 +168,7 @@ class PersonaVisualService:
         verified_clip: tuple[str, VisualMediaInfo] | None = None,
     ) -> dict[str, Any]:
         """Copy and validate local staged media before making it a pack asset."""
-        pack = self._db.get_persona_visual_pack(pack_id=pack_id, persona_id=persona_id, user_id=user_id)
+        pack = self._db.persona_state_store.get_persona_visual_pack(pack_id=pack_id, persona_id=persona_id, user_id=user_id)
         if pack is None or pack.get("renderer_type") != "video_clips":
             raise PersonaVisualServiceError("pack_not_found", "Persona video pack not found for user.")
         asset_id = uuid.uuid4().hex
@@ -200,7 +200,7 @@ class PersonaVisualService:
                 verified_digest, info = verified_clip
                 if digest != verified_digest:
                     raise PersonaVisualServiceError("asset_checksum_mismatch", "Video bytes changed during publication.")
-            asset = self._db.create_persona_visual_asset(
+            asset = self._db.persona_state_store.create_persona_visual_asset(
                 asset_id=asset_id, persona_id=persona_id, user_id=user_id, pack_id=pack_id,
                 asset_role="video_clip", storage_key=key, original_filename="clip.webm",
                 mime_type=VISUAL_VIDEO_MIME, byte_size=size, checksum_sha256=digest,
@@ -275,18 +275,14 @@ class PersonaVisualService:
                 "Persona visual pack version changed before activation.",
                 details={"pack_id": pack_id},
             )
-        assets = self._db.list_persona_visual_assets(
-            pack_id=pack_id,
-            persona_id=persona_id,
-            user_id=user_id,
-        )
         current_review = None
         if pack["renderer_type"] == "video_clips":
             current_review = self._db.get_persona_visual_pack_current_review(
                 pack_id=pack_id, persona_id=persona_id, user_id=user_id,
             )
         fingerprint = self._validate_and_fingerprint(
-            pack=pack, assets=assets, user_id=user_id,
+            pack=pack,
+            user_id=user_id,
             verified_review_fingerprint=current_review["fingerprint"] if current_review else None,
         )
         if fingerprint != str(reviewed_fingerprint or ""):
@@ -328,14 +324,11 @@ class PersonaVisualService:
                 "Persona visual pack version changed before review.",
                 details={"pack_id": pack_id},
             )
-        assets = self._db.list_persona_visual_assets(
-            pack_id=pack_id,
-            persona_id=str(pack["persona_id"]),
-            user_id=user_id,
-        )
         fingerprint = self._validate_and_fingerprint(
-            pack=pack, assets=assets, user_id=user_id,
-            verified_video_checksums=verified_video_checksums, cancelled=cancelled,
+            pack=pack,
+            user_id=user_id,
+            verified_video_checksums=verified_video_checksums,
+            cancelled=cancelled,
         )
         review_transaction = self._db.transaction() if ensure_live_attempt is not None else nullcontext()
         with review_transaction:
@@ -376,7 +369,7 @@ class PersonaVisualService:
                 details={"pack_id": pack_id},
             )
         persona_id = str(source["persona_id"])
-        source_assets = self._db.list_persona_visual_assets(
+        source_assets = self._db.persona_state_store.read_persona_visual_assets(
             pack_id=pack_id,
             persona_id=persona_id,
             user_id=user_id,
@@ -445,6 +438,8 @@ class PersonaVisualService:
                 status="draft",
                 expected_version=int(updated["version"]),
             )
+            if finalized is None:
+                raise PersonaVisualServiceError("pack_not_found", "Target visual pack not found for user.")
         except Exception:
             self._db.soft_delete_persona_visual_pack_with_assets(
                 pack_id=str(target["id"]),
@@ -454,7 +449,7 @@ class PersonaVisualService:
             for path in copied_paths:
                 path.unlink(missing_ok=True)
             raise
-        finalized["assets"] = self._db.list_persona_visual_assets(
+        finalized["assets"] = self._db.persona_state_store.read_persona_visual_assets(
             pack_id=str(target["id"]), persona_id=persona_id, user_id=user_id
         )
         finalized["assets_by_id"] = {
@@ -511,8 +506,9 @@ class PersonaVisualService:
                 details={"target_persona_id": target_persona_id},
             )
 
-        source_manifest = source_pack.get("manifest") if isinstance(source_pack.get("manifest"), dict) else {}
-        source_assets = self._db.list_persona_visual_assets(
+        raw_manifest = source_pack.get("manifest")
+        source_manifest = raw_manifest if isinstance(raw_manifest, dict) else {}
+        source_assets = self._db.persona_state_store.read_persona_visual_assets(
             pack_id=pack_id,
             persona_id=source_persona_id,
             user_id=user_id,
@@ -615,6 +611,8 @@ class PersonaVisualService:
                 manifest=validation.manifest,
                 expected_version=int(target_pack["version"]),
             )
+            if updated_pack is None:
+                raise PersonaVisualServiceError("pack_not_found", "Target visual pack not found for user.")
             finalized = self._db.update_persona_visual_pack_status(
                 pack_id=str(target_pack["id"]),
                 persona_id=target_persona_id,
@@ -622,6 +620,8 @@ class PersonaVisualService:
                 status="draft",
                 expected_version=int(updated_pack["version"]),
             )
+            if finalized is None:
+                raise PersonaVisualServiceError("pack_not_found", "Target visual pack not found for user.")
         except Exception:
             try:
                 self._db.soft_delete_persona_visual_pack_with_assets(
@@ -646,7 +646,7 @@ class PersonaVisualService:
                     )
             raise
 
-        assets = self._db.list_persona_visual_assets(
+        assets = self._db.persona_state_store.read_persona_visual_assets(
             pack_id=str(target_pack["id"]),
             persona_id=target_persona_id,
             user_id=user_id,
@@ -703,18 +703,17 @@ class PersonaVisualService:
                 details={"pack_id": pack_id},
             )
 
+        manifest = pack.get("manifest")
+        patch = candidate.get("proposed_manifest_patch")
         merged_manifest = self._merge_candidate_patch(
-            pack.get("manifest") if isinstance(pack.get("manifest"), dict) else {},
-            (
-                candidate.get("proposed_manifest_patch")
-                if isinstance(candidate.get("proposed_manifest_patch"), dict)
-                else {}
-            ),
+            manifest if isinstance(manifest, dict) else {},
+            patch if isinstance(patch, dict) else {},
         )
-        assets = self._db.list_persona_visual_assets(
+        assets = self._db.persona_state_store.read_persona_visual_assets(
             pack_id=pack_id,
             persona_id=persona_id,
             user_id=user_id,
+            asset_ids=collect_visual_manifest_asset_ids(merged_manifest),
         )
         asset_ids = {str(asset["id"]) for asset in assets}
         asset_dimensions = {
@@ -736,7 +735,7 @@ class PersonaVisualService:
                 details={"candidate_id": candidate_id, "pack_id": pack_id},
             ) from exc
 
-        updated = self._db.accept_persona_visual_candidate(
+        updated = self._db.persona_state_store.accept_persona_visual_candidate(
             candidate_id=candidate_id,
             pack_id=pack_id,
             persona_id=persona_id,
@@ -940,7 +939,6 @@ class PersonaVisualService:
         self,
         *,
         pack: dict[str, Any],
-        assets: list[dict[str, Any]],
         user_id: str,
         verified_review_fingerprint: str | None = None,
         verified_video_checksums: set[str] | None = None,
@@ -973,6 +971,12 @@ class PersonaVisualService:
                 "Persona visual pack renderer cannot be activated.",
                 details={"pack_id": str(pack["id"]), "renderer_type": row_renderer},
             )
+        assets = self._db.persona_state_store.read_persona_visual_assets(
+            pack_id=str(pack["id"]),
+            persona_id=str(pack["persona_id"]),
+            user_id=user_id,
+            asset_ids=collect_visual_manifest_asset_ids(manifest),
+        )
         asset_ids = {str(asset["id"]) for asset in assets}
         dimensions = {
             str(asset["id"]): (int(asset["width"]), int(asset["height"]))

@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from contextlib import AsyncExitStack, asynccontextmanager, suppress
+from contextlib import AsyncExitStack, aclosing, asynccontextmanager, suppress
 from datetime import datetime
 from typing import Any
 
@@ -45,7 +45,7 @@ from tldw_Server_API.app.api.v1.schemas.embeddings_models import (
     EmbeddingsBatchRequest,
     EmbeddingsBatchResponse,
 )
-from tldw_Server_API.app.api.v1.utils.embeddings_stream import OrchestratorEventResponse
+from tldw_Server_API.app.api.v1.utils.embeddings_stream import OrchestratorEventResponse, orchestrator_samples
 from tldw_Server_API.app.core.Audit.unified_audit_service import AuditContext, AuditEventCategory, AuditEventType
 from tldw_Server_API.app.core.AuthNZ.permissions import EMBEDDINGS_ADMIN, SYSTEM_CONFIGURE
 from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
@@ -280,7 +280,7 @@ async def run_compactor_once(
     try:
         # Lazy import to avoid heavy imports on module import
         from tldw_Server_API.app.core.Embeddings.services.vector_compactor import (
-            compact_once as _compact_once,  # type: ignore
+            compact_once as _compact_once,
         )
     except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as exc:
         logger.exception("Compactor module import failed")
@@ -1713,27 +1713,14 @@ async def schedule_reembed(
 # ---------------------------------------------------------------------------
 
 
-async def _sse_orchestrator_stream(client: aioredis.Redis):
-    import asyncio as _asyncio
-    import random as _random
-    while True:
-        try:
-            payload = await _requests._build_orchestrator_snapshot(client)
-            data = json.dumps(payload)
-            # Emit event type for clients that use it
-            yield f"event: summary\ndata: {data}\n\n"
-            # Optional heartbeat comment
-            yield ":\n\n"
-            # Jittered interval around 5s
-            await _asyncio.sleep(_random.uniform(4.5, 5.5))  # nosec B311 - non-cryptographic retry jitter
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            # Keep the stream alive; emit a sanitized error and log details server-side
-            try:
-                logger.exception("Orchestrator stream error")
+async def _sse_orchestrator_stream(client: aioredis.Redis, owner: tuple[object, ...] | None = None):
+    async with aclosing(orchestrator_samples(client, owner)) as samples:
+        async for payload in samples:
+            if payload is None:
                 yield f"event: error\ndata: {json.dumps({'error': 'Temporary service error'})}\n\n"
-            except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                pass
-            await _asyncio.sleep(_random.uniform(4.5, 5.5))  # nosec B311 - non-cryptographic retry jitter
+            else:
+                yield f"event: summary\ndata: {json.dumps(payload)}\n\n"
+                yield ":\n\n"
 
 
 @router.get(
@@ -1760,28 +1747,32 @@ async def orchestrator_events(_current_user: User = Depends(get_request_user)):
         pass
     client = await _requests._get_redis_client()
 
-    # Legacy path (default): keep existing SSE generator behavior
+    owner = (
+        getattr(_current_user, "id", None),
+        getattr(_current_user, "tenant_id", None),
+        getattr(_current_user, "active_org_id", None),
+        getattr(_current_user, "active_team_id", None),
+    )
+    resources = AsyncExitStack()
+    resources.push_async_callback(_redis_factory.ensure_async_client_closed, client)
+
     if os.getenv("STREAMS_UNIFIED", "0") != "1":
         async def _gen():
             try:
                 orchestrator_sse_connections.inc()
-                async for chunk in _sse_orchestrator_stream(client):
-                    yield chunk
+                async with aclosing(_sse_orchestrator_stream(client, owner)) as events:
+                    async for chunk in events:
+                        yield chunk
             finally:
-                try:
+                with suppress(*_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
                     orchestrator_sse_connections.dec()
                     orchestrator_sse_disconnects_total.inc()
-                except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                    pass
-                await _redis_factory.ensure_async_client_closed(client)
-        return StreamingResponse(_gen(), media_type="text/event-stream")
+                with CancelScope(shield=True):
+                    await resources.aclose()
 
-    # The Redis connection is established before sending response headers.
-    resources = AsyncExitStack()
-    resources.push_async_callback(_redis_factory.ensure_async_client_closed, client)
+        return OrchestratorEventResponse(_gen(), resources, {})
 
     async def _gen_unified():
-        import random as _random
         try:
             orchestrator_sse_connections.inc()
             stream = _streams.SSEStream(
@@ -1795,14 +1786,12 @@ async def orchestrator_events(_current_user: User = Depends(get_request_user)):
 
             async def _produce():
                 try:
-                    while True:
-                        try:
-                            payload = await _requests._build_orchestrator_snapshot(client)
-                            await stream.send_event("summary", payload)
-                        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                            logger.exception("Provider error during orchestrator snapshot")
-                            await stream.error("provider_error", "Temporary service error", data=None, close=False)
-                        await asyncio.sleep(_random.uniform(4.5, 5.5))  # nosec B311 - non-cryptographic retry jitter
+                    async with aclosing(orchestrator_samples(client, owner)) as samples:
+                        async for payload in samples:
+                            if payload is None:
+                                await stream.error("provider_error", "Temporary service error", data=None, close=False)
+                            else:
+                                await stream.send_event("summary", payload)
                 except Exception as error:
                     logger.error("Embeddings orchestrator SSE producer stopped ({})", type(error).__name__)
                     raise

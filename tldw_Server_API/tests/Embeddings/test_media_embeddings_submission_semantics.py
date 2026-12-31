@@ -93,14 +93,20 @@ async def test_get_media_content_fallback_document_content_log_is_sanitized(monk
     logger_stub.warning.assert_called_once_with("Failed to load fallback document content")
 
 
+@pytest.fixture
+def logger_stub(monkeypatch):
+    """Capture only the endpoint log calls for this test."""
+    captured = MagicMock()
+    monkeypatch.setattr(media_embeddings, "logger", captured)
+    return captured
+
+
 @pytest.mark.asyncio
-async def test_get_embeddings_status_sanitizes_backend_lookup_error(monkeypatch):
-    logger_stub = MagicMock()
+async def test_get_embeddings_status_sanitizes_backend_lookup_error(logger_stub, monkeypatch):
 
     def _raise_backend_error(*_args, **_kwargs):
         raise RuntimeError("media backend exploded")
 
-    monkeypatch.setattr(media_embeddings, "logger", logger_stub)
     monkeypatch.setattr(media_embeddings, "get_media_by_id", _raise_backend_error)
 
     with pytest.raises(HTTPException) as excinfo:
@@ -116,8 +122,7 @@ async def test_get_embeddings_status_sanitizes_backend_lookup_error(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_get_embeddings_status_chroma_failure_log_is_sanitized(monkeypatch):
-    logger_stub = MagicMock()
+async def test_get_embeddings_status_chroma_failure_log_is_sanitized(logger_stub, monkeypatch):
 
     class _FailingChromaDBManager:
         def __init__(self, *_args, **_kwargs):
@@ -126,7 +131,6 @@ async def test_get_embeddings_status_chroma_failure_log_is_sanitized(monkeypatch
         def get_or_create_collection(self, *_args, **_kwargs):
             raise RuntimeError("chroma status backend exploded at /private/chroma")
 
-    monkeypatch.setattr(media_embeddings, "logger", logger_stub)
     monkeypatch.setattr(core_media_embeddings, "_user_embedding_config", lambda: {})
     monkeypatch.setattr(
         media_embeddings,
@@ -146,13 +150,11 @@ async def test_get_embeddings_status_chroma_failure_log_is_sanitized(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_generate_embeddings_sanitizes_backend_lookup_error(monkeypatch):
-    logger_stub = MagicMock()
+async def test_generate_embeddings_sanitizes_backend_lookup_error(logger_stub, monkeypatch):
 
     def _raise_backend_error(*_args, **_kwargs):
         raise RuntimeError("media backend exploded")
 
-    monkeypatch.setattr(media_embeddings, "logger", logger_stub)
     monkeypatch.setattr(core_media_embeddings, "_embeddings_jobs_backend", lambda: "jobs")
     monkeypatch.setattr(core_media_embeddings, "_resolve_model_provider", lambda *_: ("model-a", "provider-a"))
     monkeypatch.setattr(media_embeddings, "get_media_by_id", _raise_backend_error)
@@ -171,13 +173,11 @@ async def test_generate_embeddings_sanitizes_backend_lookup_error(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_delete_embeddings_sanitizes_backend_lookup_error(monkeypatch):
-    logger_stub = MagicMock()
+async def test_delete_embeddings_sanitizes_backend_lookup_error(logger_stub, monkeypatch):
 
     def _raise_backend_error(*_args, **_kwargs):
         raise RuntimeError("media backend exploded")
 
-    monkeypatch.setattr(media_embeddings, "logger", logger_stub)
     monkeypatch.setattr(media_embeddings, "get_media_by_id", _raise_backend_error)
 
     with pytest.raises(HTTPException) as excinfo:
@@ -193,8 +193,7 @@ async def test_delete_embeddings_sanitizes_backend_lookup_error(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_delete_embeddings_sanitizes_where_delete_fallback_log(monkeypatch):
-    logger_stub = MagicMock()
+async def test_delete_embeddings_sanitizes_where_delete_fallback_log(logger_stub, monkeypatch):
 
     class _FallbackCollection:
         def __init__(self):
@@ -221,7 +220,6 @@ async def test_delete_embeddings_sanitizes_where_delete_fallback_log(monkeypatch
         def get_or_create_collection(self, *_args, **_kwargs):
             return collection
 
-    monkeypatch.setattr(media_embeddings, "logger", logger_stub)
     monkeypatch.setattr(core_media_embeddings, "_user_embedding_config", lambda: {})
     monkeypatch.setattr(media_embeddings, "get_media_by_id", lambda *_args, **_kwargs: {"id": 123})
     monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.ChromaDB_Library.ChromaDBManager", _ChromaDBManager)
@@ -240,8 +238,7 @@ async def test_delete_embeddings_sanitizes_where_delete_fallback_log(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_delete_embeddings_sanitizes_verify_failure_log(monkeypatch):
-    logger_stub = MagicMock()
+async def test_delete_embeddings_sanitizes_verify_failure_log(logger_stub, monkeypatch):
 
     class _VerifyFailCollection:
         def delete(self, **_kwargs):
@@ -257,7 +254,6 @@ async def test_delete_embeddings_sanitizes_verify_failure_log(monkeypatch):
         def get_or_create_collection(self, *_args, **_kwargs):
             return _VerifyFailCollection()
 
-    monkeypatch.setattr(media_embeddings, "logger", logger_stub)
     monkeypatch.setattr(core_media_embeddings, "_user_embedding_config", lambda: {})
     monkeypatch.setattr(media_embeddings, "get_media_by_id", lambda *_args, **_kwargs: {"id": 123})
     monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.ChromaDB_Library.ChromaDBManager", _ChromaDBManager)
@@ -274,14 +270,12 @@ async def test_delete_embeddings_sanitizes_verify_failure_log(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_generate_embeddings_fails_when_job_create_raises(monkeypatch):
-    logger_stub = MagicMock()
+async def test_generate_embeddings_fails_when_job_create_raises(logger_stub, monkeypatch):
 
     class _FailingAdapter:
         def create_job(self, **_kwargs):
             raise RuntimeError("queue unavailable")
 
-    monkeypatch.setattr(media_embeddings, "logger", logger_stub)
     monkeypatch.setattr(core_media_embeddings, "_embeddings_jobs_backend", lambda: "jobs")
     monkeypatch.setattr(core_media_embeddings, "_resolve_model_provider", lambda *_: ("model-a", "provider-a"))
     monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.jobs_adapter.EmbeddingsJobsAdapter", _FailingAdapter)
@@ -300,14 +294,12 @@ async def test_generate_embeddings_fails_when_job_create_raises(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_generate_embeddings_fails_when_job_id_missing(monkeypatch):
-    logger_stub = MagicMock()
+async def test_generate_embeddings_fails_when_job_id_missing(logger_stub, monkeypatch):
 
     class _MissingIdAdapter:
         def create_job(self, **_kwargs):
             return {}
 
-    monkeypatch.setattr(media_embeddings, "logger", logger_stub)
     monkeypatch.setattr(core_media_embeddings, "_embeddings_jobs_backend", lambda: "jobs")
     monkeypatch.setattr(core_media_embeddings, "_resolve_model_provider", lambda *_: ("model-a", "provider-a"))
     monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.jobs_adapter.EmbeddingsJobsAdapter", _MissingIdAdapter)
@@ -326,8 +318,7 @@ async def test_generate_embeddings_fails_when_job_id_missing(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_generate_embeddings_batch_returns_partial_response_on_partial_enqueue_error(monkeypatch):
-    logger_stub = MagicMock()
+async def test_generate_embeddings_batch_returns_partial_response_on_partial_enqueue_error(logger_stub, monkeypatch):
 
     class _PartialAdapter:
         def create_job(self, **kwargs):
@@ -336,7 +327,6 @@ async def test_generate_embeddings_batch_returns_partial_response_on_partial_enq
                 raise RuntimeError("enqueue failed")
             return {"uuid": f"job-{media_id}"}
 
-    monkeypatch.setattr(media_embeddings, "logger", logger_stub)
     monkeypatch.setattr(core_media_embeddings, "_embeddings_jobs_backend", lambda: "jobs")
     monkeypatch.setattr(core_media_embeddings, "_resolve_model_provider", lambda *_: ("model-a", "provider-a"))
     monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.jobs_adapter.EmbeddingsJobsAdapter", _PartialAdapter)
@@ -380,15 +370,13 @@ async def test_generate_embeddings_batch_returns_partial_when_some_media_ids_mis
 
 
 @pytest.mark.asyncio
-async def test_search_embeddings_sanitizes_embedding_failure_log(monkeypatch):
+async def test_search_embeddings_sanitizes_embedding_failure_log(logger_stub, monkeypatch):
     import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
-    logger_stub = MagicMock()
 
     async def _raise_embedding_error(*_args, **_kwargs):
         raise RuntimeError("embedding backend exploded at /private/models")
 
-    monkeypatch.setattr(media_embeddings, "logger", logger_stub)
     monkeypatch.setattr(core_media_embeddings, "_resolve_model_provider", lambda *_: ("model-a", "provider-a"))
     monkeypatch.setattr(
         emb_runtime,
@@ -408,10 +396,9 @@ async def test_search_embeddings_sanitizes_embedding_failure_log(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_search_embeddings_sanitizes_chroma_query_failure_log(monkeypatch):
+async def test_search_embeddings_sanitizes_chroma_query_failure_log(logger_stub, monkeypatch):
     import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
-    logger_stub = MagicMock()
 
     async def _embedding_result(*_args, **_kwargs):
         return [[0.1, 0.2]]
@@ -428,7 +415,6 @@ async def test_search_embeddings_sanitizes_chroma_query_failure_log(monkeypatch)
         def __init__(self, *_args, **_kwargs):
             self.client = _Client()
 
-    monkeypatch.setattr(media_embeddings, "logger", logger_stub)
     monkeypatch.setattr(core_media_embeddings, "_user_embedding_config", lambda: {})
     monkeypatch.setattr(core_media_embeddings, "_resolve_model_provider", lambda *_: ("model-a", "provider-a"))
     monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.ChromaDB_Library.ChromaDBManager", _ChromaDBManager)

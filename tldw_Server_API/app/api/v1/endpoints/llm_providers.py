@@ -5,7 +5,7 @@ import hashlib
 import json
 import os
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from functools import partial
@@ -16,10 +16,22 @@ from urllib.parse import urljoin, urlparse
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from loguru import logger
 
+import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
+import tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps as _usage_quota_deps
+import tldw_Server_API.app.core.config as _config
+import tldw_Server_API.app.core.config_llm_providers as _config_llm_providers
+import tldw_Server_API.app.core.Image_Generation.listing as _listing
 import tldw_Server_API.app.core.LLM_Calls.adapter_registry as llm_adapter_registry
+import tldw_Server_API.app.core.LLM_Calls.provider_model_inventory as _provider_model_inventory
+import tldw_Server_API.app.core.LLM_Calls.provider_readiness as __provider_readiness
+import tldw_Server_API.app.core.LLM_Calls.tokenizer_resolver as _tokenizer_resolver
+import tldw_Server_API.app.core.Provider_Credentials.byok_runtime as _byok_runtime
+import tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides as _llm_provider_overrides
+import tldw_Server_API.app.core.Usage.pricing_catalog as _pricing_catalog
+import tldw_Server_API.app.core.Utils.egress as _egress
 from tldw_Server_API.app.core.Chat.provider_manager import get_provider_manager
 from tldw_Server_API.app.core.config_llm_providers import (
-    ALL_SUPPORTED_PROVIDER_NAMES_LIST,
+    ALL_SUPPORTED_PROVIDER_NAMES_LIST as ALL_SUPPORTED_PROVIDER_NAMES_LIST,
 )
 from tldw_Server_API.app.core.custom_openai_providers import (
     custom_openai_config_option_names,
@@ -86,18 +98,6 @@ from tldw_Server_API.app.core.Security.egress import (
     ConfiguredEndpointScope,
     URLPolicyResult,
 )
-import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
-import tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps as _usage_quota_deps
-import tldw_Server_API.app.core.Image_Generation.listing as _listing
-import tldw_Server_API.app.core.LLM_Calls.provider_model_inventory as _provider_model_inventory
-import tldw_Server_API.app.core.LLM_Calls.provider_readiness as __provider_readiness
-import tldw_Server_API.app.core.LLM_Calls.tokenizer_resolver as _tokenizer_resolver
-import tldw_Server_API.app.core.Provider_Credentials.byok_runtime as _byok_runtime
-import tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides as _llm_provider_overrides
-import tldw_Server_API.app.core.Usage.pricing_catalog as _pricing_catalog
-import tldw_Server_API.app.core.Utils.egress as _egress
-import tldw_Server_API.app.core.config as _config
-import tldw_Server_API.app.core.config_llm_providers as _config_llm_providers
 
 #######################################################################################################################
 #
@@ -322,7 +322,7 @@ def _discover_llamacpp_vision(
     return confirmed
 
 
-def _dedupe_preserve_order(values: list[str]) -> list[str]:
+def _dedupe_preserve_order(values: Sequence[str]) -> list[str]:
     seen = set()
     ordered: list[str] = []
     for v in values:
@@ -1004,15 +1004,18 @@ def get_configured_providers(
         warnings: list[str] = []
         invalid_configured_providers: set[str] = set()
 
-        # Check if we have the required sections or env-only custom OpenAI config
+        # MLX and custom OpenAI providers can be configured without API sections.
+        mlx_env_model = os.getenv("MLX_MODEL_PATH", "").strip()
         has_env_custom_openai = any(
             has_custom_openai_env_configuration(provider_name)
             for provider_name in iter_custom_openai_provider_names()
         )
         if (
-            not config_parser.has_section('API')
-            and not config_parser.has_section('Local-API')
+            not config_parser.has_section("API")
+            and not config_parser.has_section("Local-API")
             and not has_env_custom_openai
+            and not mlx_env_model
+            and not resolve_provider_model_value("mlx", config_parser, "MLX", "mlx_model_path")
             and not provider_overrides
         ):
             logger.warning("No API or Local-API sections found in config")
@@ -1306,7 +1309,8 @@ def get_configured_providers(
             if provider_info['type'] == 'commercial' and commercial_listings is None:
                 continue
             section_name = provider_info.get('section')
-            override = provider_overrides.get(_normalize_catalog_provider_for_chat(provider_name))
+            chat_provider = _normalize_catalog_provider_for_chat(provider_name)
+            override = provider_overrides.get(chat_provider)
 
             config_section_exists = bool(section_name and config_parser.has_section(section_name))
             custom_env_configured = has_custom_openai_env_configuration(provider_name)
@@ -1350,7 +1354,7 @@ def get_configured_providers(
                 api_key_value = (
                     valid_provider_api_key(api_key_value)
                     or valid_provider_api_key(api_keys_by_provider.get(provider_name))
-                    or valid_provider_api_key(api_keys_by_provider.get(_normalize_catalog_provider_for_chat(provider_name)))
+                    or valid_provider_api_key(api_keys_by_provider.get(chat_provider))
                 )
 
             # Always include the provider, but mark if it's configured
@@ -1367,15 +1371,16 @@ def get_configured_providers(
             if model_value:
                 models = parse_model_string(model_value)
             # Env-based model path for MLX when no config section is present
-            if provider_name == "mlx" and not models:
-                env_model = os.getenv("MLX_MODEL_PATH", "")
-                if env_model:
-                    models = parse_model_string(env_model)
-                    is_configured = True
+            if provider_name == "mlx" and not models and mlx_env_model:
+                models = parse_model_string(mlx_env_model)
             if provider_name == "mlx" and models and not is_configured:
                 is_configured = True
             configured_model_names = {str(m).strip() for m in models if str(m).strip()}
-            provider_envelope = registry_capability_envelopes.get(provider_name)
+            # Keep public catalogue names while resolving metadata under the adapter identity.
+            provider_envelope = registry_capability_envelopes.get(chat_provider)
+            if provider_envelope is None:
+                provider_envelope = registry_capability_envelopes.get(provider_name)
+            health_entry = health_report.get(chat_provider, health_report.get(provider_name))
 
             endpoint_scope, endpoint_policy = _evaluate_catalog_endpoint(
                 provider_name, endpoint_url, api_key_value,
@@ -1433,7 +1438,7 @@ def get_configured_providers(
                         else None
                     )
                 ),
-                health_entry=health_report.get(provider_name),
+                health_entry=health_entry,
                 supported_chat_providers=supported_chat_providers,
                 endpoint_policy=endpoint_policy,
                 discovery_result=discovery_result,
@@ -1576,25 +1581,22 @@ def get_configured_providers(
             except (ValueError, configparser.Error):
                 warnings.append(f"Invalid generation settings for {provider_name}.")
                 if provider_data['is_configured'] and provider_data['readiness_reason_code'] != 'provider_disabled':
-                    invalid_configured_providers.add(_normalize_catalog_provider_for_chat(provider_name))
+                    invalid_configured_providers.add(chat_provider)
                     continue
 
             # Centralized capability diagnostics
             try:
-                provider_data['requires_api_key'] = provider_requires_api_key(
-                    _normalize_catalog_provider_for_chat(provider_name)
-                )
+                provider_data['requires_api_key'] = provider_requires_api_key(chat_provider)
                 # Start with defaults from static map
-                capabilities = dict(PROVIDER_CAPABILITIES.get(provider_name, {}))
-                envelope = registry_capability_envelopes.get(provider_name)
+                capabilities = dict(PROVIDER_CAPABILITIES.get(chat_provider, {}))
                 # Merge adapter-reported capabilities if available
-                if envelope:
-                    env_caps = envelope.get("capabilities")
+                if provider_envelope:
+                    env_caps = provider_envelope.get("capabilities")
                     if isinstance(env_caps, dict):
                         capabilities.update(env_caps)
                     provider_data["capability_envelope"] = {
                         "provider": provider_name,
-                        "availability": envelope.get("availability", "unknown"),
+                        "availability": provider_envelope.get("availability", "unknown"),
                         "capabilities": env_caps if isinstance(env_caps, dict) else None,
                     }
                 # Merge config-indicated streaming support as an override if provided
@@ -1604,12 +1606,8 @@ def get_configured_providers(
             except _LLM_PROVIDERS_NONCRITICAL_EXCEPTIONS:
                 provider_data['requires_api_key'] = provider_info['type'] == 'commercial'
 
-            # Attach live health if available
-            try:
-                if provider_name in health_report:
-                    provider_data['health'] = health_report[provider_name]
-            except _LLM_PROVIDERS_NONCRITICAL_EXCEPTIONS:
-                pass
+            if health_entry is not None:
+                provider_data["health"] = health_entry
 
             providers.append(provider_data)
 
@@ -2226,9 +2224,9 @@ async def get_provider_details(
     try:
         result = await _users_listing(user_id, include_deprecated=include_deprecated)
 
-        # Find the specific provider
+        requested = _normalize_catalog_provider_for_chat(provider_name)
         for provider in result['providers']:
-            if provider['name'] == provider_name:
+            if _normalize_catalog_provider_for_chat(provider['name']) == requested:
                 logger.info(f"Retrieved details for provider: {provider_name}")
                 return provider
 

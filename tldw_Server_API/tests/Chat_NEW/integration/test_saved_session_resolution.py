@@ -5,21 +5,25 @@ import base64
 import io
 import wave
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import (
     DEFAULT_CHARACTER_NAME,
     get_chacha_db_for_user,
 )
+from tldw_Server_API.app.api.v1.endpoints.audio.audio import router as audio_router
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.Chat.chat_metrics import get_chat_metrics
 from tldw_Server_API.app.core.Chat.chat_request_schemas import ChatCompletionRequest
 from tldw_Server_API.app.core.Chat.chat_service import build_context_and_messages
 from tldw_Server_API.app.core.Streaming import speech_chat_service as speech
 from tldw_Server_API.app.core.Streaming.speech_chat_schemas import SpeechChatRequest
+from tldw_Server_API.app.api.v1.endpoints.audio.audio_tts import get_tts_service
 
 pytestmark = pytest.mark.integration
 
@@ -65,6 +69,7 @@ async def test_saved_context_rechecks_session_after_admission(populated_chacha_d
     with pytest.raises(HTTPException) as error:
         await _context(populated_chacha_db, missing_id, True, write)
     assert error.value.status_code == 404
+    assert error.value.detail == "Conversation not found"
     write.assert_not_awaited()
 
 
@@ -97,19 +102,43 @@ def test_ordinary_and_speech_endpoints_reject_deleted_session(
     monkeypatch.setitem(
         credentialed_test_client.app.dependency_overrides, get_chacha_db_for_user, lambda: populated_chacha_db
     )
-    stt = Mock(return_value="hello")
-    monkeypatch.setattr(speech, "transcribe_audio", stt)
-    monkeypatch.setattr(speech, "chat_api_call_async", AsyncMock(side_effect=AssertionError("unexpected LLM call")))
+    stt_calls: list[dict] = []
+
+    def _stt(**kwargs):
+        stt_calls.append(kwargs)
+        return "hello"
+
+    async def _unexpected_llm(**kwargs):
+        raise AssertionError("unexpected LLM call")
+
+    monkeypatch.setattr(speech, "transcribe_audio", _stt)
+    monkeypatch.setattr(speech, "chat_api_call_async", _unexpected_llm)
     payload = {
         "conversation_id": session_id,
         "model": "gpt-4o-mini",
         "save_to_db": True,
         "messages": [{"role": "user", "content": "hello"}],
     }
-    for path, body in [("chat/completions", payload), ("audio/chat", _audio_body(session_id))]:
-        response = credentialed_test_client.post("/api/v1/" + path, headers=auth_headers, json=body)
-        assert response.status_code == 404, response.text
-    stt.assert_not_called()
+    chat_response = credentialed_test_client.post("/api/v1/chat/completions", headers=auth_headers, json=payload)
+    assert chat_response.status_code == 404, chat_response.text
+    assert chat_response.json()["detail"] == "Conversation not found"
+
+    # Chat_NEW uses MINIMAL_TEST_APP=1, so mount the real audio router explicitly
+    # to verify the HTTP /api/v1/audio/chat handler rejects deleted sessions.
+    audio_app = FastAPI()
+    audio_app.include_router(audio_router, prefix="/api/v1/audio")
+    audio_app.dependency_overrides[get_chacha_db_for_user] = lambda: populated_chacha_db
+    audio_app.dependency_overrides[get_request_user] = lambda: User(id=1, username="single_user")
+    audio_app.dependency_overrides[get_tts_service] = lambda: _Voice()
+    with TestClient(audio_app) as audio_client:
+        audio_response = audio_client.post(
+            "/api/v1/audio/chat",
+            headers=auth_headers,
+            json=_audio_body(session_id),
+        )
+    assert audio_response.status_code == 404, audio_response.text
+    assert audio_response.json()["detail"] == "Conversation not found"
+    assert stt_calls == []
 
 
 class _Voice:
@@ -129,23 +158,26 @@ async def _turn(db, cid: str):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("when", ["before", "during"])
 async def test_speech_rechecks_session_across_transcription(populated_chacha_db, session_id, monkeypatch, when):
+    stt_calls: list[dict] = []
+
     def transcribe(**kwargs):
+        stt_calls.append(kwargs)
         if when == "during":
             _delete(populated_chacha_db, session_id)
         return "new transcript"
 
-    stt = Mock(side_effect=transcribe)
-    dispatch = AsyncMock(side_effect=AssertionError("unexpected LLM call"))
-    monkeypatch.setattr(speech, "transcribe_audio", stt)
-    monkeypatch.setattr(speech, "chat_api_call_async", dispatch)
-    write = Mock()
-    monkeypatch.setattr(populated_chacha_db, "add_message", write)
+    async def _unexpected_llm(**kwargs):
+        raise AssertionError("unexpected LLM call")
+
+    monkeypatch.setattr(speech, "transcribe_audio", transcribe)
+    monkeypatch.setattr(speech, "chat_api_call_async", _unexpected_llm)
+    target_id = session_id if when == "during" else str(uuid4())
     with pytest.raises(HTTPException) as error:
-        await _turn(populated_chacha_db, session_id if when == "during" else str(uuid4()))
+        await _turn(populated_chacha_db, target_id)
     assert error.value.status_code == 404
-    assert stt.call_count == int(when == "during")
-    dispatch.assert_not_awaited()
-    write.assert_not_called()
+    assert error.value.detail == "Conversation not found"
+    assert len(stt_calls) == int(when == "during")
+    assert populated_chacha_db.get_messages_for_conversation(target_id, include_deleted=True) == []
 
 
 @pytest.mark.asyncio

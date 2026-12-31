@@ -5,7 +5,7 @@ import hashlib
 import json
 import os
 import secrets
-from typing import Any, Callable
+from typing import Any
 from urllib.parse import urlencode, urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -42,7 +42,6 @@ from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.permissions import SYSTEM_CONFIGURE
 from tldw_Server_API.app.core.External_Sources.connectors_service import (
     FILE_SYNC_PROVIDERS,
-    count_connectors_jobs_today,
     delete_account,
     list_accounts,
     upsert_policy,
@@ -51,9 +50,11 @@ from tldw_Server_API.app.core.External_Sources.policy import (
     get_default_policy_from_env,
 )
 from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.exceptions import DailyJobQuotaCheckError, DailyJobQuotaExceeded
 from tldw_Server_API.app.core.http_client import RetryPolicy as _RetryPolicy
 from tldw_Server_API.app.core.Logging.log_context import ensure_request_id, ensure_traceparent, get_ps_logger
 from tldw_Server_API.app.core.testing import env_flag_enabled
+from tldw_Server_API.app.core.External_Sources.onedrive import InvalidOneDriveCursor, OneDrivePaginationUnavailable
 import tldw_Server_API.app.core.External_Sources as _External_Sources
 import tldw_Server_API.app.core.External_Sources.connectors_service as _connectors_service
 import tldw_Server_API.app.core.External_Sources.policy as _policy
@@ -204,11 +205,6 @@ def _principal_role_for_policy(principal: AuthPrincipal) -> str:
     return "member"
 
 
-def get_connectors_job_counter() -> Callable[[int], int]:
-    """Dependency to supply the connectors job counter (overrideable in tests)."""
-    return count_connectors_jobs_today
-
-
 def _as_str_or_none(value: Any) -> str | None:
     return str(value) if value is not None else None
 
@@ -349,7 +345,6 @@ async def _queue_source_job(
     request: Request,
     principal: AuthPrincipal,
     org_policy: dict[str, Any],
-    count_jobs_fn: Callable[[int], int],
     job_type: str = "import",
 ) -> ImportJob:
     user_id = _get_user_id(principal)
@@ -357,20 +352,20 @@ async def _queue_source_job(
     qpr = org_policy.get("quotas_per_role") or {}
     limits = qpr.get(role) or {}
     max_jobs = int(limits.get("max_jobs_per_day") or 0)
-    if max_jobs > 0:
-        try:
-            today_count = count_jobs_fn(user_id)
-        except Exception as exc:
-            logger.error("Connectors quota check failed")
-            raise HTTPException(
-                status_code=HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Daily import quota check failed",
-            ) from exc
-        if today_count >= max_jobs:
-            raise HTTPException(status_code=429, detail="Daily import quota reached for your role")
     rid = ensure_request_id(request) if request is not None else None
     tp = ensure_traceparent(request) if request is not None else ""
-    job = await _connectors_service.create_import_job(user_id, source_id, request_id=rid, job_type=job_type)
+    try:
+        job = await _connectors_service.create_import_job(
+            user_id, source_id, request_id=rid, job_type=job_type, max_jobs_per_day=max(0, max_jobs)
+        )
+    except DailyJobQuotaExceeded as exc:
+        raise HTTPException(status_code=429, detail="Daily import quota reached for your role") from exc
+    except DailyJobQuotaCheckError as exc:
+        logger.error("Connectors quota check failed")
+        raise HTTPException(
+            status_code=HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Daily import quota check failed",
+        ) from exc
     get_ps_logger(request_id=rid, ps_component="endpoint", ps_job_kind="connectors", traceparent=tp).info(
         "Queued connectors job: type=%s job_id=%s source_id=%s", job_type, job.get("id"), source_id
     )
@@ -698,7 +693,10 @@ async def browse_provider_sources(
         if provider == "drive":
             items, next_cursor = await conn.list_files(account_payload, parent_remote_id or "root", page_size=page_size, cursor=cursor)
         elif provider == "onedrive":
-            items, next_cursor = await conn.list_files(account_payload, parent_remote_id or "root", page_size=page_size, cursor=cursor)
+            account_payload.update(id=account_id, user_id=user_id)
+            items, next_cursor = await conn.list_files(
+                account_payload, parent_remote_id or "root", page_size=page_size, cursor=cursor
+            )
         elif provider == "notion":
             # Notion: treat parent_remote_id as workspace hint; we search globally for now
             items, next_cursor = await conn.list_sources(account_payload, parent_remote_id=parent_remote_id, page_size=page_size, cursor=cursor)
@@ -706,6 +704,10 @@ async def browse_provider_sources(
             items, next_cursor = await conn.list_collections(account_payload, cursor=cursor, page_size=page_size)
         else:
             items, next_cursor = [], None
+    except InvalidOneDriveCursor as exc:
+        raise HTTPException(status_code=400, detail="Invalid OneDrive cursor") from exc
+    except OneDrivePaginationUnavailable as exc:
+        raise HTTPException(status_code=503, detail="OneDrive pagination unavailable") from exc
     except Exception as e:
         logger.error("Connector browse failed")
         raise HTTPException(status_code=502, detail="Browse failed") from e
@@ -762,16 +764,20 @@ async def add_source(
     if not ok:
         raise HTTPException(status_code=HTTP_403_FORBIDDEN, detail=why or "Source denied by org policy")
 
-    row = await _connectors_service.create_source(
-        db,
-        account_id=account_id,
-        provider=provider,
-        remote_id=remote_id,
-        type_=type_,
-        path=path,
-        options=options,
-        enabled=True,
-    )
+    try:
+        row = await _connectors_service.create_source(
+            db,
+            account_id=account_id,
+            user_id=user_id,
+            provider=provider,
+            remote_id=remote_id,
+            type_=type_,
+            path=path,
+            options=options,
+            enabled=True,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=404, detail="Account not found") from exc
     if provider in {"onedrive", "drive"}:
         try:
             tokens = await _connectors_service.get_account_tokens(db, user_id, account_id)
@@ -905,14 +911,12 @@ async def import_source(
     # pattern 1: no request transaction; create_import_job commits its own (the org policy reads in autocommit)
     principal: AuthPrincipal = Depends(get_auth_principal),
     org_policy: dict[str, Any] = Depends(get_org_policy_from_principal),
-    count_jobs_fn: Callable[[int], int] = Depends(get_connectors_job_counter),
 ) -> ImportJob:
     return await _queue_source_job(
         source_id=source_id,
         request=request,
         principal=principal,
         org_policy=org_policy,
-        count_jobs_fn=count_jobs_fn,
         job_type="import",
     )
 
@@ -970,7 +974,6 @@ async def trigger_source_sync(
     db=Depends(get_login_db_connection),
     principal: AuthPrincipal = Depends(get_auth_principal),
     org_policy: dict[str, Any] = Depends(get_org_policy_from_principal),
-    count_jobs_fn: Callable[[int], int] = Depends(get_connectors_job_counter),
 ) -> ConnectorSourceSyncTriggerResponse:
     user_id = _get_user_id(principal)
     source = await _connectors_service.get_source_by_id(db, user_id, source_id)
@@ -983,7 +986,6 @@ async def trigger_source_sync(
         request=request,
         principal=principal,
         org_policy=org_policy,
-        count_jobs_fn=count_jobs_fn,
         job_type=_manual_sync_job_type(source, sync_state),
     )
     return ConnectorSourceSyncTriggerResponse(

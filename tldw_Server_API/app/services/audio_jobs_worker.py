@@ -224,7 +224,7 @@ def _processing_counts_by_owner(jm: JobManager, owners: list[Any]) -> dict[str, 
     try:
         conn_pc = jm._connect()
         if jm.backend == "postgres":
-            with jm._pg_cursor(conn_pc) as cur_pc:  # type: ignore[attr-defined]
+            with jm._pg_cursor(conn_pc) as cur_pc:  # The PostgreSQL jobs backend exposes a managed cursor.
                 ph = ",".join(["%s"] * len(unique_owners))
                 cur_pc.execute(
                     f"SELECT owner_user_id, COUNT(*) AS c FROM jobs WHERE domain=%s AND status='processing' AND owner_user_id IN ({ph}) GROUP BY owner_user_id",  # nosec B608 - placeholders only
@@ -619,9 +619,8 @@ async def run_audio_jobs_worker(stop_event: asyncio.Event | None = None) -> None
 
 async def main() -> None:
     """Load the provider-override store, then take jobs: every LLM call refuses until it is loaded (TASK-15581)."""
-    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import standalone_llm_provider_overrides
-
     from tldw_Server_API.app.core.Moderation.gateway_hooks import register_moderation_gateway_hooks
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import standalone_llm_provider_overrides
 
     await asyncio.to_thread(register_moderation_gateway_hooks, worker=True)
     async with standalone_llm_provider_overrides():

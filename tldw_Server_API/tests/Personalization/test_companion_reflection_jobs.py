@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -348,21 +349,68 @@ def test_companion_reflection_job_opens_collections_db_with_storage_user_id(
     )
     personalization_db.update_profile(user_id, enabled=0)
     opened_collection_user_ids: list[str] = []
+    closed_count = 0
+
+    class _FakeCollectionsDB:
+        def create_user_notification(self, **_kwargs):
+            return SimpleNamespace(id=77)
+
+        def close(self) -> None:
+            nonlocal closed_count
+            closed_count += 1
 
     def _fake_for_user(cls, user_id):
         opened_collection_user_ids.append(str(user_id))
-        return object()
+        return _FakeCollectionsDB()
 
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Personalization.companion_reflection_jobs.CollectionsDatabase.for_user",
         classmethod(_fake_for_user),
     )
 
-    result = run_companion_reflection_job(user_id=user_id, cadence="daily")
+    skipped = run_companion_reflection_job(user_id=user_id, cadence="daily")
+    assert skipped["status"] == "skipped"
+    assert skipped["reason"] == "disabled"
+    # Skipped runs must not open CollectionsDatabase eagerly.
+    assert opened_collection_user_ids == []
 
-    assert result["status"] == "skipped"
-    assert result["reason"] == "disabled"
+    # Enabled run with activity resolves CollectionsDatabase with storage_user_id and closes it.
+    personalization_db.update_profile(user_id, enabled=1)
+    personalization_db.insert_companion_activity_event(
+        user_id=user_id,
+        event_type="reading_item_saved",
+        source_type="reading_item",
+        source_id="101",
+        surface="reading",
+        dedupe_key="reading_item_saved:101",
+        tags=["project-alpha", "research"],
+        provenance={"capture_mode": "explicit", "source_ids": ["101"]},
+        metadata={"title": "Alpha kickoff"},
+    )
+    personalization_db.insert_companion_activity_event(
+        user_id=user_id,
+        event_type="watchlist_source_created",
+        source_type="watchlist_source",
+        source_id="202",
+        surface="watchlists",
+        dedupe_key="watchlist_source_created:202",
+        tags=["project-alpha", "monitoring"],
+        provenance={"capture_mode": "explicit", "source_ids": ["202"]},
+        metadata={"title": "Alpha monitoring feed"},
+    )
+    personalization_db.upsert_companion_knowledge_card(
+        user_id=user_id,
+        card_type="project_focus",
+        title="Current focus",
+        summary="Recent explicit activity clusters around 'project-alpha'.",
+        evidence=[{"source_id": "101"}, {"source_id": "202"}],
+        score=0.9,
+    )
+    delivered = run_companion_reflection_job(user_id=user_id, cadence="daily")
+    assert delivered["status"] == "completed"
+    assert delivered["notification_id"] == 77
     assert opened_collection_user_ids == [storage_user_id]
+    assert closed_count == 1
 
 
 @pytest.mark.asyncio

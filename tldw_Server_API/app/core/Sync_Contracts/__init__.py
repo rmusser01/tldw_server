@@ -1,1 +1,4 @@
-"""Sync wire contracts shared by core.Sync and DB_Management. Imports no core.Sync or DB_Management code."""
+"""Sync contracts shared by Sync and persistence, with providers bound by the application."""
+
+from .. import active_note_journal as active_note_journal
+from .. import native_sources as native_sources

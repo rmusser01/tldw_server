@@ -364,6 +364,23 @@ class TestGetOrCreateConversation:
         assert conv_id != "existing_conv"
         assert was_created is True
 
+    @pytest.mark.parametrize("lookup_result", [None, {"id": "deleted_conv", "deleted": 1}])
+    async def test_missing_or_deleted_conversation_raises_404_without_creating(self, lookup_result):
+        """Supplied missing or soft-deleted conversation IDs must raise 404."""
+        from fastapi import HTTPException
+
+        db = MockDatabase()
+        loop = asyncio.get_running_loop()
+        with (
+            patch.object(db, "get_conversation_by_id", return_value=lookup_result),
+            patch.object(db, "add_conversation") as add_conv,
+            pytest.raises(HTTPException) as exc_info,
+        ):
+            await get_or_create_conversation(db, "deleted_conv", 1, "TestChar", "test_client", loop)
+        assert exc_info.value.status_code == 404
+        assert exc_info.value.detail == "Conversation not found"
+        add_conv.assert_not_called()
+
     async def test_conversation_creation_transaction_thread(self):
         """Ensure conversation creation runs inside a single-thread transaction."""
 

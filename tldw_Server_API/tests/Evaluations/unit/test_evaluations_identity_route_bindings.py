@@ -25,6 +25,7 @@ from tldw_Server_API.app.api.v1.schemas.evaluation_schemas_unified import (
     CreateDatasetRequest,
     WebhookRegistrationRequest,
 )
+from tldw_Server_API.app.api.v1.utils import evaluations_creation
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 from tldw_Server_API.app.core.Evaluations.identity import EvaluationIdentity
 
@@ -176,7 +177,7 @@ async def test_create_run_uses_canonical_identity_for_service_and_webhook_owner(
         captured.update(kind=kind, key=key, owner=owner, options=options)
         return {"id": "run_identity_1", "eval_id": payload["eval_id"], "target_model": payload["target_model"], "status": "pending", "created": 1700000000}
 
-    monkeypatch.setattr(crud_ep, "keyed_create", keyed)
+    monkeypatch.setattr(evaluations_creation, "keyed_create", keyed)
     monkeypatch.setattr(crud_ep, "get_evaluation_identity", lambda _user: identity)
 
     def _get_service(user_id):

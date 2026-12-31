@@ -688,7 +688,7 @@ class ResearchService:
         if session is not None and session.owner_user_id != str(owner_user_id):
             raise KeyError(session_id)
         numeric_job_id = self._numeric_job_id(session.active_job_id) if session is not None else None
-        if numeric_job_id is not None and not self._is_terminal(session):
+        if session is not None and numeric_job_id is not None and not self._is_terminal(session):
             manager = self._job_manager if self._job_manager is not None else self._job_manager_for_session()
             cancel_job = getattr(manager, "cancel_job", None)
             if callable(cancel_job):

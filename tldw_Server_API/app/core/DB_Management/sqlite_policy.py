@@ -50,7 +50,7 @@ def configure_sqlite_connection(
     synchronous: str | None = "NORMAL",
     foreign_keys: bool = True,
     busy_timeout_ms: int = 5000,
-    temp_store: str = "MEMORY",
+    temp_store: str | None = "MEMORY",
     cache_size: int | None = None,
     enable_on_memory: bool = False,
 ) -> None:
@@ -83,7 +83,7 @@ def configure_sqlite_connection(
 
 
 def _supported_user_version(conn: sqlite3.Connection, name: str, supported: int) -> int:
-    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    version = int(conn.execute("PRAGMA user_version").fetchone()[0])
     if version > supported:
         raise sqlite3.DatabaseError(f"{name} schema version {version} is newer than supported version {supported}")
     return version
@@ -200,7 +200,7 @@ async def configure_sqlite_connection_async(
     synchronous: str | None = "NORMAL",
     foreign_keys: bool = True,
     busy_timeout_ms: int = 5000,
-    temp_store: str = "MEMORY",
+    temp_store: str | None = "MEMORY",
     cache_size: int | None = None,
     enable_on_memory: bool = False,
 ) -> None:

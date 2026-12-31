@@ -446,7 +446,8 @@ def _redact_timed_segments(segments: list[dict[str, Any]] | None, *, policy: STT
     if not isinstance(segments, list):
         return segments
 
-    return _apply_transcript_payload_policy({"segments": segments}, policy=policy)["segments"]
+    redacted = _apply_transcript_payload_policy({"segments": segments}, policy=policy)["segments"]
+    return redacted if isinstance(redacted, list) else None
 
 
 def build_audio_retention_decision(policy: STTPolicy) -> STTAudioRetentionDecision:
