@@ -298,15 +298,21 @@ async def export_privilege_snapshot_json(
         "total_items": export_data.get("total_items"),
     }
     metadata = {"exported_at": datetime.now(timezone.utc).isoformat()}
+    # Serialize header and footer before StreamingResponse emits HTTP 200 headers.
+    header_chunk = (
+        json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":"))[:-1]
+        + ',"detail_items":['
+    )
+    footer_chunk = '],"metadata":' + json.dumps(metadata, separators=(",", ":")) + "}"
 
     async def iter_json() -> AsyncIterator[str]:
         # Keep the existing key order and encode one decoded row at a time.
-        yield json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":"))[:-1] + ',"detail_items":['
+        yield header_chunk
         separator = ""
         async for detail in store.iter_export_details(snapshot_id=snapshot_id):
             yield separator + json.dumps(detail, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
             separator = ","
-        yield '],"metadata":' + json.dumps(metadata, separators=(",", ":")) + "}"
+        yield footer_chunk
 
     response = StreamingResponse(iter_json(), media_type="application/json")
     filename = f"privilege-snapshot-{snapshot_id}.json"
