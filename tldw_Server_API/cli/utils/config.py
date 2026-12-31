@@ -24,13 +24,19 @@ class ConfigError(Exception):
     pass
 
 
-def load_cli_config(config_path: Optional[str] = None, db_path_override: Optional[str] = None) -> dict[str, Any]:
+def load_cli_config(
+    config_path: Optional[str] = None,
+    db_path_override: Optional[str] = None,
+    *,
+    create_dirs: bool = True,
+) -> dict[str, Any]:
     """
     Load CLI configuration from various sources.
 
     Args:
         config_path: Explicit path to config file
         db_path_override: Override database path
+        create_dirs: Whether to create missing database parent directories during validation
 
     Returns:
         Configuration dictionary
@@ -68,10 +74,10 @@ def load_cli_config(config_path: Optional[str] = None, db_path_override: Optiona
         config['database']['path'] = db_path_override
 
     # Set defaults
-    config = _apply_defaults(config)
+    config = _apply_defaults(config, create_dirs=create_dirs)
 
     # Validate configuration
-    _validate_config(config)
+    _validate_config(config, create_dirs=create_dirs)
 
     return config
 
@@ -137,13 +143,24 @@ def _find_main_config() -> Optional[Path]:
     return None
 
 
-def _apply_defaults(config: dict[str, Any]) -> dict[str, Any]:
+def _apply_defaults(config: dict[str, Any], *, create_dirs: bool = True) -> dict[str, Any]:
     """Apply default configuration values."""
     from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths as _DP
+
+    if config.get('database', {}).get('path'):
+        default_db_path = str(config['database']['path'])
+    elif create_dirs:
+        default_db_path = str(_DP.get_evaluations_db_path(_DP.get_single_user_id()))
+    else:
+        default_db_path = str(
+            _DP.resolve_user_base_directory(_DP.get_single_user_id())
+            / _DP.EVALUATIONS_SUBDIR
+            / _DP.EVALUATIONS_DB_NAME
+        )
     defaults = {
         'database': {
             # Default to per-user evaluations DB (single-user ID)
-            'path': str(_DP.get_evaluations_db_path(_DP.get_single_user_id())),
+            'path': default_db_path,
             'connection': {
                 'pool_size': 10,
                 'max_overflow': 20,
@@ -211,7 +228,7 @@ def merge_config(default: dict[str, Any], override: dict[str, Any]) -> dict[str,
     return result
 
 
-def _validate_config(config: dict[str, Any]):
+def _validate_config(config: dict[str, Any], *, create_dirs: bool = True):
     """Validate configuration structure and values."""
     errors = []
 
@@ -222,7 +239,7 @@ def _validate_config(config: dict[str, Any]):
         db_config = config['database']
         if 'path' not in db_config:
             errors.append("Missing 'database.path'")
-        else:
+        elif create_dirs:
             # Ensure database directory exists
             db_path = Path(db_config['path'])
             db_path.parent.mkdir(parents=True, exist_ok=True)

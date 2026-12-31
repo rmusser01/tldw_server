@@ -1014,24 +1014,31 @@ def get_unvectorized_anchor_indices_for_offsets(
     db_instance = unwrap_media_database_like(db)
     anchors: dict[tuple[int, int], int] = {}
     pairs = list(dict.fromkeys(offsets))
-    if not pairs:
-        return anchors
     if not is_media_database_like(db_instance):
         read_batch = getattr(db_instance, "get_unvectorized_anchor_indices_for_offsets", None)
         if callable(read_batch):
+            if not pairs:
+                return anchors
             anchors = read_batch(pairs)
             return anchors
         # Older read adapters only expose the single-offset operation.
-        read_one = getattr(db_instance, "get_unvectorized_anchor_index_for_offset", None)
-        if callable(read_one):
-            for pair in pairs:
-                try:
-                    index = read_one(*pair)
-                except (DatabaseError, AttributeError, OSError, RuntimeError, TypeError, ValueError) as exc:
-                    logger.debug("Chunk anchor lookup failed for media {}: {}", pair[0], exc)
-                    continue
-                if index is not None:
-                    anchors[pair] = index
+        reader = _require_read_method(
+            db,
+            "get_unvectorized_anchor_index_for_offset",
+            error_message="db must expose the Media DB read contract.",
+        )
+        if not pairs:
+            return anchors
+        for pair in pairs:
+            try:
+                index = reader.get_unvectorized_anchor_index_for_offset(*pair)
+            except (DatabaseError, AttributeError, OSError, RuntimeError, TypeError, ValueError) as exc:
+                logger.debug("Chunk anchor lookup failed for media {}: {}", pair[0], exc)
+                continue
+            if index is not None:
+                anchors[pair] = index
+        return anchors
+    if not pairs:
         return anchors
 
     try:
@@ -1055,7 +1062,10 @@ def get_unvectorized_anchor_indices_for_offsets(
                 query_template.format(values=values), (*params, _deleted_false_value(db_instance)),
             )
             for row in cursor.fetchall():
-                anchors[(int(row["media_id"]), int(row["approx_offset"]))] = int(row["chunk_index"])
+                if isinstance(row, dict) or hasattr(row, "keys"):
+                    anchors[(int(row["media_id"]), int(row["approx_offset"]))] = int(row["chunk_index"])
+                else:
+                    anchors[(int(row[0]), int(row[1]))] = int(row[2])
     except Exception as exc:
         _raise_read_error("get_unvectorized_anchor_indices_for_offsets", exc)
     return anchors

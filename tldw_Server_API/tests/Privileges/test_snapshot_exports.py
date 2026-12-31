@@ -152,6 +152,7 @@ async def test_bounded_ordered_export_skips_invalid_rows(
     body = "".join(chunks)
     if pool.pool is not None:
         # Simulate the pre-16 feature check while using the actual PostgreSQL pages.
+        store._pg_server_version_num = None
         monkeypatch.setattr(pool, "fetchval", AsyncMock(return_value="150000"))
         fallback = await store.prepare_export(snapshot_id=sid)
         assert fallback["total_items"] == len(expected)  # nosec B101

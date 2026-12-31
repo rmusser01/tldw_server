@@ -28,8 +28,16 @@ def _stub_non_audit_health_deps(monkeypatch: pytest.MonkeyPatch) -> None:
         lambda: 1,
     )
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.Evaluations.user_rate_limiter.get_user_rate_limiter_for_user",
-        lambda _uid: SimpleNamespace(get_user_stats=lambda _user: {}),
+        "tldw_Server_API.app.core.DB_Management.evaluation_store_maintenance.evaluation_rate_limit_status",
+        lambda _path: {"status": "ok", "configured_users": 0, "message": "Rate limit storage readable"},
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.DB_Management.evaluation_store_maintenance.evaluation_webhook_status",
+        lambda _path: {
+            "status": "not_configured",
+            "registrations": 0,
+            "message": "Registration storage readable. Delivery not tested.",
+        },
     )
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Evaluations.metrics.get_metrics",
