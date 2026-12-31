@@ -24,12 +24,6 @@ MONITORING_COMPOSE_FILES = (
     Path("Dockerfiles/Monitoring/docker-compose.production.yml"),
 )
 MONITORING_README = Path("Docs/Operations/monitoring/README.md")
-# How each file runs the staging container, and what Prometheus waits for. Docker empties a tmpfs volume when
-# the last container that uses it exits, so the overlay keeps its staging container running.
-STAGING_LIFECYCLES = {
-    MONITORING_COMPOSE_FILES[0]: ("unless-stopped", "service_healthy"),
-    MONITORING_COMPOSE_FILES[1]: ("no", "service_completed_successfully"),
-}
 CREDENTIAL_VOLUME_NAME = "metrics_credential_tmpfs_v2"
 LEGACY_CREDENTIAL_VOLUME_NAME = "metrics_credential"
 EXPECTED_CREDENTIAL_VOLUME = {
@@ -160,12 +154,11 @@ def test_monitoring_composes_stage_operator_credential_for_non_root_prometheus()
         services = compose["services"]
         init = services["metrics-credential-init"]
         prometheus = services["prometheus"]
-        restart, condition = STAGING_LIFECYCLES[path]
 
         assert init["network_mode"] == "none", path
         assert "networks" not in init, path
         assert init["read_only"] is True, path
-        assert init["restart"] == restart, path
+        assert init["restart"] == "unless-stopped", path
         assert init["user"] == "0:0", path
         assert init["security_opt"] == ["no-new-privileges:true"], path
         assert init["cap_drop"] == ["ALL"], path
@@ -217,7 +210,7 @@ def test_monitoring_composes_stage_operator_credential_for_non_root_prometheus()
             "${PROMETHEUS_UID:?Set the numeric UID used by the pinned Prometheus image}:"
             "${PROMETHEUS_GID:?Set the numeric GID used by the pinned Prometheus image}"
         ), path
-        assert prometheus["depends_on"]["metrics-credential-init"] == {"condition": condition}, path
+        assert prometheus["depends_on"]["metrics-credential-init"] == {"condition": "service_healthy"}, path
         assert f"{CREDENTIAL_VOLUME_NAME}:/run/secrets:ro" in prometheus["volumes"], path
         assert not any("TLDW_METRICS_API_KEY_FILE" in volume for volume in prometheus["volumes"]), path
         assert compose["volumes"][CREDENTIAL_VOLUME_NAME] == EXPECTED_CREDENTIAL_VOLUME, path
@@ -238,8 +231,10 @@ def test_monitoring_composes_stage_operator_credential_for_non_root_prometheus()
     assert "tldw_sk_" not in tracked_text
 
 
-def test_overlay_keeps_the_staged_credential_mounted() -> None:
-    init = _yaml(MONITORING_COMPOSE_FILES[0])["services"]["metrics-credential-init"]
+@pytest.mark.parametrize("path", MONITORING_COMPOSE_FILES, ids=lambda path: path.stem)
+def test_staging_container_keeps_the_credential_mounted(path: Path) -> None:
+    """Docker empties a tmpfs volume when the last container that uses it exits."""
+    init = _yaml(path)["services"]["metrics-credential-init"]
 
     assert init["command"][0].rstrip().endswith("signal.pause()")
     assert init["healthcheck"]["test"] == ["CMD", "test", "-s", "/run/staged/tldw_metrics_api_key"]
@@ -329,7 +324,7 @@ def test_production_monitoring_render_preserves_private_credential_boundary(tmp_
     assert staged_secret["type"] == "volume"
     assert staged_secret["source"] == CREDENTIAL_VOLUME_NAME
     assert staged_secret["read_only"] is True
-    assert prometheus["depends_on"]["metrics-credential-init"]["condition"] == ("service_completed_successfully")
+    assert prometheus["depends_on"]["metrics-credential-init"]["condition"] == "service_healthy"
     assert alertmanager["volumes"][0]["source"] == str(alertmanager_config)
     assert compose["volumes"][CREDENTIAL_VOLUME_NAME]["driver"] == "local"
     assert compose["volumes"][CREDENTIAL_VOLUME_NAME]["driver_opts"] == {

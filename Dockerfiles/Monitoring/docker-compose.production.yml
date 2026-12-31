@@ -12,6 +12,7 @@ services:
     command:
       - |
         import os
+        import signal
         import stat
 
         source = "/run/source/tldw_metrics_api_key"
@@ -92,12 +93,18 @@ services:
                     raise ValueError("Staged metrics credential is unreadable")
             finally:
                 os.close(check_fd)
-        except BaseException:
-            try:
-                os.unlink(temporary)
-            except OSError:
-                pass
-            raise SystemExit(1)
+        except BaseException as error:
+            for path in (temporary, target):
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+            raise SystemExit(f"Cannot stage the metrics credential: {error}")
+
+        # Docker empties the tmpfs volume when the last container that uses it exits, so stay
+        # until Prometheus has it, and across its restarts. This process is the Prometheus user now.
+        signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
+        signal.pause()
     environment:
       PROMETHEUS_UID: ${PROMETHEUS_UID:?Set the numeric UID used by the pinned Prometheus image}
       PROMETHEUS_GID: ${PROMETHEUS_GID:?Set the numeric GID used by the pinned Prometheus image}
@@ -116,7 +123,12 @@ services:
       - DAC_OVERRIDE
       - SETGID
       - SETUID
-    restart: "no"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "test", "-s", "/run/staged/tldw_metrics_api_key"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
 
   prometheus:
     image: ${PROMETHEUS_IMAGE:?Set an exact Prometheus image}
@@ -140,7 +152,7 @@ services:
       alertmanager:
         condition: service_started
       metrics-credential-init:
-        condition: service_completed_successfully
+        condition: service_healthy
     networks:
       - edge
       - monitoring
