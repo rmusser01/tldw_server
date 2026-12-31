@@ -8,9 +8,11 @@ import re
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 
 from loguru import logger
+
+from tldw_Server_API.app.core.Utils.base64url import decode_opaque_cursor_segment
 
 from ....Context_Integrity.prompt_loader import load_prompt
 from ....DB_Management.Prompts_DB import DatabaseError, PromptsDatabase
@@ -31,7 +33,6 @@ from ....Prompt_Management.structured_prompts.single_text_renderer import (
     SingleTextRecipeRenderResult,
 )
 from ...persona_scope import assert_identifier_in_scope, get_explicit_scope_ids
-from tldw_Server_API.app.core.Utils.base64url import decode_opaque_cursor_segment
 
 LIBRARY_PROMPT_PREFIX = "library:"
 CONFIG_PROMPT_PREFIX = "config:"
@@ -417,6 +418,16 @@ class MCPPromptFormatter:
         ]
 
 
+def scoped_prompt_ids(context: Any) -> list[int] | None:
+    """Match the exact decimal IDs accepted by assert_identifier_in_scope."""
+    scoped_ids = get_explicit_scope_ids(context, "prompt_id")
+    if scoped_ids is None:
+        return None
+    return sorted(
+        int(value) for value in scoped_ids if re.fullmatch(r"[1-9][0-9]{0,18}", value) and int(value) <= 2**63 - 1
+    )
+
+
 class UserPromptCatalogSource:
     """Catalog source backed by the per-user Prompt Library database."""
 
@@ -438,7 +449,14 @@ class UserPromptCatalogSource:
         try:
             db = self._open_db(context)
             query, params = self._list_query(context, cursor, limit + 1)
-            rows = [db._deserialize_prompt_record(dict(row)) for row in db.execute_query(query, params).fetchall()]
+            rows = db.execute_query(query, params).fetchall()
+            # The deserializer returns None only for a None input. Every SQL row here is a dict.
+            page_rows = [
+                cast(dict[str, Any], db._deserialize_prompt_record(dict(row))) for row in rows[:limit]
+            ]
+            keywords = db.fetch_keywords_for_prompts([row["id"] for row in page_rows])
+            for row in page_rows:
+                row["keywords"] = keywords.get(row["id"], [])
         except PromptCatalogError as exc:
             if not exc.internal:
                 raise
@@ -449,7 +467,6 @@ class UserPromptCatalogSource:
             if db is not None:
                 self._close_db(db)
 
-        page_rows = rows[:limit]
         prompts: list[dict[str, Any]] = []
         warnings: list[dict[str, Any]] = []
         for row in page_rows:
@@ -502,6 +519,7 @@ class UserPromptCatalogSource:
                 assert_identifier_in_scope(context, "prompt_id", row.get("id"), label="Prompt")
             except PermissionError as exc:
                 raise PromptCatalogError("permission_denied", "Prompt access denied.") from exc
+            row["keywords"] = db.fetch_keywords_for_prompt(row["id"])
             return self.formatter.render_library_prompt(row, arguments)
         except PromptCatalogError as exc:
             if exc.internal:
@@ -536,14 +554,10 @@ class UserPromptCatalogSource:
         where_clauses = ["deleted = 0"]
         params: list[Any] = []
 
-        scoped_ids = get_explicit_scope_ids(context, "prompt_id")
-        if scoped_ids is not None:
-            numeric_ids = sorted({int(value) for value in scoped_ids if str(value).isdigit()})
-            if not numeric_ids:
-                return "SELECT * FROM Prompts WHERE 1 = 0 LIMIT ?", (limit,)
-            placeholders = ",".join("?" for _ in numeric_ids)
-            where_clauses.append(f"id IN ({placeholders})")
-            params.extend(numeric_ids)
+        numeric_ids = scoped_prompt_ids(context)
+        if numeric_ids is not None:
+            where_clauses.append("id IN (SELECT value FROM json_each(?))")
+            params.append(json.dumps(numeric_ids))
 
         if cursor.library_after_name is not None and cursor.library_after_uuid is not None:
             where_clauses.append("(name COLLATE NOCASE > ? OR (name COLLATE NOCASE = ? AND uuid > ?))")
@@ -556,8 +570,7 @@ class UserPromptCatalogSource:
             )
 
         params.append(limit)
-        # The only dynamic SQL fragment above is an id IN placeholder list built
-        # from "?" tokens; all user-derived values remain bound parameters.
+        # Clauses are fixed strings and all user-derived values are bound parameters.
         query = (
             "SELECT * FROM Prompts WHERE "  # nosec B608
             + " AND ".join(where_clauses)

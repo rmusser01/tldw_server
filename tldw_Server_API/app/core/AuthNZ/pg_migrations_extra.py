@@ -33,6 +33,7 @@ from tldw_Server_API.app.core.DB_Management.media_original_usage import ensure_m
 from tldw_Server_API.app.core.DB_Management.postgres_auth_catalog import (
     POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL,
 )
+from tldw_Server_API.app.core.DB_Management.provider_credential_scope import ensure_provider_policy
 from tldw_Server_API.app.core.exceptions import (
     PGUsageSchemaError,
     SchemaReadinessError,
@@ -928,7 +929,6 @@ _CREATE_MCP_HUB_TABLES = [
         """,
         (),
     ),
-    ("DROP INDEX IF EXISTS uq_mcp_credential_bindings_target_server", ()),
     (
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_mcp_credential_bindings_target_server_slot "
         "ON mcp_credential_bindings(binding_target_type, binding_target_id, external_server_id, slot_name)",
@@ -1050,6 +1050,21 @@ _CREATE_PRIVILEGE_SNAPSHOTS = [
     ),
     (
         "CREATE INDEX IF NOT EXISTS idx_priv_snapshots_team ON privilege_snapshots(team_id)",
+        (),
+    ),
+    ("ALTER TABLE privilege_snapshots ADD COLUMN IF NOT EXISTS scope_index TEXT", ()),
+    ("ALTER TABLE privilege_snapshots ADD COLUMN IF NOT EXISTS target_scope TEXT", ()),
+    ("ALTER TABLE privilege_snapshots ADD COLUMN IF NOT EXISTS downsampled INTEGER DEFAULT 0", ()),
+    (
+        """
+        CREATE TABLE IF NOT EXISTS privilege_snapshot_details (
+            snapshot_id TEXT NOT NULL,
+            row_index INTEGER NOT NULL,
+            row_json TEXT NOT NULL,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (snapshot_id, row_index)
+        )
+        """,
         (),
     ),
 ]
@@ -2736,6 +2751,7 @@ async def ensure_byok_validation_runs_table_pg(pool: DatabasePool | None = None)
                 await db_pool.execute(sql, *params)
             except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
                 logger.debug(f"PG ensure BYOK validation run DDL failed: {exc}")
+        await ensure_provider_policy(db_pool, "byok_validation_runs")
         logger.info("Ensured PostgreSQL BYOK validation runs table (idempotent)")
         return True
     except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
@@ -3629,24 +3645,42 @@ async def ensure_mcp_permission_profile_revisions_pg(conn: asyncpg.Connection, *
 
 
 async def ensure_mcp_hub_tables_pg(pool: DatabasePool | None = None) -> bool:
-    """Ensure MCP Hub management tables exist on PostgreSQL backends."""
+    """Bootstrap atomically as the schema owner or verify the serving role's tables."""
+    from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import MCP_HUB_REQUIRED_TABLES
+
     try:
         db_pool = pool or await get_db_pool()
-        if getattr(db_pool, "pool", None) is None:
-            return False  # not postgres
-        try:
-            await ensure_authnz_core_tables_pg(db_pool)
-        except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug(f"PG ensure authnz core tables before mcp hub tables failed: {exc}")
-        for sql, params in _CREATE_MCP_HUB_TABLES:
-            try:
-                await db_pool.execute(sql, *params)
-            except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug(f"PG ensure mcp hub tables DDL failed: {exc}")
-        logger.info("Ensured PostgreSQL MCP Hub tables (idempotent)")
+        if db_pool.pool is None:
+            return False
+        async with db_pool.transaction() as conn:
+            can_migrate = await conn.fetchval(POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL)
+        if can_migrate and not await ensure_authnz_core_tables_pg(db_pool):
+            return False
+        async with db_pool.transaction() as conn:
+            if can_migrate:
+                for sql, params in _CREATE_MCP_HUB_TABLES:
+                    await conn.execute(sql, *params)
+            # AuthNZ runtime connections cannot drop indexes. A legacy
+            # single-binding index must be retired by the schema owner.
+            if await conn.fetchval("SELECT to_regclass('public.uq_mcp_credential_bindings_target_server') IS NOT NULL"):
+                logger.warning("MCP Hub requires the legacy single-binding index migration")
+                raise RuntimeError("Obsolete MCP Hub credential binding index")
+            rows = await conn.fetch(
+                """
+                SELECT c.relname AS table_name
+                FROM pg_catalog.pg_class AS c
+                WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p')
+                  AND c.relname = ANY($1::text[])
+                  AND pg_catalog.pg_table_is_visible(c.oid)
+                  AND pg_catalog.has_table_privilege(c.oid, 'SELECT')
+                """,
+                list(MCP_HUB_REQUIRED_TABLES),
+            )
+            if MCP_HUB_REQUIRED_TABLES.difference(row["table_name"] for row in rows):
+                raise RuntimeError("PostgreSQL MCP Hub schema incomplete")
         return True
     except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
-        logger.warning(f"Failed to ensure PostgreSQL MCP Hub tables: {exc}")
+        logger.bind(exception_type=type(exc).__name__).warning("PostgreSQL MCP Hub schema is not ready")
         return False
 
 
@@ -4272,6 +4306,19 @@ async def ensure_api_keys_tables_pg(pool: DatabasePool | None = None) -> bool:
         return False
 
 
+async def ensure_provider_credentials_pg(pool: DatabasePool) -> None:
+    """Require all credential stores and their policies during owner bootstrap."""
+    for ensure in (
+        ensure_user_provider_secrets_pg,
+        ensure_org_provider_secrets_pg,
+        ensure_byok_oauth_state_pg,
+        ensure_llm_provider_overrides_pg,
+        ensure_byok_validation_runs_table_pg,
+    ):
+        if not await ensure(pool):
+            raise RuntimeError("PostgreSQL provider credential migration failed")
+
+
 async def ensure_user_provider_secrets_pg(pool: DatabasePool | None = None) -> bool:
     """Ensure user_provider_secrets table exists for PostgreSQL backends."""
     try:
@@ -4291,6 +4338,7 @@ async def ensure_user_provider_secrets_pg(pool: DatabasePool | None = None) -> b
             except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
                 logger.debug(f"PG ensure user_provider_secrets DDL failed: {exc}")
 
+        await ensure_provider_policy(db_pool, "user_provider_secrets")
         logger.info("Ensured PostgreSQL user_provider_secrets table (idempotent)")
         return True
     except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
@@ -4317,6 +4365,7 @@ async def ensure_org_provider_secrets_pg(pool: DatabasePool | None = None) -> bo
             except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
                 logger.debug(f"PG ensure org_provider_secrets DDL failed: {exc}")
 
+        await ensure_provider_policy(db_pool, "org_provider_secrets")
         logger.info("Ensured PostgreSQL org_provider_secrets table (idempotent)")
         return True
     except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
@@ -4439,6 +4488,7 @@ async def ensure_byok_oauth_state_pg(pool: DatabasePool | None = None) -> bool:
             except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
                 logger.debug(f"PG ensure byok_oauth_state DDL failed: {exc}")
 
+        await ensure_provider_policy(db_pool, "byok_oauth_state")
         logger.info("Ensured PostgreSQL byok_oauth_state table (idempotent)")
         return True
     except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
@@ -4459,6 +4509,7 @@ async def ensure_llm_provider_overrides_pg(pool: DatabasePool | None = None) -> 
             except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
                 logger.debug(f"PG ensure llm_provider_overrides DDL failed: {exc}")
 
+        await ensure_provider_policy(db_pool, "llm_provider_overrides")
         logger.info("Ensured PostgreSQL llm_provider_overrides table (idempotent)")
         return True
     except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:

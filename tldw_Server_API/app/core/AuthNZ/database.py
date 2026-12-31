@@ -33,6 +33,7 @@ from tldw_Server_API.app.core.Audit.unified_audit_service import MandatoryAuditW
 from tldw_Server_API.app.core.AuthNZ.exceptions import (
     ConnectionPoolExhaustedError,
     DatabaseConcurrencyConflict,
+    DatabaseConnectionLostError,
     DatabaseError,
     DatabaseLockError,
     RollbackSignal,
@@ -207,6 +208,15 @@ async def await_cancellation_safe_cleanup(awaitable: Awaitable[_CleanupResult]) 
             raise failure from None
         raise failure
     return outcome[1]
+
+
+_POSTGRES_CONNECTION_FAILURES = (
+    asyncpg.InterfaceError,
+    asyncpg.PostgresConnectionError,
+    asyncpg.CannotConnectNowError,
+    ConnectionError,
+    TimeoutError,  # The pool's command timeout: the server stopped answering.
+)
 
 
 def _has_postgres_concurrency_sqlstate(exc: BaseException) -> bool:
@@ -990,6 +1000,8 @@ class DatabasePool:
         self._initialized = False
         self.data_subject_requests_schema = DataSubjectRequestSchema()
         self._lock = asyncio.Lock()
+        self.mcp_hub_schema_lock = asyncio.Lock()
+        self.mcp_hub_ready_for: tuple[object, str | None] | None = None
         # Track the event loop this pool is attached to (Postgres only)
         self._loop: asyncio.AbstractEventLoop | None = None
 
@@ -1548,6 +1560,10 @@ class DatabasePool:
                     if isinstance(primary_failure, SchemaReadinessError)
                     else None
                 )
+                if isinstance(primary_failure, _POSTGRES_CONNECTION_FAILURES) or (
+                    not acquired and isinstance(primary_failure, OSError)
+                ):
+                    raise DatabaseConnectionLostError("PostgreSQL transaction") from None
                 raise TransactionError("PostgreSQL transaction", reason) from None
             raise primary_failure from None
 
@@ -1952,6 +1968,7 @@ class DatabasePool:
                 self._sqlite_memory_anchor = None
             self.data_subject_requests_schema = DataSubjectRequestSchema()
             self._initialized = False
+            self.mcp_hub_ready_for = None
             self._repository_readiness = None
         logger.info("Database pool closed")
         if cancelled:
@@ -2048,15 +2065,18 @@ async def _get_db_pool_locked(current_settings: Settings) -> DatabasePool:
         auth_mode_changed = previous_settings.AUTH_MODE != current_settings.AUTH_MODE
         db_url_changed = previous_settings.DATABASE_URL != current_settings.DATABASE_URL
         if auth_mode_changed or db_url_changed:
+            from tldw_Server_API.app.core.DB_Management.connection_diagnostics import database_url_backend_label
+
+            previous_backend = database_url_backend_label(previous_settings.DATABASE_URL)
+            current_backend = database_url_backend_label(current_settings.DATABASE_URL)
             logger.info(
                 "AuthNZ database configuration changed "
                 "(auth_mode_changed={}, database_backend_changed={}, "
                 "previous_backend={}, current_backend={}) - recreating pool",
                 auth_mode_changed,
-                _database_url_backend_label(previous_settings.DATABASE_URL)
-                != _database_url_backend_label(current_settings.DATABASE_URL),
-                _database_url_backend_label(previous_settings.DATABASE_URL),
-                _database_url_backend_label(current_settings.DATABASE_URL),
+                previous_backend != current_backend,
+                previous_backend,
+                current_backend,
             )
             try:
                 await pool.close()
@@ -2099,21 +2119,6 @@ async def get_db_pool() -> DatabasePool:
     """
     async with _db_pool_lifecycle():
         return await _get_db_pool_locked(get_settings())
-
-
-def _database_url_backend_label(database_url: object) -> str:
-    """Return a non-sensitive backend label for configuration diagnostics."""
-    if not isinstance(database_url, str):
-        return "unknown"
-    try:
-        scheme = (urlparse(database_url).scheme or "").lower()
-    except (TypeError, ValueError):
-        return "unknown"
-    if scheme.startswith("postgres"):
-        return "postgresql"
-    if scheme.startswith("sqlite") or scheme == "file":
-        return "sqlite"
-    return "unknown"
 
 
 async def reset_db_pool():
