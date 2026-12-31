@@ -101,6 +101,12 @@ services:
     restart: unless-stopped
     env_file:
       - *tldw-env-file
+    # pg_isready asks this address: the image's temporary first-start server has only a socket.
+    # Not "-h" in the health check: a rollback runs the preflight of the older image on this file,
+    # and released preflights accept only that exact command.
+    # A custom image whose init scripts call psql must clear PGHOST there, as the stock entrypoint does.
+    environment:
+      PGHOST: 127.0.0.1
     networks:
       - backend
     volumes:

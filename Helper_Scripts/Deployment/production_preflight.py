@@ -166,6 +166,8 @@ _EXPECTED_APP_HEALTHCHECK = (
     "import sys, urllib.request; "
     "sys.exit(0 if urllib.request.urlopen('http://localhost:8000/internal/ready', timeout=3).status == 200 else 1)",
 )
+# Released images carry this exact command and check the Compose file on rollback, so it must not change.
+# The Compose file sets PGHOST to make pg_isready ask the TCP server.
 _EXPECTED_POSTGRES_HEALTHCHECK = (
     "CMD-SHELL",
     'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"',
