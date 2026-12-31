@@ -18,7 +18,9 @@ from tldw_Server_API.app.core.testing import is_truthy
 
 class DatabaseError(Exception):
     """Base exception for database-related errors."""
-    pass
+
+    # The driver's error code, when a redacted error must still allow a retry decision.
+    sqlstate: str | None = None
 
 
 class ConstraintViolationError(DatabaseError):

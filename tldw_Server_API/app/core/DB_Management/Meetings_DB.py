@@ -648,9 +648,6 @@ class MeetingsDatabase:
         user_id: int | str | None = None,
     ) -> str:
         resolved_user_id = self._resolve_user_id(user_id)
-        if self.get_session(session_id=str(session_id), user_id=resolved_user_id) is None:
-            raise KeyError(f"meeting session not found: {session_id}")
-
         clean_format = str(format).strip()
         if not clean_format:
             raise InputError("artifact format is required")
@@ -659,6 +656,7 @@ class MeetingsDatabase:
         now = self._utcnow_iso()
 
         with self.transaction() as conn:
+            self._require_owned_session(conn, session_id, resolved_user_id)
             conn.execute(
                 """
                 INSERT INTO meeting_artifacts (
@@ -677,6 +675,20 @@ class MeetingsDatabase:
                 ),
             )
         return artifact_id
+
+    @staticmethod
+    def _require_owned_session(conn: sqlite3.Connection, session_id: str, resolved_user_id: str) -> None:
+        """Check the parent owner inside the same transaction as a child write."""
+        session_row = conn.execute(
+            """
+            SELECT 1
+            FROM meeting_sessions
+            WHERE id = ? AND user_id = ?
+            """,
+            (str(session_id), resolved_user_id),
+        ).fetchone()
+        if session_row is None:
+            raise KeyError(f"meeting session not found: {session_id}")
 
     def replace_artifacts(
         self,
@@ -739,16 +751,7 @@ class MeetingsDatabase:
 
         now = self._utcnow_iso()
         with self.transaction() as conn:
-            session_row = conn.execute(
-                """
-                SELECT 1
-                FROM meeting_sessions
-                WHERE id = ? AND user_id = ?
-                """,
-                (str(session_id), resolved_user_id),
-            ).fetchone()
-            if session_row is None:
-                raise KeyError(f"meeting session not found: {session_id}")
+            self._require_owned_session(conn, session_id, resolved_user_id)
 
             for kind, version in delete_targets:
                 conn.execute(
@@ -878,6 +881,7 @@ class MeetingsDatabase:
             raise InputError("event_type is required")
         now = self._utcnow_iso()
         with self.transaction() as conn:
+            self._require_owned_session(conn, session_id, resolved_user_id)
             cursor = conn.execute(
                 """
                 INSERT INTO meeting_event_log (user_id, session_id, event_type, payload_json, created_at)
@@ -933,6 +937,7 @@ class MeetingsDatabase:
             raise InputError("integration_type is required")
         now = self._utcnow_iso()
         with self.transaction() as conn:
+            self._require_owned_session(conn, session_id, resolved_user_id)
             cursor = conn.execute(
                 """
                 INSERT INTO meeting_integration_dispatch (

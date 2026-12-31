@@ -554,7 +554,10 @@ class PostgreSQLBackend(DatabaseBackend):
             logger.bind(exception_type=type(exc).__name__).warning(
                 "Failed to configure PostgreSQL session scope settings"
             )
-            raise DatabaseError("PostgreSQL session scope could not be applied") from None
+            error = DatabaseError("PostgreSQL session scope could not be applied")
+            if isinstance(exc, _PSYCOPG_DRIVER_EXCEPTIONS):
+                error.sqlstate = getattr(exc, "sqlstate", None)
+            raise error from None
 
     def _tx_depth(self, connection: Any) -> int:
         return self._managed_tx_depths.get(id(connection), 0)
@@ -1018,9 +1021,11 @@ class PostgreSQLBackend(DatabaseBackend):
             )
         if constraint_failure:
             raise ConstraintViolationError("PostgreSQL query execution failed")
-        if contention_failure:
-            raise TransientContentionError("PostgreSQL query execution failed")
-        raise DatabaseError("PostgreSQL query execution failed")
+        error_class = TransientContentionError if contention_failure else DatabaseError
+        error = error_class("PostgreSQL query execution failed")
+        if _sqlstate:
+            error.sqlstate = _sqlstate
+        raise error
 
     def execute_many(
         self,
@@ -1084,7 +1089,10 @@ class PostgreSQLBackend(DatabaseBackend):
             logger.bind(exception_type=type(e).__name__).error(
                 "PostgreSQL batch execution failed"
             )
-            raise DatabaseError("PostgreSQL batch execution failed") from None
+            error = DatabaseError("PostgreSQL batch execution failed")
+            if isinstance(e, _PSYCOPG_DRIVER_EXCEPTIONS):
+                error.sqlstate = getattr(e, "sqlstate", None)
+            raise error from None
         finally:
             if pool is not None:
                 pool.return_connection(conn)

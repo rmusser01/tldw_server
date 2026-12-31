@@ -993,7 +993,7 @@ class NotesModule(BaseModule):
                 )
             except ConflictError as exc:
                 # Explicit scopes may outlive a note. Preserve conflicts on live notes.
-                if exc.entity != "notes" or exc.entity_id != note_id or db.get_note_by_id(note_id) is not None:
+                if exc.entity != "notes" or exc.entity_id != note_id or db.note_store.get_note_by_id(note_id) is not None:
                     raise
                 continue
             processed += 1
