@@ -7,7 +7,14 @@ from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import MediaDbLike
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.row_security_scope import (
+    hidden_rows_visible,
+    policies_are_canonical,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import (
+    MediaDbLike,
+    media_read_transaction,
+)
 
 
 class MediaFilesRepository:
@@ -150,13 +157,16 @@ class MediaFilesRepository:
 
     def original_usage_bytes(self, user_id: int, media_id: int) -> tuple[int, int]:
         """Count this owner's active bytes and the subset a replacement retires."""
-        row = self.session.execute_query(
-            """SELECT COALESCE(SUM(file_size), 0) AS active_bytes,
-                      COALESCE(SUM(CASE WHEN media_id = ? THEN file_size ELSE 0 END), 0) AS replaced_bytes
-               FROM MediaFiles WHERE file_type = 'original' AND deleted = 0
-               AND REPLACE(storage_path, ?, '/') LIKE ?""",
-            (media_id, chr(92), f"{int(user_id)}/media/%"),
-        ).fetchone()
+        # Deleted media is hidden from its owner, but its files still occupy this owner's space.
+        with media_read_transaction(self.session) as conn, hidden_rows_visible(self.session, conn):
+            row = self.session._fetchone_with_connection(
+                conn,
+                """SELECT COALESCE(SUM(file_size), 0) AS active_bytes,
+                          COALESCE(SUM(CASE WHEN media_id = ? THEN file_size ELSE 0 END), 0) AS replaced_bytes
+                   FROM MediaFiles WHERE file_type = 'original' AND deleted = 0
+                   AND REPLACE(storage_path, ?, '/') LIKE ?""",
+                (media_id, chr(92), f"{int(user_id)}/media/%"),
+            )
         return int(row["active_bytes"]), int(row["replaced_bytes"])
 
     def shared_storage_owner_ids(self, conn: Any) -> set[int]:
@@ -165,6 +175,25 @@ class MediaFilesRepository:
             conn, "SELECT DISTINCT owner_user_id FROM public.media WHERE owner_user_id IS NOT NULL"
         )
         return {int(row["owner_user_id"]) for row in rows}
+
+    def _require_every_registration_visible(self, conn: Any) -> None:
+        """Refuse a file table that ``hidden_rows_visible`` could not see all of.
+
+        A path missing from a filtered result is not proof that nothing uses the file.
+        """
+        if self.session.backend_type != BackendType.POSTGRESQL:
+            return
+        table = self.session._fetchone_with_connection(
+            conn,
+            """SELECT pg_catalog.row_security_active('public.mediafiles'::regclass) AS filtered,
+                      to_regclass('mediafiles') = 'public.mediafiles'::regclass
+                      AND to_regclass('media') = 'public.media'::regclass AS shared""",
+        )
+        if not table or (
+            table["filtered"]
+            and not (table["shared"] and policies_are_canonical(self.session, conn, ("mediafiles", "media")))
+        ):
+            raise DatabaseError("Shared media file registrations unavailable")
 
     def storage_references(
         self, conn: Any, *, shared_owner: int | None, for_removal: bool
@@ -178,21 +207,21 @@ class MediaFilesRepository:
                 self.session._execute_with_connection(
                     conn, "LOCK TABLE public.media, public.mediafiles IN SHARE MODE"
                 )
-            # A policy-filtered file table cannot certify that an unreturned path is unregistered.
-            if not self.session._fetchone_with_connection(
-                conn,
-                """SELECT 1 FROM public.media WHERE owner_user_id = ?
-                     AND NOT pg_catalog.row_security_active('public.mediafiles'::regclass) LIMIT 1""",
-                (shared_owner,),
-            ):
+            with hidden_rows_visible(self.session, conn):
+                owner = self.session._fetchone_with_connection(
+                    conn, "SELECT 1 FROM public.media WHERE owner_user_id = ? LIMIT 1", (shared_owner,)
+                )
+            if not owner:
                 raise DatabaseError("Shared media owner inventory unavailable")
+            self._require_every_registration_visible(conn)
             # A path can also be retained by a registration on another media item.
             query = """SELECT f.storage_path FROM public.mediafiles AS f
                        LEFT JOIN public.media AS m ON m.id = f.media_id
                        WHERE m.owner_user_id = ?
                           OR split_part(replace(f.storage_path, chr(92), '/'), '/', 1) = ?"""
             params = (shared_owner, str(shared_owner))
-        rows = self.session._fetchall_with_connection(conn, query, params)
+        with hidden_rows_visible(self.session, conn):
+            rows = self.session._fetchall_with_connection(conn, query, params)
         paths = set()
         for row in rows:
             path = row["storage_path"]
@@ -211,18 +240,22 @@ class MediaFilesRepository:
         otherwise both cleaners could discard their rows and leave an untracked blob.
         Deleted originals without an active replacement remain recoverable.
         """
-        rows = self.session.execute_query(
-            """SELECT ref.id FROM MediaFiles AS ref
-               WHERE ref.storage_path = ?
-                 AND (ref.file_type <> 'original' OR NOT EXISTS (
-                     SELECT 1 FROM MediaFiles AS newer
-                     WHERE newer.media_id = ref.media_id
-                       AND newer.file_type = 'original'
-                       AND newer.deleted = 0
-                       AND newer.id > ref.id
-                 ))""",
-            (storage_path,),
-        ).fetchall()
+        # Count registrations the caller cannot see: only the yes or no leaves this method.
+        with media_read_transaction(self.session) as conn, hidden_rows_visible(self.session, conn):
+            self._require_every_registration_visible(conn)
+            rows = self.session._fetchall_with_connection(
+                conn,
+                """SELECT ref.id FROM MediaFiles AS ref
+                   WHERE ref.storage_path = ?
+                     AND (ref.file_type <> 'original' OR NOT EXISTS (
+                         SELECT 1 FROM MediaFiles AS newer
+                         WHERE newer.media_id = ref.media_id
+                           AND newer.file_type = 'original'
+                           AND newer.deleted = 0
+                           AND newer.id > ref.id
+                     ))""",
+                (storage_path,),
+            )
         return any(row["id"] not in excluded_file_ids for row in rows)
 
     def has_original_file(self, media_id: int) -> bool:

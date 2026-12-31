@@ -218,7 +218,7 @@ def _count_row_total(row: Any) -> int:
 
 
 def _utcnow_iso() -> str:
-    return datetime.utcnow().replace(tzinfo=timezone.utc).isoformat()
+    return datetime.now(timezone.utc).isoformat()
 
 
 def _output_instant(value: object) -> datetime | None:
@@ -1019,11 +1019,13 @@ _COLLECTIONS_REQUIRED_TABLES = (
 # notification. Apply dismissal, paging and archive-page filters only afterwards.
 _ACTIVE_SNOOZE_OWNERS = """
     FROM reminder_tasks AS t
-    LEFT JOIN user_notifications AS n ON n.user_id = t.user_id AND n.id = (
-        SELECT MIN(owner.id) FROM user_notifications AS owner
-        WHERE owner.user_id = t.user_id AND owner.snooze_task_id = t.id
-    )
-    WHERE t.user_id = ? AND t.enabled AND t.schedule_kind = 'one_time' AND t.run_at <> ''
+    LEFT JOIN user_notifications AS n ON n.user_id = t.user_id
+        AND n.snooze_task_id = t.id
+        AND n.id = (
+            SELECT MIN(owner.id) FROM user_notifications AS owner
+            WHERE owner.user_id = t.user_id AND owner.snooze_task_id = t.id
+        )
+    WHERE t.user_id = ? AND t.enabled = ? AND t.schedule_kind = 'one_time' AND t.run_at <> ''
 """
 _UNLINKED_SNOOZE = " AND n.id IS NULL AND substr(t.title, 1, ?) = ?"
 
@@ -1781,6 +1783,7 @@ def _create_collection_content_tables(backend: DatabaseBackend) -> None:
 class CollectionsDatabase:
     """Adapter for Collections tables stored in the per-user Media DB."""
 
+    OUTPUT_PURGE_PAGE_SIZE = 250
     _bootstrapped_backend_targets: set[str] = set()
 
     def __init__(
@@ -2488,258 +2491,10 @@ class CollectionsDatabase:
             "CREATE INDEX IF NOT EXISTS idx_audiobook_settings_id ON audiobook_projects(user_id, settings_project_key, id)"
         )
 
-    def _create_schema_tables(self) -> None:
-        if self.backend.backend_type == BackendType.POSTGRESQL:
-            ddl = """
-            CREATE TABLE IF NOT EXISTS output_templates (
-                id BIGSERIAL PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                name TEXT NOT NULL,
-                type TEXT NOT NULL,
-                format TEXT NOT NULL,
-                body TEXT NOT NULL,
-                description TEXT,
-                is_default BOOLEAN NOT NULL DEFAULT FALSE,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                metadata_json TEXT
-            );
-            CREATE INDEX IF NOT EXISTS idx_output_templates_user ON output_templates(user_id);
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_output_templates_user_name ON output_templates(user_id, name);
-
-            CREATE TABLE IF NOT EXISTS reading_highlights (
-                id BIGSERIAL PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                item_id BIGINT NOT NULL,
-                quote TEXT NOT NULL,
-                start_offset INTEGER,
-                end_offset INTEGER,
-                color TEXT,
-                note TEXT,
-                created_at TEXT NOT NULL,
-                anchor_strategy TEXT NOT NULL DEFAULT 'fuzzy_quote',
-                content_hash_ref TEXT,
-                context_before TEXT,
-                context_after TEXT,
-                state TEXT NOT NULL DEFAULT 'active'
-            );
-            CREATE INDEX IF NOT EXISTS idx_highlights_user_item ON reading_highlights(user_id, item_id);
-
-            CREATE TABLE IF NOT EXISTS outputs (
-                id BIGSERIAL PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                job_id BIGINT,
-                run_id BIGINT,
-                type TEXT NOT NULL,
-                title TEXT NOT NULL,
-                format TEXT NOT NULL,
-                storage_path TEXT NOT NULL,
-                metadata_json TEXT,
-                workspace_tag TEXT,
-                created_at TEXT NOT NULL,
-                media_item_id BIGINT,
-                chatbook_path TEXT,
-                idempotency_key TEXT,
-                deleted BOOLEAN NOT NULL DEFAULT FALSE,
-                deleted_at TEXT,
-                retention_until TEXT,
-                purge_state TEXT,
-                purge_keep_identity TEXT
-            );
-            CREATE INDEX IF NOT EXISTS idx_outputs_user ON outputs(user_id);
-            CREATE INDEX IF NOT EXISTS idx_outputs_run ON outputs(run_id);
-            -- NOTE: workspace_tag/deleted indexes are created after backfill to avoid schema init failures
-
-            CREATE TABLE IF NOT EXISTS reading_digest_schedules (
-                id TEXT PRIMARY KEY,
-                tenant_id TEXT NOT NULL,
-                user_id TEXT NOT NULL,
-                name TEXT,
-                cron TEXT NOT NULL,
-                timezone TEXT,
-                enabled BOOLEAN NOT NULL DEFAULT TRUE,
-                require_online BOOLEAN NOT NULL DEFAULT FALSE,
-                filters_json TEXT NOT NULL DEFAULT '{}',
-                template_id BIGINT,
-                template_name TEXT,
-                format TEXT NOT NULL DEFAULT 'md',
-                retention_days INTEGER,
-                last_run_at TEXT,
-                next_run_at TEXT,
-                last_status TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_reading_digest_user ON reading_digest_schedules(user_id);
-            CREATE INDEX IF NOT EXISTS idx_reading_digest_tenant ON reading_digest_schedules(tenant_id);
-
-            CREATE TABLE IF NOT EXISTS reminder_tasks (
-                id TEXT PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                tenant_id TEXT NOT NULL,
-                title TEXT NOT NULL,
-                body TEXT,
-                link_type TEXT,
-                link_id TEXT,
-                link_url TEXT,
-                schedule_kind TEXT NOT NULL,
-                run_at TEXT,
-                cron TEXT,
-                timezone TEXT,
-                enabled BOOLEAN NOT NULL DEFAULT TRUE,
-                last_run_at TEXT,
-                next_run_at TEXT,
-                last_status TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_reminder_tasks_user ON reminder_tasks(user_id);
-            CREATE INDEX IF NOT EXISTS idx_reminder_tasks_user_enabled ON reminder_tasks(user_id, enabled);
-
-            CREATE TABLE IF NOT EXISTS reminder_task_runs (
-                id BIGSERIAL PRIMARY KEY,
-                task_id TEXT NOT NULL,
-                user_id TEXT NOT NULL,
-                scheduled_for TEXT,
-                job_id TEXT,
-                run_slot_utc TEXT NOT NULL,
-                run_slot_key TEXT NOT NULL,
-                status TEXT NOT NULL,
-                error TEXT,
-                created_at TEXT NOT NULL,
-                started_at TEXT,
-                completed_at TEXT
-            );
-            CREATE INDEX IF NOT EXISTS idx_reminder_task_runs_task_id ON reminder_task_runs(task_id);
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_reminder_task_runs_slot ON reminder_task_runs(task_id, run_slot_key);
-
-            CREATE TABLE IF NOT EXISTS user_notifications (
-                id BIGSERIAL PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                kind TEXT NOT NULL,
-                title TEXT NOT NULL,
-                message TEXT NOT NULL,
-                severity TEXT NOT NULL,
-                source_task_id TEXT,
-                source_task_run_id BIGINT,
-                source_job_id TEXT,
-                source_domain TEXT,
-                source_job_type TEXT,
-                link_type TEXT,
-                link_id TEXT,
-                link_url TEXT,
-                dedupe_key TEXT,
-                retention_until TEXT,
-                archived_at TEXT,
-                created_at TEXT NOT NULL,
-                read_at TEXT,
-                dismissed_at TEXT,
-                snooze_task_id TEXT,
-                delivery_status TEXT NOT NULL DEFAULT 'pending',
-                delivered_at TEXT
-            );
-            CREATE INDEX IF NOT EXISTS idx_user_notifications_user_created ON user_notifications(user_id, created_at DESC);
-            CREATE INDEX IF NOT EXISTS idx_user_notifications_user_unread ON user_notifications(user_id, read_at);
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_user_notifications_user_dedupe ON user_notifications(user_id, dedupe_key) WHERE dedupe_key IS NOT NULL;
-
-            CREATE TABLE IF NOT EXISTS notification_preferences (
-                user_id TEXT PRIMARY KEY,
-                reminder_enabled BOOLEAN NOT NULL DEFAULT TRUE,
-                job_completed_enabled BOOLEAN NOT NULL DEFAULT TRUE,
-                job_failed_enabled BOOLEAN NOT NULL DEFAULT TRUE,
-                updated_at TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS notification_bridge_state (
-                consumer_name TEXT PRIMARY KEY,
-                last_event_id BIGINT,
-                lease_owner_id TEXT,
-                lease_expires_at TEXT,
-                updated_at TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS file_artifacts (
-                id BIGSERIAL PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                file_type TEXT NOT NULL,
-                title TEXT NOT NULL,
-                structured_json TEXT NOT NULL,
-                validation_json TEXT NOT NULL,
-                export_status TEXT NOT NULL DEFAULT 'none',
-                export_format TEXT,
-                export_storage_path TEXT,
-                export_bytes BIGINT,
-                export_content_type TEXT,
-                export_job_id TEXT,
-                export_expires_at TEXT,
-                export_consumed_at TEXT,
-                export_generation TEXT NOT NULL DEFAULT '',
-                metadata_json TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                deleted BOOLEAN NOT NULL DEFAULT FALSE,
-                deleted_at TEXT,
-                retention_until TEXT
-            );
-            CREATE INDEX IF NOT EXISTS idx_file_artifacts_user ON file_artifacts(user_id);
-            CREATE INDEX IF NOT EXISTS idx_file_artifacts_user_type ON file_artifacts(user_id, file_type);
-            CREATE INDEX IF NOT EXISTS idx_file_artifacts_created ON file_artifacts(created_at DESC);
-
-            CREATE TABLE IF NOT EXISTS file_artifact_export_cleanup (
-                user_id TEXT NOT NULL,
-                storage_path TEXT NOT NULL,
-                file_id BIGINT NOT NULL,
-                generation TEXT NOT NULL,
-                expected_expires_at TEXT,
-                due_at TEXT NOT NULL,
-                PRIMARY KEY (user_id, storage_path)
-            );
-
-            """ + _AUDIOBOOK_PROJECT_DDL.format(key="BIGSERIAL") + """
-            CREATE TABLE IF NOT EXISTS audiobook_chapters (
-                id BIGSERIAL PRIMARY KEY,
-                project_id BIGINT NOT NULL,
-                chapter_index INTEGER NOT NULL,
-                title TEXT,
-                start_offset INTEGER,
-                end_offset INTEGER,
-                voice_profile_id TEXT,
-                speed DOUBLE PRECISION,
-                metadata_json TEXT
-            );
-            CREATE INDEX IF NOT EXISTS idx_audiobook_chapters_project ON audiobook_chapters(project_id);
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_audiobook_chapters_project_index ON audiobook_chapters(project_id, chapter_index);
-
-            CREATE TABLE IF NOT EXISTS audiobook_artifacts (
-                id BIGSERIAL PRIMARY KEY,
-                project_id BIGINT NOT NULL,
-                artifact_type TEXT NOT NULL,
-                format TEXT NOT NULL,
-                output_id BIGINT NOT NULL,
-                metadata_json TEXT
-            );
-            CREATE INDEX IF NOT EXISTS idx_audiobook_artifacts_project ON audiobook_artifacts(project_id);
-            CREATE INDEX IF NOT EXISTS idx_audiobook_artifacts_output ON audiobook_artifacts(output_id);
-
-            CREATE TABLE IF NOT EXISTS audiobook_voice_profiles (
-                profile_id TEXT PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                name TEXT NOT NULL,
-                default_voice TEXT NOT NULL,
-                default_speed DOUBLE PRECISION NOT NULL,
-                chapter_overrides_json TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_audiobook_voice_profiles_user ON audiobook_voice_profiles(user_id);
-
-            CREATE TABLE IF NOT EXISTS audiobook_output_usage (
-                user_id TEXT PRIMARY KEY,
-                used_bytes BIGINT NOT NULL DEFAULT 0,
-                updated_at TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS audio_studio_projects (
+    @staticmethod
+    def _audio_studio_ddl_postgres() -> str:
+        """Audio Studio DDL tail, appended verbatim to the schema DDL."""
+        return """CREATE TABLE IF NOT EXISTS audio_studio_projects (
                 id BIGSERIAL PRIMARY KEY,
                 user_id TEXT NOT NULL,
                 project_id TEXT NOT NULL,
@@ -2895,257 +2650,11 @@ class CollectionsDatabase:
                 PRIMARY KEY (namespace, key, user_id)
             );
             """
-        else:
-            ddl = """
-            CREATE TABLE IF NOT EXISTS output_templates (
-                id INTEGER PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                name TEXT NOT NULL,
-                type TEXT NOT NULL,
-                format TEXT NOT NULL,
-                body TEXT NOT NULL,
-                description TEXT,
-                is_default INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                metadata_json TEXT
-            );
-            CREATE INDEX IF NOT EXISTS idx_output_templates_user ON output_templates(user_id);
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_output_templates_user_name ON output_templates(user_id, name);
 
-            CREATE TABLE IF NOT EXISTS reading_highlights (
-                id INTEGER PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                item_id INTEGER NOT NULL,
-                quote TEXT NOT NULL,
-                start_offset INTEGER,
-                end_offset INTEGER,
-                color TEXT,
-                note TEXT,
-                created_at TEXT NOT NULL,
-                anchor_strategy TEXT NOT NULL DEFAULT 'fuzzy_quote',
-                content_hash_ref TEXT,
-                context_before TEXT,
-                context_after TEXT,
-                state TEXT NOT NULL DEFAULT 'active'
-            );
-            CREATE INDEX IF NOT EXISTS idx_highlights_user_item ON reading_highlights(user_id, item_id);
-
-            CREATE TABLE IF NOT EXISTS outputs (
-                id INTEGER PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                job_id INTEGER,
-                run_id INTEGER,
-                type TEXT NOT NULL,
-                title TEXT NOT NULL,
-                format TEXT NOT NULL,
-                storage_path TEXT NOT NULL,
-                metadata_json TEXT,
-                workspace_tag TEXT,
-                created_at TEXT NOT NULL,
-                media_item_id INTEGER,
-                chatbook_path TEXT,
-                idempotency_key TEXT,
-                deleted INTEGER NOT NULL DEFAULT 0,
-                deleted_at TEXT,
-                retention_until TEXT,
-                purge_state TEXT,
-                purge_keep_identity TEXT
-            );
-            CREATE INDEX IF NOT EXISTS idx_outputs_user ON outputs(user_id);
-            CREATE INDEX IF NOT EXISTS idx_outputs_run ON outputs(run_id);
-            -- NOTE: workspace_tag/deleted indexes are created after backfill to avoid schema init failures
-
-            CREATE TABLE IF NOT EXISTS reading_digest_schedules (
-                id TEXT PRIMARY KEY,
-                tenant_id TEXT NOT NULL,
-                user_id TEXT NOT NULL,
-                name TEXT,
-                cron TEXT NOT NULL,
-                timezone TEXT,
-                enabled INTEGER NOT NULL DEFAULT 1,
-                require_online INTEGER NOT NULL DEFAULT 0,
-                filters_json TEXT NOT NULL DEFAULT '{}',
-                template_id INTEGER,
-                template_name TEXT,
-                format TEXT NOT NULL DEFAULT 'md',
-                retention_days INTEGER,
-                last_run_at TEXT,
-                next_run_at TEXT,
-                last_status TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_reading_digest_user ON reading_digest_schedules(user_id);
-            CREATE INDEX IF NOT EXISTS idx_reading_digest_tenant ON reading_digest_schedules(tenant_id);
-
-            CREATE TABLE IF NOT EXISTS reminder_tasks (
-                id TEXT PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                tenant_id TEXT NOT NULL,
-                title TEXT NOT NULL,
-                body TEXT,
-                link_type TEXT,
-                link_id TEXT,
-                link_url TEXT,
-                schedule_kind TEXT NOT NULL,
-                run_at TEXT,
-                cron TEXT,
-                timezone TEXT,
-                enabled INTEGER NOT NULL DEFAULT 1,
-                last_run_at TEXT,
-                next_run_at TEXT,
-                last_status TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_reminder_tasks_user ON reminder_tasks(user_id);
-            CREATE INDEX IF NOT EXISTS idx_reminder_tasks_user_enabled ON reminder_tasks(user_id, enabled);
-
-            CREATE TABLE IF NOT EXISTS reminder_task_runs (
-                id INTEGER PRIMARY KEY,
-                task_id TEXT NOT NULL,
-                user_id TEXT NOT NULL,
-                scheduled_for TEXT,
-                job_id TEXT,
-                run_slot_utc TEXT NOT NULL,
-                run_slot_key TEXT NOT NULL,
-                status TEXT NOT NULL,
-                error TEXT,
-                created_at TEXT NOT NULL,
-                started_at TEXT,
-                completed_at TEXT
-            );
-            CREATE INDEX IF NOT EXISTS idx_reminder_task_runs_task_id ON reminder_task_runs(task_id);
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_reminder_task_runs_slot ON reminder_task_runs(task_id, run_slot_key);
-
-            CREATE TABLE IF NOT EXISTS user_notifications (
-                id INTEGER PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                kind TEXT NOT NULL,
-                title TEXT NOT NULL,
-                message TEXT NOT NULL,
-                severity TEXT NOT NULL,
-                source_task_id TEXT,
-                source_task_run_id INTEGER,
-                source_job_id TEXT,
-                source_domain TEXT,
-                source_job_type TEXT,
-                link_type TEXT,
-                link_id TEXT,
-                link_url TEXT,
-                dedupe_key TEXT,
-                retention_until TEXT,
-                archived_at TEXT,
-                created_at TEXT NOT NULL,
-                read_at TEXT,
-                dismissed_at TEXT,
-                snooze_task_id TEXT,
-                delivery_status TEXT NOT NULL DEFAULT 'pending',
-                delivered_at TEXT
-            );
-            CREATE INDEX IF NOT EXISTS idx_user_notifications_user_created ON user_notifications(user_id, created_at DESC);
-            CREATE INDEX IF NOT EXISTS idx_user_notifications_user_unread ON user_notifications(user_id, read_at);
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_user_notifications_user_dedupe ON user_notifications(user_id, dedupe_key);
-
-            CREATE TABLE IF NOT EXISTS notification_preferences (
-                user_id TEXT PRIMARY KEY,
-                reminder_enabled INTEGER NOT NULL DEFAULT 1,
-                job_completed_enabled INTEGER NOT NULL DEFAULT 1,
-                job_failed_enabled INTEGER NOT NULL DEFAULT 1,
-                updated_at TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS notification_bridge_state (
-                consumer_name TEXT PRIMARY KEY,
-                last_event_id INTEGER,
-                lease_owner_id TEXT,
-                lease_expires_at TEXT,
-                updated_at TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS file_artifacts (
-                id INTEGER PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                file_type TEXT NOT NULL,
-                title TEXT NOT NULL,
-                structured_json TEXT NOT NULL,
-                validation_json TEXT NOT NULL,
-                export_status TEXT NOT NULL DEFAULT 'none',
-                export_format TEXT,
-                export_storage_path TEXT,
-                export_bytes INTEGER,
-                export_content_type TEXT,
-                export_job_id TEXT,
-                export_expires_at TEXT,
-                export_consumed_at TEXT,
-                export_generation TEXT NOT NULL DEFAULT '',
-                metadata_json TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                deleted INTEGER NOT NULL DEFAULT 0,
-                deleted_at TEXT,
-                retention_until TEXT
-            );
-            CREATE INDEX IF NOT EXISTS idx_file_artifacts_user ON file_artifacts(user_id);
-            CREATE INDEX IF NOT EXISTS idx_file_artifacts_user_type ON file_artifacts(user_id, file_type);
-            CREATE INDEX IF NOT EXISTS idx_file_artifacts_created ON file_artifacts(created_at DESC);
-
-            CREATE TABLE IF NOT EXISTS file_artifact_export_cleanup (
-                user_id TEXT NOT NULL,
-                storage_path TEXT NOT NULL,
-                file_id BIGINT NOT NULL,
-                generation TEXT NOT NULL,
-                expected_expires_at TEXT,
-                due_at TEXT NOT NULL,
-                PRIMARY KEY (user_id, storage_path)
-            );
-
-            """ + _AUDIOBOOK_PROJECT_DDL.format(key="INTEGER") + """
-            CREATE TABLE IF NOT EXISTS audiobook_chapters (
-                id INTEGER PRIMARY KEY,
-                project_id INTEGER NOT NULL,
-                chapter_index INTEGER NOT NULL,
-                title TEXT,
-                start_offset INTEGER,
-                end_offset INTEGER,
-                voice_profile_id TEXT,
-                speed REAL,
-                metadata_json TEXT
-            );
-            CREATE INDEX IF NOT EXISTS idx_audiobook_chapters_project ON audiobook_chapters(project_id);
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_audiobook_chapters_project_index ON audiobook_chapters(project_id, chapter_index);
-
-            CREATE TABLE IF NOT EXISTS audiobook_artifacts (
-                id INTEGER PRIMARY KEY,
-                project_id INTEGER NOT NULL,
-                artifact_type TEXT NOT NULL,
-                format TEXT NOT NULL,
-                output_id INTEGER NOT NULL,
-                metadata_json TEXT
-            );
-            CREATE INDEX IF NOT EXISTS idx_audiobook_artifacts_project ON audiobook_artifacts(project_id);
-            CREATE INDEX IF NOT EXISTS idx_audiobook_artifacts_output ON audiobook_artifacts(output_id);
-
-            CREATE TABLE IF NOT EXISTS audiobook_voice_profiles (
-                profile_id TEXT PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                name TEXT NOT NULL,
-                default_voice TEXT NOT NULL,
-                default_speed REAL NOT NULL,
-                chapter_overrides_json TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_audiobook_voice_profiles_user ON audiobook_voice_profiles(user_id);
-
-            CREATE TABLE IF NOT EXISTS audiobook_output_usage (
-                user_id TEXT PRIMARY KEY,
-                used_bytes INTEGER NOT NULL DEFAULT 0,
-                updated_at TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS audio_studio_projects (
+    @staticmethod
+    def _audio_studio_ddl_sqlite() -> str:
+        """Audio Studio DDL tail, appended verbatim to the schema DDL."""
+        return """CREATE TABLE IF NOT EXISTS audio_studio_projects (
                 id INTEGER PRIMARY KEY,
                 user_id TEXT NOT NULL,
                 project_id TEXT NOT NULL,
@@ -3301,6 +2810,510 @@ class CollectionsDatabase:
                 PRIMARY KEY (namespace, key, user_id)
             );
             """
+
+    def _create_schema_tables(self) -> None:
+        if self.backend.backend_type == BackendType.POSTGRESQL:
+            ddl = """
+            CREATE TABLE IF NOT EXISTS output_templates (
+                id BIGSERIAL PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                type TEXT NOT NULL,
+                format TEXT NOT NULL,
+                body TEXT NOT NULL,
+                description TEXT,
+                is_default BOOLEAN NOT NULL DEFAULT FALSE,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                metadata_json TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_output_templates_user ON output_templates(user_id);
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_output_templates_user_name ON output_templates(user_id, name);
+
+            CREATE TABLE IF NOT EXISTS reading_highlights (
+                id BIGSERIAL PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                item_id BIGINT NOT NULL,
+                quote TEXT NOT NULL,
+                start_offset INTEGER,
+                end_offset INTEGER,
+                color TEXT,
+                note TEXT,
+                created_at TEXT NOT NULL,
+                anchor_strategy TEXT NOT NULL DEFAULT 'fuzzy_quote',
+                content_hash_ref TEXT,
+                context_before TEXT,
+                context_after TEXT,
+                state TEXT NOT NULL DEFAULT 'active'
+            );
+            CREATE INDEX IF NOT EXISTS idx_highlights_user_item ON reading_highlights(user_id, item_id);
+
+            CREATE TABLE IF NOT EXISTS outputs (
+                id BIGSERIAL PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                job_id BIGINT,
+                run_id BIGINT,
+                type TEXT NOT NULL,
+                title TEXT NOT NULL,
+                format TEXT NOT NULL,
+                storage_path TEXT NOT NULL,
+                metadata_json TEXT,
+                workspace_tag TEXT,
+                created_at TEXT NOT NULL,
+                media_item_id BIGINT,
+                chatbook_path TEXT,
+                idempotency_key TEXT,
+                deleted BOOLEAN NOT NULL DEFAULT FALSE,
+                deleted_at TEXT,
+                retention_until TEXT,
+                purge_state TEXT,
+                purge_keep_identity TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_outputs_user ON outputs(user_id);
+            CREATE INDEX IF NOT EXISTS idx_outputs_run ON outputs(run_id);
+            -- NOTE: workspace_tag/deleted indexes are created after backfill to avoid schema init failures
+
+            CREATE TABLE IF NOT EXISTS reading_digest_schedules (
+                id TEXT PRIMARY KEY,
+                tenant_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                name TEXT,
+                cron TEXT NOT NULL,
+                timezone TEXT,
+                enabled BOOLEAN NOT NULL DEFAULT TRUE,
+                require_online BOOLEAN NOT NULL DEFAULT FALSE,
+                filters_json TEXT NOT NULL DEFAULT '{}',
+                template_id BIGINT,
+                template_name TEXT,
+                format TEXT NOT NULL DEFAULT 'md',
+                retention_days INTEGER,
+                last_run_at TEXT,
+                next_run_at TEXT,
+                last_status TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_reading_digest_user ON reading_digest_schedules(user_id);
+            CREATE INDEX IF NOT EXISTS idx_reading_digest_tenant ON reading_digest_schedules(tenant_id);
+
+            CREATE TABLE IF NOT EXISTS reminder_tasks (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                tenant_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                body TEXT,
+                link_type TEXT,
+                link_id TEXT,
+                link_url TEXT,
+                schedule_kind TEXT NOT NULL,
+                run_at TEXT,
+                cron TEXT,
+                timezone TEXT,
+                enabled BOOLEAN NOT NULL DEFAULT TRUE,
+                last_run_at TEXT,
+                next_run_at TEXT,
+                last_status TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_reminder_tasks_user ON reminder_tasks(user_id);
+            CREATE INDEX IF NOT EXISTS idx_reminder_tasks_user_enabled ON reminder_tasks(user_id, enabled);
+
+            CREATE TABLE IF NOT EXISTS reminder_task_runs (
+                id BIGSERIAL PRIMARY KEY,
+                task_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                scheduled_for TEXT,
+                job_id TEXT,
+                run_slot_utc TEXT NOT NULL,
+                run_slot_key TEXT NOT NULL,
+                status TEXT NOT NULL,
+                error TEXT,
+                created_at TEXT NOT NULL,
+                started_at TEXT,
+                completed_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_reminder_task_runs_task_id ON reminder_task_runs(task_id);
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_reminder_task_runs_slot ON reminder_task_runs(task_id, run_slot_key);
+
+            CREATE TABLE IF NOT EXISTS user_notifications (
+                id BIGSERIAL PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                title TEXT NOT NULL,
+                message TEXT NOT NULL,
+                severity TEXT NOT NULL,
+                source_task_id TEXT,
+                source_task_run_id BIGINT,
+                source_job_id TEXT,
+                source_domain TEXT,
+                source_job_type TEXT,
+                link_type TEXT,
+                link_id TEXT,
+                link_url TEXT,
+                dedupe_key TEXT,
+                retention_until TEXT,
+                archived_at TEXT,
+                created_at TEXT NOT NULL,
+                read_at TEXT,
+                dismissed_at TEXT,
+                snooze_task_id TEXT,
+                delivery_status TEXT NOT NULL DEFAULT 'pending',
+                delivered_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_user_notifications_user_created ON user_notifications(user_id, created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_user_notifications_user_unread ON user_notifications(user_id, read_at);
+            CREATE INDEX IF NOT EXISTS idx_user_notifications_user_link ON user_notifications(user_id, link_type, link_id) WHERE link_id IS NOT NULL;
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_user_notifications_user_dedupe ON user_notifications(user_id, dedupe_key) WHERE dedupe_key IS NOT NULL;
+            CREATE TABLE IF NOT EXISTS notification_preferences (
+                user_id TEXT PRIMARY KEY,
+                reminder_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+                job_completed_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+                job_failed_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS notification_bridge_state (
+                consumer_name TEXT PRIMARY KEY,
+                last_event_id BIGINT,
+                lease_owner_id TEXT,
+                lease_expires_at TEXT,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS file_artifacts (
+                id BIGSERIAL PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                file_type TEXT NOT NULL,
+                title TEXT NOT NULL,
+                structured_json TEXT NOT NULL,
+                validation_json TEXT NOT NULL,
+                export_status TEXT NOT NULL DEFAULT 'none',
+                export_format TEXT,
+                export_storage_path TEXT,
+                export_bytes BIGINT,
+                export_content_type TEXT,
+                export_job_id TEXT,
+                export_expires_at TEXT,
+                export_consumed_at TEXT,
+                export_generation TEXT NOT NULL DEFAULT '',
+                metadata_json TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                deleted BOOLEAN NOT NULL DEFAULT FALSE,
+                deleted_at TEXT,
+                retention_until TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_file_artifacts_user ON file_artifacts(user_id);
+            CREATE INDEX IF NOT EXISTS idx_file_artifacts_user_type ON file_artifacts(user_id, file_type);
+            CREATE INDEX IF NOT EXISTS idx_file_artifacts_created ON file_artifacts(created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS file_artifact_export_cleanup (
+                user_id TEXT NOT NULL,
+                storage_path TEXT NOT NULL,
+                file_id BIGINT NOT NULL,
+                generation TEXT NOT NULL,
+                expected_expires_at TEXT,
+                due_at TEXT NOT NULL,
+                PRIMARY KEY (user_id, storage_path)
+            );
+
+            """ + _AUDIOBOOK_PROJECT_DDL.format(key="BIGSERIAL") + """
+            CREATE TABLE IF NOT EXISTS audiobook_chapters (
+                id BIGSERIAL PRIMARY KEY,
+                project_id BIGINT NOT NULL,
+                chapter_index INTEGER NOT NULL,
+                title TEXT,
+                start_offset INTEGER,
+                end_offset INTEGER,
+                voice_profile_id TEXT,
+                speed DOUBLE PRECISION,
+                metadata_json TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_audiobook_chapters_project ON audiobook_chapters(project_id);
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_audiobook_chapters_project_index ON audiobook_chapters(project_id, chapter_index);
+
+            CREATE TABLE IF NOT EXISTS audiobook_artifacts (
+                id BIGSERIAL PRIMARY KEY,
+                project_id BIGINT NOT NULL,
+                artifact_type TEXT NOT NULL,
+                format TEXT NOT NULL,
+                output_id BIGINT NOT NULL,
+                metadata_json TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_audiobook_artifacts_project ON audiobook_artifacts(project_id);
+            CREATE INDEX IF NOT EXISTS idx_audiobook_artifacts_output ON audiobook_artifacts(output_id);
+
+            CREATE TABLE IF NOT EXISTS audiobook_voice_profiles (
+                profile_id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                default_voice TEXT NOT NULL,
+                default_speed DOUBLE PRECISION NOT NULL,
+                chapter_overrides_json TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_audiobook_voice_profiles_user ON audiobook_voice_profiles(user_id);
+
+            CREATE TABLE IF NOT EXISTS audiobook_output_usage (
+                user_id TEXT PRIMARY KEY,
+                used_bytes BIGINT NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL
+            );
+
+            """ + self._audio_studio_ddl_postgres()
+        else:
+            ddl = """
+            CREATE TABLE IF NOT EXISTS output_templates (
+                id INTEGER PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                type TEXT NOT NULL,
+                format TEXT NOT NULL,
+                body TEXT NOT NULL,
+                description TEXT,
+                is_default INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                metadata_json TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_output_templates_user ON output_templates(user_id);
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_output_templates_user_name ON output_templates(user_id, name);
+
+            CREATE TABLE IF NOT EXISTS reading_highlights (
+                id INTEGER PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                item_id INTEGER NOT NULL,
+                quote TEXT NOT NULL,
+                start_offset INTEGER,
+                end_offset INTEGER,
+                color TEXT,
+                note TEXT,
+                created_at TEXT NOT NULL,
+                anchor_strategy TEXT NOT NULL DEFAULT 'fuzzy_quote',
+                content_hash_ref TEXT,
+                context_before TEXT,
+                context_after TEXT,
+                state TEXT NOT NULL DEFAULT 'active'
+            );
+            CREATE INDEX IF NOT EXISTS idx_highlights_user_item ON reading_highlights(user_id, item_id);
+
+            CREATE TABLE IF NOT EXISTS outputs (
+                id INTEGER PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                job_id INTEGER,
+                run_id INTEGER,
+                type TEXT NOT NULL,
+                title TEXT NOT NULL,
+                format TEXT NOT NULL,
+                storage_path TEXT NOT NULL,
+                metadata_json TEXT,
+                workspace_tag TEXT,
+                created_at TEXT NOT NULL,
+                media_item_id INTEGER,
+                chatbook_path TEXT,
+                idempotency_key TEXT,
+                deleted INTEGER NOT NULL DEFAULT 0,
+                deleted_at TEXT,
+                retention_until TEXT,
+                purge_state TEXT,
+                purge_keep_identity TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_outputs_user ON outputs(user_id);
+            CREATE INDEX IF NOT EXISTS idx_outputs_run ON outputs(run_id);
+            -- NOTE: workspace_tag/deleted indexes are created after backfill to avoid schema init failures
+
+            CREATE TABLE IF NOT EXISTS reading_digest_schedules (
+                id TEXT PRIMARY KEY,
+                tenant_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                name TEXT,
+                cron TEXT NOT NULL,
+                timezone TEXT,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                require_online INTEGER NOT NULL DEFAULT 0,
+                filters_json TEXT NOT NULL DEFAULT '{}',
+                template_id INTEGER,
+                template_name TEXT,
+                format TEXT NOT NULL DEFAULT 'md',
+                retention_days INTEGER,
+                last_run_at TEXT,
+                next_run_at TEXT,
+                last_status TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_reading_digest_user ON reading_digest_schedules(user_id);
+            CREATE INDEX IF NOT EXISTS idx_reading_digest_tenant ON reading_digest_schedules(tenant_id);
+
+            CREATE TABLE IF NOT EXISTS reminder_tasks (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                tenant_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                body TEXT,
+                link_type TEXT,
+                link_id TEXT,
+                link_url TEXT,
+                schedule_kind TEXT NOT NULL,
+                run_at TEXT,
+                cron TEXT,
+                timezone TEXT,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                last_run_at TEXT,
+                next_run_at TEXT,
+                last_status TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_reminder_tasks_user ON reminder_tasks(user_id);
+            CREATE INDEX IF NOT EXISTS idx_reminder_tasks_user_enabled ON reminder_tasks(user_id, enabled);
+
+            CREATE TABLE IF NOT EXISTS reminder_task_runs (
+                id INTEGER PRIMARY KEY,
+                task_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                scheduled_for TEXT,
+                job_id TEXT,
+                run_slot_utc TEXT NOT NULL,
+                run_slot_key TEXT NOT NULL,
+                status TEXT NOT NULL,
+                error TEXT,
+                created_at TEXT NOT NULL,
+                started_at TEXT,
+                completed_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_reminder_task_runs_task_id ON reminder_task_runs(task_id);
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_reminder_task_runs_slot ON reminder_task_runs(task_id, run_slot_key);
+
+            CREATE TABLE IF NOT EXISTS user_notifications (
+                id INTEGER PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                title TEXT NOT NULL,
+                message TEXT NOT NULL,
+                severity TEXT NOT NULL,
+                source_task_id TEXT,
+                source_task_run_id INTEGER,
+                source_job_id TEXT,
+                source_domain TEXT,
+                source_job_type TEXT,
+                link_type TEXT,
+                link_id TEXT,
+                link_url TEXT,
+                dedupe_key TEXT,
+                retention_until TEXT,
+                archived_at TEXT,
+                created_at TEXT NOT NULL,
+                read_at TEXT,
+                dismissed_at TEXT,
+                snooze_task_id TEXT,
+                delivery_status TEXT NOT NULL DEFAULT 'pending',
+                delivered_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_user_notifications_user_created ON user_notifications(user_id, created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_user_notifications_user_unread ON user_notifications(user_id, read_at);
+            CREATE INDEX IF NOT EXISTS idx_user_notifications_user_link ON user_notifications(user_id, link_type, link_id) WHERE link_id IS NOT NULL;
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_user_notifications_user_dedupe ON user_notifications(user_id, dedupe_key);
+            CREATE TABLE IF NOT EXISTS notification_preferences (
+                user_id TEXT PRIMARY KEY,
+                reminder_enabled INTEGER NOT NULL DEFAULT 1,
+                job_completed_enabled INTEGER NOT NULL DEFAULT 1,
+                job_failed_enabled INTEGER NOT NULL DEFAULT 1,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS notification_bridge_state (
+                consumer_name TEXT PRIMARY KEY,
+                last_event_id INTEGER,
+                lease_owner_id TEXT,
+                lease_expires_at TEXT,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS file_artifacts (
+                id INTEGER PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                file_type TEXT NOT NULL,
+                title TEXT NOT NULL,
+                structured_json TEXT NOT NULL,
+                validation_json TEXT NOT NULL,
+                export_status TEXT NOT NULL DEFAULT 'none',
+                export_format TEXT,
+                export_storage_path TEXT,
+                export_bytes INTEGER,
+                export_content_type TEXT,
+                export_job_id TEXT,
+                export_expires_at TEXT,
+                export_consumed_at TEXT,
+                export_generation TEXT NOT NULL DEFAULT '',
+                metadata_json TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                deleted INTEGER NOT NULL DEFAULT 0,
+                deleted_at TEXT,
+                retention_until TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_file_artifacts_user ON file_artifacts(user_id);
+            CREATE INDEX IF NOT EXISTS idx_file_artifacts_user_type ON file_artifacts(user_id, file_type);
+            CREATE INDEX IF NOT EXISTS idx_file_artifacts_created ON file_artifacts(created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS file_artifact_export_cleanup (
+                user_id TEXT NOT NULL,
+                storage_path TEXT NOT NULL,
+                file_id BIGINT NOT NULL,
+                generation TEXT NOT NULL,
+                expected_expires_at TEXT,
+                due_at TEXT NOT NULL,
+                PRIMARY KEY (user_id, storage_path)
+            );
+
+            """ + _AUDIOBOOK_PROJECT_DDL.format(key="INTEGER") + """
+            CREATE TABLE IF NOT EXISTS audiobook_chapters (
+                id INTEGER PRIMARY KEY,
+                project_id INTEGER NOT NULL,
+                chapter_index INTEGER NOT NULL,
+                title TEXT,
+                start_offset INTEGER,
+                end_offset INTEGER,
+                voice_profile_id TEXT,
+                speed REAL,
+                metadata_json TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_audiobook_chapters_project ON audiobook_chapters(project_id);
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_audiobook_chapters_project_index ON audiobook_chapters(project_id, chapter_index);
+
+            CREATE TABLE IF NOT EXISTS audiobook_artifacts (
+                id INTEGER PRIMARY KEY,
+                project_id INTEGER NOT NULL,
+                artifact_type TEXT NOT NULL,
+                format TEXT NOT NULL,
+                output_id INTEGER NOT NULL,
+                metadata_json TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_audiobook_artifacts_project ON audiobook_artifacts(project_id);
+            CREATE INDEX IF NOT EXISTS idx_audiobook_artifacts_output ON audiobook_artifacts(output_id);
+
+            CREATE TABLE IF NOT EXISTS audiobook_voice_profiles (
+                profile_id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                default_voice TEXT NOT NULL,
+                default_speed REAL NOT NULL,
+                chapter_overrides_json TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_audiobook_voice_profiles_user ON audiobook_voice_profiles(user_id);
+
+            CREATE TABLE IF NOT EXISTS audiobook_output_usage (
+                user_id TEXT PRIMARY KEY,
+                used_bytes INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL
+            );
+
+            """ + self._audio_studio_ddl_sqlite()
         try:
             backend = self.backend
             if backend.backend_type == BackendType.POSTGRESQL:
@@ -4942,6 +4955,21 @@ class CollectionsDatabase:
         )
         return True
 
+    def _lock_media_collection_ordinals(self, collection_id: int, connection: Any) -> None:
+        """Serialize position choices before reading the maximum, including for an empty collection."""
+        postgres = self.backend.backend_type == BackendType.POSTGRESQL
+        # SQLite already holds the writer reservation from BEGIN IMMEDIATE.
+        query = "SELECT id FROM media_collections WHERE id = ? AND user_id = ? AND deleted = ?"
+        if postgres:
+            query += " FOR UPDATE"
+        row = self.backend.execute(
+            query,
+            (int(collection_id), self.user_id, self._coerce_bool_flag(False, postgres=postgres)),
+            connection=connection,
+        ).first
+        if not row:
+            raise KeyError("media_collection_not_found")
+
     def _next_media_collection_ordinal(self, collection_id: int, connection: Any = None) -> int:
         row = self.backend.execute(
             """
@@ -4956,36 +4984,30 @@ class CollectionsDatabase:
             return 1
         return int(row.get("next_ordinal") or 1)
 
-    def _ensure_media_collection_ordinal_available(
+    def _check_media_collection_move(
         self,
-        *,
-        collection_id: int,
+        item: MediaCollectionItemRow,
         ordinal: int,
-        exclude_item_id: int | None = None,
-        connection: Any = None,
+        connection: Any,
     ) -> None:
-        if exclude_item_id is None:
-            row = self.backend.execute(
-                """
-                SELECT id
-                FROM media_collection_items
-                WHERE collection_id = ? AND user_id = ? AND ordinal = ?
-                LIMIT 1
-                """,
-                (int(collection_id), self.user_id, int(ordinal)),
+        """Coordinate explicit moves with appends under the same collection lock."""
+        if self.backend.backend_type == BackendType.POSTGRESQL:
+            # Quick Ingest patches also take the item lock before touching the parent.
+            self.backend.execute(
+                "SELECT id FROM media_collection_items WHERE user_id=? AND id=? FOR UPDATE",
+                (self.user_id, item.id),
                 connection=connection,
-            ).first
-        else:
-            row = self.backend.execute(
-                """
-                SELECT id
-                FROM media_collection_items
-                WHERE collection_id = ? AND user_id = ? AND ordinal = ? AND id != ?
-                LIMIT 1
-                """,
-                (int(collection_id), self.user_id, int(ordinal), int(exclude_item_id)),
-                connection=connection,
-            ).first
+            )
+        self._lock_media_collection_ordinals(item.collection_id, connection)
+        row = self.backend.execute(
+            """
+            SELECT id
+            FROM media_collection_items
+            WHERE collection_id = ? AND user_id = ? AND ordinal = ? AND id != ?
+            """,
+            (item.collection_id, self.user_id, ordinal, item.id),
+            connection=connection,
+        ).first
         if row:
             raise ValueError("media_collection_item_ordinal_duplicate")
 
@@ -5016,69 +5038,66 @@ class CollectionsDatabase:
         connection: Any = None,
     ) -> MediaCollectionItemRow:
         """Add an unresolved planned/source item to a media collection."""
-        self.get_media_collection(collection_id, connection=connection, include_items=False)
-        source_url_value = str(source_url or "").strip()
-        if not source_url_value:
-            raise ValueError("media_collection_item_source_url_required")
-        if metadata is not None and not isinstance(metadata, dict):
-            raise ValueError("media_collection_item_metadata_must_be_object")
-        status_value = self._normalize_collection_status(status)
-        ordinal_value = int(ordinal) if ordinal is not None else self._next_media_collection_ordinal(collection_id, connection)
-        if ordinal_value < 1:
-            raise ValueError("media_collection_item_ordinal_invalid")
-        self._ensure_media_collection_ordinal_available(
-            collection_id=collection_id,
-            ordinal=ordinal_value, connection=connection,
-        )
+        with (self.transaction() if connection is None else contextlib.nullcontext(connection)) as conn:
+            self._lock_media_collection_ordinals(collection_id, conn)
+            source_url_value = str(source_url or "").strip()
+            if not source_url_value:
+                raise ValueError("media_collection_item_source_url_required")
+            if metadata is not None and not isinstance(metadata, dict):
+                raise ValueError("media_collection_item_metadata_must_be_object")
+            status_value = self._normalize_collection_status(status)
+            ordinal_value = int(ordinal) if ordinal is not None else self._next_media_collection_ordinal(collection_id, conn)
+            if ordinal_value < 1:
+                raise ValueError("media_collection_item_ordinal_invalid")
 
-        now = _utcnow_iso()
-        result = self._execute_insert(
-            """
-            INSERT INTO media_collection_items (
-                user_id, collection_id, ordinal, source_url, normalized_source_id,
-                source_kind, title, speaker, published_at, track, duplicate_status,
-                status, media_id, content_item_id, latest_job_id, latest_run_id,
-                idempotency_key, retry_count, error_summary, warnings_json,
-                metadata_json, tags_json, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                self.user_id,
-                int(collection_id),
-                ordinal_value,
-                source_url_value,
-                normalized_source_id.strip() if isinstance(normalized_source_id, str) and normalized_source_id.strip() else None,
-                source_kind.strip() if isinstance(source_kind, str) and source_kind.strip() else None,
-                title.strip() if isinstance(title, str) and title.strip() else None,
-                speaker.strip() if isinstance(speaker, str) and speaker.strip() else None,
-                published_at.strip() if isinstance(published_at, str) and published_at.strip() else None,
-                track.strip() if isinstance(track, str) and track.strip() else None,
-                str(duplicate_status or "unknown").strip() or "unknown",
-                status_value,
-                int(media_id) if media_id is not None else None,
-                int(content_item_id) if content_item_id is not None else None,
-                latest_job_id.strip() if isinstance(latest_job_id, str) and latest_job_id.strip() else None,
-                int(latest_run_id) if latest_run_id is not None else None,
-                idempotency_key.strip() if isinstance(idempotency_key, str) and idempotency_key.strip() else None,
-                max(0, int(retry_count or 0)),
-                error_summary.strip() if isinstance(error_summary, str) and error_summary.strip() else None,
-                self._json_dumps_or_none(self._normalize_string_list(warnings)),
-                self._json_dumps_or_none(metadata or {}),
-                self._json_dumps_or_none(self._normalize_string_list(tags)),
-                now,
-                now,
-            ),
-            connection=connection,
-        )
-        item_id = self._extract_lastrowid(result)
-        if not item_id:
-            raise DatabaseError("Failed to insert media collection item")
-        self.backend.execute(
-            "UPDATE media_collections SET updated_at = ? WHERE id = ? AND user_id = ?",
-            (now, int(collection_id), self.user_id),
-            connection=connection,
-        )
-        return self.get_media_collection_item(item_id, connection=connection)
+            now = _utcnow_iso()
+            inserted = self.backend.execute(
+                """
+                INSERT INTO media_collection_items (
+                    user_id, collection_id, ordinal, source_url, normalized_source_id,
+                    source_kind, title, speaker, published_at, track, duplicate_status,
+                    status, media_id, content_item_id, latest_job_id, latest_run_id,
+                    idempotency_key, retry_count, error_summary, warnings_json,
+                    metadata_json, tags_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (user_id, collection_id, ordinal) DO NOTHING RETURNING id
+                """,
+                (
+                    self.user_id,
+                    int(collection_id),
+                    ordinal_value,
+                    source_url_value,
+                    normalized_source_id.strip() if isinstance(normalized_source_id, str) and normalized_source_id.strip() else None,
+                    source_kind.strip() if isinstance(source_kind, str) and source_kind.strip() else None,
+                    title.strip() if isinstance(title, str) and title.strip() else None,
+                    speaker.strip() if isinstance(speaker, str) and speaker.strip() else None,
+                    published_at.strip() if isinstance(published_at, str) and published_at.strip() else None,
+                    track.strip() if isinstance(track, str) and track.strip() else None,
+                    str(duplicate_status or "unknown").strip() or "unknown",
+                    status_value,
+                    int(media_id) if media_id is not None else None,
+                    int(content_item_id) if content_item_id is not None else None,
+                    latest_job_id.strip() if isinstance(latest_job_id, str) and latest_job_id.strip() else None,
+                    int(latest_run_id) if latest_run_id is not None else None,
+                    idempotency_key.strip() if isinstance(idempotency_key, str) and idempotency_key.strip() else None,
+                    max(0, int(retry_count or 0)),
+                    error_summary.strip() if isinstance(error_summary, str) and error_summary.strip() else None,
+                    self._json_dumps_or_none(self._normalize_string_list(warnings)),
+                    self._json_dumps_or_none(metadata or {}),
+                    self._json_dumps_or_none(self._normalize_string_list(tags)),
+                    now,
+                    now,
+                ),
+                connection=conn,
+            ).first
+            if not inserted:
+                raise ValueError("media_collection_item_ordinal_duplicate")
+            self.backend.execute(
+                "UPDATE media_collections SET updated_at = ? WHERE id = ? AND user_id = ?",
+                (now, int(collection_id), self.user_id),
+                connection=conn,
+            )
+            return self.get_media_collection_item(int(inserted["id"]), connection=conn)
 
     def get_media_collection_item(self, item_id: int, *, connection: Any = None) -> MediaCollectionItemRow:
         row = self.backend.execute(
@@ -5161,16 +5180,10 @@ class CollectionsDatabase:
             fields.append(f"{field} = ?")
             params.append(value)
 
-        if ordinal is not None:
-            ordinal_value = int(ordinal)
+        ordinal_value = int(ordinal) if ordinal is not None else None
+        if ordinal_value is not None:
             if ordinal_value < 1:
                 raise ValueError("media_collection_item_ordinal_invalid")
-            self._ensure_media_collection_ordinal_available(
-                collection_id=existing.collection_id,
-                ordinal=ordinal_value,
-                exclude_item_id=existing.id,
-                connection=connection,
-            )
             add_field("ordinal", ordinal_value)
         if title is not None:
             add_field("title", title.strip() if title.strip() else None)
@@ -5208,17 +5221,25 @@ class CollectionsDatabase:
             add_field("tags_json", self._json_dumps_or_none(self._normalize_string_list(tags)))
         if not fields:
             return existing
-        now = _utcnow_iso()
-        add_field("updated_at", now)
-        self.backend.execute(
-            f"UPDATE media_collection_items SET {', '.join(fields)} WHERE id = ? AND user_id = ?",  # nosec B608
-            (*params, int(item_id), self.user_id), connection=connection,
+        transaction = (
+            self.transaction()
+            if ordinal_value is not None and connection is None
+            else contextlib.nullcontext(connection)
         )
-        self.backend.execute(
-            "UPDATE media_collections SET updated_at = ? WHERE id = ? AND user_id = ?",
-            (now, existing.collection_id, self.user_id), connection=connection,
-        )
-        return self.get_media_collection_item(item_id, connection=connection)
+        with transaction as conn:
+            if ordinal_value is not None:
+                self._check_media_collection_move(existing, ordinal_value, conn)
+            now = _utcnow_iso()
+            add_field("updated_at", now)
+            self.backend.execute(
+                f"UPDATE media_collection_items SET {', '.join(fields)} WHERE id = ? AND user_id = ?",  # nosec B608
+                (*params, int(item_id), self.user_id), connection=conn,
+            )
+            self.backend.execute(
+                "UPDATE media_collections SET updated_at = ? WHERE id = ? AND user_id = ?",
+                (now, existing.collection_id, self.user_id), connection=conn,
+            )
+            return self.get_media_collection_item(item_id, connection=conn)
 
     def update_media_collection_item_status(
         self,
@@ -6045,6 +6066,7 @@ class CollectionsDatabase:
         context_after: str | None = None,
         state: str = "active",
     ) -> HighlightRow:
+        self.get_content_item(item_id)
         now = _utcnow_iso()
         q = (
             "INSERT INTO reading_highlights (user_id, item_id, quote, start_offset, end_offset, color, note, created_at, "
@@ -6540,6 +6562,34 @@ class CollectionsDatabase:
         if ok and should_decrement and size_bytes:
             self.update_audiobook_output_usage(-size_bytes, connection=connection)
         return ok
+
+    def restore_output_artifact(self, output_id: int) -> bool:
+        with self.transaction() as conn:
+            candidate = self.backend.execute(
+                "SELECT id, type, metadata_json, storage_path, deleted FROM outputs WHERE id = ? AND user_id = ? AND purge_state IS NULL",
+                (output_id, self.user_id),
+                connection=conn,
+            ).first
+            if not candidate or int(candidate["deleted"] or 0) == 0:
+                return False
+            output_type = candidate["type"]
+            should_increment = _is_audiobook_output_type(output_type)
+            if should_increment:
+                self.lock_audiobook_usage(conn)
+            size_bytes = None
+            if should_increment:
+                size_bytes = _extract_output_byte_size(candidate["metadata_json"])
+                if size_bytes is None:
+                    size_bytes = _resolve_output_size_bytes(self.user_id, candidate["storage_path"])
+            res = self.backend.execute(
+                "UPDATE outputs SET deleted = 0, deleted_at = NULL WHERE id = ? AND user_id = ? AND deleted = 1 AND purge_state IS NULL",
+                (output_id, self.user_id),
+                connection=conn,
+            )
+            ok = res.rowcount > 0
+            if ok and should_increment and size_bytes:
+                self.update_audiobook_output_usage(size_bytes, connection=conn)
+            return ok
 
     def get_output_artifact_by_title(self, title: str, format_: str | None = None, include_deleted: bool = False, *, connection: Any | None = None) -> CollectionsDatabase.OutputArtifactRow:
         where = ["user_id = ?", "title = ?"]
@@ -9559,7 +9609,7 @@ class CollectionsDatabase:
         last_status: str | None,
         disallow_statuses: tuple[str, ...] | None = None,
     ) -> bool:
-        """Attempt to claim a schedule run by updating run timestamps/status.
+        """Claim a run only if the schedule is still enabled and its slot matches.
 
         Params:
             schedule_id: Schedule identifier to claim.
@@ -9576,7 +9626,8 @@ class CollectionsDatabase:
             DatabaseError: Update failure.
         """
         fields = ["next_run_at = ?", "last_run_at = ?", "last_status = ?"]
-        params: list[Any] = [next_run_at, last_run_at, last_status, schedule_id, self.user_id]
+        enabled = self._coerce_bool_flag(True, postgres=self.backend.backend_type == BackendType.POSTGRESQL)
+        params: list[Any] = [next_run_at, last_run_at, last_status, schedule_id, self.user_id, enabled]
         status_clause = ""
         status_params: list[Any] = []
         if disallow_statuses:
@@ -9586,13 +9637,13 @@ class CollectionsDatabase:
         if expected_next_run_at is None:
             q = (
                 f"UPDATE reading_digest_schedules SET {', '.join(fields)} "  # nosec B608
-                "WHERE id = ? AND user_id = ? AND next_run_at IS NULL"
+                "WHERE id = ? AND user_id = ? AND enabled = ? AND next_run_at IS NULL"
                 f"{status_clause}"
             )
         else:
             q = (
                 f"UPDATE reading_digest_schedules SET {', '.join(fields)} "  # nosec B608
-                "WHERE id = ? AND user_id = ? AND next_run_at = ?"
+                "WHERE id = ? AND user_id = ? AND enabled = ? AND next_run_at = ?"
                 f"{status_clause}"
             )
             params.append(expected_next_run_at)
@@ -9861,7 +9912,10 @@ class CollectionsDatabase:
             "INSERT INTO reminder_task_runs ("
             "task_id, user_id, scheduled_for, job_id, run_slot_utc, run_slot_key, status, error, "
             "created_at, started_at, completed_at"
-            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            ") SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? "
+            # Deleted tasks deliberately retain skipped runs. A foreign task must
+            # never reserve the (task_id, run_slot_key) slot of its real owner.
+            "WHERE NOT EXISTS (SELECT 1 FROM reminder_tasks WHERE id = ? AND user_id <> ?) "
             "ON CONFLICT(task_id, run_slot_key) DO NOTHING"
         )
         params = (
@@ -9876,6 +9930,8 @@ class CollectionsDatabase:
             now,
             started_at,
             completed_at,
+            task_id,
+            self.user_id,
         )
         self.backend.execute(q, params, connection=connection)
         return self.get_reminder_task_run_by_slot(task_id=task_id, run_slot_key=run_slot_key, connection=connection)
@@ -10136,13 +10192,14 @@ class CollectionsDatabase:
 
     def count_notification_snoozes(self, *, title_prefix: str, connection: Any) -> tuple[int, bool]:
         """Count active dismissed links and flag possible historical tasks in one read."""
+        enabled_flag = self._coerce_bool_flag(True, postgres=self.backend.backend_type == BackendType.POSTGRESQL)
         row = self.backend.execute(
             """
             SELECT COUNT(CASE WHEN n.dismissed_at <> '' THEN 1 END) AS total,
                    COUNT(CASE WHEN n.id IS NULL AND substr(t.title, 1, ?) = ? THEN 1 END) AS legacy
             """
             + _ACTIVE_SNOOZE_OWNERS,
-            (len(title_prefix), title_prefix, self.user_id),
+            (len(title_prefix), title_prefix, self.user_id, enabled_flag),
             connection=connection,
         ).first
         if row is None:
@@ -10158,8 +10215,9 @@ class CollectionsDatabase:
         connection: Any,
     ) -> list[tuple[UserNotificationRow, str]]:
         """Read the requested linked page or annotate only the supplied archive IDs."""
+        enabled_flag = self._coerce_bool_flag(True, postgres=self.backend.backend_type == BackendType.POSTGRESQL)
         query = "SELECT n.*, t.run_at AS snooze_until " + _ACTIVE_SNOOZE_OWNERS + " AND n.dismissed_at <> ''"
-        params: list[Any] = [self.user_id]
+        params: list[Any] = [self.user_id, enabled_flag]
         if notification_ids is not None:
             if not notification_ids:
                 return []
@@ -10172,9 +10230,10 @@ class CollectionsDatabase:
 
     def list_unlinked_snooze_tasks(self, *, title_prefix: str, connection: Any) -> list[ReminderTaskRow]:
         """Reserve all explicit owners before considering a task for historical matching."""
+        enabled_flag = self._coerce_bool_flag(True, postgres=self.backend.backend_type == BackendType.POSTGRESQL)
         rows = self.backend.execute(
             "SELECT t.* " + _ACTIVE_SNOOZE_OWNERS + _UNLINKED_SNOOZE,
-            (self.user_id, len(title_prefix), title_prefix),
+            (self.user_id, enabled_flag, len(title_prefix), title_prefix),
             connection=connection,
         ).rows
         return [self._reminder_task_row_from_db(row) for row in rows]
@@ -10205,6 +10264,7 @@ class CollectionsDatabase:
     ) -> list[UserNotificationRow]:
         """Optionally restrict the historical scan to signatures of unowned active tasks."""
         prefix_length = len(title_prefix or "")
+        enabled_flag = self._coerce_bool_flag(True, postgres=self.backend.backend_type == BackendType.POSTGRESQL)
         rows = self.backend.execute(
             """
             SELECT * FROM user_notifications
@@ -10213,7 +10273,7 @@ class CollectionsDatabase:
                   SELECT substr(t.title, ?), COALESCE(t.body, ''), COALESCE(t.link_type, ''),
                          COALESCE(t.link_id, ''), COALESCE(t.link_url, '')
                   FROM reminder_tasks AS t
-                  WHERE t.user_id = ? AND t.enabled AND t.schedule_kind = 'one_time' AND t.run_at <> ''
+                  WHERE t.user_id = ? AND t.enabled = ? AND t.schedule_kind = 'one_time' AND t.run_at <> ''
                     AND substr(t.title, 1, ?) = ?
                     AND NOT EXISTS (
                         SELECT 1 FROM user_notifications AS owner
@@ -10227,6 +10287,7 @@ class CollectionsDatabase:
                 title_prefix is None,
                 prefix_length + 1,
                 self.user_id,
+                enabled_flag,
                 prefix_length,
                 title_prefix,
                 limit,
@@ -10678,7 +10739,7 @@ class CollectionsDatabase:
             f"AND {column} IS NOT NULL AND (substr({column}, 5, 1) <> '-' OR substr({column}, 8, 1) <> '-' "
             f"OR substr({column}, 1, 10) COLLATE {collation} <= ?)"
         )
-        page_size = 250
+        page_size = self.OUTPUT_PURGE_PAGE_SIZE
         after_id = None
         while True:
             params: tuple = (self.user_id, last_local_day)
@@ -10694,13 +10755,17 @@ class CollectionsDatabase:
                 return
             after_id = rows[-1]["id"]
 
+    def iter_due_output_paths(
+        self, *, now_iso: str, soft_deleted_grace_days: int | None = None,
+    ) -> Generator[tuple[int, str], None, None]:
+        """Stream expired retention or aged deletions in ascending owner-local ID order."""
+        for batch in self._due_output_batches(self.backend, now_iso, soft_deleted_grace_days):
+            for row in batch:
+                yield int(row["id"]), row["storage_path"]
+
     def list_due_output_paths(self, *, now_iso: str, soft_deleted_grace_days: int | None = None) -> dict[int, str]:
-        """List retained outputs due by now, or aged soft deletions when given a grace period."""
-        return {
-            int(row["id"]): row["storage_path"]
-            for batch in self._due_output_batches(self.backend, now_iso, soft_deleted_grace_days)
-            for row in batch
-        }
+        """Materialize due paths for callers requiring a mapping."""
+        return dict(self.iter_due_output_paths(now_iso=now_iso, soft_deleted_grace_days=soft_deleted_grace_days))
 
     def _delete_due_outputs(self, backend: DatabaseBackend, now: str, grace_days: int | None) -> int:
         """Delete each page only while the selected owner, status and original deadline still apply."""

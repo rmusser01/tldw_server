@@ -364,4 +364,65 @@ describe("SourceSeenDrawer", () => {
     fireEvent.click(screen.getByRole("button", { name: "Resume feed" }))
     expect(onResume).toHaveBeenCalledWith(paused)
   })
+
+  it("distinguishes error backoff from quiet 304 backoff instead of showing Active (0)", async () => {
+    mockState.getSourceSeenStatsMock.mockResolvedValue({
+      ...sampleStats,
+      defer_until: new Date(Date.now() + 3600_000).toISOString(),
+      consec_not_modified: 0,
+      consec_errors: 3,
+    })
+    render(
+      <SourceSeenDrawer
+        open={true}
+        onClose={vi.fn()}
+        sourceId={42}
+        source={{
+          id: 42,
+          name: "Rate Limited Feed",
+          url: "https://feed.example",
+          source_type: "rss",
+          active: true,
+          tags: [],
+          status: "error:429",
+          consec_errors: 3,
+          created_at: "2026-01-01T00:00:00Z"
+        }}
+      />
+    )
+    await waitFor(() => {
+      const badge = screen.getByTestId("source-seen-backoff-badge")
+      expect(badge.textContent).not.toContain("Active (0)")
+      expect(badge.textContent?.toLowerCase()).toContain("error")
+    })
+  })
+
+  it("styles subscribe_failed WebSub status as error/warning and notes Reading List scope", async () => {
+    mockState.getFeedWebSubStatusMock.mockResolvedValue({
+      source_id: 42,
+      state: "subscribe_failed",
+      hub_url: "https://hub.example",
+    })
+    render(
+      <SourceSeenDrawer
+        open={true}
+        onClose={vi.fn()}
+        sourceId={42}
+        source={{
+          id: 42,
+          name: "WebSub Feed",
+          url: "https://feed.example",
+          source_type: "rss",
+          active: true,
+          tags: [],
+          created_at: "2026-01-01T00:00:00Z"
+        }}
+      />
+    )
+    await waitFor(() => {
+      const badge = screen.getByTestId("source-websub-state")
+      expect(["danger", "warning"]).toContain(badge.getAttribute("data-ds-variant"))
+      expect(screen.getByTestId("source-websub-section").textContent?.toLowerCase()).toContain("reading")
+    })
+  })
 })

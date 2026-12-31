@@ -11,10 +11,7 @@ from loguru import logger
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.ChatWorkflows_DB import ChatWorkflowsDatabase
-from tldw_Server_API.app.core.DB_Management.DB_Manager import (
-    create_chat_workflows_database,
-    get_content_backend_instance,
-)
+from tldw_Server_API.app.core.DB_Management.DB_Manager import create_chat_workflows_database
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 
 
@@ -60,27 +57,8 @@ def _get_or_create_chat_workflows_db(
     client_id: str,
 ) -> ChatWorkflowsDatabase:
     db_path = _get_chat_workflows_db_path_for_user(user_id)
-    backend = get_content_backend_instance()
     state = _get_state(app)
-
-    backend_signature = "sqlite"
-    if backend is not None:
-        backend_cfg = getattr(backend, "config", None)
-        if backend_cfg is not None:
-            backend_signature = (
-                backend.backend_type.value
-                + ":"
-                + (
-                    backend_cfg.connection_string
-                    or backend_cfg.sqlite_path
-                    or backend_cfg.pg_database
-                    or "default"
-                )
-            )
-        else:
-            backend_signature = f"{backend.backend_type.value}:{id(backend)}"
-
-    cache_key = (str(db_path), backend_signature)
+    cache_key = (str(db_path), user_id, client_id)
 
     with state.lock:
         if cache_key in state.cache:
@@ -91,7 +69,6 @@ def _get_or_create_chat_workflows_db(
             db_instance = create_chat_workflows_database(
                 client_id=client_id,
                 db_path=db_path,
-                backend=backend,
             )
             state.cache[cache_key] = db_instance
             logger.info("Created new ChatWorkflowsDatabase instance for user {}", user_id)

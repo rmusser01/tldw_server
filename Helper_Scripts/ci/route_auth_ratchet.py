@@ -106,11 +106,9 @@ AUTHENTICATORS = frozenset(
 #
 #   rbac_rate_limit("sharing.admin")  -- a requests-per-minute budget.  Three
 #       /sharing/admin/* routes shipped with this as their only guard.
-#   require_local_setup_access        -- authorizes by network locality
-#       (loopback client, local Host header).  An anonymous caller on localhost
-#       passes, so setup routes using it are anonymous-capable by design and
-#       belong in the baseline where a human can see them.  The
-#       _require_*_setup_* guards below delegate to it before setup completes.
+#   require_local_setup_access permits local development bootstrap and
+#       some local reads without credentials. Keep conditional guards in
+#       the baseline even when production writes require an administrator.
 NOT_AUTHENTICATION = frozenset(
     {
         "check_auth_rate_limit",
@@ -363,15 +361,11 @@ def main(argv: list[str] | None = None) -> int:
         BASELINE_PATH.write_text(
             "# Routes whose dependency tree reaches no authenticator.\n"
             "#\n"
-            "# Three kinds live here:\n"
-            "#   1. Public by design -- login/register/reset, health, signed\n"
-            "#      webhooks, token-bearer share links.\n"
-            "#   2. Guarded by something that is not authentication -- the\n"
-            "#      /setup/* routes authorize by network locality (loopback\n"
-            "#      client, local Host header), so any anonymous caller that can\n"
-            "#      reach loopback passes. Defensible for first-run setup, but it\n"
-            "#      is not identity, so it is listed rather than hidden.\n"
-            "#   3. Not yet fixed.\n"
+            "# See Docs/Operations/Phase_3_access_review.md for the reviewed inventory.\n"
+            "#   1. Public UI, authentication flows, probes and discovery.\n"
+            "#   2. Setup uses conditional access. Production and remote writes require\n"
+            "#      administrator credentials. Local development bootstrap can be anonymous.\n"
+            "#   3. Inline capabilities, integration callbacks and pending review.\n"
             "#   4. WebSocket routes (\"WS <path>\"). They authenticate inside\n"
             "#      the handler, which a dependency walk cannot see, so each is a\n"
             "#      reviewed entry; tests/AuthNZ/test_websocket_route_auth_matrix.py\n"

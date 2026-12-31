@@ -37,7 +37,7 @@ import re
 import threading
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import asynccontextmanager, suppress
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from dataclasses import asdict, dataclass, field, is_dataclass
 from datetime import date, datetime, timedelta, timezone
 from datetime import time as time_t
@@ -59,6 +59,7 @@ from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
     configure_sqlite_connection_async,
 )
 from tldw_Server_API.app.core.testing import is_truthy
+from tldw_Server_API.app.core.Utils.spreadsheet import spreadsheet_safe
 
 _AUDIT_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     AttributeError,
@@ -132,7 +133,6 @@ _VALID_STORAGE_MODES = {"per_user", "shared"}
 _SYSTEM_TENANT_ID = "system"
 _UNIDENTIFIED_TENANT_ID = "unidentified_user"
 _AUDIT_SHARED_SCHEMA_VERSION = 1
-_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
 
 try:
     import fcntl  # type: ignore
@@ -236,16 +236,9 @@ def _normalize_storage_mode(raw: Any) -> str:
     return mode if mode in _VALID_STORAGE_MODES else "per_user"
 
 
-def _neutralize_csv_formula(value: Any) -> Any:
-    """Prevent spreadsheet formula execution for exported string cells."""
-    if isinstance(value, str) and value and value[0] in _CSV_FORMULA_PREFIXES:
-        return "'" + value
-    return value
-
-
 def _neutralize_csv_row(row: dict[str, Any]) -> dict[str, Any]:
     """Return a CSV-safe copy of a row without mutating caller-owned data."""
-    return {key: _neutralize_csv_formula(value) for key, value in row.items()}
+    return {key: spreadsheet_safe(value) for key, value in row.items()}
 
 
 def _resolve_storage_mode(explicit: Optional[str] = None) -> str:
@@ -285,6 +278,25 @@ def _hash_api_key(value: Optional[str]) -> Optional[str]:
     return f"{_HASH_PREFIX}{digest}"
 
 
+def _unique_metadata_key(
+    key: Any,
+    candidate: str,
+    source: dict[Any, Any],
+    output: dict[Any, Any],
+    next_suffix: dict[str, int],
+) -> str:
+    """Reserve original names and suffix generated collisions in insertion order."""
+    if candidate == key or (candidate not in source and candidate not in output):
+        return candidate
+    suffix = next_suffix.get(candidate, 2)
+    while True:
+        name = f"{candidate}__{suffix}"
+        suffix += 1
+        if name not in source and name not in output:
+            next_suffix[candidate] = suffix
+            return name
+
+
 def _normalize_json_value(value: Any) -> Any:
     """Normalize arbitrary objects so they can be serialized as JSON."""
     if value is None or isinstance(value, (str, int, float, bool)):
@@ -312,10 +324,12 @@ def _normalize_json_value(value: Any) -> Any:
             pass
 
     if isinstance(value, dict):
-        return {
-            str(k): _normalize_json_value(v)
-            for k, v in value.items()
-        }
+        normalized: dict[str, Any] = {}
+        next_suffix: dict[str, int] = {}
+        for key, item in value.items():
+            name = _unique_metadata_key(key, str(key), value, normalized, next_suffix)
+            normalized[name] = _normalize_json_value(item)
+        return normalized
 
     if isinstance(value, (list, tuple, set)):
         return [_normalize_json_value(v) for v in list(value)]
@@ -685,12 +699,7 @@ class PIIDetector:
     def _redact_value(self, value: Any, placeholder_format: str) -> Any:
         """Redact PII in a single value if it's a string."""
         if isinstance(value, str):
-            redacted = value
-            for pii_type, patterns in self._patterns.items():
-                placeholder = placeholder_format.format(type=pii_type.upper())
-                for pattern in patterns:
-                    redacted = pattern.sub(placeholder, redacted)
-            return redacted
+            return self.redact(value, placeholder_format)
         return value
 
     def redact_obj(self, data: Any, placeholder_format: str = "[{type}_REDACTED]") -> Any:
@@ -698,14 +707,13 @@ class PIIDetector:
         try:
             if isinstance(data, dict):
                 redacted: dict[Any, Any] = {}
+                next_suffix: dict[str, int] = {}
                 for key, value in data.items():
-                    safe_key = self._redact_value(key, placeholder_format) if isinstance(key, str) else key
-                    unique_key = safe_key
-                    suffix = 2
-                    while unique_key in redacted:
-                        unique_key = f"{safe_key}__{suffix}"
-                        suffix += 1
-                    redacted[unique_key] = self.redact_obj(value, placeholder_format)
+                    name = key
+                    if isinstance(key, str):
+                        candidate = self.redact(key, placeholder_format)
+                        name = _unique_metadata_key(key, candidate, data, redacted, next_suffix)
+                    redacted[name] = self.redact_obj(value, placeholder_format)
                 return redacted
             if isinstance(data, list):
                 return [self.redact_obj(v, placeholder_format) for v in data]
@@ -2322,15 +2330,18 @@ class UnifiedAuditService:
                     metadata_str = json.dumps(normalized_for_detection, ensure_ascii=False)
                 except _AUDIT_NONCRITICAL_EXCEPTIONS:
                     metadata_str = str(metadata)
-                found_pii = self.pii_detector.detect(metadata_str)
-                if found_pii:
+                # Anchored patterns and escaped characters must be matched against
+                # the keys and values themselves. Keep serialized detection for
+                # legacy flags on non-string metadata such as numeric identifiers.
+                redacted = self.pii_detector.redact_obj(normalized_for_detection)
+                if redacted != normalized_for_detection or self.pii_detector.detect(metadata_str):
                     event.pii_detected = True
                     if "pii_detected" not in event.compliance_flags:
                         event.compliance_flags.append("pii_detected")
                     # Redact PII from the normalized form to ensure we handle nested
                     # dataclasses / pydantic models / non-primitive values correctly.
                     if normalized_for_detection is not None:
-                        event.metadata = self.pii_detector.redact_obj(normalized_for_detection)
+                        event.metadata = redacted
                     else:
                         # For metadata that cannot be normalized, store a JSON object with redacted text.
                         event.metadata = {"redacted_text": self.pii_detector.redact(metadata_str)}
@@ -2649,7 +2660,7 @@ class UnifiedAuditService:
         from collections import defaultdict
 
         # Aggregate by date and category
-        stats: defaultdict[tuple[str | None, date, str], dict[str, Any]] = defaultdict(lambda: {
+        stats: defaultdict[tuple[str | None, str, str], dict[str, Any]] = defaultdict(lambda: {
             "total": 0, "high_risk": 0, "failed": 0,
             "cost": 0.0, "tokens": 0, "durations": []
         })
@@ -2658,7 +2669,7 @@ class UnifiedAuditService:
             ts = event.timestamp
             with suppress(*_AUDIT_NONCRITICAL_EXCEPTIONS):
                 ts = _normalize_timestamp(ts)
-            day = ts.date() if isinstance(ts, datetime) else event.timestamp.date()
+            day = (ts.date() if isinstance(ts, datetime) else event.timestamp.date()).isoformat()
             tenant_id = self._resolve_event_tenant_id(event) if self._shared_mode else None
             key = (tenant_id, day, event.category.value)
 
@@ -2772,7 +2783,7 @@ class UnifiedAuditService:
                 try:
                     async with db.execute(
                         "SELECT COUNT(*) FROM audit_daily_stats WHERE date < ?",
-                        (cutoff.date(),),
+                        (cutoff.date().isoformat(),),
                     ) as cur:
                         row = await cur.fetchone()
                         old_stats_count = int(row[0]) if row else 0
@@ -2788,7 +2799,7 @@ class UnifiedAuditService:
                 )
                 await db.execute(
                     "DELETE FROM audit_daily_stats WHERE date < ?",
-                    (cutoff.date(),)
+                    (cutoff.date().isoformat(),)
                 )
                 await db.commit()
 
@@ -3794,23 +3805,66 @@ class UnifiedAuditService:
             logger.error(f"Failed to flush before security summary: {e}")
             raise AuditReadError("Failed to flush audit buffer before security summary") from e
 
-        start_time = datetime.now(timezone.utc) - timedelta(hours=hours)
         try:
-            async with self._read_db() as db:
-                return await audit_store.read_security_summary(
-                    db,
-                    start_iso=start_time.isoformat(),
-                    category=AuditEventCategory.SECURITY.value,
-                    high_risk_score=HIGH_RISK_SCORE,
-                    shared_mode=self._shared_mode,
-                    tenant_user_id=self._normalize_tenant_id(user_id) if self._shared_mode and user_id else None,
-                    allow_cross_tenant=allow_cross_tenant,
-                )
+            return await self._summarize_security(
+                self._read_db(),
+                hours=hours,
+                shared=self._shared_mode,
+                user_id=self._normalize_tenant_id(user_id) if self._shared_mode and user_id else None,
+                allow_cross_tenant=allow_cross_tenant,
+            )
         except asyncio.CancelledError:
             raise
         except _AUDIT_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Failed to summarize security audit events: {e}")
             raise AuditReadError("Failed to summarize security audit events") from e
+
+    @classmethod
+    async def committed_security_summary(cls, user_id: int) -> dict[str, Any]:
+        """Read the caller's persisted events without initializing or flushing a writer."""
+        from tldw_Server_API.app.core.Audit.storage_mode import resolve_audit_storage_mode
+        from tldw_Server_API.app.core.config import settings
+        from tldw_Server_API.app.core.DB_Management.audit_health import audit_snapshot
+        from tldw_Server_API.app.core.DB_Management.db_path_utils import (
+            DatabasePaths,
+            StoragePathValidationError,
+        )
+
+        if user_id <= 0:
+            raise AuditReadError("Missing audit scope")
+        shared = resolve_audit_storage_mode(settings) == "shared"
+        try:
+            if shared:
+                path = await asyncio.to_thread(DatabasePaths.resolve_shared_audit_db_path)
+            else:
+                path = await asyncio.to_thread(DatabasePaths.resolve_audit_db_path, user_id)
+            return await cls._summarize_security(
+                audit_snapshot(path), hours=24, shared=shared, user_id=str(user_id), allow_cross_tenant=False
+            )
+        except (aiosqlite.Error, StoragePathValidationError, OSError, ValueError) as exc:
+            raise AuditReadError("Security health unavailable") from exc
+
+    @staticmethod
+    async def _summarize_security(
+        reader: AbstractAsyncContextManager[aiosqlite.Connection],
+        *,
+        hours: int,
+        shared: bool,
+        user_id: str | None,
+        allow_cross_tenant: bool,
+    ) -> dict[str, Any]:
+        """Use the same window, thresholds and tenant filters for both read paths."""
+        start_time = datetime.now(timezone.utc) - timedelta(hours=hours)
+        async with reader as db:
+            return await audit_store.read_security_summary(
+                db,
+                start_iso=start_time.isoformat(),
+                category=AuditEventCategory.SECURITY.value,
+                high_risk_score=HIGH_RISK_SCORE,
+                shared_mode=shared,
+                tenant_user_id=user_id,
+                allow_cross_tenant=allow_cross_tenant,
+            )
 
     def decode_row_fields(self, row: dict[str, Any]) -> dict[str, Any]:
         """Return a copy of a row dict with JSON fields decoded.
