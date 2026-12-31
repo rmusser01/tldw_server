@@ -535,6 +535,21 @@ class VNPackImporter:
         depends_on_slot_id: int | None = None,
     ) -> dict[str, Any]:
         count = slot.get("variant_count")
+        if count is None or count == "":
+            variant_count = 1
+        elif type(count) is int:
+            variant_count = count
+        elif isinstance(count, str):
+            stripped = count.strip()
+            if (
+                not stripped
+                or not stripped.isascii()
+                or not (stripped.isdigit() or (stripped.startswith("-") and stripped[1:].isdigit()))
+            ):
+                raise ValueError("slot_variant_count_invalid")
+            variant_count = int(stripped)
+        else:
+            raise ValueError("slot_variant_count_invalid")
         return self.repo.create_slot(
             item_limit=item_limit,
             pack_id=pack_id,
@@ -543,7 +558,7 @@ class VNPackImporter:
             labels=_mapping_or_none(slot.get("labels")) or {},
             prompt_template=slot.get("prompt_template"),
             negative_prompt_template=slot.get("negative_prompt_template"),
-            variant_count=1 if count is None or count == "" else int(count),
+            variant_count=variant_count,
             width=_int_or_none(slot.get("width")),
             height=_int_or_none(slot.get("height")),
             backend_override=slot.get("backend_override"),

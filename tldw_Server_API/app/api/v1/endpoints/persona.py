@@ -737,8 +737,8 @@ _DBResult = TypeVar("_DBResult")
 
 
 async def _run_persona_db_call(func: Callable[..., _DBResult], *args: Any, **kwargs: Any) -> _DBResult:
-    """Offload synchronous persona DB calls from async HTTP handlers."""
-    return await asyncio.to_thread(func, *args, **kwargs)
+    """Offload synchronous persona DB calls from async HTTP handlers safely."""
+    return cast(_DBResult, await run_quiescent_operation(asyncio.to_thread(func, *args, **kwargs)))
 
 
 async def _get_persona_profile_or_404(

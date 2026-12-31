@@ -2309,6 +2309,7 @@ class MessageStore:
                 ),
                 log_params=False,
                 log_errors=False,
+                read_only=True,
             )
             records = [dict(row) for row in cursor.fetchall()]
             if not records:

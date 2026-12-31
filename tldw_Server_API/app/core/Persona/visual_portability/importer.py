@@ -239,6 +239,7 @@ class PersonaVisualPackImporter:
                 self._cleanup_created_pack(
                     pack_id=str(created_pack["id"]),
                     target_persona_id=target_persona_id,
+                    imported_assets=imported_assets,
                 )
             raise
         self._notify_committed(progress, str(created_pack["id"]), len(imported_assets))
@@ -341,6 +342,7 @@ class PersonaVisualPackImporter:
             self._cleanup_created_pack(
                 pack_id=str(created_pack["id"]),
                 target_persona_id=target_persona_id,
+                imported_assets=imported_assets,
             )
             raise
         self._notify_committed(progress, str(created_pack["id"]), len(imported_assets))
@@ -415,14 +417,25 @@ class PersonaVisualPackImporter:
             raise ValueError("import_target_pack_not_replaceable")
         return replacement_pack
 
-    def _cleanup_created_pack(self, *, pack_id: str, target_persona_id: str) -> None:
-        """Best-effort cleanup for a newly imported pack after commit failure."""
+    def _cleanup_created_pack(
+        self,
+        *,
+        pack_id: str,
+        target_persona_id: str,
+        imported_assets: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+    ) -> None:
+        """Best-effort cleanup for a newly imported pack and its written files after commit failure."""
         with contextlib.suppress(Exception):
             self.db.soft_delete_persona_visual_pack_with_assets(
                 pack_id=pack_id,
                 persona_id=target_persona_id,
                 user_id=self.user_id,
             )
+        for asset in imported_assets:
+            storage_path = asset.get("storage_path")
+            if storage_path:
+                with contextlib.suppress(OSError):
+                    Path(str(storage_path)).unlink(missing_ok=True)
 
     def _validate_preview_ready(self, *, preview: dict[str, Any], archive_path: Path) -> None:
         _validate_preview_commit_allowed(preview)
