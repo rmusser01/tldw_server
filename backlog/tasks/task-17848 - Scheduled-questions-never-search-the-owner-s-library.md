@@ -6,7 +6,7 @@ labels:
 - scheduled-tasks
 - rag
 - bug
-updated_date: 2026-12-31 21:43
+updated_date: 2026-12-31 21:59
 ---
 
 ## Description
@@ -51,6 +51,7 @@ Live check on a local server (SQLite, scratch data): an empty library gave no fi
 Commit ids in these notes are from before the commit messages were changed to the new task number; the contents are the same.
 2026-12-27, merge with dev (23e8606b746): both sides had tightened the owner check. The job's stored owner alone counts (dev), and a wrong or missing one ends the job for good with owner_mismatch or owner_missing, which the failed job now also stores as its error code (this branch). Review fixes in the shared number check when it is set to retry: a second model call that fails, hits the daily limit or returns the canned fallback text no longer replaces the first answer or its documents, and a real second answer brings its own provider, so a scheduled question no longer discards it.
 2026-12-31, merge with dev (1c56dfda1b5): dev had added a second retry path to the shared number check, used when knowledge strips are on. It now follows the same rule as the other one: a second model call that hits the daily limit or returns the canned fallback text no longer replaces the first answer, and a real second answer brings its own provider.
+Review of that merge: both retry paths now share one helper that decides whether a second answer counts. A typed provider error (for example 429) or a blank second answer keeps the first answer too, and an adopted second answer brings its own provider, token count, documents, citations and number check. A content-policy refusal of the second call still ends the request, like everywhere else in the pipeline.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

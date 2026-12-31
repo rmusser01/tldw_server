@@ -3,6 +3,7 @@ import types
 import pytest
 
 import tldw_Server_API.app.core.RAG.rag_service.unified_pipeline as up
+from tldw_Server_API.app.core.Chat.Chat_Deps import ChatProviderError
 from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
 from tldw_Server_API.app.core.RAG.rag_service.result_model import RAGResult
 from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
@@ -473,6 +474,8 @@ async def test_adaptive_rerun_keeps_strip_selection(
 
 _NUMERIC = "Aurora lights appeared 99 times."
 _PARTIAL_NUMERIC = "Clouds appeared 99 times."
+_CANNED = {"answer": "Canned 99.", "provider": "fallback"}
+_PROVIDER_DOWN = ChatProviderError("down", provider="provider-2")
 _LIMIT_REACHED = LLMQuotaExceededError(category="tokens", current=10, limit=10, message="limit reached", retry_after=60)
 
 
@@ -483,10 +486,16 @@ _LIMIT_REACHED = LLMQuotaExceededError(category="tokens", current=10, limit=10, 
         pytest.param(True, 2, _PARTIAL_NUMERIC, None, None, id="no-qualifying-supplement"),
         pytest.param(True, 2, f"{_NUMERIC} {_WEATHER}", _NUMERIC, None, id="retained-supplement"),
         pytest.param(True, 2, _NUMERIC, _NUMERIC, {"answer": ""}, id="no-replacement-answer"),
-        pytest.param(True, 2, _NUMERIC, _NUMERIC, {"answer": _NUMERIC, "provider": "fallback"}, id="canned-answer"),
+        pytest.param(True, 2, _NUMERIC, _NUMERIC, {"answer": " "}, id="blank-answer"),
+        pytest.param(True, 2, _NUMERIC, _NUMERIC, _CANNED, id="canned-answer"),
         pytest.param(True, 2, _NUMERIC, _NUMERIC, _LIMIT_REACHED, id="limit-reached"),
+        pytest.param(True, 2, _NUMERIC, _NUMERIC, _PROVIDER_DOWN, id="provider-down"),
         pytest.param(True, 1, _NUMERIC, None, None, id="strip-limit"),
         pytest.param(False, 2, _PARTIAL_NUMERIC, _PARTIAL_NUMERIC, None, id="disabled"),
+        pytest.param(False, 2, _NUMERIC, _NUMERIC, {"answer": " "}, id="disabled-blank-answer"),
+        pytest.param(False, 2, _NUMERIC, _NUMERIC, _CANNED, id="disabled-canned-answer"),
+        pytest.param(False, 2, _NUMERIC, _NUMERIC, _LIMIT_REACHED, id="disabled-limit-reached"),
+        pytest.param(False, 2, _NUMERIC, _NUMERIC, _PROVIDER_DOWN, id="disabled-provider-down"),
     ],
 )
 async def test_numeric_retry_obeys_strip_selection(
@@ -515,7 +524,8 @@ async def test_numeric_retry_obeys_strip_selection(
             raise failed_reply
         if len(contexts) > 1 and failed_reply:
             return failed_reply
-        return {"answer": _NUMERIC, "provider": f"provider-{len(contexts)}"}
+        number = len(contexts)
+        return {"answer": f"{_NUMERIC} Answer {number}.", "provider": f"provider-{number}", "tokens_used": number}
 
     monkeypatch.setattr(up, "AnswerGenerator", Mock(return_value=Mock(generate=answer)))
     result = await up.unified_rag_pipeline(
@@ -539,16 +549,19 @@ async def test_numeric_retry_obeys_strip_selection(
 
     retrievers[1].retrieve.assert_awaited()
     assert contexts == ([_AURORA, f"{_AURORA}\n\n{retained}"] if retained else [_AURORA])  # nosec B101 - pytest assertion
+    adopted = bool(retained) and not failed_reply
+    number = 2 if adopted else 1
+    assert result.generated_answer == f"{_NUMERIC} Answer {number}."  # nosec B101 - pytest assertion
+    assert result.metadata["provider"] == f"provider-{number}"  # nosec B101 - pytest assertion
+    assert result.metadata["tokens_used"] == number  # nosec B101 - pytest assertion
+    ids = [f"{name}_filtered" if enabled else name for name in ("first", "number")[:number]]
+    assert [doc["id"] for doc in result.documents] == ids  # nosec B101 - pytest assertion
+    assert [c["chunk_id"] for c in result.citations if c["type"] == "chunk"] == ids  # nosec B101 - pytest assertion
+    numeric = result.metadata["numeric_fidelity"]
+    assert ("99" in numeric["missing"]) is not adopted  # nosec B101 - pytest assertion
+    assert numeric.get("retry_docs_added", 0) == int(adopted)  # nosec B101 - pytest assertion
     if enabled:
-        adopted = bool(retained) and not failed_reply
-        assert result.metadata["provider"] == ("provider-2" if adopted else "provider-1")  # nosec B101 - pytest assertion
-        ids = ["first_filtered", "number_filtered"] if adopted else ["first_filtered"]
-        assert [doc["id"] for doc in result.documents] == ids  # nosec B101 - pytest assertion
         assert result.metadata["knowledge_strips"]["resulting_docs"] == len(ids)  # nosec B101 - pytest assertion
         assert result.metadata["knowledge_strips"]["filtered_strips"] == len(ids)  # nosec B101 - pytest assertion
-        numeric = result.metadata["numeric_fidelity"]
-        assert numeric["missing"] == ([] if adopted else ["99"])  # nosec B101 - pytest assertion
-        assert numeric.get("retry_docs_added", 0) == int(adopted)  # nosec B101 - pytest assertion
-        assert [c["chunk_id"] for c in result.citations if c["type"] == "chunk"] == ids  # nosec B101 - pytest assertion
         assert [d["id"] for d in result.metadata["why_these_sources"]["top_contexts"]] == ids  # nosec B101 - pytest assertion
         assert result.metadata["source_status"]["media_db"]["count"] == len(ids)  # nosec B101 - pytest assertion
