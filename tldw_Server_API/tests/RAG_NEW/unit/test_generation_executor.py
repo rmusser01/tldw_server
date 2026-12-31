@@ -1985,7 +1985,8 @@ async def test_post_verifier_repair_consumes_task_runtime(
             if calls == 1
             else {"supported": 1, "refuted": 0, "nei": 0}
         )
-        return {"claims": [], "summary": summary}
+        claim = {"text": kwargs["answer"], "label": "refuted" if calls == 1 else "supported"}
+        return {"claims": [claim], "summary": summary}
 
     class FakeAnswerGenerator:
         def __init__(self, **kwargs: Any) -> None:
@@ -2010,6 +2011,7 @@ async def test_post_verifier_repair_consumes_task_runtime(
 
     assert outcome.fixed is True  # nosec B101
     assert outcome.new_answer == "repaired answer"  # nosec B101
+    assert outcome.claims == [{"text": "repaired answer", "label": "supported"}]  # nosec B101
     assert captured["credential_runtime"] is runtime  # nosec B101
 
 

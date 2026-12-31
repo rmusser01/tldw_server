@@ -10,7 +10,39 @@ from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
 from .run_config import RagRunConfig
 
 if TYPE_CHECKING:
+    from ..post_generation_verifier import MediaEvidence
     from .run_state import PipelineState
+
+
+def _optional_state_attr(state: "PipelineState", name: str) -> Any:
+    try:
+        return getattr(state, name)
+    except (AttributeError, UnboundLocalError):
+        return None
+
+
+def media_evidence(rcfg: RagRunConfig, state: "PipelineState", registry: Any) -> "MediaEvidence":
+    """Bind both claims passes to the resolved media and workspace scope."""
+    from ..post_generation_verifier import MediaEvidence
+
+    allowed = (
+        up.DataSource.MEDIA_DB in state.resolved_data_sources
+        and not rcfg.scope.keyword_filter
+        and not state.enable_date_filter
+        and not rcfg.self_correct.enable_knowledge_strips
+        and not rcfg.safety.enable_security_filter
+        and not rcfg.safety.enable_content_policy_filter
+        and not rcfg.safety.enable_html_sanitizer
+        and rcfg.safety.ocr_confidence_threshold is None
+        and not rcfg.processing.chunk_type_filter
+    )
+    return MediaEvidence(
+        registry if allowed else None,
+        _optional_state_attr(state, "config"),
+        rcfg.scope.include_media_ids,
+        state.retrieval_index_namespace,
+        lambda docs: up._filter_workspace_artifacts(docs, workspace_id=state.workspace_id)[0],
+    )
 
 
 def prepare_claims_job(rcfg: RagRunConfig, state: "PipelineState") -> None:
@@ -104,17 +136,8 @@ def prepare_claims_job(rcfg: RagRunConfig, state: "PipelineState") -> None:
 
                 # For media_db, attempt hybrid; for others, simple retrieve
                 docs: list[Any] = []
-                # Media hybrid
-                med = mdr.retrievers.get(up.DataSource.MEDIA_DB)
-                if med is not None and up._scope_includes_data_source(
-                    state.resolved_data_sources, up.DataSource.MEDIA_DB
-                ):
-                    rh = getattr(med, "retrieve_hybrid", None)
-                    if rh is not None and asyncio.iscoroutinefunction(rh) and rcfg.retrieval.search_mode == "hybrid":
-                        media_docs = await rh(query=c_text, alpha=state.hybrid_alpha)
-                    else:
-                        media_docs = await med.retrieve(query=c_text)
-                    docs.extend(media_docs)
+                scoped = media_evidence(rcfg, state, mdr)
+                docs.extend(await scoped.search(c_text, top_k, state.retrieval_search_mode, state.hybrid_alpha))
                 # Other sources
                 for src in ds:
                     if src == up.DataSource.MEDIA_DB:
@@ -122,7 +145,10 @@ def prepare_claims_job(rcfg: RagRunConfig, state: "PipelineState") -> None:
                     retr = mdr.retrievers.get(src)
                     if retr is not None:
                         try:
-                            more = await retr.retrieve(query=c_text)
+                            if src == up.DataSource.NOTES and rcfg.scope.include_note_ids:
+                                more = await retr.retrieve(query=c_text, allowed_note_ids=rcfg.scope.include_note_ids)
+                            else:
+                                more = await retr.retrieve(query=c_text)
                             docs.extend(more)
                         except up._RAG_PROVIDER_FAILURES:
                             raise
@@ -138,7 +164,8 @@ def prepare_claims_job(rcfg: RagRunConfig, state: "PipelineState") -> None:
                             pass
                 # Sort and cap
                 docs = sorted(docs, key=lambda d: getattr(d, "score", 0.0), reverse=True)
-                return docs[:top_k]
+                docs, _ = up._filter_workspace_artifacts(docs, workspace_id=state.workspace_id)
+                return docs[:top_k] or (state.result.documents or [])[:top_k]
         except up._RAG_PROVIDER_FAILURES as exc:
             if rcfg.runtime.credential_runtime is None:
                 raise

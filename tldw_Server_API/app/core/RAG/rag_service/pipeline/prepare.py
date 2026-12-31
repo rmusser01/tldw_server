@@ -274,3 +274,5 @@ def init_run(rcfg: RagRunConfig, state: "PipelineState") -> None:
         )
 
     state.resolved_data_sources = []
+    state.retriever = None
+    state.config = None

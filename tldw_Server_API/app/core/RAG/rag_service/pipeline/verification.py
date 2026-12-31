@@ -2,6 +2,7 @@
 
 import asyncio
 import time
+from itertools import zip_longest
 from typing import TYPE_CHECKING
 
 from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
@@ -278,6 +279,9 @@ async def run_numeric_fidelity(rcfg: RagRunConfig, state: "PipelineState") -> No
 
 async def verify_answer(rcfg: RagRunConfig, state: "PipelineState") -> None:
     """Run the post-generation verifier and record its outcome."""
+    from .claims import _optional_state_attr, media_evidence
+
+    evidence = media_evidence(rcfg, state, _optional_state_attr(state, "retriever"))
     verifier = up.PostGenerationVerifier(
         max_retries=rcfg.verification.adaptive_max_retries,
         unsupported_threshold=rcfg.verification.adaptive_unsupported_threshold,
@@ -290,6 +294,7 @@ async def verify_answer(rcfg: RagRunConfig, state: "PipelineState") -> None:
         query=state.query,
         answer=state.result.generated_answer,
         base_documents=state.result.documents or [],
+        evidence=evidence,
         media_db_path=state.media_db_path,
         notes_db_path=rcfg.runtime.notes_db_path,
         character_db_path=rcfg.runtime.character_db_path,
@@ -298,7 +303,7 @@ async def verify_answer(rcfg: RagRunConfig, state: "PipelineState") -> None:
         generation_provider=rcfg.generation.generation_provider,
         existing_claims=state.claims_payload,
         existing_summary=state.factuality_payload,
-        search_mode=rcfg.retrieval.search_mode,
+        search_mode=state.retrieval_search_mode,
         hybrid_alpha=state.hybrid_alpha,
         top_k=state.top_k,
     )
@@ -350,6 +355,22 @@ async def verify_answer(rcfg: RagRunConfig, state: "PipelineState") -> None:
         state.result.generated_answer = state.vres.new_answer
         state.citation_candidate_answer = state.result.generated_answer
         state.answer_declined = False
+        if getattr(state.vres, "original", None) is not None:
+            state.result.metadata["post_verification"]["original"] = state.vres.original
+            state.claims_payload = state.result.metadata["claims"] = state.vres.claims
+            state.factuality_payload = state.result.metadata["factuality"] = state.vres.summary
+            for key in ("hard_citations", "quote_citations", "evidence_chains"):
+                state.result.metadata.pop(key, None)
+            if state.vres.documents is not None and any(
+                a is not b for a, b in zip_longest(state.vres.documents, state.result.documents or [])
+            ):
+                from .post_retrieval import build_citations_and_chains
+
+                state.result.documents = state.vres.documents
+                state.result.citations = []
+                for key in ("academic_citations", "chunk_citations", "inline_citations", "citation_map"):
+                    state.result.metadata.pop(key, None)
+                await build_citations_and_chains(rcfg, state, citations_only=True)
     # Behavior toggles on low confidence and not fixed
     state.low_confidence = (state.vres.unsupported_ratio > rcfg.verification.adaptive_unsupported_threshold) and (not state.vres.fixed)
     if state.low_confidence:
@@ -482,7 +503,10 @@ async def adaptive_rerun(rcfg: RagRunConfig, state: "PipelineState") -> None:
         )
         # Quick verify the new answer without repairs to compare factuality
         new_ratio = None
+        verified = False
         if up.PostGenerationVerifier and (new_result.generated_answer or "").strip():
+            from .claims import _optional_state_attr, media_evidence
+
             v2 = await up.PostGenerationVerifier(
                 max_retries=0,
                 max_claims=min(10, rcfg.verification.adaptive_max_claims),
@@ -501,13 +525,31 @@ async def adaptive_rerun(rcfg: RagRunConfig, state: "PipelineState") -> None:
                 user_id=rcfg.scope.user_id,
                 generation_model=rcfg.generation.generation_model,
                 generation_provider=rcfg.generation.generation_provider,
-                search_mode=rcfg.retrieval.search_mode,
+                search_mode=state.retrieval_search_mode,
                 hybrid_alpha=state.hybrid_alpha,
                 top_k=state.top_k,
+                evidence=media_evidence(rcfg, state, _optional_state_attr(state, "retriever")),
             )
-            new_ratio = v2.unsupported_ratio
+            from ..post_generation_verifier import recheck_counts
+
+            # This check runs without retries. Apply the same evidence rule as an inline repair.
+            if getattr(v2, "verification_available", True) and v2.total_claims > 0:
+                # Preserve the reported ratio for diagnostics even if the verdicts disagree.
+                new_ratio = v2.unsupported_ratio
+                counts = recheck_counts(getattr(v2, "summary", None), getattr(v2, "claims", None))
+                verified = (
+                    counts is not None
+                    and counts == (v2.total_claims, v2.unsupported_count)
+                    and counts[0] > counts[1]
+                    and new_ratio == counts[1] / counts[0]
+                )
         # Adoption decision with guardrails regression checks
-        adopt = new_ratio is not None and new_ratio < state.vres.unsupported_ratio
+        adopt = (
+            verified
+            and new_ratio is not None
+            and new_ratio <= rcfg.verification.adaptive_unsupported_threshold
+            and new_ratio < state.vres.unsupported_ratio
+        )
         try:
             # Numeric fidelity regression check
             old_nf_missing = None
@@ -612,11 +654,29 @@ async def adaptive_rerun(rcfg: RagRunConfig, state: "PipelineState") -> None:
         except (ImportError, RuntimeError, TypeError, ValueError):
             pass
         if adopt:
+            original = dict(state.result.metadata["post_verification"])
+            original.update(claims=state.vres.claims, summary=state.vres.summary)
+            if state.result.metadata.get("generation_gate", {}).get("reason") == "nli_low_confidence":
+                original["generation_gate"] = state.result.metadata.pop("generation_gate")
             # Replace documents, citations and answer with rerun outputs
             state.result.documents = new_result.documents
             state.result.citations = new_result.citations
             state.result.metadata.update(dict((new_result.metadata or {}).items()))
             state.result.generated_answer = new_result.generated_answer
+            state.result.metadata["post_verification"] = {
+                "unsupported_ratio": new_ratio,
+                "total_claims": v2.total_claims,
+                "unsupported_count": v2.unsupported_count,
+                "fixed": True,
+                "reason": "adaptive_rerun",
+                "verification_available": True,
+                "original": original,
+            }
+            state.claims_payload = state.result.metadata["claims"] = v2.claims
+            state.factuality_payload = state.result.metadata["factuality"] = v2.summary
+            state.vres = v2
+            state.low_confidence = False
+            state.answer_declined = False
 
 
 async def run_post_verification(rcfg: RagRunConfig, state: "PipelineState") -> None:
