@@ -11,7 +11,9 @@ from __future__ import annotations
 import asyncio
 import copy
 import fnmatch
-from collections.abc import Callable, Coroutine
+import threading
+from collections import OrderedDict
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from functools import wraps
@@ -19,6 +21,7 @@ from typing import Any, Concatenate, ParamSpec, TypeVar
 from weakref import WeakValueDictionary
 
 from anyio import CancelScope
+from fastapi import HTTPException
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
@@ -367,6 +370,29 @@ class ACPSessionStore:
     def get_db(self) -> ACPSessionsDB:
         """Return the underlying database instance."""
         return self._db
+
+    @_storage_worker()
+    def get_close_state(self, session_id: str) -> tuple[SessionRecord | None, dict[str, Any] | None]:
+        """Read session metadata and any runner acknowledgement without loading messages."""
+        session, receipt = self._db.get_close_state(session_id)
+        return self._dict_to_record(session) if session else None, receipt
+
+    @_storage_worker()
+    def acknowledge_close(
+        self,
+        session_id: str,
+        owner_user_id: int,
+        created_at: str | None,
+        action: str,
+        actor_id: int,
+    ) -> dict[str, Any]:
+        """Persist the runner's acknowledgement independently of final status."""
+        return self._db.acknowledge_close(session_id, owner_user_id, created_at, action, actor_id)
+
+    @_storage_worker()
+    def finish_acknowledged_close(self, session_id: str, receipt: dict[str, Any]) -> bool:
+        """Return whether this caller transitioned the acknowledged session to closed."""
+        return self._db.finish_acknowledged_close(session_id, receipt)
 
     # ------------------------------------------------------------------
     # Internal helpers — convert DB dicts to public dataclasses
@@ -1206,3 +1232,276 @@ async def get_acp_session_store() -> ACPSessionStore:
                     logger.warning("Failed to run ACP retention maintenance at startup: {}", exc)
                 _store = store
     return _store
+
+
+_ACP_CLOSE_LOCKS: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+_ACP_RECONCILIATION_LOCK = threading.Lock()
+_ACP_RECONCILIATION: OrderedDict[str, dict[str, Any]] = OrderedDict()
+
+
+def mark_acp_reconciliation(
+    *,
+    session_id: str,
+    status_value: str,
+    reason_code: str,
+    error: str | None = None,
+    max_entries: int = 5000,
+) -> dict[str, Any]:
+    key = str(session_id)
+    payload = {
+        "session_id": key,
+        "status": str(status_value),
+        "reason_code": str(reason_code),
+        "error": str(error) if error else None,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    with _ACP_RECONCILIATION_LOCK:
+        _ACP_RECONCILIATION.pop(key, None)
+        _ACP_RECONCILIATION[key] = payload
+        while len(_ACP_RECONCILIATION) > max_entries:
+            _ACP_RECONCILIATION.popitem(last=False)
+    return dict(payload)
+
+
+def get_acp_reconciliation(session_id: str) -> dict[str, Any]:
+    with _ACP_RECONCILIATION_LOCK:
+        existing = _ACP_RECONCILIATION.get(str(session_id))
+        if existing:
+            return dict(existing)
+    return {
+        "session_id": str(session_id),
+        "status": "not_recorded",
+        "reason_code": "not_recorded",
+        "error": None,
+        "updated_at": None,
+    }
+
+
+def _default_record_audit_event(
+    *,
+    action: str,
+    user_id: int,
+    session_id: str,
+    metadata: dict[str, Any] | None = None,
+) -> None:
+    try:
+        from tldw_Server_API.app.core.DB_Management.ACP_Audit_DB import get_acp_audit_db
+
+        audit_db = get_acp_audit_db()
+        audit_db.record_event(
+            action=action,
+            user_id=user_id,
+            session_id=session_id,
+            metadata=dict(metadata or {}),
+        )
+        audit_db.flush_if_needed(threshold=10)
+    except Exception:
+        logger.warning("ACP audit persistence failed")
+
+
+def _close_failure(
+    session_id: str,
+    actor_id: int,
+    action: str,
+    metadata: dict[str, Any],
+    reason: str,
+    code: int,
+    *,
+    record_audit_event: Callable[..., Any],
+    max_entries: int,
+) -> HTTPException:
+    """Record a bounded failure without echoing runner or storage details."""
+    label = "close" if action == "admin_close" else action
+    message = f"ACP session {label} failed"
+    logger.error("ACP {} failed for user {} ({})", action, actor_id, reason)
+    record = mark_acp_reconciliation(
+        session_id=session_id,
+        status_value="reconcile_failed" if action == "reconcile" else "teardown_failed",
+        reason_code=reason,
+        error=message,
+        max_entries=max_entries,
+    )
+    record_audit_event(
+        action=f"{action}_failed",
+        user_id=actor_id,
+        session_id=session_id,
+        metadata={**metadata, "reason_code": reason},
+    )
+    return HTTPException(status_code=code, detail=message if label == "close" else record)
+
+
+async def close_acp_session(
+    session_id: str,
+    *,
+    actor_id: int,
+    action: str,
+    store_provider: Callable[[], Awaitable[ACPSessionStore]] = get_acp_session_store,
+    runner_provider: Callable[[], Awaitable[Any]] | None = None,
+    emit_closed_event: Callable[..., Awaitable[Any]] | None = None,
+    record_audit_event: Callable[..., Any] | None = None,
+    reconciliation_max_entries: Callable[[], int] | None = None,
+) -> dict[str, Any]:
+    """Close the runner once and retry only the durable write after acknowledgement."""
+    async with _ACP_CLOSE_LOCKS.setdefault(session_id, asyncio.Lock()):
+        return await _close_session_locked(
+            session_id,
+            actor_id=actor_id,
+            action=action,
+            store=await store_provider(),
+            runner_provider=runner_provider,
+            emit_closed_event=emit_closed_event,
+            record_audit_event=record_audit_event or _default_record_audit_event,
+            max_entries=reconciliation_max_entries() if reconciliation_max_entries else 5000,
+        )
+
+
+async def _close_session_locked(
+    session_id: str,
+    *,
+    actor_id: int,
+    action: str,
+    store: ACPSessionStore,
+    runner_provider: Callable[[], Awaitable[Any]] | None,
+    emit_closed_event: Callable[..., Awaitable[Any]] | None,
+    record_audit_event: Callable[..., Any],
+    max_entries: int,
+) -> dict[str, Any]:
+    """Coordinate a single close using a fresh owner check after acquiring the lock."""
+    admin = action == "admin_close"
+    metadata: dict[str, Any] = {}
+    try:
+        session, receipt = await store.get_close_state(session_id)
+        if (admin and not session) or (not admin and session and session.user_id != actor_id):
+            raise HTTPException(status_code=404, detail="session_not_found")
+        owner_id = session.user_id if session else actor_id
+        metadata["owner_user_id"] = owner_id
+        if session and session.status == "closed":
+            record_audit_event(action=f"{action}_noop", user_id=actor_id, session_id=session_id, metadata=metadata)
+            current = get_acp_reconciliation(session_id)
+            if current["status"] in {"teardown_completed", "reconciled"}:
+                return current
+            restored_status = (
+                "reconciled"
+                if action == "reconcile" or (receipt and receipt.get("action") == "reconcile")
+                else "teardown_completed"
+            )
+            return mark_acp_reconciliation(
+                session_id=session_id,
+                status_value=restored_status,
+                reason_code="success",
+                max_entries=max_entries,
+            )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise _close_failure(
+            session_id,
+            actor_id,
+            action,
+            metadata,
+            "failed_persistence",
+            503,
+            record_audit_event=record_audit_event,
+            max_entries=max_entries,
+        ) from exc
+
+    if receipt is None:
+        try:
+            if runner_provider is None:
+                from tldw_Server_API.app.core.Agent_Client_Protocol.runner_client import get_runner_client
+
+                client = await get_runner_client()
+            else:
+                client = await runner_provider()
+            if not admin:
+                verifier = getattr(client, "verify_session_access", None)
+                if not callable(verifier) or not await verifier(session_id, owner_id):
+                    raise HTTPException(status_code=404, detail="session_not_found")
+            mark_acp_reconciliation(
+                session_id=session_id,
+                status_value="teardown_started",
+                reason_code="teardown_requested",
+                max_entries=max_entries,
+            )
+            await client.close_session(session_id)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            # ACPProtocolClient wraps an RPC deadline in a transport error.
+            if isinstance(exc, TimeoutError) or isinstance(exc.__cause__, TimeoutError):
+                raise _close_failure(
+                    session_id,
+                    actor_id,
+                    action,
+                    metadata,
+                    "timed_out",
+                    504,
+                    record_audit_event=record_audit_event,
+                    max_entries=max_entries,
+                ) from exc
+            raise _close_failure(
+                session_id,
+                actor_id,
+                action,
+                metadata,
+                "failed_runtime",
+                502,
+                record_audit_event=record_audit_event,
+                max_entries=max_entries,
+            ) from exc
+
+    async def persist_close(session: SessionRecord | None, receipt: dict[str, Any] | None) -> dict[str, Any]:
+        """Record the runner reply and publish the transition under the session lock."""
+        try:
+            if receipt is None:
+                created_at = session.created_at if session is not None else None
+                receipt = await store.acknowledge_close(session_id, owner_id, created_at, action, actor_id)
+            metadata.update(acknowledged_action=receipt["action"], acknowledged_by=receipt["actor_user_id"])
+            closed = await store.finish_acknowledged_close(session_id, receipt)
+        except Exception as exc:
+            raise _close_failure(
+                session_id,
+                actor_id,
+                action,
+                metadata,
+                "failed_persistence",
+                503,
+                record_audit_event=record_audit_event,
+                max_entries=max_entries,
+            ) from exc
+
+        record = mark_acp_reconciliation(
+            session_id=session_id,
+            status_value="reconciled" if action == "reconcile" else "teardown_completed",
+            reason_code="success",
+            max_entries=max_entries,
+        )
+        record_audit_event(
+            action=action if closed else f"{action}_noop",
+            user_id=actor_id,
+            session_id=session_id,
+            metadata=metadata,
+        )
+        if closed and emit_closed_event is not None:
+            await emit_closed_event(
+                "acp_session_closed", {"session_id": session_id, "user_id": owner_id}, category="acp"
+            )
+        return record
+
+    # The runner has replied. Keep the lock until a retry can see the receipt
+    # and the caller that committed the transition has published its event.
+    finalization = asyncio.create_task(persist_close(session, receipt))
+    try:
+        return await asyncio.shield(finalization)
+    except asyncio.CancelledError:
+        with CancelScope(shield=True):
+            while not finalization.done():
+                try:
+                    await asyncio.shield(finalization)
+                except asyncio.CancelledError:
+                    continue
+                except Exception:
+                    break
+        if not finalization.cancelled() and finalization.exception() is not None:
+            logger.error("ACP close finalization failed after caller cancellation")
+        raise
