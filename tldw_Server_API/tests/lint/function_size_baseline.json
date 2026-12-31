@@ -250,9 +250,9 @@
     "reason": null
   },
   "tldw_Server_API.app.core.Chatbooks.chatbook_service:ChatbookService._import_chatbook_sync": {
-    "lines": 396,
+    "lines": 393,
     "params": 7,
-    "reason": "TASK-15505: returns the new note IDs, so that a restored research pack can point to its restored notes"
+    "reason": null
   },
   "tldw_Server_API.app.core.Claims_Extraction.claims_engine:HybridClaimVerifier.verify": {
     "lines": 307,
