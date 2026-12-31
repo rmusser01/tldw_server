@@ -32,6 +32,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import importlib
 import inspect
 import json
 import os
@@ -53,6 +54,7 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_repository, managed_media_database
 from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB
 from tldw_Server_API.app.core.DB_Management.scope_context import get_scope
+from tldw_Server_API.app.core.DB_Management.watchlist_alert_history import EvaluationCounts, save_evaluation
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import SourceRow, WatchlistsDatabase
 from tldw_Server_API.app.core.exceptions import EgressPolicyError, NetworkError
 from tldw_Server_API.app.core.feature_flags import is_personalization_enabled
@@ -70,10 +72,11 @@ from tldw_Server_API.app.core.Watchlists.fetchers import (
 )
 from tldw_Server_API.app.core.Watchlists.filters import evaluate_filters, normalize_filters
 
+_bleach: Any
 try:
-    import bleach as _bleach  # type: ignore[import-untyped]
+    _bleach = importlib.import_module("bleach")
 except ImportError:  # pragma: no cover
-    _bleach = None  # type: ignore[assignment]
+    _bleach = None
 
 _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS = (
     asyncio.TimeoutError,
@@ -520,6 +523,7 @@ def _evaluate_ingested_item_alerts(
     job_watchlist_id: int | None,
     use_source_memberships: bool,
     alert_caches: tuple[Any, Any],
+    evaluations: dict[int, EvaluationCounts] | None = None,
 ) -> None:
     """Evaluate cached content alert rules for a newly ingested Watchlist item."""
     rules_for_watchlist, memberships_for_source = alert_caches
@@ -535,15 +539,20 @@ def _evaluate_ingested_item_alerts(
             target_watchlist_ids = [target_watchlist_id] if target_watchlist_id is not None else []
         for target_watchlist_id in target_watchlist_ids:
             # One watchlist's failed rule snapshot must not skip the item's other watchlists.
+            counts = evaluations.setdefault(int(target_watchlist_id), EvaluationCounts()) if evaluations is not None else None
             try:
                 evaluate_content_alert_rules_for_item(
                     db,
                     watchlist_id=int(target_watchlist_id),
                     item=item,
+                    counts=counts,
                     source=source,
                     rules=rules_for_watchlist(int(target_watchlist_id)),
                 )
             except (DatabaseError, *_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS) as alert_err:
+                if counts is not None:
+                    counts.evaluated_at = datetime.now(timezone.utc).isoformat()
+                    counts.errors += 1
                 logger.debug(
                     "watchlist content alert evaluation failed "
                     f"(watchlist_id={target_watchlist_id}, item_id={getattr(item, 'id', '?')}): "
@@ -850,6 +859,7 @@ async def run_watchlist_job(
         include_gating_active = bool(effective_require_include and include_rules_exist)
 
         # Filter evaluation statistics
+        evaluations: dict[int, EvaluationCounts] = {}
         filter_stats: dict[str, Any] = {
             "filters_matched": 0,
             "filters_actions": {"include": 0, "exclude": 0, "flag": 0},
@@ -951,6 +961,7 @@ async def run_watchlist_job(
                                 job_watchlist_id=getattr(job, "watchlist_id", None),
                                 use_source_memberships=bool(override_ids),
                                 alert_caches=(rules_for_watchlist, memberships_for_source),
+                                evaluations=evaluations,
                             )
                     except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as rec_err:
                         logger.debug(f"record_scraped_item failed (source_id={getattr(_src, 'id', '?')}): {rec_err}")
@@ -1806,6 +1817,11 @@ async def run_watchlist_job(
             error_msg=f"{source_errors} of {len(source_statuses)} feeds had problems" if source_errors else None,
         )
         collection_succeeded = True
+        for evaluated_id, counts in evaluations.items():
+            try:
+                save_evaluation(db, evaluated_id, int(run.id), counts)
+            except (DatabaseError, *_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS) as exc:
+                logger.warning("Could not save Watchlists alert history: {}", type(exc).__name__)
 
         # Update job history
         next_run = _compute_next_run(job.schedule_expr, job.schedule_timezone)

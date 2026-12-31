@@ -411,6 +411,10 @@ test.describe("Watchlists Items Reader", () => {
     if (serverInfo.available) return
     await stubWatchlistsShell(page)
     await stubNotificationsApi(page)
+    await page.route("**/api/v1/persona/profiles", route => jsonResponse(route, []))
+    await page.route(/\/api\/v1\/watchlists\/overview(?:\?.*)?$/, route =>
+      jsonResponse(route, { sources: { total: 2 }, jobs: { total: 1 } }))
+    await page.route("**/api/v1/watchlists/telemetry/onboarding", route => jsonResponse(route, { ok: true }))
     const watchlist = { id: 42, name: "Reader demo", status: "active", domain: "news", tags: [] }
     await page.route(/\/api\/v1\/watchlists(?:\?.*)?$/, route =>
       jsonResponse(route, { items: [watchlist], total: 1, page: 1, size: 100 }))
@@ -508,7 +512,9 @@ test.describe("Watchlists Items Reader", () => {
     const linkRatio = await contrast(link)
     test.info().annotations.push({ type: "contrast", description: "Report link " + linkRatio.toFixed(2) })
     expect(linkRatio).toBeGreaterThanOrEqual(4.5)
-    await generate.click()
+    await generate.focus()
+    await expect(generate).toBeFocused()
+    await page.keyboard.press("Enter")
     await expect.poll(() => counters.outputCreates.length).toBe(1)
     expect(counters.outputCreates[0].item_ids).toEqual(items.slice(0, 12).map(item => item.id))
   })
@@ -545,10 +551,12 @@ test.describe("Watchlists Items Reader", () => {
     await setupWatchlistsItemsRoutes(page)
     await page.goto("/watchlists?tab=alerts&watchlist=42")
     await waitForConnection(page)
-    await page.getByRole("button", { name: "Create rule" }).click()
+    await page.getByRole("button", { name: "Create rule" }).press("Enter")
     const name = page.getByRole("textbox", { name: "Rule name" })
     const pattern = page.getByRole("textbox", { name: "Pattern", exact: true })
-    await name.fill("Cedar releases")
+    await expect(name).toBeFocused()
+    await expect(name).toBeInViewport()
+    await page.keyboard.type("Cedar releases")
     await pattern.fill("Cedar")
     for (const tab of [/^Reports\b/, /^Alerts\b/]) {
       await page.getByTestId("watchlists-constrained-nav-trigger").click()

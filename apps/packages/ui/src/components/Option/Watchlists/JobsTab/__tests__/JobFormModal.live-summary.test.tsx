@@ -2,7 +2,7 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { fireEvent, screen, waitFor } from "@testing-library/react"
-import { render } from "../../shared/__tests__/render-with-watchlists-query"
+import { render } from "../../shared/__tests__/render-watchlists-interaction"
 import { Modal, message } from "antd"
 import { JobFormModal } from "../JobFormModal"
 import { setViewport } from "../../__tests__/test-utils/viewport"

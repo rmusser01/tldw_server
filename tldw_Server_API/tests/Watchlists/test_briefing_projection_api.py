@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import json
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from threading import Event
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -727,3 +730,159 @@ def test_cross_run_report_projects_failed_without_mutating_occurrence(projection
     persisted_after = watchlists_db.get_briefing_occurrence(seeded.occurrence_id)
     assert persisted_after.stages_json == stages_before
     assert persisted_after.artifact_status == status_before
+
+
+def test_keyed_run_replays_after_reconnection_and_allows_deliberate_repeat(projection_case, monkeypatch):
+    client, seeded, db, _ = projection_case
+
+    async def execute(_user_id, job_id, **_options):
+        return {"run_id": db.create_run(job_id, status="succeeded").id}
+
+    pipeline = AsyncMock(side_effect=execute)
+    monkeypatch.setattr("tldw_Server_API.app.core.Watchlists.pipeline.run_watchlist_job", pipeline)
+    path = f"/api/v1/watchlists/jobs/{seeded.job_id}/run"
+    headers = {"Idempotency-Key": "original-intent"}
+    first = client.post(path, headers=headers)
+    assert first.status_code == 200, first.text
+    client.app.dependency_overrides[get_watchlists_db_for_user] = lambda: WatchlistsDatabase.for_user(USER_ID)
+    replay = client.post(path, headers=headers)
+    assert replay.json() == first.json()
+    pipeline.assert_awaited_once()
+    repeat = client.post(path, headers={"Idempotency-Key": "deliberate-repeat"})
+    assert repeat.json()["id"] != first.json()["id"]
+    assert pipeline.await_count == 2
+
+
+def test_keyed_run_uncertain_execution_blocks_repeat(projection_case, monkeypatch):
+    client, seeded, _, _ = projection_case
+    pipeline = AsyncMock(side_effect=RuntimeError("response lost after work began"))
+    monkeypatch.setattr("tldw_Server_API.app.core.Watchlists.pipeline.run_watchlist_job", pipeline)
+    path = f"/api/v1/watchlists/jobs/{seeded.job_id}/run"
+    headers = {"Idempotency-Key": "lost"}
+    assert client.post(path, headers=headers).status_code == 500
+    retry = client.post(path, headers=headers)
+    assert retry.status_code == 409
+    assert retry.json()["detail"]["code"] == "watchlist_operation_pending"
+    pipeline.assert_awaited_once()
+
+
+def test_keyed_briefing_retry_replays_and_rejects_different_inputs(projection_case, monkeypatch):
+    client, seeded, _, _ = projection_case
+    retry = AsyncMock()
+    monkeypatch.setattr("tldw_Server_API.app.core.Watchlists.briefing_fulfillment.retry_briefing_stage", retry)
+    path = f"/api/v1/watchlists/runs/{seeded.run_id}"
+    headers = {"Idempotency-Key": "briefing-retry"}
+    body = {"stage": "generate_audio"}
+    first = client.post(f"{path}/briefing/retry", headers=headers, json=body)
+    assert first.status_code == 200, first.text
+    replay = client.post(
+        f"{path}/briefing/retry",
+        headers=headers,
+        json={**body, "regenerate": False, "confirm_unknown_delivery_retry": False},
+    )
+    assert replay.json() == first.json()
+    for changed in ({"stage": "persist_audio"}, {"regenerate": True}, {"confirm_unknown_delivery_retry": True}):
+        response = client.post(f"{path}/briefing/retry", headers=headers, json={**body, **changed})
+        assert response.status_code == 409
+        assert response.json()["detail"]["code"] == "watchlist_idempotency_conflict"
+    different_action = client.post(f"{path}/retry-audio", headers=headers)
+    assert different_action.status_code == 409
+    assert different_action.json()["detail"]["code"] == "watchlist_idempotency_conflict"
+    retry.assert_awaited_once()
+
+
+@pytest.mark.parametrize("stage", ["delivery", "audio"])
+def test_keyed_stage_retry_preserves_task_reference_without_resubmitting(projection_case, monkeypatch, stage):
+    client, seeded, db, _ = projection_case
+    if stage == "delivery":
+        submit = AsyncMock(return_value="delivery-task")
+        monkeypatch.setattr("tldw_Server_API.app.core.Watchlists.briefing_delivery.schedule_briefing_delivery", submit)
+    else:
+        occurrence = db.get_briefing_occurrence(seeded.occurrence_id)
+        stages = json.loads(occurrence.stages_json)
+        stages["generate_audio"] = {"status": "failed"}
+        db.update_briefing_occurrence(seeded.occurrence_id, stages=stages)
+        submit = AsyncMock(return_value=MagicMock(audio_task_id="audio-task", output_id=seeded.output_id))
+        monkeypatch.setattr("tldw_Server_API.app.core.Watchlists.briefing_fulfillment.retry_briefing_stage", submit)
+    path = f"/api/v1/watchlists/runs/{seeded.run_id}/retry-{stage}"
+    headers = {"Idempotency-Key": "retry-intent"}
+    first = client.post(path, headers=headers)
+    assert first.status_code == 200, first.text
+    assert first.json()["task_id"] == f"{stage}-task"
+    assert client.post(path, headers=headers).json() == first.json()
+    submit.assert_awaited_once()
+
+
+def test_concurrent_run_rejects_duplicate_until_first_request_finishes(projection_case, monkeypatch):
+    client, seeded, _, _ = projection_case
+    started, release = Event(), Event()
+
+    async def execute(*_args, **_kwargs):
+        started.set()
+        if not await asyncio.to_thread(release.wait, 15):
+            raise TimeoutError("test request was not released")
+        return {"run_id": seeded.run_id}
+
+    pipeline = AsyncMock(side_effect=execute)
+    monkeypatch.setattr("tldw_Server_API.app.core.Watchlists.pipeline.run_watchlist_job", pipeline)
+    path = f"/api/v1/watchlists/jobs/{seeded.job_id}/run"
+    headers = {"Idempotency-Key": "concurrent-request"}
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        first = executor.submit(client.post, path, headers=headers)
+        try:
+            assert started.wait(timeout=15)
+            duplicate = client.post(path, headers=headers)
+            assert duplicate.status_code == 409
+            assert duplicate.json()["detail"]["code"] == "watchlist_operation_pending"
+        finally:
+            release.set()
+    assert first.result().status_code == 200
+    assert client.post(path, headers=headers).json()["id"] == seeded.run_id
+    pipeline.assert_awaited_once()
+
+
+def test_invalid_keys_rejected_and_unkeyed_run_behavior_unchanged(projection_case, monkeypatch):
+    client, seeded, _, _ = projection_case
+    pipeline = AsyncMock(return_value={"run_id": seeded.run_id})
+    monkeypatch.setattr("tldw_Server_API.app.core.Watchlists.pipeline.run_watchlist_job", pipeline)
+    path = f"/api/v1/watchlists/jobs/{seeded.job_id}/run"
+    for key in ("", "not valid", "x" * 129):
+        assert client.post(path, headers={"Idempotency-Key": key}).status_code == 422
+    pipeline.assert_not_awaited()
+    assert client.post(path).status_code == 200
+    assert client.post(path).status_code == 200
+    assert pipeline.await_count == 2
+
+
+def test_preflight_rejection_releases_keyed_receipt_for_retry(projection_case, monkeypatch):
+    client, seeded, db, _ = projection_case
+    schedule = AsyncMock(return_value="delivery-task")
+    monkeypatch.setattr("tldw_Server_API.app.core.Watchlists.briefing_delivery.schedule_briefing_delivery", schedule)
+    path = f"/api/v1/watchlists/runs/{seeded.run_id}/briefing/retry"
+
+    # 1. Deterministic 422 pre-flight refusal must not poison the key.
+    headers_422 = {"Idempotency-Key": "preflight-422"}
+    first_422 = client.post(path, headers=headers_422, json={"stage": "deliver:chatbook"})
+    assert first_422.status_code == 422
+    second_422 = client.post(path, headers=headers_422, json={"stage": "deliver:chatbook"})
+    assert second_422.status_code == 422
+
+    # 2. Unknown delivery confirmation 409 must release the key so retrying after state changes works cleanly.
+    occurrence = db.get_briefing_occurrence(seeded.occurrence_id)
+    stages = json.loads(occurrence.stages_json)
+    stages["deliver:email"] = {"status": "failed", "outcome": "unknown"}
+    db.update_briefing_occurrence(seeded.occurrence_id, stages=stages)
+
+    headers_409 = {"Idempotency-Key": "preflight-unknown"}
+    blocked = client.post(path, headers=headers_409, json={"stage": "deliver:email"})
+    assert blocked.status_code == 409
+    assert blocked.json()["detail"]["code"] == "unknown_delivery_confirmation_required"
+
+    # Same key can now be reused with confirm_unknown_delivery_retry=True (not stuck as pending or conflict).
+    confirmed = client.post(
+        path,
+        headers=headers_409,
+        json={"stage": "deliver:email", "confirm_unknown_delivery_retry": True},
+    )
+    assert confirmed.status_code == 200, confirmed.text
+    schedule.assert_awaited_once()

@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import tempfile
 import uuid
+import wave
 from pathlib import Path
 from typing import Any
 
@@ -231,34 +232,42 @@ async def _synthesize_section_with_system_tts(text: str, fmt: str, speed: float,
         return 0
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    wav_path = output_path if fmt == "wav" else output_path.with_suffix(".system.wav")
     words_per_minute = max(80, min(260, int(175 * max(0.5, min(2.0, speed)))))
     spoken_text = " ".join(str(text or "").split())[:4000]
     if not spoken_text:
         return 0
 
-    if tts_path:
-        cmd = [tts_path, "-w", str(wav_path), "-s", str(words_per_minute), spoken_text]
-        synth_path = wav_path
-    else:
-        synth_path = output_path.with_suffix(".system.aiff")
-        cmd = [str(say_path), "-o", str(synth_path), "-r", str(words_per_minute), spoken_text]
     try:
-        proc = await run_checked_async(cmd, timeout=120, check=False)
-        if proc.returncode != 0 or not synth_path.exists():
-            return 0
-        if not await _convert_wav_to_format(synth_path, output_path, fmt):
-            return 0
-        return output_path.stat().st_size if output_path.exists() else 0
-    except _MULTI_TTS_NONCRITICAL_EXCEPTIONS:
+        with contextlib.ExitStack() as cleanup:
+            cwd = None
+            if tts_path:
+                synth_path = output_path.with_suffix(".system.wav")
+                # eSpeak can silently truncate -w paths at 199 bytes. Keep the
+                # intermediate on the destination volume for atomic WAV moves.
+                if len(bytes(synth_path)) > 199:
+                    cwd = Path(cleanup.enter_context(tempfile.TemporaryDirectory(dir=output_path.parent)))
+                    synth_path = cwd / "speech.wav"
+                wav_target = synth_path.name if cwd else str(synth_path)
+                cmd = [tts_path, "-w", wav_target, "-s", str(words_per_minute), spoken_text]
+            else:
+                synth_path = output_path.with_suffix(".system.aiff")
+                cmd = [str(say_path), "-o", str(synth_path), "-r", str(words_per_minute), spoken_text]
+            cleanup.callback(synth_path.unlink, missing_ok=True)
+            proc = await run_checked_async(cmd, timeout=120, check=False, cwd=cwd)
+            if proc.returncode != 0 or not synth_path.is_file():
+                return 0
+            if tts_path:
+                with wave.open(str(synth_path), "rb") as audio:
+                    if not audio.getnframes():
+                        return 0
+                    audio.setpos(audio.getnframes() - 1)
+                    if len(audio.readframes(1)) != audio.getnchannels() * audio.getsampwidth():
+                        return 0
+            if not await _convert_wav_to_format(synth_path, output_path, fmt):
+                return 0
+            return output_path.stat().st_size if output_path.exists() else 0
+    except (*_MULTI_TTS_NONCRITICAL_EXCEPTIONS, wave.Error, EOFError):
         return 0
-    finally:
-        if wav_path != output_path:
-            with contextlib.suppress(OSError):
-                wav_path.unlink()
-        if "synth_path" in locals() and synth_path not in {output_path, wav_path}:
-            with contextlib.suppress(OSError):
-                synth_path.unlink()
 
 
 async def _recover_system_tts_orphan(output_path: Path, fmt: str) -> int:

@@ -867,6 +867,15 @@ export interface WatchlistContentAlertEvidence {
   [key: string]: unknown
 }
 
+export interface WatchlistAlertEvaluation {
+  run_id: number
+  evaluated_at: string
+  checks: number
+  matches: number
+  errors: number
+  notifications: Record<string, number>
+}
+
 export interface WatchlistContentAlert {
   id: number
   watchlist_id: number
@@ -1249,6 +1258,10 @@ export interface PaginatedResponse<T> {
 
 export interface WatchlistSourcesListResponse extends PaginatedResponse<WatchlistSource> {
   paused_count?: number
+}
+
+export interface WatchlistContentAlertsListResponse extends PaginatedResponse<WatchlistContentAlert> {
+  evaluations?: WatchlistAlertEvaluation[]
 }
 
 export interface WatchlistContentAlertMarkAllReadRequest {

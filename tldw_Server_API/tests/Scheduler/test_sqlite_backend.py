@@ -5,6 +5,7 @@ import pytest
 
 from tldw_Server_API.app.core.DB_Management import sqlite_policy
 from tldw_Server_API.app.core.Scheduler.backends.sqlite_backend import SQLiteBackend
+from tldw_Server_API.app.core.Scheduler.base import Task
 from tldw_Server_API.app.core.Scheduler.config import SchedulerConfig
 
 
@@ -93,3 +94,24 @@ async def test_sqlite_backend_uses_shared_async_sqlite_policy_helper(tmp_path: P
         }
         for call in calls
     )
+
+
+@pytest.mark.asyncio
+async def test_watchlist_delivery_waits_for_audio_in_another_queue(tmp_path: Path) -> None:
+    """Only a completed audio dependency may release the delivery worker."""
+    backend = SQLiteBackend(SchedulerConfig(database_url=f"sqlite:///{tmp_path / 'tasks.db'}", base_path=tmp_path))
+    await backend.connect()
+    try:
+        audio_id = await backend.enqueue(Task(handler="workflow_run", queue_name="workflows"))
+        delivery_id = await backend.enqueue(
+            Task(handler="watchlists_deliver_briefing", queue_name="watchlists", depends_on=[audio_id])
+        )
+        assert await backend.dequeue_atomic("watchlists", "sender") is None  # nosec B101
+        audio = await backend.dequeue_atomic("workflows", "speaker")
+        assert audio is not None and audio.id == audio_id  # nosec B101
+        assert await backend.dequeue_atomic("watchlists", "sender") is None  # nosec B101
+        assert await backend.ack(audio_id, lease_id=audio.lease_id)  # nosec B101
+        delivery = await backend.dequeue_atomic("watchlists", "sender")
+        assert delivery is not None and delivery.id == delivery_id  # nosec B101
+    finally:
+        await backend.disconnect()

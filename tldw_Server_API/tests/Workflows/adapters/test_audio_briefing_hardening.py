@@ -652,3 +652,36 @@ def test_spoken_sanitizer_removes_uri_forms_without_mangling_versions(spoken: st
     from tldw_Server_API.app.core.Workflows.adapters.content.audio_briefing import _sanitize_spoken_text
 
     assert _sanitize_spoken_text(spoken) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("count", "editorial", "intro"),
+    [(1, {}, "This is your briefing."), (4, {"show_name": "Cedar News"}, "This is Cedar News.")],
+)
+async def test_scheduled_local_narration(count: int, editorial: dict[str, str], intro: str) -> None:
+    """Exercise missing editorial fields through the real workflow template resolver."""
+    from tldw_Server_API.app.core.Watchlists.audio_briefing_workflow import (
+        AUDIO_BRIEFING_WORKFLOW_DEF,
+        _build_workflow_inputs,
+    )
+    from tldw_Server_API.app.core.Workflows.adapters.content.audio_briefing import run_audio_briefing_compose_adapter
+    from tldw_Server_API.app.core.Workflows.engine import _resolve_step_config_templates
+
+    items = [{"title": f"Event {i}", "summary": "Free admission."} for i in range(count)]
+    inputs = _build_workflow_inputs(
+        items,
+        {"audio_provider": "kokoro", "audio_model": "kokoro", "audio_voice": "af_heart", "target_audio_minutes": 1},
+        editorial=editorial,
+    )
+    step = AUDIO_BRIEFING_WORKFLOW_DEF["steps"][0]
+    config = _resolve_step_config_templates(step["type"], step["config"], {"inputs": inputs})
+    result = await run_audio_briefing_compose_adapter(config, {"user_id": "1"})
+    introduction = result["sections"][0]["text"]
+    assert introduction.startswith(intro)  # nosec B101
+    if count == 1:
+        assert "1 tracked update." in introduction  # nosec B101
+    else:
+        assert "4 tracked updates." in introduction  # nosec B101
+        assert "There is 1 additional tracked update in the full text report." in result["text"]  # nosec B101
+    assert result["program_metadata"].get("episode_title") is None  # nosec B101

@@ -10,6 +10,7 @@ import regex as regex_engine
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
+from tldw_Server_API.app.core.DB_Management.watchlist_alert_history import EvaluationCounts
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import (
     ScrapedItemRow,
     SourceRow,
@@ -259,6 +260,7 @@ def evaluate_content_alert_rules_for_item(
     watchlist_id: int,
     item: ScrapedItemRow,
     notifier: _Notifier | None = None,
+    counts: EvaluationCounts | None = None,
     source: SourceRow | None = None,
     rules: tuple[WatchlistContentAlertRuleRow, ...] | None = None,
 ) -> list[WatchlistContentAlertRow]:
@@ -279,6 +281,9 @@ def evaluate_content_alert_rules_for_item(
                 return []
             rules = db.snapshot_content_alert_rules(watchlist_id)
     except _CONTENT_ALERT_NONCRITICAL_EXCEPTIONS as exc:
+        if counts is not None:
+            counts.evaluated_at = datetime.now(timezone.utc).isoformat()
+            counts.errors += 1
         logger.debug("watchlist content alert setup skipped: {}", type(exc).__name__)
         return []
 
@@ -298,9 +303,14 @@ def evaluate_content_alert_rules_for_item(
                 continue
             if not _source_constraints_match(rule, source):
                 continue
-            match = _match_rule(rule, text)
+            if counts is not None:
+                counts.evaluated_at = datetime.now(timezone.utc).isoformat()
+                counts.checks += 1
+            match = _match_rule(rule, text, strict=counts is not None)
             if match is None:
                 continue
+            if counts is not None:
+                counts.matches += 1
             start, end, matched_text = match
             alert = db.accept_content_alert_match(
                 rule=rule,
@@ -322,6 +332,8 @@ def evaluate_content_alert_rules_for_item(
                 except _CONTENT_ALERT_NONCRITICAL_EXCEPTIONS as exc:
                     outcome = "error"
                     logger.debug("watchlist content alert notification failed: {}", type(exc).__name__)
+            if counts is not None:
+                counts.record_notification(outcome)
             try:
                 created[-1] = db.record_content_alert_notification(
                     alert.id, watchlist_id=watchlist_id, outcome=outcome
@@ -329,6 +341,9 @@ def evaluate_content_alert_rules_for_item(
             except _CONTENT_ALERT_NONCRITICAL_EXCEPTIONS as exc:
                 logger.warning("Could not record alert notification outcome: {}", type(exc).__name__)
         except _CONTENT_ALERT_NONCRITICAL_EXCEPTIONS as exc:
+            if counts is not None:
+                counts.evaluated_at = datetime.now(timezone.utc).isoformat()
+                counts.errors += 1
             logger.debug(
                 "watchlist content alert rule {} skipped: {}",
                 getattr(rule, "id", "?"),

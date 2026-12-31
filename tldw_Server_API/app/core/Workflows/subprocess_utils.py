@@ -140,6 +140,7 @@ async def run_checked_async(
     check: bool = True,
     capture_output: bool = True,
     discard_output: bool = False,
+    cwd: Path | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     """Await an external command without blocking the event loop.
 
@@ -162,7 +163,7 @@ async def run_checked_async(
     pipe = asyncio.subprocess.PIPE if capture_output else None
     if discard_output:
         pipe = asyncio.subprocess.DEVNULL
-    proc = await asyncio.create_subprocess_exec(*cmd, stdout=pipe, stderr=pipe)
+    proc = await asyncio.create_subprocess_exec(*cmd, stdout=pipe, stderr=pipe, cwd=cwd)
 
     try:
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)

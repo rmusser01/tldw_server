@@ -247,7 +247,16 @@ const assertNoUnexpectedCriticalErrors = async (
   diagnostics: DiagnosticsData,
   options: { allowedConsoleErrorPatterns?: RegExp[] } = {}
 ) => {
-  const critical = getCriticalIssues(diagnostics)
+  // WebKit calls an aborted fetch "cancelled". Match Chromium's ERR_ABORTED
+  // handling only for Watchlists reads discarded when a panel unmounts.
+  const critical = getCriticalIssues({
+    ...diagnostics,
+    requestFailures: diagnostics.requestFailures.filter(failure => !(
+      test.info().project.use.browserName === "webkit" &&
+      failure.method === "GET" && failure.errorText === "cancelled" &&
+      failure.url.includes("/api/v1/watchlists/")
+    ))
+  })
   const allowedConsoleErrorPatterns = [
     /Warning: \[antd: message\] Static function can not consume context like dynamic theme/,
     /WebSocket connection to 'ws:\/\/127\.0\.0\.1:8000\/api\/v1\/watchlists\/runs\/404\/stream\?api_key=[^']+' failed: Error in connection establishment: net::ERR_CONNECTION_REFUSED/,
@@ -1057,7 +1066,12 @@ test.describe("Watchlists demo readiness gate", () => {
     await page.getByRole("button", { name: "Review script for Demo Sports Desk" }).click()
     const scriptDialog = page.getByRole("dialog", { name: "Demo Sports Desk script" })
     await expect(scriptDialog).toContainText("Show notes text")
+    // WebKit can still be scaling the dialog when its text is first visible.
+    await scriptDialog.evaluate(async dialog => {
+      await Promise.allSettled(dialog.getAnimations().map(animation => animation.finished))
+    })
     await scriptDialog.getByRole("button", { name: "Close" }).click()
+    await expect(scriptDialog).toBeHidden()
     await expect(page.getByRole("button", { name: "Open show notes for Demo Sports Desk" })).toBeVisible()
     await latestBriefing.getByTestId("latest-briefing-more-actions").click()
     await expect(page.getByRole("button", { name: "Inspect run 404 for Demo Sports Desk" })).toBeVisible()

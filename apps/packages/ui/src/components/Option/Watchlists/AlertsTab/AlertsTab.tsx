@@ -46,6 +46,7 @@ import { useWatchlistsCatalog, WatchlistsCatalogPagination } from "../shared/Wat
 import { mapWatchlistsError } from "../shared/watchlists-error"
 import { useWatchlistDraftGuard } from "../shared/useWatchlistDraftGuard"
 import {
+  EvaluationHistory,
   RuleExpiry,
   parseLocalDateTimeInput,
   storedExpiry
@@ -60,6 +61,7 @@ import type {
   ClaimCluster,
   WatchlistClusterSubscription,
   WatchlistContentAlert,
+  WatchlistContentAlertsListResponse,
   WatchlistContentAlertMatchMode,
   WatchlistContentAlertRule,
   WatchlistContentAlertRuleCreate,
@@ -621,7 +623,7 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
     selectedWatchlistId != null
   )
   const rulesQuery = catalog.query
-  const alertsQuery = useWatchlistsQuery(
+  const alertsQuery = useWatchlistsQuery<WatchlistContentAlertsListResponse>(
     "alerts",
     { watchlist_id: selectedWatchlistId ?? "all", ...alertParams },
     ({ signal }) =>
@@ -715,6 +717,7 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
   }, [rules, now])
   const rulesTotal = Number(catalog.first.data?.total ?? rulesQuery.data?.total ?? rules.length)
   const alerts = Array.isArray(alertsQuery.data?.items) ? alertsQuery.data.items : EMPTY_ALERTS
+  const evaluations = alertsQuery.data?.evaluations ?? []
   const alertsTotal = Number(alertsQuery.data?.total ?? alerts.length)
   const error = alertsQuery.isError
     ? t("watchlists:alerts.loadAlertsError", "Failed to load content alerts")
@@ -1427,6 +1430,8 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
               </Button>
             </div>
           </div>
+
+          <EvaluationHistory rows={evaluations} />
 
           {/* Active context filter chips from Updates/store */}
           {(alertsItemFilter != null || alertsRuleFilter != null) && (

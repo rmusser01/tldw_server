@@ -8,6 +8,7 @@ import { useTldwAudioStatus } from "@/hooks/useTldwAudioStatus"
 interface AudioProviderNoticeProps {
   /** Open settings in a new tab so unsaved wizard/form state is never lost. */
   preserveContext?: boolean
+  provider?: string
 }
 
 /**
@@ -15,12 +16,13 @@ interface AudioProviderNoticeProps {
  * has zero configured voices, or when speech provider status could not be verified.
  */
 export const AudioProviderNotice: React.FC<AudioProviderNoticeProps> = ({
-  preserveContext = false
+  preserveContext = false,
+  provider
 }) => {
   const { t } = useTranslation(["watchlists"])
   const navigate = useNavigate()
   const { ttsHealthState, ttsHealthLoading, voicesAvailable, voicesLoading } =
-    useTldwAudioStatus({ requireVoices: true })
+    useTldwAudioStatus({ ttsProvider: provider, requireVoices: true })
 
   const isUnavailable = ttsHealthState === "unavailable" || ttsHealthState === "unhealthy"
   const hasNoVoices = !isUnavailable && voicesAvailable === false && !voicesLoading
