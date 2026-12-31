@@ -68,6 +68,8 @@ class AuthGovernor:
                 result = await is_key_over_budget(api_key_id)
             else:
                 result = await is_key_over_budget(api_key_id, limits=limits)
+        except ValueError:
+            raise
         except _AUTH_GOVERNOR_NONCRITICAL_EXCEPTIONS:
             logger.error("AuthGovernor budget check failed")
             if not fail_open:

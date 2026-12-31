@@ -1973,6 +1973,9 @@ class DatabasePool:
                 self._sqlite_memory_anchor.close()
                 self._sqlite_memory_anchor = None
             self.data_subject_requests_schema = DataSubjectRequestSchema()
+            self.db_path = None
+            self._sqlite_fs_path = None
+            self._sqlite_uri = False
             self._initialized = False
             self.mcp_hub_ready_for = None
             self._repository_readiness = None

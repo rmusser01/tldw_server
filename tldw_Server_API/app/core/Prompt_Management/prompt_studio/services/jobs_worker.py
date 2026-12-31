@@ -33,6 +33,7 @@ from datetime import datetime
 from typing import Any, NoReturn
 
 from loguru import logger
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from tldw_Server_API.app.core.AuthNZ.orgs_teams import (
     list_active_team_memberships_for_user,
@@ -666,6 +667,12 @@ def _bounded_optimization_error(exc: BaseException, *, operation: str = "Optimiz
             f"{operation} provider execution failed",
             retryable=code == "provider_unavailable",
             failure_code=code,
+        )
+    if isinstance(exc, StarletteHTTPException) and exc.status_code == 503:
+        return PromptStudioJobError(
+            "Authorization service is temporarily unavailable",
+            retryable=True,
+            failure_code="auth_service_unavailable",
         )
     if isinstance(exc, DatabaseError):
         return PromptStudioJobError(
