@@ -211,8 +211,12 @@ async def test_approval_filters_keep_null_conversation_distinct(repo):
         **context, conversation_id="chat", approval_policy_id=None, decision="denied"
     )
     assert (
-        await repo.find_active_approval_decision(**context, conversation_id=None, approval_policy_id=None) == unscoped
+        await repo.find_active_approval_decision(**context, conversation_id=None, approval_policy_id=policy["id"])
+        == unscoped
     )
+    # A missing policy matches only decisions recorded without one, never any policy's grant.
+    assert await repo.find_active_approval_decision(**context, conversation_id=None, approval_policy_id=None) is None
+    assert await repo.consume_active_approval_decision(**context, conversation_id=None, approval_policy_id=None) is None
     assert await repo.find_active_approval_decision(**context, conversation_id="chat", approval_policy_id=None) == chat
     assert (
         await repo.find_active_approval_decision(**context, conversation_id="chat", approval_policy_id=policy["id"])
@@ -220,7 +224,7 @@ async def test_approval_filters_keep_null_conversation_distinct(repo):
     )
     assert (
         await repo.find_active_approval_decision(
-            **context, conversation_id=None, approval_policy_id=None, decision="denied"
+            **context, conversation_id=None, approval_policy_id=policy["id"], decision="denied"
         )
         is None
     )
@@ -231,7 +235,10 @@ async def test_approval_filters_keep_null_conversation_distinct(repo):
         **context, conversation_id=None, approval_policy_id=policy["id"]
     )
     assert consumed["id"] == unscoped["id"]
-    assert await repo.find_active_approval_decision(**context, conversation_id=None, approval_policy_id=None) is None
+    assert (
+        await repo.find_active_approval_decision(**context, conversation_id=None, approval_policy_id=policy["id"])
+        is None
+    )
 
 
 _SCOPES = [("global", None), ("org", 7), ("team", 7), ("team", 8)]
@@ -287,6 +294,81 @@ async def test_scoped_create_list_delete(repo, create, inventory, delete, fields
     assert await inventory(repo, owner_scope_id=9) == []
     assert await delete(repo, rows[0]["id"])
     assert not await delete(repo, rows[0]["id"])
+
+
+async def test_capability_resolution_batches_scoped_reads(repo, monkeypatch):
+    """Measure mapping statements after seeding, including global-only fallback."""
+    from tldw_Server_API.app.services.mcp_hub_capability_resolution_service import McpHubCapabilityResolutionService
+
+    async def add(name, kind, owner, label, *, active=True):
+        await repo.create_capability_adapter_mapping(
+            mapping_id=label,
+            owner_scope_type=kind,
+            owner_scope_id=owner,
+            capability_name=name,
+            adapter_contract_version=1,
+            resolved_policy_document={"allowed_tools": [label, "shared"], "limits": {"label": label}},
+            supported_environment_requirements=[],
+            actor_id=None,
+            is_active=active,
+        )
+
+    names = [f"tool.invoke.{i}" for i in range(20)]
+    for name in reversed(names):
+        await add(name, "global", None, name)
+    await add("priority", "team", 8, "first")
+    await add("priority", "team", 2, "later")
+    await add("priority", "org", 7, "lower")
+    await add("priority", "global", None, "lowest")
+    await add("organization", "org", 7, "first-org")
+    await add("organization", "org", 2, "later-org")
+    await add("organization", "team", 8, "inactive", active=False)
+    await add("hidden", "team", 7, "wrong-kind")
+    await add("hidden", "org", 8, "wrong-org")
+    await add("hidden", "team", 99, "unrelated")
+    metadata = {"team_id": 8, "team_ids": [2, "8", 3, 4], "org_id": 7, "org_ids": [2, 7, 6]}
+    service = McpHubCapabilityResolutionService(repo=repo)
+    queries = []
+
+    def observe(fetch):
+        async def measured(sql, *params):
+            rows = await fetch(sql, *params)
+            if "mcp_capability_adapter_mappings" in sql:
+                queries.append(len(rows) if isinstance(rows, list) else int(rows is not None))
+            return rows
+
+        return measured
+
+    for method in ("fetchone", "fetchall"):
+        monkeypatch.setattr(repo.db_pool, method, observe(getattr(repo.db_pool, method)))
+
+    result = await service.resolve_capabilities(capability_names=names, metadata=metadata)
+    assert result.resolved_capabilities == names
+    assert len(queries) == 1
+    assert queries == [20]
+    queries.clear()
+
+    result = await service.resolve_capabilities(
+        capability_names=["organization", " priority ", "organization", "hidden", names[3]], metadata=metadata
+    )
+    assert [entry["mapping_id"] for entry in result.mapping_summaries] == ["first-org", "first", names[3]]
+    assert result.resolved_policy_document == {
+        "allowed_tools": ["first-org", "shared", "first", names[3]],
+        "limits": {"label": names[3]},
+    }
+    assert result.unresolved_capabilities == ["hidden"]
+    assert queries == [3]
+    queries.clear()
+
+    await service.resolve_capabilities(capability_names=["", "   "], metadata=metadata)
+    assert queries == []
+
+    # A large request still binds a fixed number of arrays and returns only winners.
+    missing = [f"missing-{i}" for i in range(1100)]
+    result = await service.resolve_capabilities(capability_names=[*missing, "priority"], metadata=None)
+    assert result.unresolved_capabilities == missing
+    assert result.resolved_policy_document["limits"]["label"] == "lowest"
+    assert queries == [1]
 
 
 async def test_mapping_filters_and_active_lookup(repo):

@@ -1014,7 +1014,27 @@ class VNAssetPackService:
         jobs_manager: Any | None = None,
         idempotency_receipt: Mapping[str, str] | None = None,
     ) -> VNAssetGenerationStatusResponse:
-        request = request or VNAssetGenerationRequest()
+        batch = self._start_generation_batch(
+            pack_id,
+            request or VNAssetGenerationRequest(),
+            user_id=user_id,
+            depth_parent_id=depth_parent_id,
+            jobs_manager=jobs_manager,
+            idempotency_receipt=idempotency_receipt,
+        )
+        return self._generation_status_response(batch)
+
+    def _start_generation_batch(
+        self,
+        pack_id: int,
+        request: VNAssetGenerationRequest,
+        *,
+        user_id: int | None,
+        depth_parent_id: int | None,
+        jobs_manager: Any | None,
+        idempotency_receipt: Mapping[str, str] | None = None,
+    ) -> Mapping[str, Any]:
+        """Admit and publish work without loading pack-wide failure history for implicit jobs."""
         if request.source_batch_id is not None:
             raise ValueError("vn_asset_retry_override_conflict")
         requested_by_user_id = self.owner_user_id if user_id is None else int(user_id)
@@ -1023,11 +1043,9 @@ class VNAssetPackService:
         selected_slot_ids = set(request.slot_ids)
         with self.repo.generation_transaction():
             pack = self._require_pack(pack_id)
-            slots = self.repo.list_slots(pack_id)
-            if selected_slot_ids:
-                slots = [slot for slot in slots if int(slot["id"]) in selected_slot_ids]
-                if len(slots) != len(selected_slot_ids):
-                    raise ValueError("slot_not_found")
+            slots = self.repo.list_slots(pack_id, slot_ids=selected_slot_ids or None)
+            if selected_slot_ids and len(slots) != len(selected_slot_ids):
+                raise ValueError("slot_not_found")
             if not slots:
                 raise VNAssetGenerationError("vn_asset_generation_no_slots", pack_id=pack_id)
 
@@ -1069,8 +1087,11 @@ class VNAssetPackService:
                 recipe=recipe,
                 idempotency_receipt=idempotency_receipt,
             )
-        return self._enqueue_generation_batch(
-            batch, pack_id=pack_id, user_id=requested_by_user_id, jobs_manager=jobs_manager,
+        return self._publish_generation_batch(
+            batch,
+            pack_id=pack_id,
+            user_id=requested_by_user_id,
+            jobs_manager=jobs_manager,
         )
 
     def _enqueue_generation_batch(
@@ -1081,6 +1102,18 @@ class VNAssetPackService:
         user_id: int,
         jobs_manager: Any | None,
     ) -> VNAssetGenerationStatusResponse:
+        published = self._publish_generation_batch(batch, pack_id=pack_id, user_id=user_id, jobs_manager=jobs_manager)
+        return self._generation_status_response(published)
+
+    def _publish_generation_batch(
+        self,
+        batch: Mapping[str, Any],
+        *,
+        pack_id: int,
+        user_id: int,
+        jobs_manager: Any | None,
+    ) -> Mapping[str, Any]:
+        """Enqueue a persisted batch and attach its Jobs identifier."""
         try:
             job = create_enqueue_batch_job(
                 jobs_manager or self._require_jobs_manager(),
@@ -1098,7 +1131,7 @@ class VNAssetPackService:
         if job_batch_id:
             batch = self.repo.update_batch(int(batch["id"]), {"job_batch_id": job_batch_id}) or batch
 
-        return self._generation_status_response(batch)
+        return batch
 
     def recover_generation_receipt(
         self,
@@ -1302,25 +1335,13 @@ class VNAssetPackService:
         if slot is None or str(slot["asset_type"]) != ASSET_TYPE_BACKGROUND:
             return
 
-        approved_depth_slot_ids: set[int] = set()
-        for existing in self.repo.list_items(pack_id):
-            if existing["parent_item_id"] != item["id"] or existing["review_status"] != ITEM_REVIEW_STATUS_APPROVED:
-                continue
-            existing_slot = self.repo.get_slot(int(existing["slot_id"]))
-            if existing_slot is not None and str(existing_slot["asset_type"]) == ASSET_TYPE_DEPTH_COMPANION:
-                approved_depth_slot_ids.add(int(existing["slot_id"]))
-        for candidate in self.repo.list_slots(pack_id):
-            if str(candidate["asset_type"]) != ASSET_TYPE_DEPTH_COMPANION:
-                continue
-            if candidate["depends_on_slot_id"] is None or int(candidate["depends_on_slot_id"]) != slot_id:
-                continue
-            depth_slot_id = int(candidate["id"])
-            if depth_slot_id in approved_depth_slot_ids:
-                continue
-            if self._has_active_depth_generation_batch(pack_id, depth_slot_id):
-                continue
+        for depth_slot_id in self.repo.pending_depth_slot_ids(
+            pack_id,
+            background_slot_id=slot_id,
+            parent_item_id=int(item["id"]),
+        ):
             try:
-                self.start_generation(
+                self._start_generation_batch(
                     pack_id,
                     VNAssetGenerationRequest(slot_ids=[depth_slot_id], variant_count=1),
                     depth_parent_id=int(item["id"]),
@@ -1335,21 +1356,6 @@ class VNAssetPackService:
                     depth_slot_id,
                     exc,
                 )
-
-    def _has_active_depth_generation_batch(self, pack_id: int, depth_slot_id: int) -> bool:
-        active_statuses = {"queued", "enqueued", "processing"}
-        for batch in self.repo.list_batches(pack_id):
-            if str(batch["status"]) not in active_statuses:
-                continue
-            options = _loads_json(batch["options_json"], {})
-            slot_ids = options.get("slot_ids") if isinstance(options, dict) else None
-            if slot_ids is None:
-                return True
-            if not isinstance(slot_ids, list):
-                continue
-            if depth_slot_id in {int(slot_id) for slot_id in slot_ids}:
-                return True
-        return False
 
     def build_manifest(self, pack_id: int) -> VNAssetManifestResponse:
         pack_row = self._require_pack(pack_id)

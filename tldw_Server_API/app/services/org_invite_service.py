@@ -181,7 +181,7 @@ class OrgInviteService:
         )
 
         logger.info(
-            f"Created invite {invite['code'][:8]}... for org {org_id}"
+            f"Created invite for org {org_id}"
             f"{f' team {team_id}' if team_id else ''} by user {created_by}"
         )
 
@@ -355,6 +355,12 @@ class OrgInviteService:
             return RedemptionResult(success=False, message="Membership is missing. Request a new invitation.")
         if any(m and m.get("status", "active") != "active" for m in (org, team)):
             return RedemptionResult(success=False, message="Membership is no longer active")
+        # A domain restriction needs the matching address to be the account's own, verified one.
+        verified_email = user_email.strip() if invite.get("allowed_email_domain") and user_email else None
+        if not redeemed and not await invites.redeemer_is_eligible(
+            user_id, verified_email=verified_email, conn=conn
+        ):
+            return RedemptionResult(success=False, message="Invite unavailable for this account")
         if not redeemed and not await invites.increment_uses_count(invite_id, conn=conn):
             return RedemptionResult(success=False, message="Invite expired or reached its usage limit")
 
