@@ -360,6 +360,144 @@ class RegistrationService:
             raise RegistrationError("Cannot resume registration")
         return str(user["id"])
 
+    async def _preflight_registration_invitation(
+        self,
+        conn: Any,
+        *,
+        invitation_token: str,
+        email: str,
+        privileged_creation: bool,
+        registration_code: Optional[str],
+    ) -> str:
+        if privileged_creation or registration_code is not None:
+            raise InvalidRegistrationCodeError()
+        if self._is_postgres_backend():
+            # SQLite acquires its write lock at transaction entry. On
+            # PostgreSQL serialize redeemers before checking the store.
+            await acquire_schema_lock(
+                conn.execute,
+                "authnz_registration_invitation",
+                hashlib.sha256(invitation_token.encode()).hexdigest(),
+            )
+        invited_role = await asyncio.to_thread(
+            admin_system_ops_service.registration_invitation_role,
+            token=invitation_token,
+            email=email,
+        )
+        if not invited_role:
+            raise InvalidRegistrationCodeError()
+        return invited_role
+
+    async def _claim_registration_invitation(
+        self,
+        *,
+        invitation_token: str,
+        email: str,
+        role: str,
+        user_uuid: str,
+        mark_accepted: Callable[[str], None],
+    ) -> None:
+        """Claim the invitation after all writes, shielding file I/O from cancellation."""
+        claim = asyncio.create_task(
+            asyncio.to_thread(
+                admin_system_ops_service.registration_invitation_role,
+                token=invitation_token,
+                email=email,
+                accept_as=role,
+                user_uuid=user_uuid,
+            )
+        )
+        try:
+            accepted = await asyncio.shield(claim)
+        except asyncio.CancelledError:
+            # A running file write cannot be cancelled. Wait for its
+            # outcome before compensating the rolled-back transaction.
+            while not claim.done():
+                try:
+                    await asyncio.shield(claim)
+                except asyncio.CancelledError:
+                    # Shutdown can follow a disconnect while the file write finishes.
+                    continue
+            if claim.result():
+                mark_accepted(user_uuid)
+            raise
+        if not accepted:
+            raise InvalidRegistrationCodeError()
+        mark_accepted(user_uuid)
+
+    async def _check_duplicate_user(
+        self,
+        conn: Any,
+        *,
+        username: str,
+        email: str,
+        created_by: Optional[int],
+    ) -> None:
+        if self._is_postgres_backend():
+            existing = await conn.fetchrow(
+                """
+                SELECT username, email
+                FROM users
+                WHERE username = $1 OR email = $2
+                """,
+                username.lower(),
+                email.lower(),
+            )
+        else:
+            cursor = await conn.execute(
+                """
+                SELECT username, email
+                FROM users
+                WHERE lower(username) = ? OR lower(email) = ?
+                """,
+                (username.lower(), email.lower()),
+            )
+            existing = await cursor.fetchone()
+
+        if existing:
+            if existing[0] and existing[0].lower() == username.lower():
+                raise DuplicateUserError("username")
+            raise DuplicateUserError("email")
+
+        # an address another account released in the last 7 days: refused as one in use (TASK-15685)
+        if created_by is None and await email_recently_released_by_another_user(
+            conn, [email], user_id=0, is_postgres=self._is_postgres_backend()
+        ):
+            raise DuplicateUserError("email")
+
+    async def _emit_user_created_event(
+        self,
+        conn: Any,
+        *,
+        event_producer: Any,
+        event_preparation: Any,
+        source_command_id: str | None,
+        user_id: int,
+        gateway: VersionedUserWriteGateway,
+    ) -> None:
+        persisted_active, created_at, updated_at, resource_version = await self._user_event_snapshot(
+            conn,
+            user_id=user_id,
+            gateway=gateway,
+        )
+        await event_producer.capture_in_transaction(
+            event_preparation,
+            tx=event_producer.bind_transaction(conn),
+            event_type="user.created",
+            source_kind=EventSourceKind.COMMAND,
+            aggregate_type=None,
+            aggregate_id=None,
+            aggregate_version=None,
+            source_command_id=source_command_id,
+            data=build_user_created_data(
+                user_id=user_id,
+                is_active=persisted_active,
+                resource_version=resource_version,
+                created_at=created_at,
+                updated_at=updated_at,
+            ),
+        )
+
     async def register_user(
         self,
         username: str,
@@ -437,58 +575,20 @@ class RegistrationService:
             ) as conn:
                 invited_role = None
                 if invitation_token is not None:
-                    if privileged_creation or registration_code is not None:
-                        raise InvalidRegistrationCodeError()
-                    if self._is_postgres_backend():
-                        # SQLite acquires its write lock at transaction entry. On
-                        # PostgreSQL serialize redeemers before checking the store.
-                        await acquire_schema_lock(
-                            conn.execute,
-                            "authnz_registration_invitation",
-                            hashlib.sha256(invitation_token.encode()).hexdigest(),
-                        )
-                    invited_role = await asyncio.to_thread(
-                        admin_system_ops_service.registration_invitation_role,
-                        token=invitation_token,
+                    invited_role = await self._preflight_registration_invitation(
+                        conn,
+                        invitation_token=invitation_token,
                         email=email,
+                        privileged_creation=privileged_creation,
+                        registration_code=registration_code,
                     )
-                    if not invited_role:
-                        raise InvalidRegistrationCodeError()
 
-                # Check for duplicate username/email
-                if self._is_postgres_backend():
-                    # PostgreSQL
-                    existing = await conn.fetchrow(
-                        """
-                        SELECT username, email
-                        FROM users
-                        WHERE username = $1 OR email = $2
-                        """,
-                        username.lower(), email.lower()
-                    )
-                else:
-                    # SQLite
-                    cursor = await conn.execute(
-                        """
-                        SELECT username, email
-                        FROM users
-                        WHERE lower(username) = ? OR lower(email) = ?
-                        """,
-                        (username.lower(), email.lower())
-                    )
-                    existing = await cursor.fetchone()
-
-                if existing:
-                    if existing[0] and existing[0].lower() == username.lower():
-                        raise DuplicateUserError("username")
-                    else:
-                        raise DuplicateUserError("email")
-
-                # an address another account released in the last 7 days: refused as one in use (TASK-15685)
-                if created_by is None and await email_recently_released_by_another_user(
-                    conn, [email], user_id=0, is_postgres=self._is_postgres_backend()
-                ):
-                    raise DuplicateUserError("email")
+                await self._check_duplicate_user(
+                    conn,
+                    username=username,
+                    email=email,
+                    created_by=created_by,
+                )
 
                 # Validate registration code if required
                 role = self.settings.DEFAULT_USER_ROLE
@@ -607,61 +707,29 @@ class RegistrationService:
                 )
 
                 if event_preparation is not None:
-                    (
-                        persisted_active,
-                        created_at,
-                        updated_at,
-                        resource_version,
-                    ) = await self._user_event_snapshot(
+                    await self._emit_user_created_event(
                         conn,
+                        event_producer=event_producer,
+                        event_preparation=event_preparation,
+                        source_command_id=source_command_id,
                         user_id=user_id,
                         gateway=gateway,
-                    )
-                    await event_producer.capture_in_transaction(
-                        event_preparation,
-                        tx=event_producer.bind_transaction(conn),
-                        event_type="user.created",
-                        source_kind=EventSourceKind.COMMAND,
-                        aggregate_type=None,
-                        aggregate_id=None,
-                        aggregate_version=None,
-                        source_command_id=source_command_id,
-                        data=build_user_created_data(
-                            user_id=user_id,
-                            is_active=persisted_active,
-                            resource_version=resource_version,
-                            created_at=created_at,
-                            updated_at=updated_at,
-                        ),
                     )
 
                 if invitation_token is not None:
                     # Recheck after all other writes so revocation, expiry or resend
                     # during registration rolls back the entire account.
-                    claim = asyncio.create_task(asyncio.to_thread(
-                        admin_system_ops_service.registration_invitation_role,
-                        token=invitation_token,
+                    def _mark_accepted(uid: str) -> None:
+                        nonlocal accepted_uuid
+                        accepted_uuid = uid
+
+                    await self._claim_registration_invitation(
+                        invitation_token=invitation_token,
                         email=email,
-                        accept_as=role,
+                        role=role,
                         user_uuid=user_uuid,
-                    ))
-                    try:
-                        accepted = await asyncio.shield(claim)
-                    except asyncio.CancelledError:
-                        # A running file write cannot be cancelled. Wait for its
-                        # outcome before compensating the rolled-back transaction.
-                        while not claim.done():
-                            try:
-                                await asyncio.shield(claim)
-                            except asyncio.CancelledError:
-                                # Shutdown can follow a disconnect while the file write finishes.
-                                continue
-                        if claim.result():
-                            accepted_uuid = user_uuid
-                        raise
-                    if not accepted:
-                        raise InvalidRegistrationCodeError()
-                    accepted_uuid = user_uuid
+                        mark_accepted=_mark_accepted,
+                    )
 
                 # If we get here, everything succeeded
                 try:

@@ -1300,19 +1300,6 @@ async def test_mfa_login_answers_503_when_the_mfa_status_cannot_be_read(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_mfa_login_answers_503_when_the_mfa_status_cannot_be_read(monkeypatch):
-    auth = _patch_mfa_login(monkeypatch, status_error=RuntimeError("mfa store down"))
-    session_manager = _MFALoginSessionManager()
-    token = "mfa-session-token"
-    session_manager.ephemeral[auth._mfa_login_cache_key(token)] = json.dumps({"user_id": 5})
-
-    with pytest.raises(auth.HTTPException) as exc:
-        await _submit_mfa_login(auth, session_manager, _MFALoginLimiter(), token)
-    assert exc.value.status_code == 503
-    assert not session_manager.created_calls
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "payload",
     [

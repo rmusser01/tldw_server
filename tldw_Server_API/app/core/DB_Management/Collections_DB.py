@@ -1019,11 +1019,13 @@ _COLLECTIONS_REQUIRED_TABLES = (
 # notification. Apply dismissal, paging and archive-page filters only afterwards.
 _ACTIVE_SNOOZE_OWNERS = """
     FROM reminder_tasks AS t
-    LEFT JOIN user_notifications AS n ON n.user_id = t.user_id AND n.id = (
-        SELECT MIN(owner.id) FROM user_notifications AS owner
-        WHERE owner.user_id = t.user_id AND owner.snooze_task_id = t.id
-    )
-    WHERE t.user_id = ? AND t.enabled AND t.schedule_kind = 'one_time' AND t.run_at <> ''
+    LEFT JOIN user_notifications AS n ON n.user_id = t.user_id
+        AND n.snooze_task_id = t.id
+        AND n.id = (
+            SELECT MIN(owner.id) FROM user_notifications AS owner
+            WHERE owner.user_id = t.user_id AND owner.snooze_task_id = t.id
+        )
+    WHERE t.user_id = ? AND t.enabled = ? AND t.schedule_kind = 'one_time' AND t.run_at <> ''
 """
 _UNLINKED_SNOOZE = " AND n.id IS NULL AND substr(t.title, 1, ?) = ?"
 
@@ -1781,6 +1783,7 @@ def _create_collection_content_tables(backend: DatabaseBackend) -> None:
 class CollectionsDatabase:
     """Adapter for Collections tables stored in the per-user Media DB."""
 
+    OUTPUT_PURGE_PAGE_SIZE = 250
     _bootstrapped_backend_targets: set[str] = set()
 
     def __init__(
@@ -2960,8 +2963,8 @@ class CollectionsDatabase:
             );
             CREATE INDEX IF NOT EXISTS idx_user_notifications_user_created ON user_notifications(user_id, created_at DESC);
             CREATE INDEX IF NOT EXISTS idx_user_notifications_user_unread ON user_notifications(user_id, read_at);
+            CREATE INDEX IF NOT EXISTS idx_user_notifications_user_link ON user_notifications(user_id, link_type, link_id) WHERE link_id IS NOT NULL;
             CREATE UNIQUE INDEX IF NOT EXISTS ux_user_notifications_user_dedupe ON user_notifications(user_id, dedupe_key) WHERE dedupe_key IS NOT NULL;
-
             CREATE TABLE IF NOT EXISTS notification_preferences (
                 user_id TEXT PRIMARY KEY,
                 reminder_enabled BOOLEAN NOT NULL DEFAULT TRUE,
@@ -3211,8 +3214,8 @@ class CollectionsDatabase:
             );
             CREATE INDEX IF NOT EXISTS idx_user_notifications_user_created ON user_notifications(user_id, created_at DESC);
             CREATE INDEX IF NOT EXISTS idx_user_notifications_user_unread ON user_notifications(user_id, read_at);
+            CREATE INDEX IF NOT EXISTS idx_user_notifications_user_link ON user_notifications(user_id, link_type, link_id) WHERE link_id IS NOT NULL;
             CREATE UNIQUE INDEX IF NOT EXISTS ux_user_notifications_user_dedupe ON user_notifications(user_id, dedupe_key);
-
             CREATE TABLE IF NOT EXISTS notification_preferences (
                 user_id TEXT PRIMARY KEY,
                 reminder_enabled INTEGER NOT NULL DEFAULT 1,
@@ -10189,13 +10192,14 @@ class CollectionsDatabase:
 
     def count_notification_snoozes(self, *, title_prefix: str, connection: Any) -> tuple[int, bool]:
         """Count active dismissed links and flag possible historical tasks in one read."""
+        enabled_flag = self._coerce_bool_flag(True, postgres=self.backend.backend_type == BackendType.POSTGRESQL)
         row = self.backend.execute(
             """
             SELECT COUNT(CASE WHEN n.dismissed_at <> '' THEN 1 END) AS total,
                    COUNT(CASE WHEN n.id IS NULL AND substr(t.title, 1, ?) = ? THEN 1 END) AS legacy
             """
             + _ACTIVE_SNOOZE_OWNERS,
-            (len(title_prefix), title_prefix, self.user_id),
+            (len(title_prefix), title_prefix, self.user_id, enabled_flag),
             connection=connection,
         ).first
         if row is None:
@@ -10211,8 +10215,9 @@ class CollectionsDatabase:
         connection: Any,
     ) -> list[tuple[UserNotificationRow, str]]:
         """Read the requested linked page or annotate only the supplied archive IDs."""
+        enabled_flag = self._coerce_bool_flag(True, postgres=self.backend.backend_type == BackendType.POSTGRESQL)
         query = "SELECT n.*, t.run_at AS snooze_until " + _ACTIVE_SNOOZE_OWNERS + " AND n.dismissed_at <> ''"
-        params: list[Any] = [self.user_id]
+        params: list[Any] = [self.user_id, enabled_flag]
         if notification_ids is not None:
             if not notification_ids:
                 return []
@@ -10225,9 +10230,10 @@ class CollectionsDatabase:
 
     def list_unlinked_snooze_tasks(self, *, title_prefix: str, connection: Any) -> list[ReminderTaskRow]:
         """Reserve all explicit owners before considering a task for historical matching."""
+        enabled_flag = self._coerce_bool_flag(True, postgres=self.backend.backend_type == BackendType.POSTGRESQL)
         rows = self.backend.execute(
             "SELECT t.* " + _ACTIVE_SNOOZE_OWNERS + _UNLINKED_SNOOZE,
-            (self.user_id, len(title_prefix), title_prefix),
+            (self.user_id, enabled_flag, len(title_prefix), title_prefix),
             connection=connection,
         ).rows
         return [self._reminder_task_row_from_db(row) for row in rows]
@@ -10258,6 +10264,7 @@ class CollectionsDatabase:
     ) -> list[UserNotificationRow]:
         """Optionally restrict the historical scan to signatures of unowned active tasks."""
         prefix_length = len(title_prefix or "")
+        enabled_flag = self._coerce_bool_flag(True, postgres=self.backend.backend_type == BackendType.POSTGRESQL)
         rows = self.backend.execute(
             """
             SELECT * FROM user_notifications
@@ -10266,7 +10273,7 @@ class CollectionsDatabase:
                   SELECT substr(t.title, ?), COALESCE(t.body, ''), COALESCE(t.link_type, ''),
                          COALESCE(t.link_id, ''), COALESCE(t.link_url, '')
                   FROM reminder_tasks AS t
-                  WHERE t.user_id = ? AND t.enabled AND t.schedule_kind = 'one_time' AND t.run_at <> ''
+                  WHERE t.user_id = ? AND t.enabled = ? AND t.schedule_kind = 'one_time' AND t.run_at <> ''
                     AND substr(t.title, 1, ?) = ?
                     AND NOT EXISTS (
                         SELECT 1 FROM user_notifications AS owner
@@ -10280,6 +10287,7 @@ class CollectionsDatabase:
                 title_prefix is None,
                 prefix_length + 1,
                 self.user_id,
+                enabled_flag,
                 prefix_length,
                 title_prefix,
                 limit,
@@ -10731,7 +10739,7 @@ class CollectionsDatabase:
             f"AND {column} IS NOT NULL AND (substr({column}, 5, 1) <> '-' OR substr({column}, 8, 1) <> '-' "
             f"OR substr({column}, 1, 10) COLLATE {collation} <= ?)"
         )
-        page_size = 250
+        page_size = self.OUTPUT_PURGE_PAGE_SIZE
         after_id = None
         while True:
             params: tuple = (self.user_id, last_local_day)
@@ -10747,13 +10755,17 @@ class CollectionsDatabase:
                 return
             after_id = rows[-1]["id"]
 
+    def iter_due_output_paths(
+        self, *, now_iso: str, soft_deleted_grace_days: int | None = None,
+    ) -> Generator[tuple[int, str], None, None]:
+        """Stream expired retention or aged deletions in ascending owner-local ID order."""
+        for batch in self._due_output_batches(self.backend, now_iso, soft_deleted_grace_days):
+            for row in batch:
+                yield int(row["id"]), row["storage_path"]
+
     def list_due_output_paths(self, *, now_iso: str, soft_deleted_grace_days: int | None = None) -> dict[int, str]:
-        """List retained outputs due by now, or aged soft deletions when given a grace period."""
-        return {
-            int(row["id"]): row["storage_path"]
-            for batch in self._due_output_batches(self.backend, now_iso, soft_deleted_grace_days)
-            for row in batch
-        }
+        """Materialize due paths for callers requiring a mapping."""
+        return dict(self.iter_due_output_paths(now_iso=now_iso, soft_deleted_grace_days=soft_deleted_grace_days))
 
     def _delete_due_outputs(self, backend: DatabaseBackend, now: str, grace_days: int | None) -> int:
         """Delete each page only while the selected owner, status and original deadline still apply."""

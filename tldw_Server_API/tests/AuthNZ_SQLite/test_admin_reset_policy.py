@@ -243,14 +243,14 @@ async def test_change_password_via_api_key_clears_forced_reset_and_invalidates_c
 
 
 async def test_magic_link_racing_admin_reset_returns_401_not_500(admin_client, monkeypatch):
-    from tldw_Server_API.app.api.v1.endpoints import auth as auth_endpoints
     from tldw_Server_API.app.core.AuthNZ.jwt_service import get_jwt_service
+    from tldw_Server_API.app.services import auth_service
 
     ctx = admin_client
     link = get_jwt_service().create_magic_link_token(
         email="alice@example.com", user_id=ctx.alice_id, expires_in_minutes=5
     )
-    real_consume = auth_endpoints._auth_service.consume_magic_link
+    real_consume = auth_service.consume_magic_link
 
     async def _consume_then_admin_reset(db, *args, **kwargs):
         claimed = await real_consume(db, *args, **kwargs)
@@ -258,7 +258,7 @@ async def test_magic_link_racing_admin_reset_returns_401_not_500(admin_client, m
         await db.execute("UPDATE users SET metadata = ? WHERE id = ?", (meta, ctx.alice_id))
         return claimed
 
-    monkeypatch.setattr(auth_endpoints._auth_service, "consume_magic_link", _consume_then_admin_reset)
+    monkeypatch.setattr(auth_service, "consume_magic_link", _consume_then_admin_reset)
     response = ctx.client.post("/api/v1/auth/magic-link/verify", json={"token": link})
     assert response.status_code == 401
     assert response.json()["detail"] == "Password change required before sign-in"

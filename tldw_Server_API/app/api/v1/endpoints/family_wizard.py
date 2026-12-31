@@ -38,6 +38,7 @@ from tldw_Server_API.app.api.v1.schemas.guardian_schemas import DetailResponse
 from tldw_Server_API.app.core.AuthNZ.exceptions import (
     DuplicateUserError,
     InvalidRegistrationCodeError,
+    RegistrationDisabledError,
     RegistrationError,
     WeakPasswordError,
 )
@@ -212,18 +213,6 @@ def _invite_errors() -> Iterator[None]:
         raise HTTPException(status_code=410, detail=str(exc)) from exc
     except InviteConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-
-def _registration_refusal(exc: RegistrationError) -> HTTPException:
-    """The answers /register gives (endpoints/auth.py register), not 500 (TASK-16141)."""
-    if isinstance(exc, DuplicateUserError):
-        return HTTPException(status.HTTP_409_CONFLICT, "Username or email already exists.")
-    if isinstance(exc, WeakPasswordError):
-        return HTTPException(status.HTTP_400_BAD_REQUEST, "Password does not meet requirements.")
-    if isinstance(exc, InvalidRegistrationCodeError):
-        return HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid registration code.")
-    logger.warning("Household invite registration failed: {}", exc)
-    return HTTPException(status.HTTP_400_BAD_REQUEST, "Registration failed.")
 
 
 def _require_household_invite(token: str) -> tuple[GuardianDB, dict]:
@@ -421,11 +410,43 @@ async def accept_household_invite_register(
                 account = await registration_service.register_user(
                     **identity, registration_code=None, reserved_user_uuid=registration.user_uuid,
                 )
-            except RegistrationError as exc:
-                # Only an unambiguous first rejection releases the identity binding.
+                user_id = str(account["user_id"])
+            except DuplicateUserError as exc:
+                if registration.retry:
+                    try:
+                        resumed_user_id = await registration_service.registered_user_id(
+                            registration.user_uuid, **identity
+                        )
+                    except RegistrationError as resume_exc:
+                        raise HTTPException(
+                            status_code=409, detail="Cannot resume registration"
+                        ) from resume_exc
+                    if resumed_user_id is not None:
+                        user_id = str(resumed_user_id)
+                    else:
+                        rejected = True
+                        logger.info("Invite registration retry hit duplicate account: {}", type(exc).__name__)
+                        raise HTTPException(status_code=409, detail="Username or email already exists.") from exc
+                else:
+                    rejected = True
+                    logger.info("Invite registration hit duplicate account: {}", type(exc).__name__)
+                    raise HTTPException(status_code=409, detail="Username or email already exists.") from exc
+            except RegistrationDisabledError as exc:
                 rejected = not registration.retry
-                raise _registration_refusal(exc) from exc
-            user_id = str(account["user_id"])
+                logger.info("Invite registration rejected because registration is disabled")
+                raise HTTPException(status_code=403, detail="Registration is currently disabled.") from exc
+            except WeakPasswordError as exc:
+                rejected = not registration.retry
+                logger.info("Invite registration rejected weak password")
+                raise HTTPException(status_code=400, detail="Password does not meet requirements.") from exc
+            except InvalidRegistrationCodeError as exc:
+                rejected = not registration.retry
+                logger.info("Invite registration rejected invalid registration code")
+                raise HTTPException(status_code=400, detail="Invalid registration code.") from exc
+            except RegistrationError as exc:
+                rejected = not registration.retry
+                logger.warning("Invite registration failed ({})", type(exc).__name__)
+                raise HTTPException(status_code=400, detail="Registration failed.") from exc
         response = _complete_household_invite_acceptance(db, invite, user_id, registration=registration)
         completed = True
         return response

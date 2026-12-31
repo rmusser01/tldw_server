@@ -280,7 +280,6 @@ def test_federation_callback_supports_org_scoped_provider_resolution(
         assert code_verifier
         return {
             "sub": "external-org-subject-123",
-            "email_verified": True,
             "email": "org-alice@example.com",
             "email_verified": True,
             "preferred_username": "org.alice.sso",
@@ -1192,7 +1191,6 @@ def test_federation_callback_jit_creates_user_when_policy_allows(
         assert code_verifier
         return {
             "sub": "external-create-subject-123",
-            "email_verified": True,
             "email": "newuser@example.com",
             "email_verified": True,
             "preferred_username": "newuser_sso",
@@ -1412,7 +1410,6 @@ def test_federation_callback_applies_mapped_grants_in_jit_grant_only_mode(
         assert code_verifier
         return {
             "sub": "external-grants-subject-123",
-            "email_verified": True,
             "email": "carol@example.com",
             "email_verified": True,
             "preferred_username": "carol.sso",
@@ -1546,7 +1543,6 @@ def test_federation_callback_revokes_only_provider_managed_grants_in_safe_revoke
         if code == "code-managed-grants":
             return {
                 "sub": "external-revoke-subject-123",
-                "email_verified": True,
                 "email": "dana@example.com",
                 "email_verified": True,
                 "preferred_username": "dana.sso",
@@ -1556,7 +1552,6 @@ def test_federation_callback_revokes_only_provider_managed_grants_in_safe_revoke
         if code == "code-managed-revoke":
             return {
                 "sub": "external-revoke-subject-123",
-                "email_verified": True,
                 "email": "dana@example.com",
                 "email_verified": True,
                 "preferred_username": "dana.sso",
@@ -1679,6 +1674,7 @@ def test_federation_callback_refuses_user_with_forced_password_change(
     require_mfa: bool,
 ) -> None:
     import json
+
     from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 
     user_id, callback = _sso_sign_in_of_a_user_who_changed_address(federation_client, monkeypatch)

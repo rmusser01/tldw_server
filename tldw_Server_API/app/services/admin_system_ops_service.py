@@ -2452,17 +2452,21 @@ def registration_invitation_role(
     user_uuid: str | None = None,
 ) -> str | None:
     """Resolve the role and recheck the exact grant under the store lock at acceptance."""
+    import hmac
+
     if not token:
         return None
+    normalized_email = (email or "").strip().lower()
     with _locked_store(write=accept_as is not None, strict=True) as store:
         for invitation in store.get("invitations", []):
-            if invitation.get("token") != token:
+            stored_token = invitation.get("token")
+            if not isinstance(stored_token, str) or not hmac.compare_digest(stored_token, token):
                 continue
             expires = _parse_iso(invitation.get("expires_at"))
             role = invitation.get("role")
             if (
                 invitation.get("status") != "pending"
-                or invitation.get("email") != email.lower()
+                or invitation.get("email") != normalized_email
                 or expires.tzinfo is None
                 or expires <= datetime.now(timezone.utc)
                 or not isinstance(role, str)
