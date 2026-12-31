@@ -14,6 +14,7 @@ from tldw_Server_API.app.core.AuthNZ import storage_quota_backfill
 from tldw_Server_API.app.core.AuthNZ.migrations import (
     apply_authnz_migrations,
     get_authnz_migrations,
+    migration_012_create_rbac_tables,
     migration_015_create_llm_usage_tables,
     migration_056_create_mcp_hub_policy_tables,
     migration_061_add_mcp_path_scope_objects_and_assignment_workspaces,
@@ -85,6 +86,7 @@ def test_skips_when_users_table_absent(tmp_path: Path) -> None:
             "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TIMESTAMP NOT NULL)"
         )
         conn.execute("INSERT INTO schema_migrations VALUES (99, 'synthetic', CURRENT_TIMESTAMP)")
+        migration_012_create_rbac_tables(conn)
         migration_015_create_llm_usage_tables(conn)
         migration_056_create_mcp_hub_policy_tables(conn)
         migration_061_add_mcp_path_scope_objects_and_assignment_workspaces(conn)
@@ -111,6 +113,7 @@ def test_skips_when_users_table_has_no_quota_column(tmp_path: Path) -> None:
             "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TIMESTAMP NOT NULL)"
         )
         conn.execute("INSERT INTO schema_migrations VALUES (99, 'synthetic', CURRENT_TIMESTAMP)")
+        migration_012_create_rbac_tables(conn)
         migration_015_create_llm_usage_tables(conn)
         migration_056_create_mcp_hub_policy_tables(conn)
         migration_061_add_mcp_path_scope_objects_and_assignment_workspaces(conn)
