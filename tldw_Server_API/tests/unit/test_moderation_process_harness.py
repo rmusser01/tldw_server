@@ -228,6 +228,8 @@ def posix_cleanup_boundary(monkeypatch):
     tree.pgid = 12345
     monkeypatch.setattr(controller, "time", clock)
     monkeypatch.setattr(controller, "sys", SimpleNamespace(platform="darwin"))
+    # The simulated Darwin process group needs its signal even on Windows.
+    monkeypatch.setattr(controller, "signal", SimpleNamespace(SIGKILL=9))
     return controller, tree, clock
 
 
