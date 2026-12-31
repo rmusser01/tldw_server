@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from typing import Any, Literal
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
-from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import as_dict, dollar
+from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import as_dict, dollar, fetch_all
 
 UsageTable = Literal["usage_daily", "llm_usage_log", "api_keys"]
 
@@ -35,7 +35,12 @@ async def report_columns(db: Any, postgres: bool, table: UsageTable) -> set[str]
         if postgres
         else "SELECT name FROM pragma_table_info(?)"
     )
-    rows = await report_rows(db, sql, [table], ("name",))
+    # Keep SQLite catalog reads on the transaction cursor when available.
+    # Read-only reporting adapters may expose only fetch().
+    if not postgres and callable(getattr(db, "execute", None)) and not callable(getattr(db, "acquire", None)):
+        rows = await fetch_all(db, False, sql, [table], ("name",))
+    else:
+        rows = await report_rows(db, sql, [table], ("name",))
     return {row["name"] for row in rows}
 
 

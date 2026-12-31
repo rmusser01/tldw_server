@@ -10,6 +10,7 @@ External file-hosting sync does not use the `/api/v1/media/ingest/jobs` endpoint
 Google Drive and Microsoft OneDrive source sync runs are queued through the connectors API and the core Jobs domain `connectors`.
 
 - Connector endpoints:
+  - `POST /api/v1/connectors/sources/{source_id}/import` - queue an import
   - `GET /api/v1/connectors/sources/{source_id}/sync` - source-level sync status, cursor state, webhook status, and active job summary
   - `POST /api/v1/connectors/sources/{source_id}/sync` - queue a manual `incremental_sync` job
   - `POST /api/v1/connectors/providers/{provider}/webhook` - webhook callback that validates, dedupes, and queues `incremental_sync`
@@ -19,6 +20,10 @@ Google Drive and Microsoft OneDrive source sync runs are queued through the conn
   - `subscription_renewal` - webhook renewal before expiry
   - `repair_rescan` - scheduled replay/full-rescan recovery when a source is marked `needs_full_rescan`
 - Sync job result payloads include `processed`, `skipped`, `failed`, and, for file-hosting sync, `degraded` counts.
+
+When a role has a positive `max_jobs_per_day`, manual imports and syncs share the owner's limit across all connector sources and job types. Jobs counts new connector jobs by UTC creation day. At the limit, a new request returns HTTP 429. Reusing an active source job or retrying the same source and job type with the original `X-Request-ID` returns the existing job without consuming another slot.
+
+Checkpoint writes preserve webhook state and the active job reservation. Subscription renewals preserve the cursor. Omitting a field keeps its current value, while an explicit null clears a nullable field.
 
 ## Resuming a Quick Ingest collection
 
@@ -34,6 +39,25 @@ The WebUI keeps its plan key with the draft and uses a stable source key for eac
 If the setup response is lost, repeat the `PUT` with the same keys. A completed source returns its saved Media ID. An accepted job returns its existing job ID. Replaying setup preserves edited metadata and source order. After a dispatch with an uncertain outcome, read the source receipt before taking further action. A Jobs admission rejection with HTTP 429 and the code `plan_jobs_quota_rejected` changes the source to `fallback_ready`. Only then can the client use the planned `add` fallback. A native file rejected during upload validation has a failed receipt. The user can correct it and request a new attempt on the same source. A confirmed analysis-quota refusal before processing also leaves that source eligible for an explicit retry.
 
 When a web crawl ends in failure before saving any article, the planned web endpoint returns the crawler’s HTTP error and records a failed source receipt. If the crawler confirms cancellation before the Media save begins, the receipt records the source as cancelled. Both outcomes allow an explicit retry in the same collection and source row. When policy refuses an article summary before storage, the planned web endpoint returns the original HTTP 400. The source receipt retains up to 1,000 characters of the refusal detail. Reading that receipt does not request another summary. After a disconnect during a save, read the receipt. A source that still shows processing has an unconfirmed outcome, and the server blocks another write for that attempt.
+
+## OneDrive browse pagination
+
+Call `GET /api/v1/connectors/providers/onedrive/sources/browse` with
+`account_id` and optionally `parent_remote_id`. Pass the returned
+`next_cursor` unchanged as `cursor` for the same account and folder.
+The signed position expires after 15 minutes. Treat it as private.
+It remains valid through an access-token refresh.
+
+Restart from the first page after HTTP 400 (`Invalid OneDrive cursor`).
+This includes old raw URLs, an expired position, a changed account or
+folder, and positions issued before a connector secret rotation. Pagination
+requires the same `CONNECTOR_ONEDRIVE_CLIENT_SECRET` on all workers. An
+unavailable signing configuration returns HTTP 503 when a cursor is needed.
+
+Background sync keeps the source's existing Graph delta checkpoint. It
+does not use browse cursors. Both paths check the HTTPS Graph origin and
+resource before following a continuation and do not follow redirects.
+An invalid link in a browse response produces HTTP 502.
 
 ## Endpoints
 
