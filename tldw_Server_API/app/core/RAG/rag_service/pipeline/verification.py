@@ -2,6 +2,7 @@
 
 import asyncio
 import time
+from typing import Any
 
 from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
 
@@ -115,67 +116,121 @@ async def run_fast_groundedness(rcfg: RagRunConfig, state: "PipelineState") -> N
     )
 
 
-async def _retry_numeric_strips(rcfg: RagRunConfig, state: PipelineState, additions: list[up.Document]) -> None:
-    """Publish replacement evidence only when the retry used a qualifying new source."""
+async def _second_answer(rcfg: RagRunConfig, state: PipelineState, documents: list[up.Document]) -> dict[str, Any] | None:
+    """Answer again from other documents. ``None`` means the first answer stays, with its own documents."""
     if not up.AnswerGenerator:
-        return
-    candidates = {doc.id: doc for doc in state.numeric_strip_candidates}
-    for doc in additions:
-        candidates.setdefault(doc.id, doc)
+        return None
+    try:
+        generator = up.AnswerGenerator(
+            model=rcfg.generation.generation_model,
+            provider=rcfg.generation.generation_provider,
+            credential_runtime=rcfg.runtime.credential_runtime,
+        )
+        reply = await generator.generate(
+            query=state.query,
+            context=numbered_passages(documents[:5]),
+            prompt_template=state.generation_prompt,
+            max_tokens=rcfg.generation.max_generation_tokens,
+        )
+    except (
+        up.LLMQuotaExceededError,
+        *up._RAG_PROVIDER_FAILURES,
+        AttributeError,
+        ConnectionError,
+        OSError,
+        RuntimeError,
+        TypeError,
+        ValueError,
+        asyncio.TimeoutError,
+    ) as exc:
+        up.logger.warning("Number check kept the first answer, the second call failed: {}", type(exc).__name__)
+        return None
+    if isinstance(reply, str):
+        reply = {"answer": reply}
+    if not isinstance(reply, dict) or reply.get("provider") == "fallback":
+        return None  # a canned text is not an answer
+    answer = reply.get("answer")
+    return reply if isinstance(answer, str) and answer.strip() else None
 
-    retry = PipelineState(rcfg)
-    retry.query = state.query
-    retry.top_k = state.top_k
-    retry.result = up.UnifiedSearchResult(documents=list(candidates.values()), query=state.query)
-    await post_retrieval.select_knowledge_strips(rcfg, retry)
-    if not retry.result.metadata.get("knowledge_strips", {}).get("filtered_strips"):
-        state.result.errors.extend(retry.result.errors)
-        return
-    original_ids = {doc.id for doc in state.result.documents}
-    context_docs = retry.result.documents[:5]
-    added = sum(doc.id not in original_ids for doc in context_docs)
-    if not added:
-        return
 
-    generator = up.AnswerGenerator(
-        model=rcfg.generation.generation_model,
-        provider=rcfg.generation.generation_provider,
-        credential_runtime=rcfg.runtime.credential_runtime,
-    )
-    context = numbered_passages(context_docs)
-    response = await generator.generate(
-        query=state.query,
-        context=context,
-        prompt_template=state.generation_prompt,
-        max_tokens=rcfg.generation.max_generation_tokens,
-    )
-    answer = response.get("answer") if isinstance(response, dict) else response
-    if not isinstance(answer, str) or not answer.strip():
-        return
-
-    retry.result.generated_answer = answer
-    await post_retrieval.cite_selected_sources(rcfg, retry)
-    if retry.result.errors:
-        state.result.errors.extend(retry.result.errors)
-        return
-    verified = up.check_numeric_fidelity(answer, retry.result.documents)
-    state.result.documents = retry.result.documents
-    state.result.citations = retry.result.citations
-    state.result.metadata.update(retry.result.metadata)
-    state.result.timings.update(retry.result.timings)
+def _adopt_second_answer(
+    state: PipelineState, reply: dict[str, Any], documents: list[up.Document], added: int
+) -> None:
+    """Replace the answer together with everything that describes it."""
+    answer = reply["answer"]
+    state.result.documents = documents
     state.result.generated_answer = answer
+    state.result.metadata.update(
+        {key: reply[key] for key in ("provider", "model", "tokens_used", "generation_time") if key in reply}
+    )
     state.citation_candidate_answer = answer
     state.answer_declined = False
-    state.context_docs = context_docs
-    state.context = context
+    state.context_docs = documents[:5]
+    state.context = numbered_passages(state.context_docs)
     numeric = state.result.metadata["numeric_fidelity"]
     numeric["retry_docs_added"] = added
+    verified = up.check_numeric_fidelity(answer, documents)
     if verified:
         numeric.update(
             present=sorted(verified.present),
             missing=sorted(verified.missing),
             source_numbers=sorted(verified.union_source_numbers)[:100],
         )
+
+
+def _retry_state(rcfg: RagRunConfig, state: PipelineState, documents: list[up.Document]) -> PipelineState:
+    """Hold replacement evidence apart from the current answer until it is adopted."""
+    retry = PipelineState(rcfg)
+    retry.query = state.query
+    retry.top_k = state.top_k
+    retry.result = up.UnifiedSearchResult(documents=documents, query=state.query)
+    return retry
+
+
+async def _replace_answer(rcfg: RagRunConfig, state: PipelineState, retry: PipelineState, added: int) -> None:
+    """Adopt a second answer from the retry's documents, but only once those are cited without errors."""
+    reply = await _second_answer(rcfg, state, retry.result.documents)
+    if reply is None:
+        return
+    retry.result.generated_answer = reply["answer"]
+    await post_retrieval.cite_selected_sources(rcfg, retry)
+    if retry.result.errors:
+        state.result.errors.extend(retry.result.errors)
+        return
+    state.result.citations = retry.result.citations
+    state.result.metadata.update(retry.result.metadata)
+    state.result.timings.update(retry.result.timings)
+    _adopt_second_answer(state, reply, retry.result.documents, added)
+
+
+async def _retry_numeric_strips(rcfg: RagRunConfig, state: PipelineState, additions: list[up.Document]) -> None:
+    """Publish replacement evidence only when the retry used a qualifying new source."""
+    candidates = {doc.id: doc for doc in state.numeric_strip_candidates}
+    for doc in additions:
+        candidates.setdefault(doc.id, doc)
+
+    retry = _retry_state(rcfg, state, list(candidates.values()))
+    await post_retrieval.select_knowledge_strips(rcfg, retry)
+    if not retry.result.metadata.get("knowledge_strips", {}).get("filtered_strips"):
+        state.result.errors.extend(retry.result.errors)
+        return
+    original_ids = {doc.id for doc in state.result.documents}
+    added = sum(doc.id not in original_ids for doc in retry.result.documents[:5])
+    if added:
+        await _replace_answer(rcfg, state, retry, added)
+
+
+async def _retry_numeric_documents(rcfg: RagRunConfig, state: PipelineState, additions: list[up.Document]) -> None:
+    """Answer again from the current documents merged with the additions."""
+    by_id: dict[str, up.Document] = {getattr(doc, "id", ""): doc for doc in (state.result.documents or [])}
+    for doc in additions:
+        current = by_id.get(getattr(doc, "id", ""))
+        if current is None or float(getattr(doc, "score", 0.0)) > float(getattr(current, "score", 0.0)):
+            by_id[getattr(doc, "id", "")] = doc
+    documents = sorted(by_id.values(), key=lambda doc: getattr(doc, "score", 0.0), reverse=True)[: max(state.top_k, 10)]
+    retry = _retry_state(rcfg, state, documents)
+    post_retrieval._explain_sources(rcfg, retry)
+    await _replace_answer(rcfg, state, retry, len(additions))
 
 
 async def run_numeric_fidelity(rcfg: RagRunConfig, state: "PipelineState") -> None:
@@ -263,56 +318,7 @@ async def run_numeric_fidelity(rcfg: RagRunConfig, state: "PipelineState") -> No
                                     if numeric_added and rcfg.self_correct.enable_knowledge_strips:
                                         await _retry_numeric_strips(rcfg, state, numeric_added)
                                     elif numeric_added:
-                                        # Merge with existing docs and optionally re-rerank in place
-                                        by_id_numeric: dict[str, up.Document] = {
-                                            getattr(d, "id", ""): d for d in (state.result.documents or [])
-                                        }
-                                        for d in numeric_added:
-                                            cur = by_id_numeric.get(getattr(d, "id", ""))
-                                            if cur is None or float(getattr(d, "score", 0.0)) > float(
-                                                getattr(cur, "score", 0.0)
-                                            ):
-                                                by_id_numeric[getattr(d, "id", "")] = d
-                                        state.result.documents = sorted(
-                                            by_id_numeric.values(),
-                                            key=lambda x: getattr(x, "score", 0.0),
-                                            reverse=True,
-                                        )[: max(state.top_k, 10)]
-                                        state.result.metadata.setdefault("numeric_fidelity", {})
-                                        state.result.metadata["numeric_fidelity"]["retry_docs_added"] = len(numeric_added)
-                                        # Attempt quick regeneration if generator is available
-                                        if up.AnswerGenerator:
-                                            try:
-                                                state.generator = up.AnswerGenerator(
-                                                    model=rcfg.generation.generation_model,
-                                                    provider=rcfg.generation.generation_provider,
-                                                    credential_runtime=rcfg.runtime.credential_runtime,
-                                                )
-                                                state.context = numbered_passages(state.result.documents[:5])
-                                                regen = await state.generator.generate(
-                                                    query=state.query,
-                                                    context=state.context,
-                                                    prompt_template=state.generation_prompt,
-                                                    max_tokens=rcfg.generation.max_generation_tokens,
-                                                )
-                                                if isinstance(regen, dict) and regen.get("answer"):
-                                                    state.result.generated_answer = regen.get("answer")
-                                                    state.citation_candidate_answer = state.result.generated_answer
-                                                    state.answer_declined = False
-                                                elif isinstance(regen, str):
-                                                    state.result.generated_answer = regen
-                                                    state.citation_candidate_answer = state.result.generated_answer
-                                                    state.answer_declined = False
-                                            except (
-                                                AttributeError,
-                                                ConnectionError,
-                                                OSError,
-                                                RuntimeError,
-                                                TypeError,
-                                                ValueError,
-                                                asyncio.TimeoutError,
-                                            ):
-                                                pass
+                                        await _retry_numeric_documents(rcfg, state, numeric_added)
                             except (
                                 AttributeError,
                                 ConnectionError,

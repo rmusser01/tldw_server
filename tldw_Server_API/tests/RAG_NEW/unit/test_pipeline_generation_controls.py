@@ -3,6 +3,8 @@ import types
 import pytest
 
 import tldw_Server_API.app.core.RAG.rag_service.unified_pipeline as up
+from tldw_Server_API.app.core.Chat.Chat_Deps import ChatProviderError
+from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
 from tldw_Server_API.app.core.RAG.rag_service.result_model import RAGResult
 from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
 
@@ -495,21 +497,37 @@ async def test_adaptive_rerun_keeps_strip_selection(
 
 _NUMERIC = "Aurora lights appeared 99 times."
 _PARTIAL_NUMERIC = "Clouds appeared 99 times."
+_CANNED = {"answer": "Canned 99.", "provider": "fallback"}
+_PROVIDER_DOWN = ChatProviderError("down", provider="provider-2")
+_LIMIT_REACHED = LLMQuotaExceededError(category="tokens", current=10, limit=10, message="limit reached", retry_after=60)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("enabled", "limit", "supplement", "retained", "empty_reply"),
+    ("enabled", "limit", "supplement", "retained", "failed_reply"),
     [
-        pytest.param(True, 2, _PARTIAL_NUMERIC, None, False, id="no-qualifying-supplement"),
-        pytest.param(True, 2, f"{_NUMERIC} {_WEATHER}", _NUMERIC, False, id="retained-supplement"),
-        pytest.param(True, 2, _NUMERIC, _NUMERIC, True, id="no-replacement-answer"),
-        pytest.param(True, 1, _NUMERIC, None, False, id="strip-limit"),
-        pytest.param(False, 2, _PARTIAL_NUMERIC, _PARTIAL_NUMERIC, False, id="disabled"),
+        pytest.param(True, 2, _PARTIAL_NUMERIC, None, None, id="no-qualifying-supplement"),
+        pytest.param(True, 2, f"{_NUMERIC} {_WEATHER}", _NUMERIC, None, id="retained-supplement"),
+        pytest.param(True, 2, _NUMERIC, _NUMERIC, {"answer": ""}, id="no-replacement-answer"),
+        pytest.param(True, 2, _NUMERIC, _NUMERIC, {"answer": " "}, id="blank-answer"),
+        pytest.param(True, 2, _NUMERIC, _NUMERIC, _CANNED, id="canned-answer"),
+        pytest.param(True, 2, _NUMERIC, _NUMERIC, _LIMIT_REACHED, id="limit-reached"),
+        pytest.param(True, 2, _NUMERIC, _NUMERIC, _PROVIDER_DOWN, id="provider-down"),
+        pytest.param(True, 1, _NUMERIC, None, None, id="strip-limit"),
+        pytest.param(False, 2, _PARTIAL_NUMERIC, _PARTIAL_NUMERIC, None, id="disabled"),
+        pytest.param(False, 2, _NUMERIC, _NUMERIC, {"answer": " "}, id="disabled-blank-answer"),
+        pytest.param(False, 2, _NUMERIC, _NUMERIC, _CANNED, id="disabled-canned-answer"),
+        pytest.param(False, 2, _NUMERIC, _NUMERIC, _LIMIT_REACHED, id="disabled-limit-reached"),
+        pytest.param(False, 2, _NUMERIC, _NUMERIC, _PROVIDER_DOWN, id="disabled-provider-down"),
     ],
 )
 async def test_numeric_retry_obeys_strip_selection(
-    monkeypatch: pytest.MonkeyPatch, enabled: bool, limit: int, supplement: str, retained: str | None, empty_reply: bool
+    monkeypatch: pytest.MonkeyPatch,
+    enabled: bool,
+    limit: int,
+    supplement: str,
+    retained: str | None,
+    failed_reply: dict[str, str] | Exception | None,
 ) -> None:
     """A targeted search for a missing number still has to qualify against the original query."""
     from unittest.mock import AsyncMock, Mock
@@ -525,7 +543,12 @@ async def test_numeric_retry_obeys_strip_selection(
 
     async def answer(*, context: str, **_kwargs: object) -> dict[str, str]:
         contexts.append(context)
-        return {"answer": "" if len(contexts) > 1 and empty_reply else _NUMERIC}
+        if len(contexts) > 1 and isinstance(failed_reply, Exception):
+            raise failed_reply
+        if len(contexts) > 1 and failed_reply:
+            return failed_reply
+        number = len(contexts)
+        return {"answer": f"{_NUMERIC} Answer {number}.", "provider": f"provider-{number}", "tokens_used": number}
 
     monkeypatch.setattr(up, "AnswerGenerator", Mock(return_value=Mock(generate=answer)))
     result = await up.unified_rag_pipeline(
@@ -550,15 +573,67 @@ async def test_numeric_retry_obeys_strip_selection(
     retrievers[1].retrieve.assert_awaited()
     first = _numbered(_AURORA)
     assert contexts == ([first, _numbered(_AURORA, retained)] if retained else [first])  # nosec B101 - pytest assertion
+    adopted = bool(retained) and not failed_reply
+    number = 2 if adopted else 1
+    assert result.generated_answer == f"{_NUMERIC} Answer {number}."  # nosec B101 - pytest assertion
+    assert result.metadata["provider"] == f"provider-{number}"  # nosec B101 - pytest assertion
+    assert result.metadata["tokens_used"] == number  # nosec B101 - pytest assertion
+    ids = [f"{name}_filtered" if enabled else name for name in ("first", "number")[:number]]
+    assert [doc["id"] for doc in result.documents] == ids  # nosec B101 - pytest assertion
+    assert [c["chunk_id"] for c in result.citations if c["type"] == "chunk"] == ids  # nosec B101 - pytest assertion
+    numeric = result.metadata["numeric_fidelity"]
+    assert ("99" in numeric["missing"]) is not adopted  # nosec B101 - pytest assertion
+    assert numeric.get("retry_docs_added", 0) == int(adopted)  # nosec B101 - pytest assertion
+    assert [d["id"] for d in result.metadata["why_these_sources"]["top_contexts"]] == ids  # nosec B101 - pytest assertion
     if enabled:
-        adopted = bool(retained) and not empty_reply
-        ids = ["first_filtered", "number_filtered"] if adopted else ["first_filtered"]
-        assert [doc["id"] for doc in result.documents] == ids  # nosec B101 - pytest assertion
         assert result.metadata["knowledge_strips"]["resulting_docs"] == len(ids)  # nosec B101 - pytest assertion
         assert result.metadata["knowledge_strips"]["filtered_strips"] == len(ids)  # nosec B101 - pytest assertion
-        numeric = result.metadata["numeric_fidelity"]
-        assert numeric["missing"] == ([] if adopted else ["99"])  # nosec B101 - pytest assertion
-        assert numeric.get("retry_docs_added", 0) == int(adopted)  # nosec B101 - pytest assertion
-        assert [c["chunk_id"] for c in result.citations if c["type"] == "chunk"] == ids  # nosec B101 - pytest assertion
-        assert [d["id"] for d in result.metadata["why_these_sources"]["top_contexts"]] == ids  # nosec B101 - pytest assertion
         assert result.metadata["source_status"]["media_db"]["count"] == len(ids)  # nosec B101 - pytest assertion
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [True, False], ids=["strips", "documents"])
+async def test_numeric_retry_keeps_first_answer_when_new_sources_cannot_be_cited(
+    monkeypatch: pytest.MonkeyPatch, enabled: bool
+) -> None:
+    """An answer whose sources cannot be cited must not replace one with working citations."""
+    from unittest.mock import AsyncMock, Mock
+
+    retrievers = [
+        Mock(retrievers={DataSource.MEDIA_DB: object()}, retrieve=AsyncMock(return_value=[document]))
+        for document in (Document("first", _AURORA, {}, score=1.0), Document("number", _NUMERIC, {}, score=0.8))
+    ]
+    monkeypatch.setattr(up, "MultiDatabaseRetriever", Mock(side_effect=retrievers))
+    answers = [{"answer": f"{_NUMERIC} Answer {number}.", "provider": f"provider-{number}"} for number in (1, 2)]
+    monkeypatch.setattr(up, "AnswerGenerator", Mock(return_value=Mock(generate=AsyncMock(side_effect=answers))))
+    cite = up.CitationGenerator.generate_citations
+
+    async def cite_one_document(self: object, documents: list[Document], *args: object, **kwargs: object) -> object:
+        if len(documents) > 1:
+            raise ValueError("cannot cite")
+        return await cite(self, documents, *args, **kwargs)
+
+    monkeypatch.setattr(up.CitationGenerator, "generate_citations", cite_one_document)
+    result = await up.unified_rag_pipeline(
+        query="aurora lights",
+        sources=["media_db"],
+        media_db_path="media.db",
+        search_mode="fts",
+        enable_cache=False,
+        enable_reranking=False,
+        enable_generation=True,
+        enable_citations=True,
+        enable_chunk_citations=True,
+        enable_knowledge_strips=enabled,
+        strip_size_tokens=5,
+        strip_min_relevance=0.9,
+        enable_numeric_fidelity=True,
+        numeric_fidelity_behavior="retry",
+    )
+
+    ids = ["first_filtered" if enabled else "first"]
+    assert result.generated_answer == f"{_NUMERIC} Answer 1."  # nosec B101 - pytest assertion
+    assert result.metadata["provider"] == "provider-1"  # nosec B101 - pytest assertion
+    assert [doc["id"] for doc in result.documents] == ids  # nosec B101 - pytest assertion
+    assert [c["chunk_id"] for c in result.citations if c["type"] == "chunk"] == ids  # nosec B101 - pytest assertion
+    assert result.errors == ["Citation generation failed: cannot cite"]  # nosec B101 - pytest assertion
