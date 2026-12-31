@@ -47,6 +47,18 @@ def _resolve_personalization_db(
     return open_companion_database(user_id)
 
 
+def resolve_collections_owner_user_id(user_id: str | int) -> str:
+    """Use canonical logical user_id on PostgreSQL; use numeric storage user_id on SQLite."""
+    from tldw_Server_API.app.core.config import load_comprehensive_config
+    from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+    from tldw_Server_API.app.core.DB_Management.content_backend import load_content_db_settings
+
+    normalized = str(user_id)
+    if load_content_db_settings(load_comprehensive_config()).backend_type == BackendType.POSTGRESQL:
+        return normalized
+    return resolve_existing_companion_storage_user_id(normalized)
+
+
 def _resolve_collections_db(
     user_id: str,
     collections_db: CollectionsDatabase | None,
@@ -54,7 +66,7 @@ def _resolve_collections_db(
     """Return the provided collections DB or open the default DB for the user."""
     if collections_db is not None:
         return collections_db
-    return CollectionsDatabase.for_user(user_id=resolve_existing_companion_storage_user_id(user_id))
+    return CollectionsDatabase.for_user(user_id=resolve_collections_owner_user_id(user_id))
 
 
 def _empty_counts() -> dict[str, int]:
@@ -86,18 +98,23 @@ def purge_companion_scope(
     elif normalized_scope == "reflections":
         reflection_ids = db.list_companion_reflection_activity_ids(normalized_user_id)
         if reflection_ids:
+            owns_cdb = collections_db is None
             cdb = _resolve_collections_db(normalized_user_id, collections_db)
-            for start in range(0, len(reflection_ids), _REFLECTION_CLEANUP_BATCH_SIZE):
-                batch = reflection_ids[start : start + _REFLECTION_CLEANUP_BATCH_SIZE]
-                # Delivery takes this same lock first. A failed batch retains its
-                # source IDs even if Collections has already committed the delete.
-                with db.transaction(immediate=True) as conn:
-                    notifications = cdb.delete_user_notifications_by_link(
-                        link_type="companion_reflection", link_ids=batch
-                    )
-                    reflections = db.delete_companion_reflection_activity_events(conn, normalized_user_id, batch)
-                deleted_counts["notifications"] += notifications
-                deleted_counts["reflections"] += reflections
+            try:
+                for start in range(0, len(reflection_ids), _REFLECTION_CLEANUP_BATCH_SIZE):
+                    batch = reflection_ids[start : start + _REFLECTION_CLEANUP_BATCH_SIZE]
+                    # Delivery takes this same lock first. A failed batch retains its
+                    # source IDs even if Collections has already committed the delete.
+                    with db.transaction(immediate=True) as conn:
+                        notifications = cdb.delete_user_notifications_by_link(
+                            link_type="companion_reflection", link_ids=batch
+                        )
+                        reflections = db.delete_companion_reflection_activity_events(conn, normalized_user_id, batch)
+                    deleted_counts["notifications"] += notifications
+                    deleted_counts["reflections"] += reflections
+            finally:
+                if owns_cdb:
+                    cdb.close()
     elif normalized_scope == "derived_goals":
         deleted_counts["derived_goals"] = db.delete_companion_goals_by_origin_kind(
             normalized_user_id,
@@ -152,21 +169,26 @@ def rebuild_companion_scope(
             collections_db=collections_db,
         )
         deleted_counts.update(purge_result["deleted_counts"])
+        owns_cdb = collections_db is None
         cdb = _resolve_collections_db(normalized_user_id, collections_db)
-        current_time = now or datetime.now(timezone.utc)
-        for cadence in ("daily", "weekly"):
-            result = run_companion_reflection_job(
-                user_id=normalized_user_id,
-                cadence=cadence,
-                now=current_time,
-                personalization_db=db,
-                collections_db=cdb,
-            )
-            if result.get("status") != "completed":
-                continue
-            rebuilt_counts["reflections"] += 1
-            if result.get("notification_id"):
-                rebuilt_counts["notifications"] += 1
+        try:
+            current_time = now or datetime.now(timezone.utc)
+            for cadence in ("daily", "weekly"):
+                result = run_companion_reflection_job(
+                    user_id=normalized_user_id,
+                    cadence=cadence,
+                    now=current_time,
+                    personalization_db=db,
+                    collections_db=cdb,
+                )
+                if result.get("status") != "completed":
+                    continue
+                rebuilt_counts["reflections"] += 1
+                if result.get("notification_id"):
+                    rebuilt_counts["notifications"] += 1
+        finally:
+            if owns_cdb:
+                cdb.close()
     elif normalized_scope == "derived_goals":
         # Derived goal regeneration is not implemented yet; keep existing goal rows intact.
         rebuilt_counts["derived_goals"] = 0
@@ -186,4 +208,5 @@ __all__ = [
     "COMPANION_LIFECYCLE_SCOPES",
     "purge_companion_scope",
     "rebuild_companion_scope",
+    "resolve_collections_owner_user_id",
 ]

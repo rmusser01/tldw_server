@@ -299,7 +299,7 @@ async def test_admin_kanban_fts_maintenance_cleanup_on_failure(monkeypatch, deni
             principal=SimpleNamespace(user_id=1),
         )
 
-    assert exc_info.value.status_code == 500
+    assert exc_info.value.status_code == (403 if denied else 500)
     assert calls == (["scope"] if denied else ["scope", "open", "rebuild", "close"])
 
 

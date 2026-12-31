@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
+
+from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
 
 
 @dataclass(frozen=True)
@@ -23,7 +25,8 @@ class RoutingCandidate:
 
 
 def _normalize_provider(provider: Any) -> str:
-    return str(provider or "").strip().lower()
+    canonical: str = canonical_provider_name(str(provider or ""))
+    return canonical
 
 
 def _normalize_model(model: Any) -> str:
@@ -94,7 +97,8 @@ def _candidate_from_mapping(record: Mapping[str, Any]) -> RoutingCandidate:
 
 def normalize_candidate(record: RoutingCandidate | Mapping[str, Any]) -> RoutingCandidate:
     if isinstance(record, RoutingCandidate):
-        return record
+        canonical = _normalize_provider(record.provider)
+        return record if canonical == record.provider else replace(record, provider=canonical)
     return _candidate_from_mapping(record)
 
 
@@ -181,12 +185,12 @@ def choose_ranked_candidate(
         "lowest_latency": "latency_rank",
     }.get(objective, "quality_rank")
 
-    provider_order = provider_order or {}
+    priorities = {_normalize_provider(key): models for key, models in (provider_order or {}).items()}
 
     positions: dict[tuple[str, str], int] = {}
     missing_positions: dict[str, int] = {}
     for provider in {candidate.provider for candidate in normalized}:
-        models = provider_order.get(provider) or []
+        models = priorities.get(provider) or []
         missing_positions[provider] = len(models) if models else 10_000
         for index, model in enumerate(models):
             # Match list.index for duplicates, including the original gaps in rank.

@@ -586,6 +586,10 @@ class _EagerStreamProvider(_FakeProvider):
             yield line
 
 
+async def _admit_daily_call(user_id: int, **_kwargs: Any) -> None:
+    """Admit without storage. A real one caches this user's (unset) limits, which ends the checks counted here."""
+
+
 @pytest.fixture
 def refused(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     """Quotas on and user 7 over a limit; returns the users the decision ran for."""
@@ -604,6 +608,7 @@ def refused(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     monkeypatch.setenv("USAGE_QUOTAS_ENABLED", "1")
     quota_resolver.invalidate_all()
     monkeypatch.setattr(llm_quota_gate, "llm_quota_refusal", _decide)
+    monkeypatch.setattr(llm_quota_gate, "consume_daily_llm_call", _admit_daily_call)
     _EagerStreamProvider.sent = []
     return seen
 

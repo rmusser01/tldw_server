@@ -195,6 +195,10 @@ async function open() {
   fireEvent.click(
     await screen.findByRole("button", { name: "Generate board" }),
   );
+  // Let React finish loading the lazy dialog before the timed role lookup.
+  await act(async () => {
+    await vi.dynamicImportSettled();
+  });
   // AntD gives its selector and dialog the same test-mode ID; check the dialog and title together.
   const dialog = await screen.findByRole("dialog");
   await waitFor(() => expect(dialog).toBeVisible());
@@ -211,13 +215,11 @@ async function generate(dialog: HTMLElement) {
   fireEvent.click(
     within(dialog).getByRole("button", { name: "Generate draft" }),
   );
-  await waitFor(() =>
-    expect(
-      within(dialog).getByRole("button", {
-        name: "Generate draft",
-      }),
-    ).toBeEnabled(),
-  );
+  // Stop replaces Generate draft while the request is in flight, even on retry.
+  await within(dialog).findByText("Generate draft");
+  expect(
+    within(dialog).getByRole("button", { name: "Generate draft" }),
+  ).toBeEnabled();
   return await within(dialog).findByRole("region", {
     name: "Generated board preview",
   });

@@ -160,6 +160,12 @@ tldw-evals benchmark list
 tldw-evals benchmark run simple_bench --limit 10
 ```
 
+For scripts, use `tldw-evals health check --format json` or
+`tldw-evals benchmark list --output-format json`. Read the result as one JSON
+document from stdout and keep stderr separate for progress and diagnostics.
+Check the exit status too. An unhealthy report or an unscored evaluation can
+return a JSON result with a nonzero exit status.
+
 ## 📋 Features
 
 ### Core Capabilities

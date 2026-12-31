@@ -9,16 +9,15 @@ from collections import Counter
 from datetime import datetime, timezone
 from typing import Any
 
-from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import resolve_user_id_value
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB
+from tldw_Server_API.app.core.Jobs.worker_owner import resolve_worker_owner
 from tldw_Server_API.app.core.Personalization.companion_lifecycle import rebuild_companion_scope
 from tldw_Server_API.app.core.Personalization.companion_proactive import (
     classify_companion_reflection_delivery,
 )
 from tldw_Server_API.app.core.Personalization.companion_user_ids import (
     open_companion_database,
-    resolve_existing_companion_storage_user_id,
 )
 
 COMPANION_REFLECTION_DOMAIN = "companion"
@@ -46,14 +45,7 @@ def _parse_payload(payload: Any) -> dict[str, Any]:
 
 
 def _resolve_user_id(job: dict[str, Any], payload: dict[str, Any]) -> str:
-    owner = job.get("owner_user_id") or payload.get("user_id")
-    if owner is None or str(owner).strip() == "":
-    # Fail rather than silently substituting user 1. resolve_user_id_value
-    # still falls back to the fixed id in single-user mode, where that is
-    # correct; in multi-user mode a job with no owner raises instead of
-    # opening another account's database.
-        return str(resolve_user_id_value(None, allow_none=False))
-    return str(owner)
+    return resolve_worker_owner(job, payload, numeric=False)
 
 
 def _coerce_now(value: datetime | None) -> datetime:
@@ -458,9 +450,7 @@ def run_companion_reflection_job(
     if normalized_cadence is None:
         return {"status": "skipped", "reason": "invalid_cadence"}
     current_time = _coerce_now(_parse_iso_datetime(scheduled_for) or now)
-    storage_user_id = resolve_existing_companion_storage_user_id(normalized_user_id)
     db = personalization_db or open_companion_database(normalized_user_id)
-    cdb = collections_db or CollectionsDatabase.for_user(user_id=storage_user_id)
     profile = db.get_or_create_profile(normalized_user_id)
 
     enabled, reason = companion_reflection_enabled_for_profile(profile, normalized_cadence)
@@ -482,28 +472,56 @@ def run_companion_reflection_job(
     if reflection_id is None:
         return {"status": "skipped", "reason": "no_activity"}
 
-    # The insert commits first so a failed notification can retry. Serialize
-    # only the final slot check and delivery with reflection purge.
-    with db.transaction(immediate=True) as conn:
-        stored = db.get_companion_reflection_metadata(conn, normalized_user_id, reflection_id)
-        if stored is None:
-            return {"status": "skipped", "reason": "reflection_unavailable"}
-        # Legacy slots predate suppression and were delivered by default.
-        decision = str(stored.get("delivery_decision") or "").strip().lower() or "delivered"
-        notification = None
-        if decision != "suppressed":
-            notification = cdb.create_user_notification(
-                kind="companion_reflection",
-                title=str(stored.get("title") or "Reflection"),
-                message=str(stored.get("summary") or ""),
-                severity="info",
-                source_job_id=None if job_id is None else str(job_id),
-                source_domain=COMPANION_REFLECTION_DOMAIN,
-                source_job_type=COMPANION_REFLECTION_JOB_TYPE,
-                link_type="companion_reflection",
-                link_id=reflection_id,
-                dedupe_key=f"companion_reflection:{normalized_cadence}:{slot_key}",
-            )
+    # Read slot metadata outside a write lock first so missing or suppressed
+    # retries never acquire BEGIN IMMEDIATE or touch Collections.
+    read_conn = db._connect()
+    try:
+        initial_stored = db.get_companion_reflection_metadata(read_conn, normalized_user_id, reflection_id)
+    finally:
+        read_conn.close()
+    if initial_stored is None:
+        return {"status": "skipped", "reason": "reflection_unavailable"}
+    # Legacy slots predate suppression and were delivered by default.
+    initial_decision = str(initial_stored.get("delivery_decision") or "").strip().lower() or "delivered"
+    if initial_decision == "suppressed":
+        return {
+            "status": "completed",
+            "reflection_id": reflection_id,
+            "notification_id": None,
+            "delivery_decision": initial_decision,
+        }
+
+    # Defer Collections DB resolution until after early skips/suppression, and
+    # close an owned Collections backend once delivery finishes.
+    from tldw_Server_API.app.core.Personalization.companion_lifecycle import resolve_collections_owner_user_id
+
+    owns_cdb = collections_db is None
+    cdb = collections_db or CollectionsDatabase.for_user(user_id=resolve_collections_owner_user_id(normalized_user_id))
+    try:
+        # The insert commits first so a failed notification can retry. Serialize
+        # only the final slot check and delivery with reflection purge.
+        with db.transaction(immediate=True) as conn:
+            stored = db.get_companion_reflection_metadata(conn, normalized_user_id, reflection_id)
+            if stored is None:
+                return {"status": "skipped", "reason": "reflection_unavailable"}
+            decision = str(stored.get("delivery_decision") or "").strip().lower() or "delivered"
+            notification = None
+            if decision != "suppressed":
+                notification = cdb.create_user_notification(
+                    kind="companion_reflection",
+                    title=str(stored.get("title") or "Reflection"),
+                    message=str(stored.get("summary") or ""),
+                    severity="info",
+                    source_job_id=None if job_id is None else str(job_id),
+                    source_domain=COMPANION_REFLECTION_DOMAIN,
+                    source_job_type=COMPANION_REFLECTION_JOB_TYPE,
+                    link_type="companion_reflection",
+                    link_id=reflection_id,
+                    dedupe_key=f"companion_reflection:{reflection_id}",
+                )
+    finally:
+        if owns_cdb:
+            cdb.close()
     return {
         "status": "completed",
         "reflection_id": reflection_id,

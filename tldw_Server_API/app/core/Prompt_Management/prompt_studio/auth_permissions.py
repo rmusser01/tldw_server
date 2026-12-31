@@ -511,16 +511,24 @@ class PermissionManager:
         if not user_role:
             return False
 
-        # Check role-based permissions
-        role_perms = ROLE_PERMISSIONS.get(Role(user_role), set())
-        if permission in role_perms:
-            return True
-
-        # Check resource-specific permissions
-        if resource_type == "project" and resource_id:
+        if resource_type == "project":
+            if resource_id is None:
+                return False
             return self._check_project_permission(user_id, resource_id, permission)
 
-        return False
+        return permission in ROLE_PERMISSIONS.get(Role(user_role), set())
+
+    @staticmethod
+    def _require_project_manager(cursor: Any, project_id: int, actor_id: int) -> None:
+        """Check the acting legacy account and live project in the write transaction."""
+        cursor.execute("""
+            SELECT 1 FROM prompt_studio_projects p
+            JOIN prompt_studio_users u ON u.id = ? AND u.is_active = 1
+            WHERE p.id = ? AND p.deleted = 0
+              AND (p.user_id = ? OR u.role IN ('admin', 'owner'))
+        """, (actor_id, project_id, str(actor_id)))
+        if cursor.fetchone() is None:
+            raise PermissionError("Project management access required")
 
     def grant_project_access(self, project_id: int, user_id: int,
                            role: Role, granted_by: int):
@@ -535,6 +543,8 @@ class PermissionManager:
         """
         with self.db.transaction() as conn:
             cursor = conn.cursor()
+
+            self._require_project_manager(cursor, project_id, granted_by)
 
             # Get role permissions
             permissions = list(ROLE_PERMISSIONS.get(role, set()))
@@ -586,6 +596,7 @@ class PermissionManager:
         with self.db.transaction() as conn:
             cursor = conn.cursor()
 
+            self._require_project_manager(cursor, project_id, revoked_by)
             cursor.execute("""
                 DELETE FROM prompt_studio_project_permissions
                 WHERE project_id = ? AND user_id = ?
@@ -602,6 +613,8 @@ class PermissionManager:
 
     def get_user_projects(self, user_id: int) -> list[dict[str, Any]]:
         """Get projects user has access to."""
+        if not self._get_user_role(user_id):
+            return []
         with self.db.transaction() as conn:
             cursor = conn.cursor()
 
@@ -609,8 +622,8 @@ class PermissionManager:
             cursor.execute("""
                 SELECT p.*, 'owner' as role
                 FROM prompt_studio_projects p
-                WHERE p.created_by = ? AND p.deleted = 0
-            """, (user_id,))
+                WHERE p.user_id = ? AND p.deleted = 0
+            """, (str(user_id),))
 
             projects = []
             for row in cursor.fetchall():
@@ -660,7 +673,7 @@ class PermissionManager:
             cursor = conn.cursor()
 
             cursor.execute(
-                "SELECT role FROM prompt_studio_users WHERE id = ?",
+                "SELECT role FROM prompt_studio_users WHERE id = ? AND is_active = 1",
                 (user_id,)
             )
 
@@ -675,13 +688,16 @@ class PermissionManager:
 
             # Check if user owns the project
             cursor.execute("""
-                SELECT created_by FROM prompt_studio_projects
-                WHERE id = ? AND deleted = 0
-            """, (project_id,))
+                SELECT p.user_id, u.role FROM prompt_studio_projects p
+                JOIN prompt_studio_users u ON u.id = ? AND u.is_active = 1
+                WHERE p.id = ? AND p.deleted = 0
+            """, (user_id, project_id))
 
             row = cursor.fetchone()
-            if row and row[0] == user_id:
-                return True  # Owner has all permissions
+            if not row or permission.value.startswith("admin."):
+                return False
+            if row[0] == str(user_id) or row[1] in ("admin", "owner"):
+                return True
 
             # Check granted permissions
             cursor.execute("""
@@ -699,7 +715,7 @@ class PermissionManager:
                         granted_permissions = json.loads(raw_permissions) if raw_permissions else []
                     except (json.JSONDecodeError, TypeError):
                         granted_permissions = []
-                return permission.value in granted_permissions
+                return isinstance(granted_permissions, list) and permission.value in granted_permissions
 
             return False
 
