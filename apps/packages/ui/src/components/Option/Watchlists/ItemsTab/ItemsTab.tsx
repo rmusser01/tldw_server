@@ -2818,7 +2818,6 @@ export const ItemsTab: React.FC = () => {
     }
   }, [invalidateWatchlists, legacyViewPresets, selectedWatchlistId, t])
 
-  const readerPaneRef = useRef<HTMLElement | null>(null)
   const scrollRowIntoView = useCallback((itemId: number, syncFocus = false) => {
     // Wait for the row to render as selected before measuring it.
     requestAnimationFrame(() => {
@@ -3813,7 +3812,6 @@ export const ItemsTab: React.FC = () => {
           </section>
 
           <section
-            ref={readerPaneRef}
             className="hidden min-h-0 min-w-0 scroll-mt-4 p-5 lg:block lg:overflow-y-auto"
             aria-label={t("watchlists:items.readerRegionAria", "Update reader")}
             data-testid="watchlists-items-reader-pane"

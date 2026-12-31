@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react"
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { Button, Empty, Tooltip } from "antd"
 import {
   AlertTriangle,
@@ -108,6 +108,14 @@ export const ItemsReaderPane: React.FC<ItemsReaderPaneProps> = ({
       return nextOpen ? articleItem.id : null
     })
   }
+  const articleRef = useRef<HTMLElement | null>(null)
+  // The parent (desktop pane or drawer body) scrolls and outlives each item, so
+  // a new item would otherwise open at the previous item's scroll position.
+  useLayoutEffect(() => {
+    const scroller = articleRef.current?.parentElement
+    if (scroller) scroller.scrollTop = 0
+  }, [articleItem.id])
+
   const moreActionsContainerRef = useRef<HTMLDivElement | null>(null)
   const moreActionsMenuRef = useRef<HTMLDivElement | null>(null)
   const moreActionsTriggerRef = useRef<HTMLButtonElement | null>(null)
@@ -165,6 +173,7 @@ export const ItemsReaderPane: React.FC<ItemsReaderPaneProps> = ({
 
   return (
   <article
+    ref={articleRef}
     className="mx-auto max-w-[68ch] space-y-5"
     data-testid="watchlists-item-reader"
   >

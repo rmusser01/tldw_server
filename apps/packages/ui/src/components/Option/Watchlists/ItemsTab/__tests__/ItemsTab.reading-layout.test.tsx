@@ -297,6 +297,44 @@ describe("ItemsTab reading layout", () => {
     expect(scrolled).not.toContain(screen.getByTestId("watchlists-items-reader-pane"))
   })
 
+  const openUpdate = async (id: number, title: string) => {
+    fireEvent.click(within(await screen.findByTestId(`watchlists-item-row-${id}`)).getByRole("button", { name: `Open update: ${title}` }))
+    await screen.findByRole("heading", { name: title, level: 2 })
+  }
+
+  it("starts at the top when another update is opened beside the list", async () => {
+    render(<ItemsTab />)
+    await openUpdate(102, "NPR title")
+    const pane = screen.getByTestId("watchlists-items-reader-pane")
+    pane.scrollTop = 800
+
+    await openUpdate(103, "Guardian title")
+    expect(pane.scrollTop).toBe(0)
+  })
+
+  it("starts at the top when moving to the next update in the narrow-screen drawer", async () => {
+    setNarrow(true)
+    render(<ItemsTab />)
+    await openUpdate(102, "NPR title")
+    const drawerBody = screen.getByTestId("watchlists-item-reader").closest<HTMLElement>(".ant-drawer-body")!
+    drawerBody.scrollTop = 800
+
+    fireEvent.click(screen.getByTestId("watchlists-items-mobile-reader-next"))
+    await screen.findByRole("heading", { name: "Guardian title", level: 2 })
+    expect(drawerBody.scrollTop).toBe(0)
+  })
+
+  it("keeps the reading position when the open update is marked read", async () => {
+    render(<ItemsTab />)
+    await openUpdate(101, "BBC title")
+    const pane = screen.getByTestId("watchlists-items-reader-pane")
+    pane.scrollTop = 800
+
+    fireEvent.click(within(pane).getByRole("button", { name: "Mark as read" }))
+    await within(pane).findByRole("button", { name: "Mark as unread" })
+    expect(pane.scrollTop).toBe(800)
+  })
+
   it("remembers how many description rows the reader wants to see", async () => {
     const user = userEvent.setup()
     const view = render(<ItemsTab />)
