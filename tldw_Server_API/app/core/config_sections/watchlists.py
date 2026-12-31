@@ -36,8 +36,31 @@ def get_watchlists_forum_default_top_n(env: Mapping[str, str] | None = None) -> 
     return 20 if parsed <= 0 else min(parsed, 200)
 
 
+def _parse_positive_int(key: str, default: int, env: Mapping[str, str] | None = None) -> int:
+    raw = resolve((key,), env=env, blank_env=True).value
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        parsed = int(str(raw).strip())
+    except ValueError:
+        return default
+    return parsed if parsed > 0 else default
+
+
+def get_websub_push_max_bytes(env: Mapping[str, str] | None = None) -> int:
+    """Return positive byte ceiling for incoming WebSub push payloads (default 4 MiB)."""
+    return _parse_positive_int("WEBSUB_PUSH_MAX_BYTES", 4 * 1024 * 1024, env=env)
+
+
+def get_websub_push_max_items(env: Mapping[str, str] | None = None) -> int:
+    """Return positive entry ceiling for incoming WebSub push payloads (default 1000)."""
+    return _parse_positive_int("WEBSUB_PUSH_MAX_ITEMS", 1000, env=env)
+
+
 __all__ = [
     "get_watchlists_forum_default_top_n",
     "get_watchlists_forums_enabled",
     "get_watchlists_starter_lists_file",
+    "get_websub_push_max_bytes",
+    "get_websub_push_max_items",
 ]
