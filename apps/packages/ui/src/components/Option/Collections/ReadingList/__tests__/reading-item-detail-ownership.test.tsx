@@ -351,7 +351,7 @@ describe("Reading detail drawer selection ownership", { timeout: 15000 }, () => 
     fireEvent.click(favorite as HTMLButtonElement)
     fireEvent.mouseDown(screen.getByRole("combobox"))
     fireEvent.click(
-      await screen.findByText("Read", { selector: ".ant-select-item-option-content" })
+      await screen.findByText("Reading", { selector: ".ant-select-item-option-content" })
     )
     fireEvent.click(screen.getByRole("button", { name: "Add tag..." }))
     const tag = screen.getByPlaceholderText("Add tag...")
@@ -359,7 +359,7 @@ describe("Reading detail drawer selection ownership", { timeout: 15000 }, () => 
     fireEvent.keyDown(tag, { key: "Enter" })
     expect(api.updateReadingItem.mock.calls).toEqual([
       ["A", { favorite: true }],
-      ["A", { status: "read" }],
+      ["A", { status: "reading" }],
       ["A", { tags: ["task"] }]
     ])
     select("B")
@@ -367,7 +367,7 @@ describe("Reading detail drawer selection ownership", { timeout: 15000 }, () => 
     await act(async () => updating.resolve({}))
     expect(useCollectionsStore.getState().items[0]).toMatchObject({
       favorite: true,
-      status: "read",
+      status: "reading",
       tags: ["task"]
     })
     expect(useCollectionsStore.getState().currentItem).toMatchObject(article("B"))

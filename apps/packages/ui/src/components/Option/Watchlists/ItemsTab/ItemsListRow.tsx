@@ -3,6 +3,7 @@ import { Button, Checkbox } from "antd"
 import { CheckCircle2, ChevronDown, ChevronUp } from "lucide-react"
 import type { TFunction } from "i18next"
 import { Badge, type BadgeVariant } from "@/components/ui/primitives"
+import { canUseReader } from "../shared/ReaderActions"
 import type {
   ScrapedItem,
   ScrapedItemAlertSummary,
@@ -58,9 +59,19 @@ const ItemsListRowInner: React.FC<ItemsListRowProps> = ({
 }) => {
   const rowTitle = item.title || t("watchlists:items.untitled", "Untitled item")
   const noSummary = t("watchlists:items.noSummary", "No summary available")
-  const reviewStateLabel = item.reviewed
-    ? t("watchlists:items.rowStatusReviewed", "Reviewed")
+  const available = canUseReader(item)
+  const readStateLabel = item.is_read
+    ? t("watchlists:reader.readState", "Read")
     : t("watchlists:items.rowStatusUnread", "Unread")
+  const reviewStateLabel = item.reviewed
+    ? t("watchlists:reader.reviewedState", "Reviewed")
+    : t("watchlists:reader.needsReview", "Needs review")
+  const attribution = item.automatic_filings?.map((row) =>
+    t("watchlists:filing.attribution", "Automatically filed · {{folder}}", { folder: row.folder_name })
+  ).join(", ")
+  const stateLabel = available
+    ? [readStateLabel, reviewStateLabel, attribution].filter(Boolean).join(", ")
+    : t("watchlists:reader.unavailableState", "Reading unavailable")
   const rowAriaLabel = t(
     "watchlists:accessibilityHardening.item.open",
     "Open update: {{title}}",
@@ -71,14 +82,12 @@ const ItemsListRowInner: React.FC<ItemsListRowProps> = ({
     "{{state}}. Source: {{source}}.",
     {
       source: sourceLabel,
-      state: reviewStateLabel
+      state: stateLabel
     }
   )
   const rowDescriptionId = `watchlists-item-row-description-${item.id}`
   const alertSummary: ScrapedItemAlertSummary | null | undefined = item.alert_summary
-  const storyUnreadCount = storyMembers
-    ? storyMembers.filter((member) => !member.reviewed).length
-    : 0
+  const storyReadable = storyMembers?.some(canUseReader)
 
   return (
     <>
@@ -110,7 +119,7 @@ const ItemsListRowInner: React.FC<ItemsListRowProps> = ({
               })}
             </Badge>
           </button>
-          {storyUnreadCount > 0 && (
+          {storyReadable && (
             <Button
               size="small"
               type="link"
@@ -156,7 +165,7 @@ const ItemsListRowInner: React.FC<ItemsListRowProps> = ({
             onClick={() => onOpenItem(item.id)}
           >
             <div className="mt-1.5 shrink-0" aria-hidden="true">
-              {item.reviewed ? (
+              {!available ? null : item.is_read ? (
                 <CheckCircle2 className="h-3.5 w-3.5 text-text-subtle/70" />
               ) : (
                 <span className="block h-2.5 w-2.5 rounded-full bg-primary" />
@@ -184,7 +193,7 @@ const ItemsListRowInner: React.FC<ItemsListRowProps> = ({
               <div className="flex items-start justify-between gap-2">
                 <h3
                   className={`line-clamp-2 text-base ${
-                    item.reviewed
+                    !available || item.is_read
                       ? "font-normal text-text-muted"
                       : "font-semibold text-text"
                   }`}
@@ -193,10 +202,10 @@ const ItemsListRowInner: React.FC<ItemsListRowProps> = ({
                 </h3>
                 <div className="flex shrink-0 flex-col items-end gap-1">
                   <span
-                    className="sr-only"
+                    className="text-xs font-medium text-text-muted"
                     data-testid={`watchlists-item-row-review-state-${item.id}`}
                   >
-                    {reviewStateLabel}
+                    {available ? `${readStateLabel} · ${reviewStateLabel}` : stateLabel}
                   </span>
                   <span className="text-xs font-medium text-text-subtle">
                     {timestampLabel}
@@ -209,6 +218,7 @@ const ItemsListRowInner: React.FC<ItemsListRowProps> = ({
               >
                 {description || noSummary}
               </p>
+              {attribution && <p className="text-xs text-text-muted">{attribution}</p>}
               {alertSummaryLabel && (
                 <div
                   className="flex flex-wrap items-center gap-1.5 text-xs text-text-subtle"

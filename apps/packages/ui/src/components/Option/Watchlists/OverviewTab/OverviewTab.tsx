@@ -233,6 +233,7 @@ export const OverviewTab: React.FC = () => {
   const pipelineSourceBindingRef = useRef<PipelineWizardSourceBinding | null>(null)
 
   const setActiveTab = useWatchlistsStore((s) => s.setActiveTab)
+  const setReaderContext = useWatchlistsStore((s) => s.setReaderContext)
   const setRunsStatusFilter = useWatchlistsStore((s) => s.setRunsStatusFilter)
   const openRunDetail = useWatchlistsStore((s) => s.openRunDetail)
   const openJobForm = useWatchlistsStore((s) => s.openJobForm)
@@ -357,8 +358,9 @@ export const OverviewTab: React.FC = () => {
   }, [openRunDetail, setActiveTab])
 
   const handleOpenItems = useCallback(() => {
+    if (data?.items.reviewRequired) setReaderContext({ kind: "source" })
     setActiveTab("items")
-  }, [setActiveTab])
+  }, [data?.items.reviewRequired, setActiveTab, setReaderContext])
 
   const handleOpenJobs = useCallback(() => {
     setActiveTab("jobs")
@@ -922,7 +924,7 @@ export const OverviewTab: React.FC = () => {
   const problemRuns = data?.runs.recentProblemRuns?.length
     ? data.runs.recentProblemRuns
     : data?.runs.recentFailed ?? []
-  const isNewWatchlist = Boolean(data) &&
+  const isNewWatchlist = Boolean(data) && !data?.items.reviewRequired &&
     data!.sources.total + data!.jobs.total + data!.outputs.total + data!.items.unread === 0
   const overdueRun = data?.jobs.nextRunAt && isOverdue(data.jobs.nextRunAt) ? data.jobs.nextRunAt : null
   const needsAttention = Boolean(
@@ -1248,7 +1250,7 @@ export const OverviewTab: React.FC = () => {
                 </ul>
               )}
             </section>
-          ) : (
+          ) : data.items.reviewRequired ? null : (
             <p
               className="m-0 flex items-center gap-2 text-sm text-text-muted"
               role="status"
@@ -1266,9 +1268,11 @@ export const OverviewTab: React.FC = () => {
               icon={<Newspaper className="h-4 w-4" aria-hidden />}
               label={t("watchlists:overview.cards.items.title", "Unread Updates")}
               value={
-                data.items.unread === 0
-                  ? t("watchlists:overview.stats.allCaughtUp", "All caught up")
-                  : t("watchlists:overview.stats.unread", "{{count}} unread", { count: data.items.unread })
+                data.items.reviewRequired
+                  ? t("watchlists:overview.stats.reviewHistory", "Review historical Updates")
+                  : data.items.unread === 0
+                    ? t("watchlists:overview.stats.allCaughtUp", "All caught up")
+                    : t("watchlists:overview.stats.unread", "{{count}} unread", { count: data.items.unread })
               }
               onClick={handleOpenItems}
             />

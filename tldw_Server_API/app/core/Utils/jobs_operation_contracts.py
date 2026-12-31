@@ -1400,6 +1400,8 @@ class AcquireJobCommand:
     single_update: bool = False
     job_types: tuple[str, ...] | None = None
     excluded_owner_ids: tuple[str, ...] = ()
+    owner_limit: int | None = None
+    owner_after: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -1411,6 +1413,8 @@ class AcquireJobCommand:
             raise ValueError("tie_break must be fifo, lifo, or None")
         if self.lease_seconds < 1:
             raise ValueError("lease_seconds must be positive")
+        if self.owner_limit is not None and (type(self.owner_limit) is not int or self.owner_limit < 1):
+            raise ValueError("invalid_owner_limit")
 
 
 @dataclass(frozen=True)

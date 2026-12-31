@@ -294,6 +294,8 @@ class WorkerConfig:
     completion_callback_max_detached_tasks: int = 32
     bind_completion_token: bool = False
     guard_reject_delay_seconds: int = 0
+    # Preserve thread-affinity for existing synchronous workers.
+    offload_db_calls: bool = False
 
 
 class WorkerSDK:
@@ -475,8 +477,50 @@ class WorkerSDK:
     def stop(self) -> None:
         self._stop.set()
 
+    async def _db_call(self, operation: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        """Optionally move synchronous Jobs calls off the handler's event loop."""
+        if self.cfg.offload_db_calls:
+            return await asyncio.to_thread(operation, *args, **kwargs)
+        return operation(*args, **kwargs)
+
+    async def _acquire(self, **kwargs: Any) -> dict[str, Any] | None:
+        """Return any late lease to Jobs when shutdown wins the race with the database."""
+        if not self.cfg.offload_db_calls:
+            return self.jm.acquire_next_job(**kwargs)
+
+        # Cancelling to_thread cannot stop the transaction. Retain its result until
+        # we can either transfer the lease to the handler or release it here.
+        pending = asyncio.create_task(asyncio.to_thread(self.jm.acquire_next_job, **kwargs))
+        cancelled = None
+        try:
+            while not pending.done():
+                try:
+                    await asyncio.shield(pending)
+                except asyncio.CancelledError as exc:
+                    cancelled = exc
+            job = pending.result()
+            if not cancelled and not self._stop.is_set():
+                return job
+            if job:
+                await self._db_call(
+                    self.jm.release_job,
+                    int(job["id"]),
+                    worker_id=self.cfg.worker_id,
+                    lease_id=str(job["lease_id"]),
+                    reason="interrupted",
+                    enforce=True,
+                )
+            return None
+        finally:
+            if cancelled is not None:
+                raise cancelled
+
     async def _auto_renew(self, job: dict[str, Any], progress_cb: Callable[[], dict[str, Any]] | None = None) -> None:
         lease = int(max(1, self.cfg.lease_seconds))
+        if self.cfg.offload_db_calls:
+            from tldw_Server_API.app.core.config_sections.jobs import jobs_lease_max_seconds
+
+            lease = max(1, min(lease, jobs_lease_max_seconds()))
         jitter = max(0, int(self.cfg.renew_jitter_seconds))
         threshold = max(1, int(self.cfg.renew_threshold_seconds))
         job_id = int(job.get('id'))
@@ -485,7 +529,12 @@ class WorkerSDK:
         while True:
             # Sleep for lease - threshold, plus small jitter
             sleep_for = max(1, lease - threshold) + (secrets.randbelow(jitter + 1) if jitter else 0)
-            await self._sleep(float(sleep_for))
+            if self.cfg.offload_db_calls:
+                await self._sleep_chunked(min(sleep_for, lease * 0.8))
+                if self._stop.is_set():
+                    return
+            else:
+                await self._sleep(float(sleep_for))
             kwargs = {"job_id": job_id, "seconds": lease, "worker_id": self.cfg.worker_id, "lease_id": lease_id}
             if progress_cb:
                 try:
@@ -497,7 +546,7 @@ class WorkerSDK:
                 except _WORKER_SDK_NONCRITICAL_EXCEPTIONS:
                     pass
             try:
-                ok = self.jm.renew_job_lease(**kwargs)
+                ok = await self._db_call(self.jm.renew_job_lease, **kwargs)
                 if not ok:
                     logger.debug(f"Auto-renew failed for job {job_id}; stopping renew loop")
                     return
@@ -798,7 +847,7 @@ class WorkerSDK:
             finally:
                 await self._stop_prepared_renewal(renew_task, renewal_stop)
 
-    def _claim_serial_job(
+    async def _claim_serial_job(
         self,
         queues: deque[str],
         owner_user_id: str | None,
@@ -810,7 +859,7 @@ class WorkerSDK:
         for _ in range(len(queues)):
             queue = queues[0]
             queues.rotate(-1)
-            job = self.jm.acquire_next_job(
+            job = await self._acquire(
                 domain=self.cfg.domain,
                 queue=queue,
                 lease_seconds=self.cfg.lease_seconds,
@@ -861,7 +910,7 @@ class WorkerSDK:
         enforce = self.jm.should_enforce_leases()
         while not self._stop.is_set():
             try:
-                job = self._claim_serial_job(queues, owner_user_id, job_type, job_types)
+                job = await self._claim_serial_job(queues, owner_user_id, job_type, job_types)
             except _WORKER_SDK_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Acquire error: {e}")
                 job = None
@@ -892,7 +941,8 @@ class WorkerSDK:
                 backoff_s = int(getattr(exc, "backoff_seconds", self.cfg.retry_backoff_seconds))
                 error_code = str(getattr(exc, "failure_code", "worker_exception") or "worker_exception")
                 try:
-                    finalized = self.jm.fail_job(
+                    finalized = await self._db_call(
+                        self.jm.fail_job,
                         job_id,
                         expected_uuid=str(job_row.get("uuid") or ""),
                         error=str(exc),
@@ -921,7 +971,8 @@ class WorkerSDK:
                 if on_failed is None:
                     return
                 try:
-                    stored = self.jm.get_job_or_archived_by_uuid(
+                    stored = await self._db_call(
+                        self.jm.get_job_or_archived_by_uuid,
                         str(job_row.get("uuid") or ""),
                         domain=str(job_row.get("domain") or ""),
                         owner_user_id=str(job_row.get("owner_user_id") or ""),
@@ -960,7 +1011,8 @@ class WorkerSDK:
                         guard_ok = True
                     if not guard_ok:
                         try:
-                            self.jm.release_job(
+                            await self._db_call(
+                                self.jm.release_job,
                                 job_id,
                                 worker_id=self.cfg.worker_id,
                                 lease_id=lease_id_str,
@@ -984,7 +1036,8 @@ class WorkerSDK:
                         # The acquired UUID and lease form a compare-and-set boundary:
                         # a stale worker must not cancel a reassigned or reused row.
                         try:
-                            self.jm.finalize_cancelled(
+                            await self._db_call(
+                                self.jm.finalize_cancelled,
                                 job_id,
                                 reason="requested",
                                 expected_uuid=str(job.get("uuid") or ""),
@@ -1012,7 +1065,8 @@ class WorkerSDK:
                     continue
                 if isinstance(result, WorkerTerminalOutcome):
                     try:
-                        current = self.jm.resolve_slides_generation_job(
+                        current = await self._db_call(
+                            self.jm.resolve_slides_generation_job,
                             job_uuid=str(job.get("uuid") or ""),
                             owner_user_id=str(job.get("owner_user_id") or ""),
                             idempotency_key=str(job.get("idempotency_key") or ""),
@@ -1067,7 +1121,8 @@ class WorkerSDK:
                 if result is None:
                     # No result; treat as success with empty result
                     result = {}
-                ok = self.jm.complete_job(
+                ok = await self._db_call(
+                    self.jm.complete_job,
                     job_id,
                     result=result,
                     worker_id=self.cfg.worker_id,

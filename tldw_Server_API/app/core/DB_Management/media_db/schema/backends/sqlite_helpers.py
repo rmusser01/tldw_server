@@ -87,6 +87,7 @@ CREATE TABLE IF NOT EXISTS collection_tags (
 
 CREATE TABLE IF NOT EXISTS content_items (
     id INTEGER PRIMARY KEY,
+    uid TEXT,
     user_id TEXT NOT NULL,
     origin TEXT NOT NULL,
     origin_type TEXT,
@@ -108,6 +109,8 @@ CREATE TABLE IF NOT EXISTS content_items (
     run_id INTEGER,
     source_id INTEGER,
     read_at TEXT,
+    read_version BIGINT NOT NULL DEFAULT 0,
+    filing_version BIGINT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );

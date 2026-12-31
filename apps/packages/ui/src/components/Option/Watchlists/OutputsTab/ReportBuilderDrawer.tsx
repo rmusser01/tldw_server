@@ -121,7 +121,7 @@ const buildPreflightWarnings = (
   if (selectedItems.some((item) => !item.reviewed)) {
     warnings.push({
       code: "unreviewed_updates",
-      label: "One or more included updates are unread.",
+      label: "One or more included updates have not been reviewed.",
       severity: options.requireReviewedItems ? "blocking" : "warning"
     })
   }
@@ -616,7 +616,7 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
               data-testid="report-builder-require-reviewed"
               onChange={(event) => setRequireReviewedItems(Boolean(event.target.checked))}
             >
-              {t("watchlists:reports.builder.requireReviewed", "Require read updates")}
+              {t("watchlists:reports.builder.requireReviewed", "Require reviewed updates")}
             </Checkbox>
             <Checkbox
               checked={allowWeakEvidence}
@@ -678,7 +678,7 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
                       {url ? <a className="!text-text underline underline-offset-2 hover:decoration-2 focus-visible:outline" href={url} target="_blank" rel="noreferrer">{label}</a> : label}
                       <div className="flex flex-wrap gap-1">
                         {combinedItems && <Badge variant="secondary" size="sm">{t("watchlists:reports.itemRun", "Run #{{id}}", { id: item.run_id })}</Badge>}
-                        {item.reviewed ? <Badge variant="success" size="sm">Read</Badge> : <Badge variant="warning" size="sm">Unread</Badge>}
+                        {item.reviewed ? <Badge variant="success" size="sm">{t("watchlists:reader.reviewedState", "Reviewed")}</Badge> : <Badge variant="warning" size="sm">{t("watchlists:reader.needsReview", "Needs review")}</Badge>}
                         {item.alert_summary?.total ? <Badge variant="danger" size="sm">Alert evidence</Badge> : null}
                       </div>
                     </li>

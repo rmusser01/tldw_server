@@ -2,6 +2,8 @@
 FastAPI dependencies for Watchlists database access (per-user Media DB).
 """
 
+import asyncio
+
 from fastapi import Depends, HTTPException, status
 from loguru import logger
 
@@ -11,26 +13,27 @@ from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
 
 
-async def get_watchlists_db_for_user(
-    current_user: User = Depends(get_request_user)
-) -> WatchlistsDatabase:
+def _open_watchlists(user_id: int | str) -> WatchlistsDatabase:
+    """Open the user store and run the defensive schema check on the same worker."""
+    db = WatchlistsDatabase.for_user(user_id=user_id)
+    try:
+        db.ensure_schema_once()
+    except Exception as schema_error:
+        # Some minimal app contexts gate this second, best-effort check.
+        logger.debug(
+            "Watchlists DB schema ensure failed in dependency setup: error_type={}",
+            type(schema_error).__name__,
+        )
+    return db
+
+
+async def get_watchlists_db_for_user(current_user: User = Depends(get_request_user)) -> WatchlistsDatabase:
+    """Resolve the authenticated store without blocking the event loop."""
     if not current_user or current_user.id is None:
         logger.error("get_watchlists_db_for_user called without a valid User")
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="User identification failed")
     try:
-        db = WatchlistsDatabase.for_user(user_id=current_user.id)
-        # Defensive: ensure schema exists for this user's DB in test/minimal app
-        # contexts. Uses the de-duplicated path -- ensure_schema() itself issues
-        # ~60 DDL statements and this runs on every request.
-        try:
-            db.ensure_schema_once()
-        except Exception as schema_error:
-            # Best-effort; creation may have already occurred or be gated by init
-            logger.debug(
-                "Watchlists DB schema ensure failed in dependency setup: error_type={}",
-                type(schema_error).__name__,
-            )
-        return db
+        return await asyncio.to_thread(_open_watchlists, current_user.id)
     except DatabaseError as e:
         logger.error(
             "Failed to init Watchlists DB for user {}: error_type={}",
@@ -47,9 +50,7 @@ async def get_watchlists_db_for_user(
         raise HTTPException(status_code=500, detail="Watchlists DB unavailable") from e
 
 
-async def try_get_watchlists_db_for_user(
-    current_user: User = Depends(get_request_user)
-) -> WatchlistsDatabase | None:
+async def try_get_watchlists_db_for_user(current_user: User = Depends(get_request_user)) -> WatchlistsDatabase | None:
     """Optional Watchlists DB dependency for routes that support mixed resource types."""
     try:
         return await get_watchlists_db_for_user(current_user)

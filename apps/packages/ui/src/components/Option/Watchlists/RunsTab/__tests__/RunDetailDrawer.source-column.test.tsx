@@ -190,6 +190,10 @@ const baseItemsResponse = {
   items: [
     {
       id: 501,
+      uid: "entry-501",
+      reader_ready: true,
+      reader_eligible: true,
+      is_read: false,
       run_id: 10,
       job_id: 1,
       source_id: 5,
@@ -233,6 +237,18 @@ describe("RunDetailDrawer source column", () => {
     mocks.cancelWatchlistRunMock.mockResolvedValue({ cancelled: true })
   })
 
+  it("offers the current automatic contribution and its undo from a run", async () => {
+    mocks.fetchScrapedItemsMock.mockResolvedValue({
+      ...baseItemsResponse,
+      items: [{ ...baseItemsResponse.items[0], uid: "entry", reader_ready: true, reader_eligible: true,
+        is_read: true, automatic_filings: [{ folder_name: "Research", folder_uid: "topic", batch_uid: "batch" }] }]
+    })
+    mocks.fetchWatchlistSourcesMock.mockResolvedValue({ items: [], total: 0 })
+    render(<RunDetailDrawer open runId={10} onClose={vi.fn()} />)
+    expect(await screen.findByText("Automatically filed · Research")).toBeInTheDocument()
+    expect(screen.getByText("Review and undo filing")).toBeInTheDocument()
+  })
+
   it("shows source name when source lookup data is available", async () => {
     mocks.fetchWatchlistSourcesMock.mockResolvedValue({
       items: [{ id: 5, name: "TechCrunch" }],
@@ -245,7 +261,8 @@ describe("RunDetailDrawer source column", () => {
     render(<RunDetailDrawer open runId={10} onClose={vi.fn()} />)
 
     await waitFor(() => {
-      expect(screen.getByRole("switch", { name: /Toggle reviewed for Test item/ })).toBeVisible()
+      expect(screen.getByRole("group", { name: "Reading and review for Test item" })).toBeVisible()
+      expect(screen.getByRole("button", { name: "Mark reviewed" })).toBeVisible()
       expect(screen.getByText("TechCrunch")).toBeInTheDocument()
       // Collected is not the same as used in a briefing.
       expect(screen.getByText("Collected")).toBeInTheDocument()

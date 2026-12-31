@@ -1,3 +1,4 @@
+import { AutomaticFiling } from "@/components/Option/Watchlists/ItemsTab/FilingHistory"
 import React, { useCallback, useState } from "react"
 import { Button, Checkbox, Dropdown, message, Tag, Tooltip } from "antd"
 import type { MenuProps } from "antd"
@@ -14,6 +15,7 @@ import type { TFunction } from "i18next"
 import { useTranslation } from "react-i18next"
 import { useCollectionsStore } from "@/store/collections"
 import { openExternalUrl } from "@/utils/safe-external-url"
+import { ArticleReadActions } from "@/components/Option/Watchlists/shared/ReaderActions"
 import { useTldwApiClient } from "@/hooks/useTldwApiClient"
 import type { ReadingItemSummary, ReadingStatus } from "@/types/collections"
 import { StatusBadge } from "../common/StatusBadge"
@@ -130,12 +132,6 @@ export const ReadingItemCard: React.FC<ReadingItemCardProps> = ({
           label: t("collections:status.reading", "Reading"),
           onClick: () => handleStatusChange("reading"),
           disabled: item.status === "reading"
-        },
-        {
-          key: "read",
-          label: t("collections:status.read", "Read"),
-          onClick: () => handleStatusChange("read"),
-          disabled: item.status === "read"
         }
       ]
     },
@@ -176,6 +172,7 @@ export const ReadingItemCard: React.FC<ReadingItemCardProps> = ({
       role="button"
       tabIndex={0}
       onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault()
           if (selectionMode) {
@@ -251,11 +248,14 @@ export const ReadingItemCard: React.FC<ReadingItemCardProps> = ({
         {/* Right side: status & actions */}
         <div className="flex flex-col items-end gap-2">
           <div className="flex items-center gap-2">
-            <StatusBadge status={item.status} />
+            <StatusBadge status={item.status || "saved"} />
             <span className="text-xs text-text-subtle">
               {item.updated_at ? formatTimeAgo(t, item.updated_at) : null}
             </span>
           </div>
+
+          <AutomaticFiling filings={item.automatic_filings} />
+          {!selectionMode && <ArticleReadActions articles={[item]} disabled={actionLoading} />}
 
           <div
             className="flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"

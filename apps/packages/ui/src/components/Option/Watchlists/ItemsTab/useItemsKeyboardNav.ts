@@ -13,8 +13,8 @@ export interface UseItemsKeyboardNavOptions {
   batchReviewScope: "selected" | "page" | "allFiltered" | null
   searchInputRef: React.RefObject<InputRef | null>
   onMoveSelectionBy: (delta: number, syncFocus: boolean) => void
-  onMarkPageReviewed: () => void
-  onToggleReviewed: (item: ScrapedItem) => void
+  onMarkPageRead: () => void
+  onToggleRead: (item: ScrapedItem) => void
   onToggleBriefingQueue: (item: ScrapedItem) => void
   onChatAboutItem: (item: ScrapedItem) => void
   onToggleItemSelected: (itemId: number, checked: boolean) => void
@@ -33,8 +33,8 @@ export const useItemsKeyboardNav = ({
   batchReviewScope,
   searchInputRef,
   onMoveSelectionBy,
-  onMarkPageReviewed,
-  onToggleReviewed,
+  onMarkPageRead,
+  onToggleRead,
   onToggleBriefingQueue,
   onChatAboutItem,
   onToggleItemSelected,
@@ -62,7 +62,7 @@ export const useItemsKeyboardNav = ({
       if (event.shiftKey) {
         if (event.key.toLowerCase() === "a") {
           event.preventDefault()
-          onMarkPageReviewed()
+          onMarkPageRead()
         }
         return
       }
@@ -84,7 +84,7 @@ export const useItemsKeyboardNav = ({
       if (normalizedKey === "m") {
         if (!selectedItem || updatingItemId !== null || batchReviewScope !== null) return
         event.preventDefault()
-        onToggleReviewed(selectedItem)
+        onToggleRead(selectedItem)
         return
       }
 
@@ -143,14 +143,14 @@ export const useItemsKeyboardNav = ({
       closeShortcuts,
       isBlockedTarget,
       onChatAboutItem,
-      onMarkPageReviewed,
+      onMarkPageRead,
       onMoveSelectionBy,
       onOpenOriginal,
       onQuickCreate,
       onRefresh,
       onToggleBriefingQueue,
       onToggleItemSelected,
-      onToggleReviewed,
+      onToggleRead,
       searchInputRef,
       selectedItem,
       selectedItemIdSet,

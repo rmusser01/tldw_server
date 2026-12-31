@@ -2,14 +2,15 @@
 
 import React from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { act, render, screen, waitFor } from "@testing-library/react"
-import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom"
 import OptionWatchlists from "../option-watchlists"
 
 const routeStateMocks = vi.hoisted(() => ({
   setActiveTab: vi.fn(),
   setSelectedWatchlistId: vi.fn(),
   listeners: new Set<() => void>(),
+  setReaderContext: vi.fn(),
   setItemsSelectedSourceId: vi.fn(),
   setItemsSmartFilter: vi.fn(),
   setItemsStatusFilter: vi.fn(),
@@ -54,7 +55,9 @@ vi.mock("@/components/Common/RouteErrorBoundary", () => ({
 }))
 
 vi.mock("@/components/Option/Watchlists/WatchlistsPlaygroundPage", () => ({
-  WatchlistsPlaygroundPage: () => <div data-testid="watchlists-playground" />
+  WatchlistsPlaygroundPage: () => <div data-testid="watchlists-playground">
+    <Link to="/watchlists?tab=items&source_id=22&item_q=orbit">Another source</Link>
+  </div>
 }))
 
 vi.mock("@/store/watchlists", async () => {
@@ -75,6 +78,7 @@ const createStoreState = (): Record<string, unknown> => ({
   selectedWatchlistId: null,
   setActiveTab: routeStateMocks.setActiveTab,
   setSelectedWatchlistId: routeStateMocks.setSelectedWatchlistId,
+  setReaderContext: routeStateMocks.setReaderContext,
   setItemsSelectedSourceId: routeStateMocks.setItemsSelectedSourceId,
   setItemsSmartFilter: routeStateMocks.setItemsSmartFilter,
   setItemsStatusFilter: routeStateMocks.setItemsStatusFilter,
@@ -112,6 +116,25 @@ describe("option-watchlists route query handoff", () => {
     expect(routeStateMocks.setItemsSmartFilter).toHaveBeenCalledWith("todayUnread")
     expect(routeStateMocks.setItemsStatusFilter).toHaveBeenCalledWith("filtered")
     expect(routeStateMocks.setItemsSearchQuery).toHaveBeenCalledWith("chip")
+  })
+
+  it("retains source links through delayed hydration and closes a folder on in-place navigation", async () => {
+    const { useWatchlistsStore } = await vi.importActual<typeof import("@/store/watchlists")>("@/store/watchlists")
+    const store = useWatchlistsStore.getState
+    store().resetStore()
+    routeStateMocks.stateRef.current = { ...store() }
+    renderAt("/watchlists?tab=items&source_id=12&item_smart=unread&item_status=ingested&item_q=chip")
+    await waitFor(() => expect(store().itemsSelectedSourceId).toBe(12))
+    store().setSelectedWatchlistId(42)
+    expect(store()).toMatchObject({
+      itemsSelectedSourceId: 12, itemsSmartFilter: "unread", itemsStatusFilter: "ingested", itemsSearchQuery: "chip"
+    })
+    store().setReaderContext({ kind: "folder", uid: "topic", returnTo: "all" })
+    fireEvent.click(screen.getByText("Another source"))
+    await waitFor(() => expect(store().itemsSelectedSourceId).toBe(22))
+    expect(store()).toMatchObject({ readerContext: { kind: "source" }, itemsSearchQuery: "orbit" })
+    store().setSelectedWatchlistId(81)
+    expect(store()).toMatchObject({ itemsSelectedSourceId: null, itemsSearchQuery: "" })
   })
 
   it("applies run deep-link context and opens run detail when tab is runs", async () => {

@@ -1,5 +1,6 @@
 import { createWithEqualityFn } from "zustand/traditional"
-import type { ScrapedItem, WatchlistTab } from "@/types/watchlists"
+import type { ReaderContext } from "@/types/smart-folders"
+import type { ReadingSync, ScrapedItem, WatchlistItemSavedView, WatchlistTab } from "@/types/watchlists"
 
 type AlertSeed = { title: string; sourceId: number }
 
@@ -30,6 +31,9 @@ interface WatchlistsViewState {
   itemsSelectedSourceId: number | null
   itemsSelectedItemId: number | null
   itemsStatusFilter: string
+  readingPreference: ReadingSync | null
+  readerContext: ReaderContext
+  itemsSavedView: WatchlistItemSavedView | null
   itemsSmartFilter: string
   itemsSearchQuery: string
   alertsItemFilter: number | null
@@ -74,6 +78,9 @@ interface WatchlistsViewActions {
   setItemsSelectedItemId: (itemId: number | null) => void
   jumpToWatchlistItem: (target: { itemId?: number | null; sourceId?: number | null; searchQuery?: string }) => void
   setItemsStatusFilter: (status: string) => void
+  setReadingPreference: (preference: ReadingSync | null) => void
+  setReaderContext: (context: ReaderContext) => void
+  setItemsSavedView: (view: WatchlistItemSavedView | null) => void
   setItemsSmartFilter: (smartFilter: string) => void
   setItemsSearchQuery: (query: string) => void
   setAlertsItemFilter: (itemId: number | null) => void
@@ -117,6 +124,8 @@ const watchlistScopedResetState = {
   itemsSelectedItemId: null,
   itemsStatusFilter: "all",
   itemsSmartFilter: "all",
+  readerContext: { kind: "source" } as const,
+  itemsSavedView: null,
   itemsSearchQuery: "",
   alertsItemFilter: null,
   alertsRuleFilter: null,
@@ -128,6 +137,7 @@ const watchlistScopedResetState = {
 
 const initialState: WatchlistsViewState = {
   ...watchlistScopedResetState,
+  readingPreference: null,
   activeTab: "overview",
   selectedWatchlistId: null,
   sourcesPageSize: 20,
@@ -165,6 +175,8 @@ export const useWatchlistsStore = createWithEqualityFn<WatchlistsViewState & Wat
         alertSeed: null,
         replacementReport: null,
         reportSelection: null,
+        readerContext: { kind: "source" } as const,
+        itemsSavedView: null,
         selectedWatchlistId,
         runsJobFilter:
           options?.preserveFilters || state.selectedWatchlistId == null
@@ -193,14 +205,22 @@ export const useWatchlistsStore = createWithEqualityFn<WatchlistsViewState & Wat
   jumpToWatchlistItem: ({ itemId = null, sourceId = null, searchQuery = "" }) =>
     set({
       activeTab: "items",
+      reportSelection: null,
       itemsSmartFilter: "all",
+      readerContext: { kind: "source" } as const,
+      itemsSavedView: null,
       itemsStatusFilter: "all",
       itemsSelectedSourceId: sourceId,
       itemsSelectedItemId: itemId,
       itemsSearchQuery: searchQuery
     }),
   setItemsStatusFilter: (itemsStatusFilter) => set({ itemsStatusFilter }),
-  setItemsSmartFilter: (itemsSmartFilter) => set({ itemsSmartFilter }),
+  setReadingPreference: (readingPreference) => set((state) =>
+    readingPreference && state.readingPreference && readingPreference.version < state.readingPreference.version
+      ? state : { readingPreference }),
+  setReaderContext: (readerContext) => set({ readerContext }),
+  setItemsSavedView: (itemsSavedView) => set({ itemsSavedView }),
+  setItemsSmartFilter: (itemsSmartFilter) => set({ itemsSmartFilter, itemsSavedView: null }),
   setItemsSearchQuery: (itemsSearchQuery) => set({ itemsSearchQuery }),
   setAlertsItemFilter: (alertsItemFilter) => set({ alertsItemFilter }),
   setAlertsRuleFilter: (alertsRuleFilter) => set({ alertsRuleFilter }),

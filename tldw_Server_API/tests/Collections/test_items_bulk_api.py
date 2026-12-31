@@ -103,7 +103,7 @@ def test_bulk_tags_and_status(client_with_user):
     )
     assert r.status_code == 200, r.text
     row_a = cdb.get_content_item(item_a)
-    assert row_a.status == "read"
+    assert row_a.status == "saved" and row_a.is_read
     assert row_a.read_at is not None
 
 
@@ -161,5 +161,41 @@ def test_reading_bulk_alias(client_with_user):
     )
     assert r.status_code == 200, r.text
     row = cdb.get_content_item(item_id)
-    assert row.status == "read"
+    assert row.status == "saved" and row.is_read
     assert row.read_at is not None
+
+
+def test_media_id_collision_cannot_redirect_bulk_mutation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Media identity cannot represent the unrelated article with the same numeric ID."""
+    from fastapi import FastAPI
+
+    from tldw_Server_API.app.api.v1.endpoints import items
+    from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
+    from tldw_Server_API.tests.Watchlists.test_reader_delivery import _store
+    from tldw_Server_API.tests.Watchlists.test_reader_sync import three_copies
+
+    db = WatchlistsDatabase(124, backend=_store(tmp_path / "collision.db"))
+    collections = CollectionsDatabase.from_backend(db.user_id, db.backend)
+    _, _, _, linked = three_copies(db, collections, monkeypatch)
+    collections.backend.execute("DELETE FROM reader_delivery_links WHERE entry_uid<>?", (db.get_item(1).uid,))
+    manual_id = _insert_item(collections, url="https://example.com/other", title="Other", status="saved", tags=[])
+    collections.backend.execute("UPDATE content_items SET media_id=? WHERE id=?", (linked.id, manual_id))
+    monkeypatch.setattr(WatchlistsDatabase, "for_user", staticmethod(lambda user_id: db))
+    app = FastAPI()
+    app.include_router(items.router)
+    app.dependency_overrides[get_request_user] = lambda: User(id=124, username="reader", is_active=True)
+    app.dependency_overrides[items.get_collections_db_for_user] = lambda: collections
+    app.dependency_overrides[items.get_media_db_for_user] = lambda: None
+    with TestClient(app) as client:
+        payload = {"action": "read", "item_ids": [linked.id]}
+        response = client.post("/items/bulk", json=payload)
+        assert response.status_code == 409, response.text
+        assert not db.get_item(1).is_read and not collections.get_content_item(linked.id).is_read
+        manual = client.get(f"/items/{manual_id}").json()
+        assert manual["id"] == manual["content_item_id"] == manual_id
+        assert manual["media_id"] == linked.id
+        payload["item_uids"] = {str(linked.id): manual["uid"]}
+        assert client.post("/items/bulk", json=payload).status_code == 409
+        payload["item_uids"] = {str(linked.id): linked.uid}
+        assert client.post("/items/bulk", json=payload).status_code == 200
+        assert db.get_item(1).is_read and not collections.get_content_item(manual_id).is_read

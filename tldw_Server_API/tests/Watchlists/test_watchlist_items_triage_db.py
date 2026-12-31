@@ -5,10 +5,11 @@ from typing import Any
 
 import pytest
 
-from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
-
+from tldw_Server_API.app.core.DB_Management.watchlist_reader_schema import backfill_reader
+from tldw_Server_API.app.core.DB_Management.watchlist_reader_state import ReaderConflict
+from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
 
 pytestmark = pytest.mark.unit
 
@@ -22,6 +23,7 @@ def _make_db(tmp_path, *, user_id: int = 124) -> WatchlistsDatabase:
 
 
 def _seed_review_queue(db: WatchlistsDatabase) -> dict[str, Any]:
+    assert backfill_reader(db, limit=10) == 0
     watchlist = db.create_watchlist(
         name="Stage 4 CTI review",
         objective="Track exploitable vulnerabilities",
@@ -94,7 +96,8 @@ def _seed_review_queue(db: WatchlistsDatabase) -> dict[str, Any]:
         "UPDATE scraped_items SET created_at = ? WHERE id = ?",
         ("2026-05-15T09:00:00+00:00", int(newer.id)),
     )
-    db.update_item_flags(int(newer.id), reviewed=True)
+    db.update_item_flags(int(newer.id), is_read=True)
+    db.update_item_flags(int(older.id), reviewed=True)
     return {
         "watchlist": watchlist,
         "sources": [first_source, second_source],
@@ -136,6 +139,8 @@ def test_list_items_supports_server_authoritative_sort_modes(tmp_path):
     assert [int(row.id) for row in default_rows] == [newer_id, older_id]
     assert [int(row.id) for row in published_asc] == [older_id, newer_id]
     assert [int(row.id) for row in unread_first] == [older_id, newer_id]
+    assert [row.id for row in db.list_items(reviewed=True, is_read=False)[0]] == [older_id]
+    assert [row.id for row in db.list_items(reviewed=False, is_read=True)[0]] == [newer_id]
     assert [int(row.id) for row in source_asc] == [newer_id, older_id]
 
     with pytest.raises(ValueError, match="invalid_item_sort"):
@@ -183,6 +188,7 @@ def test_list_items_search_treats_like_wildcards_literally(tmp_path):
 
     assert total == 1
     assert [int(row.id) for row in rows] == [int(literal.id)]
+    assert db.get_item_smart_counts(watchlist_id=watchlist_id, search="100%_match")["all"] == 1
 
 
 def test_list_items_filters_by_content_alert_context_and_summarizes_alerts(tmp_path):
@@ -366,6 +372,29 @@ def _add_item(
     return int(item.id)
 
 
+def _inspected_versions(db: WatchlistsDatabase, *ids: int) -> dict[int, dict[str, Any]]:
+    """Capture the exact versions inspected before the next interaction."""
+    return {
+        row.id: {"uid": row.uid, "read_version": row.read_version, "review_version": row.review_writer}
+        for row in db.get_items_by_ids(list(ids))
+    }
+
+
+def test_stale_review_batch_leaves_every_copy_untouched(tmp_path):
+    """A human unreview invalidates an older bulk approval of that copy."""
+    db = _make_db(tmp_path)
+    seeded = _seed_review_queue(db)
+    ids = [seeded["newer"].id, seeded["older"].id]
+    versions = _inspected_versions(db, *ids)
+    db.update_item_flags(ids[1], reviewed=False)
+    with pytest.raises(ReaderConflict):
+        db.batch_update_items(
+            watchlist_id=seeded["watchlist"].id, item_ids=ids, reviewed=True, is_read=True, versions=versions
+        )
+    assert not any(row.reviewed for row in db.get_items_by_ids(ids))
+    assert not db.get_item(ids[1]).is_read
+
+
 def test_batch_update_items_by_ids_stays_watchlist_scoped(tmp_path):
     db = _make_db(tmp_path)
     seeded = _seed_review_queue(db)
@@ -387,6 +416,7 @@ def test_batch_update_items_by_ids_stays_watchlist_scoped(tmp_path):
     result = db.batch_update_items(
         watchlist_id=watchlist_id,
         item_ids=[older_id, newer_id, outsider_id, 999999],
+        versions=_inspected_versions(db, older_id, newer_id),
         reviewed=True,
         queued_for_briefing=True,
         limit=10,
@@ -408,6 +438,7 @@ def test_batch_update_items_by_ids_stays_watchlist_scoped(tmp_path):
     no_op = db.batch_update_items(
         watchlist_id=watchlist_id,
         item_ids=[older_id, newer_id],
+        versions=_inspected_versions(db, older_id, newer_id),
         reviewed=True,
         queued_for_briefing=True,
         limit=10,
@@ -430,10 +461,12 @@ def test_batch_update_items_by_filter_scope_reports_caps(tmp_path):
     second_id = _add_item(db, watchlist_id=int(watchlist.id), source_label="scope", title="Second")
     third_id = _add_item(db, watchlist_id=int(watchlist.id), source_label="scope", title="Third")
 
+    with pytest.raises(ReaderConflict):
+        db.batch_update_items(watchlist_id=watchlist.id, scope={"reviewed": False}, reviewed=True, limit=2)
     result = db.batch_update_items(
         watchlist_id=int(watchlist.id),
         scope={"status": "ingested", "reviewed": False},
-        reviewed=True,
+        queued_for_briefing=True,
         limit=2,
     )
 
@@ -443,9 +476,9 @@ def test_batch_update_items_by_filter_scope_reports_caps(tmp_path):
     assert result["capped"] is True
     assert result["exhausted"] is False
     assert result["matched_ids"] == [third_id, second_id]
-    assert bool(db.get_item(first_id).reviewed) is False
-    assert bool(db.get_item(second_id).reviewed) is True
-    assert bool(db.get_item(third_id).reviewed) is True
+    assert bool(db.get_item(first_id).queued_for_briefing) is False
+    assert bool(db.get_item(second_id).queued_for_briefing) is True
+    assert bool(db.get_item(third_id).queued_for_briefing) is True
 
 
 def test_item_saved_views_are_watchlist_scoped_and_validated(tmp_path):

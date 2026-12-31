@@ -102,6 +102,8 @@ describe("ItemsWorkspace", () => {
       items: [
         {
           id: "101",
+          content_item_id: "101",
+          uid: "article-101",
           title: "Shared Item",
           status: "reading",
           tags: ["research"],
@@ -220,6 +222,37 @@ describe("ItemsWorkspace", () => {
     expect(apiMock.getItems).toHaveBeenCalledTimes(2)
   })
 
+  it("never transfers a checkbox across media and article identities with the same number", async () => {
+    const media = { id: "42", media_id: "42", title: "Media only", tags: [] }
+    const first = { ...media, title: "First", content_item_id: "42", uid: "article-A" }
+    const second = { ...first, title: "Replacement", uid: "article-B" }
+    apiMock.getItems.mockResolvedValueOnce({ items: [first] })
+      .mockResolvedValueOnce({ items: [media] })
+      .mockResolvedValueOnce({ items: [second] })
+      .mockResolvedValueOnce({ items: [first] })
+    render(<ItemsWorkspace />)
+    await screen.findByText("First")
+    fireEvent.click(screen.getByText("Select"))
+    fireEvent.click(screen.getByLabelText("Toggle selection for First"))
+    expect(screen.getByText("1 selected")).toBeInTheDocument()
+    const search = screen.getByPlaceholderText("Search items...")
+    fireEvent.change(search, { target: { value: "media" } })
+    await screen.findByText("Media only")
+    const checkbox = screen.getByLabelText("Toggle selection for Media only")
+    expect(checkbox).toBeDisabled()
+    expect(checkbox).not.toBeChecked()
+    fireEvent.click(screen.getByText("Select all on this page"))
+    fireEvent.change(search, { target: { value: "" } })
+    await screen.findByText("Replacement")
+    expect(screen.getByLabelText("Toggle selection for Replacement")).not.toBeChecked()
+    fireEvent.click(screen.getByLabelText("Toggle selection for Replacement"))
+    fireEvent.change(search, { target: { value: "first" } })
+    await screen.findByText("First")
+    expect(screen.getByLabelText("Toggle selection for First")).not.toBeChecked()
+    expect(screen.queryByText("Delete permanently")).toBeNull()
+    expect(apiMock.bulkUpdateItems).not.toHaveBeenCalled()
+  })
+
   it("applies native date range filters with local day boundaries", async () => {
     render(<ItemsWorkspace />)
 
@@ -269,6 +302,8 @@ describe("ItemsWorkspace", () => {
       items: [
         {
           id: "101",
+          content_item_id: "101",
+          uid: "article-101",
           title: "Dated Item",
           status: "reading",
           tags: [],
@@ -276,6 +311,8 @@ describe("ItemsWorkspace", () => {
         },
         {
           id: "202",
+          content_item_id: "202",
+          uid: "article-202",
           title: "Raw Date Item",
           status: "saved",
           tags: [],
@@ -354,6 +391,7 @@ describe("ItemsWorkspace", () => {
     await waitFor(() => {
       expect(apiMock.bulkUpdateItems).toHaveBeenCalledWith({
         item_ids: ["101"],
+        item_uids: { "101": "article-101" },
         action: "delete",
         hard: false
       })
@@ -377,6 +415,7 @@ describe("ItemsWorkspace", () => {
     await waitFor(() => {
       expect(apiMock.bulkUpdateItems).toHaveBeenCalledWith({
         item_ids: ["101"],
+        item_uids: { "101": "article-101" },
         action: "set_status",
         status: "reading"
       })
@@ -388,8 +427,8 @@ describe("ItemsWorkspace", () => {
   it("refreshes confirmed restores when another status group cannot be restored", async () => {
     apiMock.getItems.mockResolvedValue({
       items: [
-        { id: "101", title: "First item", status: "reading", tags: [] },
-        { id: "202", title: "Second item", status: "saved", tags: [] }
+        { id: "101", content_item_id: "101", uid: "article-101", title: "First item", status: "reading", tags: [] },
+        { id: "202", content_item_id: "202", uid: "article-202", title: "Second item", status: "saved", tags: [] }
       ],
       total: 2
     })
@@ -446,6 +485,7 @@ describe("ItemsWorkspace", () => {
     await waitFor(() => {
       expect(apiMock.bulkUpdateItems).toHaveBeenCalledWith({
         item_ids: ["101"],
+        item_uids: { "101": "article-101" },
         action: "delete",
         hard: true
       })
@@ -458,6 +498,8 @@ describe("ItemsWorkspace", () => {
       items: [
         {
           id: "101",
+          content_item_id: "101",
+          uid: "article-101",
           title: "Shared Item A",
           status: "reading",
           tags: ["research"],
@@ -465,6 +507,8 @@ describe("ItemsWorkspace", () => {
         },
         {
           id: "202",
+          content_item_id: "202",
+          uid: "article-202",
           title: "Shared Item B",
           status: "saved",
           tags: ["research"],
@@ -536,6 +580,7 @@ describe("ItemsWorkspace", () => {
     await waitFor(() => {
       expect(apiMock.bulkUpdateItems).toHaveBeenCalledWith({
         item_ids: ["101"],
+        item_uids: { "101": "article-101" },
         action: "set_status",
         status: "reading"
       })

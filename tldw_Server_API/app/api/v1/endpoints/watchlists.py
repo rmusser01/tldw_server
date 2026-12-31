@@ -60,6 +60,18 @@ from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collecti
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user, try_get_media_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import enforce_llm_quota_on_own_key
 from tldw_Server_API.app.api.v1.API_Deps.Watchlists_DB_Deps import get_watchlists_db_for_user
+from tldw_Server_API.app.api.v1.endpoints import smart_folders
+from tldw_Server_API.app.api.v1.schemas.watchlist_upgrade import GroupDecision, HistoryDecision, UpgradeInventory
+from tldw_Server_API.app.core.DB_Management import watchlist_upgrade
+from tldw_Server_API.app.api.v1.schemas.watchlists_schemas import (
+    FolderSelectionRequest,
+    ReadCommand,
+    ReadingPreference,
+    ReadingPreferenceStatus,
+    ReadResult,
+    ReadSelectionPreview,
+    ReadSelectionRequest,
+)
 from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.AuthNZ.websocket_principal import (
     WS_UNAUTHENTICATED,
@@ -86,6 +98,9 @@ from tldw_Server_API.app.core.exceptions import (
     TemplateValidationError,
     WatchlistSourceConflictError,
 )
+from tldw_Server_API.app.core.DB_Management.watchlist_reader_state import ReaderConflict
+from tldw_Server_API.app.core.Watchlists.reader_state import SelectionIntent
+from tldw_Server_API.app.core.Watchlists.reading_sync import ReadingSync
 from tldw_Server_API.app.core.Personalization.companion_activity import (
     build_watchlist_source_bulk_import_activity,
     record_companion_activity_events_bulk,
@@ -368,6 +383,7 @@ _WATCHLISTS_NONCRITICAL_EXCEPTIONS = (
 )
 
 router = APIRouter(prefix="/watchlists", tags=["watchlists"])
+router.include_router(smart_folders.router)
 
 DEFAULT_OUTPUT_TTL_SECONDS = int(os.getenv("WATCHLIST_OUTPUT_DEFAULT_TTL_SECONDS", "0") or 0)
 TEMP_OUTPUT_TTL_SECONDS = int(os.getenv("WATCHLIST_OUTPUT_TEMP_TTL_SECONDS", "86400") or 86400)
@@ -856,6 +872,82 @@ def _register_watchlist_job_schedule(
     return row
 
 
+def _reading_sync(
+    db: WatchlistsDatabase = Depends(get_watchlists_db_for_user),
+    collections: CollectionsDatabase = Depends(get_collections_db_for_user),
+) -> ReadingSync:
+    """Use only the authenticated user's two stores."""
+    try:
+        return ReadingSync(db, collections)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="reader_not_found") from exc
+
+
+async def _reader_request(handler: Any, *args: Any) -> Any:
+    """Perform blocking reader work off the event loop and request a refresh on conflict."""
+    try:
+        return await run_in_threadpool(handler, *args)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="reader_target_not_found") from exc
+    except ReaderConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/reader-upgrade", dependencies=[Depends(rbac_rate_limit("watchlists.read"))])
+async def inspect_reader_upgrade(
+    offset: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=200),
+    db: WatchlistsDatabase = Depends(get_watchlists_db_for_user),
+) -> UpgradeInventory:
+    """Inspect historical Updates and pending group links before and after cutover."""
+    return await _reader_request(watchlist_upgrade.inventory, db, offset, limit)
+
+
+@router.post("/reader-upgrade", dependencies=[Depends(rbac_rate_limit("watchlists.create"))])
+async def reconcile_reader_upgrade(
+    decision: GroupDecision | HistoryDecision,
+    db: WatchlistsDatabase = Depends(get_watchlists_db_for_user),
+) -> UpgradeInventory:
+    """Bind or discard one candidate, or acknowledge an inspection-only history."""
+    return await _reader_request(watchlist_upgrade.reconcile, db, decision)
+
+
+@router.get("/reading-sync", dependencies=[Depends(rbac_rate_limit("watchlists.read"))])
+async def get_reading_preference(sync: ReadingSync = Depends(_reading_sync)) -> ReadingPreferenceStatus:
+    """Get this owner's current cross-product reading preference."""
+    return await _reader_request(sync.preference)
+
+
+@router.put("/reading-sync", dependencies=[Depends(rbac_rate_limit("watchlists.create"))])
+async def update_reading_preference(
+    payload: ReadingPreference, sync: ReadingSync = Depends(_reading_sync)
+) -> ReadingPreferenceStatus:
+    """Change subsequent decisions without reconciling historical reads."""
+    return await _reader_request(sync.set_preference, payload.mode, payload.version)
+
+
+@router.post("/read-selections", dependencies=[Depends(rbac_rate_limit("watchlists.read"))])
+async def create_read_selection(
+    payload: ReadSelectionRequest | FolderSelectionRequest, sync: ReadingSync = Depends(_reading_sync)
+) -> ReadSelectionPreview:
+    """Show distinct authorized copies before accepting a read action."""
+    if isinstance(payload, FolderSelectionRequest):
+        await smart_folders.folder_request(smart_folders.require_folders, sync.db)
+        return sync.preview(await smart_folders.folder_request(sync.freeze_folder, payload))
+    intent = SelectionIntent(action=payload.action, origin=payload.origin)
+    return sync.preview(await _reader_request(sync.freeze, intent, payload.ids))
+
+
+@router.post("/read-actions", dependencies=[Depends(rbac_rate_limit("watchlists.create"))])
+async def apply_read_action(payload: ReadCommand, sync: ReadingSync = Depends(_reading_sync)) -> ReadResult:
+    """Confirm one frozen reader decision, idempotently."""
+    if payload.folder_uid is not None:
+        await smart_folders.folder_request(smart_folders.require_folders, sync.db)
+    return await _reader_request(sync.apply, payload)
+
+
 @router.get(
     "",
     response_model=WatchlistsListResponse,
@@ -885,8 +977,9 @@ async def list_watchlists(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     items = [_watchlist_response_from_row(row) for row in rows]
-    if include_summary:
-        summaries = db.get_watchlist_summaries([item.id for item in items])
+    # Keep the catalog navigable during reconciliation, without publishing ambiguous counts.
+    if include_summary and not await run_in_threadpool(watchlist_upgrade.blocked, db):
+        summaries = await run_in_threadpool(db.get_watchlist_summaries, [item.id for item in items])
         for item in items:
             item.summary = WatchlistSummary(**summaries[item.id])
     return WatchlistsListResponse(
@@ -1503,6 +1596,7 @@ def _row_to_scraped_item(row) -> ScrapedItem:
     queued_for_briefing = bool(getattr(row, "queued_for_briefing", 0))
     return ScrapedItem(
         id=row.id,
+        uid=getattr(row, "uid", None) or None,
         run_id=row.run_id,
         job_id=row.job_id,
         source_id=row.source_id,
@@ -1515,6 +1609,13 @@ def _row_to_scraped_item(row) -> ScrapedItem:
         published_at=getattr(row, "published_at", None),
         tags=tags,
         status=row.status,
+        is_read=bool(getattr(row, "is_read", False)),
+        read_version=getattr(row, "read_version", 0),
+        reader_eligible=getattr(row, "reader_eligible", False),
+        reader_ready=getattr(row, "reader_ready", False),
+        read_origin=getattr(row, "read_origin", None),
+        read_result=getattr(row, "read_result", None),
+        review_version=getattr(row, "review_writer", 0),
         reviewed=reviewed_flag,
         queued_for_briefing=queued_for_briefing,
         created_at=row.created_at,
@@ -2195,8 +2296,9 @@ async def get_watchlists_overview(
         collections_db,
         resolved_user_id,
     )
-    _ensure_watchlist_exists(target_db, watchlist_id)
-    summary = target_db.get_overview_summary(watchlist_id=watchlist_id)
+    await run_in_threadpool(_ensure_watchlist_exists, target_db, watchlist_id)
+    await _reader_request(watchlist_upgrade.require_reviewed, target_db)
+    summary = await run_in_threadpool(target_db.get_overview_summary, watchlist_id=watchlist_id)
     outputs_summary = _summarize_watchlist_outputs(
         target_db,
         target_collections_db,
@@ -2636,8 +2738,9 @@ async def check_sources_now(
     run_id: int | None = None
 
     if active_source_ids:
+        await _reader_request(watchlist_upgrade.require_reviewed, db)
         try:
-            manual_job_id = _ensure_manual_refresh_job()
+            manual_job_id = await run_in_threadpool(_ensure_manual_refresh_job)
             run_result = await _pipeline.run_watchlist_job(
                 int(current_user.id),
                 manual_job_id,
@@ -3083,7 +3186,7 @@ async def restore_source(
     db=Depends(get_watchlists_db_for_user),
 ):
     try:
-        row = db.restore_source(source_id)
+        row = await run_in_threadpool(db.restore_source, source_id)
     except KeyError as exc:
         code = str(exc.args[0]) if exc.args else "source_restore_not_found"
         if code == "source_restore_expired":
@@ -3091,8 +3194,9 @@ async def restore_source(
         raise HTTPException(status_code=404, detail=code) from None
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc) or "source_restore_conflict") from exc
-    source = _source_response_from_row(db, row)
-    record_watchlist_source_restored(
+    source = await run_in_threadpool(_source_response_from_row, db, row)
+    await run_in_threadpool(
+        record_watchlist_source_restored,
         user_id=current_user.id,
         source=source,
         event_timestamp=_watchlists_event_timestamp(),
@@ -4441,7 +4545,7 @@ async def restore_job(
     db=Depends(get_watchlists_db_for_user),
 ):
     try:
-        row = db.restore_job(job_id)
+        row = await run_in_threadpool(db.restore_job, job_id)
     except WatchlistJobIdentityConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc) or "job_restore_conflict") from exc
     except WatchlistJobChangedError:
@@ -4454,7 +4558,11 @@ async def restore_job(
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc) or "job_restore_conflict") from exc
 
-    # Recompute next_run_at and re-register scheduler linkage for restored jobs.
+    return await run_in_threadpool(_register_restored_job, db, row, current_user)
+
+
+def _register_restored_job(db: WatchlistsDatabase, row: Any, current_user: User) -> Job:
+    """Recompute and register the restored schedule on a worker thread."""
     try:
         next_run = _compute_next_run(row.schedule_expr, row.schedule_timezone)
         db.set_job_history(row.id, next_run_at=next_run, expected_job=row)
@@ -4553,7 +4661,8 @@ async def trigger_run(
 ):
     try:
         # Ensure job exists before execution
-        db.get_job(job_id)
+        await run_in_threadpool(db.get_job, job_id)
+        await _reader_request(watchlist_upgrade.require_reviewed, db)
     except KeyError:
         raise HTTPException(status_code=404, detail="job_not_found") from None
 
@@ -4565,7 +4674,9 @@ async def trigger_run(
             companion_route=f"/api/v1/watchlists/jobs/{job_id}/run",
         )
         run_id = int(result.get("run_id"))
-        run = db.get_run(run_id)
+        run = await run_in_threadpool(db.get_run, run_id)
+    except ReaderConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except KeyError:
         raise HTTPException(status_code=500, detail="run_lookup_failed") from None
     except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as e:
@@ -6549,6 +6660,9 @@ async def get_scraped_item_smart_counts(
     group_id: int | None = Query(None, ge=1),
     watchlist_id: int | None = Query(None, ge=1),
     status: str | None = Query(None),
+    is_read: bool | None = Query(None),
+    reviewed: bool | None = Query(None),
+    queued_for_briefing: bool | None = Query(None),
     target_user_id: int | None = Query(
         None,
         ge=1,
@@ -6576,7 +6690,7 @@ async def get_scraped_item_smart_counts(
         current_db=db,
         target_user_id=target_user_id,
     )
-    _ensure_watchlist_exists(target_db, watchlist_id)
+    await run_in_threadpool(_ensure_watchlist_exists, target_db, watchlist_id)
     if today_since:
         try:
             parsed_today = datetime.fromisoformat(today_since.replace("Z", "+00:00"))
@@ -6588,13 +6702,17 @@ async def get_scraped_item_smart_counts(
     else:
         effective_today_since = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
     try:
-        counts = target_db.get_item_smart_counts(
+        counts = await run_in_threadpool(
+            target_db.get_item_smart_counts,
             run_id=run_id,
             job_id=job_id,
             source_id=source_id,
             group_id=group_id,
             watchlist_id=watchlist_id,
             status=status,
+            is_read=is_read,
+            reviewed=reviewed,
+            queued_for_briefing=queued_for_briefing,
             search=q,
             since=since,
             until=until,
@@ -6619,6 +6737,7 @@ async def list_scraped_items(
     group_id: int | None = Query(None, ge=1),
     watchlist_id: int | None = Query(None, ge=1),
     status: str | None = Query(None),
+    is_read: bool | None = Query(None),
     reviewed: bool | None = Query(None),
     queued_for_briefing: bool | None = Query(None),
     sort: ScrapedItemSortMode | None = Query(None, description="Server-side item sort mode"),
@@ -6652,15 +6771,19 @@ async def list_scraped_items(
     )
     limit = size
     offset = (page - 1) * limit
-    _ensure_watchlist_exists(target_db, watchlist_id)
+    await run_in_threadpool(_ensure_watchlist_exists, target_db, watchlist_id)
+    if run_id is None and job_id is None:
+        await _reader_request(watchlist_upgrade.require_reviewed, target_db)
     try:
-        rows, total = target_db.list_items(
+        rows, total = await run_in_threadpool(
+            target_db.list_items,
             run_id=run_id,
             job_id=job_id,
             source_id=source_id,
             group_id=group_id,
             watchlist_id=watchlist_id,
             status=status,
+            is_read=is_read,
             reviewed=reviewed,
             queued_for_briefing=queued_for_briefing,
             search=q,
@@ -6679,6 +6802,8 @@ async def list_scraped_items(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     items = [_row_to_scraped_item(r) for r in rows]
+    if target_db is db and any(item.read_origin == "filing" for item in items):
+        await run_in_threadpool(smart_folders.FolderService(db).annotate_items, items)
     return ScrapedItemsListResponse(
         items=items,
         total=total,
@@ -6698,14 +6823,19 @@ async def batch_update_scraped_items(
     payload: ScrapedItemBatchUpdateRequest = Body(...),
     current_user: User = Depends(get_request_user),
     db=Depends(get_watchlists_db_for_user),
+    collections=Depends(get_collections_db_for_user),
 ):
-    _ensure_watchlist_exists(db, payload.watchlist_id)
+    await run_in_threadpool(_ensure_watchlist_exists, db, payload.watchlist_id)
     scope = payload.scope.model_dump(exclude_none=True) if payload.scope is not None else None
     try:
-        result = db.batch_update_items(
+        result = await run_in_threadpool(
+            db.batch_update_items,
+            read_handler=ReadingSync(db, collections).update_entries if payload.is_read is not None else None,
             watchlist_id=payload.watchlist_id,
             item_ids=payload.item_ids,
+            versions={key: version.model_dump(mode="json") for key, version in payload.versions.items()},
             scope=scope,
+            is_read=payload.is_read,
             reviewed=payload.reviewed,
             status=payload.status,
             queued_for_briefing=payload.queued_for_briefing,
@@ -6713,10 +6843,14 @@ async def batch_update_scraped_items(
         )
     except KeyError:
         raise HTTPException(status_code=404, detail="watchlist_not_found") from None
+    except ReaderConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     changed_patch: dict[str, Any] = {}
+    if payload.is_read is not None:
+        changed_patch["is_read"] = payload.is_read
     if payload.reviewed is not None:
         changed_patch["reviewed"] = payload.reviewed
     if payload.status is not None:
@@ -6725,8 +6859,9 @@ async def batch_update_scraped_items(
         changed_patch["queued_for_briefing"] = payload.queued_for_briefing
     if changed_patch and result.get("changed_ids"):
         now = _utcnow_iso()
-        for row in db.get_items_by_ids(list(result.get("changed_ids", []))[:25]):
-            record_watchlist_item_updated(
+        for row in await run_in_threadpool(db.get_items_by_ids, result["changed_ids"][:25]):
+            await run_in_threadpool(
+                record_watchlist_item_updated,
                 user_id=current_user.id,
                 item=row,
                 patch=changed_patch,
@@ -6778,7 +6913,7 @@ async def get_scraped_item(
         target_user_id=target_user_id,
     )
     try:
-        row = target_db.get_item(item_id)
+        row = await run_in_threadpool(target_db.get_item, item_id)
     except KeyError:
         raise HTTPException(status_code=404, detail="item_not_found") from None
     return _row_to_scraped_item(row)
@@ -6790,23 +6925,35 @@ async def update_scraped_item(
     payload: ScrapedItemUpdateRequest = Body(...),
     current_user: User = Depends(get_request_user),
     db=Depends(get_watchlists_db_for_user),
+    collections=Depends(get_collections_db_for_user),
 ):
     try:
-        before = db.get_item(item_id)
-    except KeyError:
-        raise HTTPException(status_code=404, detail="item_not_found") from None
-
-    try:
-        row = db.update_item_flags(
+        before = await run_in_threadpool(db.get_item, item_id)
+        if (
+            (payload.uid is not None and str(payload.uid) != before.uid)
+            or (payload.read_version is not None and payload.read_version != before.read_version)
+            or (payload.review_version is not None and payload.review_version != before.review_writer)
+        ):
+            raise ReaderConflict("stale_reader_entry")
+        row = await run_in_threadpool(
+            db.update_item_flags,
             item_id,
+            read_handler=ReadingSync(db, collections).update_entries if payload.is_read is not None else None,
+            expected=before,
+            version=payload.model_dump(mode="json", include={"uid", "read_version", "review_version"}),
+            is_read=payload.is_read,
             reviewed=payload.reviewed,
             status=payload.status,
             queued_for_briefing=payload.queued_for_briefing,
         )
     except KeyError:
         raise HTTPException(status_code=404, detail="item_not_found") from None
+    except ReaderConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     changed_patch: dict[str, Any] = {}
+    if payload.is_read is not None and before.is_read != row.is_read:
+        changed_patch["is_read"] = row.is_read
     if payload.reviewed is not None and bool(getattr(before, "reviewed", 0)) != bool(getattr(row, "reviewed", 0)):
         changed_patch["reviewed"] = bool(getattr(row, "reviewed", 0))
     if payload.status is not None and getattr(before, "status", None) != getattr(row, "status", None):
@@ -6817,7 +6964,8 @@ async def update_scraped_item(
         changed_patch["queued_for_briefing"] = bool(getattr(row, "queued_for_briefing", 0))
 
     if changed_patch:
-        record_watchlist_item_updated(
+        await run_in_threadpool(
+            record_watchlist_item_updated,
             user_id=current_user.id,
             item=row,
             patch=changed_patch,

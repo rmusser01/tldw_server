@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const mocks = vi.hoisted(() => ({
   fetchScrapedItems: vi.fn(),
+  fetchWatchlistsOverviewSummary: vi.fn(),
   fetchWatchlistContentAlerts: vi.fn(),
   fetchWatchlistJobs: vi.fn(),
   fetchWatchlistOutputs: vi.fn(),
@@ -11,6 +12,7 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock("@/services/watchlists", () => ({
+  fetchWatchlistsOverviewSummary: mocks.fetchWatchlistsOverviewSummary,
   fetchScrapedItems: (...args: unknown[]) => mocks.fetchScrapedItems(...args),
   fetchWatchlistContentAlerts: (...args: unknown[]) => mocks.fetchWatchlistContentAlerts(...args),
   fetchWatchlistJobs: (...args: unknown[]) => mocks.fetchWatchlistJobs(...args),
@@ -292,6 +294,22 @@ describe("watchlists overview service", () => {
     expect(result.latestBriefing).toBeNull()
   })
 
+  it("keeps the other cards available when Updates requires migration review", async () => {
+    const empty = { items: [], total: 0, has_more: false }
+    mocks.fetchWatchlistSources.mockResolvedValue(empty)
+    mocks.fetchWatchlistJobs.mockResolvedValue(empty)
+    mocks.fetchWatchlistRuns.mockResolvedValue(empty)
+    mocks.fetchWatchlistOutputs.mockResolvedValue(empty)
+    mocks.fetchWatchlistContentAlerts.mockResolvedValue({ ...empty, total: 7 })
+    mocks.fetchWatchlistsOverviewSummary.mockRejectedValueOnce({ status: 409 })
+    mocks.fetchScrapedItems.mockRejectedValueOnce({ status: 409 })
+    const data = await fetchWatchlistsOverviewData({ watchlist_id: 42 })
+    expect(data.items.reviewRequired).toBe(true)
+    expect(data.alerts.unread).toBe(7)
+    mocks.fetchScrapedItems.mockRejectedValueOnce({ status: 500 })
+    await expect(fetchWatchlistsOverviewData({ watchlist_id: 42 })).rejects.toMatchObject({ status: 500 })
+  })
+
   it("forwards selected Watchlist scope into aggregate fetches", async () => {
     mocks.fetchWatchlistSources.mockResolvedValue({
       items: [],
@@ -335,7 +353,7 @@ describe("watchlists overview service", () => {
     }, undefined)
     expect(mocks.fetchScrapedItems).toHaveBeenCalledWith({
       watchlist_id: 42,
-      reviewed: false,
+      is_read: false,
       page: 1,
       size: 1
     }, undefined)

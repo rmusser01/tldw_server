@@ -527,7 +527,7 @@ async def test_reading_update_status_and_filters(reading_env):
         tags=["archive"],
         notes="Updated notes text.",
     )
-    assert updated.status == "read"
+    assert updated.status == "saved" and updated.is_read
     assert updated.favorite is False
     assert updated.tags == ["archive"]
     assert updated.notes == "Updated notes text."
@@ -569,7 +569,7 @@ def test_reading_import_items_normalize_domain_and_read_at(reading_env):
     assert row.url == "https://example.org/path/to-article"
     assert row.canonical_url == "https://example.org/path/to-article"
     assert row.domain == "example.org"
-    assert row.status == "read"
+    assert row.status == "saved" and row.is_read
     assert row.read_at is not None
 
 
@@ -966,3 +966,47 @@ def test_normalize_for_crawl_idempotent(path, params):
         url = f"{url}?{urlencode(params)}"
     normalized = normalize_for_crawl(url, url)
     assert normalize_for_crawl(normalized, normalized) == normalized
+
+
+@pytest.mark.asyncio
+async def test_reingestion_preserves_archive_and_explicit_unread(reading_env: Path) -> None:
+    """Historical reads cannot replace the user's current unread or archive decision."""
+    service = ReadingService(TEST_USER_ID + 45)
+    url = "https://example.org/archive"
+    original = await service.save_url(url=url, content_override="original", status="archived")
+    service.update_item(original.item.id, is_read=False)
+    service.import_items(
+        items=[
+            ReadingImportItem(
+                url=url,
+                title="Imported",
+                tags=[],
+                status="read",
+                favorite=False,
+                notes=None,
+                read_at="2025-01-02T01:00:00+00:00",
+                metadata={},
+            )
+        ]
+    )
+    current = service.get_item(original.item.id)
+    assert current.status == "archived"
+    assert current.read_at is None and current.read_version == 1
+    saved = await service.save_url(url=url, content_override="refresh")
+    assert saved.item.status == "archived" and not saved.item.is_read
+    read = await service.save_url(url=url, content_override="refresh", status="read")
+    assert read.item.status == "archived" and read.item.is_read and read.item.read_version == 2
+
+
+@pytest.mark.asyncio
+async def test_fresh_read_save_cannot_select_a_different_article_by_hash(reading_env: Path) -> None:
+    """Only an explicitly selected article can receive a read transition."""
+    from tldw_Server_API.app.core.DB_Management.watchlist_reader_state import ReaderConflict
+
+    service = ReadingService(TEST_USER_ID + 46)
+    first = await service.save_url(url="https://example.org/read", content_override="matching text", status="read")
+    assert first.item.status == "saved" and first.item.read_version == 1 and first.item.is_read
+    with pytest.raises(ReaderConflict):
+        await service.save_url(url="https://example.org/different", content_override="matching text", status="unread")
+    unchanged = service.get_item(first.item.id)
+    assert unchanged.url == first.item.url and unchanged.read_version == 1 and unchanged.is_read

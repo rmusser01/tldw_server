@@ -1,15 +1,12 @@
-from pathlib import Path
-
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.endpoints.watchlists import router as watchlists_router
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
-from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB
-from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.config import settings
-
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB
 
 pytestmark = pytest.mark.unit
 
@@ -181,7 +178,7 @@ def test_watchlist_item_run_and_flag_updates_record_companion_events(watchlists_
 
         reviewed_response = client.patch(
             f"/api/v1/watchlists/items/{item_id}",
-            json={"reviewed": True},
+            json={"reviewed": True, "uid": ingested_item["uid"], "review_version": ingested_item["review_version"]},
         )
         assert reviewed_response.status_code == 200, reviewed_response.text
 
@@ -191,9 +188,10 @@ def test_watchlist_item_run_and_flag_updates_record_companion_events(watchlists_
         )
         assert queued_response.status_code == 200, queued_response.text
 
+        queued_item = queued_response.json()
         noop_response = client.patch(
             f"/api/v1/watchlists/items/{item_id}",
-            json={"reviewed": True},
+            json={"reviewed": True, "uid": queued_item["uid"], "review_version": queued_item["review_version"]},
         )
         assert noop_response.status_code == 200, noop_response.text
 
@@ -222,10 +220,7 @@ def test_watchlist_item_run_and_flag_updates_record_companion_events(watchlists_
     changed_fields = [event["metadata"]["changed_fields"] for event in item_updated_events]
     assert changed_fields == [["queued_for_briefing"], ["reviewed"]]
     assert all(event["source_id"] == str(item_id) for event in item_updated_events)
-    assert all(
-        event["provenance"]["route"] == f"/api/v1/watchlists/items/{item_id}"
-        for event in item_updated_events
-    )
+    assert all(event["provenance"]["route"] == f"/api/v1/watchlists/items/{item_id}" for event in item_updated_events)
 
 
 def test_watchlists_sources_import_created_rows_record_companion_activity(watchlists_app):

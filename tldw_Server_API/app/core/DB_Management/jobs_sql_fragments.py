@@ -38,6 +38,39 @@ _POSTGRES_JOB_COUNTER_TRANSITION_SQL = (
 )
 
 
+def capped_job_order(command: Any, order: str, *, postgres: bool) -> tuple[str, list[Any]]:
+    """Skip saturated owners before rotating through the remaining eligible jobs."""
+    if postgres:
+        fragment = (
+            " AND owner_user_id NOT IN (SELECT owner_user_id FROM jobs WHERE domain=? AND status='processing'"
+            " AND owner_user_id IS NOT NULL AND leased_until>statement_timestamp()"
+            " GROUP BY owner_user_id HAVING COUNT(*)>=?)"
+        )
+    else:
+        fragment = (
+            " AND owner_user_id NOT IN (SELECT owner_user_id FROM jobs WHERE domain=? AND status='processing'"
+            " AND owner_user_id IS NOT NULL AND JULIANDAY(leased_until)>JULIANDAY('now')"
+            " GROUP BY owner_user_id HAVING COUNT(*)>=?)"
+        )
+    params: list[Any] = [command.domain, command.owner_limit]
+    if command.owner_after:
+        order = order.replace(" ORDER BY ", " ORDER BY CASE WHEN owner_user_id>? THEN 0 ELSE 1 END, owner_user_id, ")
+        params.append(command.owner_after)
+    statement = fragment + order
+    return (statement.replace("?", "%s") if postgres else statement), params
+
+
+def lock_job_admission(cursor: Any, domain: str, *, renewing: int | None = None) -> bool:
+    """Never hold admission while waiting for a renewal's row lock."""
+    if renewing is not None:
+        # Acquirers use SKIP LOCKED. The UPDATE rechecks expiry after both waits.
+        cursor.execute("SELECT id FROM jobs WHERE id=%s AND domain=%s FOR UPDATE", (renewing, domain))
+        if cursor.fetchone() is None:
+            return False
+    cursor.execute("SELECT pg_advisory_xact_lock(15514,hashtext(%s))", (domain,))
+    return True
+
+
 def job_event_filter_fragment(column: str, *, backend: str) -> str:
     """Return an allowlisted job-event scalar filter fragment for the SQL backend."""
     backend_name = normalize_backend_name(backend)

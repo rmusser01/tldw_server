@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from time import monotonic
 from typing import Any
 
+from tldw_Server_API.app.core.DB_Management.jobs_sql_fragments import capped_job_order
 from tldw_Server_API.app.core.DB_Management.jobs_workflow_store import (
     workflow_enrollment_projection,
 )
@@ -212,7 +213,11 @@ def _candidate_sql(
         scheduled_sql += " LIMIT 1"
         tie_direction = "ASC" if conn.execute(scheduled_sql, scheduled_params).fetchone() else "DESC"
 
-    sql += _ORDER_CLAUSES[(command.priority_direction, tie_direction)]
+    order = _ORDER_CLAUSES[(command.priority_direction, tie_direction)]
+    if command.owner_limit is not None:
+        order, capacity_params = capped_job_order(command, order, postgres=False)
+        params.extend(capacity_params)
+    sql += order
     return sql, params
 
 
@@ -324,6 +329,9 @@ def _renew_lease_statement(
         params.extend((command.worker_id, command.lease_id))
     if require_unexpired:
         sql += " AND JULIANDAY(leased_until) > JULIANDAY('now')"
+    else:
+        # Applies to batch renewal too. A reused owner slot cannot be reclaimed.
+        sql += " AND (domain<>'smart_folders' OR JULIANDAY(leased_until)>JULIANDAY('now'))"
     return sql, tuple(params)
 
 
@@ -523,7 +531,7 @@ def acquire_job(
     with conn:
         # Selection and transition must exclude concurrent dependency writers.
         conn.execute("BEGIN IMMEDIATE")
-        if cooperative:
+        if cooperative or command.owner_limit is not None:
             now_sql = conn.execute("SELECT DATETIME('now')").fetchone()[0]
         if command.max_inflight_quota and command.owner_user_id:
             from tldw_Server_API.app.core.DB_Management.jobs_workflow_store import workflow_enrollment_projection

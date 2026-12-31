@@ -1,12 +1,13 @@
-import React, { useEffect } from "react"
-import { Button, Card, Descriptions, Skeleton } from "antd"
+import React, { useCallback, useEffect, useState } from "react"
+import { Button, Card, Descriptions, Skeleton, Switch } from "antd"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
 import { Bell, Clock, ExternalLink, RefreshCw } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { useNavigate } from "react-router-dom"
 import { Alert } from "@/components/ui/primitives/Alert"
 import { useInvalidateWatchlists, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
-import { getWatchlistSettings } from "@/services/watchlists"
+import { readerError } from "../shared/ReaderActions"
+import { getReadingSync, setReadingSync, getWatchlistSettings } from "@/services/watchlists"
 import { useWatchlistsStore } from "@/store/watchlists"
 import { formatRetention } from "./retention-label"
 import { WatchlistsHelpTooltip } from "../shared"
@@ -18,6 +19,77 @@ const useSafeNavigate = () => {
   } catch {
     return null
   }
+}
+
+export const ReadingSettings = () => {
+  const message = useAntdMessage()
+  const { t } = useTranslation(["watchlists", "common"])
+  const preference = useWatchlistsStore((state) => state.readingPreference)
+  const setPreference = useWatchlistsStore((state) => state.setReadingPreference)
+  const request = React.useRef<AbortController>()
+  const [busy, setBusy] = useState(false)
+  const load = useCallback(async () => {
+    request.current?.abort()
+    const controller = new AbortController()
+    request.current = controller
+    setBusy(true)
+    try {
+      const result = await getReadingSync(controller.signal)
+      if (!controller.signal.aborted) setPreference(result)
+    } catch {
+      if (!controller.signal.aborted) setPreference(null)
+    } finally {
+      if (!controller.signal.aborted) setBusy(false)
+    }
+  }, [setPreference])
+
+  useEffect(() => {
+    void load()
+    return () => request.current?.abort()
+  }, [load])
+
+  const changeMode = async (unified: boolean) => {
+    if (!preference?.reader_ready || busy) return
+    const signal = request.current?.signal
+    setBusy(true)
+    try {
+      const result = await setReadingSync(unified ? "unified" : "watchlists_only", preference.version)
+      if (!signal?.aborted) setPreference(result)
+    } catch (error) {
+      if (signal?.aborted) return
+      message.error(readerError(error, t))
+      await load()
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const unified = preference?.mode === "unified"
+  const label = t("watchlists:reader.unified", "Unified reading")
+  return (
+    <Card title={t("watchlists:reader.settings", "Reading settings")}>
+      <div className="flex items-center gap-3">
+        <Switch
+          aria-label={label}
+          checked={unified}
+          loading={busy}
+          disabled={!preference?.reader_ready || busy}
+          onChange={changeMode}
+        />
+        {preference && !preference.reader_ready && (
+          <span>{t("watchlists:reader.setupPending", "Reading synchronization is unavailable until setup finishes.")}</span>
+        )}
+        {preference?.reader_ready ? (unified ? label : t("watchlists:reader.isolated", "Watchlists only")) : (
+          <Button size="small" disabled={busy} onClick={load}>
+            {t("watchlists:reader.reload", "Reload reading preference")}
+          </Button>
+        )}
+      </div>
+      <p className="mt-2 text-sm text-text-muted">
+        {t("watchlists:reader.help", "Unified reading syncs read and unread actions with verified Collections articles in both directions. Watchlists only keeps them separate. Changes apply to future actions across your account. Existing decisions stay unchanged.")}
+      </p>
+    </Card>
+  )
 }
 
 export const SettingsTab: React.FC = () => {
@@ -56,6 +128,7 @@ export const SettingsTab: React.FC = () => {
   return (
     <div className="space-y-6">
       {/* Toolbar */}
+      <ReadingSettings />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="text-sm text-text-muted">
           {t("watchlists:settings.description", "How long reports are kept, notification preferences, and workspace defaults.")}

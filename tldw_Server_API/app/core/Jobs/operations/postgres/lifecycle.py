@@ -14,6 +14,8 @@ from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.jobs_sql_fragments import (
     apply_postgres_job_counter_transition,
+    capped_job_order,
+    lock_job_admission,
 )
 from tldw_Server_API.app.core.DB_Management.jobs_workflow_store import (
     workflow_enrollment_projection,
@@ -292,6 +294,7 @@ def renew_lease(
 
     with conn:
         with cursor_factory(conn) as cur:
+            capped = lock_job_admission(cur, "smart_folders", renewing=command.job_id)
             enrollment_column = (
                 workflow_enrollment_projection(conn, backend="postgres") == "workflow_capability_version"
             )
@@ -299,7 +302,7 @@ def renew_lease(
                 command,
                 now=now,
                 enrollment_column=enrollment_column,
-                require_unexpired=require_unexpired,
+                require_unexpired=require_unexpired or capped,
             )
             if require_unexpired:
                 # Evaluate the expiry predicate after acquiring the same lease's row lock.
@@ -353,6 +356,15 @@ def renew_leases_batch(
             enrollment_column = (
                 workflow_enrollment_projection(conn, backend="postgres") == "workflow_capability_version"
             )
+            # Lock all capped rows in one stable order before taking admission.
+            # A renewal waiting on a row must not prevent other owners from claiming.
+            cur.execute(
+                "SELECT id FROM jobs WHERE domain='smart_folders' AND id=ANY(%s) ORDER BY id FOR UPDATE",
+                ([item.job_id for item in command.items],),
+            )
+            capped = {int(row["id"]) for row in cur.fetchall()}
+            if capped:
+                lock_job_admission(cur, "smart_folders")
             now = clock()
             for item in command.items:
                 item_command = RenewLeaseCommand(
@@ -362,7 +374,12 @@ def renew_leases_batch(
                     worker_id=item.worker_id,
                     lease_id=item.lease_id,
                 )
-                sql, params = _renew_lease_statement(item_command, now=now, enrollment_column=enrollment_column)
+                sql, params = _renew_lease_statement(
+                    item_command,
+                    now=now,
+                    enrollment_column=enrollment_column,
+                    require_unexpired=item.job_id in capped,
+                )
                 if enrollment_column:
                     cur.execute(
                         "SELECT id FROM jobs WHERE id=%s AND workflow_capability_version IS NOT NULL FOR UPDATE",
@@ -499,8 +516,20 @@ def _candidate_sql(command: AcquireJobCommand) -> tuple[str, list[Any]]:
     if command.excluded_owner_ids:
         sql += " AND (owner_user_id IS NULL OR NOT (owner_user_id = ANY(%s)))"
         params.append(list(command.excluded_owner_ids))
-    sql += _order_clause(command)
+    order = _order_clause(command)
+    if command.owner_limit is not None:
+        sql = sql.replace("NOW()", "statement_timestamp()")
+        order, capacity_params = capped_job_order(command, order, postgres=True)
+        params.extend(capacity_params)
+    sql += order
     return sql, params
+
+
+def _claim_clock(sql: str, command: AcquireJobCommand) -> str:
+    """Start a capped lease after the admission wait without altering uncapped jobs."""
+    if command.owner_limit is not None:
+        return sql.replace("leased_until = NOW()", "leased_until = clock_timestamp()")
+    return sql
 
 
 def _single_update_acquire(cur: Any, *, command: AcquireJobCommand) -> dict[str, Any] | None:
@@ -520,7 +549,7 @@ def _single_update_acquire(cur: Any, *, command: AcquireJobCommand) -> dict[str,
         ]
     )
     cur.execute(
-        sql,
+        _claim_clock(sql, command),
         (*candidate_params, command.lease_seconds, command.worker_id, command.lease_id),
     )
     row = cur.fetchone()
@@ -535,13 +564,14 @@ def _two_step_acquire(cur: Any, *, command: AcquireJobCommand) -> dict[str, Any]
         return None
     job_id = int(candidate["id"] if isinstance(candidate, dict) else candidate[0])
     cur.execute(
-        (
+        _claim_clock(
             "UPDATE jobs SET status = 'processing', claim_count = claim_count + 1, "
             "retry_count = CASE WHEN status = 'processing' THEN retry_count + 1 ELSE retry_count END, "
             "started_at = COALESCE(started_at, NOW()), acquired_at = COALESCE(acquired_at, NOW()), "
             "leased_until = NOW() + (%s || ' seconds')::interval, "
             "worker_id = %s, lease_id = %s, completion_token = NULL, "
-            "no_attempt_recovery_fingerprint = NULL WHERE id = %s"
+            "no_attempt_recovery_fingerprint = NULL WHERE id = %s",
+            command,
         ),
         (command.lease_seconds, command.worker_id, command.lease_id, job_id),
     )
@@ -617,11 +647,13 @@ def acquire_job(
     quota_owner = command.owner_user_id if command.max_inflight_quota else None
     # After waiting for the owner lock, count leases committed by the previous worker.
     with (
-        _read_committed_quota_transaction(conn, enabled=bool(quota_owner)),
+        _read_committed_quota_transaction(conn, enabled=bool(quota_owner or command.owner_limit)),
         conn,
         _report_rolled_back_claim_timeout(conn, enabled=cooperative),
     ):
         with cursor_factory(conn) as cur:
+            if command.owner_limit is not None:
+                lock_job_admission(cur, command.domain)
             if quota_owner:
                 cur.execute(
                     "SELECT pg_advisory_xact_lock(%s)",

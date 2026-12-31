@@ -220,7 +220,7 @@ describe("TldwApiClient reading import/export stage 2 wiring", () => {
     expect(mocks.bgRequest).not.toHaveBeenCalled()
   })
 
-  it("calls shared items list endpoint and normalizes response shape", async () => {
+  it("normalizes legacy shared item IDs to content IDs and preserves media IDs separately", async () => {
     mocks.bgRequest.mockResolvedValueOnce({
       items: [
         {
@@ -273,7 +273,7 @@ describe("TldwApiClient reading import/export stage 2 wiring", () => {
     expect(result).toEqual({
       items: [
         {
-          id: "101",
+          id: "55",
           content_item_id: "55",
           media_id: "101",
           title: "Shared Item",
@@ -301,6 +301,7 @@ describe("TldwApiClient reading import/export stage 2 wiring", () => {
     const client = new TldwApiClient()
     const result = await client.bulkUpdateItems({
       item_ids: ["101", "999"],
+      item_uids: { 101: "article-101", 999: "article-999" },
       action: "set_status",
       status: "read"
     })
@@ -311,6 +312,7 @@ describe("TldwApiClient reading import/export stage 2 wiring", () => {
         method: "POST",
         body: {
           item_ids: [101, 999],
+          item_uids: { 101: "article-101", 999: "article-999" },
           action: "set_status",
           status: "read",
           favorite: undefined,

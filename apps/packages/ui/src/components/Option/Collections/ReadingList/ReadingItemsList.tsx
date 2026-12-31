@@ -1,3 +1,4 @@
+import { FilingInspector } from "@/components/Option/Watchlists/ItemsTab/FilingHistory"
 import React, { Suspense, useCallback, useEffect, useMemo, useState } from "react"
 import {
   Button,
@@ -14,6 +15,11 @@ import {
 import type { MenuProps } from "antd"
 import { Filter, Plus, RefreshCw, Search, Star, Trash2 } from "lucide-react"
 import { useTranslation } from "react-i18next"
+import {
+  articleIdentifiers,
+  ArticleReadActions,
+  useReaderRefresh
+} from "@/components/Option/Watchlists/shared/ReaderActions"
 import { useTldwApiClient } from "@/hooks/useTldwApiClient"
 import { useUndoNotification } from "@/hooks/useUndoNotification"
 import { describeUndoRequestError, UndoOutcomeError } from "@/utils/server-error-message"
@@ -46,13 +52,17 @@ const AddUrlModal = React.lazy(() =>
 )
 
 const normalizeReadingStatus = (value: unknown): ReadingStatus => {
-  if (value === "saved" || value === "reading" || value === "read" || value === "archived") {
+  if (value === "saved" || value === "reading" || value === "archived") {
     return value
   }
   return "saved"
 }
 
-export const ReadingItemsList: React.FC = () => {
+export const ReadingItemsList: React.FC = () => (
+  <FilingInspector><ReadingItemsListContent /></FilingInspector>
+)
+
+const ReadingItemsListContent: React.FC = () => {
   const { t } = useTranslation(["collections", "common"])
   const api = useTldwApiClient()
   const { showUndoNotification } = useUndoNotification()
@@ -103,7 +113,16 @@ export const ReadingItemsList: React.FC = () => {
 
   const [deleteLoading, setDeleteLoading] = useState(false)
   const [selectionMode, setSelectionMode] = useState(false)
-  const [selectedItemIds, setSelectedItemIds] = useState<string[]>([])
+  const [selectedUids, setSelectedUids] = useState<string[]>([])
+  // A refresh can replace a numeric row ID. Resolve actions only from the selected identities.
+  const selectedItemIds = useMemo(
+    () => items.filter((item) => item.uid && selectedUids.includes(item.uid)).map((item) => item.id),
+    [items, selectedUids]
+  )
+  const clearSucceeded = useCallback((ids: Set<string>) => {
+    const completed = new Set(items.filter((item) => ids.has(item.id)).map((item) => item.uid))
+    setSelectedUids((prev) => prev.filter((uid) => !completed.has(uid)))
+  }, [items])
   const [bulkActionLoading, setBulkActionLoading] = useState(false)
   const [tagModalOpen, setTagModalOpen] = useState(false)
   const [tagActionMode, setTagActionMode] = useState<"add" | "remove">("add")
@@ -329,6 +348,7 @@ export const ReadingItemsList: React.FC = () => {
   useEffect(() => {
     fetchItems()
   }, [fetchItems])
+  useReaderRefresh(fetchItems)
 
   useEffect(() => {
     void fetchSavedSearches()
@@ -336,8 +356,8 @@ export const ReadingItemsList: React.FC = () => {
 
   // Keep selection limited to the current page list.
   useEffect(() => {
-    const pageIds = new Set(items.map((item) => item.id))
-    setSelectedItemIds((prev) => prev.filter((id) => pageIds.has(id)))
+    const pageIds = new Set(items.map((item) => item.uid))
+    setSelectedUids((prev) => prev.filter((id) => pageIds.has(id)))
   }, [items])
 
   const handleSearchChange = useCallback(
@@ -422,7 +442,7 @@ export const ReadingItemsList: React.FC = () => {
       setBulkActionLoading(true)
       try {
         const response = await api.bulkUpdateReadingItems({
-          item_ids: selectedItemIds,
+          ...articleIdentifiers(items, selectedItemIds),
           ...payload
         })
 
@@ -432,7 +452,7 @@ export const ReadingItemsList: React.FC = () => {
             .map((entry) => entry.item_id)
         )
         if (succeededIds.size > 0) {
-          setSelectedItemIds((prev) => prev.filter((id) => !succeededIds.has(id)))
+          clearSucceeded(succeededIds)
           await fetchItems()
         }
 
@@ -487,12 +507,12 @@ export const ReadingItemsList: React.FC = () => {
         setBulkActionLoading(false)
       }
     },
-    [api, fetchItems, selectedItemIds, t]
+    [api, clearSucceeded, fetchItems, items, selectedItemIds, t]
   )
 
   const handleItemSelectionChange = useCallback((itemId: string, checked: boolean) => {
     setSelectionMode(true)
-    setSelectedItemIds((prev) => {
+    setSelectedUids((prev) => {
       if (checked) {
         if (prev.includes(itemId)) return prev
         return [...prev, itemId]
@@ -504,7 +524,7 @@ export const ReadingItemsList: React.FC = () => {
   const handleSelectionModeToggle = useCallback(() => {
     if (selectionMode) {
       setSelectionMode(false)
-      setSelectedItemIds([])
+      setSelectedUids([])
       return
     }
     setSelectionMode(true)
@@ -512,11 +532,11 @@ export const ReadingItemsList: React.FC = () => {
 
   const handleSelectAllToggle = useCallback(() => {
     if (allPageSelected) {
-      setSelectedItemIds([])
+      setSelectedUids([])
       return
     }
     setSelectionMode(true)
-    setSelectedItemIds(items.map((item) => item.id))
+    setSelectedUids(items.flatMap((item) => item.uid ? [item.uid] : []))
   }, [allPageSelected, items])
 
   const handleBulkStatus = useCallback(
@@ -592,7 +612,7 @@ export const ReadingItemsList: React.FC = () => {
       let failed = 0
       try {
         for (const [status, itemIds] of grouped.entries()) {
-          const response = await api.bulkUpdateReadingItems({ item_ids: itemIds, action: "set_status", status })
+          const response = await api.bulkUpdateReadingItems({ ...articleIdentifiers(items, itemIds), action: "set_status", status })
           restored += response.succeeded
           failed += response.failed
         }
@@ -614,7 +634,7 @@ export const ReadingItemsList: React.FC = () => {
         )
       }
     },
-    [api, fetchItems, t]
+    [api, fetchItems, items, t]
   )
 
   const executeBulkDelete = useCallback(
@@ -633,7 +653,7 @@ export const ReadingItemsList: React.FC = () => {
       setBulkActionLoading(true)
       try {
         const response = await api.bulkUpdateReadingItems({
-          item_ids: selectedItemIds,
+          ...articleIdentifiers(items, selectedItemIds),
           action: "delete",
           hard: hardDelete
         })
@@ -645,7 +665,7 @@ export const ReadingItemsList: React.FC = () => {
         )
 
         if (succeededIds.size > 0) {
-          setSelectedItemIds((prev) => prev.filter((id) => !succeededIds.has(id)))
+          clearSucceeded(succeededIds)
           await fetchItems()
         }
 
@@ -731,7 +751,7 @@ export const ReadingItemsList: React.FC = () => {
         setBulkActionLoading(false)
       }
     },
-    [api, fetchItems, items, restoreDeletedItems, selectedItemIds, showUndoNotification, t]
+    [api, clearSucceeded, fetchItems, items, restoreDeletedItems, selectedItemIds, showUndoNotification, t]
   )
 
   const handleBulkDelete = useCallback(() => {
@@ -845,7 +865,7 @@ export const ReadingItemsList: React.FC = () => {
 
   const bulkStatusMenuItems = useMemo<MenuProps["items"]>(() => {
     return STATUS_OPTIONS
-      .filter((option) => option.value !== "all")
+      .filter((option) => option.value !== "all" && option.value !== "read")
       .map((option) => ({
         key: option.value,
         label: t(`collections:status.${option.value}`, option.label),
@@ -1045,7 +1065,7 @@ export const ReadingItemsList: React.FC = () => {
             </span>
             <Button
               size="small"
-              onClick={() => setSelectedItemIds([])}
+              onClick={() => setSelectedUids([])}
               disabled={selectedCount === 0 || bulkActionLoading}
             >
               {t("collections:reading.bulk.clearSelection", "Clear selection")}
@@ -1054,6 +1074,11 @@ export const ReadingItemsList: React.FC = () => {
 
           {selectedCount > 0 && (
             <div className="mt-3 flex flex-wrap items-center gap-2">
+              <ArticleReadActions
+                articles={items.filter((item) => selectedItemIds.includes(item.id))}
+                disabled={bulkActionLoading}
+                onComplete={() => setSelectedUids([])}
+              />
               <Dropdown menu={{ items: bulkStatusMenuItems }} trigger={["click"]}>
                 <Button size="small" loading={bulkActionLoading}>
                   {t("collections:reading.bulk.actions.setStatus", "Set status")}
@@ -1145,12 +1170,12 @@ export const ReadingItemsList: React.FC = () => {
         <div className="space-y-3">
           {items.map((item) => (
             <ReadingItemCard
-              key={item.id}
+              key={item.uid ?? item.id}
               item={item}
               onRefresh={fetchItems}
               selectionMode={selectionMode}
               selected={selectedItemIds.includes(item.id)}
-              onSelectionChange={(checked) => handleItemSelectionChange(item.id, checked)}
+              onSelectionChange={(checked) => item.uid && handleItemSelectionChange(item.uid, checked)}
             />
           ))}
         </div>

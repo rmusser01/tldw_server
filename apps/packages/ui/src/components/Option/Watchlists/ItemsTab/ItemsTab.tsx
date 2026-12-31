@@ -13,6 +13,7 @@ import {
   Spin,
   Tooltip
 } from "antd"
+import { useAntdModal } from "@/hooks/useAntdModal"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
 import { createPortal } from "react-dom"
 import { useWatchlistsViewport } from "../shared/useWatchlistsViewport"
@@ -57,6 +58,15 @@ import {
   updateWatchlistItemView,
   updateScrapedItem
 } from "@/services/watchlists"
+import {
+  canUseReader,
+  readerUnavailable,
+  runReaderAction,
+  useReaderRefresh
+} from "../shared/ReaderActions"
+import { useWatchlistsOwnerSignal } from "../shared/WatchlistsOwnerBoundary"
+import { ReaderUpgrade } from "./ReaderUpgrade"
+import { SmartFolderReader } from "./SmartFolderReader"
 import type { FetchItemsParams } from "@/services/watchlists"
 import { Alert, Badge, type BadgeVariant } from "@/components/ui/primitives"
 import {
@@ -72,7 +82,7 @@ import { useWatchlistsStore } from "@/store/watchlists"
 import type {
   ScrapedItem,
   ScrapedItemAlertSummary,
-  ScrapedItemBatchScope,
+  ReaderAction,
   WatchlistContentAlertSeverity,
   WatchlistGroup,
   WatchlistItemSavedView,
@@ -119,7 +129,7 @@ import {
   getFocusableActiveElement,
   restoreFocusToElement
 } from "../shared/focus-management"
-import { keepPreviousData } from "@tanstack/react-query"
+
 import { useNavigate } from "react-router-dom"
 import {
   type WatchlistChatHandoffPayload,
@@ -134,7 +144,7 @@ import { isEditableTarget } from "@/utils/editable-target"
 const { Search } = Input
 
 type ReaderStatusFilter = "all" | "ingested" | "error" | "filtered" | "duplicate"
-type SmartFeedFilter = "all" | "today" | "todayUnread" | "unread" | "reviewed" | "queued" | "alertMatches"
+type SmartFeedFilter = "all" | "today" | "todayUnread" | "unread" | "reviewed" | "needsReview" | "queued" | "alertMatches"
 type BatchReviewScope = "selected" | "page" | "allFiltered"
 type BatchReviewPhase = "running" | "complete" | "partial" | "failed"
 type ItemsViewPreset = Omit<PersistedItemsViewPreset, "smartFilter" | "statusFilter" | "sortMode"> & {
@@ -142,9 +152,9 @@ type ItemsViewPreset = Omit<PersistedItemsViewPreset, "smartFilter" | "statusFil
   statusFilter: ReaderStatusFilter
   sortMode: ReaderSortMode
   serverId?: number
+  serverView?: WatchlistItemSavedView
 }
 const SHORTCUTS_HINT_DISMISSED_STORAGE_KEY = "watchlists:items:shortcuts-hint-dismissed"
-const BULK_CONFIRM_THRESHOLD = 50
 const UNDO_TOAST_TIMEOUT_MS = 8000
 const DESCRIPTION_ROWS_STORAGE_KEY = "watchlists:items:description-rows"
 const SAVED_READING_LIST_STORAGE_KEY = "watchlists:items:saved-reading-list"
@@ -162,6 +172,7 @@ const EMPTY_SMART_COUNTS: Record<SmartFeedFilter, number> = {
   todayUnread: 0,
   unread: 0,
   reviewed: 0,
+  needsReview: 0,
   queued: 0,
   alertMatches: 0
 }
@@ -175,24 +186,20 @@ interface BatchReviewProgress {
   processed: number
   succeeded: number
   failed: number
-  incomplete: boolean
-  failedIds: number[]
-  failedItemIds: number[]
+  action: ReaderAction
+  failedItemIds: string[]
 }
 
-type BatchScopeDraft = ScrapedItemBatchScope & {
-  watchlist_id?: number
-  include_alert_summary?: boolean
-  include_noise?: boolean
-  page?: number
-  size?: number
-  sort?: FetchItemsParams["sort"]
+const needsAction = (item: ScrapedItem, action: ReaderAction): item is ScrapedItem & { uid: string } => {
+  if (!canUseReader(item)) return false
+  if (action === "review") return !item.reviewed
+  if (action === "unreview") return item.reviewed
+  // Explicit read intent also applies to automatic clearances and to linked articles.
+  return true
 }
 
-interface AllFilteredBatchParams {
-  countParams: FetchItemsParams
-  batchScope: ScrapedItemBatchScope
-}
+// Older servers lack UIDs. Their rows remain selectable for chat and reports only.
+const selectionKey = (item: ScrapedItem) => item.uid ? "uid:" + item.uid : "id:" + item.id
 
 const normalizeSmartFilter = (value: string): SmartFeedFilter => {
   if (value === "today_unread") return "todayUnread"
@@ -202,6 +209,7 @@ const normalizeSmartFilter = (value: string): SmartFeedFilter => {
     value === "todayUnread" ||
     value === "unread" ||
     value === "reviewed" ||
+    value === "needsReview" ||
     value === "queued" ||
     value === "alertMatches"
   ) {
@@ -236,13 +244,15 @@ const getSmartFilterFromServerFilters = (
   if (filters.has_alert) return "alertMatches"
   if (filters.queued_for_briefing) return "queued"
   if (filters.reviewed === true) return "reviewed"
-  if (filters.reviewed === false) return "unread"
+  if (filters.reviewed === false) return "needsReview"
   return "all"
 }
 
 const toItemsViewPresetFromServer = (view: WatchlistItemSavedView): ItemsViewPreset => ({
   id: `server-${view.id}`,
   serverId: view.id,
+  serverView: view,
+  reviewed: view.filters.reviewed,
   name: view.name,
   sourceId: typeof view.filters.source_id === "number" ? view.filters.source_id : null,
   groupId: typeof view.filters.group_id === "number" ? view.filters.group_id : null,
@@ -429,11 +439,60 @@ const useSafeNavigate = () => {
   }
 }
 
-export const ItemsTab: React.FC = () => {
+export const ItemsTab = ({ globalOnly = false }: { globalOnly?: boolean }) => {
+  const invalidateWatchlists = useInvalidateWatchlists()
+  // A folder decision can change a cached source page while its query is disabled.
+  const refreshReader = useCallback(() => {
+    void invalidateWatchlists("items", "items-counts", "overview")
+  }, [invalidateWatchlists])
+  useReaderRefresh(refreshReader)
+  const [upgradeVersion, setUpgradeVersion] = useState(0)
+  const onUpgrade = useCallback(() => {
+    // Capabilities are withheld until the last historical link is resolved.
+    setUpgradeVersion((version) => version + 1)
+    refreshReader()
+  }, [refreshReader])
+
+  return (
+    <SmartFolderReader globalOnly={globalOnly} upgradeVersion={upgradeVersion}>
+      {(context, editing) => (
+        <>
+          {!globalOnly && <SourceReader active={context.kind === "source"} editing={editing} onUpgrade={onUpgrade} />}
+          {(context.kind === "all" || (context.kind === "folder" && context.returnTo === "all")) && (
+            <SourceReader allSources active={context.kind === "all"} editing={editing} onUpgrade={onUpgrade} />
+          )}
+        </>
+      )}
+    </SmartFolderReader>
+  )
+}
+
+// Global searches have no Saved View and cannot overwrite the current Watchlist's criteria.
+function useReaderFilter<T>(global: boolean, initial: T, source: T, update: (value: T) => void) {
+  const [value, setValue] = useState<T>(initial)
+  return global ? [value, setValue] as const : [source, update] as const
+}
+
+const SourceReader = ({ active, editing, allSources = false, onUpgrade }: {
+  active: boolean; editing: boolean; allSources?: boolean; onUpgrade: () => void
+}) => {
+  const owner = useWatchlistsOwnerSignal()
+  const [todaySince, setTodaySince] = useState(startOfTodayIso)
+  useEffect(() => {
+    const next = new Date()
+    next.setHours(24, 0, 0, 0)
+    const refresh = () => setTodaySince(startOfTodayIso())
+    const timer = window.setTimeout(refresh, Math.max(1, next.getTime() - Date.now()))
+    document.addEventListener("visibilitychange", refresh)
+    return () => {
+      window.clearTimeout(timer)
+      document.removeEventListener("visibilitychange", refresh)
+    }
+  }, [todaySince])
   const navigate = useSafeNavigate()
   const { t } = useTranslation(["watchlists", "common"])
   const message = useAntdMessage()
-  const [modal, modalContextHolder] = Modal.useModal()
+  const modal = useAntdModal()
   const setActiveTab = useWatchlistsStore((s) => s.setActiveTab)
   const setAlertsFilter = useWatchlistsStore((s) => s.setAlertsFilter)
   const openSourceForm = useWatchlistsStore((s) => s.openSourceForm)
@@ -443,23 +502,28 @@ export const ItemsTab: React.FC = () => {
   const setRunsStatusFilter = useWatchlistsStore((s) => s.setRunsStatusFilter)
   const setOutputsJobFilter = useWatchlistsStore((s) => s.setOutputsJobFilter)
   const setOutputsRunFilter = useWatchlistsStore((s) => s.setOutputsRunFilter)
-  const selectedRunId = useWatchlistsStore((s) => s.selectedRunId)
-  const selectedSourceId = useWatchlistsStore((s) => s.itemsSelectedSourceId)
-  const setStoreSelectedSourceId = useWatchlistsStore((s) => s.setItemsSelectedSourceId)
-  const storeSelectedItemId = useWatchlistsStore((s) => s.itemsSelectedItemId)
+  const selectedRunId = useWatchlistsStore((s) => allSources ? null : s.selectedRunId)
+  const storeSelectedItemId = useWatchlistsStore((s) => allSources ? null : s.itemsSelectedItemId)
   const setStoreSelectedItemId = useWatchlistsStore((s) => s.setItemsSelectedItemId)
-  const statusFilterState = useWatchlistsStore((s) => s.itemsStatusFilter)
-  const setStoreStatusFilter = useWatchlistsStore((s) => s.setItemsStatusFilter)
-  const smartFilterState = useWatchlistsStore((s) => s.itemsSmartFilter)
-  const setStoreSmartFilter = useWatchlistsStore((s) => s.setItemsSmartFilter)
-  const itemsSearch = useWatchlistsStore((s) => s.itemsSearchQuery)
-  const setStoreItemsSearch = useWatchlistsStore((s) => s.setItemsSearchQuery)
-  const selectedWatchlistId = useWatchlistsStore((s) => s.selectedWatchlistId)
+  const [selectedSourceId, setStoreSelectedSourceId] = useReaderFilter(allSources, null,
+    useWatchlistsStore((s) => s.itemsSelectedSourceId), useWatchlistsStore((s) => s.setItemsSelectedSourceId))
+  const [statusFilterState, setStoreStatusFilter] = useReaderFilter(allSources, "all",
+    useWatchlistsStore((s) => s.itemsStatusFilter), useWatchlistsStore((s) => s.setItemsStatusFilter))
+  const [smartFilterState, setStoreSmartFilter] = useReaderFilter(allSources, "all",
+    useWatchlistsStore((s) => s.itemsSmartFilter), useWatchlistsStore((s) => s.setItemsSmartFilter))
+  const [itemsSearch, setStoreItemsSearch] = useReaderFilter(allSources, "",
+    useWatchlistsStore((s) => s.itemsSearchQuery), useWatchlistsStore((s) => s.setItemsSearchQuery))
+  const selectedWatchlistId = useWatchlistsStore((s) => allSources ? null : s.selectedWatchlistId)
+  const savedView = useWatchlistsStore((s) =>
+    !allSources && s.itemsSavedView?.watchlist_id === s.selectedWatchlistId ? s.itemsSavedView : null
+  )
+  const setSavedView = useWatchlistsStore((s) => s.setItemsSavedView)
+  const savedReviewFilter = savedView?.filters.reviewed
 
   const invalidateWatchlists = useInvalidateWatchlists()
   const setWatchlistsQueryData = useSetWatchlistsQueryData()
   const cancelWatchlistsQuery = useCancelWatchlistsQuery()
-  const [selectedGroupId, setSelectedGroupId] = useState<number | null>(null)
+  const [selectedGroupId, setSelectedGroupId] = useState<number | null>(savedView?.filters.group_id ?? null)
   const [showHiddenNoise, setShowHiddenNoise] = useState(false)
   const [pipelineFiltersOpen, setPipelineFiltersOpen] = useState(false)
   const [collapsedStories, setCollapsedStories] = useState<Record<number, boolean>>({})
@@ -469,16 +533,20 @@ export const ItemsTab: React.FC = () => {
   const [savingToNotesId, setSavingToNotesId] = useState<number | null>(null)
   const [savedToNotesIds, setSavedToNotesIds] = useState<number[]>([])
   const [undoBatch, setUndoBatch] = useState<{
-    itemIds: number[]
-    previousReviewed: boolean
+    ids: string[]
+    action: "review" | "unreview"
     messageText: string
   } | null>(null)
   const [undoingBatch, setUndoingBatch] = useState(false)
   const [sourceSearch, setSourceSearch] = useState("")
   const accountGeneration = useWatchlistsAccountGeneration()
-  const selection = useWatchlistsStore(s => s.reportSelection)
-  const handoff = selection?.generation === accountGeneration ? selection : null
-  const [queueRunFilter, setQueueRunFilter] = useState<number | null>(() => handoff ? handoff.queueRun : selectedRunId)
+  // Restore the incoming report handoff once. Subscribing here would feed our own
+  // setReportSelection writes back into the live items query on every refresh.
+  const [handoff] = useState(() => {
+    const selection = useWatchlistsStore.getState().reportSelection
+    return !allSources && selection?.generation === accountGeneration ? selection : null
+  })
+  const [queueRunFilter, setQueueRunFilter] = useState<number | null>(() => handoff ? handoff.queueRun : savedView ? savedView.filters.run_id ?? null : selectedRunId)
   const [visibleSourceCount, setVisibleSourceCount] = useState(SOURCE_LIST_INITIAL_RENDER_COUNT)
   const [selectedItemId, setSelectedItemId] = useState<number | null>(null)
   const [descriptionRows, setDescriptionRows] = useState(() => {
@@ -497,7 +565,7 @@ export const ItemsTab: React.FC = () => {
     )
   )
   const [sortMode, setSortMode] = useState<ReaderSortMode>(() =>
-    loadPersistedItemsSortMode(
+    savedView ? toReaderSortModeFromServer(savedView.sort) : loadPersistedItemsSortMode(
       typeof window !== "undefined" ? window.localStorage : undefined
     )
   )
@@ -514,22 +582,21 @@ export const ItemsTab: React.FC = () => {
   const [report, setReport] = useState<{ runId: number, ids?: number[], combined?: ScrapedItem[] } | null>(null)
   useEffect(() => setReport(null), [selectedWatchlistId, accountGeneration])
   const containers = useWatchlistsQuery("containers", { page: 1, size: 100 },
-    ({ signal }) => fetchWatchlists({ page: 1, size: 100 }, signal), { enabled: !!report })
+    ({ signal }) => fetchWatchlists({ page: 1, size: 100 }, signal), { enabled: active && !!report })
   const openOutputPreview = useWatchlistsStore(s => s.openOutputPreview)
   const replacementReport = useWatchlistsStore(s => s.replacementReport)
   const setReplacementReport = useWatchlistsStore(s => s.setReplacementReport)
   const { isConstrained } = useWatchlistsViewport()
   const setReportSelection = useWatchlistsStore(s => s.setReportSelection)
-  const [selectedItemIds, setSelectedItemIds] = useState<number[]>(() =>
-    handoff?.items.map(item => item.id) ?? []
-  )
+  const [checkedKeys, setCheckedKeys] = useState<string[]>(() => handoff?.items.map(selectionKey) ?? [])
+  const [batchAction, setBatchAction] = useState<ReaderAction>("review")
   const [batchReviewScope, setBatchReviewScope] = useState<BatchReviewScope | null>(null)
   const [batchReviewProgress, setBatchReviewProgress] = useState<BatchReviewProgress | null>(null)
   const [collectingAllFiltered, setCollectingAllFiltered] = useState(false)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [filtersOpen, setFiltersOpen] = useState(false)
   const [toolsOpen, setToolsOpen] = useState(false)
-  const previousSelectedCountRef = useRef(selectedItemIds.length)
+  const previousSelectedCountRef = useRef(checkedKeys.length)
   const pendingPageJumpRef = useRef<"first" | "last" | null>(null)
   const [retryingSource, setRetryingSource] = useState(false)
   const [shortcutsHintVisible, setShortcutsHintVisible] = useState<boolean>(() => {
@@ -556,7 +623,7 @@ export const ItemsTab: React.FC = () => {
           "High-priority"
         ),
         [SYSTEM_ITEMS_VIEW_PRESET_IDS.needsReview]: t(
-          "watchlists:items.savedViews.defaults.needsReview",
+          "watchlists:reader.needsReview",
           "Needs review"
         )
       }),
@@ -572,8 +639,27 @@ export const ItemsTab: React.FC = () => {
   const [activePresetId, setActivePresetId] = useState<string | null>(null)
   const [saveViewModalOpen, setSaveViewModalOpen] = useState(false)
   const [newViewName, setNewViewName] = useState("")
+  const origin = savedView ? "saved_view" : "source"
   const searchQuery = itemsSearch.trim()
   const [effectiveSearchQuery, setEffectiveSearchQuery] = useState(searchQuery)
+  // A page or filter can change while collecting targets, freezing them or waiting for confirmation.
+  const decisionRequest = useRef<AbortController>()
+  React.useLayoutEffect(() => {
+    const controller = new AbortController()
+    decisionRequest.current = controller
+    setBatchReviewScope(null)
+    setBatchReviewProgress(null)
+    setCollectingAllFiltered(false)
+    setUndoBatch(null)
+    setUpdatingItemId(null)
+    return () => controller.abort()
+  }, [active, editing, origin, accountGeneration, selectedGroupId, showHiddenNoise, selectedWatchlistId, selectedSourceId, savedView, smartFilter,
+    statusFilter, queueRunFilter, searchQuery, sortMode, itemsPage, itemsPageSize])
+
+  const guardDecision = useCallback(() => {
+    const signal = decisionRequest.current?.signal
+    return () => active && !editing && !!signal && !signal.aborted
+  }, [active, editing])
 
   useEffect(() => {
     const timeout = setTimeout(() => {
@@ -584,29 +670,45 @@ export const ItemsTab: React.FC = () => {
 
   const includeNoise = showHiddenNoise || statusFilter !== "all"
 
+  const navigationFilters = useMemo(() => ({
+    watchlist_id: selectedWatchlistId ?? undefined,
+    source_id: selectedSourceId ?? undefined,
+    group_id: selectedSourceId == null ? selectedGroupId ?? undefined : undefined,
+    status: statusFilter === "all" ? undefined : statusFilter,
+    include_noise: includeNoise,
+    q: effectiveSearchQuery || undefined
+  }), [effectiveSearchQuery, includeNoise, selectedGroupId, selectedSourceId, selectedWatchlistId, statusFilter])
+  const scopedFilters = useMemo(() => {
+    const criteria = { ...savedView?.filters }
+    delete criteria.smart_filter
+    delete criteria.search
+    return {
+      ...criteria,
+      ...navigationFilters,
+      status: navigationFilters.status ?? criteria.status
+    }
+  }, [navigationFilters, savedView])
+
   const buildBaseFilterParams = useCallback(
     (
       overrides: Partial<FetchItemsParams> = {},
       queryOverride: string = effectiveSearchQuery
     ): FetchItemsParams => {
       const params: FetchItemsParams = {
-        watchlist_id: selectedWatchlistId ?? undefined,
-        source_id: selectedSourceId ?? undefined,
-        group_id: selectedSourceId == null ? (selectedGroupId ?? undefined) : undefined,
-        status: statusFilter === "all" ? undefined : statusFilter,
-        include_noise: includeNoise,
-        sort: toServerItemSortMode(sortMode),
+        ...scopedFilters,
+        sort: savedView && sortMode === toReaderSortModeFromServer(savedView.sort)
+          ? savedView.sort : toServerItemSortMode(sortMode),
         include_alert_summary: true,
         q: queryOverride || undefined,
         ...overrides
       }
 
-      if (smartFilter === "today") {
-        params.since = startOfTodayIso()
-      } else if (smartFilter === "todayUnread") {
-        params.since = startOfTodayIso()
-        params.reviewed = false
-      } else if (smartFilter === "unread") {
+      if (smartFilter === "today" || smartFilter === "todayUnread") {
+        if (!params.since || Date.parse(params.since) < Date.parse(todaySince)) params.since = todaySince
+      }
+      if (smartFilter === "unread" || smartFilter === "todayUnread") {
+        params.is_read = false
+      } else if (smartFilter === "needsReview") {
         params.reviewed = false
       } else if (smartFilter === "reviewed") {
         params.reviewed = true
@@ -619,7 +721,7 @@ export const ItemsTab: React.FC = () => {
 
       return params
     },
-    [effectiveSearchQuery, includeNoise, queueRunFilter, selectedGroupId, selectedSourceId, selectedWatchlistId, smartFilter, sortMode, statusFilter]
+    [effectiveSearchQuery, queueRunFilter, savedView, scopedFilters, smartFilter, sortMode, todaySince]
   )
 
   const sourceParams = {
@@ -645,7 +747,7 @@ export const ItemsTab: React.FC = () => {
       page += 1
     }
     return { items: loaded.slice(0, SOURCE_LOAD_MAX_ITEMS), total }
-  })
+  }, { enabled: active })
   const sources = sourcesQuery.data?.items ?? EMPTY_SOURCES
   const sourcesLoading = sourcesQuery.isLoading
   // A successful empty catalog means that the first-feed setup replaces triage controls.
@@ -655,34 +757,33 @@ export const ItemsTab: React.FC = () => {
   const groupsQuery = useWatchlistsQuery("groups", { page: 1, size: 200 }, ({ signal }) =>
     typeof fetchWatchlistGroups === "function"
       ? fetchWatchlistGroups({ page: 1, size: 200 }, signal)
-      : Promise.resolve({ items: EMPTY_GROUPS, total: 0, page: 1, size: 200, has_more: false })
+      : Promise.resolve({ items: EMPTY_GROUPS, total: 0, page: 1, size: 200, has_more: false }),
+    { enabled: active }
   )
   const groups = Array.isArray(groupsQuery.data?.items) ? groupsQuery.data.items : EMPTY_GROUPS
 
   const runsParams = { watchlist_id: selectedWatchlistId ?? undefined, page: 1, size: 200 }
-  const runsQuery = useWatchlistsQuery("runs", runsParams, ({ signal }) => fetchWatchlistRuns(runsParams, signal))
+  const runsQuery = useWatchlistsQuery("runs", runsParams, ({ signal }) => fetchWatchlistRuns(runsParams, signal), { enabled: active })
   const runs = Array.isArray(runsQuery.data?.items) ? runsQuery.data.items : EMPTY_RUNS
   const runsLoading = runsQuery.isFetching
 
   const itemParams = buildBaseFilterParams({ page: itemsPage, size: itemsPageSize })
   const itemsQuery = useWatchlistsQuery("items", itemParams, ({ signal }) => fetchScrapedItems(itemParams, signal), {
+    enabled: active,
     refetchInterval: ITEMS_POLL_INTERVAL_MS
   })
   const items = Array.isArray(itemsQuery.data?.items) ? itemsQuery.data.items : EMPTY_ITEMS
   const itemsLoading = itemsQuery.isLoading
   const itemsTotal = itemsQuery.data?.total ?? items.length
 
-  const todaySinceIso = startOfTodayIso()
-  const countParams = {
-    watchlist_id: selectedWatchlistId ?? undefined,
-    source_id: selectedSourceId ?? undefined,
-    group_id: selectedSourceId == null ? (selectedGroupId ?? undefined) : undefined,
-    status: statusFilter === "all" ? undefined : statusFilter,
-    include_noise: includeNoise,
-    today_since: todaySinceIso,
-    q: effectiveSearchQuery || undefined,
-    queue_run_id: queueRunFilter ?? undefined
-  }
+  const reviewRequired = (itemsQuery.error as { status?: number } | null)?.status === 409
+  const checkedUpdates = useMemo(() => {
+    const keys = new Set(checkedKeys)
+    return items.filter((item) => keys.has(selectionKey(item)))
+  }, [items, checkedKeys])
+  const selectedItemIds = useMemo(() => checkedUpdates.map((item) => item.id), [checkedUpdates])
+  const navigationQueueRun = queueRunFilter ?? selectedRunId ?? runs[0]?.id
+  const countParams = { ...navigationFilters, today_since: todaySince, queue_run_id: navigationQueueRun }
   const smartCountsQuery = useWatchlistsQuery("items-counts", countParams, async ({ signal }) => {
     const [counts, alertCounts] = await Promise.all([
       fetchScrapedItemSmartCounts(countParams, signal),
@@ -694,10 +795,11 @@ export const ItemsTab: React.FC = () => {
       todayUnread: Number(counts.today_unread || 0),
       unread: Number(counts.unread || 0),
       reviewed: Number(counts.reviewed || 0),
+      needsReview: Math.max(0, Number(counts.all || 0) - Number(counts.reviewed || 0)),
       queued: Number(counts.queued || 0),
       alertMatches: Number(alertCounts.all || 0)
     }
-  }, { refetchInterval: ITEMS_POLL_INTERVAL_MS })
+  }, { enabled: active && !reviewRequired, refetchInterval: ITEMS_POLL_INTERVAL_MS })
   // Backend /items/smart-counts already excludes filtered and repeated duplicate rows from unread/todayUnread.
   const smartCounts = smartCountsQuery.data ?? EMPTY_SMART_COUNTS
   const { refetch: reloadSources } = sourcesQuery
@@ -708,7 +810,7 @@ export const ItemsTab: React.FC = () => {
     "saved-views",
     { watchlist_id: selectedWatchlistId },
     ({ signal }) => fetchWatchlistItemViews(selectedWatchlistId!, signal),
-    { enabled: selectedWatchlistId != null }
+    { enabled: active && selectedWatchlistId != null }
   )
   const viewPresetsLoading = savedViewsQuery.isFetching
   const normalizeViewPresets = useCallback(
@@ -794,10 +896,9 @@ export const ItemsTab: React.FC = () => {
   const storyItemIdsParam = items.map((item) => item.id)
   const storiesQuery = useWatchlistsQuery(
     "item-stories",
-    storyItemIdsParam,
+    items.map(selectionKey),
     ({ signal }) => fetchItemStories(storyItemIdsParam, signal),
-    // Keep the old grouping while the page changes, so the list does not jump.
-    { enabled: groupStories && storyItemIdsParam.length > 1, placeholderData: keepPreviousData }
+    { enabled: active && groupStories && storyItemIdsParam.length > 1 }
   )
   const stories = groupStories ? storiesQuery.data : undefined
   const arranged = useMemo(() => arrangeByStory(items, stories ?? EMPTY_STORIES), [items, stories])
@@ -917,9 +1018,11 @@ export const ItemsTab: React.FC = () => {
       const source =
         sourceNameById.get(selectedItem.source_id) ||
         t("watchlists:items.unknownSource", "Unknown source")
-      const reviewState = selectedItem.reviewed
-        ? t("watchlists:items.rowStatusReviewed", "Reviewed")
-        : t("watchlists:items.rowStatusUnread", "Unread")
+      const readState = !canUseReader(selectedItem)
+        ? t("watchlists:reader.unavailableState", "Reading unavailable")
+        : selectedItem.is_read
+          ? t("watchlists:reader.readState", "Read")
+          : t("watchlists:items.rowStatusUnread", "Unread")
       setItemsLiveAnnouncement(
         t(
           "watchlists:items.live.selectionChanged",
@@ -927,7 +1030,7 @@ export const ItemsTab: React.FC = () => {
           {
             title,
             source,
-            state: reviewState
+            state: readState
           }
         )
       )
@@ -969,19 +1072,19 @@ export const ItemsTab: React.FC = () => {
   }, [sourcesQuery.error, t])
 
   useEffect(() => {
-    if (!itemsQuery.error) return
+    if (!itemsQuery.error || reviewRequired) return
     console.error("Failed to load watchlist items:", itemsQuery.error)
     if (!itemsQuery.data) {
       message.error(t("watchlists:items.fetchError", "Failed to load updates"))
     }
-  }, [itemsQuery.data, itemsQuery.error, t])
+  }, [itemsQuery.data, itemsQuery.error, reviewRequired, t])
 
   useEffect(() => {
     if (runsQuery.error) console.error("Failed to load watchlist runs:", runsQuery.error)
   }, [runsQuery.error])
 
   useEffect(() => {
-    if (smartCountsQuery.error) console.error("Failed to load smart feed counts:", smartCountsQuery.error)
+    if (smartCountsQuery.error && (smartCountsQuery.error as { status?: number }).status !== 409) console.error("Failed to load smart feed counts:", smartCountsQuery.error)
   }, [smartCountsQuery.error])
 
   useEffect(() => {
@@ -1065,17 +1168,16 @@ export const ItemsTab: React.FC = () => {
   }, [saveViewModalOpen])
 
   useEffect(() => {
-    if (itemsLoading) return
-    const visibleIds = new Set(sortedItems.map((item) => item.id))
-    setSelectedItemIds((prev) => {
-      if (prev.length === 0) return prev
-      const filtered = prev.filter((id) => visibleIds.has(id))
+    if (!active || itemsLoading) return
+    const visibleKeys = new Set(sortedItems.map(selectionKey))
+    setCheckedKeys((prev) => {
+      const filtered = prev.filter((key) => visibleKeys.has(key))
       return filtered.length === prev.length ? prev : filtered
     })
-  }, [sortedItems, itemsLoading])
+  }, [active, sortedItems, itemsLoading])
 
   useEffect(() => {
-    if (itemsLoading) return
+    if (!active || itemsLoading) return
     if (pendingPageJumpRef.current && displayedItems.length > 0) {
       const targetItem =
         pendingPageJumpRef.current === "last"
@@ -1105,7 +1207,7 @@ export const ItemsTab: React.FC = () => {
       setStoreSelectedItemId?.(null)
     }
     setSelectedItemId((prev) => resolveSelectedItemId(prev, displayedItems))
-  }, [displayedItems, itemsLoading, setStoreSelectedItemId, storeSelectedItemId])
+  }, [active, displayedItems, itemsLoading, setStoreSelectedItemId, storeSelectedItemId])
 
   useEffect(() => {
     const previousCount = previousSelectedCountRef.current
@@ -1122,6 +1224,7 @@ export const ItemsTab: React.FC = () => {
   }, [batchReviewProgress, collectingAllFiltered])
 
   const pageScope = JSON.stringify([
+    selectedGroupId, showHiddenNoise, sortMode, savedView,
     accountGeneration, selectedWatchlistId, selectedSourceId, smartFilter, statusFilter,
     searchQuery, itemsPage, itemsPageSize, smartFilter === "queued" ? queueRunFilter : null
   ])
@@ -1129,27 +1232,29 @@ export const ItemsTab: React.FC = () => {
   useEffect(() => {
     if (previousScope.current === pageScope) return
     previousScope.current = pageScope
-    setSelectedItemIds(prev => prev.length ? [] : prev)
+    setCheckedKeys(prev => prev.length ? [] : prev)
   }, [pageScope])
 
   useEffect(() => {
-    if (selectedRunId && queueRunFilter == null) {
+    if (!savedView && selectedRunId && queueRunFilter == null) {
       setQueueRunFilter(selectedRunId)
     }
-  }, [queueRunFilter, selectedRunId])
+  }, [savedView, queueRunFilter, selectedRunId])
 
   useEffect(() => {
-    if (smartFilter !== "queued") return
+    if (savedView || smartFilter !== "queued") return
     if (queueRunFilter != null) return
     const firstRunId = runs[0]?.id
     if (typeof firstRunId === "number") {
       setQueueRunFilter(firstRunId)
     }
-  }, [queueRunFilter, runs, smartFilter])
+  }, [savedView, queueRunFilter, runs, smartFilter])
 
   useEffect(() => {
     const matchingPreset = viewPresets.find(
       (preset) =>
+        preset.serverId === savedView?.id &&
+        preset.reviewed === savedReviewFilter &&
         preset.sourceId === selectedSourceId &&
         (preset.groupId ?? null) === (selectedSourceId == null ? selectedGroupId : null) &&
         preset.smartFilter === smartFilter &&
@@ -1159,11 +1264,10 @@ export const ItemsTab: React.FC = () => {
     )
     const nextId = matchingPreset?.id ?? null
     setActivePresetId((prev) => (prev === nextId ? prev : nextId))
-  }, [searchQuery, selectedGroupId, selectedSourceId, smartFilter, sortMode, statusFilter, viewPresets])
+  }, [savedView, savedReviewFilter, searchQuery, selectedGroupId, selectedSourceId, smartFilter, sortMode, statusFilter, viewPresets])
 
   useEffect(() => {
-    setSelectedGroupId(null)
-    setUndoBatch(null)
+    setSelectedGroupId(savedView?.filters.group_id ?? null)
   }, [selectedWatchlistId])
 
   useEffect(() => {
@@ -1186,16 +1290,25 @@ export const ItemsTab: React.FC = () => {
   }
 
   const handleStatusChange = (nextStatus: ReaderStatusFilter) => {
+    if (savedView && nextStatus === "all") {
+      const filters = { ...savedView.filters }
+      delete filters.status
+      setSavedView({ ...savedView, filters })
+    }
     setStoreStatusFilter(nextStatus)
     setItemsPage(1)
   }
 
   const handleSmartFilterChange = (nextFilter: SmartFeedFilter) => {
+    if (nextFilter === "queued") setQueueRunFilter(navigationQueueRun ?? null)
     setStoreSmartFilter(nextFilter)
     setItemsPage(1)
   }
 
   const handleQueueRunFilterChange = (runId: number | null) => {
+    if (savedView) {
+      setSavedView({ ...savedView, filters: { ...savedView.filters, run_id: runId ?? undefined } })
+    }
     setQueueRunFilter(runId)
     setItemsPage(1)
   }
@@ -1287,58 +1400,16 @@ export const ItemsTab: React.FC = () => {
     [message, navigate, savingToNotesId, sourceNameById, t]
   )
 
-  const handleToggleReviewed = useCallback(async (item: ScrapedItem) => {
-    const nextReviewed = !item.reviewed
-    const previousItemsData = itemsQuery.data
-    const previousSmartCounts = smartCountsQuery.data
-    const title = item.title || t("watchlists:items.untitled", "Untitled item")
+  const handleReaderAction = useCallback(async (item: ScrapedItem, action: ReaderAction) => {
+    if (!canUseReader(item)) return
+    const isCurrent = guardDecision()
     setUpdatingItemId(item.id)
-    void cancelWatchlistsQuery("items", itemParams)
-    setWatchlistsQueryData<typeof previousItemsData>("items", itemParams, (current) => {
-      if (!current || !Array.isArray(current.items)) return current
-      return {
-        ...current,
-        items: current.items.map((entry) =>
-          entry.id === item.id ? { ...entry, reviewed: nextReviewed } : entry
-        )
-      }
-    })
-    setWatchlistsQueryData<typeof previousSmartCounts>("items-counts", countParams, (current) => {
-      if (!current) return current
-      const delta = nextReviewed ? -1 : 1
-      return {
-        ...current,
-        unread: Math.max(0, current.unread + delta),
-        reviewed: Math.max(0, current.reviewed - delta)
-      }
-    })
-    setItemsLiveAnnouncement(
-      nextReviewed
-        ? t("watchlists:items.live.markedReviewed", "Marked {{title}} as read.", { title })
-        : t("watchlists:items.live.markedUnreviewed", "Marked {{title}} as unread.", { title })
-    )
     try {
-      await updateScrapedItem(item.id, { reviewed: nextReviewed })
-      void invalidateWatchlists("items", "items-counts", "overview")
-    } catch (error) {
-      console.error("Failed to update watchlist item:", error)
-      setWatchlistsQueryData("items", itemParams, () => previousItemsData)
-      setWatchlistsQueryData("items-counts", countParams, () => previousSmartCounts)
-      message.error(t("watchlists:items.updateError", "Failed to update item"))
+      await runReaderAction(t, { action, origin, ids: [item.uid] }, { modal, owner, isCurrent })
     } finally {
-      setUpdatingItemId(null)
+      if (isCurrent()) setUpdatingItemId(null)
     }
-  }, [
-    cancelWatchlistsQuery,
-    countParams,
-    invalidateWatchlists,
-    itemParams,
-    itemsQuery.data,
-    message,
-    setWatchlistsQueryData,
-    smartCountsQuery.data,
-    t
-  ])
+  }, [guardDecision, modal, origin, owner, t])
 
   const handleToggleBriefingQueue = useCallback(async (item: ScrapedItem) => {
     const isQueued = Boolean(item.queued_for_briefing)
@@ -1405,42 +1476,25 @@ export const ItemsTab: React.FC = () => {
 
   const pageItemIds = useMemo(() => sortedItems.map((item) => item.id), [sortedItems])
 
-  const pageUnreviewedItemIds = useMemo(
-    () => sortedItems.filter((item) => !item.reviewed).map((item) => item.id),
-    [sortedItems]
-  )
-
   const selectedItemIdSet = useMemo(
     () => new Set(selectedItemIds),
     [selectedItemIds]
   )
 
-  const checkedUpdates = useMemo(() => items.filter(item => selectedItemIdSet.has(item.id)), [items, selectedItemIdSet])
   useEffect(() => {
-    if (itemsLoading && selectedItemIds.length) return
+    if (allSources || !active || (itemsLoading && checkedKeys.length)) return
     setReportSelection(checkedUpdates.length ? {
       generation: accountGeneration, page: itemsPage, queueRun: queueRunFilter, items: checkedUpdates
     } : null)
-  }, [accountGeneration, checkedUpdates, itemsLoading, itemsPage, queueRunFilter, selectedItemIds.length, setReportSelection])
+  }, [active, allSources, accountGeneration, checkedUpdates, itemsLoading, itemsPage, queueRunFilter, checkedKeys.length, setReportSelection])
   const checkedRun = checkedUpdates[0]?.run_id
   const combinesRuns = checkedUpdates.some(item => item.run_id !== checkedRun)
-  const canReport = !!checkedRun && checkedUpdates.length === selectedItemIds.length &&
+  const canReport = !!checkedRun && checkedUpdates.length === checkedKeys.length &&
     (!combinesRuns || selectedWatchlistId != null)
 
-  const selectedUnreviewedItemIds = useMemo(
-    () =>
-      sortedItems
-        .filter((item) => selectedItemIdSet.has(item.id) && !item.reviewed)
-        .map((item) => item.id),
-    [selectedItemIdSet, sortedItems]
-  )
-  const selectedReviewedItemIds = useMemo(
-    () =>
-      sortedItems
-        .filter((item) => selectedItemIdSet.has(item.id) && item.reviewed)
-        .map((item) => item.id),
-    [selectedItemIdSet, sortedItems]
-  )
+  const readerAvailable = items.some(canUseReader) || (itemsTotal > items.length && items.some((item) => item.reader_ready))
+  const pageTargets = sortedItems.filter((item): item is ScrapedItem & { uid: string } => needsAction(item, batchAction))
+  const selectedTargets = pageTargets.filter((item) => selectedItemIdSet.has(item.id))
   const selectedUnqueuedItemIds = useMemo(
     () =>
       sortedItems
@@ -1448,15 +1502,6 @@ export const ItemsTab: React.FC = () => {
         .map((item) => item.id),
     [selectedItemIdSet, sortedItems]
   )
-  const selectedUnreviewedCount = selectedUnreviewedItemIds.length
-  const pageUnreviewedCount = pageUnreviewedItemIds.length
-  const allFilteredUnreadEstimate = useMemo(() => {
-    if (smartFilter === "reviewed") return 0
-    if (smartFilter === "today" || smartFilter === "todayUnread") return smartCounts.todayUnread
-    if (smartFilter === "queued") return smartCounts.queued
-    if (smartFilter === "alertMatches") return smartCounts.alertMatches
-    return smartCounts.unread
-  }, [smartCounts, smartFilter])
 
   const allPageItemsSelected = useMemo(
     () => pageItemIds.length > 0 && pageItemIds.every((id) => selectedItemIdSet.has(id)),
@@ -1499,8 +1544,28 @@ export const ItemsTab: React.FC = () => {
     [viewPresets]
   )
   const buildCurrentServerViewPayload = useCallback(
-    (name: string) =>
-      buildServerItemViewCreatePayload(
+    (name: string) => {
+      if (savedView) {
+        const filters = { ...savedView.filters }
+        if (selectedSourceId == null) delete filters.source_id
+        else filters.source_id = selectedSourceId
+        if (selectedGroupId == null || selectedSourceId != null) delete filters.group_id
+        else filters.group_id = selectedGroupId
+        if (statusFilter !== "all") filters.status = statusFilter
+        if (searchQuery !== (filters.q || filters.search || "")) {
+          delete filters.search
+          if (searchQuery) filters.q = searchQuery
+          else delete filters.q
+        }
+        return {
+          name,
+          filters,
+          sort: sortMode === toReaderSortModeFromServer(savedView.sort)
+            ? savedView.sort : toServerItemSortMode(sortMode),
+          is_default: savedView.is_default
+        }
+      }
+      const payload = buildServerItemViewCreatePayload(
         makeCurrentViewPreset(
           name,
           selectedSourceId,
@@ -1510,8 +1575,11 @@ export const ItemsTab: React.FC = () => {
           sortMode,
           searchQuery
         )
-      ),
-    [searchQuery, selectedGroupId, selectedSourceId, smartFilter, sortMode, statusFilter]
+      )
+      if (smartFilter === "queued" && queueRunFilter != null) payload.filters.run_id = queueRunFilter
+      return payload
+    },
+    [queueRunFilter, selectedGroupId, savedView, searchQuery, selectedSourceId, smartFilter, sortMode, statusFilter]
   )
 
   const activePresetIsSystem = useMemo(
@@ -1520,314 +1588,130 @@ export const ItemsTab: React.FC = () => {
   )
 
   const handleToggleItemSelected = useCallback((itemId: number, checked: boolean) => {
-    setSelectedItemIds((prev) => {
-      if (checked) return Array.from(new Set([...prev, itemId]))
-      return prev.filter((id) => id !== itemId)
-    })
-  }, [])
+    const item = items.find((entry) => entry.id === itemId)
+    if (!item) return
+    const key = selectionKey(item)
+    setCheckedKeys((prev) => checked ? [...new Set([...prev, key])] : prev.filter((value) => value !== key))
+  }, [items])
 
   const handleToggleSelectPage = useCallback((checked: boolean) => {
-    setSelectedItemIds((prev) => {
-      const next = new Set(prev)
-      if (checked) {
-        pageItemIds.forEach((id) => next.add(id))
-      } else {
-        pageItemIds.forEach((id) => next.delete(id))
-      }
-      return Array.from(next)
-    })
-  }, [pageItemIds])
+    setCheckedKeys(checked ? items.map(selectionKey) : [])
+  }, [items])
 
-  const buildAllFilteredBatchParams = useCallback((): AllFilteredBatchParams | null => {
-    if (smartFilter === "reviewed") {
-      return null
-    }
-    const countParams = { ...buildBaseFilterParams({}, searchQuery), reviewed: false }
-    delete countParams.include_alert_summary
-    delete countParams.page
-    delete countParams.size
-    delete countParams.sort
-
-    const batchScope: BatchScopeDraft = { ...countParams }
-    delete batchScope.watchlist_id
-    delete batchScope.include_alert_summary
-    delete batchScope.include_noise
-    delete batchScope.page
-    delete batchScope.size
-    delete batchScope.sort
-
-    return {
-      countParams,
-      batchScope
-    }
-  }, [buildBaseFilterParams, searchQuery, smartFilter])
-
-  const countAllFilteredBatchScope = useCallback(async (
-    scope: FetchItemsParams
-  ): Promise<number> => {
-    const response = await fetchScrapedItems({
-      ...scope,
-      page: 1,
-      size: 1
-    })
-    return Number(response.total || 0)
-  }, [])
-
-  const markItemsReviewed = useCallback(async (
-    itemIds: number[] | null,
-    scope: BatchReviewScope,
-    estimatedCount?: number,
-    batchScopeParams?: ScrapedItemBatchScope | null,
-    targetReviewed: boolean = true
-  ): Promise<void> => {
-    if (selectedWatchlistId == null) {
-      message.error(t("watchlists:items.batch.watchlistRequired", "Select a Watchlist first."))
+  const applyBatch = async (scope: BatchReviewScope, ids: string[], action = batchAction) => {
+    const isCurrent = guardDecision()
+    if (!ids.length) {
+      message.info(t("watchlists:reader.noTargets", "No updates need this change."))
       return
     }
-
-    const uniqueIds = Array.from(new Set(itemIds || []))
-    const resolvedBatchScope = itemIds
-      ? null
-      : (batchScopeParams ?? buildAllFilteredBatchParams()?.batchScope ?? null)
-    const totalEstimate = itemIds ? uniqueIds.length : Number(estimatedCount || 0)
-    if (totalEstimate === 0) return
-    if (!itemIds && !resolvedBatchScope) {
-      message.info(
-        t(
-          "watchlists:items.batch.noFiltered",
-          "No matching unread updates to review."
-        )
-      )
-      return
-    }
-
     setBatchReviewScope(scope)
-    setBatchReviewProgress({
-      scope,
-      phase: "running",
-      isRunning: true,
-      total: totalEstimate,
-      processed: 0,
-      succeeded: 0,
-      failed: 0,
-      incomplete: false,
-      failedIds: [],
-      failedItemIds: []
-    })
-    try {
-      const result = await batchUpdateScrapedItems(
-        itemIds
-          ? {
-              watchlist_id: selectedWatchlistId,
-              item_ids: uniqueIds,
-              reviewed: targetReviewed
-            }
-          : {
-              watchlist_id: selectedWatchlistId,
-              scope: resolvedBatchScope ?? undefined,
-              reviewed: targetReviewed
-            }
-      )
-
-      const changedIdsList = Array.isArray(result.changed_ids) ? result.changed_ids : uniqueIds
-      const changedIds = new Set(changedIdsList)
-      if (changedIds.size > 0) {
-        setSelectedItemIds((prev) => prev.filter((id) => !changedIds.has(id)))
-      }
-
-      const cappedOrIncomplete = result.capped === true || result.exhausted === false
-      const finalPhase: BatchReviewPhase =
-        cappedOrIncomplete
-          ? "partial"
-          : Number(result.failed || 0) === 0
-          ? "complete"
-          : Number(result.changed || 0) > 0
-            ? "partial"
-            : "failed"
-      const matched = Number(result.matched || totalEstimate)
-      const changed = Number(result.changed || 0)
-      const failed = Number(result.failed || 0)
-      const failedItemIds = Array.isArray(result.failed_ids) ? result.failed_ids : []
-      setBatchReviewProgress((previous) =>
-        previous
-          ? {
-              ...previous,
-              phase: finalPhase,
-              isRunning: false,
-              total: matched,
-              processed: matched,
-              succeeded: changed,
-              failed,
-              incomplete: cappedOrIncomplete,
-              failedIds: [...failedItemIds],
-              failedItemIds
-            }
-          : previous
-      )
-
-      if (changed > 0 && failed === 0 && !cappedOrIncomplete) {
-        const scopeLabel = getBatchScopeLabel(scope, changed)
-        const successText = targetReviewed
-          ? t("watchlists:items.batch.completedScoped", "Marked {{count}} {{scope}} as reviewed.", {
-              count: changed,
-              scope: scopeLabel
-            })
-          : t("watchlists:items.batch.completedUnreadScoped", "Marked {{count}} {{scope}} as unread.", {
-              count: changed,
-              scope: scopeLabel
-            })
-        if (changedIdsList.length > 0 && changed < BULK_CONFIRM_THRESHOLD) {
-          setUndoBatch({
-            itemIds: changedIdsList,
-            previousReviewed: !targetReviewed,
-            messageText: successText
-          })
-        }
-        message.success(successText)
-      } else if (changed > 0 && cappedOrIncomplete) {
-        const scopeLabel = getBatchScopeLabel(scope, changed)
-        message.warning(
-          t(
-            "watchlists:items.batch.incompleteScoped",
-            "Marked {{success}} {{scope}} as reviewed; more matching updates may remain.",
-            {
-              success: changed,
-              scope: scopeLabel
-            }
-          )
-        )
-      } else if (changed > 0) {
-        const scopeLabel = getBatchScopeLabel(scope, changed)
-        message.warning(
-          t(
-            "watchlists:items.batch.partialScoped",
-            "Marked {{success}} {{scope}} as reviewed; {{failed}} failed.",
-            {
-              success: changed,
-              scope: scopeLabel,
-              failed
-            }
-          )
-        )
-      } else {
-        const scopeLabel = getBatchScopeLabel(scope, matched)
-        message.error(
-          t("watchlists:items.batch.failedScoped", "Failed to mark {{scope}} as reviewed.", {
-            scope: scopeLabel
-          })
-        )
-      }
-
-      void invalidateWatchlists("items", "items-counts", "overview")
-    } catch (error) {
-      console.error("Failed to apply batch reviewed update:", error)
-      const scopeLabel = getBatchScopeLabel(scope, totalEstimate)
-      setBatchReviewProgress((previous) =>
-        previous
-          ? {
-              ...previous,
-              phase: "failed",
-              isRunning: false
-            }
-          : previous
-      )
-      message.error(
-        t("watchlists:items.batch.failedScoped", "Failed to mark {{scope}} as reviewed.", {
-          scope: scopeLabel
-        })
-      )
-    } finally {
-      setBatchReviewScope(null)
+    const total = ids.length
+    const initial: BatchReviewProgress = {
+      scope, action, total, phase: "running", isRunning: true, processed: 0,
+      succeeded: 0, failed: 0, failedItemIds: []
     }
-  }, [
-    buildAllFilteredBatchParams,
-    getBatchScopeLabel,
-    invalidateWatchlists,
-    selectedWatchlistId,
-    t
-  ])
+    try {
+      const result = await runReaderAction(t, { action, origin, ids }, {
+        isCurrent,
+        modal,
+        owner,
+        scope: getBatchScopeLabel(scope, total),
+        onStart: () => setBatchReviewProgress(initial)
+      })
+      if (!isCurrent()) return
+      if (!result) {
+        setBatchReviewProgress((prev) => prev === initial ? null : prev)
+        return
+      }
+      // Outcomes include linked articles. Only selected source entries may be retried.
+      const completed = new Set([...result.changed, ...result.unchanged])
+      const failed = new Set(result.failed)
+      const failedItemIds = ids.filter((uid) => failed.has(uid))
+      const succeeded = ids.filter((uid) => completed.has(uid)).length
+      const successKeys = new Set(Array.from(completed, (uid) => "uid:" + uid))
+      const changed = new Set(result.changed)
+      const changedIds = ids.filter((uid) => changed.has(uid))
+      setCheckedKeys((prev) => prev.filter((key) => !successKeys.has(key)))
+      // Review actions have a single inverse. A read may have changed linked copies.
+      if (changedIds.length && (action === "review" || action === "unreview")) {
+        setUndoBatch({
+          ids: changedIds,
+          action: action === "review" ? "unreview" : "review",
+          messageText: t("watchlists:reader.batchSummary", "{{succeeded}} of {{total}} updates succeeded, {{failed}} failed.", {
+            succeeded, total, failed: failedItemIds.length
+          })
+        })
+      }
+      setBatchReviewProgress({
+        ...initial,
+        isRunning: false,
+        phase: succeeded === total ? "complete" : succeeded ? "partial" : "failed",
+        processed: total,
+        succeeded,
+        failed: failedItemIds.length,
+        failedItemIds
+      })
+    } finally {
+      if (isCurrent()) setBatchReviewScope(null)
+    }
+  }
 
-  const handleUndoBatch = useCallback(async () => {
-    if (!undoBatch || selectedWatchlistId == null || undoingBatch) return
+  const handleUndoBatch = async () => {
+    if (!undoBatch || undoingBatch) return
+    const isCurrent = guardDecision()
     setUndoingBatch(true)
     try {
-      await batchUpdateScrapedItems({
-        watchlist_id: selectedWatchlistId,
-        item_ids: undoBatch.itemIds,
-        reviewed: undoBatch.previousReviewed
-      })
-      setUndoBatch(null)
-      void invalidateWatchlists("items", "items-counts", "overview")
-      message.success(t("watchlists:items.batch.undone", "Action undone."))
-    } catch (error) {
-      console.error("Failed to undo batch update:", error)
-      message.error(t("watchlists:items.batch.undoError", "Failed to undo batch update."))
+      const { action, ids } = undoBatch
+      const result = await runReaderAction(t, { action, origin, ids }, { modal, owner, isCurrent })
+      if (result && isCurrent()) setUndoBatch(null)
     } finally {
       setUndoingBatch(false)
     }
-  }, [invalidateWatchlists, selectedWatchlistId, t, undoBatch, undoingBatch])
+  }
 
-  const openBatchConfirm = useCallback((
-    scope: BatchReviewScope,
-    itemIds: number[] | null,
-    count: number,
-    title: string,
-    batchScopeParams?: ScrapedItemBatchScope | null,
-    targetReviewed: boolean = true
-  ) => {
-    if (count === 0) return
-    if (count < BULK_CONFIRM_THRESHOLD) {
-      void markItemsReviewed(itemIds, scope, count, batchScopeParams, targetReviewed)
-      return
+  const handleAllFiltered = async () => {
+    const isCurrent = guardDecision()
+    setCollectingAllFiltered(true)
+    try {
+      const params = buildBaseFilterParams({ include_alert_summary: false }, searchQuery)
+      const targets: string[] = []
+      const seen = new Set<string>()
+      let total: number | undefined
+      // Only explicit IDs may be frozen. Never confirm a truncated or shifting page set.
+      for (let page = 1; ; page++) {
+        const response = await fetchScrapedItems({ ...params, page, size: 200 }, decisionRequest.current?.signal)
+        if (!isCurrent()) return
+        total ??= response.total
+        if (total > 5000) {
+          message.warning(t("watchlists:reader.limit", "Narrow the filters to 5,000 updates or fewer and try again."))
+          return
+        }
+        if (response.total !== total) {
+          message.warning(readerUnavailable(t))
+          return
+        }
+        for (const item of response.items) {
+          if (!item.reader_ready || item.reader_eligible == null || !item.uid || seen.has(item.uid)) {
+            message.warning(readerUnavailable(t))
+            return
+          }
+          seen.add(item.uid)
+          if (needsAction(item, batchAction)) targets.push(item.uid)
+        }
+        if (seen.size === total && !response.has_more) break
+        if (!response.items.length || seen.size >= total || response.has_more === false) {
+          message.warning(readerUnavailable(t))
+          return
+        }
+      }
+      setCollectingAllFiltered(false)
+      await applyBatch("allFiltered", targets)
+    } catch {
+      if (isCurrent()) message.error(t("watchlists:items.fetchError", "Failed to load updates"))
+    } finally {
+      if (isCurrent()) setCollectingAllFiltered(false)
     }
-    const scopeLabel = getBatchScopeLabel(scope, count)
-    modal.confirm({
-      rootClassName: "watchlists-portal",
-      title,
-      content: t(
-        "watchlists:items.batch.confirmDescriptionScoped",
-        "Scope: {{scope}}. This will mark {{count}} updates as read.",
-        { scope: scopeLabel, count }
-      ),
-      okText: t("watchlists:items.markReviewed", "Mark as reviewed"),
-      cancelText: t("common:cancel", "Cancel"),
-      onOk: () => markItemsReviewed(itemIds, scope, count, batchScopeParams, targetReviewed)
-    })
-  }, [getBatchScopeLabel, markItemsReviewed, modal, t])
-
-  const handleMarkSelectedReviewed = useCallback(() => {
-    if (selectedUnreviewedItemIds.length === 0) {
-      message.info(
-        t("watchlists:items.batch.noSelected", "Select one or more items to review.")
-      )
-      return
-    }
-
-    openBatchConfirm(
-      "selected",
-      selectedUnreviewedItemIds,
-      selectedUnreviewedItemIds.length,
-      t("watchlists:items.batch.confirmSelectedTitle", "Mark selected updates as reviewed?")
-    )
-  }, [openBatchConfirm, selectedUnreviewedItemIds, t])
-
-  const handleMarkSelectedUnread = useCallback(() => {
-    if (selectedReviewedItemIds.length === 0) {
-      message.info(
-        t("watchlists:items.batch.noSelectedUnread", "Select one or more read items to mark unread.")
-      )
-      return
-    }
-
-    openBatchConfirm(
-      "selected",
-      selectedReviewedItemIds,
-      selectedReviewedItemIds.length,
-      t("watchlists:items.batch.confirmSelectedUnreadTitle", "Mark selected updates as unread?"),
-      null,
-      false
-    )
-  }, [openBatchConfirm, selectedReviewedItemIds, t])
+  }
 
   const handleQueueSelectedForBriefing = useCallback(async () => {
     if (selectedWatchlistId == null || selectedUnqueuedItemIds.length === 0) {
@@ -1840,7 +1724,8 @@ export const ItemsTab: React.FC = () => {
         item_ids: selectedUnqueuedItemIds,
         queued_for_briefing: true
       })
-      setSelectedItemIds((prev) => prev.filter((id) => !selectedUnqueuedItemIds.includes(id)))
+      const queuedKeys = new Set(checkedUpdates.filter((item) => selectedUnqueuedItemIds.includes(item.id)).map(selectionKey))
+      setCheckedKeys((prev) => prev.filter((key) => !queuedKeys.has(key)))
       void invalidateWatchlists("items", "items-counts", "overview")
       message.success(
         t("watchlists:items.batch.queuedSelected", "Queued {{count}} selected updates for briefing.", {
@@ -1855,69 +1740,12 @@ export const ItemsTab: React.FC = () => {
     } finally {
       setBatchReviewScope(null)
     }
-  }, [invalidateWatchlists, selectedUnqueuedItemIds, selectedWatchlistId, t])
+  }, [checkedUpdates, invalidateWatchlists, selectedUnqueuedItemIds, selectedWatchlistId, t])
 
-  const handleMarkStoryRead = useCallback((storyItems: ScrapedItem[]) => {
-    const unreadIds = storyItems.filter((entry) => !entry.reviewed).map((entry) => entry.id)
-    if (unreadIds.length === 0) return
-    void markItemsReviewed(unreadIds, "selected", unreadIds.length, null, true)
-  }, [markItemsReviewed])
-
-  const handleMarkPageReviewed = useCallback(() => {
-    if (pageUnreviewedItemIds.length === 0) {
-      message.info(
-        t("watchlists:items.batch.noPage", "All updates on this page are already reviewed.")
-      )
-      return
-    }
-
-    openBatchConfirm(
-      "page",
-      pageUnreviewedItemIds,
-      pageUnreviewedItemIds.length,
-      t("watchlists:items.batch.confirmPageTitle", "Mark this page of updates as reviewed?")
-    )
-  }, [openBatchConfirm, pageUnreviewedItemIds, t])
-
-  const handleMarkAllFilteredReviewed = useCallback(async () => {
-    const batchParams = buildAllFilteredBatchParams()
-    if (!batchParams) {
-      message.info(
-        t(
-          "watchlists:items.batch.noFiltered",
-          "No matching unread updates to review."
-        )
-      )
-      return
-    }
-
-    setCollectingAllFiltered(true)
-    try {
-      const totalEstimate = await countAllFilteredBatchScope(batchParams.countParams)
-      if (totalEstimate === 0) {
-        message.info(
-          t(
-            "watchlists:items.batch.noFiltered",
-            "No matching unread updates to review."
-          )
-        )
-        return
-      }
-
-      openBatchConfirm(
-        "allFiltered",
-        null,
-        totalEstimate,
-        t("watchlists:items.batch.confirmAllFilteredTitle", "Mark all filtered updates as reviewed?"),
-        batchParams.batchScope
-      )
-    } catch (error) {
-      console.error("Failed to count filtered items for batch review:", error)
-      message.error(t("watchlists:items.fetchError", "Failed to load updates"))
-    } finally {
-      setCollectingAllFiltered(false)
-    }
-  }, [buildAllFilteredBatchParams, countAllFilteredBatchScope, openBatchConfirm, t])
+  const handleMarkStoryRead = (storyItems: ScrapedItem[]) => {
+    if (batchReviewScope !== null || collectingAllFiltered) return
+    void applyBatch("selected", storyItems.filter(canUseReader).map((item) => item.uid), "read")
+  }
 
   const batchProgressPercent = useMemo(() => {
     if (!batchReviewProgress) return 0
@@ -1939,54 +1767,22 @@ export const ItemsTab: React.FC = () => {
         }
       )
     }
-    if (batchReviewProgress.phase === "complete") {
-      return t(
-        "watchlists:items.batch.progressComplete",
-        "Batch review complete: {{succeeded}} succeeded, {{failed}} failed.",
-        {
-          succeeded: batchReviewProgress.succeeded,
-          failed: batchReviewProgress.failed
-        }
-      )
-    }
-    if (batchReviewProgress.phase === "partial") {
-      if (batchReviewProgress.incomplete) {
-        return t(
-          "watchlists:items.batch.progressIncomplete",
-          "Batch review partial: {{succeeded}} succeeded; more matching updates may remain.",
-          {
-            succeeded: batchReviewProgress.succeeded
-          }
-        )
-      }
-      return t(
-        "watchlists:items.batch.progressPartial",
-        "Batch review complete: {{succeeded}} succeeded, {{failed}} failed.",
-        {
-          succeeded: batchReviewProgress.succeeded,
-          failed: batchReviewProgress.failed
-        }
-      )
-    }
     return t(
-      "watchlists:items.batch.progressFailed",
-      "Batch review failed: {{failed}} failed.",
+      "watchlists:reader.batchSummary",
+      "{{succeeded}} of {{total}} updates succeeded, {{failed}} failed.",
       {
+        succeeded: batchReviewProgress.succeeded,
+        total: batchReviewProgress.total,
         failed: batchReviewProgress.failed
       }
     )
   }, [batchReviewProgress, t])
 
-  const retryFailedBatchReview = useCallback(() => {
-    if (!batchReviewProgress) return
-    if (batchReviewScope !== null) return
-    if (batchReviewProgress.failedItemIds.length === 0) return
-    void markItemsReviewed(
-      batchReviewProgress.failedItemIds,
-      batchReviewProgress.scope,
-      batchReviewProgress.failedItemIds.length
-    )
-  }, [batchReviewProgress, batchReviewScope, markItemsReviewed])
+  const retryFailedBatchReview = () => {
+    if (!batchReviewProgress?.failedItemIds.length) return
+    const { scope, failedItemIds, action } = batchReviewProgress
+    void applyBatch(scope, failedItemIds, action)
+  }
 
   const handleSortModeChange = useCallback((nextSortMode: string) => {
     setSortMode(normalizeReaderSortMode(nextSortMode))
@@ -1996,20 +1792,41 @@ export const ItemsTab: React.FC = () => {
   const applyViewPreset = useCallback((presetId: string) => {
     const preset = viewPresets.find((candidate) => candidate.id === presetId)
     if (!preset) return
+    const view = preset.serverView
+    if (view) {
+      const filters = view.filters
+      if (
+        view.watchlist_id !== selectedWatchlistId ||
+        (filters.search && filters.q && filters.search !== filters.q) ||
+        (["todayUnread", "unread"].includes(preset.smartFilter) && filters.is_read === true) ||
+        (preset.smartFilter === "reviewed" && filters.reviewed === false) ||
+        (preset.smartFilter === "queued" && filters.queued_for_briefing === false)
+      ) {
+        message.warning(t("watchlists:reader.invalidView", "This saved view cannot be applied safely. Check the watchlist and filters."))
+        return
+      }
+      setQueueRunFilter(view.filters.run_id ?? null)
+    }
     setStoreSelectedSourceId(preset.sourceId)
     setSelectedGroupId(preset.sourceId == null ? (preset.groupId ?? null) : null)
     setStoreSmartFilter(preset.smartFilter)
+    if (!allSources) setSavedView(view ?? null)
+    setEffectiveSearchQuery(preset.searchQuery.trim())
     setStoreStatusFilter(preset.statusFilter)
     setSortMode(normalizeReaderSortMode(preset.sortMode))
     setStoreItemsSearch(preset.searchQuery)
     setItemsPage(1)
     setActivePresetId(preset.id)
   }, [
+    allSources,
+    selectedWatchlistId,
+    setSavedView,
     setStoreItemsSearch,
     setStoreSelectedSourceId,
     setStoreSmartFilter,
     setStoreStatusFilter,
     setSortMode,
+    t,
     viewPresets
   ])
 
@@ -2027,6 +1844,7 @@ export const ItemsTab: React.FC = () => {
             payload
           )
           await invalidateWatchlists("saved-views")
+          setSavedView(updated)
           setActivePresetId(toItemsViewPresetFromServer(updated).id)
           message.success(t("watchlists:items.savedViews.updated", "Saved view updated."))
         } catch (error) {
@@ -2064,6 +1882,7 @@ export const ItemsTab: React.FC = () => {
     setSaveViewModalOpen(true)
   }, [
     activePresetId,
+    setSavedView,
     buildCurrentServerViewPayload,
     invalidateWatchlists,
     searchQuery,
@@ -2114,6 +1933,7 @@ export const ItemsTab: React.FC = () => {
         )
         const createdPreset = toItemsViewPresetFromServer(created)
         await invalidateWatchlists("saved-views")
+        setSavedView(created)
         setActivePresetId(createdPreset.id)
         setSaveViewModalOpen(false)
         setNewViewName("")
@@ -2142,6 +1962,7 @@ export const ItemsTab: React.FC = () => {
     setNewViewName("")
     message.success(t("watchlists:items.savedViews.created", "Saved view created."))
   }, [
+    setSavedView,
     buildCurrentServerViewPayload,
     invalidateWatchlists,
     newViewName,
@@ -2173,6 +1994,7 @@ export const ItemsTab: React.FC = () => {
       onOk: async () => {
         if (selectedWatchlistId != null && typeof preset.serverId === "number") {
           await deleteWatchlistItemView(selectedWatchlistId, preset.serverId)
+          setSavedView(null)
           await invalidateWatchlists("saved-views")
         } else {
           setLocalViewPresets((prev) => prev.filter((candidate) => candidate.id !== activePresetId))
@@ -2181,7 +2003,7 @@ export const ItemsTab: React.FC = () => {
         message.success(t("watchlists:items.savedViews.deleted", "Saved view deleted."))
       }
     })
-  }, [activePresetId, invalidateWatchlists, modal, selectedWatchlistId, t, viewPresets])
+  }, [activePresetId, setSavedView, invalidateWatchlists, modal, selectedWatchlistId, t, viewPresets])
 
   const importLegacySavedViews = useCallback(async () => {
     if (selectedWatchlistId == null || legacyViewPresets.length === 0) return
@@ -2491,7 +2313,7 @@ export const ItemsTab: React.FC = () => {
   )
 
   useItemsKeyboardNav({
-    isBlockedTarget: isShortcutBlockedTarget,
+    isBlockedTarget: (target) => !active || editing || reviewRequired || isShortcutBlockedTarget(target),
     shortcutsOpen,
     closeShortcuts,
     selectedItem,
@@ -2500,9 +2322,12 @@ export const ItemsTab: React.FC = () => {
     batchReviewScope,
     searchInputRef,
     onMoveSelectionBy: moveSelectionBy,
-    onMarkPageReviewed: handleMarkPageReviewed,
-    onToggleReviewed: (item) => {
-      void handleToggleReviewed(item)
+    onMarkPageRead: () => {
+      if (batchReviewScope !== null || collectingAllFiltered) return
+      void applyBatch("page", sortedItems.filter(canUseReader).map((item) => item.uid), "read")
+    },
+    onToggleRead: (item) => {
+      void handleReaderAction(item, item.is_read ? "unread" : "read")
     },
     onToggleBriefingQueue: (item) => {
       void handleToggleBriefingQueue(item)
@@ -2557,8 +2382,15 @@ export const ItemsTab: React.FC = () => {
       tier: "secondary"
     },
     {
+      key: "needsReview",
+      label: t("watchlists:reader.needsReview", "Needs review"),
+      count: smartCounts.needsReview,
+      icon: <Inbox className="h-3.5 w-3.5" aria-hidden="true" />,
+      tier: "secondary"
+    },
+    {
       key: "reviewed",
-      label: t("watchlists:items.reviewedOnly", "Reviewed"),
+      label: t("watchlists:reader.reviewedState", "Reviewed"),
       count: smartCounts.reviewed,
       icon: <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />,
       tier: "secondary"
@@ -2635,7 +2467,8 @@ export const ItemsTab: React.FC = () => {
         }}
         onOpenOriginal={openSelectedItemOriginal}
         onChatAboutItem={handleChatAboutItem}
-        onToggleReviewed={(item) => void handleToggleReviewed(item)}
+        onReaderAction={(action) => void handleReaderAction(articleItem, action)}
+        readerBusy={updatingItemId !== null || batchReviewScope !== null || collectingAllFiltered}
         onRetrySource={(sourceId) => void retrySelectedSource(sourceId)}
         onOpenAlertsTab={openAlertsTab}
         onJumpMonitor={openSelectedItemMonitor}
@@ -2664,6 +2497,9 @@ export const ItemsTab: React.FC = () => {
     </Button>
   )
 
+  if (!active) return null
+  if (reviewRequired) return <ReaderUpgrade onResolved={onUpgrade} />
+
   return (
     <div className="space-y-3" data-testid="watchlists-items-tab">
       {replacementReport && (
@@ -2675,7 +2511,6 @@ export const ItemsTab: React.FC = () => {
         </div>,
         document.body
       )}
-      {modalContextHolder}
       {report && (
         <ReportBuilderDrawer
           open
@@ -2723,6 +2558,7 @@ export const ItemsTab: React.FC = () => {
             viewPresetsLoading={viewPresetsLoading}
             onSelectPreset={(presetId) => {
               if (!presetId) {
+                if (!allSources) setSavedView(null)
                 setActivePresetId(null)
                 return
               }
@@ -3015,22 +2851,23 @@ export const ItemsTab: React.FC = () => {
                   isConstrained={isConstrained}
                   reportAction={reportAction}
                   canReport={canReport}
-                  selectedUnreviewedCount={selectedUnreviewedItemIds.length}
-                  selectedReviewedCount={selectedReviewedItemIds.length}
-                  selectedUnqueuedCount={selectedUnqueuedItemIds.length}
-                  pageUnreviewedCount={pageUnreviewedItemIds.length}
-                  allFilteredUnreadEstimate={allFilteredUnreadEstimate}
+                  batchAction={batchAction}
+                  onBatchAction={setBatchAction}
+                  selectedTargetCount={selectedTargets.length}
+                  pageTargetCount={pageTargets.length}
+                  selectedUnqueuedCount={selectedWatchlistId == null ? 0 : selectedUnqueuedItemIds.length}
+                  readerAvailable={readerAvailable}
+                  itemsTotal={itemsTotal}
                   batchReviewScope={batchReviewScope}
                   collectingAllFiltered={collectingAllFiltered}
                   batchReviewProgress={batchReviewProgress}
                   batchProgressPercent={batchProgressPercent}
                   batchProgressSummary={batchProgressSummary}
                   onToggleSelectPage={handleToggleSelectPage}
-                  onMarkSelectedReviewed={handleMarkSelectedReviewed}
-                  onMarkSelectedUnread={handleMarkSelectedUnread}
+                  onApplySelected={() => void applyBatch("selected", selectedTargets.map((item) => item.uid))}
                   onQueueSelectedForBriefing={() => void handleQueueSelectedForBriefing()}
-                  onMarkPageReviewed={handleMarkPageReviewed}
-                  onMarkAllFilteredReviewed={() => void handleMarkAllFilteredReviewed()}
+                  onApplyPage={() => void applyBatch("page", pageTargets.map((item) => item.uid))}
+                  onApplyAllFiltered={() => void handleAllFiltered()}
                   onChatAboutSelected={handleChatAboutSelected}
                   onRetryFailedBatchReview={retryFailedBatchReview}
                   onDismissBatchProgress={() => setBatchReviewProgress(null)}
@@ -3114,7 +2951,7 @@ export const ItemsTab: React.FC = () => {
                   const alertSummary = item.alert_summary
                   return (
                     <ItemsListRow
-                      key={item.id}
+                      key={selectionKey(item)}
                       item={item}
                       rowId={itemRowId(item.id)}
                       selected={item.id === selectedItemId}
@@ -3157,7 +2994,7 @@ export const ItemsTab: React.FC = () => {
                         if (!item) return null
                         return (
                           <div
-                            key={item.id}
+                            key={selectionKey(item)}
                             data-index={virtualRow.index}
                             ref={rowVirtualizer.measureElement}
                             style={{

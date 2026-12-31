@@ -19,7 +19,8 @@ const mocks = vi.hoisted(() => ({
   fetchWatchlistSourcesMock: vi.fn(),
   getRunDetailsMock: vi.fn(),
   triggerWatchlistRunMock: vi.fn(),
-  updateScrapedItemMock: vi.fn(),
+  freezeReaderSelection: vi.fn(),
+  applyReaderAction: vi.fn(),
   storeStateRef: { current: {} as Record<string, any> },
   tMock: (key: string, defaultValue?: unknown, options?: Record<string, unknown>) => {
     if (typeof defaultValue !== "string") return key
@@ -188,7 +189,8 @@ vi.mock("@/services/watchlists", () => ({
   fetchWatchlistSources: (...args: unknown[]) => mocks.fetchWatchlistSourcesMock(...args),
   getRunDetails: (...args: unknown[]) => mocks.getRunDetailsMock(...args),
   triggerWatchlistRun: (...args: unknown[]) => mocks.triggerWatchlistRunMock(...args),
-  updateScrapedItem: (...args: unknown[]) => mocks.updateScrapedItemMock(...args)
+  freezeReaderSelection: mocks.freezeReaderSelection,
+  applyReaderAction: mocks.applyReaderAction
 }))
 
 vi.mock("@/services/watchlists-stream", () => ({
@@ -369,6 +371,10 @@ describe("RunDetailDrawer constrained management", () => {
           published_at: "2026-05-15T11:50:00Z",
           tags: [],
           status: "ingested",
+          uid: "entry-1",
+          reader_ready: true,
+          reader_eligible: true,
+          is_read: true,
           reviewed: false,
           created_at: "2026-05-15T12:01:00Z"
         }
@@ -382,7 +388,27 @@ describe("RunDetailDrawer constrained management", () => {
       has_more: false
     })
     mocks.fetchWatchlistOutputsMock.mockResolvedValue({ items: [], total: 0, has_more: false })
-    mocks.updateScrapedItemMock.mockResolvedValue({ reviewed: true })
+    mocks.freezeReaderSelection.mockResolvedValue({
+      selection_id: "run-selection", entry_count: 1, article_count: 0, skipped_count: 0, feeds: []
+    })
+    mocks.applyReaderAction.mockResolvedValue({
+      changed: ["entry-1"], unchanged: [], skipped: [], pending: [], failed: []
+    })
+  })
+
+  it("hides reader labels and commands on a diagnostic row with a UID", async () => {
+    setViewport(420)
+    mocks.fetchScrapedItemsMock.mockResolvedValue({
+      items: [{
+        id: 502, title: "Filtered", source_id: 13, tags: [], status: "filtered", uid: "entry-2",
+        reader_ready: true, reader_eligible: false, reviewed: false, is_read: false
+      }],
+      total: 1
+    })
+    render(<RunDetailDrawer open runId={55} onClose={vi.fn()} />)
+    const card = await screen.findByTestId("watchlists-run-item-card-502")
+    expect(within(card).queryByText(/Unread/)).toBeNull()
+    expect(within(card).queryByRole("button", { name: "Mark reviewed" })).toBeNull()
   })
 
   it("renders run detail scraped items as constrained cards instead of a table", async () => {
@@ -396,10 +422,17 @@ describe("RunDetailDrawer constrained management", () => {
     expect(within(card).getByText("Exploit activity observed.")).toBeInTheDocument()
     expect(within(card).getByText("Vendor feed")).toBeInTheDocument()
     expect(within(card).getByText("Collected")).toBeInTheDocument()
-    expect(within(card).getByRole("button", { name: "Toggle reviewed for Advisory update" })).toBeInTheDocument()
+    expect(within(card).getByRole("button", { name: "Mark reviewed" })).toBeInTheDocument()
     expect(within(card).getByRole("link", { name: "Open source" })).toHaveAttribute(
       "href",
       "https://vendor.example/advisory"
     )
+    fireEvent.click(within(card).getByRole("button", { name: "Mark reviewed" }))
+    await waitFor(() => expect(mocks.freezeReaderSelection).toHaveBeenCalledWith({
+      origin: "run", ids: ["entry-1"], action: "review"
+    }, expect.any(AbortSignal)))
+    expect(mocks.applyReaderAction).toHaveBeenCalledWith({
+      action: "review", selection_id: "run-selection", operation_id: expect.any(String)
+    }, expect.any(AbortSignal))
   })
 })

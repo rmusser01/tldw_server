@@ -92,6 +92,9 @@ Items:
 - `POST /items/batch-update` (batch triage flags)
 - `GET /items/{item_id}`
 - `PATCH /items/{item_id}` (flagging)
+- `GET` and `PUT /reading-sync` (account preference)
+- `POST /read-selections` and `POST /read-actions` (confirm the verified targets)
+- [Smart Folders](#smart-folders) under `/smart-folders`
 
 Item saved views:
 - `GET /{watchlist_id}/item-views`
@@ -282,14 +285,13 @@ curl "$BASE/api/v1/watchlists/items?watchlist_id=42&sort=alert_severity_desc&has
   -H "Authorization: Bearer $TOKEN"
 ```
 
-Batch mark all matching unread alert Updates as reviewed:
+Review an inspected Update from an alert filter with `POST /items/batch-update`. Use the observed UID and review version for each entry. Reviewing evidence leaves the alert's own acknowledgement unchanged.
 ```json
 {
   "watchlist_id": 42,
-  "scope": {
-    "reviewed": false,
-    "has_alert": true,
-    "alert_status": "unread"
+  "item_ids": [17],
+  "versions": {
+    "17": {"uid": "a80c4834-f419-4704-9dc3-57416cf19351", "review_version": 2}
   },
   "reviewed": true,
   "limit": 500
@@ -501,7 +503,7 @@ The selected Watchlist review queue is user-facing "Updates" copy in the WebUI w
 
 `GET /items` supports these Stage 4 triage query parameters:
 - `sort`: `created_desc`, `created_asc`, `published_desc`, `published_asc`, `unread_first`, `source_asc`, or `alert_severity_desc`. Default behavior remains `created_desc`.
-- `reviewed`, `queued_for_briefing`, `status`, `run_id`, `job_id`, `source_id`, `watchlist_id`, `q`, `since`, and `until`.
+- `is_read`, `reviewed`, `queued_for_briefing`, `status`, `run_id`, `job_id`, `source_id`, `watchlist_id`, `q`, `since`, and `until`.
 - `has_alert`, `alert_status`, `alert_severity`, and `alert_rule_id` for content-alert-aware review queues.
 - `include_alert_summary=true` to attach compact alert context to each returned item.
 
@@ -518,15 +520,110 @@ When `include_alert_summary=true`, each item may include:
 
 Batch triage uses `POST /items/batch-update`. Provide exactly one of:
 - `item_ids`: explicit selected/page item IDs.
-- `scope`: all-filtered item criteria using `run_id`, `job_id`, `source_id`, `status`, `reviewed`, `queued_for_briefing`, `q`, `search`, `since`, `until`, `has_alert`, `alert_status`, `alert_severity`, or `alert_rule_id`.
+- `scope`: all-filtered item criteria using `run_id`, `job_id`, `source_id`, `status`, `is_read`, `reviewed`, `queued_for_briefing`, `q`, `search`, `since`, `until`, `has_alert`, `alert_status`, `alert_severity`, or `alert_rule_id`.
 
-The batch payload may set `reviewed`, `status`, and/or `queued_for_briefing`. `limit` defaults to `500` and is capped at `5000`. Responses include `matched`, `changed`, `unchanged`, `failed`, ID lists, `capped`, `exhausted`, and the effective `limit` so clients can explain partial results.
+The batch payload may set `is_read`, `reviewed`, `status`, and/or `queued_for_briefing`. `limit` defaults to `500` and is capped at `5000`. Responses include `matched`, `changed`, `unchanged`, `failed`, ID lists, `capped`, `exhausted`, and the effective `limit` so clients can explain partial results.
+
+After reader cutover, use the UID and versions from `GET /items` or `GET /items/{item_id}`. For example, a review-only `PATCH /items/17` accepts `{"uid":"a80c4834-f419-4704-9dc3-57416cf19351","reviewed":true,"review_version":2}`. A read change needs `read_version`. Send both versions for a combined change. On a batch, send `versions` keyed by item ID, including for filtered reads. Review requires explicit inspected IDs. A queue-only patch can still send `{"queued_for_briefing":true}`. A missing or stale identity or version can return `409 stale_reader_entry`. Reload the entries and ask for a fresh decision, even when repeating a value.
 
 Saved item views are Watchlist-scoped and persist via `/{watchlist_id}/item-views`. Each view stores `name`, `filters`, `sort`, `is_default`, timestamps, and the owning `watchlist_id`. Filters are intentionally the same server-backed item filters used by the Updates queue.
 
 Each user can select one default item view per Watchlist and one default job output preset across their Watchlists. Creating or updating a preference with `is_default: true` switches that default in one transaction. A failed switch keeps the previous selection. Setting the current default to `false` or deleting it leaves the scope without a default. When upgrading data with multiple historical defaults, the first previously listed default survives, ordered by `updated_at` descending and then by `id` descending. The upgrade preserves all preferences and their timestamps.
 
 Report/briefing handoff remains the `queued_for_briefing` flag on items. Stage 4 supports selecting and queueing evidence; it does not create defensible report artifacts, immutable evidence snapshots, weak-evidence warnings, or a full report builder. Those are Stage 5 responsibilities.
+
+The `queued_for_briefing` flag controls inclusion in a briefing. Read and unread filters use `is_read`. The report warning and **Needs review** use `reviewed` independently. A Saved View can require both.
+
+## Smart Folders
+
+Paths below are relative to `/api/v1/watchlists`. Each folder, operation, decision, grant and exception belongs to the signed-in owner. Never supply an owner or infer a link from a numeric ID. All IDs in these examples are synthetic. Use the identities and versions returned by your server.
+
+### Reconcile a pre-reader installation
+
+Inspect `GET /reader-upgrade?offset=0&limit=50`. Totals are owner-wide. While `blocked` is true, legacy group or Watchlist links and historical Updates need review. The overview returns 409, and the catalog remains navigable without counts. Monitor runs and WebSub acceptance wait for reconciliation.
+
+For each proposed link, send `POST /reader-upgrade` with `decision` set to `bind` or `discard`, the observed `source_uid`, and exactly one of `group_uid` or `watchlist_uid`. Review each page of historical Updates before posting `{"decision":"acknowledge_history","count":12}` with the current `unresolved_items` total. Acknowledgement preserves history as read-only. It does not establish successful ingestion. Reload the inventory after each decision. A stale proposal returns 409.
+
+### Create and inspect a folder
+
+Check `GET /smart-folders/capabilities` for `enabled`, `reader_ready`, `filing`, `independent`, `semantic` and `unavailable_fields`. Keep the ordinary source reader available if folder access is absent. `GET /smart-folders/selectors` lists Watchlists, groups and sources with stable UIDs. From **Updates**, the editor starts with the current Watchlist. From **All sources** it starts with `{"mode":"all"}`. A selected scope uses the union of `watchlist_uids`, `group_uids` and `source_uids`. Empty selected scope includes no sources.
+
+Test this draft with `POST /smart-folders/preview`, then save it with `POST /smart-folders` for a 201 response.
+
+```json
+{
+  "name": "Orbital news",
+  "scope": {
+    "mode": "selected",
+    "watchlist_uids": ["2b865065-1fa7-4192-9350-491731f9dc25"]
+  },
+  "rule": {"type":"predicate","field":"title","operator":"contains","value":"Orbit"},
+  "history": {"mode":"all"},
+  "grouping": "exact",
+  "independent": false,
+  "file_on_match": false
+}
+```
+
+For boolean logic nest conditions in `{"type":"group","operator":"and","children":[…]}` with `and`, `or` or single-child `not`. A tree has up to 64 conditions and eight levels. Retained history defaults to `all`. Use `future` for new arrivals only, or `range` with timezone-aware `start` inclusive and `end` exclusive for the historical window. New eligible arrivals continue to participate.
+
+- A preview returns `sample`, `articles`, `complete:false` and an optional `operation_uid`. Join `sample.results[].entry_uid` to `articles[].uid` for evidence. Use `?entry_uid=…` for one entry or `?full=true` for a full comparison (202). Poll `GET /smart-folders/operations/{operation_uid}` for the completed `preview`. Check partial counts, pending work, additions, removals and projected unread sources and Collections articles separately. A test or edit preview grants no filing authority.
+- `GET /smart-folders` returns `{"folders":[…]}`. `GET /smart-folders/{uid}` returns one summary with the definition, `revision`, `rule_revision`, `active_revision`, `scope_version`, `health`, `pause`, `operation_uid` and counts. Replace the draft with `PATCH /smart-folders/{uid}?expected_revision=N`. While a replacement runs the last published results may remain visible. Show partial or stopped health alongside counts.
+- `GET /smart-folders/{uid}/items?limit=50&unread_only=false` returns `groups`, optional similarity `clusters`, `page_token`, `next_cursor`, `health` and counts. Continue with `cursor` and the same filter. For more copies use `GET /smart-folders/{uid}/groups/{group_uid}/copies?version=…&cursor=…` with the group's version and continuation. Encode opaque values. A read or publication may expire a page. Restart at the first page with fresh cursors.
+- Exact grouping counts each normalized URL once while any matching copy remains unread. Inspect each original URL, `reasons`, `source_read`, `shared_read`, optional `local_read` and `reviewed`. In `separate` mode count entries. In `similar` mode `unread` counts clusters and `unread_articles` counts unread exact groups. A cluster never acts as a single read or review target.
+
+### Confirm a reading decision
+
+For a group, send `POST /read-selections` with the observed group version.
+
+```json
+{
+  "origin": "folder",
+  "folder_uid": "015c41e3-2b57-460b-9ec2-45956df60a56",
+  "revision": 1,
+  "action": "read",
+  "selection": "group",
+  "group_uid": "6b891a7c-881a-493e-8c84-a77f591ff835",
+  "group_version": "observed-version"
+}
+```
+
+Other folder selections are `page` with `page_token`, `filtered` with `unread_only`, `folder`, or `entry` with explicit occurrence `ids`. Only `entry` accepts `review`, `unreview` or `read_and_review`. Other selections accept `read` and `unread`. For `source`, `saved_view`, `run` or `collections`, send `origin`, `action` and up to 5,000 explicit UIDs in `ids`. Collections uses article UIDs.
+
+The ten-minute deadline applies to new confirmations. Once an origin commits a read, recovery may finish the verified counterpart later. A review-only edit does not cancel a committed read. A newer read decision, invalid link or changed preference can prevent the mirror.
+
+Present the returned `group_count` where available, `entry_count`, `article_count`, `skipped_count` and `feeds`. Before `expires_at`, submit the confirmed `selection_id` to `POST /read-actions`. Include `folder_uid` for a folder decision. Use a fresh operation UUID for a new decision and the same command to retry a lost acknowledgement.
+
+```json
+{
+  "folder_uid": "015c41e3-2b57-460b-9ec2-45956df60a56",
+  "selection_id": "2cdb386d-57bc-4752-96d5-a80ec3f8f36c",
+  "operation_id": "de69befb-4ff3-4aee-b35d-3276d10be5e9",
+  "action": "read"
+}
+```
+
+The response lists `changed`, `unchanged`, `pending`, `skipped` and `failed` UIDs. Reconcile each outcome. A read of copies A and B updates the same verified Collections article once and leaves out-of-scope C alone. An explicit Collections action can reach all three. A shared read leaves independent folder badges alone. An independent read also clears its source, while marking unread there changes only the independent queue. No read alone certifies review.
+
+`GET /reading-sync` returns `mode`, `version` and `reader_ready`. Change subsequent decisions with `PUT /reading-sync` and, for example, `{"mode":"watchlists_only","version":0}`. This isolates Collections in both directions. Returning to the default `unified` leaves past differences in place until another explicit decision.
+
+### Processing and recovery
+
+The following paths are relative to `/api/v1/watchlists/smart-folders`.
+
+| Control | Request and effect |
+| --- | --- |
+| Pause or resume | `PATCH /{uid}?expected_revision=N` with only `{"pause":"filing"}`, `{"pause":"processing"}` or `{"pause":"none"}`. Filing pause keeps membership updating. Processing pause preserves existing results and stops new evaluations. Resume treats missed matches as history. |
+| Manage work | `POST /{uid}/rebuild` scans retained entries. `POST /operations/{operation_uid}/cancel` or `/retry` returns a job status. Follow the returned operation UID. No retry, resume or rebuild authorizes historical filing. |
+| Correct a result | `PUT /{uid}/exceptions/{target_uid}?expected_revision=N` with `{"kind":"exclude_entry"}`, `include_entry`, `exclude_source` or an explicit `{"kind":null}` to remove. Use the occurrence UID or the source UID as appropriate. Excluded sources override article inclusions. Scope, history and retention still apply. |
+| Inspect exceptions | `GET /{uid}/exceptions?limit=50` returns `revision`, `scope_version`, `items` and `next_cursor`. Pass `cursor` alone for continuation. A dormant choice may have no title or source name. Keep its UID for removal. |
+| File history once | With `file_on_match` enabled, wait for complete current publication. `POST /{uid}/filing/preview?expected_revision=N` starts a saved-only preview. After completion and explicit confirmation send `POST /{uid}/filing` with `{"preview_uid":"<preview.snapshot_uid>","include_protected":false}`. Including protected unread targets requires separate permission. Partial or stale previews cannot authorize filing. |
+| Inspect and undo | `GET /{uid}/filing` lists batches. `GET /{uid}/filing/{batch_uid}?offset=0` returns affected entries. `skipped_count` counts targets with recorded skips, including later outcomes during undo. The per-page `eligible`, `pending` and `skipped` fields describe current outcomes. For example, a successful filing can have zero recorded skips until `POST /{uid}/filing/{batch_uid}/undo` preserves a newer manual decision and records a skip. Undo also respects other filing contributions. Automatic filing and undo leave folder reads and reviews intact. |
+| Delete | Offer undo first. `DELETE /{uid}?expected_revision=N` also takes `expected_latest_batch_uid` when history exists. Deletion keeps originals and prior decisions. The folder's batches can no longer be undone. |
+
+For semantic rules such as `{"type":"semantic","topic":"Moon surveys","threshold":0.8}`, or similar grouping with a separate `similarity_threshold`, prefer an installed local model. Check the `local` flag in `GET /providers`, even when a provider is named “local”. Show the model, endpoint, scope, history and selected fields before requesting remote permission. Send `POST /grants` with `provider_id`, the exact `draft`, `fields` drawn from `title`, `summary`, `content`, `approved:true`, `purpose` and `allow_future`. Include `expected_revision` for an existing draft UID. Attach the returned UID as `?grant_uid=…` to the matching request. A one-use `preview` grant requires `allow_future:false` and expires within 15 minutes. The reader requests a separate `ongoing` grant for a save with future processing. `DELETE /grants/{uid}` revokes permission. There is no provider fallback.
+
+Treat a missing or foreign object as unavailable (404), invalid rules or incompatible inputs as validation errors (422) and stale state as a conflict (409). Refresh stale selections, previews and revisions before asking for a decision again. See the [Smart Folders runbook](../Runbooks/watchlists_smart_folders.md) for browser verification, release and recovery.
 
 ## Ingestion and persistence
 

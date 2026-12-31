@@ -263,6 +263,33 @@ def provide_content_jobs_worker_specs(
             enabled=_media_ingest_heavy_worker_enabled,
         ),
         stop_event_worker_spec(
+            name="watchlist_delivery_recovery_task",
+            worker_service=_run_delivery_recovery_worker,
+            category="jobs",
+            phase=ShutdownPhase.JOB_POLLER_QUIESCE,
+            enabled=lambda context: not context.test_mode
+            and (context.route_enabled("watchlists") or context.route_enabled("collections-websub")),
+        ),
+        stop_event_worker_spec(
+            name="smart_folder_jobs_task",
+            worker_service=_run_smart_folder_worker,
+            category="jobs",
+            phase=ShutdownPhase.JOB_POLLER_QUIESCE,
+            enabled=lambda context: not context.test_mode and context.route_enabled("watchlists"),
+        ),
+        stop_event_worker_spec(
+            name="reading_sync_recovery_task",
+            worker_service=_run_reading_sync_recovery_worker,
+            category="jobs",
+            phase=ShutdownPhase.JOB_POLLER_QUIESCE,
+            enabled=lambda context: not context.test_mode
+            and (
+                context.route_enabled("reading")
+                or context.route_enabled("watchlists")
+                or context.route_enabled("items")
+            ),
+        ),
+        stop_event_worker_spec(
             name="reading_digest_jobs_task",
             worker_service=_run_reading_digest_jobs_worker_service,
             category="jobs",
@@ -1228,6 +1255,27 @@ def _run_media_ingest_heavy_jobs_worker_service(stop_event: Any) -> Any:
     )
 
     return _run_media_ingest_heavy_jobs_worker(stop_event)
+
+
+def _run_delivery_recovery_worker(stop_event: Any) -> Any:
+    """Start the inbox sweeper with lifecycle-owned cancellation and shutdown."""
+    from tldw_Server_API.app.services.watchlist_delivery_recovery import run_delivery_recovery
+
+    return run_delivery_recovery(stop_event)
+
+
+def _run_smart_folder_worker(stop_event: Any) -> Any:
+    """Run Jobs and pending folder dispatch under the same lifecycle stop event."""
+    from tldw_Server_API.app.services.smart_folder_jobs_worker import run_smart_folder_worker
+
+    return run_smart_folder_worker(stop_event)
+
+
+def _run_reading_sync_recovery_worker(stop_event: Any) -> Any:
+    """Recover linked read decisions independently of digests, filing and ingestion."""
+    from tldw_Server_API.app.services.reading_sync_recovery import run_reading_recovery
+
+    return run_reading_recovery(stop_event)
 
 
 def _run_reading_digest_jobs_worker_service(stop_event: Any) -> Any:

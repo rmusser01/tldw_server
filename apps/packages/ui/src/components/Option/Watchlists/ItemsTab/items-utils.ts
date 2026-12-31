@@ -47,6 +47,7 @@ export interface PersistedItemsViewPreset {
   sourceId: number | null
   groupId?: number | null
   smartFilter: string
+  reviewed?: boolean
   statusFilter: string
   sortMode?: string
   searchQuery: string
@@ -77,7 +78,7 @@ export const buildDefaultItemsViewPresets = (
     id: SYSTEM_ITEMS_VIEW_PRESET_IDS.needsReview,
     name: labels?.[SYSTEM_ITEMS_VIEW_PRESET_IDS.needsReview] || "Needs review",
     sourceId: null,
-    smartFilter: "unread",
+    smartFilter: "needsReview",
     statusFilter: "all",
     sortMode: "newest",
     searchQuery: ""
@@ -147,6 +148,9 @@ export const provisionItemsViewPresets = (
   const mergedDefaults = defaultPresets.map((preset) => {
     const persistedMatch = persistedById.get(preset.id)
     if (!persistedMatch) return preset
+    if (preset.id === SYSTEM_ITEMS_VIEW_PRESET_IDS.needsReview) {
+      return { ...preset, ...persistedMatch, smartFilter: "needsReview" }
+    }
     return { ...preset, ...persistedMatch, id: preset.id }
   })
 
@@ -294,7 +298,10 @@ export const buildServerItemViewCreatePayload = (
   if (preset.groupId != null && preset.sourceId == null) {
     filters.group_id = preset.groupId
   }
-  if (preset.smartFilter === "alertMatches") {
+  if (typeof preset.reviewed === "boolean") filters.reviewed = preset.reviewed
+  if (preset.smartFilter === "needsReview") {
+    filters.reviewed = false
+  } else if (preset.smartFilter === "alertMatches") {
     filters.has_alert = true
   } else if (preset.smartFilter && preset.smartFilter !== "all") {
     filters.smart_filter = (
@@ -454,8 +461,8 @@ export const sortItemsForReader = (
     const leftTs = toItemTimestamp(left)
     const rightTs = toItemTimestamp(right)
 
-    if (normalizedMode === "unreadFirst" && left.reviewed !== right.reviewed) {
-      return left.reviewed ? 1 : -1
+    if (normalizedMode === "unreadFirst" && Boolean(left.is_read) !== Boolean(right.is_read)) {
+      return left.is_read ? 1 : -1
     }
 
     if (normalizedMode === "alertSeverity") {
@@ -520,11 +527,7 @@ export const stripHtmlToText = (value: string): string => {
 export const shouldReloadItemsAfterReviewMutation = (
   smartFilter: string
 ): boolean => {
-  return (
-    smartFilter === "unread" ||
-    smartFilter === "reviewed" ||
-    smartFilter === "todayUnread"
-  )
+  return smartFilter === "reviewed" || smartFilter === "needsReview"
 }
 
 export const extractImageUrl = (value: string | null | undefined): string | null => {

@@ -13,7 +13,9 @@ const serviceMocks = vi.hoisted(() => ({
   fetchWatchlistSources: vi.fn(),
   fetchWatchlistRuns: vi.fn(),
   fetchScrapedItems: vi.fn(),
-  updateScrapedItem: vi.fn()
+  updateScrapedItem: vi.fn(),
+  freezeReaderSelection: vi.fn(),
+  applyReaderAction: vi.fn()
 }))
 
 const uiMocks = vi.hoisted(() => ({
@@ -67,6 +69,10 @@ vi.mock("antd", async () => {
   }
 })
 
+vi.mock("@/services/smart-folders", () => ({
+  folderCapabilities: async () => ({ enabled: false })
+}))
+
 vi.mock("@/services/watchlists", () => ({
   createWatchlistOutput: (...args: unknown[]) => serviceMocks.createWatchlistOutput(...args),
   fetchScrapedItemSmartCounts: (...args: unknown[]) =>
@@ -74,12 +80,18 @@ vi.mock("@/services/watchlists", () => ({
   fetchWatchlistSources: (...args: unknown[]) => serviceMocks.fetchWatchlistSources(...args),
   fetchWatchlistRuns: (...args: unknown[]) => serviceMocks.fetchWatchlistRuns(...args),
   fetchScrapedItems: (...args: unknown[]) => serviceMocks.fetchScrapedItems(...args),
-  updateScrapedItem: (...args: unknown[]) => serviceMocks.updateScrapedItem(...args)
+  updateScrapedItem: serviceMocks.updateScrapedItem,
+  freezeReaderSelection: serviceMocks.freezeReaderSelection,
+  applyReaderAction: serviceMocks.applyReaderAction
 }))
 
 const itemsFixture = [
   {
     id: 101,
+    uid: "entry-101",
+    reader_ready: true,
+    reader_eligible: true,
+    is_read: false,
     run_id: 1,
     job_id: 1,
     source_id: 1,
@@ -95,6 +107,10 @@ const itemsFixture = [
   },
   {
     id: 102,
+    uid: "entry-102",
+    reader_ready: true,
+    reader_eligible: true,
+    is_read: false,
     run_id: 1,
     job_id: 1,
     source_id: 1,
@@ -160,7 +176,7 @@ describe("ItemsTab keyboard shortcuts", () => {
         return { items: [], total: 2, page: 1, size: 1, has_more: false }
       }
       return {
-        items: itemsFixture,
+        items: itemsFixture.map(item => ({ ...item })),
         total: itemsFixture.length,
         page: Number(params?.page || 1),
         size: Number(params?.size || 20),
@@ -168,12 +184,13 @@ describe("ItemsTab keyboard shortcuts", () => {
       }
     })
 
-    ;(serviceMocks.updateScrapedItem as Mock).mockImplementation(async (itemId: number, payload: { reviewed?: boolean }) => {
-      const existing = itemsFixture.find((item) => item.id === itemId)
-      return {
-        ...(existing || { id: itemId }),
-        reviewed: Boolean(payload?.reviewed)
-      }
+    itemsFixture[0].is_read = false
+    serviceMocks.freezeReaderSelection.mockResolvedValue({
+      selection_id: "snapshot", entry_count: 1, article_count: 0, skipped_count: 0, feeds: []
+    })
+    serviceMocks.applyReaderAction.mockImplementation(async ({ action }) => {
+      itemsFixture[0].is_read = action === "read"
+      return { changed: ["entry-101"], unchanged: [], skipped: [], pending: [], failed: [] }
     })
   })
 
@@ -202,6 +219,7 @@ describe("ItemsTab keyboard shortcuts", () => {
     const spaceNotPrevented = fireEvent.keyDown(document, { key: " " })
     expect(spaceNotPrevented).toBe(true)
     expect(serviceMocks.updateScrapedItem).not.toHaveBeenCalled()
+    expect(serviceMocks.freezeReaderSelection).not.toHaveBeenCalled()
 
     // ? must NOT be hijacked (bubbles to Watchlists Help modal).
     const questionNotPrevented = fireEvent.keyDown(document, { key: "?", shiftKey: true })
@@ -211,7 +229,13 @@ describe("ItemsTab keyboard shortcuts", () => {
     // m toggles read/unread
     fireEvent.keyDown(document, { key: "m" })
     await waitFor(() => {
-      expect(serviceMocks.updateScrapedItem).toHaveBeenCalledWith(101, { reviewed: true })
+      expect(serviceMocks.freezeReaderSelection).toHaveBeenCalledWith({
+        origin: "source", ids: ["entry-101"], action: "read"
+      }, expect.any(AbortSignal))
+      expect(serviceMocks.applyReaderAction).toHaveBeenCalledWith({
+        operation_id: expect.any(String), selection_id: "snapshot", action: "read"
+      }, expect.any(AbortSignal))
+      expect(screen.getByTestId("watchlists-item-row-101")).toHaveTextContent("Read · Needs review")
     })
 
     // s stars/queues for briefing
@@ -251,7 +275,7 @@ describe("ItemsTab keyboard shortcuts", () => {
     expect(useWatchlistsStore.getState().sourceFormOpen).toBe(true)
   })
 
-  it("opens the selected article only once after reader focus and review toggle interactions", async () => {
+  it("opens the selected article only once after reader focus and read toggle interactions", async () => {
     const openSpy = vi.spyOn(window, "open").mockImplementation(() => null)
     render(<ItemsTab />)
 
@@ -262,7 +286,13 @@ describe("ItemsTab keyboard shortcuts", () => {
     fireEvent.click(screen.getByTestId("watchlists-item-reader"))
     fireEvent.keyDown(document, { key: "m" })
     await waitFor(() => {
-      expect(serviceMocks.updateScrapedItem).toHaveBeenCalledWith(101, { reviewed: true })
+      expect(serviceMocks.freezeReaderSelection).toHaveBeenCalledWith({
+        origin: "source", ids: ["entry-101"], action: "read"
+      }, expect.any(AbortSignal))
+      expect(serviceMocks.applyReaderAction).toHaveBeenCalledWith({
+        operation_id: expect.any(String), selection_id: "snapshot", action: "read"
+      }, expect.any(AbortSignal))
+      expect(screen.getByTestId("watchlists-item-row-101")).toHaveTextContent("Read · Needs review")
     })
 
     fireEvent.keyDown(document, { key: "o" })
@@ -272,6 +302,29 @@ describe("ItemsTab keyboard shortcuts", () => {
       "_blank",
       "noopener,noreferrer"
     )
+  })
+
+  it.each([
+    { reader_eligible: false, reader_ready: true },
+    { reader_eligible: true, reader_ready: false }
+  ])("blocks keyboard and batch commands for unavailable entries %o", async (capability) => {
+    serviceMocks.fetchScrapedItems.mockResolvedValue({ items: [{ ...itemsFixture[0], ...capability }], total: 1 })
+    render(<ItemsTab />)
+    const row = await screen.findByTestId("watchlists-item-row-101")
+    expect(row).not.toHaveTextContent("Unread")
+    expect(screen.getByTestId("watchlists-items-mark-page")).toBeDisabled()
+    fireEvent.keyDown(document, { key: "m" })
+    fireEvent.keyDown(document, { key: "A", shiftKey: true })
+    expect(serviceMocks.freezeReaderSelection).not.toHaveBeenCalled()
+  })
+
+  it("leaves Space on a focused read button to its native action", async () => {
+    render(<ItemsTab />)
+    await screen.findByTestId("watchlists-item-row-101")
+    const markRead = screen.getByText("Mark read").closest("button")!
+    markRead.focus()
+    expect(fireEvent.keyDown(markRead, { key: " " })).toBe(true)
+    expect(serviceMocks.freezeReaderSelection).not.toHaveBeenCalled()
   })
 
   it("ignores navigation shortcuts when focus is inside contenteditable regions", async () => {
@@ -322,7 +375,7 @@ describe("ItemsTab keyboard shortcuts", () => {
       "watchlists-item-row-description-101"
     )
     expect(document.getElementById("watchlists-item-row-description-101")).toHaveTextContent(
-      "Unread. Source: Tech Daily."
+      "Unread, Needs review. Source: Tech Daily."
     )
   })
 

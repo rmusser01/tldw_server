@@ -12,6 +12,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
+from uuid import UUID
 
 from loguru import logger
 
@@ -30,6 +31,9 @@ from tldw_Server_API.app.core.Collections.utils import (
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase, ContentItemRow
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
+from tldw_Server_API.app.core.Watchlists.reading_sync import ReadingSync
+from tldw_Server_API.app.core.DB_Management.watchlist_reader_state import ReaderConflict
 from tldw_Server_API.app.core.exceptions import (
     EgressPolicyError,
     NetworkError,
@@ -602,6 +606,20 @@ class ReadingService:
             media_item_id=media_item_id,
         )
 
+    def _save_item(
+        self,
+        *,
+        is_read: bool | None,
+        selection_id: UUID | None,
+        operation_id: UUID | None,
+        **fields: Any,
+    ) -> ContentItemRow:
+        """Use a single worker thread and transaction for a save with an explicit read decision."""
+        if is_read is None:
+            return self.collections.upsert_content_item(**fields)
+        sync = ReadingSync(WatchlistsDatabase.for_user(self.user_id), self.collections)
+        return sync.save_article(is_read=is_read, selection_id=selection_id, operation_id=operation_id, **fields)
+
     async def save_url(
         self,
         *,
@@ -615,8 +633,14 @@ class ReadingService:
         notes: str | None = None,
         metadata: dict[str, object] | None = None,
         archive_mode: str = "use_default",
+        selection_id: UUID | None = None,
+        operation_id: UUID | None = None,
     ) -> ReadingSaveResult:
         """Fetch, dedupe, and persist a reading item."""
+        alias = (status or "").strip().lower()
+        is_read = alias == "read" if alias in {"read", "unread"} else None
+        if is_read is not None:
+            status = READING_DEFAULT_STATUS
         normalized_status = normalize_reading_status(status, default=READING_DEFAULT_STATUS)
         tags = [t for t in (tags or []) if t]
         archive_requested = self._resolve_archive_requested(archive_mode)
@@ -687,7 +711,11 @@ class ReadingService:
         else:
             metadata_payload["fetch_error"] = None
 
-        item_row = self.collections.upsert_content_item(
+        item_row = await asyncio.to_thread(
+            self._save_item,
+            is_read=is_read,
+            selection_id=selection_id,
+            operation_id=operation_id,
             origin="reading",
             origin_type="manual",
             origin_id=None,
@@ -712,6 +740,7 @@ class ReadingService:
             merge_tags=True,
             preserve_existing_on_null=True,
         )
+        read_result = item_row.read_result
 
         saved_content_hash = item_row.content_hash
         archive_output_id: int | None = None
@@ -779,6 +808,7 @@ class ReadingService:
             except _READING_SERVICE_NONCRITICAL_EXCEPTIONS as exc:
                 logger.debug(f"Highlight re-anchoring failed for item {item_row.id}: {exc}")
 
+        item_row.read_result = read_result
         return ReadingSaveResult(
             item=item_row,
             media_id=item_row.media_id,
@@ -975,35 +1005,45 @@ class ReadingService:
         notes: str | None = None,
         title: str | None = None,
         metadata: dict[str, object] | None = None,
+        is_read: bool | None = None,
+        uid: UUID | None = None,
+        read_version: int | None = None,
+        selection_id: UUID | None = None,
+        operation_id: UUID | None = None,
     ) -> ContentItemRow:
+        """Apply explicit read intent independently from changes to article placement."""
         normalized_tags = tags if tags is None else [t for t in tags if t]
-        normalized_status = normalize_reading_status(status) if status is not None else None
-        metadata = metadata or {}
-        read_at: str | None = None
-        clear_read_at = False
-        if status is not None:
-            try:
-                current = self.collections.get_content_item(item_id)
-            except KeyError:
-                raise
-            if normalized_status == "read":
-                if not current.read_at:
-                    read_at = _utcnow_iso()
-            else:
-                if current.read_at:
-                    clear_read_at = True
-
-        return self.collections.update_content_item(
-            item_id,
-            status=normalized_status,
-            favorite=favorite,
-            tags=normalized_tags,
-            notes=notes,
-            metadata=metadata if metadata else None,
-            title=title,
-            read_at=read_at,
-            clear_read_at=clear_read_at,
-        )
+        alias = (status or "").strip().lower()
+        if alias in {"read", "unread"}:
+            if is_read is not None and is_read != (alias == "read"):
+                raise ReaderConflict("conflicting_read_intent")
+            is_read, status = alias == "read", None
+        result = None
+        if is_read is not None:
+            sync = ReadingSync(WatchlistsDatabase.for_user(self.user_id), self.collections)
+            result = sync.update_articles(
+                [item_id],
+                is_read,
+                selection_id=selection_id,
+                operation_id=operation_id,
+                uid=uid,
+                read_version=read_version,
+            )
+        if any(value is not None for value in (status, favorite, tags, notes, metadata, title)):
+            row = self.collections.update_content_item(
+                item_id,
+                status=normalize_reading_status(status) if status is not None else None,
+                favorite=favorite,
+                tags=normalized_tags,
+                notes=notes,
+                metadata=metadata or None,
+                title=title,
+            )
+        else:
+            row = self.collections.get_content_item(item_id)
+        if result is not None:
+            row.read_result = result.model_dump(mode="json")
+        return row
 
     def delete_item(self, item_id: int) -> None:
         self.collections.delete_content_item(item_id)
