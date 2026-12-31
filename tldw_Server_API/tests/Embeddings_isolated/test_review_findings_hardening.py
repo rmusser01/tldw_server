@@ -7,9 +7,9 @@ from tldw_Server_API.app.core.Embeddings import redis_pipeline
 from tldw_Server_API.app.core.Embeddings.connection_pool import ConnectionPool
 from tldw_Server_API.app.core.Embeddings.jobs_adapter import EmbeddingsJobsAdapter
 from tldw_Server_API.app.core.Embeddings.services import jobs_worker
+from tldw_Server_API.app.core.exceptions import NetworkError
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.migrations import ensure_jobs_tables
-from tldw_Server_API.app.core.exceptions import NetworkError
 
 
 def _setup_jobs_db(monkeypatch, tmp_path):
@@ -157,7 +157,7 @@ async def test_connection_pool_http_error_log_omits_response_body(monkeypatch):
     with pytest.raises(NetworkError):
         await pool.request("POST", "https://example.invalid/embeddings")
 
-    assert logger.errors
+    assert any("503" in message for message in logger.errors)
     assert all("secret response body" not in message for message in logger.errors)
     assert all("sk-test" not in message for message in logger.errors)
 

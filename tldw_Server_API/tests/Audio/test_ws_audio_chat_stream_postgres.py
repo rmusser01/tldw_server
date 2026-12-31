@@ -25,7 +25,7 @@ pytestmark = pytest.mark.integration
 
 @pytest.fixture
 def pg_owners(pg_database_config, tmp_path, monkeypatch):
-    """Three cached handles for the session user on one pool that records who holds each checkout."""
+    """Three users' cached handles on one pool that records who holds each checkout."""
     pg_database_config.pool_timeout = 5.0  # a pinned pool fails in 5 s, not 30
     backend = DatabaseBackendFactory.create_backend(pg_database_config)
     pool = backend.get_pool()
