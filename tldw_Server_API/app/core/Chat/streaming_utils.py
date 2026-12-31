@@ -686,13 +686,18 @@ HEARTBEAT_INTERVAL = _parse_int(
     min_value=0,
 )
 
+def _resolve_max_response_size_bytes(
+    chat_config: Mapping[str, Any],
+    env: Optional[Mapping[str, str]] = None,
+) -> int:
+    """Resolve streaming max response size in bytes via typed chat config section."""
+    from tldw_Server_API.app.core.config_sections.chat import streaming_max_response_size_bytes
+
+    return streaming_max_response_size_bytes(chat_config, env=env)
+
+
 # Maximum response size in bytes (default 10MB) - configurable via env or config
-MAX_RESPONSE_SIZE_BYTES = _parse_int(
-    os.getenv('STREAMING_MAX_RESPONSE_SIZE_BYTES') or
-    _chat_config.get('streaming_max_response_size_bytes', 10 * 1024 * 1024),
-    10 * 1024 * 1024,
-    min_value=1,
-)
+MAX_RESPONSE_SIZE_BYTES = _resolve_max_response_size_bytes(_chat_config)
 
 # Tool call accumulator max index to prevent memory exhaustion - configurable
 MAX_TOOL_CALL_INDEX = _parse_int(

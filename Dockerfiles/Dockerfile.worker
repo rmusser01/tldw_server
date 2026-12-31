@@ -46,9 +46,9 @@ ENV EMBEDDINGS_REDIS_WORKERS_STORAGE=1
 ENV EMBEDDINGS_REDIS_WORKERS_CONTENT=1
 ENV LOG_LEVEL=INFO
 
-# Health check
-HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
-    CMD python -c "import sys; sys.exit(0)" || exit 1
+# Health check: verify PID 1 is a live Python redis_worker process and worker module imports cleanly
+HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
+    CMD python -c "import pathlib, sys, tldw_Server_API.app.core.Embeddings.services.redis_worker; cmd = pathlib.Path('/proc/1/cmdline').read_text(errors='ignore'); stat = pathlib.Path('/proc/1/stat').read_text(errors='ignore'); parts = stat.rsplit(')', 1)[-1].split(); alive = bool(parts) and parts[0] != 'Z'; sys.exit(0 if alive and 'python' in cmd and 'redis_worker' in cmd else 1)" || exit 1
 
 # Default command (will be overridden in docker-compose)
 CMD ["python", "-m", "tldw_Server_API.app.core.Embeddings.services.redis_worker", "--stage", "all"]

@@ -54,6 +54,8 @@ def test_maintenance_scheduler_worker_specs_match_ownership_matrix() -> None:
         "outputs_purge_task": "outputs_purge_scheduler",
         "kanban_activity_cleanup_scheduler": "kanban_activity_cleanup_scheduler",
         "ingestion_sources_cleanup": "ingestion_sources_cleanup_task",
+        "ingestion_sources_scheduler": "ingestion_sources_scheduler_task",
+        "media_files_cleanup": "media_files_cleanup_task",
         "kanban_purge_scheduler": "kanban_purge_scheduler",
         "files_export_gc_task": "file_artifacts_export_gc",
         "notifications_prune_task": "notifications_prune_scheduler",
@@ -153,6 +155,16 @@ async def test_start_maintenance_schedulers_combines_handles(
         calls.append("ingestion-sources")
         return "ingestion-sources-task"
 
+    async def _fake_ingestion_sources_sched(*, worker_inventory=None):
+        assert worker_inventory is None
+        calls.append("ingestion-sources-scheduler")
+        return "ingestion-sources-scheduler-task"
+
+    async def _fake_media_files_cleanup(*, worker_inventory=None):
+        assert worker_inventory is None
+        calls.append("media-files-cleanup")
+        return "media-files-cleanup-task"
+
     async def _fake_kanban_purge(*, worker_inventory=None):
         assert worker_inventory is None
         calls.append("kanban-purge")
@@ -177,6 +189,8 @@ async def test_start_maintenance_schedulers_combines_handles(
     monkeypatch.setattr(startup_maintenance, "_start_outputs_purge_scheduler", _fake_outputs)
     monkeypatch.setattr(startup_maintenance, "_start_kanban_activity_cleanup_scheduler", _fake_kanban_activity)
     monkeypatch.setattr(startup_maintenance, "_start_ingestion_sources_cleanup_scheduler", _fake_ingestion_sources)
+    monkeypatch.setattr(startup_maintenance, "_start_ingestion_sources_scheduler", _fake_ingestion_sources_sched)
+    monkeypatch.setattr(startup_maintenance, "_start_media_files_cleanup_scheduler", _fake_media_files_cleanup)
     monkeypatch.setattr(startup_maintenance, "_start_kanban_purge_scheduler", _fake_kanban_purge)
     monkeypatch.setattr(startup_maintenance, "_start_file_artifacts_export_gc_scheduler", _fake_files_gc)
     monkeypatch.setattr(startup_maintenance, "_start_notifications_prune_scheduler", _fake_notifications)
@@ -189,6 +203,8 @@ async def test_start_maintenance_schedulers_combines_handles(
         "outputs",
         "kanban-activity",
         "ingestion-sources",
+        "ingestion-sources-scheduler",
+        "media-files-cleanup",
         "kanban-purge",
         "files-gc",
         "notifications",
@@ -198,6 +214,8 @@ async def test_start_maintenance_schedulers_combines_handles(
     assert handles.outputs_purge_task == "outputs-task"
     assert handles.kanban_activity_cleanup_task == "kanban-activity-task"
     assert handles.ingestion_sources_cleanup_task == "ingestion-sources-task"
+    assert handles.ingestion_sources_scheduler_task == "ingestion-sources-scheduler-task"
+    assert handles.media_files_cleanup_task == "media-files-cleanup-task"
     assert handles.kanban_purge_task == "kanban-purge-task"
     assert handles.files_export_gc_task == "files-gc-task"
     assert handles.notifications_prune_task == "notifications-task"
@@ -240,6 +258,20 @@ async def test_start_maintenance_schedulers_passes_worker_inventory_to_registere
         calls.append(("ingestion-sources", worker_inventory))
         return "ingestion-sources-task"
 
+    async def _fake_ingestion_sources_sched(
+        *,
+        worker_inventory: object | None = None,
+    ) -> str:
+        calls.append(("ingestion-sources-scheduler", worker_inventory))
+        return "ingestion-sources-scheduler-task"
+
+    async def _fake_media_files_cleanup(
+        *,
+        worker_inventory: object | None = None,
+    ) -> str:
+        calls.append(("media-files-cleanup", worker_inventory))
+        return "media-files-cleanup-task"
+
     async def _fake_kanban_purge(
         *,
         worker_inventory: object | None = None,
@@ -272,6 +304,8 @@ async def test_start_maintenance_schedulers_passes_worker_inventory_to_registere
     monkeypatch.setattr(startup_maintenance, "_start_outputs_purge_scheduler", _fake_outputs)
     monkeypatch.setattr(startup_maintenance, "_start_kanban_activity_cleanup_scheduler", _fake_kanban_activity)
     monkeypatch.setattr(startup_maintenance, "_start_ingestion_sources_cleanup_scheduler", _fake_ingestion_sources)
+    monkeypatch.setattr(startup_maintenance, "_start_ingestion_sources_scheduler", _fake_ingestion_sources_sched)
+    monkeypatch.setattr(startup_maintenance, "_start_media_files_cleanup_scheduler", _fake_media_files_cleanup)
     monkeypatch.setattr(startup_maintenance, "_start_kanban_purge_scheduler", _fake_kanban_purge)
     monkeypatch.setattr(startup_maintenance, "_start_file_artifacts_export_gc_scheduler", _fake_files_gc)
     monkeypatch.setattr(startup_maintenance, "_start_notifications_prune_scheduler", _fake_notifications)
@@ -286,6 +320,8 @@ async def test_start_maintenance_schedulers_passes_worker_inventory_to_registere
         ("outputs", worker_inventory),
         ("kanban-activity", worker_inventory),
         ("ingestion-sources", worker_inventory),
+        ("ingestion-sources-scheduler", worker_inventory),
+        ("media-files-cleanup", worker_inventory),
         ("kanban-purge", worker_inventory),
         ("files-gc", worker_inventory),
         ("notifications", worker_inventory),
@@ -295,6 +331,8 @@ async def test_start_maintenance_schedulers_passes_worker_inventory_to_registere
     assert handles.outputs_purge_task == "outputs-task"
     assert handles.kanban_activity_cleanup_task == "kanban-activity-task"
     assert handles.ingestion_sources_cleanup_task == "ingestion-sources-task"
+    assert handles.ingestion_sources_scheduler_task == "ingestion-sources-scheduler-task"
+    assert handles.media_files_cleanup_task == "media-files-cleanup-task"
     assert handles.kanban_purge_task == "kanban-purge-task"
     assert handles.files_export_gc_task == "files-gc-task"
     assert handles.notifications_prune_task == "notifications-task"

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from tldw_Server_API.app.core.exceptions import EgressPolicyError
+from tldw_Server_API.app.core.exceptions import EgressPolicyError, NetworkError
 from tldw_Server_API.app.core.Utils.Utils import logging
 from tldw_Server_API.app.core.Web_Scraping.search_providers.brave import (
     parse_brave_results,
@@ -299,7 +299,18 @@ def perform_websearch(search_engine, search_query, content_country, search_lang,
         error_text = str(e)
         if error_text.startswith("Blocked by outbound policy:"):
             return {"processing_error": f"Error performing web search: {error_text}"}
-        logging.error("Error performing web search")
+        if isinstance(e, NetworkError) and e.status_code is not None:
+            logging.error(
+                "Error performing web search (provider=%s, status_code=%s)",
+                search_engine,
+                e.status_code,
+            )
+            return {"processing_error": f"Error performing web search (HTTP {e.status_code})"}
+        logging.error(
+            "Error performing web search (provider=%s, error_type=%s)",
+            search_engine,
+            type(e).__name__,
+        )
         return {"processing_error": "Error performing web search"}
 
 

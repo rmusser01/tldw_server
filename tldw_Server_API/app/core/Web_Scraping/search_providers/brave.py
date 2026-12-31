@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from tldw_Server_API.app.core.exceptions import NetworkError
 from tldw_Server_API.app.core.http_client import fetch
 from tldw_Server_API.app.core.Web_Scraping.search_support import (
     _WEBSEARCH_NONCRITICAL_EXCEPTIONS,
@@ -84,6 +85,11 @@ def search_web_brave(
     # Response: https://api.search.brave.com/app/documentation/web-search/responses#WebSearchApiResponse
     response = brave_http_get(search_url, headers=headers, params=filtered_params)
     try:
+        status_code = getattr(response, "status_code", None)
+        if status_code is not None:
+            code = int(status_code)
+            if code < 200 or code >= 300:
+                raise NetworkError(f"Brave search HTTP {code}", status_code=code)
         return response.json()
     finally:
         _close_response(response)

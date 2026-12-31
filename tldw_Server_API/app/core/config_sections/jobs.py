@@ -243,3 +243,11 @@ def jobs_payload_read_keys() -> tuple[str, str]:
 def persona_visual_portability_worker_enabled() -> bool:
     raw = resolve(("PERSONA_VISUAL_PORTABILITY_WORKER_ENABLED",)).value
     return (raw or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def ingestion_sources_scheduler_enabled() -> bool:
+    return is_truthy(resolve(("INGESTION_SOURCES_SCHEDULER_ENABLED",)).value)
+
+
+def media_files_cleanup_enabled() -> bool:
+    return is_truthy(resolve(("MEDIA_FILES_CLEANUP_ENABLED",)).value)

@@ -271,6 +271,24 @@ modules:
       default_restore_window_seconds: 604800
       default_source_undo_window_seconds: 86400
 
+  - id: chats
+    class: tldw_Server_API.app.core.MCP_unified.modules.implementations.chats_module:ChatsModule
+    enabled: true
+    name: Chats
+    version: "1.0.0"
+    department: knowledge
+    max_concurrent: 10
+    settings: {}
+
+  - id: characters
+    class: tldw_Server_API.app.core.MCP_unified.modules.implementations.characters_module:CharactersModule
+    enabled: true
+    name: Characters
+    version: "1.0.0"
+    department: knowledge
+    max_concurrent: 10
+    settings: {}
+
 # Notes
 # - Only modules under tldw_Server_API.app.core.MCP_unified.modules.implementations are allowed.
 # - You can also specify modules via env: MCP_MODULES="media=tldw_Server_API.app.core.MCP_unified.modules.implementations.media_module:MediaModule"
