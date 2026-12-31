@@ -21,6 +21,27 @@ from tldw_Server_API.app.core.testing import is_explicit_pytest_runtime as _is_e
 
 API_V1_PREFIX = "/api/v1"
 
+KANBAN_ROUTER_NAMES = (
+    "kanban_boards",
+    "kanban_lists",
+    "kanban_cards",
+    "kanban_labels",
+    "kanban_checklists",
+    "kanban_comments",
+    "kanban_search",
+    "kanban_links",
+    "kanban_workflow",
+)
+
+# Minimal tests may opt into audio jobs without enabling the transcription routers.
+AUDIO_JOBS_ROUTER = ImportedRouterSpec(
+    import_path="tldw_Server_API.app.api.v1.endpoints.audio.audio_jobs",
+    log_name="audio_jobs",
+    prefix=f"{API_V1_PREFIX}/audio",
+    tags=("audio-jobs",),
+    route_key="audio-jobs",
+)
+
 
 def _workspace_router_specs() -> tuple[ImportedRouterSpec, ...]:
     """Declare the routers mounted at the shared Workspaces prefix in order."""
@@ -235,16 +256,7 @@ def iter_content_router_specs() -> Iterable[RouterSpec]:
                 route_key="audio-realtime",
             ),
         )
-        append_imported_router_spec(
-            specs,
-            ImportedRouterSpec(
-                import_path="tldw_Server_API.app.api.v1.endpoints.audio.audio_jobs",
-                log_name="audio_jobs",
-                prefix=f"{API_V1_PREFIX}/audio",
-                tags=("audio-jobs",),
-                route_key="audio-jobs",
-            ),
-        )
+        append_imported_router_spec(specs, AUDIO_JOBS_ROUTER)
     else:
         logger.info("Skipping audio router imports in pytest (set MINIMAL_TEST_INCLUDE_AUDIO=1 to enable)")
 
@@ -575,17 +587,7 @@ def iter_content_router_specs() -> Iterable[RouterSpec]:
         append_imported_router_spec(specs, audio_voice_spec)
 
     # Kanban Board endpoints
-    for kanban_module in (
-        "kanban_boards",
-        "kanban_lists",
-        "kanban_cards",
-        "kanban_labels",
-        "kanban_checklists",
-        "kanban_comments",
-        "kanban_search",
-        "kanban_links",
-        "kanban_workflow",
-    ):
+    for kanban_module in KANBAN_ROUTER_NAMES:
         append_imported_router_spec(
             specs,
             ImportedRouterSpec(

@@ -26,10 +26,12 @@ def test_postgres_initializer_serializes_v58_before_policy_install() -> None:
     calls = ladder.ladder_calls(ladder.postgres_init_function())
     order = ladder.names(calls)
 
-    assert calls[order.index("_get_schema_version_postgres")].kwargs == {"lock": True}
     assert "_migrate_from_v57_to_v58_postgres" in order
     assert "_ensure_chacha_rls_postgres" in order
     migration = order.index("_migrate_from_v57_to_v58_postgres")
+    # An initial read-only inspection may precede the locked migration decision.
+    reads = [call for call in calls[:migration] if call.name == "_get_schema_version_postgres"]
+    assert reads and reads[-1].kwargs == {"lock": True}
     policy = order.index("_ensure_chacha_rls_postgres")
     assert migration < policy
 

@@ -211,8 +211,12 @@ async def test_approval_filters_keep_null_conversation_distinct(repo):
         **context, conversation_id="chat", approval_policy_id=None, decision="denied"
     )
     assert (
-        await repo.find_active_approval_decision(**context, conversation_id=None, approval_policy_id=None) == unscoped
+        await repo.find_active_approval_decision(**context, conversation_id=None, approval_policy_id=policy["id"])
+        == unscoped
     )
+    # A missing policy matches only decisions recorded without one, never any policy's grant.
+    assert await repo.find_active_approval_decision(**context, conversation_id=None, approval_policy_id=None) is None
+    assert await repo.consume_active_approval_decision(**context, conversation_id=None, approval_policy_id=None) is None
     assert await repo.find_active_approval_decision(**context, conversation_id="chat", approval_policy_id=None) == chat
     assert (
         await repo.find_active_approval_decision(**context, conversation_id="chat", approval_policy_id=policy["id"])
@@ -220,7 +224,7 @@ async def test_approval_filters_keep_null_conversation_distinct(repo):
     )
     assert (
         await repo.find_active_approval_decision(
-            **context, conversation_id=None, approval_policy_id=None, decision="denied"
+            **context, conversation_id=None, approval_policy_id=policy["id"], decision="denied"
         )
         is None
     )
@@ -231,7 +235,10 @@ async def test_approval_filters_keep_null_conversation_distinct(repo):
         **context, conversation_id=None, approval_policy_id=policy["id"]
     )
     assert consumed["id"] == unscoped["id"]
-    assert await repo.find_active_approval_decision(**context, conversation_id=None, approval_policy_id=None) is None
+    assert (
+        await repo.find_active_approval_decision(**context, conversation_id=None, approval_policy_id=policy["id"])
+        is None
+    )
 
 
 _SCOPES = [("global", None), ("org", 7), ("team", 7), ("team", 8)]

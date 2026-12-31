@@ -27,4 +27,5 @@ core.DB_Management.media_db.runtime.fts_ops -> core.RAG.rag_service.synonyms_reg
 core.DB_Management.media_db.runtime.media_lifecycle_ops -> core.RAG.rag_service.agentic_chunker: 1
 core.DB_Management.media_db.runtime.synced_document_update_ops -> core.RAG.rag_service.agentic_chunker: 1
 core.DB_Management.prompt_studio_db.repositories.jobs -> core.Prompt_Management.prompt_studio.monitoring: 1
+core.DB_Management.provider_credential_scope -> core.AuthNZ.database: 1  # bump: transaction-local provider credential scope wraps the AuthNZ pool (TASK-17965)
 core.DB_Management.storage_quota_reservation_store -> core.AuthNZ.repos.generated_files_repo: 2

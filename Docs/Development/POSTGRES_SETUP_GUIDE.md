@@ -151,12 +151,20 @@ the pool after out-of-band schema changes to refresh a successful check.
 
 For older installations, check for the legacy unique index
 `public.uq_mcp_credential_bindings_target_server`. It prevents a second slot
-on the same target and server. The runtime cannot drop that index. Have the
-schema owner migrate the bindings to the slot-aware schema and verify the unique
-index `uq_mcp_credential_bindings_target_server_slot` covers
-`(binding_target_type, binding_target_id, external_server_id, slot_name)`
-before retiring the legacy index in an owner migration. The profile revisions
-command below does not migrate binding indexes.
+on the same target and server. The runtime cannot drop that index, and AuthNZ
+setup stops while it exists. While no server is running, connect as the schema
+owner and drop it:
+
+```sql
+DROP INDEX public.uq_mcp_credential_bindings_target_server;
+```
+
+Then run `python -m tldw_Server_API.app.core.AuthNZ.initialize --non-interactive`
+as the owner and verify that the unique index
+`uq_mcp_credential_bindings_target_server_slot` covers
+`(binding_target_type, binding_target_id, external_server_id, slot_name)`.
+Existing rows cannot conflict with it, because the old rule is stricter. The
+profile revisions command below does not migrate binding indexes.
 
 ## Installing MCP Hub Profile Revisions
 
