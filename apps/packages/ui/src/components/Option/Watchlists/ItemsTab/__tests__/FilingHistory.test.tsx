@@ -3,6 +3,7 @@ import React from "react"
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { useWatchlistsStore } from "@/store/watchlists"
+import { AutomaticFiling, FilingInspector } from "../FilingHistory"
 import { SmartFolderReader } from "../SmartFolderReader"
 
 const request = vi.hoisted(() => vi.fn())
@@ -138,6 +139,48 @@ describe("Smart Folder filing", () => {
     expect(screen.queryByText("Confirm filing")).toBeNull()
     expect(posted()[0][0].body).toEqual({ preview_uid: "snapshot", include_protected: false })
     expect(request.mock.calls.filter(([req]) => req.path === base).length).toBeGreaterThan(1)
+  })
+
+  it("clears a failed history request while retrying and waits for the latest batch before deletion", async () => {
+    let release!: () => void
+    let attempts = 0
+    request.mockImplementation(async (req) => {
+      if (req.path.startsWith(filing + "?")) {
+        if (++attempts === 1) throw { status: 500 }
+        await new Promise<void>((resolve) => { release = resolve })
+      }
+      return respond(req)
+    })
+    await open()
+    fireEvent.click(screen.getByText("Delete folder"))
+    const dialog = within(await screen.findByRole("dialog"))
+    fireEvent.click(await dialog.findByText("Retry"))
+    expect(dialog.queryByRole("alert")).toBeNull()
+    const remove = dialog.getByText("Delete and keep reads").closest("button")
+    expect(remove).toBeDisabled()
+    await act(async () => { release() })
+    await dialog.findByText("View affected articles")
+    expect(remove).toBeEnabled()
+  })
+
+  it("does not offer an earlier batch's undo action while loading a different attribution", async () => {
+    let release!: () => void
+    request.mockImplementation(async (req) => {
+      if (req.path.startsWith(filing + "/second?")) {
+        await new Promise<void>((resolve) => { release = resolve })
+        return { ...batch, uid: "second", undone: true }
+      }
+      return respond(req)
+    })
+    const first = entry.automatic_filings[0]
+    render(<FilingInspector><AutomaticFiling filings={[first, { ...first, batch_uid: "second" }]} /></FilingInspector>)
+    const [one, two] = screen.getAllByText("Review and undo filing")
+    fireEvent.click(one)
+    await screen.findByText("Undo filing")
+    fireEvent.click(two)
+    expect(screen.queryByText("Undo filing")).toBeNull()
+    await act(async () => { release() })
+    expect(await screen.findByText("Filing undone")).toBeInTheDocument()
   })
 
   it("offers paged outcomes and undo before deletion, preserving article decisions", async () => {

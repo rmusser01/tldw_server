@@ -1,8 +1,8 @@
-import React, { useEffect, useState } from "react"
+import React, { useEffect, useMemo, useState } from "react"
 import { Button, Spin } from "antd"
 import { useTranslation } from "react-i18next"
 import { folderExceptions } from "@/services/smart-folders"
-import type { ArticleSummary, ExceptionKind, FolderException, FolderSummary } from "@/types/smart-folders"
+import type { ArticleSummary, ExceptionKind, ExceptionPage, FolderSummary } from "@/types/smart-folders"
 import { folderError } from "./SmartFolderEditor"
 
 export type Correct = (target: string, kind: ExceptionKind | null) => void
@@ -39,38 +39,37 @@ export const FolderExceptions = ({ folder, busy, change, refresh }: {
   folder: FolderSummary; busy: boolean; change: Correct; refresh: () => void
 }) => {
   const { t } = useTranslation(["watchlists", "common"])
-  const [items, setItems] = useState<FolderException[]>([])
   const [cursors, setCursors] = useState<string[]>([])
-  const [next, setNext] = useState<string | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState("")
   const { uid, revision, scope_version } = folder
+  // Retention can invalidate labels even on a retry of the same cursor and revision.
+  const lookup = useMemo(() => ({ uid, revision, scope_version, cursors, t, refresh }),
+    [uid, revision, scope_version, cursors, t, refresh])
+  const [response, setResponse] = useState<{ lookup: typeof lookup; page?: ExceptionPage; error?: string }>()
+  const current = response?.lookup === lookup ? response : undefined
+  const loading = !current
+  const error = current?.error
+  const items = current?.page?.items ?? []
+  const next = current?.page?.next_cursor
   useEffect(() => {
     const controller = new AbortController()
-    // Retention can invalidate earlier labels without changing the authored revision.
-    setItems([])
-    setLoading(true)
-    setError("")
+    const { uid, revision, scope_version, cursors, t, refresh } = lookup
     void folderExceptions(uid, cursors.at(-1) ?? null, controller.signal).then((result) => {
       if (controller.signal.aborted) return
       if (result.revision !== revision || result.scope_version !== scope_version) {
-        setError(t("watchlists:folders.changed", "Folder changed. Refresh to see the latest version."))
+        setResponse({ lookup, error: t("watchlists:folders.changed", "Folder changed. Refresh to see the latest version.") })
         refresh()
       } else {
-        setItems(result.items)
-        setNext(result.next_cursor)
+        setResponse({ lookup, page: result })
       }
     }).catch((cause) => {
       if (controller.signal.aborted) return
       if ([404, 409].includes((cause as { status?: number })?.status ?? 0)) {
         refresh()
       }
-      setError(folderError(t, cause))
-    }).finally(() => {
-      if (!controller.signal.aborted) setLoading(false)
+      setResponse({ lookup, error: folderError(t, cause) })
     })
     return () => controller.abort()
-  }, [uid, revision, scope_version, cursors, t, refresh])
+  }, [lookup])
   return <section className="min-w-0 space-y-2 rounded-xl border border-border bg-surface p-3 text-sm">
     <p>{t("watchlists:exceptions.help", "Exceptions apply only in this folder. Removing one checks the rule again without filing past articles.")}</p>
     <p className="text-text-muted">{t("watchlists:exceptions.tip", "To include a missing article, open Edit folder and use Test rule on the saved settings.")}</p>

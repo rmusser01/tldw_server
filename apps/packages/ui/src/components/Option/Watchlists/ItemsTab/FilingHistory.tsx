@@ -151,11 +151,11 @@ const HistoryDialog = ({ uid, name, batchUid, recent, deleting, close, deleted }
     if (recent) return
     const controller = new AbortController()
     const { signal } = controller
-    setLoadError("")
     const load = batchUid ? filingDetail(uid, batchUid, 0, signal).then((row) => [row])
       : filingHistory(uid, 0, signal)
     void load.then((items) => {
       if (signal.aborted) return
+      setLoadError("")
       setBatches(items)
       setHasMore(items.length === 20)
     }).catch((cause) => { if (!signal.aborted) setLoadError(folderError(t, cause)) })
@@ -171,6 +171,7 @@ const HistoryDialog = ({ uid, name, batchUid, recent, deleting, close, deleted }
     if (!signal.aborted) setBatches((items) => items?.map((row) => row.uid === batch.uid ? current : row))
   })
   const reload = () => {
+    setLoadError("")
     setBatches(undefined)
     setResult(undefined)
     setAttempt((n) => n + 1)
@@ -207,7 +208,7 @@ const HistoryDialog = ({ uid, name, batchUid, recent, deleting, close, deleted }
           <Button disabled={busy} onClick={reload}>{t("watchlists:filing.refresh", "Refresh history")}</Button>
         </div>}
         {loadError ? <div role="alert">{loadError}
-          <Button onClick={() => setAttempt(attempt + 1)}>{t("common:retry", "Retry")}</Button>
+          <Button onClick={reload}>{t("common:retry", "Retry")}</Button>
         </div> : !batches ? <Spin /> : null}
         {error && <p role="alert">{error}</p>}
         {result && <p role="status">{t("watchlists:filing.result", "{{changed}} restored · {{unchanged}} kept · {{skipped}} skipped · {{pending}} pending · {{failed}} failed", {
@@ -235,7 +236,8 @@ export const FilingInspector = ({ children }: { children: React.ReactNode }) => 
   const [selected, setSelected] = useState<FilingAttribution>()
   return <InspectFiling.Provider value={setSelected}>
     {children}
-    {selected && <HistoryDialog uid={selected.folder_uid} name={selected.folder_name} batchUid={selected.batch_uid}
+    {selected && <HistoryDialog key={selected.folder_uid + ":" + selected.batch_uid}
+      uid={selected.folder_uid} name={selected.folder_name} batchUid={selected.batch_uid}
       close={() => setSelected(undefined)} />}
   </InspectFiling.Provider>
 }
@@ -297,13 +299,13 @@ export const FilingControls = ({ folder, complete, leave, semantic, selectors }:
   const canPreview = (!usesModel || semantic) && folder.file_on_match && folder.pause === "none" && complete &&
     folder.health.complete && folder.active_revision === folder.rule_revision
   const consent = useFolderConsent(!!canPreview && configure, folder.grant_uid, selectors)
+  // Drop approvals before rendering a different preference or an unavailable folder.
+  if (preview && (!canPreview || preference?.version !== preview.preference.version)) setPreview(undefined)
+  if (configure && !canPreview) setConfigure(false)
   useEffect(() => {
-    if (!canPreview || (preview && preference?.version !== preview.preference.version)) {
-      discard()
-      setPreview(undefined)
-    }
-    if (!canPreview) setConfigure(false)
-  }, [canPreview, preference?.version, preview, discard])
+    // A request can own a grant or job before its preview has arrived.
+    if (!canPreview || (!busy && !preview)) discard()
+  }, [canPreview, busy, preview, discard])
 
   const pause = (mode: FolderPause) => run(async (signal) => {
     discard()

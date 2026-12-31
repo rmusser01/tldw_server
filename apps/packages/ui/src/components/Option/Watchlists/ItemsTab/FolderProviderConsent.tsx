@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react"
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { Button, Checkbox } from "antd"
 import type { TFunction } from "i18next"
 import { useTranslation } from "react-i18next"
@@ -34,45 +34,55 @@ const fields: EmbeddingField[] = ["title", "summary", "content"]
 /** Only an explicit submit issues a single-use grant. Discard late responses after any disclosure change. */
 export const useFolderConsent = (enabled: boolean, context: FolderDraft | string | null, selectors: FolderSelectors) => {
   const stop = usePreviewCleanup()
-  const [choices, setChoices] = useState<FolderProvider[]>()
-  const [failed, setFailed] = useState(false)
-  const [attempt, setAttempt] = useState(0)
+  const [lookup, setLookup] = useState({ enabled })
+  const [result, setResult] = useState<{ lookup: typeof lookup; choices?: FolderProvider[] }>()
+  const choices = result?.lookup === lookup ? result.choices : undefined
+  const failed = result?.lookup === lookup && !result.choices
   const [destination, setDestination] = useState("")
   const [selected, setSelected] = useState<EmbeddingField[]>([])
-  const [approved, setApproved] = useState<Partial<Record<GrantPurpose, AbortSignal>>>({})
-  const disclosure = useRef<AbortSignal>()
-  useLayoutEffect(() => {
-    const controller = new AbortController()
-    disclosure.current = controller.signal
-    setApproved({})
-    return () => controller.abort()
-  }, [context, selectors, enabled, destination, selected, attempt])
-  useEffect(() => {
-    setFailed(false)
-    setChoices(undefined)
+  const reload = () => {
+    setLookup({ enabled })
     setDestination("")
     setSelected([])
-    if (!enabled) return
+  }
+  if (lookup.enabled !== enabled) reload()
+
+  // A disclosure change must hide old approvals in the same render, before effects run.
+  const disclosure = useMemo(() => ({ context, selectors, lookup, destination, selected }),
+    [context, selectors, lookup, destination, selected])
+  const [approval, setApproval] = useState<{
+    disclosure: typeof disclosure
+    purposes: Partial<Record<GrantPurpose, AbortSignal>>
+  }>()
+  const approved = approval?.disclosure === disclosure ? approval.purposes : {}
+  const signal = useRef<AbortSignal>()
+  useLayoutEffect(() => {
     const controller = new AbortController()
-    void folderProviders(controller.signal).then((result) => {
-      if (!controller.signal.aborted) setChoices(result)
+    signal.current = controller.signal
+    return () => controller.abort()
+  }, [disclosure])
+  useEffect(() => {
+    if (!lookup.enabled) return
+    const controller = new AbortController()
+    void folderProviders(controller.signal).then((items) => {
+      if (!controller.signal.aborted) setResult({ lookup, choices: items })
     }).catch(() => {
-      if (!controller.signal.aborted) setFailed(true)
+      if (!controller.signal.aborted) setResult({ lookup })
     })
     return () => controller.abort()
-  }, [enabled, attempt])
+  }, [lookup])
 
   const providers = choices?.filter((item) => !item.local && item.endpoint && item.id) ?? []
   const remote = providers.find((item) => item.id === destination)
   // Bind the checkbox to the disclosure at the click, before any asynchronous settings lookup.
   const approve = (purpose: GrantPurpose, checked: boolean) =>
-    setApproved({ ...approved, [purpose]: checked ? disclosure.current : undefined })
+    setApproval({ disclosure, purposes: { ...approved, [purpose]: checked ? signal.current : undefined } })
   const canUse = (purpose: GrantPurpose) => !enabled || !destination ||
     (!!remote && selected.length > 0 && approved[purpose]?.aborted === false)
   const issue = async (purpose: GrantPurpose, draft: FolderDraft, folder?: FolderSummary) => {
     const current = approved[purpose]
     if (!enabled || !remote || !current || !canUse(purpose)) throw new Error("folder_permission_required")
-    setApproved({})
+    setApproval(undefined)
     const allowFuture = purpose === "ongoing"
     const result = await grantFolderProcessing({
       purpose, provider_id: remote.id, draft, ...(draft.uid && { expected_revision: folder?.revision }),
@@ -94,7 +104,7 @@ export const useFolderConsent = (enabled: boolean, context: FolderDraft | string
   }
   return {
     providers, local: choices?.find((item) => item.local), loading: !failed && !choices, failed,
-    reload: () => setAttempt((n) => n + 1), remote, setDestination, selected, setSelected,
+    reload, remote, setDestination, selected, setSelected,
     approved, approve, canUse, issue
   }
 }

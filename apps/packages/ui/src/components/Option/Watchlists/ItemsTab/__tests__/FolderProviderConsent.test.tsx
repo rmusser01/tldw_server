@@ -2,11 +2,13 @@
 import React from "react"
 import { ConfigProvider, Modal } from "antd"
 import type { StorageAreaName } from "@plasmohq/storage"
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { useWatchlistsStore } from "@/store/watchlists"
 import * as safeStorage from "@/utils/safe-storage"
+import { useFolderConsent } from "../FolderProviderConsent"
+import { PreviewCleanup } from "../FolderPreview"
 import { SmartFolderReader } from "../SmartFolderReader"
 
 const request = vi.hoisted(() => vi.fn())
@@ -162,6 +164,44 @@ describe("Smart Folder semantic processing", () => {
       provider: remote, expires_at: "2099-01-01T00:00:00Z"
     }))
     remotePreview.mockImplementation((path) => path.includes("/filing/") ? operation : preview)
+  })
+
+  it("never commits an old approval or destination after a disclosure or lookup change", async () => {
+    const selectors = { watchlists: [], groups: [], sources: [] }
+    const commits: { approved: boolean; provider?: string }[] = []
+    const { result, rerender } = renderHook(({ enabled, context }) => {
+      const consent = useFolderConsent(enabled, context, selectors)
+      React.useLayoutEffect(() => {
+        commits.push({ approved: !!consent.approved.preview, provider: consent.remote?.id })
+      })
+      return consent
+    }, { initialProps: { enabled: true, context: "first" }, wrapper: PreviewCleanup })
+    await waitFor(() => expect(result.current.providers).toEqual([remote]))
+    act(() => {
+      result.current.setDestination(remote.id)
+      result.current.setSelected(["title"])
+    })
+    act(() => result.current.approve("preview", true))
+    expect(result.current.canUse("preview")).toBe(true)
+    commits.length = 0
+    rerender({ enabled: true, context: "second" })
+    expect(commits).toContainEqual({ approved: false, provider: remote.id })
+    expect(commits.some(({ approved }) => approved)).toBe(false)
+    expect(result.current.canUse("preview")).toBe(false)
+
+    let finish!: (items: typeof providers) => void
+    request.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+    commits.length = 0
+    act(() => result.current.reload())
+    expect(commits.every(({ provider }) => !provider)).toBe(true)
+    rerender({ enabled: false, context: "second" })
+    providers = [other]
+    rerender({ enabled: true, context: "second" })
+    await waitFor(() => expect(result.current.providers).toEqual([other]))
+    await act(async () => { finish([remote]) })
+    expect(result.current.providers).toEqual([other])
+    expect(result.current.selected).toEqual([])
+    expect(result.current.remote).toBeUndefined()
   })
 
   it("requires separate consent for preview and ongoing processing", async () => {

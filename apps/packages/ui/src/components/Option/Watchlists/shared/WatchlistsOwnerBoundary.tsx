@@ -1,6 +1,5 @@
 import React, { createContext, useContext, useEffect, useRef, useState } from "react"
 import { buildChatSurfaceScopeKeyFromConfig } from "@/services/chat-surface-scope"
-import type { TldwConfig } from "@/services/tldw/TldwApiClient"
 import { useWatchlistsStore } from "@/store/watchlists"
 import { createSafeStorage } from "@/utils/safe-storage"
 
@@ -9,12 +8,22 @@ const inWorkspace = createContext<AbortSignal | null>(null)
 /** In-app navigation may still clean up the prior view. A connection change must fence its requests. */
 export const useWatchlistsOwnerSignal = () => useContext(inWorkspace)!
 
+// Storage events can contain untyped or malformed data. Never assume two invalid values share an owner.
+const isOwnerConfig = (value: unknown): value is Parameters<typeof buildChatSurfaceScopeKeyFromConfig>[0] =>
+  value == null || (typeof value === "object" && !Array.isArray(value) &&
+    "serverUrl" in value && typeof value.serverUrl === "string" &&
+    "authMode" in value && (value.authMode === "single-user" || value.authMode === "multi-user") &&
+    (!("orgId" in value) || value.orgId === undefined || typeof value.orgId === "number") &&
+    (!("accessToken" in value) || value.accessToken === undefined || typeof value.accessToken === "string") &&
+    (!("apiKey" in value) || value.apiKey === undefined || typeof value.apiKey === "string"))
+
 /** Standalone Collections actions use the same connection identity as the reader. */
 export const watchReaderOwner = (onChange: () => void) => {
   const storage = createSafeStorage()
   const changes = {
-    tldwConfig: ({ oldValue, newValue }: { oldValue?: TldwConfig; newValue?: TldwConfig }) => {
-      if (buildChatSurfaceScopeKeyFromConfig(oldValue) !== buildChatSurfaceScopeKeyFromConfig(newValue)) onChange()
+    tldwConfig: ({ oldValue, newValue }: { oldValue?: unknown; newValue?: unknown }) => {
+      if (!isOwnerConfig(oldValue) || !isOwnerConfig(newValue) ||
+        buildChatSurfaceScopeKeyFromConfig(oldValue) !== buildChatSurfaceScopeKeyFromConfig(newValue)) onChange()
     }
   }
   storage.watch(changes)
@@ -27,22 +36,24 @@ export const WatchlistsOwnerBoundary = ({ children, onOwnerChange }: {
   onOwnerChange?: () => void
 }) => {
   const nested = useContext(inWorkspace)
-  const owner = useRef(new AbortController())
+  const [owner, setOwner] = useState(() => ({ generation: 0, controller: new AbortController() }))
+  // Storage can notify twice before React commits the next owner.
+  const latest = useRef(owner)
   const reset = useWatchlistsStore((state) => state.resetStore)
-  const [generation, setGeneration] = useState(0)
   useEffect(() => {
     if (nested) return
     return watchReaderOwner(() => {
-      owner.current.abort()
-      owner.current = new AbortController()
+      const previous = latest.current
+      latest.current = { generation: previous.generation + 1, controller: new AbortController() }
+      previous.controller.abort()
       reset()
       onOwnerChange?.()
-      setGeneration((previous) => previous + 1)
+      setOwner(latest.current)
     })
   }, [nested, reset, onOwnerChange])
 
   // ItemsTab also mounts independently in the admin reader.
   return nested ? <>{children}</> : (
-    <inWorkspace.Provider key={generation} value={owner.current.signal}>{children}</inWorkspace.Provider>
+    <inWorkspace.Provider key={owner.generation} value={owner.controller.signal}>{children}</inWorkspace.Provider>
   )
 }
