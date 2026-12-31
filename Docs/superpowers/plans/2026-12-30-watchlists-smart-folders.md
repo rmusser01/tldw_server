@@ -8,7 +8,9 @@ ADR required: yes. [ADR-376](../../ADR/376-watchlists-smart-folders.md) records 
 | --- | --- | --- | --- |
 | 1 | Review delivery, matching and reading independently and isolate changes from unrelated local work. | Compare source and target histories and reproduce delayed synchronization failures. | Complete |
 | 2 | Carry the feature onto the current Watchlists, Jobs and Collections implementations. Keep signed push validation, owner scope, stable selections and explicit consent. | Run delivery, migration, queue, consent, API and UI regression tests. | Complete |
-| 3 | Check the integrated diff, document rollout limits and open a draft against dev. | Check compilation, types, Bandit, focused suites and GitHub base and head. | In Progress |
+| 3 | Check the integrated diff, document rollout limits and open a draft against dev. | Check compilation, types, Bandit, focused suites and GitHub base and head. | Complete |
+
+[Draft PR #6129](https://github.com/rmusser01/tldw_server/pull/6129) targets `dev`. Integration verification included both Chromium profiles, 97 focused UI tests, the reader, delivery, WebSub, consent, Jobs and startup suites, and Bandit. The seven SQLite output and companion cases passed together on rerun. The [release gates](../../Runbooks/watchlists_smart_folders.md#current-integration-limits) remain open. A 50,000-entry rebuild stayed pending, the full UI typecheck reported errors outside the touched files and the official PostgreSQL fixture skipped 37 Watchlists tests. Keep the owner allowlist empty until those checks and human review are complete.
 
 ## Original implementation
 
