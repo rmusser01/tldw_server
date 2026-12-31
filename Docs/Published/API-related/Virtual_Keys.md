@@ -112,6 +112,14 @@ curl -X POST http://127.0.0.1:8000/api/v1/admin/users/123/virtual-keys \
   }'
 ```
 
+## Rotate a virtual API key
+
+Use `POST /api/v1/users/api-keys/{key_id}/rotate` and store the returned key securely. A successful rotation deactivates the old key. The replacement keeps the parent, organization, team, scope, IP and rate restrictions, allowlists, and call, run, token and cost limits.
+
+Rotation does not renew the allowance. Calls and runs use the original key's counters, including any daily bucket. The UTC-day and rolling 30-day budgets count usage from every generation, including work that finishes after rotation. Usage records keep the ID of the key that made the request.
+
+A virtual key with an expiration keeps that deadline unless `expires_in_days` requests an earlier one. Sending `null` does not remove the deadline. Expired virtual keys cannot be rotated. Regular API keys continue to use the requested expiration.
+
 ## List Virtual Keys for a User
 
 GET `/api/v1/admin/users/{user_id}/virtual-keys`
@@ -171,6 +179,12 @@ Content-Type: application/json
   }
 }
 ```
+
+### Reading router quota reports
+
+In `GET /api/v1/admin/router-analytics/quota`, provider and model filters select the keys and the usage shown for the requested range. The day and month budget fields count usage across every provider and model for each selected key. The day starts at midnight UTC. The rolling month covers the previous 30 days up to the report timestamp.
+
+Reaching a configured limit counts as over budget. A zero limit has no utilization percentage. An absent limit has no budget metric.
 
 ### Using the virtual key
 

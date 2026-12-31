@@ -4,13 +4,14 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import HTTPException, Response
 
-from tldw_Server_API.app.api.v1.endpoints.evaluations import evaluations_creation, evaluations_crud
+from tldw_Server_API.app.api.v1.endpoints.evaluations import evaluations_crud
 from tldw_Server_API.app.api.v1.schemas.evaluation_schemas_unified import (
     CreateEvaluationRequest,
     EvaluationSpec,
     EvaluationType,
     UpdateEvaluationRequest,
 )
+from tldw_Server_API.app.api.v1.utils import evaluations_creation
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
@@ -140,13 +141,7 @@ def _user() -> User:
 
 
 def _patch_failing_service(monkeypatch: pytest.MonkeyPatch) -> _LoggerStub:
-    logger_stub = _LoggerStub()
-    monkeypatch.setattr(evaluations_crud, "logger", logger_stub)
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.Evaluations.unified_evaluation_service.get_unified_evaluation_service_for_user",
-        lambda _user_id: _ExplodingEvaluationService(),
-    )
-    return logger_stub
+    return _patch_service(monkeypatch, _ExplodingEvaluationService())
 
 
 def _create_request() -> CreateEvaluationRequest:

@@ -91,7 +91,7 @@ for (const surface of ["web", "extension"]) {
           await expect(input).toBeEditable({ timeout: 75000 })
         }
         const frame = page.getByTestId("persona-visual-frame")
-        const settings = page.getByText("Buddy reactions", { exact: true })
+        const settings = page.getByText("Avatar reactions", { exact: true })
         const unlink = page.getByRole("button", {
           name: "Unlink Persona",
           exact: true

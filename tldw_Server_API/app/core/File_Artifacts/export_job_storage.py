@@ -13,12 +13,12 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+from tldw_Server_API.app.core import get_storage_service
 from tldw_Server_API.app.core.AuthNZ.exceptions import StorageError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.file_export_handoffs import FileExportHandoffs
 from tldw_Server_API.app.core.Storage.file_integrity import generated_file_bytes_match
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
-from tldw_Server_API.app.services.storage_quota_service import get_storage_service
 
 
 def install_export_file(destination: Path, *, content: bytes | None = None, source: Path | None = None) -> None:
@@ -44,7 +44,7 @@ def _checked_path(record: dict[str, Any], user_id: int) -> Path:
     root = DatabasePaths.get_user_outputs_dir(user_id).resolve()
     if int(record["user_id"]) != user_id or record.get("is_deleted"):
         raise StorageError("File export registration is unavailable")
-    path = (root / record["storage_path"]).resolve()
+    path: Path = (root / record["storage_path"]).resolve()
     if not path.is_relative_to(root) or not generated_file_bytes_match(
         path,
         expected_size=int(record["file_size_bytes"]),
@@ -103,7 +103,7 @@ async def abandon_job_export(
     async with service.file_export_transaction(user_id) as (bound, repo):
         if not await asyncio.to_thread(handoffs.needs_retirement, generation):
             return
-        record = await repo.get_file_by_uuid(generation)
+        record: dict[str, Any] | None = await repo.get_file_by_uuid(generation)
         if record and (record["user_id"] != user_id or record["storage_path"] != relative.as_posix()):
             raise StorageError("File export registration changed owner or path")
 
@@ -140,7 +140,7 @@ async def save_job_export(
     destination = _contained_file(DatabasePaths.get_user_outputs_dir(user_id), relative)
     service = await get_storage_service()
     async with service.file_export_transaction(user_id) as (bound, repo):
-        record = await repo.get_file_by_uuid(generation)
+        record: dict[str, Any] | None = await repo.get_file_by_uuid(generation)
         if record is not None:
             await asyncio.to_thread(_checked_path, record, user_id)
             return record
@@ -151,7 +151,7 @@ async def save_job_export(
         writing = asyncio.create_task(asyncio.to_thread(install_export_file, destination, content=content))
         try:
             await asyncio.shield(writing)
-            return await bound.register_generated_file(
+            registered: dict[str, Any] = await bound.register_generated_file(
                 user_id=user_id,
                 filename=filename,
                 storage_path=relative.as_posix(),
@@ -167,6 +167,7 @@ async def save_job_export(
                 check_quota=False,
                 file_uuid=generation,
             )
+            return registered
         except BaseException:
             # Registration has not left its owning transaction. A failure of the outer commit
             # itself keeps the complete, deterministic path for the next receipt lookup.

@@ -3,7 +3,9 @@ Benchmark evaluation commands for the CLI.
 """
 
 import asyncio
+import hashlib
 import json
+import sys
 from contextlib import closing
 from itertools import islice
 from pathlib import Path
@@ -28,6 +30,7 @@ from tldw_Server_API.cli.utils.output import (
     print_table,
     print_warning,
 )
+from tldw_Server_API.cli.wizard.utils.files import atomic_write
 
 
 @click.group(name='benchmark')
@@ -45,7 +48,7 @@ def list_benchmarks(ctx, detailed, output_format):
     registry = get_registry()
     benchmarks = registry.list_benchmarks()
 
-    if not benchmarks:
+    if not benchmarks and output_format != 'json':
         print_warning("No benchmarks registered")
         return
 
@@ -112,7 +115,7 @@ def benchmark_info(ctx, benchmark_name):
             print(f"  {key}: {value}")
 
 
-def _read_config(path):
+def _read_config(path) -> BenchmarkConfig:
     try:
         return BenchmarkConfig.from_file(path)
     except ValidationError as exc:
@@ -120,6 +123,82 @@ def _read_config(path):
         raise click.ClickException(f"{path}: {details}") from exc
     except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:
         raise click.ClickException(f"{path}: {exc}") from exc
+
+
+def _fingerprint(value: Any) -> str:
+    """Hash canonical JSON, keeping strings, booleans and numbers distinct."""
+    data = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+
+def _checkpoint_metadata(
+    dataset: list[dict[str, Any]], benchmark: str, config: BenchmarkConfig, model: str
+) -> list[dict[str, Any]]:
+    """Bind each result to its input, evaluator settings and selected sample set."""
+    samples = []
+    seen = set()
+    for index, item in enumerate(dataset):
+        identity: dict[str, Any] = {"sample_index": index}
+        for field in ("id", "question_id"):
+            value = item.get(field)
+            if value is not None and value != "":
+                identity = {field: value}
+                break
+        key = _fingerprint(identity)
+        if key in seen:
+            raise ValueError("duplicate sample identifier in benchmark dataset")
+        seen.add(key)
+        samples.append({**identity, "sample_sha256": _fingerprint([identity, item])})
+
+    # Sorting allows identified samples to move. Anonymous positions remain
+    # bound to their original input, including when only a prefix was scored.
+    settings = {
+        name: getattr(config, name, None)
+        for name in ("evaluation_type", "evaluation_params", "dataset_source", "dataset_format", "field_mappings")
+    }
+    run_hash = _fingerprint(
+        {
+            "version": 1,
+            "benchmark": benchmark,
+            "model": model,
+            "settings": settings,
+            "samples": sorted(sample["sample_sha256"] for sample in samples),
+        }
+    )
+    return [{**sample, "benchmark": benchmark, "run_sha256": run_hash} for sample in samples]
+
+
+def _resume_results(path: str, benchmark: str, samples: list[dict[str, Any]]) -> dict[int, dict[str, Any]]:
+    """Validate the entire checkpoint before dispatching work or replacing output."""
+    try:
+        saved = json.loads(Path(path).read_text(encoding="utf-8"))
+        if not isinstance(saved, dict) or saved.get("benchmark") != benchmark:
+            raise ValueError("benchmark name does not match")
+        rows = saved.get("results")
+        if not isinstance(rows, list) or saved.get("num_samples") != len(rows):
+            raise ValueError("invalid checkpoint results or count")
+        by_hash = {sample["sample_sha256"]: index for index, sample in enumerate(samples)}
+        validated = {}
+        for row in rows:
+            if not isinstance(row, dict) or "run_sha256" not in row:
+                raise ValueError("legacy result lacks verifiable sample and run information")
+            index = by_hash.get(row.get("sample_sha256"))
+            if index is None or index in validated:
+                raise ValueError("unknown or duplicate checkpoint sample")
+            expected = samples[index]
+            actual = {key: row.get(key) for key in expected}
+            if _fingerprint(actual) != _fingerprint(expected):
+                raise ValueError("sample, configuration, model or dataset changed")
+            score = row["score"]
+            if score is not None and (type(score) not in (float, int) or not 0 <= score <= 1):
+                raise ValueError("invalid checkpoint score")
+            validated[index] = row
+        # Unscored attempts still participate in identity and duplicate checks.
+        return {index: row for index, row in validated.items() if row["score"] is not None}
+    except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
+        raise click.ClickException(
+            f"Cannot use --resume-from {path}: {exc}. Check the run settings or start fresh with a new --output file."
+        ) from exc
 
 
 @benchmark_group.command('run')
@@ -142,13 +221,16 @@ def run_benchmark(ctx, benchmark_name, config_file, prompts, use_stdin, model, a
     registry = get_registry()
     if not benchmark_name and not config_file:
         raise click.UsageError("Supply a benchmark name or --config-file.")
-    config = _read_config(config_file) if config_file else registry.get(benchmark_name)
+    config: BenchmarkConfig | None
     if config_file:
+        config = _read_config(config_file)
         if benchmark_name and benchmark_name != config.name:
             raise click.UsageError("The benchmark name must match the name in --config-file.")
         benchmark_name = config.name
         registry.register(config)
-    elif config is None and benchmark_name == "wordbench":
+    else:
+        config = registry.get(benchmark_name)
+    if config is None and benchmark_name == "wordbench":
         config = _read_config(Path(__file__).resolve().parents[1] / "configs" / "wordbench.yaml")
     if config is None:
         raise click.ClickException(f"Benchmark '{benchmark_name}' not found")
@@ -165,7 +247,7 @@ def run_benchmark(ctx, benchmark_name, config_file, prompts, use_stdin, model, a
         if ctx.get_parameter_source("parallel") == click.core.ParameterSource.COMMANDLINE:
             raise click.UsageError("WordBench analyzes its prompts sequentially and does not support --parallel.")
         from tldw_Server_API.app.core.Evaluations.wordbench_runner import WordBenchRunner
-        stream = click.get_text_stream("stdin") if use_stdin else prompts
+        stream = sys.stdin if use_stdin else prompts
         prompts_iter = (line.rstrip("\r\n") for line in stream if line.strip()) if stream is not None else recipe.example_prompts
         items = list(islice(prompts_iter, limit))
         if not items:
@@ -202,34 +284,28 @@ def run_benchmark(ctx, benchmark_name, config_file, prompts, use_stdin, model, a
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise click.ClickException(f"{benchmark_name}: {exc}") from exc
 
-    # Resume from previous results if specified
-    completed_ids = set()
-    results = []
-    if resume_from:
+    samples = []
+    if output or resume_from:
         try:
-            with open(resume_from) as f:
-                previous_results = json.load(f)
-                results = previous_results.get('results', [])
-                completed_ids = {r.get('id', r.get('question_id', i))
-                               for i, r in enumerate(results)}
-                print_info(f"Resuming from {len(completed_ids)} completed evaluations")
-        except Exception as e:
-            print_warning(f"Could not load previous results: {e}")
+            samples = _checkpoint_metadata(dataset, benchmark_name, config, model or "openai")
+        except (ValueError, TypeError) as exc:
+            raise click.ClickException(f"Cannot identify benchmark samples: {exc}") from exc
+    completed = _resume_results(resume_from, benchmark_name, samples) if resume_from else {}
+    if resume_from:
+        print_info(f"Resuming from {len(completed)} completed evaluations")
+    remaining_indices = [index for index in range(len(dataset)) if index not in completed]
 
-    # Filter out completed samples
-    remaining_dataset = []
-    for i, item in enumerate(dataset):
-        item_id = item.get('id', item.get('question_id', i))
-        if item_id not in completed_ids:
-            remaining_dataset.append(item)
+    def ordered_results() -> list[dict[str, Any]]:
+        """Save rows in the current dataset order, including on reordered resume."""
+        return [completed[index] for index in sorted(completed)]
 
-    if not remaining_dataset:
+    if not remaining_indices:
         print_success("All samples already evaluated!")
-        if output and results:
-            _save_results(results, benchmark_name, output)
+        if output:
+            _save_results(ordered_results(), benchmark_name, output)
         return
 
-    print_info(f"Evaluating {len(remaining_dataset)} remaining samples...")
+    print_info(f"Evaluating {len(remaining_indices)} remaining samples...")
 
     # Create evaluator
     evaluator = registry.create_evaluator(benchmark_name)
@@ -244,26 +320,30 @@ def run_benchmark(ctx, benchmark_name, config_file, prompts, use_stdin, model, a
         BarColumn(),
         TextColumn("[progress.percentage]{task.percentage:>3.0f}%"),
     ) as progress:
-        task = progress.add_task(f"Evaluating {benchmark_name}", total=len(remaining_dataset))
+        task = progress.add_task(f"Evaluating {benchmark_name}", total=len(remaining_indices))
 
         # Process in batches
         batch_size = 10
-        for i in range(0, len(remaining_dataset), batch_size):
-            batch = remaining_dataset[i:i+batch_size]
+        for i in range(0, len(remaining_indices), batch_size):
+            indices = remaining_indices[i : i + batch_size]
+            batch = [dataset[index] for index in indices]
 
             # Evaluate batch
             batch_results = run_async_safely(_evaluate_batch(
                 batch, evaluator, model or "openai", api_key, parallel
             ))
 
-            results.extend(batch_results)
+            # _evaluate_batch preserves input order in both sequential and parallel mode.
+            for index, result in zip(indices, batch_results, strict=True):
+                completed[index] = {**result, **samples[index]} if samples else result
             progress.update(task, advance=len(batch))
 
             # Save progress if requested
             if save_progress and output:
-                _save_results(results, benchmark_name, output)
+                _save_results(ordered_results(), benchmark_name, output)
 
     # Generate summary
+    results = ordered_results()
     summary = format_benchmark_summary(results, benchmark_name)
     print("\n" + summary)
 
@@ -450,8 +530,10 @@ def _save_results(results: list[dict[str, Any]], benchmark_name: str, output_pat
         }
     }
 
-    with open(output_path, 'w') as f:
-        json.dump(output_data, f, indent=2)
+    try:
+        atomic_write(Path(output_path), json.dumps(output_data, indent=2, allow_nan=False))
+    except (OSError, TypeError, ValueError) as exc:
+        raise click.ClickException(f"Could not save benchmark results to {output_path}: {exc}") from exc
 
 
 # Add the benchmark group to the main CLI

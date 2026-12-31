@@ -164,6 +164,8 @@ def merge_delivery(
         and (kind not in visible or visible[kind] != prior.get("inline_summary"))
     )
     rank = {"pending": 0, "running": 1, "failed": 2, "complete": 3}
+    prior_status = prior.get("status")
+    prior_rank = rank.get(prior_status, -1) if isinstance(prior_status, str) else -1
     superseded = (
         not same
         and not recover_winner
@@ -172,7 +174,7 @@ def merge_delivery(
             payload.source_note_version < prior_version
             or (
                 payload.source_note_version == prior_version
-                and (rank.get(prior.get("status"), -1) > rank[payload.status] or prior.get("status") == "complete")
+                and (prior_rank > rank[payload.status] or prior_status == "complete")
             )
         )
     )

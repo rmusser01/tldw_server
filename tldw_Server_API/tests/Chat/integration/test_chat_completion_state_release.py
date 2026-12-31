@@ -22,7 +22,7 @@ from tldw_Server_API.app.core.Chat import call_state, chat_service
 from tldw_Server_API.app.core.Chat.chat_metrics import ChatMetricsCollector
 from tldw_Server_API.app.core.LLM_Calls import gateway
 from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import ProviderCredentialRuntime
-from tldw_Server_API.tests.Chat.integration.test_chat_completion_error_ladder import (  # noqa: F401 (fixtures)
+from tldw_Server_API.tests.Chat.integration.test_chat_completion_error_ladder import (  # noqa: F401 -- pytest discovers the imported fixtures in this module
     _BODY,
     _stream_text,
     recorded_usage,

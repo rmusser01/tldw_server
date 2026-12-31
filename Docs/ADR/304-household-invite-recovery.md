@@ -5,7 +5,7 @@
 **Backfilled from:** not backfilled
 **Decision owner:** Family wizard and AuthNZ maintainers
 **Related task:** TASK-15721.1386
-**Related spec/plan:** [Household invite task](../../backlog/tasks/task-15721.1386%20-%20Make-household-invite-redemption-resend-and-rotation-single-use-and-retry-safe.md)
+**Related spec/plan:** [Household invite task](https://github.com/rmusser01/tldw_server/blob/dev/backlog/tasks/task-15721.1386%20-%20Make-household-invite-redemption-resend-and-rotation-single-use-and-retry-safe.md)
 
 ## Decision
 

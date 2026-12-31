@@ -19,7 +19,7 @@ CodeGraph currently targets this initial language set:
 | C | `.c`, `.h` | Tree-sitter |
 | C++ | `.cc`, `.cpp`, `.cxx`, `.hpp`, `.hh`, `.hxx` | Tree-sitter |
 
-Python indexing and context snippets read UTF-8 by default and honor a UTF-8 BOM or a Python source encoding declaration. Invalid encodings appear in the affected file’s errors. Python symbol positions use one-based physical line numbers and UTF-8 byte columns.
+Python indexing and context snippets read UTF-8 by default and honor a UTF-8 BOM or a Python source encoding declaration. Invalid encodings appear in the affected file’s errors. Context reads also reject encoding names longer than 8,192 characters to bound header scanning memory. Python symbol positions use one-based physical line numbers and UTF-8 byte columns.
 
 Python symbol extraction works without Tree-sitter. Install the `codegraph` extra for full dependency health and the Tree-sitter-backed languages.
 
@@ -181,6 +181,15 @@ Relevant worker environment variables:
 | `CODEGRAPH_JOBS_LEASE_SECONDS` | `JOBS_LEASE_SECONDS` or `60` | Jobs lease length. |
 | `CODEGRAPH_JOBS_RENEW_JITTER_SECONDS` | `JOBS_LEASE_RENEW_JITTER_SECONDS` or `5` | Lease renewal jitter. |
 | `CODEGRAPH_JOBS_RENEW_THRESHOLD_SECONDS` | `JOBS_LEASE_RENEW_THRESHOLD_SECONDS` or `10` | Renewal threshold. |
+| `CODEGRAPH_JOBS_MAX_FILES` | `10000` | Maximum eligible files. An explicit `max_files` can lower this limit. |
+| `CODEGRAPH_JOBS_MAX_BYTES` | `1000000000` | Maximum total eligible bytes. |
+| `CODEGRAPH_JOBS_MAX_SECONDS` | `300` | Cooperative time limit across discovery, extraction and resolution per attempt. |
+
+The worker checks the full inventory against its local limits before writing files. The per-file size and language filters still apply. A rejected workspace fails with `index_too_large_for_background`. Narrow the request or adjust the worker limits before submitting it again.
+
+Extraction checks progress after each group of up to 128 files. Jobs reports the processed count in `progress_message`. Extraction accounts for the first 90 percent and cross-file resolution for the remainder. Resolution starts after the full inventory pass, so calls can resolve to files from later groups. A partial inventory or truncated resolution fails the job.
+
+New jobs allow two retries for timeouts. Each attempt rediscovers the workspace and rechecks committed file receipts. A forced rebuild can reuse matching receipts for the finished prefix only when the ordered inventory matches its checkpoint. A changed inventory restarts the forced rebuild. A parser call already running may finish before a timeout or cancellation takes effect.
 
 Monitor queued work with the Jobs admin endpoints:
 
@@ -222,6 +231,17 @@ curl -H "Authorization: Bearer <token>" \
   -d '{"tool_name":"codegraph.callees","arguments":{"symbol":"CodeGraphIndexer","limit":20}}' \
   http://127.0.0.1:8000/api/v1/mcp/tools/execute
 ```
+
+The `codegraph.context` response counts each occurrence of source text against
+`max_context_chars`. The budget covers selected symbol names and paths, file
+paths and snippets, signatures, docstrings, and string values in extractor
+metadata. Relationship endpoints repeat symbol text and each copy counts.
+`include_code=false` omits snippets but still counts metadata.
+
+`truncation.used_chars` reports the number of Unicode characters returned in
+these fields. Stable graph IDs, line numbers, fixed labels, diagnostics, and
+the caller's query are outside the limit. When `truncation.truncated` is true,
+text fields may be prefixes or empty. Use the stable IDs for follow-up lookups.
 
 Build source context for a task:
 

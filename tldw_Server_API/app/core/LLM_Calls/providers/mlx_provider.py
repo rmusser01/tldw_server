@@ -623,6 +623,16 @@ def _messages_to_prompt(
                 original_template = tokenizer.chat_template
                 try:
                     tokenizer.chat_template = template_override
+                except AttributeError:
+                    if variadic:
+                        return render(
+                            msgs,
+                            tokenize=False,
+                            add_generation_prompt=True,
+                            chat_template=template_override,
+                        )
+                    raise
+                try:
                     return render(msgs, tokenize=False, add_generation_prompt=True)
                 finally:
                     tokenizer.chat_template = original_template

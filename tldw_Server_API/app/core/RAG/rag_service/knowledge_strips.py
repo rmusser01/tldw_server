@@ -644,7 +644,7 @@ async def process_knowledge_strips(
 
     result = await processor.process(query, documents, top_k=max_strips)
 
-    metadata = {
+    metadata: dict[str, Any] = {
         "knowledge_strips_enabled": True,
         "total_strips": result.total_strips,
         "relevant_strips": result.relevant_strips,

@@ -9,6 +9,7 @@ from typing import Any
 import asyncpg
 from loguru import logger
 
+from tldw_Server_API.app.core.AuthNZ.admin_usage_reads import report_columns
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
 from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import (
@@ -24,7 +25,6 @@ from tldw_Server_API.app.core.AuthNZ.repos.provider_usage_reservations_repo impo
     ProviderUsageReservation,
     ReservationActuals,
 )
-from tldw_Server_API.app.core.AuthNZ.repos.usage_day_ranges import SQLITE_UTC_DAY, usage_day_filter
 
 ROLLUP_STORAGE_ERRORS = (sqlite3.Error, asyncpg.PostgresError, asyncpg.InterfaceError, DatabaseError, OSError)
 _CLOSED_ROLLUP_BATCH = 7
@@ -500,6 +500,8 @@ class AuthnzUsageRepo:
     async def _summarize_day(self, day: date | None, owner_id: int, *, by_key: bool) -> dict[str, Any]:
         """Read both aggregates from a single indexed selection and snapshot."""
         owner = "key_id" if by_key else "user_id"
+        from tldw_Server_API.app.core.AuthNZ.repos.usage_day_ranges import usage_day_filter
+
         _, predicate, params = usage_day_filter(day, postgres=self._is_postgres_backend())
         try:
             row = await self.db_pool.fetchone(
@@ -1027,6 +1029,7 @@ class AuthnzUsageRepo:
         yesterday = today - timedelta(days=1)
         floor = today - timedelta(days=retention_days)
         start = max(floor, min(scan_from or floor, yesterday))
+        repair_samples = ""
         if llm:
             raw, daily = "llm_usage_log", "llm_usage_daily"
             dimensions = ", COALESCE(operation, '') AS op, COALESCE(provider, '') AS prov, COALESCE(model, '') AS mdl"
@@ -1035,6 +1038,13 @@ class AuthnzUsageRepo:
         else:
             raw, daily = "usage_log", "usage_daily"
             dimensions = groups = join = ""
+            # Upgraded summaries can have a complete request count but no timing
+            # count. Only rebuild them when the full source is still available.
+            columns = await report_columns(self.db_pool, self._is_postgres_backend(), "usage_daily")
+            if "latency_samples" in columns:
+                repair_samples = " OR (src.requests = daily.requests AND daily.latency_samples IS NULL)"
+        from tldw_Server_API.app.core.AuthNZ.repos.usage_day_ranges import SQLITE_UTC_DAY
+
         utc_day = "DATE(ts)" if self._is_postgres_backend() else SQLITE_UTC_DAY
         # All SQL fragments select between the two fixed usage schemas.
         rows = await self.db_pool.fetchall(
@@ -1048,9 +1058,11 @@ class AuthnzUsageRepo:
                 LEFT JOIN {daily} AS daily ON daily.day = src.day AND daily.user_id = src.user_id {join}
                 WHERE daily.user_id IS NULL OR (
                     src.day > (SELECT partial_through FROM usage_rollup_retention WHERE stream = ?)
-                    AND src.requests > COALESCE(daily.requests, 0))
+                    AND (src.requests > COALESCE(daily.requests, 0){repair_samples}))
                 ORDER BY src.day LIMIT ?""",  # nosec B608 - fixed table and dimension choices
-            *self._rollup_window(start, yesterday), raw, _CLOSED_ROLLUP_BATCH,
+            *self._rollup_window(start, yesterday),
+            raw,
+            _CLOSED_ROLLUP_BATCH,
         )
         for row in rows:
             day = date.fromisoformat(str(row["day"]))
@@ -1067,6 +1079,8 @@ class AuthnzUsageRepo:
         """Rebuild available groups, protecting earlier snapshots on partially retained days."""
         pg = self._is_postgres_backend()
         raw = "llm_usage_log" if llm else "usage_log"
+        from tldw_Server_API.app.core.AuthNZ.repos.usage_day_ranges import SQLITE_UTC_DAY
+
         utc_day = "DATE(ts)" if pg else SQLITE_UTC_DAY
         params = (*self._rollup_window(start, end), preserve_larger_counts, raw)
 
@@ -1093,10 +1107,16 @@ class AuthnzUsageRepo:
             await execute(conn, pg, sql, params)
             return
 
+        has_samples = "latency_samples" in await report_columns(conn, pg, "usage_daily")
+
         async def write_http(*, bytes_in: bool) -> None:
             column = ", bytes_in_total" if bytes_in else ""
             total = ", COALESCE(SUM(bytes_in), 0)" if bytes_in else ""
             update = ", bytes_in_total = excluded.bytes_in_total" if bytes_in else ""
+            if has_samples:
+                column += ", latency_samples"
+                total += ", COUNT(latency_ms)"
+                update += ", latency_samples = excluded.latency_samples"
             sql = f"""INSERT INTO usage_daily
                     (user_id, day, requests, errors, bytes_total, latency_avg_ms{column})
                     SELECT user_id, {utc_day}, COUNT(*), SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END),

@@ -59,8 +59,6 @@ ALLOWLIST: dict[str, tuple[str, tuple[str, ...]]] = {
             "api/v1/endpoints/admin/__init__.py",
             "api/v1/endpoints/prompt_studio/prompt_studio_evaluations.py",
             "api/v1/utils/embeddings_requests.py",
-            # Loopback also requires both test flags, the HTTP development flag and a non-production runtime.
-            "core/Admin_Webhooks/config.py",
             "core/AuthNZ/database.py",
             "core/AuthNZ/key_resolution.py",
             "core/AuthNZ/migrations.py",
@@ -139,12 +137,7 @@ ALLOWLIST: dict[str, tuple[str, tuple[str, ...]]] = {
     ),
     "MCP_HEALTHCHECK_DB_WRITE_TEST": (
         _NOT_A_SEAM,
-        (
-            "core/MCP_unified/modules/implementations/characters_module.py",
-            "core/MCP_unified/modules/implementations/chats_module.py",
-            "core/MCP_unified/modules/implementations/notes_module.py",
-            "core/MCP_unified/modules/implementations/prompts_module.py",
-        ),
+        ("core/MCP_unified/modules/health_probe.py",),
     ),
     "PROMPT_STUDIO_MAX_TEST_CASES": (_NOT_A_SEAM, ("api/v1/API_Deps/prompt_studio_deps.py",)),
     "CONTESTED": (_NOT_A_SEAM, ("core/Claims_Extraction/claims_engine.py",)),

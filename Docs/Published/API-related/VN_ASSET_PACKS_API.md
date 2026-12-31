@@ -20,7 +20,8 @@ Clients that captured an account for a request can send `X-TLDW-Expected-User-ID
 ## Limits
 
 - A pack may contain up to 300 item records.
-- A slot may request up to 6 variants.
+- A slot may request up to 6 variants. Each slot creation, variant edit or starter matrix must keep the pack within 300 planned outputs. Lazy slots with zero variants use no capacity. Concurrent edits compete for the remaining capacity. The server rejects an excess request with HTTP 400 and `vn_asset_pack_item_limit_exceeded` without applying any part of it.
+- Pack lists and details report `planned_output_count` as the sum of visible slot variants. Staged import slots reserve capacity while remaining hidden until publication. Untrusted imports follow the same planning limit. If a job exceeds it, the import fails with `import_failed` and the message `vn_asset_pack_item_limit_exceeded`. A trusted restore can preserve a larger historical plan. The separate generation limit still applies.
 - V1 supports one `primary_character_id` per pack.
 - Generated variants start as `draft` and must be approved before they appear in the runtime manifest.
 
@@ -90,6 +91,8 @@ Use **Remove staged archive** after validation or restore finishes to free the s
 Redelivery of an interrupted import reuses its journal and staged pack and item IDs. The importer stages hidden items and records their IDs before registering images. It publishes their review state and completes the journal together after the images are attached. The Storage API protects staged files from deletion until publication or restore cleanup. An update keeps the target's existing assets and preferred variants.
 
 The status API reports `import_interrupted` when a terminal job still has staged assets. Job redelivery can resume the restore. To abandon it, call `POST /portability/imports/{import_id}/cleanup` as the owner. Cleanup removes the journal's staged items, registrations and bytes and can resume after another interruption. Earlier imports with incomplete ownership records may require manual recovery.
+
+Cleanup reports which staged items, slots and generated files it removed. If storage refuses a removal, cleanup stays in `discarding` so it can resume. A failed new pack import releases the name of its unused character for a retry and soft-deletes the card. Existing linked characters, edited cards and cards adopted by other records remain available.
 
 The preview's `expires_at` timestamp is the deadline for starting a new restore. An already accepted restore can resume while its archive remains staged. Cleanup of the related interrupted restore and subsequent uploads for the same owner remove eligible expired archives. Replaying an accepted commit request returns its original receipt after preview expiry.
 

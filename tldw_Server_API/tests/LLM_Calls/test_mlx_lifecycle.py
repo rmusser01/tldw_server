@@ -256,13 +256,18 @@ def test_backend_type_error_is_not_retried_or_replayed(runtime: Runtime, mode: s
         module.generate = lambda *args, **kwargs: calls.append("fallback") or "replay"
     else:
         module.generate = broken
-    with pytest.raises(mp.ChatProviderError):
-        registry.load(model_path="model", overrides={**COLD, "warmup": mode == "warmup"})
-        if mode == "chat":
-            mp.MLXChatAdapter().chat(REQUEST, timeout=2)
-        elif mode != "warmup":
-            list(mp.MLXChatAdapter().stream(REQUEST, timeout=2))
-    assert calls == ["invoked"]  # nosec B101
+    if mode == "warmup":
+        with pytest.raises(mp.ChatProviderError) as exc_info:
+            registry.load(model_path="model", overrides={**COLD, "warmup": True})
+    else:
+        registry.load(model_path="model", overrides={**COLD, "warmup": False})
+        with pytest.raises(mp.ChatProviderError) as exc_info:
+            if mode == "chat":
+                mp.MLXChatAdapter().chat(REQUEST, timeout=2)
+            else:
+                list(mp.MLXChatAdapter().stream(REQUEST, timeout=2))
+    assert exc_info.value.provider == "mlx"
+    assert calls == ["invoked"]
 
 
 def test_variadic_wrapper_can_forward_warmup_and_chat_to_a_bounded_generator(runtime: Runtime) -> None:
@@ -278,11 +283,14 @@ def test_variadic_wrapper_can_forward_warmup_and_chat_to_a_bounded_generator(run
 
     module.generate = forward
     registry.load(model_path="model", overrides={**COLD, "warmup": True})
-    mp.MLXChatAdapter().chat({"messages": REQUEST["messages"], "max_tokens": 23}, timeout=2)
-    assert seen == [1, 23]  # nosec B101
+    response = mp.MLXChatAdapter().chat({"messages": REQUEST["messages"], "max_tokens": 23}, timeout=2)
+    assert response["choices"][0]["message"]["content"] == "ok"
+    assert seen == [1, 23]
 
 
-def test_opaque_generator_gets_requested_controls_once(runtime: Runtime) -> None:
+def test_opaque_generator_gets_requested_controls_once(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
     registry, module, _ = runtime
     calls = []
 
@@ -295,7 +303,30 @@ def test_opaque_generator_gets_requested_controls_once(runtime: Runtime) -> None
             calls.append(kwargs)
             return "ok"
 
-    module.generate = Opaque()
+    monkeypatch.setattr(module, "generate", Opaque())
     registry.load(model_path="model", overrides=COLD)
-    mp.MLXChatAdapter().chat(REQUEST, timeout=2)
-    assert calls == [{"max_tokens": 17, "temp": 0.0, "top_p": 0.0, "top_k": 0}]  # nosec B101
+    response = mp.MLXChatAdapter().chat(REQUEST, timeout=2)
+    assert response["choices"][0]["message"]["content"] == "ok"
+    assert calls == [{"max_tokens": 17, "temp": 0.0, "top_p": 0.0, "top_k": 0}]
+
+
+def test_variadic_tokenizer_with_readonly_chat_template_forwards_override() -> None:
+    seen: list[dict[str, Any]] = []
+
+    class _ReadOnlyTemplateTokenizer:
+        @property
+        def chat_template(self) -> str:
+            return "default"
+
+        def apply_chat_template(self, messages, *args, **kwargs) -> str:
+            seen.append(kwargs)
+            return f"rendered:{kwargs.get('chat_template')}"
+
+    prompt = mp._messages_to_prompt(
+        [{"role": "user", "content": "hi"}],
+        _ReadOnlyTemplateTokenizer(),
+        None,
+        "custom-template",
+    )
+    assert prompt == "rendered:custom-template"
+    assert seen and seen[0]["chat_template"] == "custom-template"

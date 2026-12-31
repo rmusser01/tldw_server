@@ -2,6 +2,7 @@
 #
 from __future__ import annotations
 
+import asyncio
 import socket
 from types import SimpleNamespace
 from typing import Any
@@ -16,7 +17,7 @@ from redis.exceptions import TimeoutError as RedisTimeoutError
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.endpoints.media import document_references as refs_mod
 from tldw_Server_API.app.api.v1.schemas.document_references import ReferenceEntry
-from tldw_Server_API.app.api.v1.utils import cache
+from tldw_Server_API.app.api.v1.utils import cache as api_cache
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_request_user
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
@@ -166,7 +167,7 @@ def _assert_sanitized_debug_messages(
 def reference_store(request, tmp_path, mock_user, monkeypatch):
     backend = request.getfixturevalue("pg_restricted_backend") if request.param == "postgres" else None
     response_cache = InMemorySyncRedis(decode_responses=False)
-    monkeypatch.setattr(cache, "get_cache_client", lambda: response_cache)
+    monkeypatch.setattr(api_cache, "get_cache_client", lambda: response_cache)
     with scoped_context(user_id=mock_user.id, is_admin=False):
         db = MediaDatabase(db_path=str(tmp_path / "references.db"), client_id=str(mock_user.id), backend=backend)
         app.dependency_overrides[get_request_user] = lambda: mock_user
@@ -488,18 +489,24 @@ async def test_references_endpoint_cache_hit(mock_user, mock_db):
     app.dependency_overrides.clear()
 
 
+@pytest.fixture
+def logger_stub(monkeypatch):
+    """Capture only the endpoint log calls for this test."""
+    captured = _LoggerStub()
+    monkeypatch.setattr(refs_mod, "logger", captured)
+    return captured
+
+
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_references_endpoint_sanitizes_db_fetch_error_log(
     mock_user,
     mock_db,
-    monkeypatch,
+    logger_stub,
 ):
     mock_db.get_media_by_id = MagicMock(side_effect=RuntimeError("reference db failed at /private/references.db"))
     app.dependency_overrides[get_request_user] = lambda: mock_user
     app.dependency_overrides[get_media_db_for_user] = lambda: mock_db
-    logger_stub = _LoggerStub()
-    monkeypatch.setattr(refs_mod, "logger", logger_stub, raising=True)
 
     try:
         with patch("tldw_Server_API.app.api.v1.utils.cache.get_cached_response", return_value=None):
@@ -521,10 +528,8 @@ async def test_references_endpoint_sanitizes_db_fetch_error_log(
 async def test_references_endpoint_sanitizes_parsed_cache_load_error(
     mock_user,
     mock_db,
-    monkeypatch,
+    logger_stub, monkeypatch,
 ):
-    logger_stub = _LoggerStub()
-    monkeypatch.setattr(refs_mod, "logger", logger_stub, raising=True)
     repo = _ReferenceCacheRepositoryStub(
         load_exc=RuntimeError("references cache failed at /private/references-cache.db")
     )
@@ -563,10 +568,8 @@ async def test_references_endpoint_sanitizes_parsed_cache_load_error(
 async def test_references_endpoint_sanitizes_parsed_cache_save_error(
     mock_user,
     mock_db,
-    monkeypatch,
+    logger_stub, monkeypatch,
 ):
-    logger_stub = _LoggerStub()
-    monkeypatch.setattr(refs_mod, "logger", logger_stub, raising=True)
     repo = _ReferenceCacheRepositoryStub(
         save_exc=RuntimeError("references cache failed at /private/references-cache.db")
     )
@@ -1134,13 +1137,11 @@ async def test_references_endpoint_skips_enrichment_when_all_providers_in_cooldo
 
 
 @pytest.mark.asyncio
-async def test_references_endpoint_sanitizes_enrichment_failure_log(mock_user, mock_db, monkeypatch):
+async def test_references_endpoint_sanitizes_enrichment_failure_log(mock_user, mock_db, logger_stub):
     content = "References\\n" "[1] Smith, J. (2020). Example Paper. https://doi.org/10.1234/abcd\\n"
     mock_db.get_media_by_id = MagicMock(return_value={"id": 1, "content": content})
     app.dependency_overrides[get_request_user] = lambda: mock_user
     app.dependency_overrides[get_media_db_for_user] = lambda: mock_db
-    logger_stub = _LoggerStub()
-    monkeypatch.setattr(refs_mod, "logger", logger_stub, raising=True)
 
     with (
         patch("tldw_Server_API.app.api.v1.utils.cache.get_cached_response", return_value=None),
@@ -1181,7 +1182,7 @@ async def test_enrich_with_semantic_scholar_caps_external_calls_at_five():
     with (
         patch.object(refs_mod, "_get_cached_external", return_value=None),
         patch.object(refs_mod, "_set_cached_external", return_value=None),
-        patch.object(refs_mod.asyncio, "to_thread", side_effect=fake_to_thread),
+        patch.object(asyncio, "to_thread", side_effect=fake_to_thread),
     ):
         enriched, performed = await refs_mod._enrich_with_semantic_scholar(refs)
 
@@ -1206,9 +1207,9 @@ async def test_enrich_with_semantic_scholar_sanitizes_lookup_failure_logs(monkey
     with (
         patch.object(refs_mod, "_get_cached_external", return_value=None),
         patch.object(refs_mod, "_set_cached_external", return_value=None),
-        patch.object(refs_mod.asyncio, "sleep", new=AsyncMock()),
+        patch.object(asyncio, "sleep", new=AsyncMock()),
         patch.object(
-            refs_mod.asyncio,
+            asyncio,
             "to_thread",
             new=AsyncMock(side_effect=RuntimeError("provider leaked /private/token")),
         ),
@@ -1249,7 +1250,7 @@ async def test_enrich_with_crossref_sets_cooldown_on_rate_limit():
         patch.object(refs_mod, "_get_cached_external", return_value=None),
         patch.object(refs_mod, "_set_cached_external", return_value=None),
         patch.object(refs_mod, "_set_provider_cooldown") as set_cooldown,
-        patch.object(refs_mod.asyncio, "to_thread", side_effect=fake_to_thread),
+        patch.object(asyncio, "to_thread", side_effect=fake_to_thread),
     ):
         enriched, performed = await refs_mod._enrich_with_crossref(refs)
 
@@ -1268,7 +1269,7 @@ async def test_enrich_with_crossref_and_arxiv_sanitizes_lookup_failure_logs(monk
         patch.object(refs_mod, "_get_cached_external", return_value=None),
         patch.object(refs_mod, "_set_cached_external", return_value=None),
         patch.object(
-            refs_mod.asyncio,
+            asyncio,
             "to_thread",
             new=AsyncMock(side_effect=RuntimeError("provider leaked /private/token")),
         ),
@@ -1281,7 +1282,7 @@ async def test_enrich_with_crossref_and_arxiv_sanitizes_lookup_failure_logs(monk
         patch.object(refs_mod, "_get_cached_external", return_value=None),
         patch.object(refs_mod, "_set_cached_external", return_value=None),
         patch.object(
-            refs_mod.asyncio,
+            asyncio,
             "to_thread",
             new=AsyncMock(side_effect=RuntimeError("provider leaked /private/token")),
         ),
@@ -1329,7 +1330,7 @@ async def test_enrich_with_crossref_uses_cached_external_result_without_network_
             return_value=(cached_item, None),
         ),
         patch.object(refs_mod, "_set_cached_external", return_value=None),
-        patch.object(refs_mod.asyncio, "to_thread", new=AsyncMock()) as to_thread_mock,
+        patch.object(asyncio, "to_thread", new=AsyncMock()) as to_thread_mock,
     ):
         enriched, performed = await refs_mod._enrich_with_crossref(refs)
 
@@ -1371,7 +1372,7 @@ class _CitationCache:
 @pytest.fixture
 def citation_cache(monkeypatch):
     cache = _CitationCache()
-    monkeypatch.setattr(refs_mod._cache, "get_cache_client", lambda: cache)
+    monkeypatch.setattr(api_cache, "get_cache_client", lambda: cache)
     monkeypatch.setattr(
         refs_mod,
         "time",
@@ -1487,7 +1488,7 @@ async def test_citation_cache_outage_preserves_provider_metadata(
     from tldw_Server_API.app.core.Third_Party import Arxiv, _http_helpers
 
     if outage == "disabled":
-        monkeypatch.setattr(refs_mod._cache, "get_cache_client", lambda: None)
+        monkeypatch.setattr(api_cache, "get_cache_client", lambda: None)
     else:
         setattr(citation_cache, outage, True)
 
