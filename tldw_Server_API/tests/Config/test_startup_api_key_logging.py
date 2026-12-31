@@ -20,6 +20,14 @@ def test_startup_api_key_log_value_shows_full_key_only_when_explicit(monkeypatch
     assert display == api_key
 
 
+def test_production_never_prints_startup_key(monkeypatch) -> None:
+    """An accidental debug flag must not override production masking."""
+    monkeypatch.setenv("tldw_production", "true")
+    monkeypatch.setenv("SHOW_API_KEY_ON_STARTUP", "true")
+    key = "startup-test-fixture"
+    assert startup_logging.startup_api_key_log_value(key) == startup_logging.mask_api_key_for_startup_logs(key)
+
+
 def test_normalize_startup_log_level_accepts_case_insensitive_loguru_level() -> None:
     """Normalize a supported Loguru level without case sensitivity."""
     assert startup_logging.normalize_startup_log_level("warning") == "WARNING"

@@ -1811,7 +1811,7 @@ async def search_messages(
             raise HTTPException(status_code=500, detail="Could not search messages") from exc
 
         try:
-            total = db.count_messages_by_content(query, chat_id)
+            total = db.message_store.count_messages_by_content(query, chat_id)
         except CharactersRAGDBError as exc:
             logger.warning("Could not count message search results for chat {}: {}", chat_id, exc)
             raise HTTPException(status_code=500, detail="Could not count message search results") from exc

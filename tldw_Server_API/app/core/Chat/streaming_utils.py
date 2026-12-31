@@ -1259,6 +1259,10 @@ class StreamingResponseHandler:
             if self.saved_message_id:
                 payload["tldw_message_id"] = self.saved_message_id
                 payload["tldw_conversation_id"] = self.conversation_id
+        elif self.user_message_id:
+            # Discard the provider's value and its position. With metadata enabled
+            # the server receipt follows the conversation and system IDs below.
+            payload.pop("tldw_user_message_id", None)
         if not CHAT_STREAM_INCLUDE_METADATA:
             if self.user_message_id:
                 payload["tldw_user_message_id"] = self.user_message_id

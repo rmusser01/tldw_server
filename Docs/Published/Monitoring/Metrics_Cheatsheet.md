@@ -90,7 +90,9 @@ Bounded label policy:
 Cardinality notes:
 - Unknown provider/model values are bucketed to `other`; raw request model IDs are intentionally not exposed on `audio_stt_*`.
 - `audio_stt_queue_wait_seconds` and `audio_stt_streaming_token_latency_seconds` are registered in the current rollout but may remain idle on deployments or code paths that do not yet compute those timings.
-- The in-memory cumulative registry also enforces `METRICS_CUMULATIVE_SERIES_MAX_PER_METRIC` as a hard cap for new label sets.
+- `METRICS_CUMULATIVE_SERIES_MAX_PER_METRIC` defaults to 10,000 label sets per metric. For gauges, the first admitted series retain their current values until registry reset. At capacity, new label sets are dropped and existing ones continue to update. A nonpositive setting removes the cap.
+- Prometheus and OpenTelemetry export current gauges even after their samples leave the rolling history. History and statistics still use only retained samples.
+- Histogram instruments supply their declared boundaries and units to OpenTelemetry. An explicit aggregation view on an externally configured provider can override the suggested boundaries. Prometheus bucket counts are cumulative and SDK readers report individual bucket counts.
 - Production target from the STT PRD: total active series across `audio_stt_*` should stay below `1000` per environment.
 
 Example PromQL:

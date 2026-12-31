@@ -173,6 +173,7 @@ class IdentityProviderDryRunResponse(BaseModel):
         "create_new_user",
         "deny_missing_subject",
         "deny_missing_email_for_jit_create",
+        "deny_unverified_email",
         "deny_email_collision",
         "deny_inactive_user",
         "deny_unlinked_user",

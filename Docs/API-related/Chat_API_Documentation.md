@@ -49,6 +49,17 @@ connectors are off and `"unavailable"` when they are on. Both targets currently
 lack an outbound exporter. A successful save still returns the local note and
 optional flashcard IDs, with `export_job_id` set to null.
 
+### Knowledge QA share links
+
+`POST /api/v1/chat/conversations/{id}/share-links` signs a view link before saving it.
+If signing material is unavailable, creation returns 503 and leaves the conversation
+settings unchanged. Retry after the signing service recovers.
+
+`GET /api/v1/chat/shared/conversations/{token}` returns 400 for malformed links,
+403 for a signature mismatch or revoked link, 404 for an unregistered link,
+410 for an expired link and 503 when the verification key is unavailable.
+Both routes also accept the `/api/v1/chats` prefix.
+
 ## Auth + Rate Limits
 - Single-user: `X-API-KEY: <key>`
 - Multi-user: `Authorization: Bearer <JWT>`
@@ -404,6 +415,7 @@ Prompt cost guardrails (optional):
 - Disabled by default. Enable with `CHAT_PROMPT_GUARDRAILS_ENABLED=1` or `[Chat-Module] prompt_guardrails_enabled = true`.
 - Warning thresholds add bounded `tldw_prompt_guardrails` metadata to non-streaming chat responses and log equivalent diagnostics for streaming/character-chat paths.
 - Hard caps such as `prompt_guardrails_block_total_estimated_tokens` reject before provider dispatch with `413` and never include raw prompt text in the response.
+- Automatic tool continuation checks the expanded prompt again before the second call. Warnings appear under `tldw_tool_auto_continue.prompt_guardrails`. A block returns `413` and the completed first call still counts toward usage. On success, public `usage` describes the final reply while billing and quotas count both completed calls.
 - The same prompt-size checks apply to local providers such as vLLM and llama.cpp; for local inference these are runtime/cache-efficiency diagnostics rather than third-party billing claims.
 
 Queued execution (optional):
