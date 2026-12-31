@@ -1920,9 +1920,14 @@
     "reason": null
   },
   "core/Sandbox/runners/firecracker_runner.py": {
-    "reads": 13,
+    "reads": 11,
     "import_time": 0,
     "reason": null
+  },
+  "core/Sandbox/runners/guest_logs.py": {
+    "reads": 1,
+    "import_time": 0,
+    "reason": "TASK-15721.1711 consolidate SANDBOX_MAX_LOG_BYTES read from firecracker_runner (-2) and lima_runner (-1)"
   },
   "core/Sandbox/runners/lima_enforcer.py": {
     "reads": 1,
@@ -1930,7 +1935,7 @@
     "reason": null
   },
   "core/Sandbox/runners/lima_runner.py": {
-    "reads": 4,
+    "reads": 3,
     "import_time": 0,
     "reason": null
   },

@@ -159,6 +159,12 @@ Current limitations:
   prefixes such as `/tmp` and `/var` are allowed and subsequent components are
   still checked. The current Virtualization.framework configuration does not
   attach a network device.
+- Seatbelt and Worktree drain stdout and stderr concurrently through pipes,
+  keeping the last `SANDBOX_MAX_LOG_BYTES` of each stream in memory. The hub
+  applies a single publication limit across both streams, stdout first.
+  Lima and Firecracker retain the beginning of the combined guest log and one
+  overflow byte for truncation accounting. Their guest images need `mktemp`,
+  `mkfifo`, `head -c` and `cat` to drain excess output while the command runs.
 - `vz_linux` passes `SANDBOX_MAX_LOG_BYTES` to helper `exec_guest` as
   `max_output_bytes`, clamped to the helper protocol ceiling of 256 MiB, and
   also uses the effective cap when publishing stdout/stderr frames. Rebuilt

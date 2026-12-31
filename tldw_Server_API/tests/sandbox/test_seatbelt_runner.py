@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import stat
 import sys
 from pathlib import Path
 from typing import BinaryIO
@@ -199,8 +201,15 @@ def test_seatbelt_start_run_applies_artifact_and_log_caps(
             (workspace_root / "small.txt").write_bytes(b"1234")
             (workspace_root / "too-large.txt").write_bytes(b"123456")
             (workspace_root / "would-exceed-total.txt").write_bytes(b"56789")
+            for _ in range(32):
+                stdout.write(b"x" * 65536)
+                stderr.write(b"y" * 65536)
             stdout.write(b"abcdef")
             stdout.flush()
+            stderr.flush()
+            # Check storage before runner cleanup, while both streams are open.
+            assert stat.S_ISFIFO(os.fstat(stdout.fileno()).st_mode)
+            assert stat.S_ISFIFO(os.fstat(stderr.fileno()).st_mode)
             self.pid = 5151
             self.returncode = 0
 

@@ -21,6 +21,7 @@ from typing import cast
 
 from loguru import logger
 
+from tldw_Server_API.app.core.Sandbox.runners.guest_logs import guest_log_limit, tail_guest_log
 from tldw_Server_API.app.core.testing import is_truthy
 
 from ..models import RunPhase, RunSpec, RunStatus
@@ -238,8 +239,8 @@ def _fc_api_request(sock_path: str, method: str, path: str, payload: dict | None
 
 
 def _write_entry_script(workspace: str, command: list[str]) -> None:
-    """Write the guest init script with direct log output."""
-    write_guest_entry(workspace, command)
+    """Retain one extra byte so the host can report truncated guest output."""
+    write_guest_entry(workspace, command, stored_log_bytes=guest_log_limit() + 1)
 
 
 def _write_env_file(workspace: str, env: dict[str, str]) -> None:
@@ -290,22 +291,8 @@ def _terminate_process(proc: subprocess.Popen | None, name: str) -> bool:
 
 
 def _tail_log(run_id: str, log_path: str, stop_flag: dict[str, bool]) -> None:
-    hub = get_hub()
-    max_log = None
-    try:
-        max_log = int(os.getenv("SANDBOX_MAX_LOG_BYTES", "10485760"))
-    except _FIRECRACKER_RUNNER_NONCRITICAL_EXCEPTIONS:
-        max_log = 10 * 1024 * 1024
-    try:
-        with open(log_path, "rb") as fh:
-            while not stop_flag.get("stop"):
-                line = fh.readline()
-                if not line:
-                    time.sleep(0.05)
-                    continue
-                hub.publish_stdout(run_id, line, max_log)
-    except _FIRECRACKER_RUNNER_NONCRITICAL_EXCEPTIONS:
-        return
+    """Publish guest output once through the final drain."""
+    tail_guest_log(get_hub(), run_id, log_path, stop_flag)
 
 
 class FirecrackerRunner:
@@ -519,10 +506,7 @@ class FirecrackerRunner:
             except _FIRECRACKER_RUNNER_NONCRITICAL_EXCEPTIONS:
                 log_bytes_total = 0
             art_bytes = sum(len(v) for v in artifacts_map.values()) if artifacts_map else 0
-            try:
-                max_log_bytes = int(os.getenv("SANDBOX_MAX_LOG_BYTES", "10485760"))
-            except _FIRECRACKER_RUNNER_NONCRITICAL_EXCEPTIONS:
-                max_log_bytes = 10 * 1024 * 1024
+            max_log_bytes = guest_log_limit()
             usage: dict[str, int] = {
                 "cpu_time_sec": 0,
                 "wall_time_sec": int(max(0.0, (finished - started).total_seconds())),

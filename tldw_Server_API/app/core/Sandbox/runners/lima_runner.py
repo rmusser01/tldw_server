@@ -23,6 +23,7 @@ from ..models import RunPhase, RunSpec, RunStatus, RuntimeType
 from ..runtime_capabilities import RuntimePreflightResult
 from ..streams import get_hub
 from .guest_entry import write_guest_entry
+from .guest_logs import guest_log_limit, tail_guest_log
 from .lima_enforcer import build_lima_enforcer
 from .resource_limits import collect_runner_artifacts, log_limit_counters
 
@@ -607,41 +608,10 @@ class LimaRunner:
 
     @staticmethod
     def _tail_log(run_id: str, log_path: str, stop_flag: dict[str, bool]) -> None:
-        """Tail the log file and stream to hub."""
-        hub = get_hub()
-        max_log = LimaRunner._max_log_bytes()
+        """Publish guest output once through the final drain."""
+        tail_guest_log(get_hub(), run_id, log_path, stop_flag)
 
-        # Wait for log file to appear
-        deadline = time.time() + 10
-        while not os.path.exists(log_path) and time.time() < deadline:
-            if stop_flag.get("stop"):
-                return
-            time.sleep(0.1)
-
-        if not os.path.exists(log_path):
-            return
-
-        try:
-            with open(log_path, "rb") as fh:
-                while True:
-                    chunk = fh.read(64 * 1024)
-                    if not chunk:
-                        if stop_flag.get("stop"):
-                            break
-                        time.sleep(0.05)
-                        continue
-                    hub.publish_stdout(run_id, chunk, max_log)
-        except _LIMA_RUNNER_NONCRITICAL_EXCEPTIONS:
-            return
-
-    @staticmethod
-    def _max_log_bytes() -> int:
-        """Return the configured Lima stream log cap in bytes."""
-        try:
-            cap = int(os.getenv("SANDBOX_MAX_LOG_BYTES", "10485760"))
-            return cap if cap > 0 else 10 * 1024 * 1024
-        except _LIMA_RUNNER_NONCRITICAL_EXCEPTIONS:
-            return 10 * 1024 * 1024
+    _max_log_bytes = staticmethod(guest_log_limit)
 
     @staticmethod
     def _collect_artifacts(
