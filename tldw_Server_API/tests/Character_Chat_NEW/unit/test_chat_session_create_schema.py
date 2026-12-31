@@ -105,3 +105,26 @@ def test_create_fingerprint_ignores_key_order_and_id_but_not_explicit_nulls():
     assert fingerprint({"state": "RESOLVED", "title": "A"}) == base
     assert fingerprint({"title": "A", "state": "resolved", "topic_label": None}) != base
     assert fingerprint({"title": "A", "state": "resolved"}, seed_first_message=True) != base
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"assistant_kind": "character", "assistant_id": "0"},
+        {"assistant_kind": "character", "assistant_id": "-2"},
+        {"assistant_kind": "character", "assistant_id": "9", "character_id": 3},
+        {"assistant_id": "9", "character_id": 3},
+        {"assistant_kind": "persona", "assistant_id": "garden-helper", "character_id": 3},
+    ],
+)
+def test_invalid_character_alias_is_a_field_error(values):
+    with pytest.raises(ValidationError) as error:
+        ChatSessionCreate.model_validate(values)
+    assert error.value.errors()[0]["loc"] == ("assistant_id",)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("fields", [{"character_id": 7}, {"assistant_kind": "character"}])
+def test_character_alias_normalizes_like_direct_id(fields):
+    assert ChatSessionCreate(assistant_id="007", **fields) == ChatSessionCreate(character_id=7)

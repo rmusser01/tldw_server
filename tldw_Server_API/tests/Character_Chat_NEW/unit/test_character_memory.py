@@ -714,6 +714,24 @@ class TestCharacterMemoryEndpointDbErrorMapping:
 
 class TestExtractionTrigger:
 
+    def test_unbound_chat_never_schedules_character_extraction(self):
+        from tldw_Server_API.app.api.v1.endpoints.character_chat_sessions import (
+            _maybe_trigger_character_memory_extraction,
+        )
+
+        tasks = MagicMock()
+        _maybe_trigger_character_memory_extraction(
+            background_tasks=tasks,
+            db=MagicMock(),
+            chat_id="unbound",
+            settings_row={"settings": {"characterMemoryExtraction": {"enabled": True, "intervalMessages": 1}}},
+            conversation={},
+            character_id=None,
+            char_name="Assistant",
+            user_id="1",
+        )
+        tasks.add_task.assert_not_called()
+
     def test_no_background_tasks_skips(self):
         from tldw_Server_API.app.api.v1.endpoints.character_chat_sessions import (
             _maybe_trigger_character_memory_extraction,
