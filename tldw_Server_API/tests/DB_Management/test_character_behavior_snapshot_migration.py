@@ -1210,6 +1210,12 @@ class _PostgresStoreBackend:
         self.metadata_lock_interleave: Any | None = None
         self.snapshot_row: dict[str, Any] | None = None
         self.executed: list[tuple[str, tuple[Any, ...]]] = []
+        self.sync_log: list[tuple[Any, ...]] = []
+
+    @staticmethod
+    def get_table_info(table: str, **_kwargs: Any) -> list[dict[str, Any]]:
+        assert table == "sync_log"
+        return [{"name": "entity"}, {"name": "entity_id"}]
 
     @staticmethod
     def _result(rows: list[dict[str, Any]] | None = None, *, rowcount: int = 0) -> QueryResult:
@@ -1391,6 +1397,9 @@ class _PostgresStoreBackend:
             return self._result(rowcount=1)
         if normalized.startswith("update conversations set history_version"):
             self.history_version += 1
+            return self._result(rowcount=1)
+        if normalized.startswith("insert into sync_log(entity, entity_id, operation,"):
+            self.sync_log.append(values)
             return self._result(rowcount=1)
 
         raise AssertionError(f"Unexpected PostgreSQL store SQL: {normalized}")
@@ -1764,6 +1773,7 @@ def test_postgres_backend_wrapper_caller_owned_message_mutations_advance_once() 
 
     assert store.soft_delete_message(message_id, 2, conn=wrapper)
     assert backend.history_version == 6
+    assert [entry[:3] for entry in backend.sync_log] == [("messages", message_id, "delete")]
 
 
 def test_postgres_rag_merge_locks_before_read_and_preserves_interleaved_pin() -> None:
