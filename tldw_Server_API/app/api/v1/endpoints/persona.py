@@ -1863,14 +1863,9 @@ def _persona_visual_generated_assets_for_candidate(
     user_id: str,
 ) -> list[dict[str, Any]]:
     generated_ids = {str(item) for item in list(candidate.get("generated_asset_ids") or [])}
-    if not generated_ids:
-        return []
-    assets = db.list_persona_visual_assets(
-        pack_id=pack_id,
-        persona_id=persona_id,
-        user_id=user_id,
+    return db.persona_state_store.read_persona_visual_assets(
+        pack_id=pack_id, persona_id=persona_id, user_id=user_id, asset_ids=generated_ids
     )
-    return [asset for asset in assets if str(asset.get("id") or "") in generated_ids]
 
 
 def _persona_visual_service_error_to_http(exc: PersonaVisualServiceError) -> HTTPException:
@@ -3512,7 +3507,7 @@ async def list_persona_visual_packs(
         for pack in packs:
             pack_id = str(pack.get("id") or "")
             assets = await _run_persona_db_call(
-                db.list_persona_visual_assets,
+                db.persona_state_store.read_persona_visual_assets,
                 pack_id=pack_id,
                 persona_id=persona_id,
                 user_id=user_id,
@@ -3941,7 +3936,7 @@ async def get_persona_visual_pack(
         if pack is None:
             raise HTTPException(status_code=404, detail="Persona visual pack not found")
         assets = await _run_persona_db_call(
-            db.list_persona_visual_assets,
+            db.persona_state_store.read_persona_visual_assets,
             pack_id=pack_id,
             persona_id=persona_id,
             user_id=user_id,
@@ -4006,7 +4001,7 @@ async def update_persona_visual_pack_manifest(
             expected_version=payload.expected_version,
         )
         assets = await _run_persona_db_call(
-            db.list_persona_visual_assets,
+            db.persona_state_store.read_persona_visual_assets,
             pack_id=pack_id,
             persona_id=persona_id,
             user_id=user_id,
@@ -4223,7 +4218,7 @@ async def review_persona_visual_pack(
         if pack is None:
             raise HTTPException(status_code=404, detail="Persona visual pack not found")
         assets = await _run_persona_db_call(
-            db.list_persona_visual_assets,
+            db.persona_state_store.read_persona_visual_assets,
             pack_id=pack_id,
             persona_id=persona_id,
             user_id=user_id,
