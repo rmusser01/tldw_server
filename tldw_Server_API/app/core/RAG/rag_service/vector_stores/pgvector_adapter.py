@@ -3,12 +3,13 @@ PGVector adapter implementation for VectorStoreAdapter.
 
 Notes:
 - Uses psycopg/psycopg2 when available; imports deferred until initialize() to avoid hard dependency at import time.
-- Stores each logical collection in a separate table named vs_<sanitized_collection> with a vector column.
+- Stores each logical collection in a separate table in the owner namespace vo_<owner>_<sanitized_collection> with a vector column.
 - Requires pgvector extension installed in the target database.
 """
 import asyncio
 import contextlib
 import fnmatch
+import hashlib
 import re
 from typing import Any, Optional, cast
 
@@ -90,6 +91,7 @@ class PGVectorAdapter(VectorStoreAdapter):
     )
     def __init__(self, config: VectorStoreConfig):
         super().__init__(config)
+        self._prefix = self._owner_prefix()
         self._conn: Optional[Any] = None  # Single connection fallback
         self._pool: Optional[Any] = None  # psycopg_pool.ConnectionPool when available
         self._driver: Optional[str] = None  # 'psycopg_pool' | 'psycopg' | 'psycopg2'
@@ -173,21 +175,39 @@ class PGVectorAdapter(VectorStoreAdapter):
         return f"host={host} port={port} dbname={db} user={user} password={password} sslmode={sslmode}"
 
     def _owner_prefix(self) -> str:
-        """Table-name prefix that scopes every collection to one account.
+        """Reserve vo_ outside both historic vs_ and vs_u<id>_ name spaces.
 
-        All accounts share one PostgreSQL database here, so unlike the ChromaDB
-        adapter there is no per-user directory doing the isolating. The owner
-        therefore has to be part of the table name: without it, a store id is
-        enough to read, write or drop another account's vectors, and
-        list_collections hands those ids out.
+        Before owners were encoded, an arbitrary logical name could produce
+        either old format. Only the offline upgrade can attest to those names.
         """
-        owner = re.sub(r"[^A-Za-z0-9_]+", "_", str(self.config.user_id or "0"))
-        return f"vs_u{owner}_"
+        user_id = self.config.user_id
+        if user_id is None or not str(user_id).strip():
+            raise ValueError("pgvector requires an owner")
+        owner = str(user_id)
+        if re.fullmatch(r"[0-9]{1,19}", owner):
+            return f"vo_u{owner}_"
+        # Opaque identifiers must survive case folding and delimiter replacement.
+        # 24 hex chars (96-bit) keeps the prefix at 29 chars, leaving 34 chars for collection names.
+        digest = hashlib.sha256(owner.encode()).hexdigest()[:24]
+        return f"vo_x{digest}_"
 
     def _sanitize_collection(self, name: str) -> str:
-        # Allow only alphanum and underscores; replace others with underscore
-        safe = re.sub(r"[^A-Za-z0-9_]+", "_", name)
-        return f"{self._owner_prefix()}{safe}"
+        safe = re.sub(r"[^A-Za-z0-9_]+", "_", name).lower()
+        table = self._prefix + safe
+        if not safe or len(table) > 63:
+            raise ValueError("invalid pgvector collection identifier length")
+        return table
+
+    async def has_collection(self, name: str) -> bool:
+        try:
+            table = self._sanitize_collection(name)
+        except ValueError:
+            return False
+        rows = await self._query(
+            "SELECT 1 FROM pg_catalog.pg_tables WHERE schemaname = current_schema() AND tablename = %s",
+            (table,),
+        )
+        return bool(rows)
 
     def _metadata_order_expression(self, order_by: Optional[str]) -> tuple[str, list[Any]]:
         """Return a safe ORDER BY expression and any bound expression params."""
@@ -308,11 +328,14 @@ class PGVectorAdapter(VectorStoreAdapter):
                         logger.debug("pgvector._query: SET hnsw.ef_search failed")
                     cur.execute(sql, params or ())
                     rows = cur.fetchall()
-                except Exception:
+                except Exception as exc:
                     try:
                         conn.rollback()
                     except Exception:  # noqa: BLE001 - rollback best-effort
                         logger.debug("pgvector._query: rollback failed")
+                    # A stale display-name row is not evidence of a backing table.
+                    if getattr(exc, "sqlstate", None) == "42P01" or getattr(exc, "pgcode", None) == "42P01":
+                        raise LookupError("pgvector collection not found") from exc
                     raise
                 else:
                     return rows
@@ -368,14 +391,10 @@ class PGVectorAdapter(VectorStoreAdapter):
         await self._exec(f"DROP TABLE IF EXISTS {tbl}")
 
     async def list_collections(self) -> list[str]:
-        """List this account's collections only.
-
-        This previously scanned pg_tables for every table named vs_%, which
-        returned every account's store ids to whoever asked.
-        """
-        prefix = self._owner_prefix()
-        sql = "SELECT tablename FROM pg_tables WHERE tablename LIKE %s"
-        rows = await self._query(sql, (f"{prefix}%",))
+        """List the current account's collections in the active schema."""
+        prefix = self._prefix
+        sql = "SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = current_schema() AND starts_with(tablename, %s)"
+        rows = await self._query(sql, (prefix,))
         collections = []
         for (name,) in rows:
             if isinstance(name, str) and name.startswith(prefix):
@@ -635,15 +654,16 @@ class PGVectorAdapter(VectorStoreAdapter):
         tbl = self._sanitize_collection(collection_name)
         # Drop existing embedding indexes
         rows = await self._query(
-            "SELECT indexname FROM pg_indexes WHERE tablename = %s",
+            "SELECT indexname FROM pg_catalog.pg_indexes WHERE schemaname = current_schema() AND tablename = %s",
             (tbl,),
         )
         for (name,) in rows:
             try:
                 # Fetch index definition to verify it's on embedding
-                defrows = await self._query("SELECT indexdef FROM pg_indexes WHERE indexname = %s", (name,))
+                defrows = await self._query("SELECT indexdef FROM pg_catalog.pg_indexes WHERE schemaname = current_schema() AND indexname = %s", (name,))
                 if defrows and 'embedding' in (defrows[0][0] or '').lower():
-                    await self._exec(f"DROP INDEX IF EXISTS \"{name}\"")
+                    quoted = name.replace('"', '""')
+                    await self._exec(f'DROP INDEX IF EXISTS "{quoted}"')
             except Exception:  # noqa: BLE001 - index drop best-effort
                 # Continue dropping best-effort
                 logger.debug("pgvector index drop failed during optimize")
@@ -773,14 +793,27 @@ class PGVectorAdapter(VectorStoreAdapter):
 
     async def get_collection_stats(self, collection_name: str) -> dict[str, Any]:
         tbl = self._sanitize_collection(collection_name)
-        rows = await self._query(f"SELECT COUNT(*) FROM {tbl}")  # nosec B608
-        count = int(rows[0][0]) if rows else 0
+        # Requests often use a provisional dimension. Read the actual owner table's
+        # vector typmod, including after migration or process restart.
+        rows = await self._query(
+            f"SELECT COUNT(*), ("  # nosec B608 - table is an ASCII identifier from _sanitize_collection
+            f"SELECT a.atttypmod FROM pg_catalog.pg_attribute a "
+            f"JOIN pg_catalog.pg_class c ON c.oid = a.attrelid "
+            f"JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+            f"WHERE n.nspname = current_schema() AND c.relname = %s AND a.attname = 'embedding' "
+            f"AND NOT a.attisdropped) FROM {tbl}",
+            (tbl,),
+        )
+        count, dimension = rows[0] if rows else (0, None)
+        resolved_dim = (
+            int(dimension) if isinstance(dimension, int) and dimension > 0 else self.config.embedding_dim
+        )
         return {
             "collection": collection_name,
             "table": tbl,
-            "count": count,
-            "dim": self.config.embedding_dim,
-            "dimension": self.config.embedding_dim,
+            "count": int(count),
+            "dim": resolved_dim,
+            "dimension": resolved_dim,
             "metric": self.config.distance_metric,
         }
 
@@ -796,7 +829,7 @@ class PGVectorAdapter(VectorStoreAdapter):
         tbl = self._sanitize_collection(collection_name)
         # Identify index type on embedding column
         try:
-            rows = await self._query("SELECT indexdef FROM pg_indexes WHERE tablename = %s", (tbl,))
+            rows = await self._query("SELECT indexdef FROM pg_catalog.pg_indexes WHERE schemaname = current_schema() AND tablename = %s", (tbl,))
             idxdef = " ".join([(r[0] or "") for r in rows])
             idx_type = "hnsw" if "using hnsw" in idxdef.lower() else ("ivfflat" if "using ivfflat" in idxdef.lower() else "none")
         except Exception:  # noqa: BLE001 - index lookup best-effort

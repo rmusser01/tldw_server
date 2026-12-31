@@ -40,7 +40,7 @@ async def _collections_for(user_id: str, tables: list[str], monkeypatch) -> list
     adapter = _adapter(user_id)
 
     async def _fake_query(sql, params):
-        prefix = params[0].rstrip("%")
+        prefix = params[0]
         return [(t,) for t in tables if t.startswith(prefix)]
 
     monkeypatch.setattr(adapter, "_query", _fake_query)
@@ -53,7 +53,7 @@ async def test_one_account_cannot_see_anothers_store(monkeypatch):
     Both accounts previously resolved the same store name to the same table and
     list_collections returned every account's stores to whoever asked.
     """
-    existing = ["vs_u11_shared_name", "vs_u22_shared_name", "vs_u22_secret"]
+    existing = ["vo_u11_shared_name", "vo_u22_shared_name", "vo_u22_secret"]
 
     alice = await _collections_for("11", existing, monkeypatch)
     bob = await _collections_for("22", existing, monkeypatch)
@@ -83,9 +83,8 @@ async def test_list_collections_only_returns_this_accounts_stores(monkeypatch):
 
     async def _fake_query(sql, params):
         seen_params["params"] = params
-        # The server would filter by the LIKE pattern; emulate that faithfully.
-        prefix = params[0].rstrip("%")
-        rows = [("vs_u11_store_a",), ("vs_u11_store_b",), ("vs_u22_secret",)]
+        prefix = params[0]
+        rows = [("vo_u11_store_a",), ("vo_u11_store_b",), ("vo_u22_secret",)]
         return [r for r in rows if r[0].startswith(prefix)]
 
     monkeypatch.setattr(alice, "_query", _fake_query)
@@ -93,5 +92,26 @@ async def test_list_collections_only_returns_this_accounts_stores(monkeypatch):
     collections = await alice.list_collections()
 
     assert collections == ["store_a", "store_b"]
-    assert "vs_u22_secret" not in collections
-    assert seen_params["params"][0] == "vs_u11_%", "must scope the LIKE to one account"
+    assert "vo_u22_secret" not in collections
+    assert seen_params["params"][0] == "vo_u11_", "must scope prefix match to one account"
+
+
+@pytest.mark.parametrize("other", ["11_foo", "11-foo", "11.Foo"])
+def test_owner_identifiers_cannot_fold_into_another_namespace(other):
+    first = _adapter("11")._sanitize_collection("foo_store")
+    second = _adapter(other)._sanitize_collection("store")
+    assert first.lower() != second.lower()
+    assert second.lower() != _adapter(other.upper())._sanitize_collection("store").lower()
+
+
+def test_missing_owner_and_truncated_names_are_rejected():
+    with pytest.raises(ValueError):
+        _adapter("")._sanitize_collection("store")
+    with pytest.raises(ValueError):
+        _adapter("11")._sanitize_collection("a" * 64)
+
+
+def test_opaque_owner_allows_standard_long_collection_names():
+    table = _adapter("cli_test_12345678")._sanitize_collection("demo_cli_collection_pg_abcdef")
+    assert len(table) <= 63
+    assert table.endswith("demo_cli_collection_pg_abcdef")

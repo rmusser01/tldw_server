@@ -434,6 +434,6 @@ def test_pgvector_destination_imports_from_the_workers_chroma_source(library, pg
         key: (doc, meta) for key, (doc, meta, vector) in expected.items()
     }
     with psycopg.connect(pg_temp_db["dsn"]) as conn:
-        table = psycopg.sql.Identifier(f"vs_u1_{dest}")
+        table = psycopg.sql.Identifier(f"vo_u1_{dest}")
         stored = dict(conn.execute(psycopg.sql.SQL("SELECT id, embedding::real[] FROM {}").format(table)))
     assert stored == {key: vector for key, (_, _, vector) in expected.items()}  # nosec B101
