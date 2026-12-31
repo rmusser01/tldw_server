@@ -8,6 +8,7 @@ import shutil
 
 # This contract test runs a locally resolved docker binary with fixed argv and no shell.
 import subprocess  # nosec B404
+from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -22,6 +23,13 @@ MONITORING_COMPOSE_FILES = (
     Path("Dockerfiles/Monitoring/docker-compose.monitoring.yml"),
     Path("Dockerfiles/Monitoring/docker-compose.production.yml"),
 )
+MONITORING_README = Path("Docs/Operations/monitoring/README.md")
+# How each file runs the staging container, and what Prometheus waits for. Docker empties a tmpfs volume when
+# the last container that uses it exits, so the overlay keeps its staging container running.
+STAGING_LIFECYCLES = {
+    MONITORING_COMPOSE_FILES[0]: ("unless-stopped", "service_healthy"),
+    MONITORING_COMPOSE_FILES[1]: ("no", "service_completed_successfully"),
+}
 CREDENTIAL_VOLUME_NAME = "metrics_credential_tmpfs_v2"
 LEGACY_CREDENTIAL_VOLUME_NAME = "metrics_credential"
 EXPECTED_CREDENTIAL_VOLUME = {
@@ -152,11 +160,12 @@ def test_monitoring_composes_stage_operator_credential_for_non_root_prometheus()
         services = compose["services"]
         init = services["metrics-credential-init"]
         prometheus = services["prometheus"]
+        restart, condition = STAGING_LIFECYCLES[path]
 
         assert init["network_mode"] == "none", path
         assert "networks" not in init, path
         assert init["read_only"] is True, path
-        assert init["restart"] == "no", path
+        assert init["restart"] == restart, path
         assert init["user"] == "0:0", path
         assert init["security_opt"] == ["no-new-privileges:true"], path
         assert init["cap_drop"] == ["ALL"], path
@@ -208,9 +217,7 @@ def test_monitoring_composes_stage_operator_credential_for_non_root_prometheus()
             "${PROMETHEUS_UID:?Set the numeric UID used by the pinned Prometheus image}:"
             "${PROMETHEUS_GID:?Set the numeric GID used by the pinned Prometheus image}"
         ), path
-        assert prometheus["depends_on"]["metrics-credential-init"] == {
-            "condition": "service_completed_successfully"
-        }, path
+        assert prometheus["depends_on"]["metrics-credential-init"] == {"condition": condition}, path
         assert f"{CREDENTIAL_VOLUME_NAME}:/run/secrets:ro" in prometheus["volumes"], path
         assert not any("TLDW_METRICS_API_KEY_FILE" in volume for volume in prometheus["volumes"]), path
         assert compose["volumes"][CREDENTIAL_VOLUME_NAME] == EXPECTED_CREDENTIAL_VOLUME, path
@@ -229,6 +236,13 @@ def test_monitoring_composes_stage_operator_credential_for_non_root_prometheus()
     )
     assert "Bearer " not in tracked_text
     assert "tldw_sk_" not in tracked_text
+
+
+def test_overlay_keeps_the_staged_credential_mounted() -> None:
+    init = _yaml(MONITORING_COMPOSE_FILES[0])["services"]["metrics-credential-init"]
+
+    assert init["command"][0].rstrip().endswith("signal.pause()")
+    assert init["healthcheck"]["test"] == ["CMD", "test", "-s", "/run/staged/tldw_metrics_api_key"]
 
 
 @pytest.mark.unit
@@ -339,3 +353,66 @@ def test_production_monitoring_limits_edge_access_to_prometheus() -> None:
     }
     assert compose["services"]["alertmanager"]["networks"] == ["monitoring"]
     assert compose["services"]["grafana"]["networks"] == ["monitoring"]
+
+
+def _overlay_command() -> list[str]:
+    """The command the overlay's header recommends. The README has to give the same one."""
+    header = MONITORING_COMPOSE_FILES[0].read_text(encoding="utf-8").partition("services:")[0]
+    command = next(line.lstrip("# ") for line in header.splitlines() if "docker compose -f" in line)
+    assert command in MONITORING_README.read_text(encoding="utf-8").splitlines()
+    return shlex.split(command)
+
+
+def _make_command() -> list[str]:
+    make = shutil.which("make")
+    assert make is not None, "make is required for this integration contract"
+    # The executable is locally resolved and every argv element is fixed.
+    dry_run = subprocess.run(  # nosec B603
+        [make, "-n", "monitoring-up", f"TLDW_ENV_FILE={os.devnull}"], capture_output=True, text=True, check=True
+    )
+    command = next(line for line in dry_run.stdout.splitlines() if " docker compose " in line)
+    return shlex.split(command[command.index("docker compose") :])
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("documented_command", [_overlay_command, _make_command], ids=["overlay", "make"])
+def test_documented_monitoring_command_mounts_existing_files(
+    documented_command: Callable[[], list[str]], tmp_path: Path
+) -> None:
+    """Compose resolves relative paths from the folder of its first file, and Docker creates a missing source."""
+    docker = shutil.which("docker")
+    assert docker is not None, "docker compose is required for this integration contract"
+    command = documented_command()
+    assert command[:2] == ["docker", "compose"]
+    assert command[-2:] == ["up", "-d"]
+
+    metrics_key = tmp_path / "tldw-metrics-key"
+    metrics_key.touch()
+    env = {name: value for name, value in os.environ.items() if not name.startswith(("COMPOSE_", "ALERTMANAGER_"))}
+    env |= {
+        "TLDW_METRICS_CREDENTIAL_INIT_IMAGE": "tldw-server:prod",
+        "PROMETHEUS_IMAGE": "prom/prometheus:v2.55.1",
+        "GRAFANA_IMAGE": "grafana/grafana:11.5.2",
+        "PROMETHEUS_UID": "65534",
+        "PROMETHEUS_GID": "65534",
+        "TLDW_METRICS_API_KEY_FILE": str(metrics_key),
+        "GRAFANA_ADMIN_USER": "tldw-operator",
+        "GRAFANA_ADMIN_PASSWORD": tmp_path.name,
+    }
+    # The executable is locally resolved and the arguments come from this repository.
+    rendered = subprocess.run(  # nosec B603
+        [docker, *command[1:-2], "config", "--format", "json"], capture_output=True, text=True, check=False, env=env
+    )
+    assert rendered.returncode == 0, rendered.stderr
+    compose = json.loads(rendered.stdout)
+
+    sources = {
+        volume["target"]: Path(volume["source"])
+        for service in compose["services"].values()
+        for volume in service.get("volumes", [])
+        if volume["type"] == "bind"
+    }
+    assert {"/etc/prometheus/prometheus.yml", "/etc/grafana/provisioning"} <= sources.keys()
+    assert [str(source) for source in sources.values() if not source.exists()] == []
+    # Prometheus finds app:8000 only on the network of the API stack, whose files are all in Dockerfiles/.
+    assert compose["networks"]["default"]["name"] == "dockerfiles_default"

@@ -340,23 +340,25 @@ pg-restore:
 # -----------------------------------------------------------------------------
 .PHONY: monitoring-up monitoring-down monitoring-reset monitoring-logs
 
-MON_STACK := Dockerfiles/Monitoring/docker-compose.monitoring.yml
+# The project directory puts it in the project of the API stack, whose files are in Dockerfiles/,
+# so Prometheus reaches app:8000. The API's containers are no orphans: Compose must not offer to remove them.
+MON_COMPOSE := COMPOSE_IGNORE_ORPHANS=true COMPOSE_REMOVE_ORPHANS=false docker compose --env-file $(TLDW_ENV_FILE) --project-directory Dockerfiles -f Dockerfiles/Monitoring/docker-compose.monitoring.yml
 
 monitoring-up:
 	@echo "[monitoring] Starting Prometheus + Grafana + Alertmanager"
-	docker compose --env-file $(TLDW_ENV_FILE) -f $(MON_STACK) up -d
-	@echo "[monitoring] Grafana: http://localhost:$${GRAFANA_PORT:-3002} (admin/admin). Prometheus: http://localhost:9090. Alertmanager: http://localhost:9093"
+	$(MON_COMPOSE) up -d
+	@echo "[monitoring] Grafana: http://localhost:$${GRAFANA_PORT:-3002} (the login you set). Prometheus: http://localhost:9090. Alertmanager: http://localhost:9093"
 
 monitoring-down:
 	@echo "[monitoring] Stopping monitoring stack"
-	docker compose --env-file $(TLDW_ENV_FILE) -f $(MON_STACK) down
+	$(MON_COMPOSE) rm -sf
 
 monitoring-reset:
 	@echo "[monitoring] Stopping monitoring stack and removing volumes"
-	docker compose --env-file $(TLDW_ENV_FILE) -f $(MON_STACK) down -v
+	$(MON_COMPOSE) down -v
 
 monitoring-logs:
-	docker compose --env-file $(TLDW_ENV_FILE) -f $(MON_STACK) logs -f
+	$(MON_COMPOSE) logs -f
 
 # -----------------------------------------------------------------------------
 # Dev Server (mock mode)
@@ -493,7 +495,7 @@ bench-full:
 	@echo "[full] Running stream sweep: $(FULL_STREAM_CONCURRENCY) for $(FULL_DURATION)s"
 	$(MAKE) bench-stream CONCURRENCY="$(FULL_STREAM_CONCURRENCY)" DURATION=$(FULL_DURATION)
 	@echo "[full] Done. Results in .benchmarks/bench_nonstream.json and .benchmarks/bench_stream.json"
-	@echo "[full] Grafana: http://localhost:3000/d/tldw-llm-gateway (admin/admin)"
+	@echo "[full] Grafana: http://localhost:$${GRAFANA_PORT:-3002} (the login you set)"
 	@echo "[full] Prometheus: http://localhost:9090"
 	@echo "[full] Tip: enable STREAMS_UNIFIED=1 on the server to populate SSE panels"
 	@echo "[full] Stopping monitoring stack"
