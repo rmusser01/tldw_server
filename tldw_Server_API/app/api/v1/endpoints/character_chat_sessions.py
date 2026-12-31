@@ -3759,7 +3759,7 @@ def _inject_character_memory_from_db(
     """
     from tldw_Server_API.app.api.v1.endpoints.character_memory import _persona_id_for_character
 
-    if character_id is None:
+    if character_id is None or not str(character_id).strip():
         return messages
     persona_id = _persona_id_for_character(str(character_id))
     try:
@@ -3810,7 +3810,7 @@ def _maybe_trigger_character_memory_extraction(
     user_id: str,
 ) -> None:
     """Check extraction settings and trigger background extraction if threshold met."""
-    if background_tasks is None or character_id is None:
+    if background_tasks is None or character_id is None or not str(character_id).strip():
         return
 
     settings = {}
