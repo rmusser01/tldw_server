@@ -18,12 +18,12 @@ from tldw_Server_API.app.api.v1.endpoints.prompt_studio.prompt_studio_test_cases
     update_test_case,
 )
 from tldw_Server_API.app.api.v1.schemas.prompt_studio_test import (
-    TestCaseBulkCreate,
-    TestCaseCreate,
-    TestCaseExportRequest,
-    TestCaseGenerateRequest,
-    TestCaseImportRequest,
-    TestCaseUpdate,
+    TestCaseBulkCreate as StudioTestCaseBulkCreate,
+    TestCaseCreate as StudioTestCaseCreate,
+    TestCaseExportRequest as StudioTestCaseExportRequest,
+    TestCaseGenerateRequest as StudioTestCaseGenerateRequest,
+    TestCaseImportRequest as StudioTestCaseImportRequest,
+    TestCaseUpdate as StudioTestCaseUpdate,
 )
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import (
     ConflictError,
@@ -295,7 +295,7 @@ async def test_create_test_case_maps_database_error(monkeypatch):
 
     with pytest.raises(HTTPException) as exc_info:
         await create_test_case(
-            test_case_data=TestCaseCreate(
+            test_case_data=StudioTestCaseCreate(
                 project_id=7,
                 name="TC1",
                 inputs={"question": "hi"},
@@ -317,7 +317,7 @@ async def test_create_bulk_test_cases_maps_database_error(monkeypatch):
 
     with pytest.raises(HTTPException) as exc_info:
         await create_bulk_test_cases(
-            bulk_data=TestCaseBulkCreate(
+            bulk_data=StudioTestCaseBulkCreate(
                 project_id=7,
                 test_cases=[
                     {
@@ -343,7 +343,7 @@ async def test_create_test_case_maps_conflict_error(monkeypatch):
 
     with pytest.raises(HTTPException) as exc_info:
         await create_test_case(
-            test_case_data=TestCaseCreate(
+            test_case_data=StudioTestCaseCreate(
                 project_id=7,
                 name="TC1",
                 inputs={"question": "hi"},
@@ -365,7 +365,7 @@ async def test_create_bulk_test_cases_maps_conflict_error(monkeypatch):
 
     with pytest.raises(HTTPException) as exc_info:
         await create_bulk_test_cases(
-            bulk_data=TestCaseBulkCreate(
+            bulk_data=StudioTestCaseBulkCreate(
                 project_id=7,
                 test_cases=[
                     {
@@ -458,7 +458,7 @@ async def test_update_test_case_maps_database_error(monkeypatch):
     with pytest.raises(HTTPException) as exc_info:
         await update_test_case(
             test_case_id=42,
-            updates=TestCaseUpdate(description="updated"),
+            updates=StudioTestCaseUpdate(description="updated"),
             db=object(),
             user_context={"user_id": "tester"},
         )
@@ -475,7 +475,7 @@ async def test_update_test_case_maps_input_error_to_not_found(monkeypatch):
     with pytest.raises(HTTPException) as exc_info:
         await update_test_case(
             test_case_id=42,
-            updates=TestCaseUpdate(description="updated"),
+            updates=StudioTestCaseUpdate(description="updated"),
             db=object(),
             user_context={"user_id": "tester"},
         )
@@ -507,7 +507,7 @@ async def test_import_test_cases_maps_input_error(monkeypatch):
 
     with pytest.raises(HTTPException) as exc_info:
         await import_test_cases(
-            import_data=TestCaseImportRequest(
+            import_data=StudioTestCaseImportRequest(
                 project_id=7,
                 format="json",
                 data='{"test_cases":[]}',
@@ -531,7 +531,7 @@ async def test_import_test_cases_sanitizes_generic_error(monkeypatch):
 
     with pytest.raises(HTTPException) as exc_info:
         await import_test_cases(
-            import_data=TestCaseImportRequest(
+            import_data=StudioTestCaseImportRequest(
                 project_id=7,
                 format="json",
                 data='{"test_cases":[]}',
@@ -551,7 +551,7 @@ async def test_import_test_cases_reads_committed_total_without_overage_warning(m
     logger_stub = _patch_successful_import_dependencies(monkeypatch)
 
     response = await import_test_cases(
-        import_data=TestCaseImportRequest(
+        import_data=StudioTestCaseImportRequest(
             project_id=7,
             format="json",
             data='{"test_cases":[]}',
@@ -652,7 +652,7 @@ async def test_export_test_cases_maps_input_error(monkeypatch):
     with pytest.raises(HTTPException) as exc_info:
         await export_test_cases(
             project_id=7,
-            export_request=TestCaseExportRequest(format="json"),
+            export_request=StudioTestCaseExportRequest(format="json"),
             db=object(),
             user_context={"user_id": "tester"},
         )
@@ -672,7 +672,7 @@ async def test_export_test_cases_sanitizes_generic_error(monkeypatch):
     with pytest.raises(HTTPException) as exc_info:
         await export_test_cases(
             project_id=7,
-            export_request=TestCaseExportRequest(format="json"),
+            export_request=StudioTestCaseExportRequest(format="json"),
             db=object(),
             user_context={"user_id": "tester"},
         )
@@ -688,7 +688,7 @@ async def test_generate_test_cases_maps_conflict_error(monkeypatch):
 
     with pytest.raises(HTTPException) as exc_info:
         await generate_test_cases(
-            generate_request=TestCaseGenerateRequest(
+            generate_request=StudioTestCaseGenerateRequest(
                 project_id=7,
                 signature_id=2,
                 num_cases=2,
@@ -714,7 +714,7 @@ async def test_generate_test_cases_sanitizes_value_error(monkeypatch):
 
     with pytest.raises(HTTPException) as exc_info:
         await generate_test_cases(
-            generate_request=TestCaseGenerateRequest(
+            generate_request=StudioTestCaseGenerateRequest(
                 project_id=7,
                 signature_id=2,
                 num_cases=2,
@@ -740,7 +740,7 @@ async def test_generate_test_cases_sanitizes_generic_error(monkeypatch):
 
     with pytest.raises(HTTPException) as exc_info:
         await generate_test_cases(
-            generate_request=TestCaseGenerateRequest(
+            generate_request=StudioTestCaseGenerateRequest(
                 project_id=7,
                 signature_id=2,
                 num_cases=2,

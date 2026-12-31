@@ -29,7 +29,7 @@ class _FailingBillingRepo:
     async def has_admin_billing_tables(self) -> bool:
         return True
 
-    async def list_subscriptions(self, *, status=None, plan_id=None, limit=100, offset=0):  # noqa: ARG002
+    async def list_subscriptions(self, *, status=None, plan_id=None, limit=100, offset=0):
         raise RuntimeError("subscription lookup exploded at /private/subs.db")
 
 

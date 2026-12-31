@@ -207,11 +207,11 @@ class TestCasesRepository:
             cursor = db._cursor_exec(conn, _INSERT_SQL, params)
         except (*DB_ERRORS, ConflictError) as exc:
             if is_unique_violation(exc):
-                raise ConflictError("Test case conflicts with an existing record") from exc  # noqa: TRY003
+                raise ConflictError("Test case conflicts with an existing record") from exc
             raise
         row = cursor.fetchone()
         if row is None:
-            raise ConflictError(f"Test case with name '{name}' already exists")  # noqa: TRY003
+            raise ConflictError(f"Test case with name '{name}' already exists")
         return self._format(cursor, row) or {}
 
     # --- writes --------------------------------------------------------------
@@ -233,7 +233,10 @@ class TestCasesRepository:
         limit: int | None = None,
     ) -> dict[str, Any]:
         if not name or not name.strip():
-            raise InputError("Test case name cannot be empty")  # noqa: TRY003
+            raise InputError(
+                "Test case name cannot be empty",
+                safe_message="Test case name cannot be empty",
+            )
         case = {
             "name": name, "description": description, "inputs": inputs, "expected_outputs": expected_outputs,
             "actual_outputs": actual_outputs, "tags": tags, "is_golden": is_golden, "is_generated": is_generated,
@@ -314,7 +317,8 @@ class TestCasesRepository:
             # Non-HTTP writers (including generation jobs) share the configured quota.
             from tldw_Server_API.app.core.config import settings
 
-            limit = int(settings.get("PROMPT_STUDIO_MAX_TEST_CASES", 1000))
+            raw_limit = settings.get("PROMPT_STUDIO_MAX_TEST_CASES")
+            limit = 1000 if raw_limit is None else int(raw_limit)
 
         def _create_all() -> list[dict[str, Any]]:
             with self._create_transaction(project_id) as conn:
@@ -469,7 +473,7 @@ class TestCasesRepository:
                     while True:
                         cursor = conn.execute(f"FETCH FORWARD {_EXPORT_PAGE_SIZE} FROM ps_case_export")
                         rows = cursor.fetchall()
-                        records.extend(self._format(cursor, row) for row in rows)
+                        records.extend(record for row in rows if (record := self._format(cursor, row)) is not None)
                         if len(rows) < _EXPORT_PAGE_SIZE:
                             break
                     conn.execute("CLOSE ps_case_export")
@@ -477,13 +481,13 @@ class TestCasesRepository:
                 # An active SQLite SELECT pins its view without requesting a writer lock.
                 with closing(db._execute(query, params)) as cursor:
                     while rows := cursor.fetchmany(_EXPORT_PAGE_SIZE):
-                        records.extend(self._format(cursor, row) for row in rows)
+                        records.extend(record for row in rows if (record := self._format(cursor, row)) is not None)
             return records
 
         try:
             return run_with_contention_retry(_read)
         except DB_ERRORS as exc:
-            raise DatabaseError(f"Failed to export test cases for project {project_id}: {exc}") from exc  # noqa: TRY003
+            raise DatabaseError(f"Failed to export test cases for project {project_id}: {exc}") from exc
 
     def list(
         self,

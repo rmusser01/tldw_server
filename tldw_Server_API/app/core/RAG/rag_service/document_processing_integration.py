@@ -151,7 +151,7 @@ class DocumentProcessor:
 
             # Render each final source span after chunking so text repairs and whitespace
             # normalization never shift offsets into the original document.
-            rendered = []
+            rendered: list[EnhancedChunk] = []
             for chunk in enhanced_chunks:
                 chunk.content = self._render_span(chunk.content)
                 if chunk.content.strip():

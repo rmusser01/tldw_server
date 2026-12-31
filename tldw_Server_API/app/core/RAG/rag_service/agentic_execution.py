@@ -888,7 +888,9 @@ async def _tool_worker(operation: Callable[[], Any], *, on_cancel_result=None) -
     scope = get_scope()
 
     def run():
-        with scoped_context(**asdict(scope)) if scope is not None else contextlib.nullcontext():
+        if scope is None:
+            return operation()
+        with scoped_context(**asdict(scope)):
             return operation()
 
     return await await_bounded_sync_call(
@@ -907,7 +909,7 @@ async def _run_tool_loop(
     stage_metadata: dict[str, Any],
     stopped: threading.Event,
     deadline: float | None,
-):
+) -> tuple[tuple[str, list[dict[str, Any]], list[dict[str, Any]]], dict[str, Any]]:
     embedding_call_kwargs: dict[str, Any] = {}
     embedding_app_config: dict[str, Any] = {"embedding_config": {}}
     embedding_provider: str | None = None

@@ -7,8 +7,10 @@ from fastapi import APIRouter, Depends, Request, Response, status
 from fastapi.responses import JSONResponse
 from loguru import logger
 
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequirePermission
+import tldw_Server_API.app.core.DB_Management.DB_Manager as _DB_Manager
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequirePermission, get_auth_principal
 from tldw_Server_API.app.api.v1.schemas.health_schemas import ReadinessResponse
+from tldw_Server_API.app.core.AuthNZ import principal_model
 from tldw_Server_API.app.core.AuthNZ.permissions import SYSTEM_LOGS
 from tldw_Server_API.app.core.DB_Management.DB_Manager import create_workflows_database
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
@@ -16,7 +18,6 @@ from tldw_Server_API.app.core.Metrics.system_resources import sample_system_reso
 from tldw_Server_API.app.core.testing import env_flag_enabled, is_test_mode
 from tldw_Server_API.app.core.Workflows.engine import WorkflowScheduler
 from tldw_Server_API.app.services import readiness_service
-import tldw_Server_API.app.core.DB_Management.DB_Manager as _DB_Manager
 
 _HEALTH_NONCRITICAL_EXCEPTIONS = (
     AttributeError,
@@ -57,7 +58,7 @@ router = APIRouter(
 def _utcnow_iso() -> str:
     import datetime as _dt
 
-    return _dt.datetime.utcnow().isoformat()
+    return _dt.datetime.now(_dt.timezone.utc).replace(tzinfo=None).isoformat()
 
 
 def _check_workflows_db() -> dict:
@@ -106,7 +107,6 @@ async def readyz(request: Request) -> JSONResponse:
 @router.get("/health", tags=["health"], summary="Aggregate health status")
 async def api_health():
     """Return aggregate health with a checks map and timestamp."""
-    from datetime import datetime as _dt
 
     checks: dict[str, dict] = {}
     severities: set[str] = set()
@@ -166,7 +166,7 @@ async def api_health():
     body = {
         "status": overall,
         "checks": checks,
-        "timestamp": _dt.utcnow().isoformat(),
+        "timestamp": _utcnow_iso(),
     }
     # Include auth mode for E2E tests and diagnostics
     try:
@@ -318,7 +318,7 @@ def _calculate_security_status(summary: dict[str, Any]) -> dict[str, Any]:
 
 
 @router.get("/health/security", tags=["health"], summary="Security posture overview")
-async def api_security_health():
+async def api_security_health(principal: principal_model.AuthPrincipal = Depends(get_auth_principal)) -> JSONResponse:
     """Summarize recent security audit activity and map to a risk posture."""
     response: dict[str, Any] = {
         "timestamp": _utcnow_iso(),
@@ -335,22 +335,10 @@ async def api_security_health():
         )
         return JSONResponse(response, status_code=503, headers=_NO_STORE_HEADERS)
 
-    service_instance = None
     try:
-        service_instance = UnifiedAuditService()  # type: ignore[operator]
-        initialize = getattr(service_instance, "initialize", None)
-        if callable(initialize):
-            # Prefer a lightweight initialization that doesn't spawn background tasks
-            # for this one-off health read path.
-            try:
-                await initialize(start_background_tasks=False)
-            except TypeError:
-                # Back-compat for stubs/older signatures (tests monkeypatch this).
-                await initialize()
-        allow_cross_tenant = not bool(getattr(service_instance, "_shared_mode", False))
-        summary = await service_instance.get_security_summary(  # type: ignore[assignment]
-            allow_cross_tenant=allow_cross_tenant
-        )
+        if principal.user_id is None:
+            raise ValueError("Missing audit scope")
+        summary = await UnifiedAuditService.committed_security_summary(principal.user_id)
         response["summary"] = summary
         status_bits = _calculate_security_status(summary)
         response.update(status_bits)
@@ -362,12 +350,4 @@ async def api_security_health():
             }
         )
         return JSONResponse(response, status_code=503, headers=_NO_STORE_HEADERS)
-    finally:
-        shutdown = getattr(service_instance, "stop", None)
-        if callable(shutdown):
-            try:
-                await shutdown()
-            except _HEALTH_NONCRITICAL_EXCEPTIONS:
-                logger.debug("UnifiedAuditService stop() ignored")
-
     return JSONResponse(response, status_code=200, headers=_NO_STORE_HEADERS)

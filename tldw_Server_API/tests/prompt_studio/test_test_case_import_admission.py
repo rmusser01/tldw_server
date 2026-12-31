@@ -303,3 +303,56 @@ def test_generated_provenance_is_inserted_once(corpus: Corpus, monkeypatch: pyte
     response = client.post(ROOT, json=manual)
     assert response.status_code == 201, response.text  # nosec B101
     assert db.get_test_case(response.json()["id"])["is_generated"] is False  # nosec B101
+
+
+def test_import_and_generator_whitespace_name_and_null_limit_handling(corpus, monkeypatch):
+    from tldw_Server_API.app.core import config as core_config
+    from tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_case_generator import TestCaseGenerator
+    from tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_case_io import TestCaseIO
+    from tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_case_manager import TestCaseManager
+
+    db, project_id, client = corpus
+    manager = TestCaseManager(db)
+    io = TestCaseIO(manager)
+    generator = TestCaseGenerator(manager)
+
+    # Explicit None in settings falls back to default 1000 capacity instead of raising TypeError.
+    monkeypatch.setitem(core_config.settings, "PROMPT_STUDIO_MAX_TEST_CASES", None)
+
+    # Bulk create also ignores caller-supplied is_generated=True.
+    bulk_resp = client.post(
+        f"{ROOT}/bulk",
+        json={
+            "project_id": project_id,
+            "test_cases": [{"name": "manual-bulk", "inputs": {}, "is_generated": True}],
+        },
+    )
+    assert bulk_resp.status_code == 201, bulk_resp.text
+    bulk_created = bulk_resp.json()["data"]
+    assert len(bulk_created) == 1
+    assert db.get_test_case(bulk_created[0]["id"])["is_generated"] is False
+
+    # JSON import with whitespace name + auto_generate_names=True falls back like CSV.
+    imported, errors = io.import_from_json(
+        project_id,
+        json.dumps([{"name": "   ", "inputs": {"q": "hi"}}]),
+        auto_generate_names=True,
+    )
+    assert imported == 1
+    assert errors == []
+
+    # JSON import with whitespace name + auto_generate_names=False surfaces specific safe message.
+    imported_bad, errors_bad = io.import_from_json(
+        project_id,
+        json.dumps([{"name": "   ", "inputs": {"q": "hi"}}]),
+        auto_generate_names=False,
+    )
+    assert imported_bad == 0
+    assert errors_bad == ["Test case 0: Test case name cannot be empty"]
+
+    # Generator normalizes whitespace-only name to default fallback instead of inserting empty string.
+    generated = generator.generate_from_existing_data(
+        project_id, [{"name": "   ", "inputs": {"x": "example"}}]
+    )
+    assert len(generated) == 1
+    assert generated[0]["name"] == "Test from Data 1"

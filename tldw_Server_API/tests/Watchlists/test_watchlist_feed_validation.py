@@ -320,8 +320,10 @@ def test_collections_cannot_create_an_invalid_watchlist_feed_or_job(client):
 
 @pytest.mark.integration
 def test_collections_cannot_replace_a_saved_feed_with_a_webpage(client, monkeypatch):
-    monkeypatch.setattr(collections_feeds, "_register_schedule", lambda *args, **kwargs: None)
-    monkeypatch.setattr(collections_feeds._Personalization, "record_watchlist_source_created", lambda **kwargs: None)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.services.workflows_scheduler.register_watchlist_schedule", lambda *args, **kwargs: None
+    )
+    monkeypatch.setattr("tldw_Server_API.app.core.Personalization.record_watchlist_source_created", lambda **kwargs: None)
     created = client.post("/collections/feeds", json={"name": "News", "url": BASE + "/news", "active": False})
     assert created.status_code == 200, created.text
     path = f"/collections/feeds/{created.json()['id']}"

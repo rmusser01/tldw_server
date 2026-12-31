@@ -164,7 +164,7 @@ class TestCaseGenerator:
             expected_outputs = data.get("outputs") or data.get("expected_outputs")
 
             # Generate name
-            name = data.get("name") or f"Test from Data {idx + 1}"
+            name = str(data.get("name") or "").strip() or f"Test from Data {idx + 1}"
 
             generated_cases.append(
                 {

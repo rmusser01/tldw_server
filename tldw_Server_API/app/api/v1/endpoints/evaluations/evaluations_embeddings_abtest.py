@@ -6,7 +6,7 @@ import contextlib
 import json
 import os
 import uuid
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 from fastapi.encoders import jsonable_encoder
@@ -74,7 +74,7 @@ _EMB_ABTEST_NONCRITICAL_EXCEPTIONS = (
 )
 
 
-def _parse_abtest_stats(row: dict[str, object] | None) -> dict[str, object]:
+def _parse_abtest_stats(row: dict[str, object] | None) -> dict[str, Any]:
     if not row:
         return {}
     raw_stats = row.get("stats_json")

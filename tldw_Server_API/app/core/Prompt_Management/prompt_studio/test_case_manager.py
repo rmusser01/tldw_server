@@ -105,7 +105,7 @@ class TestCaseManager:
         """
         # Validate inputs
         if not name or not name.strip():
-            raise InputError("Test case name cannot be empty")
+            raise InputError("Test case name cannot be empty", safe_message="Test case name cannot be empty")
 
         try:
             return self.db.create_test_case(

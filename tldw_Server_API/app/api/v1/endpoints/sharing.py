@@ -74,7 +74,9 @@ from tldw_Server_API.app.core.Jobs.operations.contracts import (
     IdempotentOperationDisposition,
     IdempotentOperationUnavailableError,
 )
-from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import resolve_byok_credentials
+from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
+    resolve_byok_credentials as resolve_byok_credentials,
+)
 from tldw_Server_API.app.core.Sharing.shared_workspace_chat_service import (
     SharedWorkspaceChatService,
     SharedWorkspaceChatServiceError,
@@ -86,6 +88,7 @@ from tldw_Server_API.app.core.Sharing.shared_workspace_clone_operations import (
     build_clone_admission_command,
     project_clone_operation,
 )
+from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 
 from ..schemas.sharing_schemas import (
     AdminShareListResponse,
@@ -117,14 +120,15 @@ if TYPE_CHECKING:
     from tldw_Server_API.app.core.Sharing.shared_workspace_access_service import (
         SharedWorkspaceAccessContext,
     )
+import tldw_Server_API.app.core.Chat.chat_target_resolution as _chat_target_resolution
+import tldw_Server_API.app.core.config as _config
+import tldw_Server_API.app.core.LLM_Calls.provider_metadata as _provider_metadata
+import tldw_Server_API.app.core.Provider_Credentials.byok_runtime as _byok_runtime
+
 from ..utils.prototype_error_contract import (
     PROTOTYPE_LINK_ERROR_RESPONSES,
     prototype_http_error,
 )
-import tldw_Server_API.app.core.Chat.chat_target_resolution as _chat_target_resolution
-import tldw_Server_API.app.core.LLM_Calls.provider_metadata as _provider_metadata
-import tldw_Server_API.app.core.Provider_Credentials.byok_runtime as _byok_runtime
-import tldw_Server_API.app.core.config as _config
 
 router = APIRouter(prefix="/sharing", tags=["sharing"])
 recipient_router = APIRouter(
@@ -444,7 +448,7 @@ async def _verify_workspace_ownership(workspace_id: str, user: User) -> None:
         # In single-user mode, workspace validation may not be available
         from ....core.AuthNZ.settings import get_settings
 
-        if get_settings().auth_mode == "single_user":
+        if get_settings().AUTH_MODE == "single_user":
             logger.warning("Workspace ownership check skipped in single-user mode")
             return
         logger.error("Workspace ownership check failed")
@@ -942,6 +946,11 @@ async def _mark_shared_chat_failure(
     )
 
 
+def _shared_chat_error_code(detail: object) -> str:
+    code = detail.get("code") if isinstance(detail, dict) else None
+    return str(code or "shared_workspace_unavailable")
+
+
 async def _audit_shared_chat(
     audit: Any,
     *,
@@ -1168,7 +1177,7 @@ async def _orchestrate_shared_workspace_chat(
         )
         return response
 
-    code = str((error.detail if isinstance(error.detail, dict) else {}).get("code") or "shared_workspace_unavailable")
+    code = _shared_chat_error_code(error.detail)
     transition = await _mark_shared_chat_failure(store, claim, code)
     if transition.completed_response is not None:
         completed = transition.completed_response
@@ -1185,7 +1194,7 @@ async def _orchestrate_shared_workspace_chat(
         return completed
     if transition.replacement_error is not None:
         error = transition.replacement_error
-        code = str((error.detail if isinstance(error.detail, dict) else {}).get("code") or "shared_workspace_unavailable")
+        code = _shared_chat_error_code(error.detail)
     await _audit_shared_chat(
         audit,
         context=context,
@@ -1303,7 +1312,7 @@ def _recipient_source_model(
         citation_ready=bool(readiness.get("citation_ready")),
         retrieval_ready=_source_is_retrieval_ready(source_status),
         position=_safe_position(source.get("position")),
-        added_at=source.get("added_at") or None,
+        added_at=parse_iso_utc(source.get("added_at")),  # PostgreSQL stores it without a zone
     )
 
 

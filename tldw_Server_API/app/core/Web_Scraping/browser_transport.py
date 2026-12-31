@@ -110,7 +110,7 @@ def decide_browser_transport(
             reason="browser_transport_disabled",
         )
     if configured == "attested_proxy":
-        if _is_complete_attestation(attestation):
+        if attestation is not None and _is_complete_attestation(attestation):
             return BrowserTransportDecision(
                 allowed=True,
                 configured_mode=configured,
