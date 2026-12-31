@@ -74,8 +74,8 @@ def _sqlite_file_path_from_uri(db_uri: str, *, parsed: _url.ParseResult | None =
     if not path or path in {":memory:", "/:memory:"}:
         return None
     candidate = Path(path).expanduser()
-    # file:///C:/... has a URI separator before the drive, not a current-drive root.
-    if isinstance(candidate, PureWindowsPath) and re.match(r"^/[A-Za-z]:/", path):
+    # file:///C:/... (or %5C-encoded backslashes) has a URI separator before the drive, not a current-drive root.
+    if isinstance(candidate, PureWindowsPath) and re.match(r"^/[A-Za-z]:[\\/]", path):
         candidate = Path(path[1:])
     try:
         if not candidate.is_absolute():

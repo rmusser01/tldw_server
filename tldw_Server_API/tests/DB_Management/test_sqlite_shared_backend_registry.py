@@ -31,6 +31,11 @@ def test_windows_drive_uri_preserves_database_identity(monkeypatch):
     assert sqlite_backend._sqlite_file_path_from_uri(uri) == expected
     assert factory_mod._normalize_sqlite_target(uri) == f"{expected}?mode=rw"
 
+    backslash_expected = WindowsPath("C:/User Data/notes.db")
+    backslash_uri = "file:///C:%5CUser%20Data%5Cnotes.db?mode=rw"
+    assert sqlite_backend._sqlite_file_path_from_uri(backslash_uri) == backslash_expected
+    assert factory_mod._normalize_sqlite_target(backslash_uri) == f"{backslash_expected}?mode=rw"
+
 
 class _FakePool:
     def __init__(self) -> None:

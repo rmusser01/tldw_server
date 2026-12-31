@@ -60,7 +60,6 @@ def linked(
 
 def _use_postgres_store(sync: SyncV2Service, backend: Any) -> None:
     """Keep the deletion guard on the same transaction backend as the store."""
-    from tldw_Server_API.app.core.DB_Management.notes_deletion_home import NotesDeletionHome
     from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
 
     sync.store = SyncV2Store(SyncDatabase(backend=backend))
