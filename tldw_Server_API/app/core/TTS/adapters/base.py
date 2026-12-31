@@ -587,11 +587,11 @@ class TTSAdapter(ABC):
 
     async def close(self):
         """Clean up resources"""
+        self._initialized = False
+        self._status = ProviderStatus.DISABLED
         try:
             # Perform adapter-specific cleanup
             await self._cleanup_resources()
-            self._initialized = False
-            self._status = ProviderStatus.DISABLED
             logger.info(f"{self.provider_name} adapter closed")
         except Exception as e:
             logger.error(
@@ -609,14 +609,12 @@ class TTSAdapter(ABC):
 
     async def _release_evicted_model(self) -> None:
         """Release an evicted model's resources while keeping the adapter reloadable."""
+        self._initialized = False
+        self._status = ProviderStatus.EVICTED
         try:
             await self._cleanup_resources()
-            self._initialized = False
-            self._status = ProviderStatus.EVICTED
             logger.info(f"{self.provider_name} adapter model evicted")
         except Exception as e:
-            self._initialized = False
-            self._status = ProviderStatus.EVICTED
             logger.error(
                 f"Error releasing evicted {self.provider_name} model; "
                 f"exception_type={type(e).__name__}"
