@@ -13,7 +13,12 @@ from psycopg import sql
 from psycopg_pool import PoolTimeout
 
 from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseError
+from tldw_Server_API.app.core.DB_Management.backends.base import (
+    BackendType,
+    ConnectionUnavailableError,
+    DatabaseConfig,
+    DatabaseError,
+)
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.backends.postgresql_backend import PostgreSQLConnectionPool
 from tldw_Server_API.app.core.DB_Management.chacha import schema_bootstrap
@@ -357,15 +362,44 @@ def test_schema_access_check_never_replaces_the_original_error(monkeypatch, serv
     assert checkout_limits == [1.0]
 
 
+def test_schema_access_check_skips_second_checkout_on_connection_unavailable(monkeypatch):
+    """Do not stall an extra second queueing onto an already-exhausted pool."""
+    checkout_limits: list[float | None] = []
+
+    def fail(_ctx):
+        raise ConnectionUnavailableError("pool exhausted")
+
+    @contextmanager
+    def connection(timeout=None):
+        checkout_limits.append(timeout)
+        yield SimpleNamespace()
+
+    db = CharactersRAGDB.__new__(CharactersRAGDB)
+    db._backend = SimpleNamespace(
+        backend_type=BackendType.POSTGRESQL,
+        get_pool=lambda: SimpleNamespace(connection=connection),
+        execute=lambda *_args, **_kwargs: SimpleNamespace(scalar=True),
+    )
+    db._uses_shared_content_backend = False
+    db._backend_refresh_suspended = False
+    db._local = SimpleNamespace()
+    monkeypatch.setattr(schema_bootstrap, "_initialize_schema_postgres", fail)
+
+    with pytest.raises(ConnectionUnavailableError, match="pool exhausted"):
+        db._initialize_schema_postgres()
+    assert checkout_limits == []
+
+
 def test_limited_checkout_reports_an_exhausted_pool_as_a_database_error():
     """The schema access check relies on this to ignore an outage."""
     def exhausted(timeout):
         raise PoolTimeout(f"couldn't get a connection after {timeout:.2f} sec")
 
     pool = PostgreSQLConnectionPool.__new__(PostgreSQLConnectionPool)
+    pool.config = DatabaseConfig(backend_type=BackendType.POSTGRESQL)
     pool._close_pool = SimpleNamespace(alive=True)
     pool._pool = SimpleNamespace(getconn=exhausted)
-    with pytest.raises(DatabaseError, match="PostgreSQL checkout unavailable"):
+    with pytest.raises(ConnectionUnavailableError, match="PostgreSQL checkout unavailable"):
         pool.get_connection(timeout=1.0)
 
 

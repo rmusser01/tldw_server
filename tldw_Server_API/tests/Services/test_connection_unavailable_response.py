@@ -85,7 +85,7 @@ def test_losing_the_connection_between_lookup_and_update_answers_503(client, mon
     def fail(*_args, **_kwargs):
         raise ConnectionUnavailableError(DRIVER_TEXT)
 
-    row = SimpleNamespace(user_id="1", acp_config_json="{}")
+    row = SimpleNamespace(user_id="1", tenant_id="default", acp_config_json="{}")
     svc = SimpleNamespace(get=lambda _sid: row, update=fail)
     monkeypatch.setattr(workflows_scheduler, "get_workflows_scheduler", lambda: svc)
 

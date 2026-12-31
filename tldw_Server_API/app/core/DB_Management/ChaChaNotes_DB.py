@@ -94,6 +94,7 @@ import contextlib  # noqa: E402
 from tldw_Server_API.app.core.config import load_comprehensive_config  # noqa: E402
 from tldw_Server_API.app.core.DB_Management.backends.base import (  # noqa: E402
     BackendType,
+    ConnectionUnavailableError,
     DatabaseBackend,
     DatabaseConfig,
     QueryResult,
@@ -3485,6 +3486,8 @@ class CharactersRAGDB:
         """Bootstrap or migrate the ChaCha schema on PostgreSQL."""
         try:
             result = schema_bootstrap._initialize_schema_postgres(self.ctx)
+        except ConnectionUnavailableError:
+            raise
         except BackendDatabaseError:
             # Without schema access every lookup fails, so name that grant instead of the lookup.
             # Best effort: when the check itself fails, the original error is the one to report.

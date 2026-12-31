@@ -1154,6 +1154,8 @@ class _WFRecurringScheduler:
                 try:
                     db = self._get_db(uid)
                     s = db.get_schedule(schedule_id)
+                except ConnectionUnavailableError:
+                    raise
                 except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                     logger.debug(
                         f"Workflows scheduler: user DB lookup failed for schedule {schedule_id} in user {uid}: {e}"
@@ -1161,6 +1163,8 @@ class _WFRecurringScheduler:
                     continue
                 if s:
                     return s
+        except ConnectionUnavailableError:
+            raise
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
             logger.debug(f"Workflows scheduler: failed to locate schedule {schedule_id}: {e}")
         return None
