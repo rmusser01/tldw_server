@@ -158,6 +158,15 @@ source that supports the matrix.
 |`/api/v1/acp/triggers/{trigger_id}`|GET/PUT/DELETE|Read, update, or delete an ACP trigger|
 |`/api/v1/acp/triggers/webhook/{trigger_id}`|POST|Inbound webhook trigger receiver|
 
+### Workspace Git health
+
+Discovery and health checks share up to eight Git child processes per worker event loop.
+Each command has ten seconds to finish once started. A successful status check sets
+`git_is_dirty` to `true` for pending changes or `false` for a clean tree. A failed
+status check on a workspace with a `.git` marker leaves `git_is_dirty` as `null`
+and reports degraded health. A missing remote alone does not degrade health.
+Workspaces without Git metadata also return `null` and skip the status check.
+
 ### Orchestration Run History Drill-Through
 
 `GET /api/v1/agent-orchestration/tasks/{task_id}` returns task detail with
@@ -223,6 +232,19 @@ for support-safe sharing. The current release posture is:
   `acp_sessions.db`; prompt and assistant raw payloads are also retained so
   session detail, event replay, artifacts, diagnostics, forking, and run-history
   inspection can reconstruct what happened.
+- Each worker probes registered agents every 60 seconds by default. Probes run
+  before the shared SQLite write transaction. A probe exception counts as one
+  failed reading and the pass continues with the remaining agents.
+- Workers sharing `acp_sessions.db` record one periodic reading per agent per
+  configured interval, measured from the last sample. A failure or recovery
+  that changes availability is recorded immediately and starts a new interval.
+  Consecutive failure counts follow the shared readings. Explicit checks still
+  record every observation.
+- Startup and five-minute maintenance keep the newest 1,440 health samples per
+  agent for at most seven days. At the default cadence this covers about one
+  day of steady availability. Transitions and explicit checks also count toward
+  the limit. Cleanup includes retired agents and leaves live monitor state
+  unchanged.
 - `ACP_SESSION_TTL_SECONDS` and `ACP_MAX_SESSION_DURATION_SECONDS` close active
   sessions through the ACP session cleanup task. `ACP_SESSION_RETENTION_DAYS`
   then hard-deletes closed/error sessions older than the retention window, with
@@ -586,6 +608,8 @@ runner_cwd = tools/tldw-agent
 runner_env = HOME=./acp_runner_home,PYTHONUNBUFFERED=1
 startup_timeout_ms = 10000
 ```
+
+The API shares a native runner only after its `initialize` handshake succeeds. If startup fails or the caller cancels, the API finishes closing the failed runner before another caller can start a replacement. Setting `startup_timeout_ms` to `0` disables the startup timer. The transport's RPC timeout still applies.
 
 Relative `HOME` values in `runner_env` are resolved against `tldw_Server_API/Config_Files`, so the checked-in example stays portable across machines.
 

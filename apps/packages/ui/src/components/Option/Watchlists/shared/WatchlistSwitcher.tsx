@@ -1,4 +1,4 @@
-import React, { useRef } from "react"
+import React, { useEffect, useRef } from "react"
 import { Select } from "antd"
 import { useTranslation } from "react-i18next"
 import { Badge } from "@/components/ui/primitives/Badge"
@@ -7,14 +7,18 @@ import type { WatchlistContainer, WatchlistSummary } from "@/types/watchlists"
 export type WatchlistChoice = number | "all"
 
 const OPEN_REFETCH_STALE_MS = 30_000
+const SEARCH_DEBOUNCE_MS = 250
 
 interface WatchlistSwitcherProps {
   watchlists: WatchlistContainer[]
   hasOtherPages?: boolean
+  totalWatchlists?: number
   value: WatchlistChoice | null
   onSelect: (choice: WatchlistChoice) => void
   /** Called when the list opens and data is stale, so its counts can be refreshed. */
   onOpen: () => void
+  /** Optional server-backed debounced search callback when catalog spans multiple pages. */
+  onSearch?: (query: string) => void
   staleMs?: number
 }
 
@@ -29,13 +33,42 @@ const toCounts = (summary: WatchlistSummary | null | undefined): Counts | null =
 export const WatchlistSwitcher: React.FC<WatchlistSwitcherProps> = ({
   watchlists,
   hasOtherPages = false,
+  totalWatchlists,
   value,
   onSelect,
   onOpen,
+  onSearch,
   staleMs = OPEN_REFETCH_STALE_MS
 }) => {
   const { t } = useTranslation(["watchlists"])
   const lastOpenedAtRef = useRef<number | null>(null)
+  const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (searchTimerRef.current) {
+        clearTimeout(searchTimerRef.current)
+      }
+    }
+  }, [])
+
+  const handleSearch = (query: string) => {
+    if (!onSearch) return
+    if (searchTimerRef.current) {
+      clearTimeout(searchTimerRef.current)
+    }
+    searchTimerRef.current = setTimeout(() => {
+      onSearch(query)
+    }, SEARCH_DEBOUNCE_MS)
+  }
+
+  const isTruncated =
+    hasOtherPages ||
+    (typeof totalWatchlists === "number" && totalWatchlists > watchlists.length)
+  const displayTotal =
+    typeof totalWatchlists === "number" && totalWatchlists > watchlists.length
+      ? totalWatchlists
+      : null
 
   const known = watchlists.map((watchlist) => toCounts(watchlist.summary)).filter((counts) => counts !== null)
   const total = known.reduce<Counts>(
@@ -75,7 +108,31 @@ export const WatchlistSwitcher: React.FC<WatchlistSwitcherProps> = ({
       value={value ?? undefined}
       onChange={(choice) => onSelect(choice)}
       onOpenChange={handleOpenChange}
+      onSearch={onSearch ? handleSearch : undefined}
       options={options}
+      popupRender={(menu) => (
+        <>
+          {menu}
+          {isTruncated && (
+            <div
+              className="border-t border-border px-3 py-1.5 text-xs text-text-muted"
+              data-testid="watchlists-switcher-truncation-notice"
+            >
+              {displayTotal != null
+                ? t(
+                    "watchlists:containers.showingOfTotal",
+                    "Showing {{shown}} of {{total}} watchlists — type to filter or switch pages.",
+                    { shown: watchlists.length, total: displayTotal }
+                  )
+                : t(
+                    "watchlists:containers.morePagesHint",
+                    "Showing {{shown}} watchlists on this page — use page controls to browse more.",
+                    { shown: watchlists.length }
+                  )}
+            </div>
+          )}
+        </>
+      )}
       optionRender={({ data }) => (
         <span className="flex items-center gap-2">
           <span data-watchlist-name className="min-w-0 flex-1 truncate">{data.label}</span>

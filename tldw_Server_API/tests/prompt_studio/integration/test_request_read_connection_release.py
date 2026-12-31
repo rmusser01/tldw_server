@@ -1,8 +1,10 @@
 """Request leases must release PostgreSQL read locks before another owner opens."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 
 import pytest
+from cachetools import LRUCache
 
 from tldw_Server_API.app.api.v1.API_Deps import prompt_studio_deps as deps
 
@@ -42,3 +44,23 @@ def test_request_lease_releases_read_before_next_tenant(pg_restricted_backend, t
         assert second_borrowed.info.transaction_status.name == "IDLE"  # nosec B101 - Causal request-scope ownership assertion.
     finally:
         deps.shutdown_prompt_studio_deps()
+
+
+def test_worker_read_returns_before_next_tenant(pg_restricted_backend, tmp_path, monkeypatch):
+    """A completed worker read cannot leave DDL blocked for the next tenant."""
+    monkeypatch.setattr(deps, "_db_instances_cache", LRUCache(maxsize=1))
+    monkeypatch.setattr(deps, "_get_prompt_studio_db_path_for_user", lambda user: tmp_path / user)
+    monkeypatch.setattr(deps, "get_content_backend_instance", lambda: pg_restricted_backend)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        for user in ("99", "100"):
+            with deps.managed_prompt_studio_db({"user_id": user, "client_id": "web"}) as db:
+                project = db.create_project("Worker read", user_id=user)
+                row = worker.submit(db.get_project, project["id"]).result(timeout=5)
+                assert row["user_id"] == user
+                raw = worker.submit(db.get_connection).result(timeout=5).raw_connection
+                assert raw.info.transaction_status.name == "INTRANS"
+            try:
+                assert raw.info.transaction_status.name == "IDLE"
+            finally:
+                worker.submit(db.close_connection).result(timeout=5)
+    deps.shutdown_prompt_studio_deps()

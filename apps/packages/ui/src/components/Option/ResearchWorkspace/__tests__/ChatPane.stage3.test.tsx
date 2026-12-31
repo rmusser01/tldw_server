@@ -529,9 +529,8 @@ describe("ChatPane Stage 3 adaptive mode controls and settings", () => {
     expect(mockSaveWorkspaceChatSession).toHaveBeenCalledWith(
       expect.any(String), expect.objectContaining({ serverChatId: "saved-chat" }), expect.any(Object)
     )
-    expect(
-      await screen.findByText(/saved chat could not be remembered for reload/)
-    ).toBeVisible()
+    const toast = await screen.findByText(/saved chat could not be remembered for reload/)
+    await waitFor(() => expect(toast).toBeVisible(), { timeout: 5_000 })
     expect(screen.getByTestId("playground-message")).toHaveTextContent(
       "Keep my saved answer"
     )
@@ -1490,7 +1489,12 @@ describe("ChatPane Stage 3 adaptive mode controls and settings", () => {
     const settings = screen.getByRole("dialog", { name: "Response settings" })
     expect(settings).toContainElement(screen.getByRole("button", { name: "General chat" }))
     expect(settings).toContainElement(screen.getByRole("button", { name: "Advanced RAG settings" }))
-    expect(settings).toContainElement(screen.getByRole("combobox", { name: "Response style" }))
+    const styleSelect = screen.getByRole("combobox", { name: "Response style" })
+    const lengthSelect = screen.getByRole("combobox", { name: "Answer length" })
+    expect(settings).toContainElement(styleSelect)
+    expect(settings).toContainElement(lengthSelect)
+    expect(styleSelect).toHaveClass("appearance-auto", "bg-none")
+    expect(lengthSelect).toHaveClass("appearance-auto", "bg-none")
   })
 
   it("allows explicit general mode override even when sources are selected", async () => {

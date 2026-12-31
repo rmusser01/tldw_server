@@ -28,8 +28,8 @@ The lifecycle service pattern is:
 2. Startup helpers initialize core resources, validation, runtime services,
    workers, schedulers, and observability in the legacy order.
 3. Startup helpers return explicit handle dataclasses.
-4. `LifespanWorkerRuntimeState` stores long-lived task, stop-event, scheduler,
-   and resource handles that shutdown will need.
+4. `LifespanWorkerRuntimeState` holds the worker lifecycle session and
+   personalization consolidation lifespan for shutdown.
 5. `main.py` yields to FastAPI.
 6. `main.py` calls `run_lifespan_shutdown_sequence(...)`.
 7. Shutdown helpers drain admission gates, quiesce owned pollers, stop workers,
@@ -51,35 +51,28 @@ timeout/cancel fallback, and compatibility caveats.
   top-level lifecycle orchestration.
 - `lifespan_worker_runtime_state.py`: mutable handle container shared between
   startup and shutdown.
-- `startup_pre_core.py`, `startup_core_initialization.py`,
-  `startup_worker_bootstrap.py`, `startup_worker_groups.py`,
-  `startup_service_tail.py`: startup phase grouping.
+- `startup_pre_core.py` and `startup_core_initialization.py` prepare core services.
+- `startup_worker_bootstrap.py` collects providers from `startup_worker_groups.py`
+  and starts the lifecycle workers. Infrastructure setup and environment
+  reporting follow worker startup.
 - `startup_*.py`: focused startup slices such as auth, validation, telemetry,
   resource governor, worker groups, and scheduler setup.
-- `shutdown_*.py`: focused shutdown slices such as worker late-stop helpers,
+- `shutdown_*.py`: focused shutdown slices such as worker shutdown,
   coordinated shutdown, resource cleanup, and telemetry cleanup.
 - `*_jobs_worker.py`, `*_scheduler.py`, and `*_service.py`: runtime services
   invoked by endpoints, startup, or jobs.
 
 ## Handles And Ownership
 
-Use explicit dataclasses for values that must survive beyond the helper call.
-Common examples:
+Return explicit handle dataclasses for resources needed beyond startup.
+For workers and schedulers, register a `WorkerSpec` provider in
+`startup_worker_groups.py`. The lifecycle engine starts enabled specs and
+records their handles in the `WorkerLifecycleSession`.
 
-- `*_task`
-- `*_stop_event`
-- scheduler handles
-- database/session manager handles
-- service singleton handles
-
-Startup helpers should return handles rather than mutating module globals. When
-shutdown needs a handle, copy it into `LifespanWorkerRuntimeState` through the
-existing `apply_*_handles(...)` flow.
-
-For job pollers that shutdown owns, register them with
-`register_owned_job_poller(...)`. If task creation succeeds but ownership
-registration fails, cancel the task before returning or re-raising; otherwise the
-worker can keep running without a shutdown owner.
+Assign owned job pollers to `ShutdownPhase.JOB_POLLER_QUIESCE`. The session
+publishes the full worker inventory and derives the job poller inventory from
+that phase. Both inventories are available on `app.state` before startup
+environment reporting runs.
 
 ## Worker Shutdown Contract
 
@@ -96,6 +89,12 @@ Background workers should follow the same cooperative stop pattern:
 
 Cancel-only helpers are acceptable for legacy tasks that do not support a stop
 event yet, but new workers should prefer cooperative stop events.
+
+When a starter returns an asyncio task, use `wait_for_started_task_or_stop`
+to keep the lifecycle handle in sync with the child. An early return, failure,
+or cancellation ends the handle even before shutdown. If both finish together,
+the adapter observes the child outcome before running cleanup. A configured
+stopper still runs once. Opaque service handles wait for explicit shutdown.
 
 ## Exception Policy
 

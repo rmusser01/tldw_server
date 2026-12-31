@@ -662,6 +662,24 @@ const openPrompt = async (name: string, signal = fixtureSignal) => {
   signal.throwIfAborted()
 }
 
+// The URL is still the original URL until the first popstate. Wait for
+// the actual guard before asserting that the navigation has been reversed.
+const declineTraversal = async (direction: "back" | "forward") => {
+  const confirmations = vi.mocked(window.confirm).mock.calls.length
+  await traverseHistory(direction, 2)
+  await waitFor(() => expect(window.confirm).toHaveBeenCalledTimes(confirmations + 1))
+}
+
+// A history reversal can replace the editor after the URL changes. Check the
+// value and focus on the same live control instead of holding a detached node.
+const expectRestoredTemplate = async (value: string) => {
+  await waitFor(() => {
+    const editor = screen.getByRole("textbox", { name: "Template" })
+    expect(editor).toHaveValue(value)
+    expect(editor).toHaveFocus()
+  })
+}
+
 describe("ServicePromptsSettings", () => {
   beforeEach(({ signal }) => {
     fixtureSignal = signal
@@ -1236,9 +1254,7 @@ describe("ServicePromptsSettings", () => {
       expect(window.location.hash).toContain("#/settings/prompt")
     })
     await screen.findByRole("heading", { name: "RAG answer" })
-    const restored = screen.getByRole("textbox", { name: "Template" })
-    expect(restored).toHaveValue(authoredValue)
-    await waitFor(() => expect(restored).toHaveFocus())
+    await expectRestoredTemplate(authoredValue)
     expect(window.history.length).toBe(historyLength)
     expect(JSON.stringify(window.history.state)).not.toContain(authoredValue)
     for (const storage of [window.localStorage, window.sessionStorage]) {
@@ -1332,11 +1348,9 @@ describe("ServicePromptsSettings", () => {
       editor.focus()
       vi.mocked(window.confirm).mockReturnValue(false)
 
-      await traverseHistory("forward", 2)
+      await declineTraversal("forward")
       await waitFor(() => expect(window.location.href).toBe(dirtyUrl))
-      const restored = await screen.findByRole("textbox", { name: "Template" })
-      expect(restored).toHaveValue(authoredValue)
-      await waitFor(() => expect(restored).toHaveFocus())
+      await expectRestoredTemplate(authoredValue)
       expect(window.history.length).toBe(historyLength)
       expect(JSON.stringify(window.history.state)).not.toContain(authoredValue)
       for (const storage of [window.localStorage, window.sessionStorage]) {
@@ -2687,12 +2701,10 @@ describe("ServicePromptsSettings", () => {
     editor.focus()
     vi.mocked(window.confirm).mockReturnValue(false)
 
-    await traverseHistory("back", 2)
+    await declineTraversal("back")
     await waitFor(() => expect(window.location.href).toBe(dirtyUrl))
     expect(window.history.length).toBe(historyLength)
-    const restored = await screen.findByRole("textbox", { name: "Template" })
-    expect(restored).toHaveValue("Back dirty {chat_history} {question}")
-    await waitFor(() => expect(restored).toHaveFocus())
+    await expectRestoredTemplate("Back dirty {chat_history} {question}")
   })
 
   it("restores a dirty Next-style prompt entry after declined Forward", async () => {
@@ -2724,12 +2736,10 @@ describe("ServicePromptsSettings", () => {
     editor.focus()
     vi.mocked(window.confirm).mockReturnValue(false)
 
-    await traverseHistory("forward", 2)
+    await declineTraversal("forward")
     await waitFor(() => expect(window.location.href).toBe(dirtyUrl))
     expect(window.history.length).toBe(historyLength)
-    const restored = await screen.findByRole("textbox", { name: "Template" })
-    expect(restored).toHaveValue("Forward dirty {context} {question}")
-    await waitFor(() => expect(restored).toHaveFocus())
+    await expectRestoredTemplate("Forward dirty {context} {question}")
   })
 
   it("stamps a delayed SPA destination during cleanup before declined reversal", async () => {
@@ -2785,12 +2795,10 @@ describe("ServicePromptsSettings", () => {
     editor.focus()
     vi.mocked(window.confirm).mockReturnValue(false)
 
-    await traverseHistory("forward", 2)
+    await declineTraversal("forward")
     await screen.findByRole("heading", { name: "RAG answer" })
     await waitFor(() => expect(window.location.href).toBe(dirtyUrl))
-    const restored = screen.getByRole("textbox", { name: "Template" })
-    expect(restored).toHaveValue(authoredValue)
-    await waitFor(() => expect(restored).toHaveFocus())
+    await expectRestoredTemplate(authoredValue)
     expect(window.history.length).toBe(historyLength)
     expect(JSON.stringify(window.history.state)).not.toContain(authoredValue)
     for (const storage of [window.localStorage, window.sessionStorage]) {
@@ -2862,20 +2870,20 @@ describe("ServicePromptsSettings", () => {
       editor.focus()
       vi.mocked(window.confirm).mockReturnValue(false)
 
-      await traverseHistory("back", 2)
+      await declineTraversal("back")
       await screen.findByRole("heading", { name: "RAG answer" })
       await waitFor(() => expect(window.location.href).toBe(dirtyUrl))
-      expect(screen.getByRole("textbox", { name: "Template" }))
+      expect(await screen.findByRole("textbox", { name: "Template" }))
         .toHaveValue(authoredValue)
       expect(visitedStates).toContainEqual(expect.objectContaining({
         hostMarker: "outside-a"
       }))
 
-      await traverseHistory("forward", 2)
+      await declineTraversal("forward")
       await screen.findByRole("heading", { name: "RAG answer" })
       await waitFor(() => expect(window.location.href).toBe(dirtyUrl))
       expect(window.history.length).toBe(historyLength)
-      expect(screen.getByRole("textbox", { name: "Template" }))
+      expect(await screen.findByRole("textbox", { name: "Template" }))
         .toHaveValue(authoredValue)
       expect(visitedStates).toContainEqual(expect.objectContaining({
         hostMarker: "preserved",
@@ -3139,7 +3147,7 @@ describe("ServicePromptsSettings", () => {
     }
     vi.mocked(window.confirm).mockReturnValue(false)
 
-    await traverseHistory("forward", 2)
+    await declineTraversal("forward")
     await waitFor(() => expect(window.location.href).toBe(dirtyUrl))
     expect(window.history.length).toBe(historyLength)
     const restored = await screen.findByRole("textbox", { name: "Template" })
@@ -3156,6 +3164,27 @@ describe("ServicePromptsSettings", () => {
     }
     }
   )
+
+  it("does not move focus back to the detail region after the editor receives focus", async () => {
+    const frames = new Map<number, FrameRequestCallback>()
+    let id = 0
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation(callback => {
+      frames.set(++id, callback)
+      return id
+    })
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(key => {
+      frames.delete(key)
+    })
+    renderSettings()
+    await openPrompt("RAG answer")
+    const editor = await screen.findByRole("textbox", { name: "Template" })
+    editor.focus()
+    expect(frames.size).toBeGreaterThan(0)
+    act(() => {
+      for (const callback of Array.from(frames.values())) callback(performance.now())
+    })
+    expect(editor).toHaveFocus()
+  })
 
   it.each(["success", "error"] as const)(
     "focuses the shared narrow-layout detail target after explicit selection %s",
