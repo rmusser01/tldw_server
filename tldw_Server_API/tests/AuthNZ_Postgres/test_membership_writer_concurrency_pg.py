@@ -747,8 +747,16 @@ async def test_postgres_specialized_platform_admin_paths_serialize_revocation(
 
 
 @pytest.mark.asyncio
-async def test_postgres_concurrent_last_owner_removals_serialize_and_recheck(
-    test_db_pool,
+@pytest.mark.parametrize(
+    "first_kind,second_kind",
+    [
+        (MembershipMutationKind.REMOVE, MembershipMutationKind.REMOVE),
+        (MembershipMutationKind.UPDATE_ROLE, MembershipMutationKind.UPDATE_ROLE),
+        (MembershipMutationKind.REMOVE, MembershipMutationKind.UPDATE_ROLE),
+    ],
+)
+async def test_postgres_concurrent_last_owner_changes_serialize_and_recheck(
+    test_db_pool, first_kind: MembershipMutationKind, second_kind: MembershipMutationKind,
 ) -> None:
     ids = await _create_membership_fixture(test_db_pool, f"owner_{uuid.uuid4().hex[:8]}")
     repo = AuthnzOrgsTeamsRepo(test_db_pool)
@@ -760,7 +768,7 @@ async def test_postgres_concurrent_last_owner_removals_serialize_and_recheck(
     )
     gate = _TwoPartyGate()
 
-    async def _remove_owner(user_id: int):
+    async def _change_owner(user_id: int, kind: MembershipMutationKind):
         async with test_db_pool.transaction() as conn:
             return await MembershipWriter(test_db_pool).apply_membership_mutations(
                 conn=_FirstUserLockBarrierConnection(conn, gate),
@@ -770,7 +778,8 @@ async def test_postgres_concurrent_last_owner_removals_serialize_and_recheck(
                         MembershipScopeType.ORGANIZATION,
                         ids["org_id"],
                         user_id,
-                        MembershipMutationKind.REMOVE,
+                        kind,
+                        role="member" if kind is MembershipMutationKind.UPDATE_ROLE else None,
                     ),
                 ),
                 anchor_ownership=AnchorOwnership.WRITER_OWNS_ANCHOR,
@@ -779,8 +788,8 @@ async def test_postgres_concurrent_last_owner_removals_serialize_and_recheck(
 
     outcomes = await asyncio.wait_for(
         asyncio.gather(
-            _remove_owner(ids["owner_id"]),
-            _remove_owner(ids["first_id"]),
+            _change_owner(ids["owner_id"], first_kind),
+            _change_owner(ids["first_id"], second_kind),
             return_exceptions=True,
         ),
         timeout=10,
@@ -941,3 +950,32 @@ async def test_postgres_org_member_removal_serializes_concurrent_team_add(
         ids["org_id"],
         ids["first_id"],
     ) == 0
+
+@pytest.mark.asyncio
+async def test_open_ownership_transfer_does_not_block_another_organization(test_db_pool) -> None:
+    """Hold every transfer lock until an unrelated organization finishes its own write."""
+    held = await _create_membership_fixture(test_db_pool, "held")
+    other = await _create_membership_fixture(test_db_pool, "independent")
+    repo = AuthnzOrgsTeamsRepo(test_db_pool)
+    async with test_db_pool.transaction() as conn:
+        await MembershipWriter(test_db_pool).transfer_organization_ownership(
+            conn=conn,
+            context=ActorMembershipWriteContext(
+                actor_user_id=held["owner_id"], required_authority=MembershipAuthority.SCOPED_MEMBERSHIP,
+            ),
+            organization_id=held["org_id"],
+            current_owner_user_id=held["owner_id"],
+            new_owner_user_id=held["first_id"],
+            anchor_ownership=AnchorOwnership.WRITER_OWNS_ANCHOR,
+            operation_time=_OPERATION_TIME,
+        )
+        removed = await asyncio.wait_for(
+            repo.remove_org_member(org_id=other["org_id"], user_id=other["first_id"], context=_BOOTSTRAP),
+            timeout=5,
+        )
+    assert removed["removed"] is True
+    assert await repo.get_org_member(other["org_id"], other["first_id"]) is None
+    assert (await repo.get_org_member(held["org_id"], held["owner_id"]))["role"] == "admin"
+    outcome = await repo.remove_org_member(org_id=held["org_id"], user_id=held["first_id"], context=_BOOTSTRAP)
+    assert outcome["error"] == "owner_required"
+    assert (await repo.get_team_member(held["team_id"], held["first_id"]))["role"] == "member"

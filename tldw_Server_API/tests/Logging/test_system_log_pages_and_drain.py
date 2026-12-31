@@ -88,13 +88,17 @@ def test_small_page_retains_only_the_page_and_preserves_stable_filtered_order(lo
     assert [row["message"] for row in tail] == [row["message"] for row in expected[-4:]]
 
 
-@pytest.mark.parametrize("copy_snapshot", [False, True])
+@pytest.mark.parametrize("copy_snapshot", [None, True], ids=["platform-default", "forced-copy"])
 def test_read_snapshot_survives_append_and_compaction_during_json_parsing(log_file, monkeypatch, copy_snapshot):
     from concurrent.futures import ThreadPoolExecutor
 
     buffer, path = log_file
     monkeypatch.setattr(buffer, "ensure_system_log_buffer", lambda: None)
-    monkeypatch.setattr(buffer, "_COPY_LOG_SNAPSHOT", copy_snapshot)
+    # Windows cannot replace a file held open by the streaming reader.
+    if copy_snapshot is None:
+        assert buffer._COPY_LOG_SNAPSHOT is (os.name == "nt")
+    else:
+        monkeypatch.setattr(buffer, "_COPY_LOG_SNAPSHOT", copy_snapshot)
     monkeypatch.setattr(buffer, "_LOG_FILE_MAX_ENTRIES", 2)
     monkeypatch.setattr(buffer, "_LOG_FILE_COMPACT_EVERY_WRITES", 1)
     path.write_text("".join(json.dumps({"message": str(i)}) + "\n" for i in range(4)), encoding="utf-8")
@@ -249,9 +253,9 @@ async def test_admin_log_request_yields_to_heartbeat_and_represents_malformed_ti
     monkeypatch.setattr(buffer.json, "loads", delayed)
     memberships = [{"org_id": 1}]
     async def read_memberships(_):
-        return memberships
+        return {row["org_id"]: "admin" for row in memberships}, {}
 
-    monkeypatch.setattr(admin_scope_service, "list_org_memberships_for_user", read_memberships)
+    monkeypatch.setattr(admin_scope_service, "active_admin_scope_roles", read_memberships)
     app = FastAPI()
     app.include_router(admin_system.router, prefix="/api/v1/admin")
     app.dependency_overrides[admin_system.get_auth_principal] = lambda: AuthPrincipal(kind="user", user_id=4, roles=["org_admin"])

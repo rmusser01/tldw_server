@@ -131,21 +131,32 @@ async def gather_analysis_with_context(
     context: PreflightExecutionContext,
 ) -> AnalysisOutput:
     """Run all private analyzers sequentially in the approved stable order."""
+    def check_active() -> None:
+        # A probe may return a partial result after the runner was cancelled.
+        task = asyncio.current_task()
+        if task is not None and task.cancelling():
+            raise asyncio.CancelledError
+        context.controls.cap_timeout(None)
+
+    async def analyze(name: str, call: Callable[[], Awaitable[dict[str, Any]]]) -> dict[str, Any]:
+        check_active()
+        return await _isolated(name, call)
+
     results: dict[str, Any] = {}
-    results["robots"] = await _isolated(
+    results["robots"] = await analyze(
         "robots",
         lambda: _check_robots_txt(target.url, context),
     )
     crawl_delay = results["robots"].get("crawl_delay")
-    results["tls"] = await _isolated(
+    results["tls"] = await analyze(
         "tls",
         lambda: _analyze_tls_fingerprint(target.url, context),
     )
-    results["js"] = await _isolated(
+    results["js"] = await analyze(
         "js",
         lambda: _analyze_js_rendering(target.url, context),
     )
-    results["behavioral"] = await _isolated(
+    results["behavioral"] = await analyze(
         "behavioral",
         lambda: _detect_honeypots(
             target.url,
@@ -153,19 +164,19 @@ async def gather_analysis_with_context(
             options.scan_depth,
         ),
     )
-    results["captcha"] = await _isolated(
+    results["captcha"] = await analyze(
         "captcha",
         lambda: _detect_captcha(target.url, context),
     )
-    results["fingerprint"] = await _isolated(
+    results["fingerprint"] = await analyze(
         "fingerprint",
         lambda: _analyze_fingerprinting(target.url, context),
     )
-    results["integrity"] = await _isolated(
+    results["integrity"] = await analyze(
         "integrity",
         lambda: _analyze_function_integrity(target.url, context),
     )
-    results["rate_limit"] = await _isolated(
+    results["rate_limit"] = await analyze(
         "rate_limit",
         lambda: _profile_rate_limits(
             target.url,
@@ -174,7 +185,7 @@ async def gather_analysis_with_context(
             options.impersonate,
         ),
     )
-    results["waf"] = await _isolated(
+    results["waf"] = await analyze(
         "waf",
         lambda: _detect_waf(
             target.url,
@@ -183,6 +194,7 @@ async def gather_analysis_with_context(
             options.external_tools_enabled,
         ),
     )
+    check_active()
     return {
         "results": results,
         "score": calculate_difficulty_score(results),

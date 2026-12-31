@@ -12,6 +12,7 @@ an operation, the worker's own thread-local checkout still goes back.
 from __future__ import annotations
 
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 
 import pytest
@@ -23,6 +24,8 @@ from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBack
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.Notes_Graph.graph_service import NoteGraphService
+from tldw_Server_API.app.services import notes_trash_purge_service
+from tldw_Server_API.app.services.notes_graph_projection_worker import run_notes_graph_projection_maintenance_once
 
 from .test_graph_endpoint import _headers, graph_app_client
 
@@ -132,3 +135,24 @@ async def test_hub_read_uses_worker_and_respects_operation_checkout(pg_db, monke
             assert pg_db.get_note_by_id(note_id)["title"] == "Unlinked"
         else:
             assert scans[0] in releases
+
+
+def _purge_trash(db) -> None:
+    """One owner's part of a Notes Trash pass."""
+    notes_trash_purge_service._purge_and_release(
+        db, owner_id="1", cutoff="2020-01-01T00:00:00Z", batch_size=10, sync_service=None
+    )
+
+
+@pytest.mark.parametrize("background_pass", [run_notes_graph_projection_maintenance_once, _purge_trash])
+def test_background_pass_returns_its_checkout_while_its_thread_lives(pg_db, background_pass) -> None:
+    """The workers' threads outlive a pass, so a kept checkout is lost to the shared pool."""
+    pg_db.add_note("Focus", "focus body")
+    pg_db.close_connection()
+    pool = pg_db.backend.get_pool()._pool
+
+    with ThreadPoolExecutor(max_workers=1) as thread:
+        thread.submit(background_pass, pg_db).result()
+        stats = pool.get_stats()
+
+    assert stats["pool_available"] == stats["pool_size"]

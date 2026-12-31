@@ -4,7 +4,7 @@ import pytest
 
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.evaluation_manager import EvaluationManager
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.prompt_executor import PromptExecutor
-from tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_runner import TestRunner
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_runner import TestRunner as StudioTestRunner
 
 pytestmark = pytest.mark.integration
 
@@ -129,7 +129,7 @@ async def test_test_runner_uses_structured_assembly_for_execution(isolated_db):
         captured["timeout_seconds"] = timeout_seconds
         return "ok"
 
-    runner = TestRunner(isolated_db)
+    runner = StudioTestRunner(isolated_db)
     runner._call_adapter = _fake_call_adapter  # type: ignore[method-assign]
 
     result = await runner.run_single_test(
