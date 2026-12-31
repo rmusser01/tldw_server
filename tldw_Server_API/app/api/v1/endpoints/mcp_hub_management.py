@@ -184,7 +184,7 @@ async def get_mcp_hub_service() -> McpHubService:
     """Resolve MCP Hub service with storage bootstrap checks."""
     pool = await get_db_pool()
     repo = McpHubRepo(pool)
-    await repo.ensure_tables()
+    await repo.ensure_ready()
     cfg = config
     inventory_service = McpHubExternalLegacyInventoryService(
         config_path=str(
@@ -199,7 +199,7 @@ async def get_mcp_hub_governance_pack_service() -> McpHubGovernancePackService:
     """Resolve governance-pack service with MCP Hub storage bootstrap checks."""
     pool = await get_db_pool()
     repo = McpHubRepo(pool)
-    await repo.ensure_tables()
+    await repo.ensure_ready()
     return McpHubGovernancePackService(repo=repo)
 
 
@@ -207,7 +207,7 @@ async def get_mcp_hub_governance_pack_trust_service() -> McpHubGovernancePackTru
     """Resolve governance-pack trust service with MCP Hub storage bootstrap checks."""
     pool = await get_db_pool()
     repo = McpHubRepo(pool)
-    await repo.ensure_tables()
+    await repo.ensure_ready()
     return McpHubGovernancePackTrustService(repo=repo)
 
 
@@ -215,7 +215,7 @@ async def get_mcp_hub_governance_pack_distribution_service() -> McpHubGovernance
     """Resolve governance-pack distribution service with MCP Hub storage bootstrap checks."""
     pool = await get_db_pool()
     repo = McpHubRepo(pool)
-    await repo.ensure_tables()
+    await repo.ensure_ready()
     trust_service = McpHubGovernancePackTrustService(repo=repo)
     return McpHubGovernancePackDistributionService(trust_service=trust_service, repo=repo)
 
@@ -224,7 +224,7 @@ async def get_mcp_hub_capability_adapter_service() -> McpHubCapabilityAdapterSer
     """Resolve capability-adapter service with storage bootstrap checks."""
     pool = await get_db_pool()
     repo = McpHubRepo(pool)
-    await repo.ensure_tables()
+    await repo.ensure_ready()
     return McpHubCapabilityAdapterService(
         repo=repo,
         tool_registry=McpHubToolRegistryService(),
@@ -270,7 +270,7 @@ async def get_mcp_credential_broker_service() -> McpCredentialBrokerService:
     """Resolve the MCP credential broker service backed by the current MCP Hub repo."""
     pool = await get_db_pool()
     repo = McpHubRepo(pool)
-    await repo.ensure_tables()
+    await repo.ensure_ready()
     return McpCredentialBrokerService(repo=repo)
 
 
@@ -2879,14 +2879,10 @@ async def list_shared_workspaces(
             )
         )
     rows = _dedupe_rows(rows)
-    rows_with_readiness: list[dict[str, Any]] = []
-    for row in rows:
-        enriched = dict(row)
-        enriched["readiness_summary"] = await svc.get_shared_workspace_readiness_summary(
-            shared_workspace_id=int(row.get("id") or 0)
-        )
-        rows_with_readiness.append(enriched)
-    return [_shared_workspace_row_to_response(row) for row in rows_with_readiness]
+    summaries = await svc.get_shared_workspace_readiness_summaries(
+        rows, includes_global=any(scope in (None, "global") for scope, _ in filters)
+    )
+    return [_shared_workspace_row_to_response({**row, "readiness_summary": summaries[int(row["id"])]}) for row in rows]
 
 
 @router.get("/audit/findings", response_model=GovernanceAuditFindingListResponse)

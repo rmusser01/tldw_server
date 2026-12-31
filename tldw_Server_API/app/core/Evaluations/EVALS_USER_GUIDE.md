@@ -120,8 +120,9 @@ Otherwise, `total_available` is the exact row count.
 ### Advanced Options
 
 ```bash
-# Resume from previous run
-tldw-evals benchmark run mmlu_pro --resume-from partial_results.json
+# Save each completed batch of ten samples, then resume an interrupted run
+tldw-evals benchmark run mmlu_pro --save-progress --output partial_results.json
+tldw-evals benchmark run mmlu_pro --resume-from partial_results.json --save-progress --output partial_results.json
 
 # Run with parallel processing
 tldw-evals benchmark run simple_bench --parallel 8
@@ -129,6 +130,14 @@ tldw-evals benchmark run simple_bench --parallel 8
 # Validate benchmark before running
 tldw-evals benchmark validate mmlu_pro --samples 5
 ```
+
+### Resuming a benchmark
+
+Resuming retries samples with a null score, including failed provider calls and unparseable judge replies. It keeps all valid scores from 0 to 1, including zero.
+
+Use the same benchmark, provider, evaluator settings and selected samples. The CLI records the source `id` or `question_id` with each result, plus fingerprints of the sample and run. Identified samples can change order. Numeric and text IDs are distinct. Rows without an ID use their original position only when the selected data and contents still match. Each successful write replaces the previous file atomically.
+
+The CLI rejects mismatched or unreadable progress before evaluating any samples. Older nonempty files lack enough information to verify a match, even when the benchmark name agrees. Keep those results and start a new run without `--resume-from`, using a different `--output` file. A matching empty checkpoint can safely start from the beginning. Specialized benchmark recipes do not support resuming.
 
 ### Using Different APIs
 
@@ -258,6 +267,16 @@ Top token probability: 0.452 # Confidence
 Concentration: medium        # How focused the distribution is
 ```
 
+If a provider returns text without token probabilities, the result keeps the
+generated text and reports `analysis.status` as `unavailable`. A measured
+distribution has status `available`, even when its entropy is zero.
+
+`WordBenchRunner.compare_distributions` counts all requests in `total_prompts`
+and separates `measured_prompts`, `unavailable_prompts` and `failed_prompts`.
+Only measured distributions contribute to averages, concentration counts and
+certainty rankings. Without any measurements, the averages and the most and
+least certain prompts are `null` in JSON.
+
 ### WordBench Use Cases
 
 - **Bias Detection**: Analyze token preferences in different contexts
@@ -284,14 +303,20 @@ scores 0.0, a 10 scores 1.0, and intermediate ratings use `(rating - 1) / 9`.
 A JSON score, a labelled score such as `Score: 8/10`, and a bare rating use the
 same scale. For compatibility, an unqualified score from 0 up to (but excluding)
 1 is accepted as already normalized. An explicit denominator must match the
-requested scale. The enhanced CLI asks for a unit score from 0 to 1.
+requested scale.
+
+The enhanced CLI sends the question and choices to the target model and scores
+its answer locally against the reference for multiple-choice tasks. For judged
+tasks such as SimpleQA, it uses the registered grading rubric and the same
+rating scale as the HTTP endpoints. Both paths report scores from 0 to 1.
 
 A valid zero counts toward the benchmark average. If the model or judge call
 fails or the judge provides no readable rating, the HTTP endpoints count the
 item as `unscored` and exclude it from averages. A malformed custom-metric
 reply carries the error code `invalid_judge_score`. Enhanced CLI reports save
 the same code for an invalid rating and `judge_call_failed` for a provider
-failure. Each increases the CLI's `errors` count and has a null score.
+failure. A row missing required benchmark fields gets `invalid_sample` before
+any model call. Each error increases the CLI's `errors` count and has a null score.
 
 ### Results File Structure
 
@@ -479,7 +504,7 @@ ls -la data/my_questions.json
 tldw-evals benchmark run benchmark --parallel 1 --limit 50
 
 # Process in chunks
-tldw-evals benchmark run benchmark --limit 100 --save-progress
+tldw-evals benchmark run benchmark --limit 100 --save-progress --output partial_results.json
 ```
 
 ### Getting Help

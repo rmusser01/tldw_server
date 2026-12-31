@@ -30,16 +30,34 @@ from ..streams import get_hub
 from .resource_limits import collect_runner_artifacts, log_limit_counters
 
 # ---------------------------------------------------------------------------
-# Env vars stripped from child processes for security
+# Host inheritance and explicit run settings have separate policies.
 # ---------------------------------------------------------------------------
 
-_SENSITIVE_ENV_VARS = frozenset({
+_HOST_ENV_KEYS = (
+    "PATH",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "LANG",
+    "LC_ALL",
+    "LC_COLLATE",
+    "LC_CTYPE",
+    "LC_MESSAGES",
+    "LC_MONETARY",
+    "LC_NUMERIC",
+    "LC_TIME",
+    "TZ",
+)
+
+_PROTECTED_RUN_ENV_KEYS = frozenset({
     "HOME",
     "SSH_AUTH_SOCK",
     "SSH_AGENT_PID",
     "AWS_ACCESS_KEY_ID",
     "AWS_SECRET_ACCESS_KEY",
     "AWS_SESSION_TOKEN",
+    "JWT_SECRET_KEY",
+    "COHERE_API_KEY",
     "ANTHROPIC_API_KEY",
     "OPENAI_API_KEY",
     "GITHUB_TOKEN",
@@ -212,12 +230,13 @@ class WorktreeRunner:
 
     @staticmethod
     def _safe_env(extra_env: dict[str, str] | None = None) -> dict[str, str]:
-        """Build a sanitised environment dict for child processes."""
-        env = {k: v for k, v in os.environ.items() if k not in _SENSITIVE_ENV_VARS}
-        if extra_env:
-            env.update(
-                {k: v for k, v in extra_env.items() if k not in _SENSITIVE_ENV_VARS}
-            )
+        """Inherit platform settings only, then apply explicit run values."""
+        env = {key: os.environ[key] for key in _HOST_ENV_KEYS if key in os.environ}
+        if not env.get("PATH"):
+            env["PATH"] = os.defpath
+        for key, value in (extra_env or {}).items():
+            if key.upper() not in _PROTECTED_RUN_ENV_KEYS:
+                env[key] = value
         return env
 
     # ---- worktree lifecycle -------------------------------------------------

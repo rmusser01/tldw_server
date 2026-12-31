@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+import * as speech from "../settings/tts-backend-preferences"
 import { TldwAuthService } from "../tldw/TldwAuth"
 
 const mocks = vi.hoisted(() => ({
@@ -187,7 +188,20 @@ describe("TldwAuthService logout", () => {
     vi.restoreAllMocks()
   })
 
-  it("reports unconfirmed remote revocation after completing local sign-out", async () => {
+  it.each([
+    {
+      owner: "verified",
+      scope: [0, "opaque-owner", "auth-revision"] as const,
+      expected: "unconfirmed"
+    },
+    {
+      owner: "unverified",
+      scope: [0, null, null] as const,
+      expected: { speechPreferencesCleared: false, remoteLogoutConfirmed: false }
+    }
+  ])("reports unconfirmed remote revocation after local sign-out for a $owner owner", async ({ scope, expected }) => {
+    vi.spyOn(speech, "captureTtsPreferenceScope").mockResolvedValueOnce(scope)
+    const clearPreferences = vi.spyOn(speech, "removeCurrentTtsBackendPreferences").mockResolvedValueOnce(undefined)
     mocks.bgRequest.mockRejectedValue(
       new TypeError("Failed to fetch (POST /api/v1/auth/logout)"),
     );
@@ -203,7 +217,7 @@ describe("TldwAuthService logout", () => {
     const onBoundary = () => boundaries.push(tokensCleared);
     window.addEventListener("tldw:auth-principal-changed", onBoundary);
     try {
-      await expect(new TldwAuthService().logout()).resolves.toBe("unconfirmed");
+      await expect(new TldwAuthService().logout()).resolves.toStrictEqual(expected)
     } finally {
       window.removeEventListener("tldw:auth-principal-changed", onBoundary);
     }
@@ -216,6 +230,8 @@ describe("TldwAuthService logout", () => {
       accessToken: undefined,
       refreshToken: undefined,
     });
+    expect(clearPreferences).toHaveBeenCalledExactlyOnceWith(scope)
+    expect(clearPreferences.mock.invocationCallOrder[0]).toBeLessThan(mocks.updateConfig.mock.invocationCallOrder[0])
     expect(boundaries).toEqual([true]);
     expect(consoleError).not.toHaveBeenCalled();
   });
