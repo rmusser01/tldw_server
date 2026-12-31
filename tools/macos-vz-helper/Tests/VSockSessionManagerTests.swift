@@ -4,10 +4,15 @@ import Testing
 
 final class InMemoryVSockChannel: VSockChanneling {
     private var handler: ((Result<Data, Error>) -> Void)?
+    private(set) var frameLimit: (() -> Int)?
     private(set) var writes: [[String: Any]] = []
     var onWrite: (([String: Any]) -> Void)?
 
-    func startReading(_ handler: @escaping (Result<Data, Error>) -> Void) {
+    func startReading(
+        limit: @escaping () -> Int,
+        _ handler: @escaping (Result<Data, Error>) -> Void
+    ) {
+        self.frameLimit = limit
         self.handler = handler
     }
 
@@ -217,7 +222,8 @@ final class InMemoryVSockChannel: VSockChanneling {
     }
 }
 
-@Test func vsockBridgeExecUsesBoundSessionTransport() throws {
+@Test(arguments: [true, false], [nil, 8192] as [Int?])
+func vsockBridgeExecUsesBoundSessionTransport(supportsCap: Bool, requested: Int?) throws {
     let manager = VSockSessionManager()
     _ = manager.prepareSession(
         vmID: "vm-exec",
@@ -230,6 +236,8 @@ final class InMemoryVSockChannel: VSockChanneling {
         guard payload["type"] as? String == "exec" else {
             return
         }
+        let expected = FrameBudget.execReply(supportsCap ? requested : nil)
+        #expect(channel.frameLimit?() == expected)
         let requestID = payload["request_id"] as? String ?? ""
         channel.push(
             json: #"{"protocol_version":"1","request_id":"\#(requestID)","exit_code":0,"stdout":"ok\n","stderr":""}"#
@@ -237,8 +245,10 @@ final class InMemoryVSockChannel: VSockChanneling {
     }
 
     #expect(manager.accept(channel: channel, for: "vm-exec") == true)
+    #expect(channel.frameLimit?() == FrameBudget.control)
+    let capabilities = supportsCap ? #"["output_cap_v1"]"# : "[]"
     channel.push(
-        json: #"{"protocol_version":"1","request_id":"req-handshake","type":"handshake","vm_id":"vm-exec","connection_token":"token-exec"}"#
+        json: #"{"protocol_version":"1","request_id":"req-handshake","type":"handshake","vm_id":"vm-exec","connection_token":"token-exec","capabilities":\#(capabilities)}"#
     )
     channel.push(
         json: #"{"protocol_version":"1","request_id":"req-ready","type":"ready"}"#
@@ -252,9 +262,11 @@ final class InMemoryVSockChannel: VSockChanneling {
         argv: ["/bin/echo", "ok"],
         cwd: "/workspace",
         env: ["FOO": "1"],
-        timeoutSeconds: 1
+        timeoutSeconds: 1,
+        maxOutputBytes: requested
     )
 
+    #expect(channel.frameLimit?() == FrameBudget.control)
     #expect(result.exitCode == 0)
     #expect(result.stdout == "ok\n")
     #expect(channel.writes.count == 3)
@@ -384,4 +396,92 @@ final class InMemoryVSockChannel: VSockChanneling {
 
     #expect(result.exitCode == 0)
     #expect(result.stdout == "ok\n")
+}
+
+@Test func vsockSessionGatesControlAndActiveExecBudgetsAfterTimeout() throws {
+    let manager = VSockSessionManager()
+    _ = manager.prepareSession(
+        vmID: "vm-budget-gate",
+        connectionToken: "token-budget-gate",
+        port: 1024,
+        workspaceRoot: "/workspace"
+    )
+    let firstChannel = InMemoryVSockChannel()
+
+    #expect(manager.accept(channel: firstChannel, for: "vm-budget-gate") == true)
+    firstChannel.push(
+        json: #"{"protocol_version":"1","request_id":"req-handshake-1","type":"handshake","vm_id":"vm-budget-gate","connection_token":"token-budget-gate","capabilities":["output_cap_v1"]}"#
+    )
+    firstChannel.push(
+        json: #"{"protocol_version":"1","request_id":"req-ready-1","type":"ready"}"#
+    )
+
+    let bridge = VSockBridge(transport: manager)
+    try bridge.waitUntilReady(vmID: "vm-budget-gate", timeoutSeconds: 0.1)
+
+    // Trigger an unbounded exec timeout so abandonedReplyLimits holds FrameBudget.execReply(nil).
+    #expect(throws: VSockSessionError.self) {
+        _ = try bridge.exec(
+            vmID: "vm-budget-gate",
+            argv: ["/bin/sh", "-c", "sleep 2"],
+            cwd: "/workspace",
+            env: [:],
+            timeoutSeconds: 0.01
+        )
+    }
+
+    // Reconnecting must reset incomingLimit to FrameBudget.control until ready is re-established.
+    let secondChannel = InMemoryVSockChannel()
+    #expect(manager.accept(channel: secondChannel, for: "vm-budget-gate") == true)
+    #expect(secondChannel.frameLimit?() == FrameBudget.control)
+
+    secondChannel.push(
+        json: #"{"protocol_version":"1","request_id":"req-handshake-2","type":"handshake","vm_id":"vm-budget-gate","connection_token":"token-budget-gate","capabilities":["output_cap_v1"]}"#
+    )
+    #expect(secondChannel.frameLimit?() == FrameBudget.control)
+    secondChannel.push(
+        json: #"{"protocol_version":"1","request_id":"req-ready-2","type":"ready"}"#
+    )
+    try bridge.waitUntilReady(vmID: "vm-budget-gate", timeoutSeconds: 0.1)
+    #expect(secondChannel.frameLimit?() == FrameBudget.execReply(nil))
+
+    // Even when ready with an elevated abandoned budget, a smaller active exec rejects an oversized reply.
+    secondChannel.onWrite = { payload in
+        guard payload["type"] as? String == "exec" else { return }
+        let requestID = payload["request_id"] as? String ?? ""
+        let oversized = String(repeating: "a", count: FrameBudget.execReply(16) + 1)
+        secondChannel.push(
+            json: #"{"protocol_version":"1","request_id":"\#(requestID)","exit_code":0,"stdout":"\#(oversized)","stderr":""}"#
+        )
+    }
+    #expect(throws: Error.self) {
+        _ = try bridge.exec(
+            vmID: "vm-budget-gate",
+            argv: ["/bin/echo", "small"],
+            cwd: "/workspace",
+            env: [:],
+            timeoutSeconds: 0.2,
+            maxOutputBytes: 16
+        )
+    }
+
+    // Re-attach and verify oversized control messages (> FrameBudget.control) fail even when abandoned budget is active.
+    let thirdChannel = InMemoryVSockChannel()
+    #expect(manager.accept(channel: thirdChannel, for: "vm-budget-gate") == true)
+    #expect(thirdChannel.frameLimit?() == FrameBudget.control)
+    thirdChannel.push(
+        json: #"{"protocol_version":"1","request_id":"req-handshake-3","type":"handshake","vm_id":"vm-budget-gate","connection_token":"token-budget-gate","capabilities":["output_cap_v1"]}"#
+    )
+    thirdChannel.push(
+        json: #"{"protocol_version":"1","request_id":"req-ready-3","type":"ready"}"#
+    )
+    try bridge.waitUntilReady(vmID: "vm-budget-gate", timeoutSeconds: 0.1)
+
+    let hugePadding = String(repeating: "x", count: FrameBudget.control)
+    thirdChannel.push(
+        json: #"{"protocol_version":"1","request_id":"req-hb","type":"heartbeat","vm_id":"vm-budget-gate","pad":"\#(hugePadding)"}"#
+    )
+    #expect(throws: Error.self) {
+        try bridge.waitUntilReady(vmID: "vm-budget-gate", timeoutSeconds: 0.05)
+    }
 }
