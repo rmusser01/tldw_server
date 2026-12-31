@@ -280,24 +280,39 @@ def apply_overrides_to_text(
     # Keep boundaries and language checks relative to the source. Stable sorting
     # gives longer terms priority even when they start later than a shorter one.
     claimed = bytearray(len(text))
+    remaining = len(text)
+    seen_unbounded: set[tuple[str, ...]] = set()
+    seen_bounded: set[tuple[str, ...]] = set()
     spans: list[tuple[int, int, str]] = []
     for ent in sorted(entries, key=lambda entry: len(entry.term), reverse=True):
+        if remaining == 0:
+            break
         if not ent.term or (ent.lang and lang_prefix and not ent.lang.lower().startswith(lang_prefix)):
             continue
+        term_key = tuple(ch.lower() for ch in ent.term)
+        if term_key in seen_unbounded or (ent.boundary and term_key in seen_bounded):
+            continue
+        if ent.boundary:
+            seen_bounded.add(term_key)
+        else:
+            seen_unbounded.add(term_key)
         term = re.escape(ent.term)
         pattern = re.compile(rf"\b{term}\b" if ent.boundary else term, flags=re.IGNORECASE)
-        pos = 0
-        while match := pattern.search(text, pos):
+        pos = claimed.find(0)
+        while pos >= 0 and (match := pattern.search(text, pos)):
             start, end = match.span()
             conflict = claimed.rfind(1, start, end)
             if conflict >= 0:
                 # A shifted occurrence may still fit before this candidate ends.
                 # For example, after claiming 'bba' in 'bbaaa', match the last 'aa'.
-                pos = conflict + 1
+                pos = claimed.find(0, conflict + 1)
                 continue
             claimed[start:end] = b"\x01" * (end - start)
+            remaining -= end - start
             spans.append((start, end, ent.phonemes))
-            pos = end
+            if remaining == 0:
+                break
+            pos = claimed.find(0, end)
 
     if not spans:
         return text
