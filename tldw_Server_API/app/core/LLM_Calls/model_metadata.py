@@ -323,6 +323,7 @@ MODEL_METADATA: dict[str, dict[str, dict[str, Any]]] = {
                 "audio_output": False,
                 "tool_use": True,
                 "json_mode": False,
+                "supports_json_schema": True,
                 "function_calling": True,
                 "streaming": True,
                 "thinking": True,
@@ -341,6 +342,7 @@ MODEL_METADATA: dict[str, dict[str, dict[str, Any]]] = {
                 "audio_output": False,
                 "tool_use": True,
                 "json_mode": False,
+                "supports_json_schema": True,
                 "function_calling": True,
                 "streaming": True,
                 "thinking": False,
@@ -790,6 +792,7 @@ MODEL_METADATA: dict[str, dict[str, dict[str, Any]]] = {
                 "audio_output": False,
                 "tool_use": True,
                 "json_mode": False,
+                "supports_json_schema": True,
                 "function_calling": True,
                 "streaming": True,
                 "thinking": False,
@@ -936,6 +939,9 @@ _OPENAI_SCHEMA_MODELS = frozenset(
         "gpt-5",
         "gpt-5-mini",
         "gpt-5-nano",
+        "gpt-5-chat-latest",
+        "gpt-5.1",
+        "gpt-5.2",
     }
 )
 

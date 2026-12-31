@@ -77,10 +77,15 @@ def _truncate_content_by_tokens(
         # A token boundary can bisect a Unicode code point. Drop its incomplete bytes.
         prefix: str = encoding.decode(tokens[:limit], errors="ignore").rstrip()
         candidate = prefix + suffix
-        # Joining the suffix can change token boundaries. Check once, without
-        # searching over and re-encoding increasingly large prefixes.
+        # Joining the suffix can change token boundaries. Trim once if needed, or
+        # fall back to decoding raw tokens[:max_tokens] without exceeding max_tokens.
         if len(encoding.encode(candidate, disallowed_special=())) <= max_tokens:
             return candidate
+        if suffix and limit > 0:
+            trimmed = encoding.decode(tokens[: limit - 1], errors="ignore").rstrip() + suffix
+            if len(encoding.encode(trimmed, disallowed_special=())) <= max_tokens:
+                return trimmed
+        return encoding.decode(tokens[:max_tokens], errors="ignore").rstrip()
     except (ImportError, KeyError, OSError, RuntimeError, ValueError):
         logger.debug("Web evidence tokenizer unavailable, using UTF-8 byte limit")
 

@@ -286,7 +286,7 @@ class AnthropicAdapter(ChatProvider):
             content = msg.get("content")
             parts: list[dict[str, Any]] = []
             has_thinking_parts = False
-            if isinstance(content, str):
+            if isinstance(content, str) and content:
                 parts.append({"type": "text", "text": content})
             elif isinstance(content, list):
                 for p in content:
@@ -322,11 +322,11 @@ class AnthropicAdapter(ChatProvider):
                             thinking_prefix.append({"type": "redacted_thinking", "data": detail["data"]})
                         elif dtype in {"thinking", "reasoning"}:
                             t_text = detail.get("thinking") if isinstance(detail.get("thinking"), str) else detail.get("text")
-                            if isinstance(t_text, str):
-                                t_block = {"type": "thinking", "thinking": t_text}
-                                if isinstance(detail.get("signature"), str) and detail["signature"]:
-                                    t_block["signature"] = detail["signature"]
-                                thinking_prefix.append(t_block)
+                            sig = detail.get("signature")
+                            if isinstance(t_text, str) and isinstance(sig, str) and sig:
+                                thinking_prefix.append(
+                                    {"type": "thinking", "thinking": t_text, "signature": sig}
+                                )
                     if thinking_prefix:
                         parts = thinking_prefix + parts
                 tool_calls = msg.get("tool_calls")

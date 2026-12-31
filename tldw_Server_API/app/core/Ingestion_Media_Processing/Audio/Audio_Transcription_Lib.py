@@ -2418,17 +2418,9 @@ def transcribe_with_qwen2audio(
 
 def _resolve_qwen2audio_max_new_tokens(explicit: int | None = None) -> int:
     """Resolve Qwen2Audio max_new_tokens from explicit arg, env, or sensible default."""
-    if isinstance(explicit, int) and not isinstance(explicit, bool) and explicit > 0:
-        return explicit
-    raw_env = os.getenv("QWEN2AUDIO_MAX_NEW_TOKENS")
-    if raw_env:
-        try:
-            parsed = int(raw_env.strip())
-            if parsed > 0:
-                return parsed
-        except ValueError:
-            pass
-    return 1024
+    from tldw_Server_API.app.core.config_sections.stt import get_qwen2audio_max_new_tokens
+
+    return get_qwen2audio_max_new_tokens(explicit)
 
 
 def _transcribe_with_qwen2audio_components(

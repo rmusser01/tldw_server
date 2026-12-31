@@ -30,6 +30,21 @@ class ExternalProviderConfig:
     prompt: str | None = field(default=None, repr=False)
 
 
+def get_qwen2audio_max_new_tokens(explicit: int | None = None) -> int:
+    """Resolve Qwen2Audio max_new_tokens from explicit arg, env var, or default."""
+    if isinstance(explicit, int) and not isinstance(explicit, bool) and explicit > 0:
+        return explicit
+    raw_env = resolve(("QWEN2AUDIO_MAX_NEW_TOKENS",), default="1024").value
+    if raw_env:
+        try:
+            parsed = int(str(raw_env).strip())
+            if parsed > 0:
+                return parsed
+        except ValueError:
+            pass
+    return 1024
+
+
 def load_external_stt_config(
     config_parser: ConfigParserLike,
     provider_name: str,

@@ -210,14 +210,19 @@ def test_openai_adapter_preserves_caller_reasoning_effort(monkeypatch):
         ("openai", "o3"),
         ("openai", "o4-mini"),
         ("openai", "gpt-5"),
+        ("openai", "gpt-5.1"),
+        ("openai", "gpt-5.2"),
         ("vllm", "Qwen/Qwen2.5-7B-Instruct"),
         ("llama.cpp", "local-gguf"),
         ("custom-openai-api", "custom-model"),
         ("qwen", "qwen3.7-plus"),
         ("groq", "openai/gpt-oss-120b"),
         ("google", "gemini-3.5-flash-lite"),
+        ("google", "gemini-2.5-pro"),
+        ("google", "gemini-2.5-flash"),
         ("openrouter", "google/gemini-3.1-flash-lite"),
         ("mistral", "mistral-small-2603"),
+        ("mistral", "mistral-large-latest"),
     ],
 )
 def test_structured_response_mode_preserves_json_schema_without_mocks(provider: str, model: str):
@@ -506,6 +511,45 @@ def test_anthropic_adapter_replays_thinking_strips_sampling_and_raises_max_token
     assert assistant_blocks[0] == {"type": "thinking", "thinking": "Thought 1", "signature": "sig_1"}
     assert assistant_blocks[1] == {"type": "redacted_thinking", "data": "blob_1"}
     assert assistant_blocks[2] == {"type": "text", "text": "A1"}
+
+    # Empty assistant text alongside thinking+tool_calls must not emit an empty text block,
+    # and unsigned thinking blocks in reasoning_details must be skipped.
+    tool_thinking_payload = adapter._build_payload(
+        {
+            "model": "claude-sonnet-4-6",
+            "messages": [
+                {"role": "user", "content": "Run tool"},
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "reasoning_details": [
+                        {"type": "thinking", "text": "Unsigned thought"},
+                        {"type": "thinking", "text": "Signed thought", "signature": "sig_2"},
+                    ],
+                    "tool_calls": [
+                        {"id": "call_1", "type": "function", "function": {"name": "search", "arguments": "{}"}}
+                    ],
+                },
+            ],
+            "thinking": {"type": "enabled", "budget_tokens": 2048},
+        }
+    )
+    tool_blocks = tool_thinking_payload["messages"][1]["content"]
+    assert [b["type"] for b in tool_blocks] == ["thinking", "tool_use"]
+    assert tool_blocks[0] == {"type": "thinking", "thinking": "Signed thought", "signature": "sig_2"}
+
+
+def test_reasoning_details_bounds_rejects_large_keys_and_excessive_key_counts():
+    from pydantic import ValidationError
+    from tldw_Server_API.app.core.Chat.chat_request_schemas import ChatCompletionAssistantMessageParam
+
+    with pytest.raises(ValidationError):
+        ChatCompletionAssistantMessageParam(role="assistant", reasoning_details=[{"k" * 40_000: 1}])
+    with pytest.raises(ValidationError):
+        ChatCompletionAssistantMessageParam(
+            role="assistant",
+            reasoning_details=[{f"k{i}": 1 for i in range(40)}],
+        )
 
 
 # ---------------------------------------------------------------------------

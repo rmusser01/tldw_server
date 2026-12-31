@@ -556,7 +556,14 @@ class ChatCompletionAssistantMessageParam(BaseMessage):
             )
         total_chars = 0
         for entry in v:
+            if len(entry) > 32:
+                raise ValueError("reasoning_details entry exceeds maximum key count (32)")
             for field_name, field_value in entry.items():
+                key_len = len(str(field_name))
+                if key_len > _MAX_REASONING_DETAIL_FIELD_CHARS:
+                    raise ValueError(
+                        f"reasoning_details key exceeds maximum length ({_MAX_REASONING_DETAIL_FIELD_CHARS} chars)"
+                    )
                 if isinstance(field_value, str):
                     field_len = len(field_value)
                     if field_len > _MAX_REASONING_DETAIL_FIELD_CHARS:
@@ -564,7 +571,6 @@ class ChatCompletionAssistantMessageParam(BaseMessage):
                             f"reasoning_details field '{field_name}' exceeds maximum length "
                             f"({_MAX_REASONING_DETAIL_FIELD_CHARS} chars)"
                         )
-                    total_chars += field_len
                 elif isinstance(field_value, (dict, list)):
                     serialized_len = len(json.dumps(field_value, default=str))
                     if serialized_len > _MAX_REASONING_DETAIL_FIELD_CHARS:
@@ -572,7 +578,7 @@ class ChatCompletionAssistantMessageParam(BaseMessage):
                             f"reasoning_details field '{field_name}' exceeds maximum serialized length "
                             f"({_MAX_REASONING_DETAIL_FIELD_CHARS} chars)"
                         )
-                    total_chars += serialized_len
+            total_chars += len(json.dumps(entry, default=str))
             if total_chars > _MAX_REASONING_DETAIL_TOTAL_CHARS:
                 raise ValueError(
                     f"reasoning_details exceeds maximum total size ({_MAX_REASONING_DETAIL_TOTAL_CHARS} chars)"
