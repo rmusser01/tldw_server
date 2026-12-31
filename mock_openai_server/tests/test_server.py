@@ -10,7 +10,7 @@ from typing import Dict, Any
 from pathlib import Path
 
 from fastapi.testclient import TestClient
-from httpx import AsyncClient
+from httpx import ASGITransport, AsyncClient
 
 # Skip entire suite unless explicitly enabled
 _RUN_MOCK_OPENAI = os.getenv("RUN_MOCK_OPENAI", "").lower() in ("1", "true", "yes")
@@ -32,7 +32,7 @@ def client():
 @pytest.fixture
 async def async_client():
     """Create an async test client."""
-    async with AsyncClient(base_url="http://test") as ac:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         yield ac
 
 
@@ -321,6 +321,18 @@ class TestResponseManager:
         manager.set_template_var("custom", "value")
         vars = manager.get_template_vars()
         assert vars["custom"] == "value"
+
+    def test_model_fallback_is_per_request(self, tmp_path: Path) -> None:
+        """Template defaults must not leak a previous request's model."""
+        manager = ResponseManager(tmp_path)
+        template = manager.get_default_chat_response()
+        template.pop("model")
+        (tmp_path / "chat.json").write_text(json.dumps(template), encoding="utf-8")
+
+        for model in ("first", "second"):
+            response = manager.generate_chat_response({"model": model}, "chat.json")
+            assert response.model == model
+        assert "model" not in manager.load_response_file("chat.json")
 
     def test_default_responses(self):
         """Test default response generation."""
