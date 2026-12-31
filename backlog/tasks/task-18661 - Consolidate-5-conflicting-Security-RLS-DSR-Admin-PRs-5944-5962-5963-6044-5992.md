@@ -29,6 +29,7 @@ Consolidate five conflicting, armed Security/RLS/DSR/Admin PRs onto origin/dev i
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Merged 5 conflicting Security/RLS/DSR/Admin PRs (#5944, #5962, #5963, #6044, #5992) onto origin/dev (8bbebe7491a). Fixed schema_bootstrap.py auto-merge indentation seam, regenerated openapi.fingerprint.json (paths=2399, schemas=3640, paths.d.ts OK), and aligned execute_dsr_export + DSR tests with origin/dev's guarded checkpoint update_request_status API (expected_request_type='export'). Verified ruff (39 files, 0 findings), mypy (23 files, 0 new findings), static_lint_suite (117/117), Bandit (0 med/high), backlog format (4/4), and targeted pytest suites (DSR 58 passed / 1 PG-skipped; RLS/Admin/Jobs/Webhooks/ChaCha/Startup suites all pass except pre-existing origin/dev 35-table RLS baseline tracked in PR #5940).
 Resolved all 4 pre-push review findings (2 Critical, 2 Important): (1) aligned pg_rls_policies.py for flashcard_keywords, suggestion_snapshots, suggestion_generation_links with private_owner_rls.py (policy name private_owner, alias p, DROP legacy *_tenant_isolation; verified normalized expression equality via ChaChaContext.normalize_postgres_catalog_expression); (2) scoped update_request_status monotonic receipt check saved.items() <= completed.items() to expected_request_type=='erasure' so failed DSR exports retry cleanly after count changes or category failures; (3) hardened export_workspace_chat_startup_chats with ?mode=ro, BEGIN, _check_receipt_owners, and NOT EXISTS foreign receipt exclusion; (4) enforced require_existing=True fail-closed guard on _EXPORT_HANDLERS['study_data'] and _ERASURE_HANDLERS['study_data']. Added regression tests in test_dsr_study_tables.py and test_workspace_chat_startup_privacy.py. Re-verified ruff (40 files, 0 findings), mypy (23 files, 0 new findings), static_lint_suite (117/117), and targeted pytest suites.
+Code review follow-up: replaced admin_data_ops endpoint monkeypatches in test_data_subject_requests_api.py with UnifiedAuditService.log_event (admin_data_ops.py now 18<=18), wrapped retention_guard checkouts in Sync/v2/service.py:_apply_retention_blob_gc and require_ready in notes_deletion_home.py inside sync_owner_rls_scope, failed closed for non-owner legacy policy in study_pack_jobs.py, made ensure_sync_notes_purge_rls check installed pg_class/pg_policy state before running DDL (safe for non-owner runtime roles) with regression tests in test_sync_notes_purge_rls_postgres.py, synced Docs/Published mirrors for ADR-351/README/postgres-rls-startup-verification.md, cleared TQT mock_density in test_dsr_study_tables.py, and cleaned test ruff/nosec hygiene. Verified: 82 passed, guard=0, ruff=39/0, TQT=None, admin_data_ops monkeypatch=18<=18.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
@@ -39,10 +40,10 @@ Consolidated 5 conflicting, armed Security/RLS/DSR/Admin PRs (#5944, #5962, #596
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->

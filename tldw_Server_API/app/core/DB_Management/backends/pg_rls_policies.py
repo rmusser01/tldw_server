@@ -1681,10 +1681,40 @@ def build_sync_notes_purge_rls_sql() -> list[str]:
     return statements
 
 
+def _sync_notes_purge_rls_installed(
+    backend: DatabaseBackend,
+    *,
+    connection: object | None = None,
+) -> bool:
+    """Return True when all 9 Sync Notes purge tables already have forced owner RLS installed."""
+    placeholders = ", ".join(["%s"] * len(SYNC_NOTES_PURGE_RLS_TABLES))
+    query = (
+        "SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity, "  # nosec B608 -- placeholders only
+        "       EXISTS("
+        "         SELECT 1 FROM pg_policy p "
+        "          WHERE p.polrelid = c.oid AND p.polname = 'sync_notes_purge_owner'"
+        "       ) AS has_policy "
+        "  FROM pg_class c "
+        "  JOIN pg_namespace n ON n.oid = c.relnamespace "
+        f" WHERE n.nspname = current_schema() AND c.relkind = 'r' AND c.relname IN ({placeholders})"
+    )
+    rows = backend.execute(query, SYNC_NOTES_PURGE_RLS_TABLES, connection=connection).rows or []
+    by_name = {row["relname"]: row for row in rows if isinstance(row, dict) and "relname" in row}
+    return all(
+        (row := by_name.get(table)) is not None
+        and bool(row.get("relrowsecurity"))
+        and bool(row.get("relforcerowsecurity"))
+        and bool(row.get("has_policy"))
+        for table in SYNC_NOTES_PURGE_RLS_TABLES
+    )
+
+
 def ensure_sync_notes_purge_rls(backend: DatabaseBackend, *, connection: object | None = None) -> bool:
     """Install forced owner RLS policies for Sync Notes deletion/purge tables on PostgreSQL."""
     if not hasattr(backend, "backend_type") or backend.backend_type.name != "POSTGRESQL":
         return False
+    if _sync_notes_purge_rls_installed(backend, connection=connection):
+        return True
     statements = build_sync_notes_purge_rls_sql()
     if connection is not None:
         for statement in statements:

@@ -433,8 +433,9 @@ def require_owner_notes_reads(owner_id: str) -> bool:
             if page.scope_has_barrier:
                 # A product-only restore can roll back the owner reservation with the
                 # home stamp still current. Reconcile before letting any route read it.
-                home_store = SyncDatabase(user_id=owner_id, storage_target=target, initialize=False)
-                NotesDeletionHome(home_store).require_ready(owner_id, dataset_id)
+                with sync_owner_rls_scope(owner_id):
+                    home_store = SyncDatabase(user_id=owner_id, storage_target=target, initialize=False)
+                    NotesDeletionHome(home_store).require_ready(owner_id, dataset_id)
                 continue
             if page.head != home:
                 raise LedgerUnavailable("Reconcile home Notes Sync before opening the product store")

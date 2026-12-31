@@ -22,11 +22,8 @@ import psycopg
 import pytest
 
 from tldw_Server_API.app.core.DB_Management.backends.base import (
-    BackendType,
     DatabaseBackend,
-    DatabaseError,
 )
-from tldw_Server_API.app.core.DB_Management.chacha import postgres_schema
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     ConflictError,
@@ -522,7 +519,7 @@ def test_with_check_rejects_cross_user_writes_on_every_study_table(
         checked_tables = {label.split("(")[0] for label, _, _ in cases}
         assert checked_tables == set(ALL_STUDY_TABLES)
 
-        for label, sql, params in cases:
+        for _label, sql, params in cases:
             pg_sql = sql.replace("?", "%s")
             with pytest.raises(psycopg.errors.InsufficientPrivilege) as exc_info:
                 with pg_restricted_backend.transaction() as raw_conn, raw_conn.cursor() as cur:

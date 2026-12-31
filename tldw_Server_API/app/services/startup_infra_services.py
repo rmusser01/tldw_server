@@ -206,7 +206,7 @@ def _assert_pg_rls_policies_present(backend: Any, install_error: BaseException) 
     case_sql = " ".join(case_branches)
     tables_sql = ", ".join(table_literals)
     query = (
-        "SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity, "  # nosec B608
+        "SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity, "  # nosec B608 -- identifiers validated by _SAFE_PG_IDENTIFIER_RE
         f"       COUNT(p.polname) FILTER (WHERE p.polname = CASE c.relname {case_sql} END) AS policy_count "
         "FROM pg_class c "
         "JOIN pg_namespace n ON n.oid = c.relnamespace "

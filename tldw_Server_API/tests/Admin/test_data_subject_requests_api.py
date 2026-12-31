@@ -311,14 +311,14 @@ async def test_create_records_request_and_reuses_client_request_id(monkeypatch, 
         audit_count=5,
     )
 
-    from tldw_Server_API.app.api.v1.endpoints.admin import admin_data_ops
+    from tldw_Server_API.app.core.Audit.unified_audit_service import UnifiedAuditService
 
     emitted: list[dict[str, object]] = []
 
-    async def _fake_emit(*args, **kwargs):
+    async def _fake_log_event(self, *args, **kwargs):
         emitted.append(kwargs)
 
-    monkeypatch.setattr(admin_data_ops, "_emit_admin_audit_event", _fake_emit)
+    monkeypatch.setattr(UnifiedAuditService, "log_event", _fake_log_event)
 
     headers = {"X-API-KEY": os.environ["SINGLE_USER_API_KEY"]}
     payload = {
@@ -657,7 +657,6 @@ async def test_media_only_preview_and_intake_reject_non_equivalent_replay(monkey
 
 @pytest.mark.asyncio
 async def test_execute_endpoint_runs_export_and_erasure_and_rejects_access(monkeypatch, tmp_path, fresh_services):
-    from tldw_Server_API.app.api.v1.endpoints.admin import admin_data_ops
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
     from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 
@@ -681,12 +680,14 @@ async def test_execute_endpoint_runs_export_and_erasure_and_rejects_access(monke
     finally:
         study_db.close_all_connections()
 
+    from tldw_Server_API.app.core.Audit.unified_audit_service import UnifiedAuditService
+
     emitted: list[dict[str, object]] = []
 
-    async def _fake_emit(*args, **kwargs):
+    async def _fake_log_event(self, *args, **kwargs):
         emitted.append(kwargs)
 
-    monkeypatch.setattr(admin_data_ops, "_emit_admin_audit_event", _fake_emit)
+    monkeypatch.setattr(UnifiedAuditService, "log_event", _fake_log_event)
     headers = {"X-API-KEY": os.environ["SINGLE_USER_API_KEY"]}
 
     with TestClient(app, headers=headers) as client:

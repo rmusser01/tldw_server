@@ -9442,6 +9442,7 @@ class SyncV2Service:
         bool,
     ]:
         from tldw_Server_API.app.core.DB_Management import notes_purge_blob_custody as purge_blobs
+        from tldw_Server_API.app.core.DB_Management.notes_deletion_home import sync_owner_rls_scope
 
         applied: list[dict[str, object]] = []
         blocked: list[SyncRetentionCandidate] = []
@@ -9450,7 +9451,7 @@ class SyncV2Service:
             if candidate.blob_id is None:
                 continue
             namespace_id: str | None = None
-            with self.store.retention_guard(
+            with sync_owner_rls_scope(dataset.owner_user_id), self.store.retention_guard(
                 dataset.dataset_id,
                 candidate.blob_id,
             ) as guarded:
@@ -9549,7 +9550,7 @@ class SyncV2Service:
                     )
                 )
                 continue
-            with self.store.retention_guard(
+            with sync_owner_rls_scope(dataset.owner_user_id), self.store.retention_guard(
                 dataset.dataset_id,
                 candidate.blob_id,
             ) as guarded:

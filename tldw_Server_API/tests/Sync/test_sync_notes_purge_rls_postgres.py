@@ -165,3 +165,20 @@ def test_postgres_sync_notes_purge_tables_enforce_forced_owner_rls(pg_restricted
         assert len(rows) == 1
         assert rows[0]["owner_id"] == "9401"
         assert rows[0]["dataset_id"] == "ds-9401"
+
+        # Checkout inside sync_owner_rls_scope exposes blob receipts under FORCE RLS
+        # (matches _apply_retention_blob_gc entering sync_owner_rls_scope before retention_guard).
+        from tldw_Server_API.app.core.DB_Management.notes_deletion_home import sync_owner_rls_scope
+
+        with sync_owner_rls_scope("9401"), backend.transaction() as conn:
+            receipt_count = backend.execute(
+                "SELECT COUNT(*) FROM sync_notes_purge_blob_receipts WHERE dataset_id = 'ds-9401'",
+                connection=conn,
+            ).scalar
+            assert receipt_count == 1
+
+    # Re-running ensure_sync_notes_purge_rls as the non-owner restricted role is a safe no-op
+    # when all 9 forced policies are already installed.
+    from tldw_Server_API.app.core.DB_Management.backends.pg_rls_policies import ensure_sync_notes_purge_rls
+
+    assert ensure_sync_notes_purge_rls(backend) is True

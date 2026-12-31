@@ -102,10 +102,14 @@ def postgres_study_pack_job_receipts_ready(ctx: Any, conn: Any, *, repair: bool)
         if all(expr == expected_nullif for expr in actual):
             pass
         elif all(expr == expected_legacy for expr in actual):
-            if state["owns_study_packs"]:
-                if not repair:
-                    return False
-                ctx.backend.execute(build_study_owner_policy(_TABLE), connection=conn)
+            if not state["owns_study_packs"]:
+                raise SchemaError(
+                    "Run ChaCha schema initialization as the study_packs owner to tighten "
+                    "the study_pack_job_receipts RLS policy."
+                )
+            if not repair:
+                return False
+            ctx.backend.execute(build_study_owner_policy(_TABLE), connection=conn)
         else:
             raise SchemaError("Unexpected study_pack_job_receipts owner policy.")
         if state.get("missing_delete_grant"):

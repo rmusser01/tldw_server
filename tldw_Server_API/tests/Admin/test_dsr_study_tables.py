@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
 import json
+from contextlib import asynccontextmanager
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -238,10 +238,12 @@ async def test_sqlite_dsr_export_and_erasure_cover_every_study_table(
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
     monkeypatch.setattr(service, "_notes_content_backend_is_postgres", lambda: False)
 
-    alice_db = CharactersRAGDB(tmp_path / "study-701.db", client_id="701")
-    bob_db = CharactersRAGDB(tmp_path / "study-702.db", client_id="702")
-    dbs = {701: alice_db, 702: bob_db}
-    monkeypatch.setattr(service.DatabasePaths, "get_chacha_db_path", lambda uid: dbs[uid].db_path if uid in dbs else tmp_path / f"missing-{uid}.db")
+    alice_path = service.DatabasePaths.get_chacha_db_path(701)
+    bob_path = service.DatabasePaths.get_chacha_db_path(702)
+    alice_path.parent.mkdir(parents=True, exist_ok=True)
+    bob_path.parent.mkdir(parents=True, exist_ok=True)
+    alice_db = CharactersRAGDB(alice_path, client_id="701")
+    bob_db = CharactersRAGDB(bob_path, client_id="702")
 
     try:
         _seed_all_study_tables(alice_db, "Alice")
