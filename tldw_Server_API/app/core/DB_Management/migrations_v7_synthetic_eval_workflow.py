@@ -89,6 +89,19 @@ def migrate_to_synthetic_eval_workflow(db_path: str) -> bool:
             _add_column_if_missing("synthetic_eval_draft_samples", "review_summary_json", "ALTER TABLE synthetic_eval_draft_samples ADD COLUMN review_summary_json TEXT")
             _add_column_if_missing("synthetic_eval_draft_samples", "updated_at", "ALTER TABLE synthetic_eval_draft_samples ADD COLUMN updated_at TEXT")
 
+            # Build after adding the legacy metadata/owner columns. Keep the expression
+            # identical to the queue predicate, including the guard for old non-JSON text.
+            cursor.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_synth_eval_samples_batch
+                ON synthetic_eval_draft_samples (
+                    CASE WHEN json_valid(sample_metadata_json)
+                         THEN json_extract(sample_metadata_json, '$.generation_batch_id') END,
+                    created_by, created_at DESC, sample_id DESC
+                )
+                """
+            )
+
             _add_column_if_missing("synthetic_eval_review_actions", "reviewer_id", "ALTER TABLE synthetic_eval_review_actions ADD COLUMN reviewer_id TEXT")
             _add_column_if_missing("synthetic_eval_review_actions", "notes", "ALTER TABLE synthetic_eval_review_actions ADD COLUMN notes TEXT")
             _add_column_if_missing("synthetic_eval_review_actions", "action_payload_json", "ALTER TABLE synthetic_eval_review_actions ADD COLUMN action_payload_json TEXT")
