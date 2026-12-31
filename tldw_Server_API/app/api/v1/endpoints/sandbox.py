@@ -8,11 +8,9 @@ import hashlib
 import hmac
 import json
 import lzma
-import math
 import mimetypes
 import os
 import tarfile
-import tempfile
 import threading
 import time
 import zipfile
@@ -94,10 +92,14 @@ from tldw_Server_API.app.core.AuthNZ.websocket_principal import (
     resolve_ws_principal,
 )
 from tldw_Server_API.app.core.config import settings as app_settings
+from tldw_Server_API.app.core.config_sections.sandbox import (
+    sandbox_public_health_cache_ttl_sec,
+)
 from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.Metrics import observe_histogram
 from tldw_Server_API.app.core.Sandbox import default_service as _sandbox_default
 from tldw_Server_API.app.core.Sandbox import streams as sandbox_streams
+from tldw_Server_API.app.core.Sandbox import workspace_archives as _workspace_archives
 from tldw_Server_API.app.core.Sandbox.audit_metadata import build_run_completion_audit_metadata
 from tldw_Server_API.app.core.Sandbox.models import RunPhase, RunSpec, SessionSpec
 from tldw_Server_API.app.core.Sandbox.models import RuntimeType as CoreRuntimeType
@@ -438,59 +440,6 @@ def _workspace_usage_bytes_sync(root: str) -> int:
     return total
 
 
-def _existing_file_size_sync(target: str) -> int:
-    try:
-        if os.path.isfile(target):
-            return int(os.path.getsize(target))
-    except _SANDBOX_NONCRITICAL_EXCEPTIONS:
-        return 0
-    return 0
-
-
-def _prepare_temp_target_sync(target: str) -> tuple[int, str, int]:
-    parent = os.path.dirname(target)
-    os.makedirs(parent, exist_ok=True)
-    existing_size = _existing_file_size_sync(target)
-    fd, temp_path = tempfile.mkstemp(
-        dir=parent,
-        prefix=f".{os.path.basename(target)}.",
-        suffix=".upload",
-    )
-    return fd, temp_path, existing_size
-
-
-def _write_fd_chunk_sync(fd: int, chunk: bytes) -> None:
-    """Write the complete chunk before either upload path can credit its length."""
-    remaining = memoryview(chunk)
-    while remaining:
-        written = os.write(fd, remaining)
-        if written <= 0:
-            raise OSError("Upload write made no progress")
-        remaining = remaining[written:]
-
-
-def _finalize_temp_target_sync(
-    fd: int, temp_path: str, target: str, *, cancelled: threading.Event | None = None
-) -> None:
-    """Own the descriptor and check for cancellation after close, just before publication."""
-    try:
-        os.close(fd)
-        if cancelled is not None and cancelled.is_set():
-            raise asyncio.CancelledError
-        os.replace(temp_path, target)
-    except (OSError, asyncio.CancelledError):
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(temp_path)
-        raise
-
-
-def _cleanup_temp_target_sync(fd: int, temp_path: str) -> None:
-    with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
-        os.close(fd)
-    with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
-        os.unlink(temp_path)
-
-
 def _make_directory_sync(path: str) -> None:
     os.makedirs(path, exist_ok=True)
 
@@ -518,61 +467,26 @@ async def _settle_upload_io(
         raise
 
 
-def _stream_reader_to_target_sync(
-    target: str,
-    read_chunk: Callable[[int], bytes],
-    *,
-    chunk_size: int,
-    workspace_used: int,
-    cap_bytes: int,
-    cancelled: threading.Event | None = None,
-) -> tuple[int, int]:
-    """Stage an archive member in one worker and discard staged data on cancellation."""
-    if cancelled is not None and cancelled.is_set():
-        raise asyncio.CancelledError
-    fd, temp_path, existing_size = _prepare_temp_target_sync(target)
-    file_bytes = 0
-    try:
-        while True:
-            if cancelled is not None and cancelled.is_set():
-                raise asyncio.CancelledError
-            chunk = read_chunk(chunk_size)
-            if not chunk:
-                break
-            next_total = workspace_used - existing_size + file_bytes + len(chunk)
-            if next_total > cap_bytes:
-                raise HTTPException(status_code=413, detail="workspace_cap_exceeded")
-            _write_fd_chunk_sync(fd, chunk)
-            file_bytes += len(chunk)
-        if cancelled is not None and cancelled.is_set():
-            raise asyncio.CancelledError
-    except BaseException:
-        _cleanup_temp_target_sync(fd, temp_path)
-        raise
-    _finalize_temp_target_sync(fd, temp_path, target, cancelled=cancelled)
-    return file_bytes, workspace_used - existing_size + file_bytes
-
-
 async def _stream_upload_to_target(
     upload: UploadFile, target: str, *, workspace_used: int, chunk_size: int, cap_bytes: int
 ) -> tuple[int, int]:
     """Stage an ordinary upload, including cleanup on cancellation during open or write."""
-    prepared = asyncio.create_task(asyncio.to_thread(_prepare_temp_target_sync, target))
+    prepared = asyncio.create_task(asyncio.to_thread(_workspace_archives._prepare_temp_target_sync, target))
     file_bytes = 0
     try:
         fd, temp_path, existing_size = await _settle_upload_io(prepared)
         while chunk := await upload.read(chunk_size):
             if workspace_used - existing_size + file_bytes + len(chunk) > cap_bytes:
                 raise HTTPException(status_code=413, detail="workspace_cap_exceeded")
-            await _settle_upload_io(asyncio.to_thread(_write_fd_chunk_sync, fd, chunk))
+            await _settle_upload_io(asyncio.to_thread(_workspace_archives._write_fd_chunk_sync, fd, chunk))
             file_bytes += len(chunk)
     except BaseException:
         if not prepared.cancelled() and prepared.exception() is None:
             fd, temp_path, _ = prepared.result()
             with anyio.CancelScope(shield=True):
-                await _settle_upload_io(asyncio.to_thread(_cleanup_temp_target_sync, fd, temp_path))
+                await _settle_upload_io(asyncio.to_thread(_workspace_archives._cleanup_temp_target_sync, fd, temp_path))
         raise
-    await _settle_upload_io(asyncio.to_thread(_finalize_temp_target_sync, fd, temp_path, target))
+    await _settle_upload_io(asyncio.to_thread(_workspace_archives._finalize_temp_target_sync, fd, temp_path, target))
     return file_bytes, workspace_used - existing_size + file_bytes
 
 
@@ -603,7 +517,7 @@ def _upload_archive_sync(
 
     def publish(target: str, reader: IO[bytes]) -> None:
         nonlocal count, written, workspace_used
-        size, workspace_used = _stream_reader_to_target_sync(
+        size, workspace_used = _workspace_archives._stream_reader_to_target_sync(
             target,
             _safe_reader(reader),
             cancelled=cancelled,
@@ -765,21 +679,15 @@ async def get_runtimes(current_user: User = Depends(get_request_user)) -> Sandbo
 
 
 _SANDBOX_HEALTH_INFLIGHT: dict[tuple[int, int], asyncio.Task[tuple[dict, dict]]] = {}
-_SANDBOX_HEALTH_PUBLIC_CACHE: tuple[object, float, dict, dict] | None = None
+_SANDBOX_HEALTH_PUBLIC_CACHE: dict[str, tuple[object, float, dict, dict]] = {}
 
 
 def _public_health_cache_ttl_sec() -> float:
-    raw = os.getenv("SANDBOX_PUBLIC_HEALTH_CACHE_TTL_SEC", "0")
-    try:
-        value = float(raw)
-    except (TypeError, ValueError):
-        return 0.0
-    return value if math.isfinite(value) and value > 0.0 else 0.0
+    return sandbox_public_health_cache_ttl_sec()
 
 
 async def _sandbox_store_health(*, use_public_cache: bool = False) -> tuple[dict, dict]:
     """Check the store used for dispatch, coalescing concurrent probes without creating another store."""
-    global _SANDBOX_HEALTH_PUBLIC_CACHE
     mode = "unknown"
     timings: dict[str, float] = {}
     try:
@@ -796,7 +704,7 @@ async def _sandbox_store_health(*, use_public_cache: bool = False) -> tuple[dict
 
     ttl = _public_health_cache_ttl_sec() if use_public_cache else 0.0
     if ttl > 0.0:
-        cached = _SANDBOX_HEALTH_PUBLIC_CACHE
+        cached = _SANDBOX_HEALTH_PUBLIC_CACHE.get("entry")
         if cached is not None and cached[0] is active and (time.monotonic() - cached[1]) < ttl:
             return dict(cached[2]), dict(cached[3])
 
@@ -805,7 +713,6 @@ async def _sandbox_store_health(*, use_public_cache: bool = False) -> tuple[dict
     task = _SANDBOX_HEALTH_INFLIGHT.get(inflight_key)
     if task is None or task.done():
         async def _run_probe() -> tuple[dict, dict]:
-            global _SANDBOX_HEALTH_PUBLIC_CACHE
             probe_timings: dict[str, float] = {}
             try:
                 started = time.perf_counter()
@@ -816,7 +723,12 @@ async def _sandbox_store_health(*, use_public_cache: bool = False) -> tuple[dict
                 logger.warning("Sandbox store probe failed ({})", type(exc).__name__)
                 result_info = {"mode": mode, "healthy": False, "code": "internal_error"}
             if _public_health_cache_ttl_sec() > 0.0:
-                _SANDBOX_HEALTH_PUBLIC_CACHE = (active, time.monotonic(), dict(result_info), dict(probe_timings))
+                _SANDBOX_HEALTH_PUBLIC_CACHE["entry"] = (
+                    active,
+                    time.monotonic(),
+                    dict(result_info),
+                    dict(probe_timings),
+                )
             return result_info, probe_timings
 
         def _cleanup_probe(done_task: asyncio.Task[tuple[dict, dict]]) -> None:

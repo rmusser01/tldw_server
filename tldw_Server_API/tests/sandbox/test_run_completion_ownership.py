@@ -139,12 +139,14 @@ def test_replay_of_queued_run_does_not_submit_another_worker(services, monkeypat
 
 @pytest.mark.asyncio
 async def test_remote_request_is_pending_until_exit(services, monkeypatch):
+    from types import SimpleNamespace
+
     from tldw_Server_API.app.api.v1.endpoints import sandbox as endpoint
+    from tldw_Server_API.app.core.Sandbox import default_service
 
     worker, peer = services
     monkeypatch.setattr(peer, "_backend_host_identity", lambda: "different-host")
-    monkeypatch.setattr(endpoint, "_require_run_owner", lambda *_: None)
-    monkeypatch.setattr(endpoint._sandbox_default, "sandbox_service", peer)
+    monkeypatch.setattr(default_service, "sandbox_service", peer)
     monkeypatch.setattr(worker, "_effective_claim_lease_seconds", lambda: 60)
     launched, release = Event(), Event()
     ids = []
@@ -160,7 +162,7 @@ async def test_remote_request_is_pending_until_exit(services, monkeypatch):
         future = pool.submit(run, worker)
         try:
             assert launched.wait(4)
-            response = await endpoint.cancel_run(ids[0], current_user=Mock())
+            response = await endpoint.cancel_run(ids[0], current_user=SimpleNamespace(id="alice", is_admin=False))
             assert not response.cancelled
             assert response.message == "cancellation_requested"
             assert peer.get_run(ids[0]).claim_owner == worker._claim_worker_id

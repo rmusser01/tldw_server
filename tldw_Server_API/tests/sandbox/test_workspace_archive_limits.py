@@ -15,7 +15,7 @@ import pytest
 from fastapi import HTTPException, UploadFile
 
 from tldw_Server_API.app.api.v1.endpoints import sandbox
-from tldw_Server_API.app.core.Sandbox import default_service
+from tldw_Server_API.app.core.Sandbox import default_service, workspace_archives
 
 pytestmark = pytest.mark.asyncio
 
@@ -24,7 +24,7 @@ pytestmark = pytest.mark.asyncio
 def upload(monkeypatch, tmp_path: Path):
     """Exercise the real workspace lock and per-file publisher in a local workspace."""
     service = default_service.sandbox_service
-    monkeypatch.setattr(sandbox, "_require_session_owner", lambda *args: "1")
+    monkeypatch.setattr(service._orch, "get_session_owner", lambda *args, **kwargs: "1")
     monkeypatch.setattr(service, "get_session_workspace_path", lambda *args: str(tmp_path))
     monkeypatch.setattr(service._orch, "get_session_workspace_path", lambda *args, **kwargs: str(tmp_path))
 
@@ -177,9 +177,9 @@ async def test_cancel_waits_for_workspace_worker(upload, tmp_path, monkeypatch, 
     method = {
         "before-write": "_stream_reader_to_target_sync",
         "during-write": "_write_fd_chunk_sync",
-        "during-close": "close",
+        "during-close": "_close_fd_sync",
     }[stage]
-    original = getattr(sandbox.os if method == "close" else sandbox, method)
+    original = getattr(workspace_archives, method)
     calls = 0
 
     def delayed(*args, **kwargs):
@@ -195,11 +195,7 @@ async def test_cancel_waits_for_workspace_worker(upload, tmp_path, monkeypatch, 
             return original(*args, **kwargs)
         return None
 
-    if method == "close":
-        # Only pause descriptor closes in the endpoint, never the event loop.
-        monkeypatch.setattr(sandbox, "os", SimpleNamespace(**{**vars(sandbox.os), "close": delayed}))
-    else:
-        monkeypatch.setattr(sandbox, method, delayed)
+    monkeypatch.setattr(workspace_archives, method, delayed)
     task = asyncio.create_task(upload(archive))
     try:
         await asyncio.wait_for(started.wait(), timeout=2)

@@ -238,7 +238,8 @@ class SandboxModule(BaseModule):
     def _file_policy(self) -> SandboxPolicyConfig:
         """Use the run service's policy, including during standalone tool validation."""
         policy = getattr(getattr(self, "_svc", None), "policy", None)
-        return policy.cfg if policy is not None else SandboxPolicyConfig.from_settings()
+        cfg = getattr(policy, "cfg", None)
+        return cfg if isinstance(cfg, SandboxPolicyConfig) else SandboxPolicyConfig.from_settings()
 
     def _decode_inline_files(self, files: list[dict[str, Any]] | None) -> list[tuple[str, bytes]]:
         return decode_inline_files(files, self._file_policy(), mcp=True)

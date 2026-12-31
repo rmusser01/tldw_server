@@ -94,7 +94,7 @@ class SQLiteRunQueueDB:
                 SELECT q.run_id, q.user_id, q.priority, q.enqueued_at, r.id AS status_id
                 FROM run_queue q LEFT JOIN sandbox_runs r ON r.id = q.run_id
                 WHERE r.id IS NULL OR (r.phase='queued' AND
-                    (r.claim_owner IS NULL OR r.claim_expires_at IS NULL OR r.claim_expires_at <= ?))
+                    (r.claim_owner IS NULL OR r.claim_expires_at IS NULL OR julianday(r.claim_expires_at) <= julianday(?)))
                 ORDER BY q.priority DESC, q.enqueued_at, q.rowid LIMIT 1
                 """,
                 (now.isoformat(),),
@@ -118,7 +118,7 @@ class SQLiteRunQueueDB:
                 """
                 UPDATE sandbox_runs SET phase='failed', message='queue_ttl_expired',
                     finished_at=?, claim_owner=NULL, claim_expires_at=NULL
-                WHERE phase='queued' AND (claim_owner IS NULL OR claim_expires_at IS NULL OR claim_expires_at <= ?)
+                WHERE phase='queued' AND (claim_owner IS NULL OR claim_expires_at IS NULL OR julianday(claim_expires_at) <= julianday(?))
                     AND id IN (SELECT run_id FROM run_queue WHERE julianday(enqueued_at) < julianday(?))
                 RETURNING id, runtime
                 """,

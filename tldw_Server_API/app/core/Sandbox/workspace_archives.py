@@ -2,31 +2,31 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import gzip
 import lzma
 import os
 import struct
 import tarfile
+import tempfile
+import threading
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import BinaryIO, Self
+
+from tldw_Server_API.app.core.config_sections.sandbox import (
+    sandbox_archive_max_entries,
+    sandbox_archive_max_metadata_bytes,
+)
 
 _MAX_TAR_EXTENSION_CHAIN = 16
 
 
 class ArchiveLimitError(ValueError):
     """A request exhausted its archive entry or metadata budget."""
-
-
-def _positive_limit(name: str, default: int) -> int:
-    """A missing or invalid setting must not disable the bound."""
-    try:
-        value = int(os.environ.get(name, ""))
-    except ValueError:
-        return default
-    return value if value > 0 else default
 
 
 @dataclass
@@ -40,8 +40,8 @@ class ArchiveBudget:
     def configured(cls) -> Self:
         """Read workspace limits once for the entire multipart request."""
         return cls(
-            _positive_limit("SANDBOX_ARCHIVE_MAX_ENTRIES", 4096),
-            _positive_limit("SANDBOX_ARCHIVE_MAX_METADATA_BYTES", 8 * 1024 * 1024),
+            sandbox_archive_max_entries(),
+            sandbox_archive_max_metadata_bytes(),
         )
 
     def charge(self, *, entries: int = 0, metadata: int = 0) -> None:
@@ -110,7 +110,7 @@ def checked_tar(source: BinaryIO, budget: ArchiveBudget, cap_bytes: int) -> Iter
 
     class LimitedInfo(tarfile.TarInfo):
         @classmethod
-        def frombuf(cls, buf: bytes, encoding: str, errors: str) -> Self:
+        def frombuf(cls, buf: bytes | bytearray, encoding: str, errors: str) -> Self:
             nonlocal chained_extensions
             info = super().frombuf(buf, encoding, errors)
             budget.charge(metadata=tarfile.BLOCKSIZE)
@@ -146,3 +146,95 @@ def checked_tar(source: BinaryIO, budget: ArchiveBudget, cap_bytes: int) -> Iter
         except (gzip.BadGzipFile, lzma.LZMAError, NotImplementedError, OSError) as exc:
             raise tarfile.ReadError("Invalid tar archive") from exc
         yield archive
+
+
+def _existing_file_size_sync(target: str) -> int:
+    try:
+        if os.path.isfile(target):
+            return int(os.path.getsize(target))
+    except OSError:
+        return 0
+    return 0
+
+
+def _prepare_temp_target_sync(target: str) -> tuple[int, str, int]:
+    parent = os.path.dirname(target)
+    os.makedirs(parent, exist_ok=True)
+    existing_size = _existing_file_size_sync(target)
+    fd, temp_path = tempfile.mkstemp(
+        dir=parent,
+        prefix=f".{os.path.basename(target)}.",
+        suffix=".upload",
+    )
+    return fd, temp_path, existing_size
+
+
+def _write_fd_chunk_sync(fd: int, chunk: bytes) -> None:
+    """Write the complete chunk before either upload path can credit its length."""
+    remaining = memoryview(chunk)
+    while remaining:
+        written = os.write(fd, remaining)
+        if written <= 0:
+            raise OSError("Upload write made no progress")
+        remaining = remaining[written:]
+
+
+def _close_fd_sync(fd: int) -> None:
+    os.close(fd)
+
+
+def _finalize_temp_target_sync(
+    fd: int, temp_path: str, target: str, *, cancelled: threading.Event | None = None
+) -> None:
+    """Own the descriptor and check for cancellation after close, just before publication."""
+    try:
+        _close_fd_sync(fd)
+        if cancelled is not None and cancelled.is_set():
+            raise asyncio.CancelledError
+        os.replace(temp_path, target)
+    except (OSError, asyncio.CancelledError):
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temp_path)
+        raise
+
+
+def _cleanup_temp_target_sync(fd: int, temp_path: str) -> None:
+    with contextlib.suppress(OSError):
+        _close_fd_sync(fd)
+    with contextlib.suppress(OSError):
+        os.unlink(temp_path)
+
+
+def _stream_reader_to_target_sync(
+    target: str,
+    read_chunk: Callable[[int], bytes],
+    *,
+    chunk_size: int,
+    workspace_used: int,
+    cap_bytes: int,
+    cancelled: threading.Event | None = None,
+) -> tuple[int, int]:
+    """Stage an archive member in one worker and discard staged data on cancellation."""
+    if cancelled is not None and cancelled.is_set():
+        raise asyncio.CancelledError
+    fd, temp_path, existing_size = _prepare_temp_target_sync(target)
+    file_bytes = 0
+    try:
+        while True:
+            if cancelled is not None and cancelled.is_set():
+                raise asyncio.CancelledError
+            chunk = read_chunk(chunk_size)
+            if not chunk:
+                break
+            next_total = workspace_used - existing_size + file_bytes + len(chunk)
+            if next_total > cap_bytes:
+                raise ArchiveLimitError("workspace_cap_exceeded")
+            _write_fd_chunk_sync(fd, chunk)
+            file_bytes += len(chunk)
+        if cancelled is not None and cancelled.is_set():
+            raise asyncio.CancelledError
+    except BaseException:
+        _cleanup_temp_target_sync(fd, temp_path)
+        raise
+    _finalize_temp_target_sync(fd, temp_path, target, cancelled=cancelled)
+    return file_bytes, workspace_used - existing_size + file_bytes

@@ -952,6 +952,9 @@ Notes:
 - `TLDW_AUTHNZ_MIGRATION_DSN` supplies the database connection string to the AuthNZ migration command. Keep credentials out of command history and logs.
 - `TLDW_RECOVERY_DIR` selects the recovery directory used by the recovery fence.
 - `DOCKER_HOST` and `DOCKER_CONTEXT` identify the Docker endpoint and context. Sandbox uses both with the hostname to identify the backend without recording the raw values in the identifier.
+- `SANDBOX_PUBLIC_HEALTH_CACHE_TTL_SEC` sets the positive TTL (in seconds) for caching public sandbox store health probe results. Defaults to `0` (disabled).
+- `SANDBOX_ARCHIVE_MAX_ENTRIES` caps the total number of archive entries processed in one sandbox workspace upload request. Defaults to `4096`.
+- `SANDBOX_ARCHIVE_MAX_METADATA_BYTES` caps total archive header/central-directory metadata bytes parsed in one sandbox workspace upload request. Defaults to `8388608` (8 MiB).
 - `WORKSPACE_PTY_ENABLED` opts in to workspace terminals. The legacy `TLDW_WORKSPACE_PTY_ENABLED` takes effect only when the primary variable is absent or empty. Terminals default to off.
 - `WORKSPACE_PTY_MAX_PER_USER` and `WORKSPACE_PTY_MAX_TOTAL` cap concurrent terminals per user and per manager. The defaults are 8 and 32 respectively.
 - `SHELL` selects the workspace terminal shell. It defaults to `/bin/sh`.

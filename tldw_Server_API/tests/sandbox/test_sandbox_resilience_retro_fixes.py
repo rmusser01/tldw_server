@@ -56,12 +56,11 @@ def test_streams_publish_skips_redis_when_listener_not_ready() -> None:
     hub = streams.RunStreamHub()
     calls: list[tuple[str, bytes]] = []
 
-    class _FakeRedis:
-        def publish(self, channel: str, data: bytes) -> int:
-            calls.append((channel, data))
-            return 1
+    def _publish(channel: str, data: bytes) -> int:
+        calls.append((channel, data))
+        return 1
 
-    hub._redis_client = _FakeRedis()
+    hub._redis_client = SimpleNamespace(publish=_publish)
     hub._redis_ready.clear()
 
     q = hub.subscribe("run-not-ready")
@@ -84,29 +83,29 @@ def test_streams_pubsub_idle_ping_timeout_drops_half_open_connection(
 
     ping_calls = 0
 
-    class _SilentPubSub:
-        def subscribe(self, _channel: str) -> None:
-            return None
+    def _make_pubsub(ignore_subscribe_messages: bool = False) -> Any:
+        acked = False
 
-        def get_message(self, timeout: float = 0.25) -> dict[str, Any] | None:
-            if not getattr(self, "_acked", False):
-                self._acked = True
+        def _get_message(timeout: float = 0.25) -> dict[str, Any] | None:
+            nonlocal acked
+            if not acked:
+                acked = True
                 return {"type": "subscribe", "channel": hub._redis_channel}
             time.sleep(0.01)
             return None
 
-        def ping(self) -> None:
+        def _ping() -> None:
             nonlocal ping_calls
             ping_calls += 1
 
-        def close(self) -> None:
-            return None
+        return SimpleNamespace(
+            subscribe=lambda _channel: None,
+            get_message=_get_message,
+            ping=_ping,
+            close=lambda: None,
+        )
 
-    class _Client:
-        def pubsub(self, ignore_subscribe_messages: bool = False) -> _SilentPubSub:
-            return _SilentPubSub()
-
-    hub._redis_client = _Client()
+    hub._redis_client = SimpleNamespace(pubsub=_make_pubsub)
     with pytest.raises(ConnectionError, match="ping timed out"):
         hub._listen_to_subscription()
     assert ping_calls >= 1
@@ -307,7 +306,7 @@ async def test_sandbox_store_health_guards_missing_store_and_coalesces_concurren
     assert probe_calls == 1
 
     # Public TTL cache serves subsequent calls within TTL without re-probing, then refreshes after expiry.
-    monkeypatch.setattr(sandbox_ep, "_SANDBOX_HEALTH_PUBLIC_CACHE", None)
+    sandbox_ep._SANDBOX_HEALTH_PUBLIC_CACHE.clear()
     monkeypatch.setenv("SANDBOX_PUBLIC_HEALTH_CACHE_TTL_SEC", "0.05")
     fast_calls = 0
 
