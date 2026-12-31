@@ -746,7 +746,7 @@ it.each(["prepare", "send", "stream"])(
     ]
     const options = { model: "test", apiProvider: "openai" }
     let request: {
-      messages: ChatMessage[]
+      messages: readonly ChatMessage[]
     }
     if (transport === "prepare")
       request = prepareChatCompletionRequest(messages, options)

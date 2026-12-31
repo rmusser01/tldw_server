@@ -491,8 +491,10 @@ describe("Research Workspace migration eligibility", () => {
   })
 
   it("retains writable copies without synchronous cleanup reads", async () => {
-    const input = migrationInput({ [snapshotKey]: JSON.stringify(legacySnapshot) })
-    const result = await runResearchWorkspaceMigration({ ...input, readLocalStorageValueSync: undefined })
+    const { readLocalStorageValueSync: _legacyRead, ...input } = migrationInput({
+      [snapshotKey]: JSON.stringify(legacySnapshot)
+    })
+    const result = await runResearchWorkspaceMigration(input)
 
     expect(result.status).toBe("blocked")
     expect(localStorage.getItem(snapshotKey)).toBe(JSON.stringify(legacySnapshot))

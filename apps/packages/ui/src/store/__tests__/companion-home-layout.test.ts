@@ -3,6 +3,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import {
   DEFAULT_COMPANION_HOME_LAYOUT,
   DEFAULT_WEB_HOME_LAYOUT,
+  type CompanionHomeCardId,
+  type CompanionHomeLayoutCard,
+  type WebHomeZoneCard,
+  type WebHomeZoneId,
   loadCompanionHomeLayout,
   loadWebHomeLayout,
   moveCompanionHomeCard,
@@ -51,12 +55,12 @@ describe("companion home layout persistence", () => {
   })
 
   it("persists per-surface overrides through localStorage when chrome storage is unavailable", async () => {
-    const hiddenGoals = setCompanionHomeCardVisibility(
+    const hiddenGoals = setCompanionHomeCardVisibility<CompanionHomeCardId, CompanionHomeLayoutCard>(
       DEFAULT_COMPANION_HOME_LAYOUT,
       "goals-focus",
       false
     )
-    const reordered = moveCompanionHomeCard(
+    const reordered = moveCompanionHomeCard<CompanionHomeCardId, CompanionHomeLayoutCard>(
       hiddenGoals,
       "reading-queue",
       "up"
@@ -169,12 +173,12 @@ describe("companion home layout persistence", () => {
   })
 
   it("persists and resets scoped WebUI Control Center layouts per account scope", async () => {
-    const hiddenHealth = setCompanionHomeCardVisibility(
+    const hiddenHealth = setCompanionHomeCardVisibility<WebHomeZoneId, WebHomeZoneCard>(
       DEFAULT_WEB_HOME_LAYOUT,
       "system-health",
       false
     )
-    const reordered = moveCompanionHomeCard(hiddenHealth, "workspace-hub", "up")
+    const reordered = moveCompanionHomeCard<WebHomeZoneId, WebHomeZoneCard>(hiddenHealth, "workspace-hub", "up")
 
     await saveWebHomeLayout(reordered, "user:alice")
 

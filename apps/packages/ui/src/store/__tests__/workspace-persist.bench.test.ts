@@ -190,7 +190,8 @@ describe("workspace persist bench (one trivial set, 10x50 fixture)", () => {
 
     const stringifySpy = vi.spyOn(JSON, "stringify")
     // Observe the actual storage implementation, including the runner fallback.
-    const setItemSpy = vi.spyOn(Object.getPrototypeOf(localStorage), "setItem")
+    const storagePrototype: Storage = Object.getPrototypeOf(localStorage)
+    const setItemSpy = vi.spyOn(storagePrototype, "setItem")
 
     try {
       // Seed (outside the measurement window).

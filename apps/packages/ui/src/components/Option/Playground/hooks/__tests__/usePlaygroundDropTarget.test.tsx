@@ -8,7 +8,7 @@ import { usePlaygroundAttachments } from "../usePlaygroundAttachments"
 import { usePlaygroundDropTarget } from "../usePlaygroundDropTarget"
 
 const translations = i18next.createInstance()
-void translations.init({ lng: "en", ns: ["playground", "common"], defaultNS: "playground", resources: { en: { playground: en } }, initImmediate: false })
+void translations.init({ lng: "en", ns: ["playground", "common"], defaultNS: "playground", resources: { en: { playground: en } }, initAsync: false })
 const file = (name: string, type: string) => new File([name], name, { type })
 
 function Composer({ owner }: { owner: string }) {

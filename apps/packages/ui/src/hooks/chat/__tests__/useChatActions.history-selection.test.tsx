@@ -16,7 +16,7 @@ import { protectedEditRequestSchema } from "@/services/__tests__/history-edit-fi
 import { roleplayDetail, roleplayAppend, roleplayCompletion, captureRoleplayFixtureRows } from "./roleplay-resume-fixture"
 import { captureChatDraftSource, chatDraftAddressForReceipt } from "../chat-draft-transition"
 import type { HistoryLoadReceipt, HistorySelectionController } from "../useHistorySelection"
-import type { ForkRequestV1, HistoryViewSelectionV1 } from "@/types/history-selection"
+import type { ForkRequestV1, HistorySelectionCaptureV1, HistoryViewSelectionV1 } from "@/types/history-selection"
 import { captureActorSceneSend, captureActorSceneSendForTarget } from "../actor-scene-source"
 import { captureActorSettingsTarget } from "@/utils/actor-settings-target"
 import { PageAssistProvider } from "@/components/Common/PageAssistProvider"
@@ -546,7 +546,7 @@ const captureFor = (view: any) => {
     view,
     purpose: "send",
     storage_context_digest: "storage"
-  }
+  } satisfies HistorySelectionCaptureV1
 }
 let actualDraftStore: typeof import("@/store/option").useStoreMessageOption
 
@@ -813,7 +813,8 @@ it.each([
   h1.controller = { getCurrent: () => current, draftAccount: declaredDraftAccount(), recoveries: [], loadConversation: load,
     fence: () => { const captured = epoch; return () => captured === epoch }, refreshRecovery: vi.fn() }
   const options = { ...ordinaryOptions(), messages: [], history: [], historyId: null as string | null,
-    serverChatId: null, scope: workspace, ragMediaIds: rag ? [1] : null }
+    serverChatId: null, scope: workspace, ragMediaIds: rag ? [1] : null,
+    ensureServerChatHistoryId: vi.fn<Parameters<typeof useChatActions>[0]["ensureServerChatHistoryId"]>() }
   options.setHistoryId.mockImplementation((id, opts) => {
     options.historyId = id
     actualDraftStore.getState().setHistoryId(id, opts)
@@ -822,7 +823,7 @@ it.each([
   h1.mirror.mockResolvedValue("history-first")
   const mirror = renderHook(() => useServerChatHistoryId({ serverChatId: null, historyId: null,
     setHistoryId: options.setHistoryId, temporaryChat: false, t: options.t }))
-  options.ensureServerChatHistoryId = mirror.result.current.ensureServerChatHistoryId
+  options.ensureServerChatHistoryId.mockImplementation(mirror.result.current.ensureServerChatHistoryId)
   let turn: HistorySendTurn | undefined
   const mode = vi.fn(async (...[message, _image, _regen, _messages, _history, signal, params]: Parameters<typeof import("@/hooks/chat-modes/normalChatMode").normalChatMode>) => {
     turn = await captureNormalHistoryTurn(params, message, params.servicePromptSnapshot!, signal)
@@ -1006,7 +1007,12 @@ it.each(["stay", "navigation", "aba", "persistence-navigation", "selection-inten
         options.setMessages.mockClear()
         options.setHistory.mockClear()
       }
-      if (boundary === "persistence-navigation") vi.mocked(helpers.saveMessage).mockImplementationOnce(async () => { navigate() })
+      if (boundary === "persistence-navigation") {
+        vi.mocked(helpers.saveMessage).mockImplementationOnce(async (message) => {
+          navigate()
+          return { ...message, id: message.id ?? "saved-message", createdAt: message.createdAt ?? 1 }
+        })
+      }
       yield { tldw_conversation_id: "tracked-chat-1", tldw_user_message_id: inputId, tldw_message_id: resultId,
         tldw_history_result_v1: { version: 1, result_message_id: resultId, result_message_revision: "1",
           admission: historyAdmissionReference(admission), request_context_digest: historyDurableRequestDigest(request), sources: [] } }
@@ -1198,7 +1204,7 @@ it.each(["missing owner", "uncaptured owner"])("refuses legacy server deletion w
   current.capture = null
   if (authority === "missing owner") current.owner = null
   const options = { ...ordinaryOptions(), serverChatId: nativeChatId,
-    messages: [{ id: "local-message", serverMessageId: "server-message", serverMessageVersion: 1, isBot: true, message: "answer", sources: [] }] }
+    messages: [{ id: "local-message", serverMessageId: "server-message", serverMessageVersion: 1, isBot: true, name: "Assistant", message: "answer", sources: [] }] }
   messageStoreState.editRows = () => options.messages
   const { result } = renderHook(() => useChatActions(options as any))
   const edit = result.current.editMessage(0, "bad", false, false)
@@ -1276,8 +1282,8 @@ describe("interrupted ordinary Retry recovery lifetime", () => {
     const options = {
       ...ordinaryOptions(),
       messages: [
-        { id: "question", isBot: false, message: "Retry question", sources: [] },
-        { id: "partial", isBot: true, message: "Retained text", sources: [], generationInfo: { interrupted: true } }
+        { id: "question", isBot: false, name: "You", message: "Retry question", sources: [] },
+        { id: "partial", isBot: true, name: "Assistant", message: "Retained text", sources: [], generationInfo: { interrupted: true } }
       ]
     }
     const hook = renderHook(() => useChatActions(options as Parameters<typeof useChatActions>[0]))
@@ -1361,8 +1367,8 @@ describe("interrupted ordinary Retry recovery lifetime", () => {
       const options = {
         ...ordinaryOptions(),
         messages: [
-          { id: "u-old", isBot: false, message: "old question", sources: [] },
-          { id: "partial", isBot: true, message: entry.turn.result_text, sources: [], generationInfo: { interrupted: true } }
+          { id: "u-old", isBot: false, name: "You", message: "old question", sources: [] },
+          { id: "partial", isBot: true, name: "Assistant", message: entry.turn.result_text, sources: [], generationInfo: { interrupted: true } }
         ]
       }
       const hook = renderHook(() => useChatActions(options as Parameters<typeof useChatActions>[0]))
@@ -3584,7 +3590,7 @@ it.each(["stay", "select", "aba", "clear", "account", "unmount", "select-error",
       if (navigation.endsWith("-error")) throw new Error("late-capture-error")
       return captureFor(request.view)
     })
-    let follow!: Promise<void>
+    let follow!: ReturnType<HistorySendTurn["followResult"]>
     act(() => { follow = turn.followResult!("a1") })
     await waitFor(() => expect(h1.capture).toHaveBeenCalledTimes(before + 1))
     if (navigation === "select" || navigation === "aba" || navigation === "select-error") {
@@ -3657,10 +3663,11 @@ it.each(["completed", "disconnect"].flatMap(outcome =>
       if (outcome === "disconnect") throw new Error("late disconnect")
     })
     const options = createHookOptions()
-    let sent!: Promise<void>
+    let sent!: ReturnType<typeof sendNativeHistoryCharacter>
     act(() => {
       sent = sendNativeHistoryCharacter({
         controller: mounted.result.current,
+        surface: "playground",
         originIsCurrent: mounted.result.current.fence(),
         signal: new AbortController().signal, temporary: false,
         historyId: options.historyId, serverChatId: options.serverChatId,
@@ -3740,6 +3747,7 @@ it.each([
   const options = createHookOptions()
   const send = (signal: AbortSignal) => sendNativeHistoryCharacter({
     controller: { ...mounted.result.current, draftAccount: declaredDraftAccount() },
+    surface: "playground",
     originIsCurrent: mounted.result.current.fence(),
     actorSceneSend,
     signal, temporary: false, historyId: null, serverChatId: "tracked-chat-1",

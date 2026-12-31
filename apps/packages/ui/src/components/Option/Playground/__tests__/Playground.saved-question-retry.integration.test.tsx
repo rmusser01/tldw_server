@@ -183,7 +183,9 @@ describe("Playground saved-question Retry in a plain server chat (8B)", { timeou
     // Fail only once this device has recorded the admission (the question is saved).
     await waitFor(async () => {
       const rows = await getHarnessDb().historySelections.toArray()
-      expect(rows.some((row) => Object.values(row.pending_turns ?? {}).some((turn) => Boolean(turn.admission)))).toBe(true)
+      expect(rows.some((row) => Object.values(row.pending_turns ?? {}).some(
+        (turn) => turn && typeof turn === "object" && "admission" in turn && Boolean(turn.admission)
+      ))).toBe(true)
     }, HARNESS_WAIT)
     fail.resolve()
     await waitForChatIdle()
@@ -228,7 +230,7 @@ describe("Playground saved-question Retry in a plain server chat (8B)", { timeou
         model_id: FAKE_MODEL
       })
       await waitFor(() => expect(lastReply()).toHaveTextContent("A long answer that was cut"), HARNESS_WAIT)
-      expect(await within(lastReply()).findByRole("status", { name: "Output limit reached" }, {}, HARNESS_WAIT)).toBeVisible()
+      expect(await within(lastReply()).findByRole("status", { name: "Output limit reached" }, HARNESS_WAIT)).toBeVisible()
       expect(within(lastReply()).getByTestId("message-model-badge")).toHaveTextContent(FAKE_MODEL)
     } finally {
       release()

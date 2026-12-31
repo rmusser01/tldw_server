@@ -11,6 +11,7 @@ const incident: ModerationReviewItem = {
   created_at: "2026-11-02T12:00:00Z", severity: "high",
   excerpt: "[Moderation execution failed; content withheld]",
   recommended_action: "escalate", matches: [], effective_policy: {},
+  safe_fields: { excerpt: true, context: true },
   context: { reason: "deadline_exceeded", operation: "evaluate", correlation_id: "aabb", unsafe: "SECRET" }
 }
 

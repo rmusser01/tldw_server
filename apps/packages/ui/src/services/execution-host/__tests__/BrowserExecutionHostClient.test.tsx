@@ -249,6 +249,7 @@ describe("BrowserExecutionHostClient (D3 Hard Gate)", () => {
 
     host.configure({
       serverUrl: "http://127.0.0.1:8000",
+      getAuthHeaders: async () => ({}),
       getAuthParams: async () => ({ token: "secret-jwt-token" }),
     })
 

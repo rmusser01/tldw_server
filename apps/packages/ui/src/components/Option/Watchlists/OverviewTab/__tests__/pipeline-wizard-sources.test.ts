@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { createDefaultPipelineWizardDraft } from "../pipeline-wizard-state"
+import { createDefaultPipelineWizardDraft, type PipelineWizardDraft } from "../pipeline-wizard-state"
 import {
   parseSourceUrls,
   syncPipelineWizardSources,
@@ -101,7 +101,7 @@ describe("syncPipelineWizardSources", () => {
     vi.resetAllMocks()
     create.mockImplementation(async (payloads: unknown[]) => payloads.map((_payload, index) => 100 + index))
   })
-  const sync = (draft: ReturnType<typeof newDraft>, binding: Parameters<typeof syncPipelineWizardSources>[0]["binding"]) =>
+  const sync = (draft: PipelineWizardDraft, binding: Parameters<typeof syncPipelineWizardSources>[0]["binding"]) =>
     syncPipelineWizardSources({ draft, watchlistId: 9, sessionKey: "s", binding, create, update })
 
   it("creates every new source once", async () => {

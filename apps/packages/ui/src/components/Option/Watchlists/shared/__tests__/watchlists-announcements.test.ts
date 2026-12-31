@@ -7,7 +7,7 @@ import {
 } from "../watchlists-announcements"
 
 const i18n = createInstance()
-void i18n.init({ lng: "en", resources: {}, initImmediate: false, interpolation: { escapeValue: false } })
+void i18n.init({ lng: "en", resources: {}, initAsync: false, interpolation: { escapeValue: false } })
 const t = i18n.t
 
 const projection = (
@@ -78,7 +78,7 @@ describe("watchlists briefing announcements", () => {
           }
         }
       },
-      initImmediate: false,
+      initAsync: false,
       interpolation: { escapeValue: false }
     })
     const localized = localizedI18n.t
