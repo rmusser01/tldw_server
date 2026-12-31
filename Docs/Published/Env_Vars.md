@@ -945,6 +945,10 @@ Notes:
 - `EVALUATIONS_PERSONA_DIALOGUE_MAX_WORK` caps each offline persona dialogue-tree evaluation at 4,096 work units by default. The minimum is one.
 - `TLDW_PS_ABLATION_ENABLED` enables Prompt Studio ablation experiments. It defaults to off.
 - `EMBEDDINGS_REDIS_RECLAIM_IDLE_MS` sets the idle time before an embeddings worker may reclaim a pending Redis entry. It defaults to 300,000 milliseconds, with a minimum of one.
+- `VECTOR_STORE_MAX_RECORDS` caps the number of records accepted by a single direct vector-store upsert or batch request. It defaults to 2,048.
+- `VECTOR_STORE_MAX_DIMENSIONS` caps the vector width accepted when creating a vector store or writing vectors. It defaults to 8,192.
+- `VECTOR_STORE_MAX_VALUES` caps the aggregate numeric values (`records * width`) admitted per direct vector-store write. It defaults to 2,097,152.
+- `VECTOR_STORE_MAX_TEXT_CHARS` caps the aggregate Unicode characters across `content` fields in a single direct vector-store write. It defaults to 2,097,152.
 - `NOTES_ATTACHMENT_MAX_BYTES` sets the Notes attachment limit in bytes. The default is 25 MiB. A lower active Sync blob limit still applies.
 
 ## Database recovery and execution environments

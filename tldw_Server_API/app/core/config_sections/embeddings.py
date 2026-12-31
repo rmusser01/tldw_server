@@ -126,3 +126,31 @@ def load_embeddings_config(
 def redis_reclaim_idle_ms() -> int:
     raw = resolve(("EMBEDDINGS_REDIS_RECLAIM_IDLE_MS",)).value
     return max(1, _parse_int(raw, 300_000))
+
+
+_VECTOR_STORE_WRITE_DEFAULTS: dict[str, int] = {
+    "RECORDS": 2048,
+    "DIMENSIONS": 8192,
+    "VALUES": 2_097_152,
+    "TEXT_CHARS": 2_097_152,
+}
+
+
+def vector_store_write_limit(key: str, fallback: object = None) -> int:
+    """Resolve a positive vector-store write ceiling from env or fallback settings."""
+    default = _VECTOR_STORE_WRITE_DEFAULTS[key]
+    if key == "RECORDS":
+        raw = resolve(("VECTOR_STORE_MAX_RECORDS",)).value
+    elif key == "DIMENSIONS":
+        raw = resolve(("VECTOR_STORE_MAX_DIMENSIONS",)).value
+    elif key == "VALUES":
+        raw = resolve(("VECTOR_STORE_MAX_VALUES",)).value
+    elif key == "TEXT_CHARS":
+        raw = resolve(("VECTOR_STORE_MAX_TEXT_CHARS",)).value
+    else:
+        return default
+    candidate = raw if raw is not None else fallback
+    if candidate is None or isinstance(candidate, bool):
+        return default
+    parsed = _parse_int(candidate, default)
+    return parsed if parsed > 0 else default
