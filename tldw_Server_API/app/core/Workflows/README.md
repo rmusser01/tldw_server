@@ -124,6 +124,12 @@ Set `provide_feedback` to `true` for a short explanation in each result. Omittin
 - Audit & metrics
   - API actions emit audit events; metrics counters and histograms instrument engine paths.
 
+### Research workflow inputs
+
+- `literature_review` uses the supplied papers in order, stopping at `max_papers` (default 20, maximum 100) or before the next excerpt would exceed the 16,000-character user prompt. This includes the topic, style instructions and ordered `sections`. Choose `narrative` (default), `systematic` or `scoping`. Existing workflows can still use `brief`, `detailed` and `comparative`.
+- `paper_count` counts the papers sent to the model. Compare it with `supplied_paper_count` and `omitted_paper_count`. The `truncated` flag indicates omitted papers. Each excerpt includes up to three authors and 500 abstract characters. `abstracts_truncated` counts shortened abstracts separately. If no excerpt fits, the step returns `review_prompt_too_large` without calling the model.
+- `reference_parse` accepts `reference`. Pass its `parsed` output or the `metadata` from `doi_resolve` to `bibtex_generate` as `source`, with an optional citation `key`. The generator also reads either output from the preceding step and accepts CSL publication dates and journal names. Existing `citation`, `metadata` and `cite_key` inputs remain supported.
+
 ## 3. Developer‑Related/Relevant Information for Contributors
 
 - Folder structure

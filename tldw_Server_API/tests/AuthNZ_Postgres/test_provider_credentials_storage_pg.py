@@ -5,11 +5,8 @@ import base64
 import pytest
 
 from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import (
-    ensure_byok_oauth_state_pg,
-    ensure_byok_validation_runs_table_pg,
     ensure_llm_provider_overrides_pg,
-    ensure_org_provider_secrets_pg,
-    ensure_user_provider_secrets_pg,
+    ensure_provider_credentials_pg,
 )
 from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
 from tldw_Server_API.tests.AuthNZ_Postgres.test_byok_oauth_endpoints_pg import _create_postgres_runtime_scope
@@ -53,33 +50,20 @@ async def test_org_secret_is_encrypted_at_rest_and_scope_bound_postgres(test_db_
 
 @pytest.mark.asyncio
 async def test_provider_credential_tables_keep_their_rls_posture_postgres(test_db_pool) -> None:
-    """Pins an absence: RLS is off and no policy exists on these tables today.
-
-    The move cannot change that, because the DDL stays in the AuthNZ migrations. Isolation is
-    the repositories' owner predicates, which the two scope tests above prove. The three owned
-    tables are listed in Helper_Scripts/ci/rls_coverage_baseline.txt. Adding RLS to them is a
-    deliberate change that edits this test.
-    """
-    for ensure in (
-        ensure_user_provider_secrets_pg,
-        ensure_org_provider_secrets_pg,
-        ensure_byok_oauth_state_pg,
-        ensure_llm_provider_overrides_pg,
-        ensure_byok_validation_runs_table_pg,
-    ):
-        assert await ensure(test_db_pool) is True
+    """Every provider store must constrain the table owner as well as the serving role."""
+    await ensure_provider_credentials_pg(test_db_pool)
     rows = await test_db_pool.fetchall(
         "SELECT relname, relrowsecurity, relforcerowsecurity FROM pg_class WHERE relkind = 'r' AND relname IN "
         "('byok_oauth_state', 'byok_validation_runs', 'llm_provider_overrides', 'org_provider_secrets', 'user_provider_secrets')"
     )
-    assert {row["relname"]: (row["relrowsecurity"], row["relforcerowsecurity"]) for row in rows} == dict.fromkeys(PROVIDER_TABLES, (False, False))
-    assert (
-        await test_db_pool.fetchall(
-            "SELECT tablename FROM pg_policies WHERE tablename IN "
-            "('byok_oauth_state', 'byok_validation_runs', 'llm_provider_overrides', 'org_provider_secrets', 'user_provider_secrets')"
-        )
-        == []
+    assert {row["relname"]: (row["relrowsecurity"], row["relforcerowsecurity"]) for row in rows} == dict.fromkeys(
+        PROVIDER_TABLES, (True, True)
     )
+    policies = await test_db_pool.fetchall(
+        "SELECT tablename FROM pg_policies WHERE schemaname = current_schema() AND tablename = ANY($1)",
+        (list(PROVIDER_TABLES),),
+    )
+    assert {row["tablename"] for row in policies} == set(PROVIDER_TABLES)
 
 
 @pytest.mark.asyncio

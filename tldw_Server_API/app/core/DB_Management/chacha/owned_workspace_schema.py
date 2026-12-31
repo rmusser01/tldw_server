@@ -59,17 +59,18 @@ def statements(postgres: bool) -> tuple[str, ...]:
                 WHEN {when.replace("IS DISTINCT FROM", "IS NOT")} BEGIN {capture}; END""",
         )
     owner = "owner_id = NULLIF(current_setting('app.current_user_id', true), '')"
-    return (
-        *ddl,
-        *(
-            sql
-            for table in tables
-            for sql in (
+    policies: list[str] = []
+    for table in tables:
+        policies.extend(
+            (
                 f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY",
                 f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY",
                 f"CREATE POLICY owned_workspace_tenant ON {table} USING ({owner}) WITH CHECK ({owner})",
             )
-        ),
+        )
+    return (
+        *ddl,
+        *policies,
         f"""CREATE FUNCTION capture_owned_workspace_revision() RETURNS TRIGGER LANGUAGE plpgsql AS $$
                 BEGIN {capture}; RETURN NEW; END $$""",
         f"""CREATE TRIGGER owned_workspace_revision AFTER UPDATE OF name,description,archived,deleted ON workspaces

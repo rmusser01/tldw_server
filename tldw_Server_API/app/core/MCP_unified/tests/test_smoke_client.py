@@ -8,6 +8,8 @@ import json
 import os
 import shutil
 import sys
+import types
+import unittest.mock
 from pathlib import Path
 from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
@@ -41,6 +43,47 @@ def test_smoke_package_exports_canonical_protocol_and_errors() -> None:
     assert McpSmokeTransport is CanonicalTransport  # nosec B101
     assert McpSmokeClientError is CanonicalClientError  # nosec B101
     assert McpSmokeTransportError is CanonicalTransportError  # nosec B101
+
+
+def test_report_scans_environment_once_and_refreshes_between_renders(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Share one longest-first replacement list across steps, traces and metadata."""
+    from mcp_unified.smoke import reporting
+
+    values = [("SHORT_TOKEN", "example-prefix"), ("LONG_TOKEN", "example-prefix-suffix")]
+    items = unittest.mock.Mock(return_value=values)
+    monkeypatch.setattr(reporting, "os", types.SimpleNamespace(environ=types.SimpleNamespace(items=items)))
+    nested = {"groups": [["ordinary"] * 10 for _ in range(10)]}
+    report = reporting.SmokeReport(
+        transport="stdio",
+        metadata={"profile_id": "example-prefix-suffix", **nested},
+        steps=[reporting.SmokeStepReport(name="test", ok=True, detail={"message": "example-prefix-suffix"})],
+        traces=[reporting.SmokeTraceSummary(request_id="1", detail=nested)],
+    )
+    first = reporting.report_to_json(report)
+    assert first["profile_id"] == "[redacted]"  # nosec B101
+    assert "-suffix" not in repr(first)  # nosec B101
+    assert items.call_count == 1  # nosec B101
+
+    values[1] = ("LONG_TOKEN", "replacement-value")
+    report.metadata["profile_id"] = "replacement-value"
+    second = reporting.report_to_json(report)
+    assert second["profile_id"] == "[redacted]"  # nosec B101
+    assert items.call_count == 2  # nosec B101
+
+
+def test_standalone_redaction_scans_once_per_operation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep tool samples and standalone details bounded."""
+    from mcp_unified.smoke import reporting
+
+    items = unittest.mock.Mock(return_value=[("TEST_TOKEN", "sample-value")])
+    monkeypatch.setattr(reporting, "os", types.SimpleNamespace(environ=types.SimpleNamespace(items=items)))
+    payload = {"tools": [{"name": "sample-value"}] * 20, "note": "a" * 15, "extra": ["x", "y"]}
+    summary = reporting.summarize_result(payload, max_text_chars=10)
+    assert summary["tools_sample"] == ["[redacted]"] * reporting.MAX_SEQUENCE_ITEMS  # nosec B101
+    assert summary["note"] == "aaaaaaaaaa...[truncated 5 chars]"  # nosec B101
+    assert items.call_count == 1  # nosec B101
+    assert "sample-value" not in repr(reporting.redact_detail(payload))  # nosec B101
+    assert items.call_count == 2  # nosec B101
 
 
 def test_smoke_report_redacts_sensitive_details(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -3141,3 +3184,46 @@ class _RealWorldJsonRpcFixture:
             "id": request_id,
             "error": {"code": code, "message": message},
         }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool", "step_name"),
+    [
+        ("echo.search", "tools/call"),
+        ("artifact.read", "artifact read"),
+        ("artifact.summarize", "artifact summarize"),
+        ("artifact.write", "artifact write"),
+        ("artifact.stat", "artifact verification"),
+    ],
+)
+async def test_smoke_fails_on_returned_tool_result_error(tmp_path: Path, tool: str, step_name: str) -> None:
+    """An otherwise valid tool response carrying isError cannot pass a smoke step."""
+    from mcp_unified.smoke.fixtures import SmokeFixtureGatewayRuntime
+    from mcp_unified.smoke.reporting import report_to_json
+    from mcp_unified.smoke.scenarios import run_baseline_scenario, run_real_world_scenario
+    from mcp_unified.smoke.transports import InProcessGatewayTransport
+
+    class ErrorTransport(InProcessGatewayTransport):
+        async def request(self, payload: dict[str, object] | list[object]) -> object | None:
+            response = await super().request(payload)
+            params = payload.get("params") if isinstance(payload, dict) else None
+            if isinstance(params, dict) and params.get("name") == tool and isinstance(response, dict):
+                result = response["result"]
+                result["isError"] = True
+                result["content"] = [{"type": "text", "text": "private-response-body"}]
+                result["diagnostic"] = "private-upstream-detail"
+            return response
+
+    runtime = SmokeFixtureGatewayRuntime(artifact_root=tmp_path, include_denied_tool=True)
+    if tool == "echo.search":
+        report = await run_baseline_scenario(ErrorTransport(runtime), mode="best_effort")
+    else:
+        report = await run_real_world_scenario(ErrorTransport(runtime), mode="strict", artifact_dir=tmp_path)
+    step = next(step for step in report.steps if step.name == step_name)
+    assert not report.ok
+    assert not step.ok
+    assert step.reason_code == "tool_result_error"
+    assert "private-" not in json.dumps(report_to_json(report))
+    if tool == "artifact.summarize":
+        assert not (tmp_path / "output" / "user-stories.md").exists()

@@ -10,29 +10,22 @@ from starlette.responses import Response
 
 from tldw_Server_API.app.core.Logging.log_context import ensure_request_id
 
-_AUDIO_STUDIO_MEDIA_TICKET_PATH = re.compile(
-    r"(/api/v1/audio-studio/media-tickets/)[^/?#\s\"']+"
+# Redact before routing so redirects, rejected requests and 404s are covered too.
+_CREDENTIAL_PATH = re.compile(
+    r"(/api/v1/(?:audio-studio/media-tickets|sharing/public|chats?/shared/conversations"
+    r"|websub/callback/[^/?#\s]+)/|/knowledge/shared/)[^/?#\s\"']+"
 )
-
-
-_SENSITIVE_QUERY_TARGET = re.compile(
-    r"(/api/v1/(?:email(?:/[^?\s\"']*)?|media/search|auth/verify-email)/?)\?[^\s]*"
-)
+_REQUEST_QUERY = re.compile(r"(/api/v1/[^\s?\"']*)\?\S*")
 
 
 def redact_access_log_path(path: str) -> str:
-    return _AUDIO_STUDIO_MEDIA_TICKET_PATH.sub(r"\1[REDACTED]", path)
+    """Hide bearer credentials in path segments while retaining action suffixes."""
+    return _CREDENTIAL_PATH.sub(r"\1[REDACTED]", path)
 
 
 def redact_access_log_message(message: str) -> str:
-    """Redact ticket tokens and sensitive query strings in server request lines.
-
-    Uvicorn includes the query string in its access record even though the
-    structured middleware logs only the path. Drop verification tokens and
-    private search text while retaining the route and status.
-    """
-    redacted = redact_access_log_path(message)
-    return _SENSITIVE_QUERY_TARGET.sub(r"\1?[REDACTED]", redacted)
+    """Discard API query strings, including stream tokens, in server access records."""
+    return _REQUEST_QUERY.sub(r"\1?[REDACTED]", redact_access_log_path(message))
 
 
 class AccessLogMiddleware(BaseHTTPMiddleware):

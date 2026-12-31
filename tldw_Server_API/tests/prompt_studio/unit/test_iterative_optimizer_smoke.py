@@ -14,7 +14,7 @@ from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import PromptSt
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.optimization_strategies import (
     IterativeRefinementOptimizer,
 )
-from tldw_Server_API.app.core.Prompt_Management.prompt_studio.optimization_engine import TestRunner
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.optimization_engine import TestRunner as StudioTestRunner
 
 
 @pytest.fixture
@@ -69,7 +69,7 @@ async def test_iterative_refinement_optimizer_smoke(temp_ps_db, monkeypatch):
             "scores": {"aggregate_score": 0.6},
         }
 
-    monkeypatch.setattr(TestRunner, "run_single_test", _fake_run_single_test)
+    monkeypatch.setattr(StudioTestRunner, "run_single_test", _fake_run_single_test)
 
     # Patch LLM helper to return refinement text
     from tldw_Server_API.app.core.Prompt_Management.prompt_studio import prompt_executor as _pe
@@ -85,7 +85,7 @@ async def test_iterative_refinement_optimizer_smoke(temp_ps_db, monkeypatch):
 
     monkeypatch.setattr(asyncio, "sleep", _fast_sleep)
 
-    runner = TestRunner(temp_ps_db)
+    runner = StudioTestRunner(temp_ps_db)
     it = IterativeRefinementOptimizer(temp_ps_db, runner)
     result = await it.optimize(
         prompt_id=prompt_id,
@@ -111,3 +111,28 @@ async def test_iterative_refinement_optimizer_smoke(temp_ps_db, monkeypatch):
     assert "iterations" in result and int(result["iterations"]) >= 1
     assert "initial_score" in result and "final_score" in result and "improvement" in result
     assert isinstance(result["improvement"], (int, float))
+
+
+@pytest.mark.parametrize(
+    ("usage", "tokens", "cost"),
+    [
+        ({"total_tokens": 0, "cost": 0}, 9, 0.125),
+        ({"prompt_tokens": 0, "completion_tokens": 0, "cost": 0}, 9, 0.125),
+        ({"cost": 0.25}, None, 0.375),
+        ({"total_tokens": 11}, 20, None),
+        ({}, None, None),
+    ],
+)
+def test_refinement_totals_exclude_estimates_and_incomplete_usage(usage, tokens, cost):
+    """A refinement and its evaluation may report different usage fields."""
+    from tldw_Server_API.app.core.Prompt_Management.prompt_studio.optimization_budget import (
+        OptimizationTokenBudget,
+        reported_tokens,
+    )
+
+    meter = OptimizationTokenBudget(limit=0)
+    response = {"usage": usage}
+    meter.record_response("openrouter", response)
+    meter.estimate_unreported(reported_tokens("openrouter", response), "unreported prompt example")
+    meter.record_response("openrouter", {"usage": {"total_tokens": 9, "cost": 0.125}})
+    assert (meter.total_tokens, meter.total_cost) == (tokens, cost)
