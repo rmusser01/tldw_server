@@ -2,6 +2,8 @@
 
 from tldw_Server_API.app.core.Utils.recovery_fence import (
     Controller,
+    ExternalPolicy,
+    RecoveryRecord,
     Refused,
     admission,
     admitted,
@@ -14,6 +16,8 @@ from tldw_Server_API.app.core.Utils.recovery_fence import (
 
 __all__ = [
     "Controller",
+    "ExternalPolicy",
+    "RecoveryRecord",
     "Refused",
     "admission",
     "admitted",
