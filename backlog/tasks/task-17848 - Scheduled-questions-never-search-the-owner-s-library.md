@@ -6,6 +6,7 @@ labels:
 - scheduled-tasks
 - rag
 - bug
+updated_date: 2026-12-31 21:43
 ---
 
 ## Description
@@ -49,6 +50,7 @@ Final checks on the last code commit: the owner-library, scope, adapter and work
 Live check on a local server (SQLite, scratch data): an empty library gave no finding; after adding a document a manual run found it and gave llm_unavailable as the reason for no answer, since no model was set up; a question limited to a collection was refused; the stored question passed the edit preview; the scheduler started a run by itself and it found the document.
 Commit ids in these notes are from before the commit messages were changed to the new task number; the contents are the same.
 2026-12-27, merge with dev (23e8606b746): both sides had tightened the owner check. The job's stored owner alone counts (dev), and a wrong or missing one ends the job for good with owner_mismatch or owner_missing, which the failed job now also stores as its error code (this branch). Review fixes in the shared number check when it is set to retry: a second model call that fails, hits the daily limit or returns the canned fallback text no longer replaces the first answer or its documents, and a real second answer brings its own provider, so a scheduled question no longer discards it.
+2026-12-31, merge with dev (1c56dfda1b5): dev had added a second retry path to the shared number check, used when knowledge strips are on. It now follows the same rule as the other one: a second model call that hits the daily limit or returns the canned fallback text no longer replaces the first answer, and a real second answer brings its own provider.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

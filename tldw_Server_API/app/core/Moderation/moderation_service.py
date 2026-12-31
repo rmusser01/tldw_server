@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import hashlib
 import io
 import json
@@ -27,6 +28,8 @@ import threading
 import time
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
+from functools import cached_property
+from itertools import chain
 from typing import Literal, overload
 
 from loguru import logger
@@ -105,6 +108,47 @@ class _ResolvedModerationServiceState:
     blocklist_path: str | None
     user_overrides_path: str | None
     runtime_overrides_path: str | None
+
+
+def copy_overlay_rules(rules: Iterable[PatternRule]) -> list[PatternRule]:
+    """Detach category sets while preserving regexes and legacy untagged rule identity."""
+    return [
+        replace(rule, categories=rule.categories.copy())
+        if isinstance(rule, PatternRule) and rule.categories is not None
+        else rule
+        for rule in rules
+    ]
+
+
+class _UserPolicy(ModerationPolicy):
+    """Per-request view of a private template and a replace-only global rule list."""
+
+    _global_rules: list[PatternRule]
+    _user_rules: list[PatternRule]
+    _materialized_rules: list[PatternRule] | None
+
+    @classmethod
+    def from_template(cls, template: ModerationPolicy, base: ModerationPolicy) -> _UserPolicy:
+        """Defer building the mutable list until a caller needs the rules."""
+        policy = cls(**vars(template))
+        if template.categories_enabled is not None:
+            policy.categories_enabled = template.categories_enabled.copy()
+        policy._global_rules = base.block_patterns
+        policy._user_rules = template.block_patterns
+        policy._materialized_rules = None
+        return policy
+
+    @property
+    def block_patterns(self) -> list[PatternRule]:
+        """Materialize mutable rules only for callers that need them."""
+        if self._materialized_rules is None:
+            self._materialized_rules = copy_overlay_rules(chain(self._global_rules, self._user_rules))
+        return self._materialized_rules
+
+    @block_patterns.setter
+    def block_patterns(self, rules: list[PatternRule]) -> None:
+        """Keep the inherited policy field writable without mutating either source."""
+        self._materialized_rules = rules
 
 
 class ModerationService:
@@ -451,6 +495,7 @@ class ModerationService:
         if path and _file_stamp(path) != self._users_stamp:
             with self._lock:
                 self._user_overrides = self._load_user_overrides()
+                self._user_policies.clear()
 
     def _refresh_blocklist(self) -> None:
         """Recompile replaced files without modifying policies held by in-flight evaluations."""
@@ -468,11 +513,13 @@ class ModerationService:
                 logger.error("Failed to refresh moderation blocklist")
                 return
             self._global_policy = policy
+            self._user_policies.clear()
             self._blocklist_stamp = stamp
 
     def reload(self) -> None:
         """Reload global config and overrides from disk."""
         with self._lock:
+            self._user_policies.clear()
             self._config = load_and_log_configs() or {}
             self._global_policy = self._load_global_policy()
             # Load runtime overrides from file and re-apply
@@ -546,6 +593,7 @@ class ModerationService:
             self._runtime_override = next_override
             # Recompute policy with overrides
             self._global_policy = self._load_global_policy()
+            self._user_policies.clear()
             return self.get_settings()
 
     def _load_runtime_overrides_file(self) -> None:
@@ -636,6 +684,11 @@ class ModerationService:
         except _MODERATION_NONCRITICAL_EXCEPTIONS:
             logger.warning("Failed to save runtime overrides file")
 
+    @cached_property
+    def _user_policies(self) -> dict[str, ModerationPolicy]:
+        """Hold at most one private template per configured user, under the service lock."""
+        return {}
+
     def get_effective_policy(self, user_id: str | None, *, surface: str | None) -> ModerationPolicy:
         """Return policy after applying per-user overrides if enabled.
 
@@ -646,14 +699,25 @@ class ModerationService:
         self._refresh_blocklist()
         if user_id and self._global_policy.per_user_overrides:
             self._refresh_user_overrides()
-        policy, override = self._select_policy(
-            self._global_policy, self._surface_enabled, self._user_overrides, user_id, surface
-        )
-        if not override:
+        with self._lock:
+            base = self._global_policy
+            narrowed = surface is not None and base.enabled and self._surface_enabled.get(surface) is False
+            key = str(user_id) if user_id and base.per_user_overrides else None
+            override = self._user_overrides.get(key) if key else None
+            if not key or not override:
+                return replace(base, enabled=False) if narrowed else base
+
+            template = self._user_policies.get(key)
+            if template is None:
+                # The shared blocklist is independent of per-user rules. Do not
+                # duplicate it for every configured user or every policy lookup.
+                result = self._policy_compiler.compile_user_policy(replace(base, block_patterns=[]), override)
+                self._log_compilation_report(result.report)
+                template = self._user_policies[key] = result.policy
+            policy = _UserPolicy.from_template(template, base)
+            if narrowed and override.get("enabled") is None:
+                policy.enabled = False
             return policy
-        result = self._policy_compiler.compile_user_policy(policy, override)
-        self._log_compilation_report(result.report)
-        return result.policy
 
     @staticmethod
     def _select_policy(
@@ -1025,10 +1089,15 @@ class ModerationService:
             return result.action, result.redacted_text, result.matched_pattern, result.category, result.match_span
 
     # --------------- Persistence helpers ---------------
-    def list_user_overrides(self) -> dict[str, dict[str, object]]:
-        """Return a shallow copy of all user overrides."""
+    def get_user_override(self, user_id: str) -> dict[str, object] | None:
+        """Copy just one published entry, preserving the distinction between empty and missing."""
         self._refresh_user_overrides()
-        return dict(self._user_overrides or {})
+        return copy.deepcopy(self._user_overrides.get(str(user_id)))
+
+    def list_user_overrides(self) -> dict[str, dict[str, object]]:
+        """Return a detached snapshot so callers cannot mutate live rules."""
+        self._refresh_user_overrides()
+        return copy.deepcopy(self._user_overrides)
 
     def set_user_override(self, user_id: str, override: dict[str, object]) -> dict[str, object]:
         """Create or update a user override and persist to file if configured.
@@ -1044,7 +1113,7 @@ class ModerationService:
         rule_err = self._validate_override_rules_strict(override)
         if rule_err:
             return {"ok": False, "persisted": False, "error": rule_err, "error_type": "validation"}
-        return self._edit_user_override(str(user_id), self._sanitize_user_override(override))
+        return self._edit_user_override(str(user_id), self._sanitize_user_override(copy.deepcopy(override)))
 
     def delete_user_override(self, user_id: str) -> dict[str, object]:
         """Delete the current committed entry, or a local entry in memory-only mode."""
@@ -1065,11 +1134,15 @@ class ModerationService:
                         updated[key] = value
                     if path:
                         self._persist_user_overrides(updated)
+                    # The locked read can include peer edits to other users.
+                    for cached in tuple(self._user_policies):
+                        if self._user_overrides.get(cached) != updated.get(cached):
+                            del self._user_policies[cached]
                     self._user_overrides = updated
                     self._users_source = path
                     self._users_stamp = _file_stamp(path)
-                    if path and value is not None:
-                        return {"ok": True, "persisted": True, "override": dict(value)}
+                    if value is not None:
+                        return {"ok": True, "persisted": bool(path), "override": copy.deepcopy(value)}
                     return {"ok": True, "persisted": bool(path)}
             except _MODERATION_NONCRITICAL_EXCEPTIONS:
                 logger.error("Failed to save user overrides")
@@ -1156,6 +1229,7 @@ class ModerationService:
                 with contextlib.suppress(OSError):
                     os.unlink(tmp_path)
         self._global_policy = policy
+        self._user_policies.clear()
         self._blocklist_stamp = _file_stamp(path)
         self._last_blocklist_write = time.monotonic()
         return state
