@@ -10,7 +10,19 @@ ADR required: yes. [ADR-376](../../ADR/376-watchlists-smart-folders.md) records 
 | 2 | Carry the feature onto the current Watchlists, Jobs and Collections implementations. Keep signed push validation, owner scope, stable selections and explicit consent. | Run delivery, migration, queue, consent, API and UI regression tests. | Complete |
 | 3 | Check the integrated diff, document rollout limits and open a draft against dev. | Check compilation, types, Bandit, focused suites and GitHub base and head. | Complete |
 
-[Draft PR #6129](https://github.com/rmusser01/tldw_server/pull/6129) targets `dev`. Integration verification included both Chromium profiles, 97 focused UI tests, the reader, delivery, WebSub, consent, Jobs and startup suites, and Bandit. The seven SQLite output and companion cases passed together on rerun. The [release gates](../../Runbooks/watchlists_smart_folders.md#current-integration-limits) remain open. A 50,000-entry rebuild stayed pending, the full UI typecheck reported errors outside the touched files and the official PostgreSQL fixture skipped 37 Watchlists tests. Keep the owner allowlist empty until those checks and human review are complete.
+[Draft PR #6129](https://github.com/rmusser01/tldw_server/pull/6129) targets `dev`. Integration verification included both Chromium profiles, 97 focused UI tests, the reader, delivery, WebSub, consent, Jobs and startup suites, and Bandit. The seven SQLite output and companion cases passed together on rerun. At draft creation, a 50,000-entry rebuild stayed pending, the full UI typecheck reported errors outside the touched files and the official PostgreSQL fixture skipped 37 Watchlists tests. See the release follow-up below and the [rollout procedure](../../Runbooks/watchlists_smart_folders.md#current-integration-limits).
+
+## Release follow-up for PR #6129
+
+**ADR check.** ADR required: no additional record. [ADR-376](../../ADR/376-watchlists-smart-folders.md) governs this work. The release fixes retain the existing storage, consent and read contracts.
+
+| Stage | Goal and verification | Status |
+| --- | --- | --- |
+| 1 | Reproduce the retained inputs and the interrupted rebuild. Check collection without cyclic GC and run the 50,000-entry recovery benchmark without changing deadlines, row counts, query limits or latency targets. | Complete |
+| 2 | Run the official Watchlists and feed-binding fixtures against PostgreSQL, resolve any parity failures and verify transaction rollback and ownership. | In progress |
+| 3 | Repair the stale TypeScript test fixtures, check the full UI project and run targeted regressions. Resolve the HTTP mock guard and shared React lint failures from GitHub Actions. Update the PR and record any remaining release gate. | In progress |
+
+The initial SQLite rerun completed all 50,000 entries after removing the recursive reference that retained input data between evaluations. The first pass measured 97.76 ms page p95 and 51.48 ms badge p95 after reordered arrivals, with seven reads at most. After adding indexable folder and page boundaries, the SQLite rerun measured 105.52/89.51 ms page p95 and 104.88/67.85 ms badge p95 after reordered arrivals and a clean rebuild respectively, with seven reads at most. Both runs passed the original thresholds.
 
 ## Original implementation
 

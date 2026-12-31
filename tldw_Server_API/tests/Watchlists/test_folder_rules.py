@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import weakref
 from typing import Any
 from uuid import UUID
 
@@ -28,6 +29,23 @@ def _predicate(field: str, operator: str, value: str) -> dict[str, Any]:
 def _group(operator: str, *children: dict[str, Any]) -> dict[str, Any]:
     """Keep child order so reasons can be traced to the original rule."""
     return {"type": "group", "operator": operator, "children": list(children)}
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_evaluation_releases_entry_after_decision(nested: bool) -> None:
+    """Holding the explanation must not retain article fields until cyclic collection."""
+
+    class Entry(dict[str, str]):
+        """Make the retained fields weak-referenceable for this test."""
+
+    leaf = _predicate("title", "contains", "topic")
+    rule = Rule.model_validate(_group("and", leaf, leaf) if nested else leaf)
+    entry = Entry(title="topic", content="a retained article")
+    reference = weakref.ref(entry)
+    decision = evaluate(rule, entry)
+    del entry
+    assert decision.truth is True
+    assert reference() is None
 
 
 def test_missing_author_under_not_stays_unknown() -> None:

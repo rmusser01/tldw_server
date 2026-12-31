@@ -7,7 +7,7 @@ import math
 from collections.abc import Mapping, Sequence
 from operator import ge, gt, le, lt
 from time import monotonic
-from typing import Any
+from typing import Any, Literal
 from unicodedata import normalize
 from uuid import UUID
 
@@ -103,64 +103,87 @@ def score_topic(topic: Sequence[float], article: Sequence[float]) -> float:
     return direction_cosine(unit_direction(topic), unit_direction(article))
 
 
-def evaluate(rule: Rule, fields: Mapping[str, Any], scores: Mapping[str, float] | None = None) -> Decision:
-    """Evaluate in order until conclusive. Deterministic rules never need scores or provider access."""
-    deadline = monotonic() + ENTRY_BUDGET_SECONDS
-    reasons: list[RuleReason] = []
-    pending: list[str] = []
-    indexes = {id(leaf): str(index) for index, leaf in enumerate(rule.topics)}
+def _evaluate_predicate(
+    node: Predicate, path: tuple[int, ...], fields: Mapping[str, Any], deadline: float
+) -> RuleReason:
+    """Time the comparison before allocating its explanation, using the whole rule's deadline."""
+    truth = None
+    issue: Literal["missing", "unavailable", "timeout"] | None = None
+    remaining = deadline - monotonic()
+    if node.field in UNAVAILABLE_FIELDS:
+        issue = "unavailable"
+    elif remaining <= 0:
+        issue = "timeout"
+    else:
+        try:
+            truth = _match(node, fields, remaining)
+        except TimeoutError:
+            issue = "timeout"
+        else:
+            if monotonic() >= deadline:
+                truth = None
+                issue = "timeout"
+            elif truth is None:
+                issue = "missing"
+    return RuleReason(path=path, field=node.field, operator=node.operator, truth=truth, issue=issue)
 
-    def visit(node: RuleNode, path: tuple[int, ...]) -> bool | None:
+
+class _Evaluation:
+    """Per-entry traversal state. A recursive closure would retain every entry until cyclic GC."""
+
+    def __init__(
+        self, rule: Rule, fields: Mapping[str, Any], scores: Mapping[str, float] | None, deadline: float
+    ) -> None:
+        self.fields = fields
+        self.scores = scores
+        self.deadline = deadline
+        self.reasons: list[RuleReason] = []
+        self.pending: list[str] = []
+        self.indexes = {id(leaf): str(index) for index, leaf in enumerate(rule.topics)}
+
+    def visit(self, node: RuleNode, path: tuple[int, ...]) -> bool | None:
         """Record only visited clauses and preserve unknown through negation."""
         if isinstance(node, Semantic):
-            index = indexes[id(node)]
-            score = scores.get(index) if scores else None
+            index = self.indexes[id(node)]
+            score = self.scores.get(index) if self.scores else None
             reason = RuleReason(
                 path=path, field="semantic", operator="similarity", truth=None, threshold=node.threshold
             )
             if score is None or not -1 <= score <= 1:
-                pending.append(index)
+                self.pending.append(index)
                 reason.issue = "unavailable"
             else:
                 reason.score = score
                 reason.truth = score >= node.threshold
-            reasons.append(reason)
+            self.reasons.append(reason)
             return reason.truth
         if isinstance(node, Predicate):
-            reason = RuleReason(path=path, field=node.field, operator=node.operator, truth=None)
-            reasons.append(reason)
-            remaining = deadline - monotonic()
-            if node.field in UNAVAILABLE_FIELDS:
-                reason.issue = "unavailable"
-            elif remaining <= 0:
-                reason.issue = "timeout"
-            else:
-                try:
-                    truth = _match(node, fields, remaining)
-                except TimeoutError:
-                    reason.issue = "timeout"
-                else:
-                    if monotonic() >= deadline:
-                        reason.issue = "timeout"
-                    elif truth is None:
-                        reason.issue = "missing"
-                    else:
-                        reason.truth = truth
+            reason = _evaluate_predicate(node, path, self.fields, self.deadline)
+            self.reasons.append(reason)
             return reason.truth
 
         if node.operator == "not":
-            child = visit(node.children[0], (*path, 0))
+            child = self.visit(node.children[0], (*path, 0))
             return None if child is None else not child
         decisive = node.operator == "or"
-        boundary = len(pending)
+        boundary = len(self.pending)
         result: bool | None = not decisive
         for index, branch in enumerate(node.children):
-            truth = visit(branch, (*path, index))
+            truth = self.visit(branch, (*path, index))
             if truth is decisive:
-                del pending[boundary:]
+                del self.pending[boundary:]
                 return truth
             if truth is None:
                 result = None
         return result
 
-    return Decision(truth=visit(rule.root, ()), reasons=reasons, pending=pending)
+
+def evaluate(rule: Rule, fields: Mapping[str, Any], scores: Mapping[str, float] | None = None) -> Decision:
+    """Evaluate in order until conclusive. Deterministic rules never need scores or provider access."""
+    deadline = monotonic() + ENTRY_BUDGET_SECONDS
+    if isinstance(rule.root, Predicate):
+        reason = _evaluate_predicate(rule.root, (), fields, deadline)
+        return Decision(truth=reason.truth, reasons=[reason])
+    state = _Evaluation(rule, fields, scores, deadline)
+    truth = state.visit(rule.root, ())
+    return Decision(truth=truth, reasons=state.reasons, pending=state.pending)

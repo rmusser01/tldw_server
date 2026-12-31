@@ -22,6 +22,7 @@ from tldw_Server_API.app.core.Watchlists.folder_groups import Entry, group_entri
 from tldw_Server_API.app.core.Watchlists.folder_scan import FolderScanner
 from tldw_Server_API.app.core.Watchlists.folders import FolderService
 from tldw_Server_API.app.core.Watchlists.reading_sync import ReadingSync
+from tldw_Server_API.tests.DB_Management._folder_rehearsal import plans
 from tldw_Server_API.tests.Watchlists.test_folder_api import (
     BASE,
     FOLDERS,
@@ -288,6 +289,38 @@ def test_page_counts_and_expansion_precede_filtering(
     assert http.post(actions, json=_command(uid, pending)).status_code == 409
     assert http.get(path + "/items").json()["groups"][0]["copy_count"] == 3
     assert not db.get_item(second.id).is_read
+
+
+@pytest.mark.unit
+def test_exact_reader_seeks_to_the_folder_and_page_boundary(
+    db: WatchlistsDatabase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SQLite should skip other folders and previous pages on a single-folder request."""
+    source = _source(db, "coverage")
+    for title in ("Physics A", "Physics B", "Physics C"):
+        _add(db, source, title)
+    service = FolderService(db)
+    uid = service.save(_draft(Scope(mode="all")), None).uid
+    _publish(db, uid)
+    reader = smart_folders.FolderReader(db, None)
+    _, second, third = reader.heads(uid, similar=False, limit=3)
+    boundary = (second["newest"], second["group_uid"])
+    statements: list[tuple[str, Any]] = []
+    execute = reader.execute
+
+    def capture(query: str, params: Any) -> Any:
+        statements.append((query, params))
+        return execute(query, params)
+
+    monkeypatch.setattr(reader, "execute", capture)
+    assert reader.summary(uid)["unread"] == 3
+    plan = plans(db, statements)
+    head_reads = [line for line in plan.splitlines() if "SEARCH h USING" in line and "head" in line]
+    assert head_reads and all("bucket=?" in line for line in head_reads), plan
+    statements.clear()
+    assert reader.heads(uid, similar=False, before=boundary, limit=1) == [third]
+    plan = plans(db, statements)
+    assert "bucket=? AND newest<?" in plan, plan
 
 
 @pytest.mark.unit

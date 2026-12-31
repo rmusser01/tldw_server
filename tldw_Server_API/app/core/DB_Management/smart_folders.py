@@ -1309,11 +1309,11 @@ def _visible_keys(keys: str) -> str:
     return _LIVE_MATCHES + " AND m.group_key IN (" + keys + "))" + _GROUPED
 
 
-_HEADS = """WITH heads AS (
-    SELECT h.*,f.publication FROM smart_folder_heads h JOIN smart_folders f
+_ACTIVE_HEADS = """FROM smart_folder_heads h JOIN smart_folders f
     ON f.user_id=h.user_id AND f.uid=h.bucket AND f.active_revision=h.revision
-    WHERE h.user_id=? AND h.bucket=COALESCE(?,h.bucket)
-)"""
+    WHERE h.user_id=?"""
+_FOLDER_HEADS = _ACTIVE_HEADS + " AND h.bucket=?"
+_HEADS = "WITH heads AS (SELECT h.*,f.publication " + _FOLDER_HEADS + ")"
 
 # Resolve the direct representative through its indexed exact head. Never let
 # an expired or changed representative donate a stale similarity assignment.
@@ -1391,9 +1391,15 @@ class FolderReader:
         """Fetch definitions, progress and live badges in one query even on the navigation path."""
         self.refresh(uid)
         target = str(uid) if uid else None
+        # A direct bucket predicate lets a single-folder request skip all
+        # other folders in both the exact and similarity branches.
+        source = _FOLDER_HEADS if uid else _ACTIVE_HEADS
+        params = (self.owner, target) if uid else (self.owner,)
         # Readers with no vectors can sum exact heads directly. Avoid five
         # joins and distinct cluster aggregation on every page and badge read.
-        summaries = """, vectors AS (
+        summaries = f"""WITH heads AS (
+                 SELECT h.*,f.publication {source}
+               ){_ASSIGNMENTS}, vectors AS (
                  SELECT 1 FROM smart_folder_vectors WHERE user_id=? LIMIT 1
                ), counts AS (
                  SELECT bucket AS folder_uid,CAST(SUM(copies) AS BIGINT) AS entries,MAX(last_read) AS last_read,
@@ -1405,9 +1411,7 @@ class FolderReader:
                  UNION ALL
                  SELECT h.bucket,CAST(SUM(h.copies) AS BIGINT),MAX(h.last_read),
                         MIN(h.manual_include)=0,SUM(h.manual_include),SUM(h.unread),SUM(h.unread)
-                 FROM smart_folder_heads h JOIN smart_folders f
-                   ON f.user_id=h.user_id AND f.uid=h.bucket AND f.active_revision=h.revision
-                 WHERE h.user_id=? AND h.bucket=COALESCE(?,h.bucket) AND NOT EXISTS (SELECT 1 FROM vectors)
+                 {source} AND NOT EXISTS (SELECT 1 FROM vectors)
                  GROUP BY h.bucket
                ), current_work AS (
                  SELECT o.folder_uid,o.scan_uid,o.processed,o.total,o.state,o.reason_code,o.mode,o.created_at,o.updated_at,
@@ -1456,10 +1460,8 @@ class FolderReader:
                LEFT JOIN work w ON w.folder_uid=f.uid AND w.position=1
                LEFT JOIN smart_folder_grants g ON g.user_id=f.user_id AND g.folder_uid=f.uid
                     AND g.revision=r.rule_revision AND g.purpose='ongoing' AND g.revoked=0
-               WHERE f.user_id=? AND f.uid=COALESCE(?,f.uid) ORDER BY r.saved_seq DESC"""
-        return self.execute(
-            _READER_CLUSTERS + summaries, (self.owner, target, self.owner) + (self.owner, target) * 3
-        ).rows
+               WHERE f.user_id=? AND f.uid=COALESCE(?,f.uid) ORDER BY r.saved_seq DESC"""  # nosec B608
+        return self.execute(summaries, (*params, self.owner, *params, self.owner, target, self.owner, target)).rows
 
     def summary(self, uid: UUID) -> dict[str, Any]:
         """Require ownership even for a folder with no published matches."""
@@ -1494,11 +1496,11 @@ class FolderReader:
             group = "SELECT * FROM heads WHERE group_uid=?"
             return self.execute(_HEADS + group, (*params, str(group_uid))).rows
         if not similar:
-            query = """SELECT h.*,f.publication,h.group_uid AS cluster_uid,h.newest AS cluster_newest
-                FROM smart_folder_heads h JOIN smart_folders f ON f.user_id=h.user_id AND f.uid=h.bucket
-                  AND f.active_revision=h.revision WHERE h.user_id=? AND h.bucket=?"""
+            query = "SELECT h.*,f.publication,h.group_uid AS cluster_uid,h.newest AS cluster_newest " + _FOLDER_HEADS
             if before:
-                query += " AND (h.newest<? OR (h.newest=? AND h.group_uid>?))"
+                # Seek directly to the boundary in idx_head_order, then break
+                # ties in ascending group order within that arrival sequence.
+                query += " AND h.newest<=? AND (h.newest<? OR h.group_uid>?)"
                 params.extend((before[0], *before))
             if unread_only:
                 query += " AND h.unread=1"
