@@ -105,7 +105,7 @@ def inventory(db: WatchlistsDatabase, offset: int = 0, limit: int = 50, conn: An
         """SELECT COUNT(*) AS total,MIN(acknowledged) AS acknowledged FROM reader_upgrade_history
         WHERE user_id=?""",
         (db.user_id,),
-    ).first
+    ).one
     pending = counts["acknowledged"] == 0
     return UpgradeInventory(
         blocked=bool(links or memberships or pending),

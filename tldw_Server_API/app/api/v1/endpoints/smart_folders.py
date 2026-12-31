@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
+from typing import ParamSpec, TypeVar
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -44,12 +44,17 @@ from tldw_Server_API.app.core.Watchlists.folders import FolderService
 router = APIRouter(prefix="/smart-folders", tags=["smart-folders"])
 _READ = [Depends(rbac_rate_limit("watchlists.read"))]
 _WRITE = [Depends(rbac_rate_limit("watchlists.create"))]
+_Params = ParamSpec("_Params")
+_Result = TypeVar("_Result")
 
 
-async def folder_request(handler: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+async def folder_request(
+    handler: Callable[_Params, _Result], /, *args: _Params.args, **kwargs: _Params.kwargs
+) -> _Result:
     """Map private owner-scoped store errors to stable HTTP outcomes."""
     try:
-        return await run_in_threadpool(handler, *args, **kwargs)
+        result: _Result = await run_in_threadpool(handler, *args, **kwargs)
+        return result
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="folder_target_not_found") from exc
     except (FolderConflict, ReaderConflict) as exc:

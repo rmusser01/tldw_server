@@ -16,6 +16,7 @@ from .backends.base import BackendType, DatabaseBackend
 from .watchlist_reader_schema import _add_uid, _begin_upgrade, next_reader_sequence
 
 if TYPE_CHECKING:
+    from .Collections_DB import CollectionsDatabase
     from .Watchlists_DB import SourceRow, WatchlistsDatabase
 
 
@@ -192,7 +193,7 @@ class DeliveryRepository:
             not row["expires_at"]
             or datetime.fromisoformat(row["expires_at"]).astimezone(timezone.utc) > datetime.now(timezone.utc)
         ):
-            return row["uid"]
+            return str(row["uid"])
         return None
 
     def monitors(self, source: SourceRow) -> dict[str, dict[str, Any]]:
@@ -323,8 +324,8 @@ class DeliveryRepository:
     def _clock(self) -> int:
         """Use one shared clock across the poll and recovery processes."""
         if self.db.backend.backend_type == BackendType.POSTGRESQL:
-            return self.execute("SELECT CAST(EXTRACT(EPOCH FROM clock_timestamp()) AS BIGINT)").scalar
-        return self.execute("SELECT CAST(strftime('%s','now') AS BIGINT)").scalar
+            return int(self.execute("SELECT CAST(EXTRACT(EPOCH FROM clock_timestamp()) AS BIGINT)").scalar)
+        return int(self.execute("SELECT CAST(strftime('%s','now') AS BIGINT)").scalar)
 
     def claim_poll(self, run_id: int, monitor_uid: str, *, release: bool = False) -> None:
         """Protect all pending work on this run until release or heartbeat expiration."""
@@ -457,7 +458,7 @@ class DeliveryRepository:
                 candidate.get("media_id"),
                 candidate.get("media_uuid"),
             ),
-        ).first
+        ).one
 
     def publish(
         self,
@@ -771,11 +772,12 @@ class DeliveryRepository:
 
     def first_observation(self, source_uid: str, key: str) -> int | None:
         """An earlier rejection or missing input makes a later acceptance historical."""
-        return self.execute(
+        observed = self.execute(
             """SELECT MIN(observed_seq) FROM reader_delivery_decisions
                             WHERE user_id=? AND source_uid=? AND delivery_key=?""",
             (self.owner, source_uid, key),
         ).scalar
+        return int(observed) if observed is not None else None
 
     def ambiguous(self, source_uid: str, key: str, canonical: str) -> bool:
         """Different GUIDs on a reused article URL cannot prove correspondence."""
@@ -858,13 +860,13 @@ class DeliveryRepository:
             (self.owner, work["run_id"], work["monitor_uid"], work["started_seq"], source.id),
         ).first
 
-    def legacy_batch(self, collections: Any, connection: Any, limit: int) -> list[dict[str, Any]]:
+    def legacy_batch(self, collections: CollectionsDatabase, connection: Any, limit: int) -> list[dict[str, Any]]:
         """Read only historical WebSub candidates after the saved owner cursor."""
         cursor = self.execute(
             """INSERT INTO reader_delivery_migration(user_id) VALUES(?)
             ON CONFLICT(user_id) DO UPDATE SET user_id=excluded.user_id RETURNING last_id,complete""",
             (self.owner,),
-        ).first
+        ).one
         if cursor["complete"]:
             return []
         return collections.backend.execute(

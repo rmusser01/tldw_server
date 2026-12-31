@@ -113,9 +113,12 @@ class ReadingSync:
         """Include same-value private decisions in interactive checks and handoffs."""
         if snapshot.intent.tracking_mode != "independent":
             return ()
+        folder_uid = snapshot.intent.folder_uid
+        if folder_uid is None:
+            raise ReaderConflict("stale_folder_selection")
         versions = []
         for uid in targets:
-            local = store.local(snapshot.intent.folder_uid, uid)
+            local = store.local(folder_uid, uid)
             if local is None:
                 raise ReaderConflict("stale_folder_selection")
             versions.append(local["version"])
@@ -254,7 +257,7 @@ class ReadingSync:
         else:
             articles = wanted
             entries = {entry for entry, article, *_ in snapshot.links if article in articles}
-        return snapshot.model_copy(
+        remaining: Selection = snapshot.model_copy(
             update={
                 "articles": tuple(a for a in snapshot.articles if a[0] in articles),
                 "versions": tuple(
@@ -268,6 +271,7 @@ class ReadingSync:
                 ),
             }
         )
+        return remaining
 
     def _verify(
         self,
@@ -354,7 +358,8 @@ class ReadingSync:
 
     def _write_articles(self, snapshot: Selection, connection: Any) -> ReadResult:
         """Write each distinct authorized article exactly once, without entering a source handler."""
-        changed, unchanged = [], []
+        changed: list[UUID] = []
+        unchanged: list[UUID] = []
         is_read = snapshot.intent.action != "unread"
         for uid, version, _, prior in snapshot.articles:
             self.collections.apply_article_read(str(uid), version, is_read, connection=connection)
@@ -576,6 +581,7 @@ class ReadingSync:
                 snapshot = Selection.model_validate_json(work["pending"])
                 initial = ReadResult.model_validate_json(work["result"])
                 receipt = destination.receipt(op, work["command"])
+                result: ReadResult
                 if receipt:
                     result = ReadResult.model_validate_json(receipt)
                 else:

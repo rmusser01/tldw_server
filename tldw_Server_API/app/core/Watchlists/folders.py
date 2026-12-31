@@ -106,7 +106,8 @@ def _attribute(store: FilingStore, entries: dict[str, ArticleSummary | ScrapedIt
 
 def _article(row: dict[str, Any]) -> ArticleSummary:
     """Join the current flags with evidence from the published scan."""
-    return ArticleSummary.model_validate({**row, "reasons": json.loads(row["reasons"])})
+    article: ArticleSummary = ArticleSummary.model_validate({**row, "reasons": json.loads(row["reasons"])})
+    return article
 
 
 def _version(folder: Folder, row: dict[str, Any]) -> str:
@@ -229,7 +230,8 @@ class FolderService:
     def selectors(self) -> FolderSelectors:
         """Offer the editor only this owner's current identities."""
         with self.db.transaction() as conn:
-            return FolderSelectors.model_validate(FolderReader(self.db, conn).selectors())
+            selectors: FolderSelectors = FolderSelectors.model_validate(FolderReader(self.db, conn).selectors())
+            return selectors
 
     def list(self) -> FolderList:
         """Return all badges without running a scan or fetching Jobs payloads."""
@@ -269,25 +271,27 @@ class FolderService:
             effective_fields = set(FolderDraft.model_fields) - {"name", "uid"}
             unchanged = prior is not None and all(getattr(prior, k) == getattr(draft, k) for k in effective_fields)
             grants = FolderPermissions(self.db).require(conn, grant_uid) if grant_uid else None
-            if unchanged and grants and draft.rule.topics:
+            if prior and unchanged and grants and grant_uid and draft.rule.topics:
                 unchanged = grants.same_scoring(prior, grant_uid)
             folder = Folder(
                 **draft.model_dump(include=set(FolderDraft.model_fields) - {"uid"}),
                 uid=draft.uid or uuid4(),
                 owner=self.db.user_id,
                 revision=revision,
-                rule_revision=prior.rule_revision if unchanged else revision,
+                rule_revision=prior.rule_revision if prior and unchanged else revision,
                 active_revision=prior.active_revision if prior else None,
                 cutoff_seq=prior.cutoff_seq if prior else seq,
-                filing_from_seq=prior.filing_from_seq if unchanged else (seq if draft.file_on_match else None),
-                scope_version=seq if scope_changed else prior.scope_version,
+                filing_from_seq=prior.filing_from_seq
+                if prior and unchanged
+                else (seq if draft.file_on_match else None),
+                scope_version=prior.scope_version if prior and not scope_changed else seq,
             )
             if prior is None or folder.rule != prior.rule:
                 sources = folder.rule.source_uids()
                 if sources and resolve_scope(self.db, Scope(source_uids=sources), connection=conn) != sources:
                     raise KeyError("folder_selector_not_found")
             store_folder(self.db, conn, folder, seq, scope_changed=scope_changed)
-            if grants:
+            if grants and grant_uid:
                 grants.bind(grant_uid, draft, folder, prior)
             if prior and prior.independent != folder.independent:
                 ReaderState(self.db, conn).tracking_change(folder.uid, folder.independent, seq)
@@ -337,17 +341,19 @@ class FolderService:
                 raise FolderConflict("folder_revision_conflict")
             store = ExceptionStore(self.db, conn, uid)
             prior = store.current(target_uid)
-            if change.kind is None and not prior:
+            kind = change.kind or (prior["kind"] if prior else None)
+            if kind is None:
                 raise KeyError("exception_not_found")
-            source = (change.kind or prior["kind"]) == "exclude_source"
+            source = kind == "exclude_source"
             row = store.target(target_uid, source=source)
             eligible = row and (source or _in_window(row, folder, folder.cutoff_seq))
-            if change.kind and not eligible:
+            target = row or prior
+            if target is None or (change.kind and not eligible):
                 raise KeyError("exception_target_not_found")
             if prior and prior["kind"] == change.kind:
                 return folder
             seq = next_reader_sequence(self.db, conn)
-            updated = folder.model_copy(update={"revision": folder.revision + 1})
+            updated: Folder = folder.model_copy(update={"revision": folder.revision + 1})
             store_folder(self.db, conn, updated, seq, scope_changed=False)
             # An outstanding full replacement already catches up under its own
             # revision. A targeted correction must never activate it early.
@@ -357,7 +363,7 @@ class FolderService:
                 and folder.active_revision == folder.rule_revision
                 and not FilingStore(self.db, conn).boundary(uid)["processing_paused"]
             )
-            store.change(target_uid, row or prior, change.kind, seq, recheck=recheck)
+            store.change(target_uid, target, change.kind, seq, recheck=recheck)
             if source:
                 # Reconcile split URL groups now, while the source mutation
                 # still owns the lock. Opening a folder must stay bounded.
@@ -610,10 +616,14 @@ class FolderService:
             if len(rows) != len(set(ids)):
                 raise KeyError("folder_entry_not_found")
         elif request.selection == "page":
+            if request.page_token is None:
+                raise FolderConflict("stale_folder_selection")
             prior = store.observed(uid, request.page_token)
             heads = _check_page(store, folder, prior, _boundary(folder, store.summary(uid)))
             rows = store.members(uid, groups=tuple(head["group_uid"] for head in heads)) if heads else []
         elif request.selection == "group":
+            if request.group_uid is None or request.group_version is None:
+                raise FolderConflict("stale_folder_selection")
             head = _checked_group(store, folder, request.group_uid, request.group_version)
             rows = store.members(uid, groups=(head["group_uid"],))
         else:

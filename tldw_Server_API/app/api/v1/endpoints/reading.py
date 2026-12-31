@@ -34,7 +34,6 @@ from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collecti
 from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import get_job_manager
 from tldw_Server_API.app.api.v1.endpoints.items import bulk_update_items as bulk_update_items_handler
 from tldw_Server_API.app.api.v1.endpoints.items import reader_conflict
-from tldw_Server_API.app.core.DB_Management.watchlist_reader_state import ReaderConflict
 from tldw_Server_API.app.api.v1.schemas.audio_schemas import OpenAISpeechRequest
 from tldw_Server_API.app.api.v1.schemas.items_schemas import ItemsBulkRequest, ItemsBulkResponse
 from tldw_Server_API.app.api.v1.schemas.reading_schemas import (
@@ -93,7 +92,7 @@ from tldw_Server_API.app.core.DB_Management.Collections_DB import (
     ContentItemRow,
     SavedSearchRow,
 )
-from tldw_Server_API.app.core.Watchlists.filing import attach_article_filings
+from tldw_Server_API.app.core.DB_Management.watchlist_reader_state import ReaderConflict
 from tldw_Server_API.app.core.feature_flags import (
     is_collections_reading_archive_controls_enabled,
     is_collections_reading_note_links_enabled,
@@ -119,6 +118,7 @@ from tldw_Server_API.app.core.TTS.tts_exceptions import (
     TTSValidationError,
 )
 from tldw_Server_API.app.core.TTS.tts_validation import TTSInputValidator
+from tldw_Server_API.app.core.Watchlists.filing import attach_article_filings
 from tldw_Server_API.app.services.outputs_service import (
     _sanitize_title_for_filename,
 )

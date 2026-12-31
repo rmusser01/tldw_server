@@ -316,7 +316,7 @@ async def fetch_rss_items(urls: list[str], *, limit: int = 10, tenant_id: str = 
         return [{"title": "Test Item", "url": "https://example.com/x", "summary": "Test", "published": None}][:limit]
 
     try:
-        from tldw_Server_API.app.core.Workflows.adapters import run_rss_fetch_adapter  # reuse existing parser
+        from tldw_Server_API.app.core.Workflows.adapters.rag import run_rss_fetch_adapter
         cfg = {"urls": urls, "limit": limit, "include_content": True}
         ctx = {"tenant_id": tenant_id}
         res = await run_rss_fetch_adapter(cfg, ctx)

@@ -20,7 +20,7 @@ from ..DB_Management.Watchlists_DB import WatchlistsDatabase
 from ..Jobs.manager import _JOB_NONCRITICAL_EXCEPTIONS, JobManager
 from .delivery import DELIVERY_ERRORS
 from .folder_access import OwnerCheck
-from .folder_scan import MAX_PAGE, FolderScanner, WorkerProgress
+from .folder_scan import MAX_PAGE, FolderScanner, WorkerProgress, scan_definition
 
 if TYPE_CHECKING:
     from .folder_embeddings import FolderEmbeddings
@@ -29,7 +29,7 @@ DOMAIN = "smart_folders"
 QUEUE = "default"
 JOB_TYPE = "scan"
 SEMANTIC_JOB = "semantic"
-JOB_ERRORS = (*DELIVERY_ERRORS, *_JOB_NONCRITICAL_EXCEPTIONS)
+JOB_ERRORS: tuple[type[BaseException], ...] = (*DELIVERY_ERRORS, *_JOB_NONCRITICAL_EXCEPTIONS)
 _TERMINAL = {"completed", "cancelled", "failed"}
 
 
@@ -145,7 +145,7 @@ class FolderJobs:
                 request = request.model_copy(
                     update={"revision": folder.rule_revision, "scope_version": folder.scope_version}
                 )
-            definition = request.draft or get_folder(self.db, request.folder_uid, connection=conn)
+            definition = scan_definition(self.db, request, connection=conn)
             request = request.model_copy(update={"semantic": definition.needs_vectors})
             row = ScanOperations(self.db, conn).save(request)
         return row["job_uid"] or self.dispatch(row)
@@ -335,10 +335,13 @@ class ScanClaim:
         if self.request.grant_uid:
             # Single-use previews close at this checkpoint. Any earlier
             # provider evidence must also remain authorized through commit.
-            if (
-                self.request.mode in {"sample", "preview"}
-                or ScanStore(self.jobs.db, conn, page.scan_uid).load()["model_key"]
-            ):
+            verify_grant = self.request.mode in {"sample", "preview"}
+            if not verify_grant:
+                scan = ScanStore(self.jobs.db, conn, page.scan_uid).load()
+                if scan is None:
+                    raise FolderConflict("missing_scan_checkpoint")
+                verify_grant = bool(scan["model_key"])
+            if verify_grant:
                 self.embeddings().verify(conn)
             else:
                 self.embeddings().check_access(conn)
@@ -379,6 +382,8 @@ class ScanClaim:
             nonlocal batch
             if filing and self.page and self.page.state == "published":
                 self._verify(conn, checkpoint=True)
+                if self.request.folder_uid is None:
+                    raise FolderConflict("stale_folder_scan")
                 batch = filing.publish(conn, other, self.request.folder_uid, self.request.scan_uid)
 
         try:
@@ -392,7 +397,7 @@ class ScanClaim:
             if raise_conflicts:
                 raise
             return False
-        if batch and not filing.sync._shared():
+        if batch and filing and not filing.sync._shared():
             filing.sync._attempt(batch, False)
         return published
 

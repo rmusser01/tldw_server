@@ -60,7 +60,7 @@ class ReaderJournal:
             return None
         if row["command"] != command:
             raise ReaderConflict("reader_operation_reused")
-        return row["result"]
+        return str(row["result"])
 
     def record(self, operation_id: UUID, seq: int, command: str, result: str, pending: str | None = None) -> None:
         """Record a Collections decision or the paired Watchlists write."""
@@ -168,7 +168,7 @@ class ReaderState(ReaderJournal):
         ).scalar
         if snapshot is None:
             raise KeyError("selection_not_found")
-        return snapshot
+        return str(snapshot)
 
     def preserve_shared(self, uid: str) -> None:
         """Snapshot Shared before the first source-only change."""

@@ -21,11 +21,12 @@ import re
 import sqlite3
 import tempfile
 import time
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from html import escape
 from itertools import chain
 from pathlib import Path as FilePath
-from typing import Any, BinaryIO, Literal
+from typing import Any, BinaryIO, Literal, ParamSpec, TypeVar
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import (
@@ -883,10 +884,17 @@ def _reading_sync(
         raise HTTPException(status_code=404, detail="reader_not_found") from exc
 
 
-async def _reader_request(handler: Any, *args: Any) -> Any:
+_ReaderParams = ParamSpec("_ReaderParams")
+_ReaderResult = TypeVar("_ReaderResult")
+
+
+async def _reader_request(
+    handler: Callable[_ReaderParams, _ReaderResult], /, *args: _ReaderParams.args, **kwargs: _ReaderParams.kwargs
+) -> _ReaderResult:
     """Perform blocking reader work off the event loop and request a refresh on conflict."""
     try:
-        return await run_in_threadpool(handler, *args)
+        result: _ReaderResult = await run_in_threadpool(handler, *args, **kwargs)
+        return result
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="reader_target_not_found") from exc
     except ReaderConflict as exc:

@@ -66,7 +66,8 @@ class GrantStore:
                  WHERE smart_folder_outbound.expires<=excluded.expires-60 RETURNING token"""
         if self.db.backend.backend_type == BackendType.POSTGRESQL:
             query = query.replace("strftime('%s','now')", "EXTRACT(EPOCH FROM clock_timestamp())")
-        return self.execute(query, (self.owner, str(token))).scalar == str(token)
+        reserved = self.execute(query, (self.owner, str(token))).scalar
+        return isinstance(reserved, str) and reserved == str(token)
 
     def owns_transport(self, token: UUID, deadline: int) -> bool:
         """A delayed sender must still own the slot for the entire possible HTTP request."""
@@ -195,7 +196,7 @@ class GrantStore:
         ).scalar
         if not previous:
             return False
-        old = Grant.model_validate_json(previous)
+        old: Grant = Grant.model_validate_json(previous)
         _, new, provider = self.read(uid)
         return old.provider == provider and old.fields == new.fields
 
@@ -233,10 +234,16 @@ class GrantStore:
 
     def reserve(self, request: ScanRequest, full: ScanRequest | None = None) -> None:
         """Allow one immediate sample and its optional single full scan, or one saved preview."""
+        if request.grant_uid is None:
+            raise FolderConflict("folder_permission_required")
         row, grant, _ = self.read(request.grant_uid)
         uid = request.draft.uid if request.draft else request.folder_uid
         folder = get_folder(self.db, uid, connection=self.conn) if uid else None
-        draft = request.draft or FolderDraft.model_validate(folder.model_dump(include=set(FolderDraft.model_fields)))
+        draft = request.draft
+        if draft is None:
+            if folder is None:
+                raise FolderConflict("folder_permission_required")
+            draft = FolderDraft.model_validate(folder.model_dump(include=set(FolderDraft.model_fields)))
         if (
             grant.purpose != "preview"
             or row["sample_uid"]

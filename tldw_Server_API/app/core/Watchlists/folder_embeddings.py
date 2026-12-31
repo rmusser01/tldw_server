@@ -16,7 +16,14 @@ from uuid import UUID, uuid4
 
 import httpx
 
-from ...api.v1.schemas.smart_folders import FolderDraft, FolderProvider, Grant, GrantRequest, ScanRequest
+from ...api.v1.schemas.smart_folders import (
+    EmbeddingField,
+    FolderDraft,
+    FolderProvider,
+    Grant,
+    GrantRequest,
+    ScanRequest,
+)
 from ..config import settings
 from ..DB_Management.folder_grants import GrantStore
 from ..DB_Management.smart_folders import CandidateChanged, FolderConflict, ScanStore, get_folder, resolve_scope
@@ -32,6 +39,7 @@ from ..http_client import _avalidate_egress_or_raise, create_async_client
 from . import folder_access
 from .filters import _parse_iso
 from .folder_access import rollout_enabled
+from .folder_scan import scan_definition
 
 if TYPE_CHECKING:
     from ..DB_Management.Watchlists_DB import WatchlistsDatabase
@@ -109,7 +117,7 @@ class _Approval:
     def permits(self, arrival: int, created: datetime | None) -> bool:
         """An arrival after the original save may already predate this grant."""
         if arrival > self.issued_seq:
-            return self.grant.allow_future
+            return self.grant.allow_future is True
         history = self.grant.draft.history
         return history.includes(arrival, created, self.issued_seq) if created else history.mode == "all"
 
@@ -269,7 +277,8 @@ def _encode(owner: str, directory: Path, revision: str, texts: list[str]) -> lis
     with torch.inference_mode():
         states = encoder(**batch).last_hidden_state
         mask = batch["attention_mask"].unsqueeze(-1)
-        return ((states * mask).sum(dim=1) / mask.sum(dim=1).clamp(min=1)).tolist()
+        vectors: list[list[float]] = ((states * mask).sum(dim=1) / mask.sum(dim=1).clamp(min=1)).tolist()
+        return vectors
 
 
 class _PinnedExecutor:
@@ -326,7 +335,7 @@ class FolderEmbeddings:
         self.claim = claim
         self.active_owner = claim.active_owner if claim else active_owner
         self.model_key: str | None = None
-        self.fields = ("title", "summary", "content")
+        self.fields: tuple[EmbeddingField, ...] = ("title", "summary", "content")
         self.max_characters = FolderProvider.model_fields["max_characters"].default
 
     def article_text(self, row: dict[str, Any]) -> str:
@@ -337,12 +346,11 @@ class FolderEmbeddings:
         """Never let a preview permission process arrivals or migrate to saved work."""
         scan = self.scan
         if not scan.grant_uid:
-            if (
-                not scan.draft
-                and scan.mode != "preview"
-                and GrantStore(self.db, conn).current(scan.folder_uid, scan.revision)
-            ):
-                raise FolderConflict(_REQUIRED)
+            if not scan.draft and scan.mode != "preview":
+                if scan.folder_uid is None or scan.revision is None:
+                    raise FolderConflict(_REQUIRED)
+                if GrantStore(self.db, conn).current(scan.folder_uid, scan.revision):
+                    raise FolderConflict(_REQUIRED)
             return _resolve(self.db.user_id, None), None, 0
         row, grant, provider = GrantStore(self.db, conn).read(scan.grant_uid)
         if scan.mode in {"sample", "preview"}:
@@ -391,7 +399,7 @@ class FolderEmbeddings:
     def verify(self, conn: Any) -> None:
         """Fence staged work under the reader lock before a page or publication commits."""
         self.check_access(conn)
-        definition = self.scan.draft or get_folder(self.db, self.scan.folder_uid, connection=conn)
+        definition = scan_definition(self.db, self.scan, connection=conn)
         target, approval, _ = self._authorize(conn, definition)
         self.fields = approval.grant.fields if approval else ("title", "summary", "content")
         self._model_prefix(target)
@@ -412,6 +420,8 @@ class FolderEmbeddings:
             uid = scan.draft.uid if scan.draft else scan.folder_uid
             folder = get_folder(self.db, uid, connection=conn) if uid else None
             definition = scan.draft or folder
+            if definition is None:
+                raise FolderConflict("stale_folder_scan")
             topics = definition.rule.topics
             if (
                 (request.operation == "match" and not topics)
@@ -461,7 +471,7 @@ class FolderEmbeddings:
                     or (scan.entry_uids and ref.uid not in scan.entry_uids)
                 ):
                     raise FolderConflict("stale_embedding_inputs")
-            texts = []
+            texts: list[str] = []
             if resolve_text:
                 texts.extend(topics[index].topic for index in request.topics)
                 ids = tuple(ref.uid for ref in request.entries)

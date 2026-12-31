@@ -41,6 +41,7 @@ from tldw_Server_API.tests.Watchlists.test_reader_identity import _source
 
 pytestmark = pytest.mark.integration
 ENDPOINT = "https://approved.example/v1/embeddings"
+ProviderCalls = list[httpx.Request]
 
 
 def _draft(scope: Scope) -> FolderDraft:
@@ -148,9 +149,9 @@ def test_revoke_between_batches_prevents_next_dispatch(
 
 
 @pytest.fixture(autouse=True)
-def requests(monkeypatch: pytest.MonkeyPatch) -> list[httpx.Request]:
+def provider_calls(monkeypatch: pytest.MonkeyPatch) -> ProviderCalls:
     """No test may send provider traffic, including the offline failure case."""
-    seen: list[httpx.Request] = []
+    seen: ProviderCalls = []
 
     async def send(request: httpx.Request) -> httpx.Response:
         seen.append(request)
@@ -198,7 +199,7 @@ def approved(db: WatchlistsDatabase, registry: EmbeddingsConfig) -> tuple[ScanCl
 
 
 def test_default_remote_unreachable_for_sample_creation_retry_and_similarity(
-    db: WatchlistsDatabase, registry: EmbeddingsConfig, requests: list[httpx.Request]
+    db: WatchlistsDatabase, registry: EmbeddingsConfig, provider_calls: ProviderCalls
 ) -> None:
     """A model default or local label cannot serve as permission, including on retry."""
     item = UUID(_add(db, _source(db, "alias")).uid)
@@ -217,7 +218,7 @@ def test_default_remote_unreachable_for_sample_creation_retry_and_similarity(
     first.jobs.retry(first.request.scan_uid)
     with pytest.raises(FolderConflict):
         _embed(_claim(db), item)
-    assert not requests
+    assert not provider_calls
 
 
 @pytest.mark.parametrize(
@@ -240,7 +241,7 @@ def test_default_remote_unreachable_for_sample_creation_retry_and_similarity(
 def test_stale_attempts_send_no_text(
     approved: tuple[ScanClaim, UUID],
     registry: EmbeddingsConfig,
-    requests: list[httpx.Request],
+    provider_calls: ProviderCalls,
     monkeypatch: pytest.MonkeyPatch,
     change: str,
 ) -> None:
@@ -274,7 +275,7 @@ def test_stale_attempts_send_no_text(
             2 if change == "period" else 1,
             2 if change == "version" else 1,
         )
-    assert not requests
+    assert not provider_calls
 
 
 @pytest.mark.parametrize("mode", ["late", "redirect", "failure", "index", "model", "empty"])
@@ -310,7 +311,7 @@ def test_reject_response_without_substitution_or_logging(
 
 
 def test_preview_grant_ends_on_sample_completion_cancel_failure_or_timeout(
-    db: WatchlistsDatabase, registry: EmbeddingsConfig, monkeypatch: pytest.MonkeyPatch, requests: list[httpx.Request]
+    db: WatchlistsDatabase, registry: EmbeddingsConfig, monkeypatch: pytest.MonkeyPatch, provider_calls: ProviderCalls
 ) -> None:
     """Each grant binds exactly one sample and at most its own full preview."""
     item = UUID(_add(db, _source(db, "preview")).uid)
@@ -338,11 +339,11 @@ def test_preview_grant_ends_on_sample_completion_cancel_failure_or_timeout(
         with pytest.raises(FolderConflict):
             service.save(draft, None, grant_uid=uid)
     # Four immediate previews, three explicit probes, one completed full scan.
-    assert len(requests) == 8
+    assert len(provider_calls) == 8
 
 
 def test_grant_preserves_dynamic_selector_and_disallows_expansion(
-    db: WatchlistsDatabase, registry: EmbeddingsConfig, requests: list[httpx.Request]
+    db: WatchlistsDatabase, registry: EmbeddingsConfig, provider_calls: ProviderCalls
 ) -> None:
     """A fresh group path qualifies under its own new period. A broader selector never does."""
     source = _source(db, "new")
@@ -363,11 +364,11 @@ def test_grant_preserves_dynamic_selector_and_disallows_expansion(
     current = _claim(db)
     assert current.request.folder_uid == folder.uid and current.request.grant_uid == uid
     assert _embed(current, article) == [[0.5, 1.0]]
-    assert len(requests) == 1
+    assert len(provider_calls) == 1
 
 
 def test_historical_bounds_and_future_arrivals_are_separate(
-    db: WatchlistsDatabase, registry: EmbeddingsConfig, requests: list[httpx.Request]
+    db: WatchlistsDatabase, registry: EmbeddingsConfig, provider_calls: ProviderCalls
 ) -> None:
     """Historical approval does not expand through a later edit or a job that runs after arrival."""
     from tldw_Server_API.app.api.v1.schemas.smart_folders import History
@@ -390,7 +391,7 @@ def test_historical_bounds_and_future_arrivals_are_separate(
     with pytest.raises(FolderConflict):
         _embed(history, new)
     assert _embed(history, article) == [[0.5, 1.0]]
-    assert len(requests) == 1
+    assert len(provider_calls) == 1
 
 
 def test_browser_cannot_choose_a_destination_or_opt_in_implicitly(
@@ -425,7 +426,7 @@ def test_browser_cannot_choose_a_destination_or_opt_in_implicitly(
 
 def test_renewal_stays_on_the_same_folder_and_fences_the_old_lease(
     approved: tuple[ScanClaim, UUID],
-    requests: list[httpx.Request],
+    provider_calls: ProviderCalls,
 ) -> None:
     """A rename preserves permission. A new affirmative choice supersedes it, even with identical rules."""
     from tldw_Server_API.tests.Watchlists.test_folder_scope import _edit
@@ -455,11 +456,11 @@ def test_renewal_stays_on_the_same_folder_and_fences_the_old_lease(
     with pytest.raises(FolderConflict):
         _embed(claim, item)
     assert _embed(_claim(db), item)
-    assert len(requests) == 2
+    assert len(provider_calls) == 2
 
 
 def test_revoke_during_preflight_stops_the_attempt(
-    approved: tuple[ScanClaim, UUID], monkeypatch: pytest.MonkeyPatch, requests: list[httpx.Request]
+    approved: tuple[ScanClaim, UUID], monkeypatch: pytest.MonkeyPatch, provider_calls: ProviderCalls
 ) -> None:
     """The last authority check must happen after potentially blocking policy and connection setup."""
     claim, entry = approved
@@ -472,11 +473,11 @@ def test_revoke_during_preflight_stops_the_attempt(
     monkeypatch.setattr(folder_embeddings, "_avalidate_egress_or_raise", preflight_then_revoke)
     with pytest.raises(FolderConflict):
         _embed(claim, entry)
-    assert not requests
+    assert not provider_calls
 
 
 def test_revoke_blocks_publication_and_retries_of_a_queued_generation(
-    approved: tuple[ScanClaim, UUID], requests: list[httpx.Request]
+    approved: tuple[ScanClaim, UUID], provider_calls: ProviderCalls
 ) -> None:
     """A result already staged for publication cannot outlive its permission."""
     claim, entry = approved
@@ -489,11 +490,11 @@ def test_revoke_blocks_publication_and_retries_of_a_queued_generation(
     retry = _claim(claim.jobs.db)
     with pytest.raises(FolderConflict):
         _embed(retry, entry)
-    assert len(requests) == 1
+    assert len(provider_calls) == 1
 
 
 def test_immediate_sample_and_saved_filing_preview_require_their_own_permission(
-    db: WatchlistsDatabase, registry: EmbeddingsConfig, monkeypatch: pytest.MonkeyPatch, requests: list[httpx.Request]
+    db: WatchlistsDatabase, registry: EmbeddingsConfig, monkeypatch: pytest.MonkeyPatch, provider_calls: ProviderCalls
 ) -> None:
     """Only the sample can run without a worker lease, and only during its own preview."""
     from tldw_Server_API.app.core.Watchlists.folder_scan import FolderScanner
@@ -529,14 +530,14 @@ def test_immediate_sample_and_saved_filing_preview_require_their_own_permission(
     with pytest.raises(FolderConflict):
         asyncio.run(FolderEmbeddings(db, request).embed(batch))
     # Initial publication, explicit probe, saved-only preview, immediate preview.
-    assert len(requests) == 4
+    assert len(provider_calls) == 4
 
 
 @pytest.mark.parametrize("purpose,future", [("preview", False), ("ongoing", False), ("ongoing", True)])
 def test_intervening_article_requires_approved_history(
     db: WatchlistsDatabase,
     registry: EmbeddingsConfig,
-    requests: list[httpx.Request],
+    provider_calls: ProviderCalls,
     purpose: str,
     future: bool,
 ) -> None:
@@ -553,8 +554,8 @@ def test_intervening_article_requires_approved_history(
     item = UUID(_add(db, source).uid)
     initial.batch()
     assert initial.publish()
-    assert len(requests) == 1
-    requests.clear()
+    assert len(provider_calls) == 1
+    provider_calls.clear()
     saved = _edit(folder)
     uid = _approval(db, saved, purpose=purpose, future=future)
     if purpose == "preview":
@@ -565,11 +566,11 @@ def test_intervening_article_requires_approved_history(
     assert claim.request.grant_uid == uid
     with pytest.raises(FolderConflict):
         _embed(claim, item)
-    assert not requests
+    assert not provider_calls
     if future:
         fresh = UUID(_add(db, source, "new arrival").uid)
         assert _embed(claim, fresh)
-        assert len(requests) == 1
+        assert len(provider_calls) == 1
 
 
 @pytest.mark.parametrize("phase", ["preflight", "response"])
@@ -661,7 +662,7 @@ def _offline_model(root: Path) -> None:
 def test_installed_local_transformer_is_offline_even_on_failure(
     db: WatchlistsDatabase,
     registry: EmbeddingsConfig,
-    requests: list[httpx.Request],
+    provider_calls: ProviderCalls,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -684,12 +685,12 @@ def test_installed_local_transformer_is_offline_even_on_failure(
     monkeypatch.setattr(folder_embeddings, "_encode", fail)
     with pytest.raises(FolderConflict, match="folder_provider_unavailable"):
         asyncio.run(embeddings.embed(batch))
-    assert not requests
+    assert not provider_calls
 
 
 @pytest.mark.asyncio
 async def test_deactivated_owner_stops_worker_before_http(
-    db: WatchlistsDatabase, registry: EmbeddingsConfig, monkeypatch: pytest.MonkeyPatch, requests: list[httpx.Request]
+    db: WatchlistsDatabase, registry: EmbeddingsConfig, monkeypatch: pytest.MonkeyPatch, provider_calls: ProviderCalls
 ) -> None:
     """Revalidate the account on the AuthNZ loop after building an otherwise permitted request."""
     from tldw_Server_API.app.services import smart_folder_jobs_worker as worker
@@ -714,12 +715,12 @@ async def test_deactivated_owner_stops_worker_before_http(
     jobs = FolderJobs(db)
     with pytest.raises(worker.ScanError, match="folder_permission_required"):
         await worker.handle_folder_job(_take(jobs.manager, "deactivated"))
-    assert not requests
+    assert not provider_calls
 
 
 @pytest.mark.parametrize("watchlist", [False, True])
 def test_restore_never_revives_direct_or_pending_consent(
-    db: WatchlistsDatabase, registry: EmbeddingsConfig, requests: list[httpx.Request], watchlist: bool
+    db: WatchlistsDatabase, registry: EmbeddingsConfig, provider_calls: ProviderCalls, watchlist: bool
 ) -> None:
     """Delete and restore the exact same selector between approval and processing."""
     source = _source(db, "direct")
@@ -747,16 +748,16 @@ def test_restore_never_revives_direct_or_pending_consent(
     new_article = UUID(_add(db, source, "after restore").uid)
     with pytest.raises(FolderConflict):
         _embed(current, new_article, period=2)
-    assert not requests
+    assert not provider_calls
     edit = draft.model_copy(update={"uid": folder.uid})
     service.save(edit, 1, grant_uid=_approval(db, edit))
     assert _embed(_claim(db), new_article, period=2) == [[0.5, 1.0]]
-    assert len(requests) == 1
+    assert len(provider_calls) == 1
 
 
 @pytest.mark.parametrize("timing", ["before_sample", "before_worker", "before_dispatch"])
 def test_preview_consent_freezes_retained_sources_at_issue(
-    db: WatchlistsDatabase, registry: EmbeddingsConfig, requests: list[httpx.Request], timing: str
+    db: WatchlistsDatabase, registry: EmbeddingsConfig, provider_calls: ProviderCalls, timing: str
 ) -> None:
     """A feed's retained history predates consent, but its group membership does not."""
     first, added = _source(db, "first"), _source(db, "added")
@@ -771,7 +772,7 @@ def test_preview_consent_freezes_retained_sources_at_issue(
         db.set_source_groups(added.id, [group.id])
         with pytest.raises(FolderConflict):
             service.preview(draft, article, True, grant_uid=grant)
-        assert not requests
+        assert not provider_calls
         return
     service.preview(draft, article, True, grant_uid=grant)
     claim = _claim(db)
@@ -781,4 +782,4 @@ def test_preview_consent_freezes_retained_sources_at_issue(
             claim.batch()
         else:
             _embed(claim, article, period=0)
-    assert len(requests) == 1
+    assert len(provider_calls) == 1

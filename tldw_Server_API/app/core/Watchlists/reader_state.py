@@ -117,7 +117,8 @@ class ReaderService:
             serialized = command.model_dump_json()
             prior = store.receipt(command.operation_id, serialized)
             if prior is not None:
-                return ReadResult.model_validate_json(prior)
+                receipt: ReadResult = ReadResult.model_validate_json(prior)
+                return receipt
             snapshot = Selection.model_validate_json(store.selection(command.selection_id))
             intent = snapshot.intent
             _validate_scope(intent, snapshot.target_uids)
@@ -149,7 +150,8 @@ class ReaderService:
             reviewed={"review": True, "unreview": False, "read_and_review": True}.get(command.action),
             local_folder=local_folder,
         )
-        return ReadResult.model_validate(result)
+        decision: ReadResult = ReadResult.model_validate(result)
+        return decision
 
     def shared_read_at(self, entry_uid: UUID, eligible_seq: int) -> bool:
         """Return the shared read value inherited by an independently tracked entry."""

@@ -412,7 +412,7 @@ class ScanOperations:
         ).scalar
         if not generation:
             raise FolderConflict("folder_claim_lost")
-        return generation
+        return int(generation)
 
     def checkpoint(self, page: ScanPage | WorkerProgress, generation: int) -> None:
         """Store the cursor with the staged rows or publication, never ahead of them."""

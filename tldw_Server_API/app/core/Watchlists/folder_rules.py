@@ -168,8 +168,8 @@ class _Evaluation:
         decisive = node.operator == "or"
         boundary = len(self.pending)
         result: bool | None = not decisive
-        for index, branch in enumerate(node.children):
-            truth = self.visit(branch, (*path, index))
+        for position, branch in enumerate(node.children):
+            truth = self.visit(branch, (*path, position))
             if truth is decisive:
                 del self.pending[boundary:]
                 return truth

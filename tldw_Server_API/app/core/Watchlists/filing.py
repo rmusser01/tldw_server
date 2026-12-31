@@ -49,7 +49,7 @@ def _linked(row: dict, article: dict | None) -> bool:
     )
 
 
-def attach_article_filings(owner: int, collections: CollectionsDatabase, items: list[Any]) -> None:
+def attach_article_filings(owner: int | str, collections: CollectionsDatabase, items: list[Any]) -> None:
     """Show only live contributions to observed read versions on this owner's page."""
     if not rollout_enabled(str(owner)):
         return
@@ -194,7 +194,7 @@ class FilingService:
             original = approved[index] if preview else row
             article = articles.get(row["current_article_uid"])
             linked = _linked(row, article)
-            aid = article["uid"] if linked else None
+            aid = article["uid"] if linked and article is not None else None
             version = row["current_link_version"]
             if preview and (
                 any(row[key] != original[key] for key in ("source_uid", "period", "content_version"))
@@ -328,7 +328,7 @@ class FilingService:
         if pref["mode"] != "unified" or pref["version"] != batch["preference_version"]:
             return False
         if not is_read:
-            return batch["undo_uid"] == str(op)
+            return bool(batch["undo_uid"] == str(op))
         if not rollout_enabled(self.db.user_id):
             store.fence_rollout(next_reader_sequence(self.db, store.connection))
             return False
@@ -378,6 +378,7 @@ class FilingService:
         is_read = data["is_read"]
         initial = ReadResult.model_validate_json(work["result"])
         receipt = journal.receipt(op, command)
+        result: ReadResult
         if receipt:
             result = ReadResult.model_validate_json(receipt)
         else:
@@ -501,7 +502,7 @@ class FilingService:
         """Refuse superseded, deleted or disconnected targets without disturbing the others."""
         uid = target["target_uid"]
         if target["reason"]:
-            return target["reason"]
+            return str(target["reason"])
         if target["kind"] == "source":
             current = store.retained(uid)
             if not current:

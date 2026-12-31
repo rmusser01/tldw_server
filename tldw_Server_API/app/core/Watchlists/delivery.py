@@ -162,7 +162,7 @@ def _direct_default(owner: int) -> bool:
     from anyio.from_thread import start_blocking_portal
 
     with start_blocking_portal() as portal:
-        return portal.call(resolve)
+        return bool(portal.call(resolve))
 
 
 def stage_push(
@@ -520,15 +520,15 @@ class DeliveryService:
         observed = previous or work["started_seq"]
         article = None
         output_id = None
-        accepted = canonical and bool(allowed.intersection(decisions.values()))
-        if accepted:
+        accepted_url = canonical if allowed.intersection(decisions.values()) else None
+        if accepted_url:
             new_entry = entry is None
             migrated = identity.legacy is not None
-            if migrated:
+            if identity.legacy is not None:
                 entry = identity.legacy
                 repo.adopt_legacy(source.uid, key, entry)
                 observed = entry["arrival_seq"]
-            if not identity.unlinked and not repo.ambiguous(source.uid, key, canonical):
+            if not identity.unlinked and not repo.ambiguous(source.uid, key, accepted_url):
                 with self._collections_transaction(repo.conn) as connection:
                     article = self.collections.upsert_feed_item(
                         connection=connection,
@@ -536,7 +536,7 @@ class DeliveryService:
                         source_uid=source.uid,
                         origin=work["origin"],
                         url=candidate["url"],
-                        canonical=canonical,
+                        canonical=accepted_url,
                         candidate=candidate,
                         expected_article_uid=entry.get("article_uid") if entry else None,
                         # A push or a poll may contain just the teaser for an enriched occurrence.
@@ -544,7 +544,7 @@ class DeliveryService:
                             entry and entry["has_content"] and not (report and enrichment.get("content"))
                         ),
                         tags=tags,
-                        job_id=poll["id"] if report else None,
+                        job_id=poll["id"] if poll and report else None,
                         run_id=work["run_id"] if report else None,
                     )
             if not entry:
@@ -564,8 +564,8 @@ class DeliveryService:
         repo.decide(
             source.uid, key, item_key, decisions, seq, observed, entry["uid"] if entry else None, identity.boundary
         )
-        if accepted:
-            if report and repo.poll(work, entry["uid"], poll["id"]):
+        if accepted_url and entry is not None:
+            if poll and report and repo.poll(work, entry["uid"], poll["id"]):
                 output_id = entry["id"]
             if new_entry and not migrated and work["batch_seq"] is not None:
                 repo.position_new_entry(
@@ -579,7 +579,7 @@ class DeliveryService:
                 source,
                 entry,
                 article.uid if article else None,
-                canonical,
+                accepted_url,
                 item_key,
                 history=bool(migrated or candidate.get("is_history") or historical or recovery or work["attempts"] > 0),
                 observed=observed,
@@ -598,14 +598,14 @@ class DeliveryService:
                 seq=next_reader_sequence(self.db, repo.conn),
                 tags=tags,
             )
-        if accepted:
+        if accepted_url:
             self._retain(repo, source)
             if output_id and repo.expiry_match(source.uid, key):
                 # A tail item beyond a count cap is already gone. It has no
                 # remaining report target and must not abort the rest of the run.
                 return empty
         return (
-            DeliveryResult(UUID(entry["uid"]) if accepted else None, article=article),
+            DeliveryResult(UUID(entry["uid"]) if accepted_url and entry is not None else None, article=article),
             output_id,
             poll["id"] if poll else None,
         )

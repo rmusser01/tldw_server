@@ -83,6 +83,15 @@ def _refs(entries: list[dict[str, Any]]) -> list[tuple[str, int, int, int]]:
     return [(e["uid"], e["period"], e["content_version"] or 0, e["exception_seq"]) for e in entries]
 
 
+def scan_definition(db: WatchlistsDatabase, request: ScanRequest, *, connection: Any = None) -> FolderDraft:
+    """Use the private draft when present, otherwise resolve the addressed saved folder."""
+    if request.draft is not None:
+        return request.draft
+    if request.folder_uid is None:
+        raise FolderConflict("stale_folder_scan")
+    return get_folder(db, request.folder_uid, connection=connection)
+
+
 def _in_window(entry: dict[str, Any], definition: FolderDraft, boundary: int) -> bool:
     """History exclusion always precedes an embedding request."""
     instant = _parse_iso(entry["created_at"])
@@ -127,15 +136,16 @@ def _eligible_seq(
     fields: tuple[str, ...],
 ) -> int:
     """Walk back only newly supplied fields, stopping where this match first became true."""
-    eligible = max(entry["arrival_seq"], entry["entered_seq"], entry["rule_seq"] or 0, entry["exception_seq"])
+    eligible: int = max(entry["arrival_seq"], entry["entered_seq"], entry["rule_seq"] or 0, entry["exception_seq"])
     if not entry["changed_seq"] or entry["changed_seq"] <= eligible:
         return eligible
     earlier = entry.copy()
     for event in store.input_times(entry["uid"]):
-        if event["seq"] <= eligible:
+        seq: int = event["seq"]
+        if seq <= eligible:
             break
         if event["restored"]:
-            return event["seq"]
+            return seq
         if entry["exception_kind"] == "include_entry":
             continue
         for name, bit in SCAN_FIELDS.items():
@@ -144,7 +154,7 @@ def _eligible_seq(
                 if name in fields:
                     scores = None
         if evaluate(definition.rule, earlier, scores).truth is not True:
-            return event["seq"]
+            return seq
     return eligible
 
 
@@ -273,7 +283,7 @@ class FolderScanner:
         """Freeze a page, release both locks, then infer only on still-decisive branches."""
         if not self.embeddings:
             return None
-        definition = request.draft or get_folder(self.db, request.folder_uid)
+        definition = scan_definition(self.db, request)
         if not definition.needs_vectors:
             return None
         with self._batch(request.scan_uid) as (store, pref, _, projection):
@@ -348,6 +358,8 @@ class FolderScanner:
         """Resolve one pending topic at a time, coalescing entries without speculative topic requests."""
         from .folder_embeddings import MAX_BATCH, EmbedEntry, EmbedRequest
 
+        if self.embeddings is None:
+            raise FolderConflict("stale_embedding_inputs")
         decisions = {e["uid"]: evaluate(definition.rule, e) for e in entries}
         refs = {uid: EmbedEntry(UUID(uid), period, version, seq) for uid, period, version, seq in _refs(entries)}
         articles: dict[str, list[float]] = {}
@@ -399,12 +411,15 @@ class FolderScanner:
         prepared: _Prepared | None,
     ) -> list[ScanResult]:
         """Stage evidence and decision versions in one batch. Misses never become live."""
-        definition: FolderDraft = request.draft or folder
+        definition = request.draft or folder
+        if definition is None:
+            raise FolderConflict("stale_folder_scan")
+        embeddings = self.embeddings if prepared else None
         if prepared:
-            if prepared.refs != _refs(entries):
+            if embeddings is None or prepared.refs != _refs(entries):
                 raise CandidateChanged("stale_embedding_inputs")
-            if prepared.requires_grant or self.embeddings.model_key:
-                self.embeddings.verify(store.connection)
+            if prepared.requires_grant or embeddings.model_key:
+                embeddings.verify(store.connection)
         boundary = folder.cutoff_seq if folder else scan["cutoff_seq"]
         unified = pref["mode"] == "unified"
         articles = self._articles(other, entries, unified)
@@ -426,7 +441,7 @@ class FolderScanner:
                 )
             else:
                 decision = evaluate(definition.rule, e, scores)
-                if decision.pending and prepared and not self.embeddings.article_text(e).strip():
+                if decision.pending and embeddings and not embeddings.article_text(e).strip():
                     # No authorized article input exists. Preserve unknown through
                     # NOT, and let later content enrichment schedule a fresh scan.
                     for reason in decision.reasons:
@@ -475,7 +490,7 @@ class FolderScanner:
                         context_read = reader.shared_read_at(
                             UUID(e["uid"]), _eligible_seq(store, e, definition, scores, fields)
                         )
-            identity = (None, 0)
+            identity: tuple[str | None, int] = (None, 0)
             if decision.truth is True:
                 identity = match_identity(
                     definition.uid or request.scan_uid,
@@ -507,6 +522,7 @@ class FolderScanner:
                     int(unread_article),
                     int(
                         unread_article
+                        and article is not None
                         and article["read_version"] > 0
                         and article["read_version"] != article["filing_version"]
                     ),
@@ -525,8 +541,8 @@ class FolderScanner:
                 )
             )
         store.stage(rows)
-        if prepared and self.embeddings.model_key:
-            store.vectors(self.embeddings.model_key, prepared.vectors)
+        if prepared and embeddings and embeddings.model_key:
+            store.vectors(embeddings.model_key, prepared.vectors)
         return results
 
     def _page(
@@ -642,7 +658,9 @@ class FolderScanner:
                 if request.mode == "preview":
                     store.verify_preview(request, scan, projection_version)
                 definition = request.draft or folder
-                if definition.grouping == "similar" and request.mode in {"sample", "preview"}:
+                if definition is None:
+                    raise FolderConflict("stale_folder_scan")
+                if definition.similarity_threshold is not None and request.mode in {"sample", "preview"}:
                     store.regroup(scan, definition.similarity_threshold, live=False, proposal=proposal)
             return self._page(store, scan, request, results)
 

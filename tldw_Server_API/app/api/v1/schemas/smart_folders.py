@@ -135,6 +135,7 @@ class Rule(RootModel[RuleNode]):
             node, depth = pending.pop()
             if depth > MAX_DEPTH:
                 raise ValueError("Rules may be at most eight levels deep")
+            children: object
             if isinstance(node, RuleGroup):
                 children = node.children
             elif isinstance(node, dict) and node.get("type") == "group":

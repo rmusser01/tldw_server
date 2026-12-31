@@ -32,7 +32,7 @@ from ..core.Watchlists.folder_jobs import (
 )
 from .watchlist_delivery_recovery import active_reader_owners
 
-WORKER_ERRORS = (*JOB_ERRORS, DatabaseError)
+WORKER_ERRORS: tuple[type[BaseException], ...] = (*JOB_ERRORS, DatabaseError)
 MAX_OWNER_SCANS = 2
 
 

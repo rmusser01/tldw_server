@@ -211,7 +211,7 @@ class FilingStore(ReaderState):
            LEFT JOIN reader_delivery_events e ON e.user_id=m.user_id AND e.entry_uid=m.entry_uid
            LEFT JOIN filing_deliveries fd ON fd.user_id=m.user_id AND fd.folder_uid=m.folder_uid AND fd.entry_uid=m.entry_uid
            WHERE m.user_id=? AND m.folder_uid=?"""
-        params = (self.owner, str(folder_uid))
+        params: tuple[str, ...] = (self.owner, str(folder_uid))
         if ids:
             query += " AND m.entry_uid IN (" + ",".join("?" for _ in ids) + ")"
             params += tuple(map(str, ids))
@@ -386,7 +386,7 @@ class FilingStore(ReaderState):
                       COUNT(CASE WHEN kind='article' THEN 1 END) AS articles
                FROM filing_targets WHERE user_id=? AND batch_uid=?""",
             (self.owner, str(uid)),
-        ).first
+        ).one
 
     def contribution(self, uid: str, version: int) -> dict | None:
         """Only an application still at exactly the current decision version may contribute."""

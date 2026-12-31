@@ -294,7 +294,8 @@ async def bulk_update_items(
     collections_db=Depends(get_collections_db_for_user),
 ) -> ItemsBulkResponse:
     """Offload both unified and reading-list alias updates to a worker thread."""
-    return await run_in_threadpool(_update_items, payload, current_user, collections_db)
+    result: ItemsBulkResponse = await run_in_threadpool(_update_items, payload, current_user, collections_db)
+    return result
 
 
 def _update_items(

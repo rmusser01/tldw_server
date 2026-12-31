@@ -7,8 +7,8 @@ from uuid import UUID
 from pydantic import AnyUrl, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from tldw_Server_API.app.api.v1.schemas.pagination import OffsetPaginationMeta
-from tldw_Server_API.app.core.Watchlists.source_preview import SourcePreviewDiagnostics
 from tldw_Server_API.app.api.v1.schemas.smart_folders import FilingAttribution
+from tldw_Server_API.app.core.Watchlists.source_preview import SourcePreviewDiagnostics
 
 SourceType = Literal["rss", "site", "forum"]  # forums are feature-flagged for Phase 3
 WatchlistDomain = Literal["cti_osint", "news", "sports", "culture", "creator", "general"]

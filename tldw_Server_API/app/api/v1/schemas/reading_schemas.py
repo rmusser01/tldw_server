@@ -8,13 +8,13 @@ from pydantic import BaseModel, ConfigDict, HttpUrl, field_validator, model_vali
 
 from tldw_Server_API.app.api.v1.schemas._compat import Field
 from tldw_Server_API.app.api.v1.schemas.pagination import OffsetPaginationMeta
+from tldw_Server_API.app.api.v1.schemas.smart_folders import FilingAttribution
+from tldw_Server_API.app.api.v1.schemas.watchlists_schemas import ReadResult
 from tldw_Server_API.app.core.Utils.reading_saved_search import (
     _normalize_nonempty_string,
     _normalize_saved_search_query,
     _normalize_saved_search_sort,
 )
-from tldw_Server_API.app.api.v1.schemas.smart_folders import FilingAttribution
-from tldw_Server_API.app.api.v1.schemas.watchlists_schemas import ReadResult
 
 
 def _default_offset_pagination_aliases(response):
