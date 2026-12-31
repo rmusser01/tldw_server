@@ -6098,13 +6098,17 @@ async def test_hung_async_fallback_refresh_cannot_escape_factory_deadline(monkey
             llm_call_func=initial_factory,
             refresh_provider_params=hung_refresh,
             moderation_getter=lambda: _DummyModeration(),
-            provider_factory_timeout=0.02,
+            provider_factory_timeout=0.5,
         )
     )
     try:
-        await asyncio.wait_for(refresh_started.wait(), timeout=1.0)
+        # Allow time to schedule the factory threads on a busy worker. The
+        # provider deadline must fire by itself, before the test watchdog.
+        await asyncio.wait_for(refresh_started.wait(), timeout=3.0)
+        done, _ = await asyncio.wait({task}, timeout=3.0)
+        assert task in done
         with pytest.raises(asyncio.TimeoutError):
-            await asyncio.wait_for(task, timeout=1.0)
+            task.result()
         assert not release_refresh.is_set()
         assert not fallback_started.is_set()
     finally:

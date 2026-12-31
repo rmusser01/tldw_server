@@ -137,7 +137,9 @@ def test_blocklist_failure_does_not_publish_or_mutate_previous_snapshot(tmp_path
 def test_in_memory_overrides_stay_local(tmp_path: Path) -> None:
     service = _worker(tmp_path)
     service._user_overrides_path = None
-    assert service.set_user_override("alice", {"enabled": False}) == {"ok": True, "persisted": False}
+    assert service.set_user_override("alice", {"enabled": False}) == {
+        "ok": True, "persisted": False, "override": {"enabled": False},
+    }
     assert not service.get_effective_policy("alice", surface=None).enabled
     assert _worker(tmp_path).list_user_overrides() == {}
     assert service.delete_user_override("alice") == {"ok": True, "persisted": False}

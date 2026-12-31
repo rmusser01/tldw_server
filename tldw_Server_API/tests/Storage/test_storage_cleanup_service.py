@@ -2,16 +2,17 @@
 Tests for storage cleanup service behavior.
 
 Focus on expired-file cleanup:
-- Usage decrement via unregister_generated_file
+- Every expired file goes through the guarded permanent-deletion path
 - Safe path resolution prevents traversal deletes
 """
 import asyncio
 import contextlib
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 
 import pytest
 
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError as MediaDatabaseError
 from tldw_Server_API.app.services import storage_cleanup_service as cleanup
 
 
@@ -20,89 +21,38 @@ class TestExpiredCleanup:
 
     @pytest.mark.unit
     @pytest.mark.asyncio
-    async def test_cleanup_expired_calls_unregister_and_deletes_file(self, tmp_path, monkeypatch):
-        """Expired files should decrement usage and delete the file when path is safe."""
-        # Arrange: create a file under the mocked outputs dir
-        file_path = tmp_path / "tts_audio" / "file.txt"
-        file_path.parent.mkdir(parents=True, exist_ok=True)
-        file_path.write_text("data")
-
+    async def test_cleanup_expired_retires_each_file_through_the_guarded_purge(self):
+        """Expiry shares the owner lock, shared-file check and accounting of a permanent deletion."""
+        expired = [{"id": 1, "user_id": 1}, {"id": 2, "user_id": 1}]
         files_repo = AsyncMock()
-        files_repo.get_expired_files = AsyncMock(return_value=[
-            {"id": 1, "user_id": 1, "storage_path": "tts_audio/file.txt"},
-        ])
-
+        files_repo.get_expired_files = AsyncMock(return_value=expired)
         storage_service = AsyncMock()
-        storage_service.unregister_generated_file = AsyncMock(return_value=True)
+        storage_service.purge_generated_files = AsyncMock(side_effect=[1, 0])
 
-        monkeypatch.setattr(
-            cleanup.DatabasePaths,
-            "get_user_outputs_dir",
-            lambda user_id: Path(tmp_path),
-        )
+        assert await cleanup.cleanup_expired_files(storage_service, files_repo, batch_size=10) == 1
 
-        # Act
-        deleted = await cleanup.cleanup_expired_files(storage_service, files_repo, batch_size=10)
-
-        # Assert
-        assert deleted == 1
-        storage_service.unregister_generated_file.assert_awaited_once_with(1, hard_delete=True)
-        assert not file_path.exists()
+        files_repo.get_expired_files.assert_awaited_once_with(limit=10)
+        assert storage_service.purge_generated_files.await_args_list == [
+            call([record], expired_only=True) for record in expired
+        ]
 
     @pytest.mark.unit
     @pytest.mark.asyncio
-    async def test_cleanup_expired_does_not_delete_unsafe_path(self, tmp_path, monkeypatch):
-        """Unsafe paths should be ignored during filesystem deletion."""
-        outside_path = tmp_path.parent / "outside.txt"
+    async def test_removal_refuses_a_path_outside_the_owner_folder(self, tmp_path, monkeypatch):
+        """A stored path that leaves the owner's folder never reaches unlink."""
+        outside_path = tmp_path / "outside.txt"
         outside_path.write_text("data")
+        monkeypatch.setattr(cleanup.DatabasePaths, "get_user_outputs_dir", lambda user_id: tmp_path / "outputs")
 
-        files_repo = AsyncMock()
-        files_repo.get_expired_files = AsyncMock(return_value=[
-            {"id": 2, "user_id": 1, "storage_path": "../outside.txt"},
-        ])
+        class _Repo:
+            async def iter_other_file_paths(self, user_id, file_id):
+                for other in ():
+                    yield other
 
-        storage_service = AsyncMock()
-        storage_service.unregister_generated_file = AsyncMock(return_value=True)
-
-        monkeypatch.setattr(
-            cleanup.DatabasePaths,
-            "get_user_outputs_dir",
-            lambda user_id: Path(tmp_path),
-        )
-
-        deleted = await cleanup.cleanup_expired_files(storage_service, files_repo, batch_size=10)
-
-        assert deleted == 1
-        storage_service.unregister_generated_file.assert_awaited_once_with(2, hard_delete=True)
+        record = {"id": 2, "user_id": 1, "storage_path": "../outside.txt", "file_category": "export"}
+        with pytest.raises(ValueError):
+            await cleanup.remove_unshared_file_bytes(_Repo(), record)
         assert outside_path.exists()
-
-    @pytest.mark.unit
-    @pytest.mark.asyncio
-    async def test_cleanup_expired_skips_unlink_when_unregister_fails(self, tmp_path, monkeypatch):
-        """If unregister fails, the on-disk file should remain."""
-        file_path = tmp_path / "tts_audio" / "file.txt"
-        file_path.parent.mkdir(parents=True, exist_ok=True)
-        file_path.write_text("data")
-
-        files_repo = AsyncMock()
-        files_repo.get_expired_files = AsyncMock(return_value=[
-            {"id": 3, "user_id": 1, "storage_path": "tts_audio/file.txt"},
-        ])
-
-        storage_service = AsyncMock()
-        storage_service.unregister_generated_file = AsyncMock(return_value=False)
-
-        monkeypatch.setattr(
-            cleanup.DatabasePaths,
-            "get_user_outputs_dir",
-            lambda user_id: Path(tmp_path),
-        )
-
-        deleted = await cleanup.cleanup_expired_files(storage_service, files_repo, batch_size=10)
-
-        assert deleted == 0
-        storage_service.unregister_generated_file.assert_awaited_once_with(3, hard_delete=True)
-        assert file_path.exists()
 
     @pytest.mark.unit
     @pytest.mark.asyncio
@@ -122,7 +72,7 @@ class TestExpiredCleanup:
         ])
 
         storage_service = AsyncMock()
-        storage_service.unregister_generated_file = AsyncMock(
+        storage_service.purge_generated_files = AsyncMock(
             side_effect=RuntimeError("token=secret-123 failed at /private/tmp/raw-file.txt")
         )
 
@@ -150,7 +100,7 @@ class TestExpiredCleanup:
         deleted = await cleanup.cleanup_expired_files(storage_service, files_repo, batch_size=10)
 
         assert deleted == 0
-        storage_service.unregister_generated_file.assert_awaited_once_with(4, hard_delete=True)
+        storage_service.purge_generated_files.assert_awaited_once()
         assert file_path.exists()
         assert logger_stub.warnings == ["Failed to cleanup expired file"]
         assert logger_stub.binds == [{"error_type": "RuntimeError"}]
@@ -207,6 +157,19 @@ def test_mark_tts_history_artifact_deleted_uses_managed_media_database(
             },
         ),
     ]
+
+
+@pytest.mark.unit
+def test_history_failure_does_not_stop_cleanup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The media store raises its own error type; the file is already gone, so cleanup goes on."""
+
+    def _locked(*_args, **_kwargs):
+        raise MediaDatabaseError("database is locked")
+
+    monkeypatch.setattr(cleanup.DatabasePaths, "get_media_db_path", lambda user_id: f"/tmp/media-{user_id}.db")
+    monkeypatch.setattr(cleanup, "managed_media_database", _locked)
+
+    cleanup._mark_tts_history_artifact_deleted(user_id=7, file_id=11)
 
 
 @pytest.mark.unit
