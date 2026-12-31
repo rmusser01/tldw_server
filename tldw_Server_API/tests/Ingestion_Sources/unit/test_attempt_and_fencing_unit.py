@@ -191,6 +191,8 @@ def test_chacha_postgres_missing_receipts_fails_closed_for_runtime_role():
                         }
                     ]
                 )
+            if "to_regclass" in sql:
+                return SimpleNamespace(scalar=False)
             raise AssertionError(f"Unexpected DDL or query for non-owner role: {sql}")
 
     backend = FakeBackend()
