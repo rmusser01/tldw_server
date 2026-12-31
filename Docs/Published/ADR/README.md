@@ -30,6 +30,8 @@ Small bug fixes, local implementation details, product copy, temporary experimen
 
 ## Index
 
+The proposed decision for Sync conflict recovery reserves the request and its journal identities before product projection. [ADR-294](294-sync-conflict-resolution-journal-reservations.md)
+
 The proposed decision for single-user Docker credential persistence and rotation is [ADR-159](159-container-single-user-bootstrap-state.md).
 
 The proposed persona robustness recipe contract covers admission, trace identity and supervised results. [ADR-134](134-persona-recipe-admission-and-reporting.md)
@@ -219,6 +221,7 @@ The proposed setup provisioning contract covers operation-specific polling and i
 | [ADR-342](342-watchlist-template-ownership.md) | Proposed | Keep editable Watchlist templates and their revisions per account and publish only read-only release defaults. |
 | [ADR-359](359-workspace-claim-review-authority.md) | Accepted | Keep owner reviews private to the native Studio card and bind each decision to the saved version, verification run and occurrence. |
 | [ADR-360](360-workspace-private-comparison-drafts.md) | Accepted | Keep private comparison versions and reversible corrections in the owner workspace outside portable Studio history. |
+| [ADR-362](362-watchlists-creation-boundaries.md) | Proposed | Keep Watchlists drafts opt-in and account-scoped, and keep each report item linked to its original run. |
 
 The proposed [ADR-298](298-data-subject-intake-replay.md) covers authorized retries of data subject requests.
 
