@@ -1410,9 +1410,18 @@ class ConversationStore:
 
     def recent_chats_with_title(self, title: str, *, limit: int) -> list[dict[str, Any]]:
         """Return a bounded window of live, exact-title import candidates for this client."""
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            query = (
+                "SELECT id, created_at FROM conversations WHERE title = ? AND client_id = ? AND deleted = FALSE "
+                "ORDER BY last_modified DESC, id DESC LIMIT ?"
+            )
+        else:
+            query = (
+                "SELECT id, created_at FROM conversations WHERE title = ? AND client_id = ? AND deleted = 0 "
+                "ORDER BY last_modified DESC, id DESC LIMIT ?"
+            )
         rows = self._ctx.execute_query(
-            "SELECT id, created_at FROM conversations WHERE title = ? AND client_id = ? AND deleted = FALSE "
-            "ORDER BY last_modified DESC, id DESC LIMIT ?",
+            query,
             (title, str(self._ctx.client_id), limit),
             read_only=True,
         ).fetchall()

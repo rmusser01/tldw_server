@@ -466,37 +466,72 @@ async def _handle_import(service: ChatbookService, payload: dict[str, Any], job_
 
     ij = service._get_import_job(job_id)
     if ok:
+        result_data = result if isinstance(result, dict) else {}
+        imported_items = result_data.get("imported_items") if isinstance(result_data, dict) else {}
+        imported_items = imported_items if isinstance(imported_items, dict) else {}
+        warnings = result_data.get("warnings") if isinstance(result_data, dict) else []
+        warnings = warnings if isinstance(warnings, list) else []
+        skipped_non_restorable = result_data.get("skipped_non_restorable") if isinstance(result_data, dict) else {}
+        skipped_non_restorable = skipped_non_restorable if isinstance(skipped_non_restorable, dict) else {}
+        successful_count = sum(
+            int(count or 0)
+            for count in imported_items.values()
+            if isinstance(count, int) or str(count).isdigit()
+        )
+        non_restorable_skipped = sum(
+            int(count or 0)
+            for count in skipped_non_restorable.values()
+            if isinstance(count, int) or str(count).isdigit()
+        )
+
+        def _opt_nonneg_int(key: str) -> int | None:
+            val = result_data.get(key)
+            if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+                return val
+            return None
+
+        reported_successful = _opt_nonneg_int("successful_items")
+        reported_skipped = _opt_nonneg_int("skipped_items")
+        reported_failed = _opt_nonneg_int("failed_items")
+        reported_processed = _opt_nonneg_int("processed_items")
+        reported_total = _opt_nonneg_int("total_items")
+
+        prior_skipped = int(getattr(ij, "skipped_items", 0) or 0) if ij else 0
+        prior_failed = int(getattr(ij, "failed_items", 0) or 0) if ij else 0
+        prior_processed = int(getattr(ij, "processed_items", 0) or 0) if ij else 0
+        prior_total = int(getattr(ij, "total_items", 0) or 0) if ij else 0
+
+        final_successful = max(
+            reported_successful if reported_successful is not None else successful_count,
+            successful_count,
+        )
+        final_skipped = max(
+            prior_skipped,
+            reported_skipped if reported_skipped is not None else non_restorable_skipped,
+            non_restorable_skipped,
+        )
+        final_failed = reported_failed if reported_failed is not None else prior_failed
+        computed_processed = final_successful + final_skipped + final_failed
+        final_processed = max(
+            prior_processed,
+            reported_processed if reported_processed is not None else 0,
+            computed_processed,
+        )
+        final_total = max(
+            prior_total,
+            reported_total if reported_total is not None else 0,
+            final_processed,
+        )
+
         if ij and ij.status != ImportStatus.CANCELLED:
-            result_data = result if isinstance(result, dict) else {}
-            imported_items = result_data.get("imported_items") if isinstance(result_data, dict) else {}
-            imported_items = imported_items if isinstance(imported_items, dict) else {}
-            warnings = result_data.get("warnings") if isinstance(result_data, dict) else []
-            warnings = warnings if isinstance(warnings, list) else []
-            skipped_non_restorable = result_data.get("skipped_non_restorable") if isinstance(result_data, dict) else {}
-            skipped_non_restorable = skipped_non_restorable if isinstance(skipped_non_restorable, dict) else {}
-            successful_count = sum(
-                int(count or 0)
-                for count in imported_items.values()
-                if isinstance(count, int) or str(count).isdigit()
-            )
-            skipped_count = sum(
-                int(count or 0)
-                for count in skipped_non_restorable.values()
-                if isinstance(count, int) or str(count).isdigit()
-            )
             ij.status = ImportStatus.COMPLETED
             ij.completed_at = datetime.now(timezone.utc)
             ij.progress_percentage = 100
-            ij.successful_items = successful_count
-            ij.skipped_items = max(int(getattr(ij, "skipped_items", 0) or 0), skipped_count)
-            ij.processed_items = max(
-                int(getattr(ij, "processed_items", 0) or 0),
-                successful_count + skipped_count,
-            )
-            ij.total_items = max(
-                int(getattr(ij, "total_items", 0) or 0),
-                successful_count + skipped_count,
-            )
+            ij.successful_items = final_successful
+            ij.skipped_items = final_skipped
+            ij.failed_items = final_failed
+            ij.processed_items = final_processed
+            ij.total_items = final_total
             prior_warnings = getattr(ij, "warnings", None) or []
             ij.warnings = prior_warnings + [w for w in warnings if w not in prior_warnings]
             ij.metadata = {
@@ -507,9 +542,14 @@ async def _handle_import(service: ChatbookService, payload: dict[str, Any], job_
             }
             service._save_import_job(ij)
         if isinstance(result, dict):
-            worker_result = {
-                "imported_items": result.get("imported_items") or {},
-                "warnings": result.get("warnings") or [],
+            worker_result: dict[str, Any] = {
+                "imported_items": imported_items,
+                "warnings": warnings,
+                "total_items": final_total,
+                "processed_items": final_processed,
+                "successful_items": final_successful,
+                "failed_items": final_failed,
+                "skipped_items": final_skipped,
             }
             if result.get("inventory_summary") is not None:
                 worker_result["inventory_summary"] = result.get("inventory_summary")

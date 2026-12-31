@@ -28,6 +28,7 @@ import shutil
 import sqlite3
 import stat
 import tempfile
+import threading
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -242,6 +243,21 @@ class _LocalChatMatch:
 
     conversation_id: str
     message_ids: tuple[str, ...] | None = None
+
+
+_OWNER_IMPORT_LOCKS_GUARD = threading.Lock()
+_OWNER_IMPORT_LOCKS: dict[str, threading.RLock] = {}
+
+
+def _owner_import_lock(user_id: str | int) -> threading.RLock:
+    """Serialize per-owner conflict-check + insert operations to prevent rename TOCTOU races."""
+    key = str(user_id)
+    with _OWNER_IMPORT_LOCKS_GUARD:
+        lock = _OWNER_IMPORT_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _OWNER_IMPORT_LOCKS[key] = lock
+        return lock
 
 
 def record_failed_import_result(job: ImportJob, result: Any) -> None:
@@ -3503,6 +3519,10 @@ class ChatbookService:
             imported_items[category] = int(count)
         restored_count = sum(restored.values())
         if restored_count:
+            for counter_key in ("successful_items", "processed_items", "total_items"):
+                current_val = result.get(counter_key)
+                if isinstance(current_val, int) and not isinstance(current_val, bool) and current_val >= 0:
+                    result[counter_key] = current_val + restored_count
             message = f"{message}; restored {restored_count} account profile/settings payload(s)"
         return True, message, result
 
@@ -3614,12 +3634,48 @@ class ChatbookService:
                         else {}
                     )
                     successful_count = sum(int(count or 0) for count in imported_items.values())
-                    skipped_count = sum(int(count or 0) for count in skipped_non_restorable.values())
+                    non_restorable_skipped = sum(int(count or 0) for count in skipped_non_restorable.values())
+                    reported_successful = result.get("successful_items")
+                    reported_skipped = result.get("skipped_items")
+                    reported_failed = result.get("failed_items")
+                    reported_processed = result.get("processed_items")
+                    reported_total = result.get("total_items")
+                    final_successful = max(
+                        reported_successful
+                        if isinstance(reported_successful, int) and not isinstance(reported_successful, bool) and reported_successful >= 0
+                        else successful_count,
+                        successful_count,
+                    )
+                    final_skipped = max(
+                        reported_skipped
+                        if isinstance(reported_skipped, int) and not isinstance(reported_skipped, bool) and reported_skipped >= 0
+                        else non_restorable_skipped,
+                        non_restorable_skipped,
+                    )
+                    final_failed = (
+                        reported_failed
+                        if isinstance(reported_failed, int) and not isinstance(reported_failed, bool) and reported_failed >= 0
+                        else 0
+                    )
+                    computed_processed = final_successful + final_skipped + final_failed
+                    final_processed = max(
+                        reported_processed
+                        if isinstance(reported_processed, int) and not isinstance(reported_processed, bool) and reported_processed >= 0
+                        else 0,
+                        computed_processed,
+                    )
+                    final_total = max(
+                        reported_total
+                        if isinstance(reported_total, int) and not isinstance(reported_total, bool) and reported_total >= 0
+                        else 0,
+                        final_processed,
+                    )
                     job.progress_percentage = 100
-                    job.successful_items = successful_count
-                    job.skipped_items = skipped_count
-                    job.processed_items = successful_count + skipped_count
-                    job.total_items = job.processed_items
+                    job.successful_items = final_successful
+                    job.skipped_items = final_skipped
+                    job.failed_items = final_failed
+                    job.processed_items = final_processed
+                    job.total_items = final_total
                     result_warnings = result.get("warnings") if isinstance(result.get("warnings"), list) else []
                     job.warnings = list(job.warnings or []) + [
                         warning for warning in result_warnings if warning not in (job.warnings or [])
@@ -7499,7 +7555,8 @@ class ChatbookService:
                             and (key.value == "title" or value.tag != "tag:yaml.org,2002:null")
                         }
                     if "title" in parsed:
-                        note_title = parsed["title"] or note_title
+                        parsed_title = str(parsed["title"] or "").strip()
+                        note_title = parsed_title or note_title
                     else:
                         note_title = _extract_title_frontmatter(frontmatter, note_title)
 
@@ -7516,54 +7573,56 @@ class ChatbookService:
                     metrics_source="chatbook",
                 )
 
+                note_title = str(note_title or "").strip() or f"Imported Note {note_id}"
                 if prefix_imported:
                     note_title = f"[Imported] {note_title}"
 
-                # Check for existing note
-                existing = self._get_note_by_title(note_title)
-                if existing and conflict_resolution == ConflictResolution.SKIP:
-                    status.skipped_items += 1
-                    continue
-                elif existing and conflict_resolution == ConflictResolution.RENAME:
-                    note_title = self._generate_unique_name(note_title, "note")
+                with _owner_import_lock(self.user_id):
+                    # Check for existing note (serialized per owner to avoid RENAME TOCTOU collisions)
+                    existing = self._get_note_by_title(note_title)
+                    if existing and conflict_resolution == ConflictResolution.SKIP:
+                        status.skipped_items += 1
+                        continue
+                    elif existing and conflict_resolution == ConflictResolution.RENAME:
+                        note_title = self._generate_unique_name(note_title, "note")
 
-                source_conversation = parsed.get("conversation_id")
-                source_message = parsed.get("message_id")
-                conversation_id = self._resolve_import_conversation_id(source_conversation, conversation_id_map, status)
-                message_id = None
-                if source_message is not None:
-                    if conversation_id is not None:
-                        message_id = (message_id_map or {}).get((str(source_conversation), str(source_message)))
-                    if message_id is None:
-                        status.warnings.append("Note message reference was not imported; left unlinked.")
-                coordinator = active_coordinator(self.db, user_id=self.user_id)
-                if coordinator is not None:
-                    key = coordinator.request_fingerprint(
-                        "chatbook.note.import",
-                        {
-                            "source_note_id": note_id,
-                            "title": note_title,
-                            "content": note_content,
-                            "conversation_id": conversation_id,
-                            "message_id": message_id,
-                        },
-                    )
-                    new_note_id = str(note_id) if protected_notes else stable_note_id("chatbook-import", key)
-                    capture_note_upsert(
-                        coordinator,
-                        note_id=new_note_id,
-                        title=note_title,
-                        content=note_content,
-                        conversation_id=conversation_id,
-                        message_id=message_id,
-                        source="chatbook-import",
-                        key=key,
-                    )
-                else:
-                    new_note_id = self.db.add_note(
-                        title=note_title, content=note_content, conversation_id=conversation_id, message_id=message_id,
-                        **({"note_id": str(note_id)} if protected_notes else {}),
-                    )
+                    source_conversation = parsed.get("conversation_id")
+                    source_message = parsed.get("message_id")
+                    conversation_id = self._resolve_import_conversation_id(source_conversation, conversation_id_map, status)
+                    message_id = None
+                    if source_message is not None:
+                        if conversation_id is not None:
+                            message_id = (message_id_map or {}).get((str(source_conversation), str(source_message)))
+                        if message_id is None:
+                            status.warnings.append("Note message reference was not imported; left unlinked.")
+                    coordinator = active_coordinator(self.db, user_id=self.user_id)
+                    if coordinator is not None:
+                        key = coordinator.request_fingerprint(
+                            "chatbook.note.import",
+                            {
+                                "source_note_id": note_id,
+                                "title": note_title,
+                                "content": note_content,
+                                "conversation_id": conversation_id,
+                                "message_id": message_id,
+                            },
+                        )
+                        new_note_id = str(note_id) if protected_notes else stable_note_id("chatbook-import", key)
+                        capture_note_upsert(
+                            coordinator,
+                            note_id=new_note_id,
+                            title=note_title,
+                            content=note_content,
+                            conversation_id=conversation_id,
+                            message_id=message_id,
+                            source="chatbook-import",
+                            key=key,
+                        )
+                    else:
+                        new_note_id = self.db.add_note(
+                            title=note_title, content=note_content, conversation_id=conversation_id, message_id=message_id,
+                            **({"note_id": str(note_id)} if protected_notes else {}),
+                        )
 
                 if new_note_id:
                     status.successful_items += 1
