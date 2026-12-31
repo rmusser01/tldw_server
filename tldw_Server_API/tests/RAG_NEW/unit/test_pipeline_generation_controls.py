@@ -325,6 +325,11 @@ _WEATHER = "Clouds form above the mountains."
 _SECOND = "Aurora colors vary with altitude."
 
 
+def _numbered(*passages: str) -> str:
+    """Write passages the way generation numbers them when no page is known."""
+    return "\n\n".join(f"[{number}] Page location unavailable\n{text}" for number, text in enumerate(passages, 1))
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("enabled", "contents", "selected"),
@@ -378,7 +383,7 @@ async def test_pipeline_generates_and_cites_only_retained_strips(
     )
 
     metadata = result.metadata
-    assert contexts == (["\n\n".join(selected.values())] if selected else [])
+    assert contexts == ([_numbered(*selected.values())] if selected else [])
     if not selected:
         assert result.generated_answer is None
         assert metadata["answer_generation_skipped"] == "no_documents"
@@ -475,7 +480,7 @@ async def test_adaptive_rerun_keeps_strip_selection(
 
     expected_id = "retry_filtered" if matches else "initial_filtered"
     retrievers[1].retrieve.assert_awaited()
-    assert contexts == ([_AURORA, retry] if matches else [_AURORA])  # nosec B101 - pytest assertion
+    assert contexts == ([_numbered(_AURORA), _numbered(retry)] if matches else [_numbered(_AURORA)])  # nosec B101 - pytest assertion
     assert result.generated_answer == contexts[-1]  # nosec B101 - pytest assertion
     assert result.metadata["adaptive_rerun"]["adopted"] is matches  # nosec B101 - pytest assertion
     assert [doc["id"] for doc in result.documents] == [expected_id]  # nosec B101 - pytest assertion
@@ -543,7 +548,8 @@ async def test_numeric_retry_obeys_strip_selection(
     )
 
     retrievers[1].retrieve.assert_awaited()
-    assert contexts == ([_AURORA, f"{_AURORA}\n\n{retained}"] if retained else [_AURORA])  # nosec B101 - pytest assertion
+    first = _numbered(_AURORA)
+    assert contexts == ([first, f"{_AURORA}\n\n{retained}"] if retained else [first])  # nosec B101 - pytest assertion
     if enabled:
         adopted = bool(retained) and not empty_reply
         ids = ["first_filtered", "number_filtered"] if adopted else ["first_filtered"]
