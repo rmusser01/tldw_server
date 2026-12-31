@@ -374,6 +374,7 @@ _REVIEWED_INERT_RETRIEVAL_PARAMETERS = frozenset(
         "mv_stride",
         "mv_max_spans",
         "rerank_top_k",
+        "rerank_keep_top",
         "rerank_min_relevance_prob",
         "rerank_sentinel_margin",
         "calibrator_version",
