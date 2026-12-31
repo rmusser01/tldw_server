@@ -1315,11 +1315,11 @@ async def test_resume_workflows_waiting_on_research_checkpoint_resumes_only_matc
         ],
     }
 
-    def _seed_waiting_run(run_id: str, research_run_id: str, checkpoint_id: str) -> None:
+    def _seed_waiting_run(run_id: str, research_run_id: str, checkpoint_id: str, *, tenant: str = "default", user: str = "1") -> None:
         db.create_run(
             run_id=run_id,
-            tenant_id="default",
-            user_id="1",
+            tenant_id=tenant,
+            user_id=user,
             inputs={"run_id": research_run_id},
             workflow_id=None,
             definition_version=1,
@@ -1329,7 +1329,7 @@ async def test_resume_workflows_waiting_on_research_checkpoint_resumes_only_matc
         step_run_id = f"{run_id}:wait:1"
         db.create_step_run(
             step_run_id=step_run_id,
-            tenant_id="default",
+            tenant_id=tenant,
             run_id=run_id,
             step_id="wait",
             name="wait",
@@ -1356,7 +1356,7 @@ async def test_resume_workflows_waiting_on_research_checkpoint_resumes_only_matc
         )
         db.upsert_research_wait_link(
             wait_id=f"{run_id}:wait",
-            tenant_id="default",
+            tenant_id=tenant,
             workflow_run_id=run_id,
             step_id="wait",
             research_run_id=research_run_id,
@@ -1367,6 +1367,8 @@ async def test_resume_workflows_waiting_on_research_checkpoint_resumes_only_matc
             active_poll_seconds=1.25,
         )
 
+    _seed_waiting_run("wf-alien", "research-session-21", "checkpoint-21", user="2")
+    _seed_waiting_run("wf-tenant", "research-session-21", "checkpoint-21", tenant="blue")
     _seed_waiting_run("wf-match", "research-session-21", "checkpoint-21")
     _seed_waiting_run("wf-other", "research-session-22", "checkpoint-22")
 
@@ -1391,6 +1393,8 @@ async def test_resume_workflows_waiting_on_research_checkpoint_resumes_only_matc
     assert matched_link["wait_status"] == "resumed"
     assert other_link is not None
     assert other_link["wait_status"] == "waiting"
+    for other in ("wf-alien", "wf-tenant"):
+        assert db.get_research_wait_link(workflow_run_id=other, step_id="wait")["wait_status"] == "waiting"
 
 
 @pytest.mark.asyncio

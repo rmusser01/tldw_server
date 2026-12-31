@@ -213,7 +213,10 @@ async def run_non_stream_tool_autoexec(cst: NonStreamCall) -> None:
                             success=False,
                             error_type=type(cst.bounded_error).__name__,
                         )
-                        if cst.provider_manager and not isinstance(continuation_error, _exceptions.LLMPolicyRefusal):
+                        # The user's limit or a policy refusal says nothing about the provider's health.
+                        if cst.provider_manager and not isinstance(
+                            continuation_error, (_exceptions.LLMQuotaExceededError, _exceptions.LLMPolicyRefusal)
+                        ):
                             cst.provider_manager.record_failure(
                                 cst.selected_provider,
                                 _streaming_utils.sanitized_provider_stream_exception(cst.bounded_error),

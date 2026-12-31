@@ -120,11 +120,12 @@ class TestPermissionDecisionService:
         assert len(items) == 1
         assert items[0]["id"] == did
 
-        assert svc.revoke(did) is True
+        assert svc.revoke(did, user_id=2) is False
+        assert svc.revoke(did, user_id=1) is True
         assert svc.list_for_user(user_id=1) == []
 
     def test_revoke_nonexistent_returns_false(self, svc):
-        assert svc.revoke("nonexistent-id") is False
+        assert svc.revoke("nonexistent-id", user_id=1) is False
 
     def test_different_users_isolated(self, svc):
         svc.persist(user_id=1, tool_pattern="bash", decision="allow", scope="global")
@@ -417,6 +418,23 @@ class TestPermissionDecisionsDB:
         assert decisions[0]["tool_pattern"] == "bash"
         assert decisions[0]["decision"] == "allow"
 
+    @pytest.mark.asyncio
+    async def test_revoke_rechecks_owner_after_lookup(self, tmp_db, monkeypatch):
+        """A stale owner lookup must not remove another account's persisted choice."""
+        from types import SimpleNamespace
+
+        from fastapi import HTTPException
+
+        from tldw_Server_API.app.api.v1.endpoints import acp_permissions
+
+        tmp_db.insert_permission_decision(id="d1", user_id=2, tool_pattern="bash", decision="deny", scope="global")
+        monkeypatch.setattr(acp_permissions, "_get_acp_db", lambda: tmp_db)
+        monkeypatch.setattr(tmp_db, "get_permission_decision", lambda _id: {"user_id": 1})
+        with pytest.raises(HTTPException) as error:
+            await acp_permissions.revoke_permission_decision("d1", SimpleNamespace(id=1))
+        assert error.value.status_code == 404
+        assert tmp_db.check_permission_decision(2, "bash") == "deny"
+
     def test_delete(self, tmp_db):
         tmp_db.insert_permission_decision(
             id="d1",
@@ -424,8 +442,8 @@ class TestPermissionDecisionsDB:
             tool_pattern="bash",
             decision="allow",
         )
-        assert tmp_db.delete_permission_decision("d1") is True
-        assert tmp_db.delete_permission_decision("d1") is False
+        assert tmp_db.delete_permission_decision("d1", user_id=1) is True
+        assert tmp_db.delete_permission_decision("d1", user_id=1) is False
         assert tmp_db.list_permission_decisions(user_id=1) == []
 
     def test_get_by_id(self, tmp_db):
