@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 from typing import Any
 
+from tldw_Server_API.app.core.config_sections.jobs import jobs_payload_read_keys
 from tldw_Server_API.app.core.Security.crypto import decrypt_json_blob
 
 DOMAIN = "study_suggestions"
@@ -33,7 +33,7 @@ def anchor_key(kind: str, anchor_id: int) -> str:
 
 def unreadable_marker() -> str:
     """Retry opaque legacy payloads when either configured AES read key changes."""
-    keys = (os.getenv("WORKFLOWS_ARTIFACT_ENC_KEY", ""), os.getenv("JOBS_CRYPTO_SECONDARY_KEY", ""))
+    keys = jobs_payload_read_keys()
     return "!" + hashlib.sha256(json.dumps(keys).encode()).hexdigest()
 
 
@@ -95,5 +95,5 @@ def legacy_page(
             f"UPDATE jobs SET study_anchor_key = {marker} WHERE id = {marker}",  # nosec B608
             [(stored_anchor_key(DOMAIN, REFRESH, row["payload"]), row["id"]) for row in rows],
         )
-        return rows[-1]["id"]
+        return int(rows[-1]["id"])
     return through_id

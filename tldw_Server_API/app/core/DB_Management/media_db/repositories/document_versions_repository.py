@@ -27,16 +27,20 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import e
 # PostgreSQL can drop that order key for a plain equality and read the
 # global version_number index instead. Wrap the deleted comparison so
 # SQLite can use the media/version key before ANALYZE.
-LATEST_SOURCE_METADATA = """
-(
-    SELECT dv.safe_metadata
+_LATEST_SOURCE_VERSION = """
     FROM DocumentVersions dv
     WHERE dv.media_id BETWEEN m.id AND m.id
       AND COALESCE(dv.deleted = 0, FALSE)
     ORDER BY dv.media_id DESC, dv.version_number DESC, dv.id DESC
     LIMIT 1
-) AS safe_metadata
 """
+LATEST_SOURCE_METADATA = f"(SELECT dv.safe_metadata {_LATEST_SOURCE_VERSION}) AS safe_metadata"  # nosec B608
+# Keep both fields on one indexed lookup. PostgreSQL can otherwise hash the
+# full version table for a join on a correlated ID. SQLite uses the rowid.
+LATEST_SOURCE_JOIN_SQLITE = f"LEFT JOIN DocumentVersions latest ON latest.id = (SELECT dv.id {_LATEST_SOURCE_VERSION})"  # nosec B608
+LATEST_SOURCE_JOIN_POSTGRES = (
+    f"LEFT JOIN LATERAL (SELECT dv.safe_metadata, dv.analysis_content {_LATEST_SOURCE_VERSION}) latest ON TRUE"  # nosec B608
+)
 
 
 class DocumentVersionsRepository:
@@ -54,7 +58,8 @@ class DocumentVersionsRepository:
         query = "SELECT uuid FROM Media WHERE id=? AND deleted=0 AND is_trash=0 AND system_operation_id IS NULL"
         if self.session.backend_type == BackendType.POSTGRESQL:
             query += " FOR UPDATE"
-        return self.session._fetchone_with_connection(conn, query, (media_id,))
+        parent: dict[str, Any] | None = self.session._fetchone_with_connection(conn, query, (media_id,))
+        return parent
 
     @contextmanager
     def active_version_for_update(
@@ -95,7 +100,7 @@ class DocumentVersionsRepository:
 
                 media_info = self._lock_active_parent(conn, media_id)
                 if not media_info:
-                    raise InactiveMediaParentError(f"Parent Media ID {media_id} not found or deleted.")  # noqa: TRY003, TRY301
+                    raise InactiveMediaParentError(f"Parent Media ID {media_id} not found or deleted.")
                 media_uuid = media_info["uuid"]
 
                 next_version_row = _fetchone(

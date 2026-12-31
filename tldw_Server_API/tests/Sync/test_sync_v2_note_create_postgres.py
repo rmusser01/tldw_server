@@ -264,6 +264,28 @@ def test_new_plain_receipt_returns_immutable_acknowledgement(open_writer, monkey
     assert replay.json() == first
 
 
+def test_first_server_upsert_requires_adoption_of_an_existing_note(open_writer):
+    """An unmarked server write today cannot claim a Note created before Sync."""
+    db, service = open_writer()
+    note_id = str(uuid4())
+    db.add_note(note_id=note_id, title="Original", content="Keep")
+    before = db.get_note_by_id(note_id)
+    with pytest.raises(server_origin.SyncServerOriginMaterializationError) as refused:
+        server_origin.capture_server_origin_mutation(
+            service,
+            user_id=OWNER,
+            domain="notes.note",
+            operation="upsert",
+            object_id=note_id,
+            payload={"title": "Replacement", "content": "Losing"},
+            source="server_api",
+        )
+    event = refused.value.envelope
+    assert (event.apply_status, event.apply_error_code) == ("conflict", "notes_adoption_required")
+    assert service.store.get_object_state(event.dataset_id, "notes.note", note_id) is None
+    assert db.get_note_by_id(note_id) == before
+
+
 @pytest.mark.parametrize("prejournal", [False, True], ids=["journaled", "pre-journal"])
 @pytest.mark.parametrize("retained", ["current", "later-version", "same-version-different-bytes"])
 def test_legacy_keyed_overwrite_replays_projection_time_when_retained(open_writer, monkeypatch, prejournal, retained):
@@ -284,6 +306,9 @@ def test_legacy_keyed_overwrite_replays_projection_time_when_retained(open_write
         clocks.setattr(db.ctx, "utc_now_iso", lambda: original_time)
         if prejournal:
             db.add_note(note_id=note_id, **first)
+            # The old materializer issued no first-create receipt. Reproduce that
+            # history only while seeding the overwrite, before the live retry.
+            clocks.setattr(NotesMaterializer, "first_create_receipt", lambda *_: None)
         else:
             server_origin.capture_server_origin_mutation(
                 service,
@@ -329,8 +354,10 @@ def test_legacy_keyed_overwrite_replays_projection_time_when_retained(open_write
             object_revision=revision,
             object_hash="replacement",
         )
+    before_replay = db.get_note_by_id(note_id)
     replay = client.post(BASE, json={"id": note_id, **old}, headers={"Idempotency-Key": key})
     assert replay.status_code == 201, replay.text
+    assert db.get_note_by_id(note_id) == before_replay
     ack = replay.json()
     assert (ack["content"], ack["version"]) == (old["content"], revision)
     assert parse_iso_utc(ack["created_at"]) == parse_iso_utc(original_time)

@@ -282,7 +282,7 @@ def publish_converted_pack(
     def create() -> dict[str, Any]:
         if (validate_attempt or cancelled)():
             raise ValueError("video_conversion_cancelled")
-        pack = db.create_persona_visual_pack(
+        pack = db.persona_state_store.create_persona_visual_pack(
             **owner,
             title=title,
             renderer_type="video_clips",
@@ -317,7 +317,7 @@ def publish_converted_pack(
                 "mirror_safe": state in (mirror_safe or set()),
                 "alignment": {"baseline": baseline},
             }
-        manifest = {
+        manifest: dict[str, Any] = {
             "renderer_type": "video_clips",
             "manifest_version": 1,
             "states": {state: {"animation_id": state} for state in animations},
@@ -336,18 +336,22 @@ def publish_converted_pack(
                 state: {"label": label, "kind": "pack_private"} for state, label in custom.items()
             }
             fallback_manifest["states"].update({state: {"animation_id": "still"} for state in custom})
-        updated = db.update_persona_visual_pack_payload(
+        updated = db.persona_state_store.update_persona_visual_pack_payload(
             pack_id=pack["id"],
             user_id=owner["user_id"],
             manifest=manifest,
             companion_behavior=behavior,
             expected_version=pack["version"],
         )
-        sealed = db.update_persona_visual_pack_status(
+        if updated is None:
+            raise ValueError("video_conversion_pack_not_found")
+        sealed = db.persona_state_store.update_persona_visual_pack_status(
             **identity,
             status="review",
             expected_version=updated["version"],
         )
+        if sealed is None:
+            raise ValueError("video_conversion_pack_not_found")
         review = service.review_pack(
             pack_id=pack["id"],
             user_id=owner["user_id"],
@@ -397,7 +401,7 @@ def require_video_review_pack(
     db: CharactersRAGDB, *, persona_id: str, user_id: str, pack_id: str, expected_version: int,
 ) -> dict[str, Any]:
     """Require the exact owned inactive video revision at admission and execution."""
-    pack = db.get_persona_visual_pack(pack_id=pack_id, persona_id=persona_id, user_id=user_id)
+    pack = db.persona_state_store.get_persona_visual_pack(pack_id=pack_id, persona_id=persona_id, user_id=user_id)
     if pack is None:
         raise PersonaVisualServiceError("pack_not_found", "Persona visual pack not found for user.")
     if pack["version"] != expected_version:
@@ -421,7 +425,7 @@ def _run_video_review_job(
 
     try:
         require_video_review_pack(db, **scope, expected_version=expected_version)
-        review = db.get_persona_visual_pack_current_review(**scope)
+        review = db.persona_state_store.get_persona_visual_pack_current_review(**scope)
         if review is None:
             review = PersonaVisualService(db).review_pack(
                 pack_id=scope["pack_id"], user_id=scope["user_id"], reviewer_user_id=scope["user_id"],

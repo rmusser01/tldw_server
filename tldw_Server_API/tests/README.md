@@ -66,7 +66,7 @@ describe the domain. For example, AuthNZ is sliced alphabetically across shards,
 ### LLM / Embeddings / Chat
 | Setting | Default | Effect | Notes |
 | --- | --- | --- | --- |
-| `RUN_MODEL_TESTS` or `--run-model-tests` | disabled | Allows ChromaDB tests marked `requires_model` to download tiny HuggingFace models. | Requires network access. |
+| `RUN_MODEL_TESTS` or `--run-model-tests` | disabled | Allows ChromaDB tests marked `requires_model` to download tiny HuggingFace models. `RUN_MODEL_TESTS=1` also runs the Docling PDF cases in `Media_Ingestion_Modification/test_media_processing.py`, which load torch and fetch Docling's layout models. | Requires network access; the Docling download is large. |
 | `RUN_REAL_EMBEDDINGS` | disabled | Allows embeddings integration tests to download and execute real HuggingFace models in CI. | Combine with `HF_TOKEN` if the model requires authentication. |
 | `RUN_STRESS_TESTS` | disabled | Executes the concurrent load test inside `test_embeddings_v5_integration.py`. | Heavy; opt-in only. |
 | `RUN_COMMERCIAL_CHAT_TESTS` | disabled | Exercises live commercial chat providers (OpenAI, Anthropic, etc.). | Ensure the related API keys (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GROQ_API_KEY`, etc.) are populated with real credentials. |

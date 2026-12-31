@@ -1,6 +1,7 @@
 """Custom benchmark entry points retain CSV fields, limits and chunk boundaries."""
 
 import csv
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -65,8 +66,10 @@ def csv_inputs(tmp_path, monkeypatch):
 
     def prepare(text):
         path.write_bytes(text.encode("utf-8"))
-        response = Mock(text=text)
-        monkeypatch.setattr(benchmark_loaders, "fetch", lambda **kwargs: response)
+        response = Mock(is_redirect=False, headers={})
+        # Force CRLF and quoted fields to cross transport chunk boundaries.
+        response.iter_bytes.return_value = (bytes([value]) for value in text.encode("utf-8"))
+        monkeypatch.setattr(benchmark_loaders, "stream_response", lambda **kwargs: closing(response))
         return str(path), "https://example.test/custom.csv", handles, response
 
     return prepare

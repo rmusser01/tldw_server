@@ -16,6 +16,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.config_sections.auth import load_auth_config
+from tldw_Server_API.app.core.config_sections.database import file_storage_path_env
 from tldw_Server_API.app.core.DB_Management.media_db.constants import (
     MEDIA_DB_FILENAME,
 )
@@ -392,6 +393,25 @@ def normalize_output_storage_filename(
 class DatabasePaths:
     """Centralized database path management."""
 
+    @staticmethod
+    def resolve_file_storage_root() -> Path:
+        """Use the same live filesystem root for original storage and native catalog reads."""
+        from tldw_Server_API.app.core.config import settings as current_settings
+
+        storage_type = getattr(current_settings, "storage_backend", "filesystem")
+        if storage_type != "filesystem":
+            raise ValueError(f"Unknown storage backend: {storage_type}")
+        return DatabasePaths.media_storage_root()
+
+    @staticmethod
+    def media_storage_root() -> Path:
+        """Locate retained originals for quota scans, including explicit profile overrides."""
+        from tldw_Server_API.app.core.config import settings as current_settings
+
+        configured = file_storage_path_env() or getattr(current_settings, "file_storage_path", None)
+        root = Path(configured) if configured else DatabasePaths.get_user_db_base_dir() / "user_files"
+        return root.expanduser().resolve()
+
     # Database file names
     MEDIA_DB_NAME = MEDIA_DB_FILENAME
     CHACHA_DB_NAME = "ChaChaNotes.db"
@@ -499,6 +519,19 @@ class DatabasePaths:
         return base_path
 
     @staticmethod
+    def probe_user_db_storage() -> tuple[Path, bool, bool]:
+        """Check the active storage directory without touching existing files."""
+        base = DatabasePaths.get_user_db_base_dir()
+        if not base.is_dir():
+            return base, False, False
+        try:
+            with tempfile.NamedTemporaryFile(dir=base, prefix=".storage-health-") as probe:
+                probe.write(b"ok")
+        except OSError:
+            return base, True, False
+        return base, True, True
+
+    @staticmethod
     def get_user_base_directory(
         user_id: Optional[UserId],
         *,
@@ -594,6 +627,12 @@ class DatabasePaths:
         return prompts_dir / DatabasePaths.PROMPTS_DB_NAME
 
     @staticmethod
+    def resolve_audit_db_path(user_id: Optional[UserId]) -> Path:
+        """Resolve the path to the user's audit database without creating directories."""
+        user_dir = DatabasePaths.resolve_user_base_directory(user_id)
+        return user_dir / DatabasePaths.AUDIT_SUBDIR / DatabasePaths.AUDIT_DB_NAME
+
+    @staticmethod
     def get_audit_db_path(user_id: Optional[UserId]) -> Path:
         """Get the path to the user's audit database."""
         user_dir = DatabasePaths.get_user_base_directory(user_id)
@@ -605,8 +644,8 @@ class DatabasePaths:
         return audit_dir / DatabasePaths.AUDIT_DB_NAME
 
     @staticmethod
-    def get_shared_audit_db_path() -> Path:
-        """Get the path to the shared audit database."""
+    def resolve_shared_audit_db_path() -> Path:
+        """Resolve the path to the shared audit database without creating directories."""
         raw = os.getenv("AUDIT_SHARED_DB_PATH") or settings.get("AUDIT_SHARED_DB_PATH")
         if raw:
             try:
@@ -621,6 +660,12 @@ class DatabasePaths:
         else:
             project_root = Path(get_project_root())
             candidate = (project_root / "Databases" / "audit_shared.db").resolve()
+        return candidate
+
+    @staticmethod
+    def get_shared_audit_db_path() -> Path:
+        """Get the path to the shared audit database."""
+        candidate = DatabasePaths.resolve_shared_audit_db_path()
         _ensure_dir(candidate.parent, label="shared audit")
         return candidate
 

@@ -36,18 +36,7 @@ from typing import Any, Callable, TypeVar
 
 from loguru import logger
 
-from tldw_Server_API.app.core.DB_Management.Circuit_Breaker_Registry_DB import (
-    CircuitBreakerOptimisticLockError as _StoreOptimisticLockError,
-)
-from tldw_Server_API.app.core.DB_Management.Circuit_Breaker_Registry_DB import (
-    CircuitBreakerProbeLeaseLost as _ProbeLeaseLost,
-)
-from tldw_Server_API.app.core.DB_Management.Circuit_Breaker_Registry_DB import (
-    CircuitBreakerRegistryDB as _RegistryDB,
-)
-from tldw_Server_API.app.core.DB_Management.Circuit_Breaker_Registry_DB import (
-    CircuitBreakerStoredState as _StoredState,
-)
+from tldw_Server_API.app.core.DB_Management import Circuit_Breaker_Registry_DB as registry_db
 from tldw_Server_API.app.core.testing import is_explicit_pytest_runtime
 
 T = TypeVar("T")
@@ -276,7 +265,7 @@ class CircuitBreaker:
         config: CircuitBreakerConfig | None = None,
         *,
         on_state_change: list[Callable] | None = None,
-        state_store: _RegistryDB | None = None,
+        state_store: registry_db.CircuitBreakerRegistryDB | None = None,
         store_sync_interval: float = 0.0,
         # Convenience kwargs that populate a config when *config* is None:
         failure_threshold: int | None = None,
@@ -360,7 +349,7 @@ class CircuitBreaker:
         self._lock = threading.RLock()
 
         # Optional persistent shared storage state
-        self._state_store: _RegistryDB | None = state_store
+        self._state_store: registry_db.CircuitBreakerRegistryDB | None = state_store
         self._state_store_version: int = 0
         self._store_sync_interval: float = max(0.0, float(store_sync_interval))
         self._last_store_sync: float = 0.0
@@ -458,8 +447,8 @@ class CircuitBreaker:
             return self._state_store.count_active_probe_leases(self.name)
         return self._half_open_calls
 
-    def _to_stored_state_locked(self) -> _StoredState:
-        return _StoredState(
+    def _to_stored_state_locked(self) -> registry_db.CircuitBreakerStoredState:
+        return registry_db.CircuitBreakerStoredState(
             state=int(self._state.value),
             failure_count=int(self._failure_count),
             success_count=int(self._success_count),
@@ -470,7 +459,7 @@ class CircuitBreaker:
             last_trip_failure_count=int(self._last_trip_failure_count),
         )
 
-    def _apply_stored_state_locked(self, stored: _StoredState, *, version: int) -> None:
+    def _apply_stored_state_locked(self, stored: registry_db.CircuitBreakerStoredState, *, version: int) -> None:
         try:
             state = CircuitState(int(stored.state))
         except Exception:
@@ -525,10 +514,10 @@ class CircuitBreaker:
     def _merge_persist_conflict_locked(
         self,
         *,
-        latest: _StoredState,
-        local: _StoredState,
+        latest: registry_db.CircuitBreakerStoredState,
+        local: registry_db.CircuitBreakerStoredState,
         mutation: PersistMutation,
-    ) -> _StoredState:
+    ) -> registry_db.CircuitBreakerStoredState:
         """Merge *local* mutation into *latest* persisted state after a conflict.
 
         This method is deterministic and intentionally conservative:
@@ -583,7 +572,7 @@ class CircuitBreaker:
                 # Keep OPEN sticky; retain latest counters and only refresh metadata.
                 half_open_calls = 0
 
-            return _StoredState(
+            return registry_db.CircuitBreakerStoredState(
                 state=int(state.value),
                 failure_count=int(failure_count),
                 success_count=int(success_count),
@@ -631,7 +620,7 @@ class CircuitBreaker:
                 # Successes are ignored while OPEN to preserve OPEN stickiness.
                 half_open_calls = 0
 
-            return _StoredState(
+            return registry_db.CircuitBreakerStoredState(
                 state=int(state.value),
                 failure_count=int(failure_count),
                 success_count=int(success_count),
@@ -645,7 +634,7 @@ class CircuitBreaker:
         # Snapshot/transition/reset path: prefer local snapshot unless it would
         # clobber a newer OPEN state.
         if latest_state == CircuitState.OPEN and local_state != CircuitState.OPEN:
-            return _StoredState(
+            return registry_db.CircuitBreakerStoredState(
                 state=int(latest_state.value),
                 failure_count=int(latest.failure_count),
                 success_count=int(latest.success_count),
@@ -662,7 +651,7 @@ class CircuitBreaker:
                 ),
             )
 
-        return _StoredState(
+        return registry_db.CircuitBreakerStoredState(
             state=int(local.state),
             failure_count=int(local.failure_count),
             success_count=int(local.success_count),
@@ -731,7 +720,7 @@ class CircuitBreaker:
                 self._state_store_version = new_version
                 self._last_store_sync = time.time()
                 return True
-            except _StoreOptimisticLockError as exc:
+            except registry_db.CircuitBreakerOptimisticLockError as exc:
                 self._emit_persist_conflict(
                     mutation=mutation,
                     attempt=attempt,
@@ -778,7 +767,7 @@ class CircuitBreaker:
                 raise
         return False
 
-    def _attach_state_store(self, state_store: _RegistryDB, *, sync_interval: float = 0.0) -> None:
+    def _attach_state_store(self, state_store: registry_db.CircuitBreakerRegistryDB, *, sync_interval: float = 0.0) -> None:
         with self._lock:
             if self.config.window_size > 0:
                 raise ValueError(
@@ -810,7 +799,7 @@ class CircuitBreaker:
             if self._state == CircuitState.HALF_OPEN:
                 try:
                     return self._active_half_open_calls_locked() < self.config.half_open_max_calls
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:  # noqa: BLE001 -- deny the probe on any distributed lease store failure
                     logger.debug("Circuit breaker '{}' failed reading distributed probe leases: {}", self.name, exc)
                     return False
             return True
@@ -977,7 +966,7 @@ class CircuitBreaker:
         """Return a JSON-serialisable snapshot of the breaker's state."""
         return self._get_status(snapshot=None)
 
-    def _listed_state_locked(self, snapshot: dict[str, tuple[_StoredState, int]]) -> _StoredState:
+    def _listed_state_locked(self, snapshot: dict[str, tuple[registry_db.CircuitBreakerStoredState, int]]) -> registry_db.CircuitBreakerStoredState:
         """Use the listed version or absence as the precondition for a due recovery transition."""
         row = snapshot.get(self.name)
         if row is None:
@@ -1009,7 +998,7 @@ class CircuitBreaker:
             new_version = self._state_store.upsert(
                 self.name, half_open, expected_version=version, expected_open=row[0] if row else stored,
             )
-        except _StoreOptimisticLockError:
+        except registry_db.CircuitBreakerOptimisticLockError:
             # Report the original snapshot. A replacement can reuse or restart
             # the version sequence, so the next caller must reload its state.
             self._state_store_version = 0
@@ -1022,7 +1011,7 @@ class CircuitBreaker:
         self._fire_callbacks(CircuitState.OPEN, CircuitState.HALF_OPEN)
         return half_open
 
-    def _get_status(self, snapshot: dict[str, tuple[_StoredState, int]] | None) -> dict[str, Any]:
+    def _get_status(self, snapshot: dict[str, tuple[registry_db.CircuitBreakerStoredState, int]] | None) -> dict[str, Any]:
         """Use the registry's bulk read when producing a listing."""
         with self._lock:
             if snapshot is None:
@@ -1148,10 +1137,10 @@ class CircuitBreaker:
                 owner_id=self._lease_owner_id,
                 required_state=CircuitState.HALF_OPEN,
             )
-        except _StoreOptimisticLockError:
+        except registry_db.CircuitBreakerOptimisticLockError:
             # The peer won the insert. Use the same fresh guard as a rejected lease.
             lease = None
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001 -- deny the probe on any distributed lease store failure
             logger.warning("Circuit breaker '{}' failed to acquire distributed probe lease: {}", self.name, exc)
             return False, None
         if lease is None:
@@ -1212,10 +1201,10 @@ class CircuitBreaker:
                     self.name, updated, expected_version=version, probe_lease_id=lease_id,
                     clear_probe_leases=updated.state != CircuitState.HALF_OPEN,
                 )
-            except _ProbeLeaseLost:
+            except registry_db.CircuitBreakerProbeLeaseLost:
                 self._sync_from_store_locked(force=True)
                 return
-            except _StoreOptimisticLockError as exc:
+            except registry_db.CircuitBreakerOptimisticLockError as exc:
                 self._emit_persist_conflict(
                     mutation=PersistMutation(kind, version, CircuitState.HALF_OPEN, now),
                     attempt=attempt, current_version=exc.current_version,
@@ -1460,13 +1449,13 @@ class CircuitBreakerRegistry:
         self._breakers: dict[str, CircuitBreaker] = {}
         self._lock = threading.Lock()
         self._store_sync_interval = max(0.0, float(store_sync_interval))
-        self._db: _RegistryDB | None = None
+        self._db: registry_db.CircuitBreakerRegistryDB | None = None
         self._persistence_enabled = _should_enable_registry_persistence(
             persistence_enabled,
         )
         if self._persistence_enabled:
             try:
-                self._db = _RegistryDB(db_path=db_path)
+                self._db = registry_db.CircuitBreakerRegistryDB(db_path=db_path)
             except Exception as exc:  # noqa: BLE001
                 logger.warning(
                     "Circuit breaker registry persistence unavailable, falling back to in-memory mode: {}",

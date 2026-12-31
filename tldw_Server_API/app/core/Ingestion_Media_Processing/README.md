@@ -41,6 +41,8 @@ Blank source content returns HTTP 422. If a chunker produces zero usable chunks 
   - Chunking integrates with `app/core/Chunking` for consistent strategies and metadata.
   - OCR/VLM are pluggable via registries; backends are optional and auto‑detected.
   - For Docling VLM, `vlm_max_pages` limits conversion to the first requested pages during PDF ingestion and retrieval. Older converters receive a temporary PDF containing only those pages. The VLM summary counts converted pages even when they contain no detections. A truncated or partially converted document remains incomplete. Markdown-only images retain an unknown page.
+  - `GET /api/v1/vlm/backends` reports installed provider modules without initializing the runtimes. Backend selection verifies the imports before use.
+  - Each worker lazily retains up to two VLM resources across PDF ingestion and retrieval. Docling reuses its default converter. The table detector uses the effective `VLM_TABLE_MODEL_NAME`, `VLM_TABLE_REVISION` and `VLM_TABLE_THRESHOLD` as its key. Requests sharing a key run inference serially. Other keys can run concurrently and evict the least recently used idle resource, waiting if both slots are busy. Failed loads can retry. Shutdown releases idle resources immediately and active resources after their last call.
 - Key Classes/Functions (entry points):
   - `tldw_Server_API/app/core/Ingestion_Media_Processing/PDF/PDF_Processing_Lib.py:202` — `process_pdf(...)`
   - `tldw_Server_API/app/core/Ingestion_Media_Processing/Plaintext/Plaintext_Files.py:264` — `process_document_content(...)`
@@ -70,6 +72,8 @@ Blank source content returns HTTP 422. If a chunker produces zero usable chunks 
     `NEMOTRON_SKIP_SPECIAL_TOKENS` defaults to false to preserve layout tags for structured output.
   - Request-level OCR params (per job): `ocr_output_format` and `ocr_prompt_preset` influence structured OCR output and prompt selection when supported by the backend; env defaults are used if these are omitted.
   - `loaded_config_data['media_processing']` keys honored by validator, e.g.: `max_audio_file_size_mb`, `max_video_file_size_mb`, `max_document_file_size_mb`, `max_archive_file_size_mb`, `max_archive_internal_files`, `max_archive_uncompressed_size_mb`, `max_archive_member_uncompressed_size_mb`, `max_archive_nesting_depth`, `yara_fail_open`.
+  - In `[Media-Processing]`, a missing or malformed PDF, audio or video timeout uses its own default (300, 600 or 1200 seconds). A blank or malformed value emits a warning identifying the option without its contents. Other settings, including the chat provider and Redis connection, keep their configured values.
+  - Missing upload, archive and kept-video limits retain their existing defaults. An explicitly blank or non-integer limit stops settings assembly with the section and option name. Correct the setting and reload configuration before retrying.
   - Chunking defaults via `chunking_config` in config; see `app/core/Chunking/__init__.py:1`.
 - Concurrency & Performance:
   - Batch processing for audio/video lists; temp directories for large artifacts; ffmpeg pipelines.
