@@ -150,7 +150,7 @@ Environment toggles
 - `POSTGRES_TEST_DSN` / `JOBS_DB_URL` / `TEST_DATABASE_URL` / `DATABASE_URL`: explicit DSNs (highest precedence for different suites).
 - Container-style parts: `POSTGRES_TEST_HOST`, `POSTGRES_TEST_PORT`, `POSTGRES_TEST_USER`, `POSTGRES_TEST_PASSWORD`, `POSTGRES_TEST_DB`.
 - `TLDW_TEST_NO_DOCKER=1`: disable auto-start; tests will skip (or fail if required) when Postgres is unavailable.
-- `TLDW_TEST_PG_IMAGE` (default `postgres:18`), `TLDW_TEST_PG_CONTAINER_NAME` (default `tldw_postgres_test`): control the auto-started container.
+- `TLDW_TEST_PG_IMAGE` (default `postgres:18`), `TLDW_TEST_PG_CONTAINER_NAME` (default `tldw_postgres_test`): control the auto-started container. A new container is published on loopback only (`127.0.0.1`, and `::1` when that is the configured host). An existing one keeps the address it was created with: check it with `docker port tldw_postgres_test`, and when no test run uses it, `docker rm -f tldw_postgres_test` deletes it with its databases and the next run creates a new one.
 - `TLDW_TEST_PG_ALT_PORT` (default `5434`): alternate port used when an existing local Postgres is reachable but lacks privileges.
 - `TLDW_TEST_PG_DEBUG=1`: verbose diagnostics from the fixture (resolved DSN, connect errors, fallback attempts).
 - `TLDW_TEST_POSTGRES_REQUIRED=1`: fail instead of skip when Postgres cannot be provisioned.

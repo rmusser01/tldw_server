@@ -62,3 +62,13 @@ def test_get_pg_env_quotes_container_values_for_uri_consumers(monkeypatch):
         monkeypatch.setenv("POSTGRES_TEST_" + key, value)
     pg = get_pg_env()
     assert _parse_dsn(pg.dsn) == (pg.host, pg.port, pg.user, pg.password, pg.database)  # nosec B101 -- both fixture consumers must resolve the identical connection.
+
+
+def test_get_pg_env_brackets_an_ipv6_host(monkeypatch):
+    for key in ("JOBS_DB_URL", "POSTGRES_TEST_DSN", "TEST_DATABASE_URL", "DATABASE_URL"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("POSTGRES_TEST_HOST", "::1")
+    monkeypatch.setenv("POSTGRES_TEST_PORT", "55432")
+    pg = get_pg_env()
+    assert pg.host == "::1"
+    assert _parse_dsn(pg.dsn)[:2] == ("::1", 55432)

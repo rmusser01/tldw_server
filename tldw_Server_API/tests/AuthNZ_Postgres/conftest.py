@@ -9,6 +9,8 @@ Postgres if reachable and allowed by environment settings.
 import os
 import pytest
 
+from tldw_Server_API.tests.helpers.pg_env import url_host
+
 # Always mark as Postgres tests
 pytestmark = [pytest.mark.postgres]
 
@@ -19,7 +21,7 @@ if not (os.getenv("TEST_DATABASE_URL") or os.getenv("DATABASE_URL")):
     user = os.getenv("TEST_DB_USER") or os.getenv("POSTGRES_USER", "tldw_user")
     pwd = os.getenv("TEST_DB_PASSWORD") or os.getenv("POSTGRES_PASSWORD", "TestPassword123!")
     db = os.getenv("TEST_DB_NAME") or os.getenv("POSTGRES_DB", "tldw_test")
-    dsn = f"postgresql://{user}:{pwd}@{host}:{port}/{db}"
+    dsn = f"postgresql://{user}:{pwd}@{url_host(host)}:{port}/{db}"
     os.environ["TEST_DATABASE_URL"] = dsn
     # Don't force DATABASE_URL here; per-test fixtures set it precisely
 
