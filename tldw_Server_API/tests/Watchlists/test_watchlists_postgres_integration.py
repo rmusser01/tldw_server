@@ -3,8 +3,8 @@ from __future__ import annotations
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 
@@ -273,6 +273,8 @@ def test_smart_folder_grants(request: pytest.FixtureRequest, monkeypatch: pytest
     from tldw_Server_API.app.core.Watchlists import folder_embeddings
     from tldw_Server_API.app.core.Watchlists.folders import FolderService
     from tldw_Server_API.tests.Watchlists.test_folder_grants import ENDPOINT, _approval, _claim, _draft
+    from tldw_Server_API.tests.Watchlists.test_folder_scan import _add
+    from tldw_Server_API.tests.Watchlists.test_reader_identity import _source
 
     _, db_name = request.getfixturevalue("isolated_test_environment")
     db = WatchlistsDatabase("1", backend=_pg_backend(db_name))
@@ -282,6 +284,8 @@ def test_smart_folder_grants(request: pytest.FixtureRequest, monkeypatch: pytest
     config = simplified_config.EmbeddingsConfig(providers=[provider])
     monkeypatch.setattr(simplified_config, "get_config", lambda: config)
     monkeypatch.setattr(folder_embeddings, "settings", {})
+    # An empty batch needs no provider access. Exercise revocation with an eligible title.
+    _add(db, _source(db, "news"), "private item")
     draft = _draft(Scope(mode="all"))
     uid = _approval(db, draft)
     service = FolderService(db)
@@ -290,7 +294,7 @@ def test_smart_folder_grants(request: pytest.FixtureRequest, monkeypatch: pytest
     claim = _claim(db)
     folder_embeddings.FolderPermissions(db).revoke(uid)
     assert service.summary(folder.uid).grant_uid is None
-    with pytest.raises(FolderConflict):
+    with pytest.raises(FolderConflict, match="folder_permission_required"):
         claim.batch()
 
 
@@ -863,7 +867,7 @@ def test_watchlists_postgres_counts_articles_once(request: pytest.FixtureRequest
     for user, check in enumerate(CHECKS, start=1):
         check(Feed(WatchlistsDatabase(user_id=str(user), backend=_pg_backend(db_name))))
     feed = Feed(WatchlistsDatabase(user_id="9", backend=_pg_backend(db_name)))
-    feed.run(("x" * 3000 + "1", "error"), ("x" * 3000 + "2", "error"))
+    feed.run(("x" * 3000 + "1", "ingested"), ("x" * 3000 + "2", "ingested"))
     assert unread(feed) == 2
 
 

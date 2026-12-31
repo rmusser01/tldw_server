@@ -222,18 +222,19 @@ def test_legacy_postgres_feed_filter_ignores_malformed_text(pg_database_config, 
 
     backend = PostgreSQLBackend(pg_database_config)
     try:
-        db = WatchlistsDatabase(USER.id, backend=backend)
-        db.create_source(name="Bad", url="https://example.org/bad", source_type="rss", settings_json="{")
-        feed = db.create_source(
-            name="Good",
-            url="https://example.org/good",
-            source_type="rss",
-            settings_json='{"collections": {"origin": "feed"}}',
-        )
         with backend.get_pool().connection() as conn:
             info_type = type(conn.info)
         with monkeypatch.context() as patch:
             patch.setattr(info_type, "server_version", property(lambda _: 150000))
+            # The legacy predicate is installed during schema initialization.
+            db = WatchlistsDatabase(USER.id, backend=backend)
+            db.create_source(name="Bad", url="https://example.org/bad", source_type="rss", settings_json="{")
+            feed = db.create_source(
+                name="Good",
+                url="https://example.org/good",
+                source_type="rss",
+                settings_json='{"collections": {"origin": "feed"}}',
+            )
             rows, total = db.list_collection_feeds(q=None, limit=20, offset=0)
         assert total == 1 and rows[0].id == feed.id  # nosec B101
     finally:

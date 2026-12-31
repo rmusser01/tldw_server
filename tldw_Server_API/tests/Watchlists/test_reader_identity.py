@@ -511,7 +511,9 @@ def exercise_handoff(db: WatchlistsDatabase, monkeypatch: pytest.MonkeyPatch) ->
 
                 assert isinstance(failure.value, ConstraintViolationError)
             else:
-                assert "reader_writer_retry" in str(failure.value.__cause__ or failure.value)
+                # PostgreSQL redacts the trigger text but preserves the SQLSTATE
+                # of the explicit reader_writer_retry RAISE EXCEPTION.
+                assert failure.value.sqlstate == "P0001"
 
     assert db.backend.execute("SELECT COUNT(*) FROM scraped_items WHERE reader_dirty = 1").scalar == 0
     assert not db.get_item(item.id).reviewed
