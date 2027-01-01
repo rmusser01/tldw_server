@@ -14,7 +14,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 from tldw_Server_API.app.core.DB_Management.media_db.api import get_distinct_media_types, get_media_by_id, search_media
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 from tldw_Server_API.app.core.DB_Management.media_db.runtime import factory
-from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+from tldw_Server_API.app.core.DB_Management.scope_context import get_scope, scoped_context
 
 pytestmark = pytest.mark.integration
 
@@ -31,7 +31,7 @@ def migrated_runtime(pg_restricted_backend, pg_database_config, monkeypatch, req
     with_notes = getattr(request, "param", True)
     note_id = None
     role_created = False
-    with scoped_context(user_id=101, org_ids=[], team_ids=[], is_admin=False):
+    with scoped_context(user_id=101, org_ids=[], team_ids=[], is_admin=False) as scope:
         try:
             media = MediaDatabase(":memory:", client_id="101", backend=owner)
             if with_notes:
@@ -102,6 +102,9 @@ def migrated_runtime(pg_restricted_backend, pg_database_config, monkeypatch, req
             yield SimpleNamespace(
                 backend=runtime, owner=owner, admin=admin, role=role, source_id=source_id, note_id=note_id
             )
+            # A fixture that enters a scope and then requests this one is torn down first,
+            # and our reset would bring its scope back for every later test.
+            assert get_scope() is scope, "content scope not restored: request migrated_runtime before entering one"  # nosec B101
         finally:
             if chacha is not None:
                 chacha.close_all_connections()
