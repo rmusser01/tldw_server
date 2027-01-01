@@ -196,7 +196,7 @@ class VoiceSessionManager:
         if session.state == VoiceSessionState.PROCESSING:
             return False
         claimed: bool = await asyncio.to_thread(
-            chacha_operation()(db.transition_voice_session),
+            chacha_operation()(db.voice_store.transition_voice_session),
             session.session_id, session.user_id, activity=activity,
             previous=session.state.value, target=VoiceSessionState.PROCESSING.value,
         )
@@ -208,7 +208,7 @@ class VoiceSessionManager:
         """Release our unfinished claim without restoring a consumed approval or overwriting a committed turn."""
         session_id = session.session_id
         released = await asyncio.to_thread(
-            chacha_operation()(db.transition_voice_session),
+            chacha_operation()(db.voice_store.transition_voice_session),
             session_id,
             session.user_id,
             activity=activity,
@@ -230,7 +230,7 @@ class VoiceSessionManager:
                 await self.set_pending_intent(session_id, None)
                 return True
             if not await asyncio.to_thread(
-                chacha_operation()(db.transition_voice_session),
+                chacha_operation()(db.voice_store.transition_voice_session),
                 session_id, user_id, activity=session.last_activity.isoformat(),
                 previous=VoiceSessionState.AWAITING_CONFIRMATION.value, target=VoiceSessionState.IDLE.value,
             ):

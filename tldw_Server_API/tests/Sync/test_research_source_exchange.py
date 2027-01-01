@@ -18,8 +18,10 @@ from tldw_Server_API.tests.DB_Management.test_postgres_nonowner_runtime import m
 
 @pytest.fixture(params=["sqlite", "postgres"])
 def backend(request):
+    # migrated_runtime holds its own scope until after this fixture's teardown; enter ours after it.
+    runtime = request.getfixturevalue("migrated_runtime").backend if request.param == "postgres" else None
     with scoped_context(user_id=101, org_ids=[], team_ids=[], is_admin=False):
-        yield request.getfixturevalue("migrated_runtime").backend if request.param == "postgres" else None
+        yield runtime
 
 
 def test_first_attach_missing_target_retry_and_native_order_selection(tmp_path, monkeypatch, backend):

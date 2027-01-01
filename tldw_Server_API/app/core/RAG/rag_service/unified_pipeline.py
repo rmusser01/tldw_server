@@ -649,7 +649,7 @@ def _consume_bound_sgl_response(
             if fail_closed and has_error:
                 raise SummaryProviderError(code="provider_failure", provider=provider)
         response = "".join(chunks)
-    if fail_closed and isinstance(response, str) and response.startswith("Error:"):
+    if fail_closed and isinstance(response, str) and response.lstrip().lower().startswith("error:"):
         raise SummaryProviderError(code="provider_failure", provider=provider)
     return response
 

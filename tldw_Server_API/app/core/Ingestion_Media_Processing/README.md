@@ -28,6 +28,10 @@ The ingestion and media processing hub for video, audio, PDF, EPUB, documents (t
   - `tldw_Server_API/app/api/v1/endpoints/audio/audio_transcriptions.py` - POST `/api/v1/audio/transcriptions` (file STT)
   - `tldw_Server_API/app/api/v1/endpoints/audio/audio_streaming.py` - WS `/api/v1/audio/stream/transcribe` (real-time STT)
 
+### Email child persistence
+
+Loose attachments use a scoped Media DB session per child. Archive children share one worker for the archive, including nested attachments. Both use the same Media write and read back the accepted version for the optional native email graph. If an overwrite is declined, the graph keeps the stored body and metadata. An archive graph failure rolls back that graph transaction while preserving accepted Media rows.
+
 ### Reprocessing stored media
 
 `POST /api/v1/media/{media_id}/reprocess` publishes replacement chunks and processing state together. If the media changes while chunking, the request returns HTTP 409. Retry to process the current revision. A storage failure preserves the previous chunks and processing state.
