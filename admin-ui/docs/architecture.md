@@ -49,7 +49,7 @@ admin-ui/
     email-deliveries.ts   # Email delivery types
   middleware.ts           # Auth gate (runs on every non-public route)
   next.config.mjs         # Build config, security headers, Sentry
-  vitest.config.ts        # Unit test configuration
+  vitest.config.mts        # Unit test configuration
   playwright.config.ts    # E2E test configuration
 ```
 
@@ -169,7 +169,7 @@ The UI is built on **Radix UI** primitives styled with **Tailwind CSS**.
 
 ### Unit Tests (Vitest)
 
-Configuration: `vitest.config.ts`
+Configuration: `vitest.config.mts`
 
 - Tests are colocated with source code as `*.test.ts` / `*.test.tsx` files.
 - `lib/__tests__/` contains tests for utility modules.

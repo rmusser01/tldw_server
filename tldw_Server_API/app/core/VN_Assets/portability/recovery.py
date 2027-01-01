@@ -78,11 +78,14 @@ async def discard_import_checkpoint(
     def checkpoint_removal(removed_id: int) -> None:
         """Preserve the confirmed file removal before moving to another target."""
         with repo.db.transaction():
+            if require_delivery is not None:
+                require_delivery()
             current = repo.get_import_journal(import_id, owner_user_id=owner_user_id)
             active = json.loads(current["cleanup_status_json"]) if current else {}
             if active != result:
                 raise ImportCleanupConflict("import_cleanup_state_changed")
-            unregistered.append(removed_id)
+            if removed_id not in unregistered:
+                unregistered.append(removed_id)
             result["unregistered_generated_file_ids"] = unregistered
             repo.update_import_journal(import_id, {"cleanup_status": result}, owner_user_id=owner_user_id)
 
@@ -98,7 +101,7 @@ async def discard_import_checkpoint(
                 require_delivery=require_delivery,
             )
             if file_id is not None:
-                unregistered.append(file_id)
+                await repo.run_pack_operation(checkpoint_removal, file_id)
     elif records["generated_file_ids"]:
         if unregister is None:
             raise ImportCleanupConflict("import_cleanup_storage_unavailable")

@@ -240,7 +240,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
         open={open}
         onClose={onClose}
         placement="right"
-        width={480}
+        size={480}
         destroyOnHidden
         title={
           <div className="flex min-w-0 items-center gap-2">

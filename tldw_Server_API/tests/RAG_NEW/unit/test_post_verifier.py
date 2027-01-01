@@ -510,6 +510,8 @@ def test_embedding_degradation_preserves_invalid_configuration_code() -> None:
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_post_verifier_metrics_increment_on_unsupported(monkeypatch):
+    # The metric test must not invoke a live generation provider.
+    monkeypatch.setattr(verifier_module, "AnswerGenerator", None)
     # Stub claims runner returning unsupported ratio above threshold
     async def _fake_runner(**kwargs):
         return {

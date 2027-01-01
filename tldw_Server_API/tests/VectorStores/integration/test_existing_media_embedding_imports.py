@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import uuid
 import weakref
 
 import pytest
@@ -25,6 +26,9 @@ SOURCE = "user_1_media_embeddings"
 
 @pytest.fixture
 def library(monkeypatch, tmp_path):
+    # Keep both SQLite and Chroma pools isolated when pytest reuses tmp_path.
+    tmp_path = tmp_path / uuid.uuid4().hex
+    tmp_path.mkdir()
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
     monkeypatch.setenv("CHROMADB_FORCE_STUB", "0")
     monkeypatch.setitem(routes.settings, "USER_DB_BASE_DIR", str(tmp_path))

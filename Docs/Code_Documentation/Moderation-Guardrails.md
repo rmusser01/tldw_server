@@ -175,6 +175,9 @@ Moderation Review
 Streaming Behavior
 - Streaming SSE always ends with `data: [DONE]` on normal termination.
 - When an output block occurs mid-stream, an SSE error payload is emitted, followed by `data: [DONE]`.
+- Chat checks the assembled reply again before saving a complete or partial response. Self-monitoring runs first. Output moderation then checks the remaining text, including any self-monitoring redactions.
+- A final block prevents message saves, persona updates and automatic tool execution. A redaction sends only the revised text to storage and persona updates. If the replacement is unavailable, the reply is withheld. Warnings allow the reply and trigger review capture when enabled.
+- An earlier chunk audit for the same action counts toward the final check. Review capture is tracked separately, once per action per stream. The final check preserves usage accounting and cannot retract chunks already delivered.
 
 Metrics
 - `chat_moderation_input_flag_total{user_id,action,category}`

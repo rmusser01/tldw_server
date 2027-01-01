@@ -32,7 +32,7 @@ def character_id(db_instance: CharactersRAGDB) -> int:
     return card_id
 
 
-def _initialize_genuine_v31(db: CharactersRAGDB) -> None:
+def _initialize_genuine_v31(db: CharactersRAGDB) -> bool:
     """Build only registered historical migrations, never downgrade a modern marker."""
     conn = db.get_connection()
     sqlite_schema._apply_schema_v4(db.ctx, conn)
@@ -40,6 +40,7 @@ def _initialize_genuine_v31(db: CharactersRAGDB) -> None:
     while version < 31:
         version = db._run_sqlite_linear_migration_step(conn, from_version=version, target_version=31, initial_version=4)
     conn.commit()
+    return True
 
 
 def test_legacy_character_conversation_backfills_assistant_identity(
@@ -105,7 +106,7 @@ def test_migration_v31_to_v32_backfills_assistant_identity_for_legacy_rows(
     db_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     with monkeypatch.context() as patch:
-        patch.setattr(CharactersRAGDB, "_initialize_schema_sqlite", _initialize_genuine_v31)
+        patch.setattr(CharactersRAGDB, "_initialize_schema", _initialize_genuine_v31)
         seed = CharactersRAGDB(db_path, "assistant-identity-test-client")
     conv_id = "conv-migration-1"
     try:
