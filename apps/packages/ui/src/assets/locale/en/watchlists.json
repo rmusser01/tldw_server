@@ -83,7 +83,8 @@
     "jobsTooltip": "Scheduled tasks that check your feeds for new content",
     "outputsTooltip": "Generated reports and summaries from your feeds",
     "runsTooltip": "Individual execution records of your monitors",
-    "sourcesTooltip": "RSS feeds, websites, or forums you want to monitor"
+    "sourcesTooltip": "RSS feeds, websites, or forums you want to monitor",
+    "setupHealthTooltip": "Feeds, monitors, and run activity for this Watchlist"
   },
   "quickActions": {
     "label": "Jump to",
@@ -3441,7 +3442,7 @@
         "long": "Long"
       },
       "sourcePlaceholder": "Block content/Jinja source",
-      "generateDisabledHint": "Select a completed run above to generate this section with AI.",
+      "generateDisabledHint": "Select a completed run above to draft this section from run items.",
       "blocks": {
         "CtaFooterBlock": "CTA Footer",
         "FinalFlowCheckBlock": "Final Flow Check",

@@ -78,7 +78,8 @@
     "jobsTooltip": "Attività pianificate che controllano i tuoi feed alla ricerca di nuovi contenuti",
     "outputsTooltip": "Report e riepiloghi generati dai tuoi feed",
     "runsTooltip": "Registro delle singole esecuzioni dei tuoi monitor",
-    "sourcesTooltip": "Feed RSS, siti web o forum che vuoi monitorare"
+    "sourcesTooltip": "Feed RSS, siti web o forum che vuoi monitorare",
+    "setupHealthTooltip": "Feed, monitor e attività delle esecuzioni di questa lista di controllo"
   },
   "quickActions": {
     "label": "Vai a",
@@ -3439,7 +3440,7 @@
         "long": "Lunga"
       },
       "sourcePlaceholder": "Contenuto del blocco / codice Jinja",
-      "generateDisabledHint": "Seleziona qui sopra un’esecuzione completata per generare questa sezione con l’IA.",
+      "generateDisabledHint": "Seleziona qui sopra un’esecuzione completata per creare una bozza di questa sezione a partire dagli elementi dell’esecuzione.",
       "blocks": {
         "CtaFooterBlock": "Piè di pagina con invito all’azione",
         "FinalFlowCheckBlock": "Controllo di scorrevolezza finale",

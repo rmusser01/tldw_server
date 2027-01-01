@@ -7853,6 +7853,9 @@
   "tabs_sourcesTooltip": {
     "message": "RSS-стрічки, сайти або форуми, які ви хочете відстежувати"
   },
+  "tabs_setupHealthTooltip": {
+    "message": "Стрічки, монітори й активність запусків цього списку спостереження"
+  },
   "templates_docs_snippets": {
     "message": "Фрагменти"
   },
@@ -7962,7 +7965,7 @@
     "message": "Вміст блоку або код Jinja"
   },
   "templates_visual_generateDisabledHint": {
-    "message": "Виберіть вище завершений запуск, щоб створити цей розділ за допомогою ШІ."
+    "message": "Виберіть вище завершений запуск, щоб створити чернетку цього розділу за матеріалами запуску."
   },
   "templates_visual_blocks_CtaFooterBlock": {
     "message": "Завершальний заклик до дії"

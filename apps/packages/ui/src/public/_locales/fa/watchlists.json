@@ -7481,6 +7481,9 @@
   "tabs_sourcesTooltip": {
     "message": "خوراک‌های RSS، وب‌سایت‌ها یا انجمن‌هایی که می‌خواهید پایش کنید"
   },
+  "tabs_setupHealthTooltip": {
+    "message": "خوراک‌ها، پایشگرها و فعالیت اجراهای این فهرست پایش"
+  },
   "templates_docs_snippets": {
     "message": "قطعه‌کدها"
   },
@@ -7590,7 +7593,7 @@
     "message": "محتوای بلوک / کد Jinja"
   },
   "templates_visual_generateDisabledHint": {
-    "message": "برای تولید این بخش با هوش مصنوعی، یک اجرای کامل‌شده از بالا انتخاب کنید."
+    "message": "برای تهیهٔ پیش‌نویس این بخش بر اساس موارد اجرا، یک اجرای کامل‌شده از بالا انتخاب کنید."
   },
   "templates_visual_blocks_CtaFooterBlock": {
     "message": "پابرگ دعوت به اقدام"

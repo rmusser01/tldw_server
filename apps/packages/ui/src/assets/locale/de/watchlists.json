@@ -78,7 +78,8 @@
     "jobsTooltip": "Geplante Aufgaben, die Ihre Feeds auf neue Inhalte prüfen",
     "outputsTooltip": "Erstellte Berichte und Zusammenfassungen aus Ihren Feeds",
     "runsTooltip": "Einzelne Ausführungsprotokolle Ihrer Monitore",
-    "sourcesTooltip": "RSS-Feeds, Websites oder Foren, die Sie überwachen möchten"
+    "sourcesTooltip": "RSS-Feeds, Websites oder Foren, die Sie überwachen möchten",
+    "setupHealthTooltip": "Feeds, Monitore und Aktivität dieser Watchlist"
   },
   "quickActions": {
     "label": "Springen zu",
@@ -3436,7 +3437,7 @@
         "long": "Lang"
       },
       "sourcePlaceholder": "Blockinhalt/Jinja-Quelltext",
-      "generateDisabledHint": "Wählen Sie oben einen abgeschlossenen Lauf aus, um diesen Abschnitt mit KI zu erstellen.",
+      "generateDisabledHint": "Wählen Sie oben einen abgeschlossenen Lauf aus, um aus dessen Elementen einen Entwurf für diesen Abschnitt zu erstellen.",
       "blocks": {
         "CtaFooterBlock": "CTA-Fußbereich",
         "FinalFlowCheckBlock": "Abschließende Leseflussprüfung",

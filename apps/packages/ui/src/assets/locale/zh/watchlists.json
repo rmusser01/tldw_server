@@ -78,7 +78,8 @@
     "jobsTooltip": "定期检查订阅源新内容的计划任务",
     "outputsTooltip": "根据订阅源生成的报告和摘要",
     "runsTooltip": "监视器的每次运行记录",
-    "sourcesTooltip": "您要监控的 RSS 订阅源、网站或论坛"
+    "sourcesTooltip": "您要监控的 RSS 订阅源、网站或论坛",
+    "setupHealthTooltip": "此监视列表的订阅源、监视器和运行活动"
   },
   "quickActions": {
     "label": "跳转到",
@@ -3436,7 +3437,7 @@
         "long": "长"
       },
       "sourcePlaceholder": "区块内容/Jinja 源代码",
-      "generateDisabledHint": "请在上方选择一次已完成的运行，以使用 AI 生成此版块。",
+      "generateDisabledHint": "请在上方选择一次已完成的运行，以根据该次运行的条目起草此版块。",
       "blocks": {
         "CtaFooterBlock": "行动号召页脚",
         "FinalFlowCheckBlock": "最终连贯性检查",

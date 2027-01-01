@@ -7481,6 +7481,9 @@
   "tabs_sourcesTooltip": {
     "message": "നിങ്ങൾ നിരീക്ഷിക്കാൻ ആഗ്രഹിക്കുന്ന RSS ഫീഡുകൾ, വെബ്‌സൈറ്റുകൾ, ഫോറങ്ങൾ"
   },
+  "tabs_setupHealthTooltip": {
+    "message": "ഈ നിരീക്ഷണപ്പട്ടികയുടെ ഫീഡുകൾ, മോണിറ്ററുകൾ, റൺ പ്രവർത്തനങ്ങൾ"
+  },
   "templates_docs_snippets": {
     "message": "സ്നിപ്പെറ്റുകൾ"
   },
@@ -7590,7 +7593,7 @@
     "message": "ബ്ലോക്ക് ഉള്ളടക്കം/Jinja സോഴ്സ്"
   },
   "templates_visual_generateDisabledHint": {
-    "message": "AI ഉപയോഗിച്ച് ഈ വിഭാഗം സൃഷ്ടിക്കാൻ മുകളിൽ പൂർത്തിയായ ഒരു റൺ തിരഞ്ഞെടുക്കുക."
+    "message": "റണ്ണിലെ ഇനങ്ങളിൽ നിന്ന് ഈ വിഭാഗത്തിന്റെ കരട് തയ്യാറാക്കാൻ മുകളിൽ പൂർത്തിയായ ഒരു റൺ തിരഞ്ഞെടുക്കുക."
   },
   "templates_visual_blocks_CtaFooterBlock": {
     "message": "പ്രവർത്തനാഹ്വാന ഫൂട്ടർ"

@@ -78,7 +78,8 @@
     "jobsTooltip": "피드에서 새 콘텐츠를 확인하는 예약 작업",
     "outputsTooltip": "피드에서 생성된 보고서 및 요약",
     "runsTooltip": "모니터의 개별 실행 기록",
-    "sourcesTooltip": "모니터링할 RSS 피드, 웹사이트 또는 포럼"
+    "sourcesTooltip": "모니터링할 RSS 피드, 웹사이트 또는 포럼",
+    "setupHealthTooltip": "이 관심 목록의 피드, 모니터 및 실행 활동"
   },
   "quickActions": {
     "label": "바로 가기",
@@ -3436,7 +3437,7 @@
         "long": "길게"
       },
       "sourcePlaceholder": "블록 내용/Jinja 소스",
-      "generateDisabledHint": "AI로 이 섹션을 생성하려면 위에서 완료된 실행을 선택하세요.",
+      "generateDisabledHint": "실행에서 수집된 항목으로 이 섹션의 초안을 만들려면 위에서 완료된 실행을 선택하세요.",
       "blocks": {
         "CtaFooterBlock": "CTA 바닥글",
         "FinalFlowCheckBlock": "최종 흐름 점검",

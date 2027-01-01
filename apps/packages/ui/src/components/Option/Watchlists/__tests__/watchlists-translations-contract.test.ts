@@ -35,6 +35,19 @@ it("has English copy for every Watchlists key the page uses", () => {
   expect([...new Set(used)].filter((key) => !english.has(key) && !families.has(key))).toEqual([])
 })
 
+it("shows the text written in the code for each tooltip with a literal title", () => {
+  // The locale file wins over the text in the code, so a reused key or outdated copy shows the wrong tooltip.
+  const tooltips = sourceFiles(path.join(process.cwd(), "src/components/Option/Watchlists")).flatMap((file) =>
+    [
+      ...readFileSync(file, "utf8").matchAll(
+        /<Tooltip\s+title=\{\s*t\(\s*"watchlists:([\w.-]+)",\s*("(?:[^"\\]|\\.)*")/g
+      )
+    ].map((match) => ({ key: match[1], written: JSON.parse(match[2]) as string }))
+  )
+  expect(tooltips.length).toBeGreaterThan(10)
+  expect(tooltips.filter(({ key, written }) => english.get(key) !== written)).toEqual([])
+})
+
 const resolveNested = (tree: Record<string, unknown>, dottedKey: string): unknown => {
   let cursor: unknown = tree
   for (const segment of dottedKey.split(".")) {

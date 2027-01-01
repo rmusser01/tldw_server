@@ -7481,6 +7481,9 @@
   "tabs_sourcesTooltip": {
     "message": "RSS-Feeds, Websites oder Foren, die Sie überwachen möchten"
   },
+  "tabs_setupHealthTooltip": {
+    "message": "Feeds, Monitore und Aktivität dieser Watchlist"
+  },
   "templates_docs_snippets": {
     "message": "Bausteine"
   },
@@ -7590,7 +7593,7 @@
     "message": "Blockinhalt/Jinja-Quelltext"
   },
   "templates_visual_generateDisabledHint": {
-    "message": "Wählen Sie oben einen abgeschlossenen Lauf aus, um diesen Abschnitt mit KI zu erstellen."
+    "message": "Wählen Sie oben einen abgeschlossenen Lauf aus, um aus dessen Elementen einen Entwurf für diesen Abschnitt zu erstellen."
   },
   "templates_visual_blocks_CtaFooterBlock": {
     "message": "CTA-Fußbereich"

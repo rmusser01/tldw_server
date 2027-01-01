@@ -7670,6 +7670,9 @@
   "tabs_sourcesTooltip": {
     "message": "RSS feeds, websites, or forums you want to monitor"
   },
+  "tabs_setupHealthTooltip": {
+    "message": "Feeds, monitors, and run activity for this Watchlist"
+  },
   "templates_docs_snippets": {
     "message": "Snippets"
   },
@@ -7779,7 +7782,7 @@
     "message": "Block content/Jinja source"
   },
   "templates_visual_generateDisabledHint": {
-    "message": "Select a completed run above to generate this section with AI."
+    "message": "Select a completed run above to draft this section from run items."
   },
   "templates_visual_blocks_CtaFooterBlock": {
     "message": "CTA Footer"

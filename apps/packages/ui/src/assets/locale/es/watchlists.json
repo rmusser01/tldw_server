@@ -78,7 +78,8 @@
     "jobsTooltip": "Tareas programadas que revisan tus fuentes en busca de contenido nuevo",
     "outputsTooltip": "Informes y resúmenes generados a partir de tus fuentes",
     "runsTooltip": "Registro de cada ejecución de tus monitores",
-    "sourcesTooltip": "Feeds RSS, sitios web o foros que quieres supervisar"
+    "sourcesTooltip": "Feeds RSS, sitios web o foros que quieres supervisar",
+    "setupHealthTooltip": "Fuentes, monitores y actividad de las ejecuciones de esta lista de seguimiento"
   },
   "quickActions": {
     "label": "Ir a",
@@ -3439,7 +3440,7 @@
         "long": "Larga"
       },
       "sourcePlaceholder": "Contenido del bloque/código Jinja",
-      "generateDisabledHint": "Selecciona arriba una ejecución completada para generar esta sección con IA.",
+      "generateDisabledHint": "Selecciona arriba una ejecución completada para crear un borrador de esta sección a partir de los elementos de la ejecución.",
       "blocks": {
         "CtaFooterBlock": "Pie con llamada a la acción",
         "FinalFlowCheckBlock": "Comprobación final de fluidez",

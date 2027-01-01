@@ -7853,6 +7853,9 @@
   "tabs_sourcesTooltip": {
     "message": "RSS-ленты, сайты и форумы, которые вы хотите отслеживать"
   },
+  "tabs_setupHealthTooltip": {
+    "message": "Ленты, мониторы и активность запусков этого списка наблюдения"
+  },
   "templates_docs_snippets": {
     "message": "Фрагменты"
   },
@@ -7962,7 +7965,7 @@
     "message": "Содержимое блока или код Jinja"
   },
   "templates_visual_generateDisabledHint": {
-    "message": "Выберите выше завершённый запуск, чтобы создать этот раздел с помощью ИИ."
+    "message": "Выберите выше завершённый запуск, чтобы создать черновик этого раздела по материалам запуска."
   },
   "templates_visual_blocks_CtaFooterBlock": {
     "message": "Завершающий призыв к действию"

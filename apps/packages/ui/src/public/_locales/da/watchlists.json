@@ -7481,6 +7481,9 @@
   "tabs_sourcesTooltip": {
     "message": "RSS-feeds, websteder eller fora, du vil overvåge"
   },
+  "tabs_setupHealthTooltip": {
+    "message": "Feeds, overvågninger og kørselsaktivitet for denne overvågningsliste"
+  },
   "templates_docs_snippets": {
     "message": "Kodestykker"
   },
@@ -7590,7 +7593,7 @@
     "message": "Blokindhold/Jinja-kildekode"
   },
   "templates_visual_generateDisabledHint": {
-    "message": "Vælg en fuldført kørsel ovenfor for at generere dette afsnit med AI."
+    "message": "Vælg en fuldført kørsel ovenfor for at lave en kladde til dette afsnit ud fra kørslens elementer."
   },
   "templates_visual_blocks_CtaFooterBlock": {
     "message": "CTA-sidefod"

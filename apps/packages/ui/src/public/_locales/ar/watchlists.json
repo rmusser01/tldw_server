@@ -8225,6 +8225,9 @@
   "tabs_sourcesTooltip": {
     "message": "خلاصات RSS أو مواقع الويب أو المنتديات التي تريد مراقبتها"
   },
+  "tabs_setupHealthTooltip": {
+    "message": "الخلاصات والمراقبون ونشاط التشغيل لقائمة المراقبة هذه"
+  },
   "templates_docs_snippets": {
     "message": "المقتطفات"
   },
@@ -8334,7 +8337,7 @@
     "message": "محتوى الكتلة / شيفرة Jinja"
   },
   "templates_visual_generateDisabledHint": {
-    "message": "اختر تشغيلاً مكتملاً أعلاه لإنشاء هذا القسم بالذكاء الاصطناعي."
+    "message": "اختر تشغيلاً مكتملاً أعلاه لإنشاء مسودة لهذا القسم بالاعتماد على عناصر ذلك التشغيل."
   },
   "templates_visual_blocks_CtaFooterBlock": {
     "message": "تذييل الدعوة إلى إجراء"

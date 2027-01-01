@@ -7481,6 +7481,9 @@
   "tabs_sourcesTooltip": {
     "message": "모니터링할 RSS 피드, 웹사이트 또는 포럼"
   },
+  "tabs_setupHealthTooltip": {
+    "message": "이 관심 목록의 피드, 모니터 및 실행 활동"
+  },
   "templates_docs_snippets": {
     "message": "스니펫"
   },
@@ -7590,7 +7593,7 @@
     "message": "블록 내용/Jinja 소스"
   },
   "templates_visual_generateDisabledHint": {
-    "message": "AI로 이 섹션을 생성하려면 위에서 완료된 실행을 선택하세요."
+    "message": "실행에서 수집된 항목으로 이 섹션의 초안을 만들려면 위에서 완료된 실행을 선택하세요."
   },
   "templates_visual_blocks_CtaFooterBlock": {
     "message": "CTA 바닥글"

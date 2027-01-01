@@ -7481,6 +7481,9 @@
   "tabs_sourcesTooltip": {
     "message": "RSS-flöden, webbplatser eller forum som du vill bevaka"
   },
+  "tabs_setupHealthTooltip": {
+    "message": "Flöden, bevakare och körningsaktivitet för den här bevakningslistan"
+  },
   "templates_docs_snippets": {
     "message": "Kodavsnitt"
   },
@@ -7590,7 +7593,7 @@
     "message": "Blockinnehåll/Jinja-källkod"
   },
   "templates_visual_generateDisabledHint": {
-    "message": "Välj en slutförd körning ovan för att skapa avsnittet med AI."
+    "message": "Välj en slutförd körning ovan för att skapa ett utkast till avsnittet utifrån körningens objekt."
   },
   "templates_visual_blocks_CtaFooterBlock": {
     "message": "CTA-sidfot"
