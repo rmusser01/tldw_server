@@ -159,8 +159,13 @@ class PromptStudioJobsAdapter:
         user_id: str | None,
         job_type: str | None = None,
         limit: int = 100,
+        project_id: int | None = None,
     ) -> list[dict[str, Any]]:
         owner_id = _require_user_id(user_id)
+        if project_id is not None:
+            return self._list_matching_jobs(
+                owner_id=owner_id, job_type=job_type, project_id=project_id, limit=limit, ascending=False
+            )
         if self._backend == "core":
             jobs = self._jm.list_jobs(
                 domain=_PROMPT_STUDIO_DOMAIN,
@@ -209,7 +214,21 @@ class PromptStudioJobsAdapter:
         limit: int = 50,
         ascending: bool = True,
     ) -> list[dict[str, Any]]:
-        owner_id = _require_user_id(user_id)
+        return self._list_matching_jobs(
+            owner_id=_require_user_id(user_id), job_type=job_type, entity_id=entity_id, limit=limit, ascending=ascending
+        )
+
+    def _list_matching_jobs(
+        self,
+        *,
+        owner_id: str,
+        job_type: str | None,
+        limit: int,
+        ascending: bool,
+        project_id: int | None = None,
+        entity_id: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Apply project or entity filters across stable owner pages before limiting."""
         if self._backend == "core":
             requested_limit = max(0, int(limit))
             if requested_limit == 0:
@@ -243,10 +262,20 @@ class PromptStudioJobsAdapter:
                     ):
                         continue
                     payload = _normalize_payload(job.get("payload"))
-                    if _entity_id_from_payload(payload) == int(entity_id):
-                        matched.append(job)
-                        if len(matched) == requested_limit:
-                            break
+                    if project_id is not None:
+                        # Older jobs may only carry a project in the payload.
+                        stored_project = job.get("project_id")
+                        if stored_project is None:
+                            stored_project = payload.get("project_id")
+                        if str(stored_project) != str(project_id):
+                            continue
+                        if payload.get("project_id") is not None and str(payload["project_id"]) != str(project_id):
+                            continue
+                    if entity_id is not None and _entity_id_from_payload(payload) != int(entity_id):
+                        continue
+                    matched.append(job)
+                    if len(matched) == requested_limit:
+                        break
 
                 if len(matched) == requested_limit or len(raw_jobs) < _ENTITY_LOOKUP_PAGE_SIZE:
                     break

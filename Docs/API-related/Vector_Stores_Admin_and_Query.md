@@ -32,6 +32,14 @@ Send a POST request to `/api/v1/vector_stores/create_from_media` with `use_exist
 
 The response includes `store_id`, `batch_id` and the number of acknowledged upserts. A failed source read or destination write returns HTTP 500 with these fields in `detail`. Read progress at `GET /api/v1/vector_stores/{store_id}/vectors/batches/{batch_id}`. To retry, send the selection again with the returned `store_id` as `update_existing_store_id`. Each retry upserts the same source chunk IDs.
 
+## Vector batch status
+
+`POST /api/v1/vector_stores/{store_id}/vectors/batches` returns the saved record after the write completes. Poll `GET /api/v1/vector_stores/{store_id}/vectors/batches/{batch_id}` using its `id` and the original store. Both responses include `id`, `store_id`, `user_id`, `status`, `upserted`, `error`, `created_at`, `updated_at` and `meta`. Workers sharing the same per-user database see the same history.
+
+If a request is cancelled before the provider acknowledges the write, the server records `failed` when batch storage is available. Some vectors may already have been written. Inspect the destination before retrying. After acknowledgement the server finishes recording `completed` even if the client disconnects.
+
+Polling returns HTTP 404 if the batch is absent or belongs to another user or store. A storage outage during lookup or initial batch creation returns HTTP 503. Creation must succeed before any vector write. If the vectors were written but completion could not be confirmed, HTTP 500 includes the batch ID. Check the store before retrying because the batch may still say `processing`.
+
 ## Filter Grammar
 
 Filters are JSON objects applied against metadata. The adapter supports a simple grammar:

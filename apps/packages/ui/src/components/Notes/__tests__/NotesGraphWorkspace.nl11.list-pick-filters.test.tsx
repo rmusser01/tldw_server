@@ -276,6 +276,21 @@ describe("NotesGraphWorkspace list picks and filters (NL-11)", () => {
     ])
   })
 
+  it("filters by minimum connections while keeping the focused note and resets when disabled", () => {
+    mockUseNotesGraphWorkspace.mockReturnValue(workspaceState())
+    renderWorkspace()
+    fireEvent.click(screen.getByRole("button", { name: /^Filters/ }))
+    const linked = screen.getByRole("checkbox", { name: "Linked notes only" })
+    fireEvent.click(linked)
+    const picker = () => screen.getByRole("combobox", { name: "Minimum connections" })
+    fireEvent.change(picker(), { target: { value: "2" } })
+    expect(lastCanvasProps().graph.nodes.map(({ id }) => id)).toEqual(["note:a"])
+    fireEvent.click(linked)
+    expect(lastCanvasProps().graph.nodes).toHaveLength(3)
+    fireEvent.click(linked)
+    expect(picker()).toHaveValue("1")
+  })
+
   it("keeps the filters behind a Filters button that says how many are on (R2-LNK-04)", () => {
     mockUseNotesGraphWorkspace.mockReturnValue(workspaceState())
     renderWorkspace()

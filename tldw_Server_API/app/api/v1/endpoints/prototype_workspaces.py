@@ -10,6 +10,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
+
 from ....core.AuthNZ.repos.prototype_workspaces_repo import InactivePrototypeSharedActorError
 from ..schemas.prototype_workspace_schemas import (
     PrototypeCollaboratorSessionCreateRequest,
@@ -413,6 +414,8 @@ async def create_owner_branch_session(
     session = created["session"]
 
     job = await jobs.enqueue_branch_session_bootstrap(
+        prototype_session_id=session["id"],
+        base_snapshot_id=session["base_snapshot_id"],
         prototype_workspace_id=prototype_workspace_id,
         actor_type="owner",
         actor_user_id=owner_user_id,
@@ -471,6 +474,8 @@ async def create_external_branch_session(
     session = created["session"]
 
     job = await jobs.enqueue_branch_session_bootstrap(
+        prototype_session_id=session["id"],
+        base_snapshot_id=session["base_snapshot_id"],
         prototype_workspace_id=prototype_workspace_id,
         actor_type="external_collaborator",
         actor_shared_actor_id=shared_actor_id,
@@ -659,9 +664,7 @@ async def renew_preview_grant(
 ) -> PrototypePreviewGrantResponse:
     """Renew an owner-authorized prototype preview grant."""
     body.model_dump()
-    record = preview_broker.get_preview_record(preview_handle)
-    if not record:
-        record = await preview_broker.get_preview_record_async(preview_handle)
+    record = await preview_broker.get_preview_record_async(preview_handle)
     if not record:
         raise prototype_http_error(
             status_code=status.HTTP_404_NOT_FOUND,

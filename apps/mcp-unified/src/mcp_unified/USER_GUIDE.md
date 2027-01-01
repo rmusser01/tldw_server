@@ -467,6 +467,18 @@ content plus file size, newline style, SHA-256 when available, truncation state,
 and a short-lived read receipt for complete hashed reads when the filesystem
 module has a stable `read_receipt_secret` configured.
 
+`start_line` is one-based. The `max_bytes` budget starts at that line and
+counts UTF-8 source bytes, including line endings. Optional line numbers
+are display labels and do not count toward `bytes_read`. The module setting
+`read_scan_max_bytes` limits how many bytes the reader can skip (10,000,000
+by default). If the scan reaches that limit before finding the requested
+line, the result is empty with `truncated: true` and
+`truncation_reason: "read_scan_max_bytes"`.
+
+A window starting after line 1 can reach EOF with `truncated: false`. Its
+SHA-256, when available, still identifies the whole file. Only reads from
+line 1 through EOF qualify for a read receipt.
+
 For Jupyter notebooks, use `notebook.read` instead of `fs.read` when the caller
 needs notebook structure rather than raw JSON. It returns notebook metadata,
 cell ids, cell types, execution counts, output counts, byte size, SHA-256, and
@@ -682,7 +694,10 @@ Use `preview-profile-tools` when you need to review a profile's effective tool
 surface. It previews installed tools and profile recommendations, including
 whether tools are visible, deferred, denied, or unavailable. Include a
 `session_id` when runtime-effective preview should account for session-scoped
-approval grants.
+approval grants. For a matching profile and normalized subject, an active
+grant for the requested session takes precedence over a global grant. Within
+each scope, the earliest issued active grant wins. Expiry or revocation makes
+the next eligible grant available immediately.
 
 Local CLI examples:
 
@@ -953,6 +968,12 @@ An initial discovery must complete before the gateway publishes any tools.
 
 Credential grants are metadata that bind a profile, external server, credential
 slot, and broker reference. Do not put secret values in a grant file.
+
+When you specify `external_server_id`, register the server first and list
+the grant's `credential_slot` in the server's `credential_slots`. An empty
+list declares no slots. Creating a grant, editing either part of the binding,
+and restoring a snapshot all require a matching slot. A rejected edit leaves
+the stored grant unchanged. Omit `external_server_id` for an unbound grant.
 
 Create `researcher-search-grant.json`:
 

@@ -55,8 +55,9 @@ def _record(workspace):
 
 @pytest.fixture(params=["sqlite", "postgres"])
 def library(request, tmp_path):
+    # migrated_runtime holds its own scope until after this fixture's teardown; enter ours after it.
+    backend = request.getfixturevalue("migrated_runtime").backend if request.param == "postgres" else None
     with scoped_context(user_id=101, org_ids=[], team_ids=[], is_admin=False):
-        backend = request.getfixturevalue("migrated_runtime").backend if request.param == "postgres" else None
         db = CharactersRAGDB(tmp_path / "chats.db", "101", backend=backend)
         try:
             db.workspace_store.upsert_workspace("real", "Research")

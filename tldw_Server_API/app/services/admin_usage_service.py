@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import csv
+from collections.abc import Iterable
 from datetime import datetime, timezone
+from io import StringIO
 from typing import Any
 
 from fastapi import HTTPException
@@ -24,6 +27,7 @@ from tldw_Server_API.app.core.AuthNZ.admin_usage_reads import report_columns, re
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.Metrics import get_metrics_registry
+from tldw_Server_API.app.core.Utils.spreadsheet import spreadsheet_safe
 from tldw_Server_API.app.services import admin_scope_service
 from tldw_Server_API.app.services.llm_usage_aggregator import aggregate_llm_usage_daily
 from tldw_Server_API.app.services.usage_aggregator import aggregate_usage_daily
@@ -80,13 +84,14 @@ def _is_postgres_connection(db: Any) -> bool:
     return callable(getattr(db, "fetchrow", None))
 
 
-def _fmt_csv_value(x: Any) -> str:
-    if x is None:
-        return ""
-    s = str(x)
-    if "," in s or "\n" in s or '"' in s:
-        return '"' + s.replace('"', '""') + '"'
-    return s
+def _usage_csv(header: Iterable[str], rows: Iterable[Iterable[Any]]) -> str:
+    """Quote embedded CR and LF without changing multiline diagnostic text."""
+    output = StringIO(newline="")
+    writer = csv.writer(output)
+    writer.writerow(header)
+    for row in rows:
+        writer.writerow(spreadsheet_safe(cell) for cell in row)
+    return output.getvalue()
 
 
 def _daily_filter(
@@ -105,10 +110,11 @@ def _daily_filter(
     )
 
 
-async def _daily_has_bytes(db: Any, pg: bool, report: str) -> bool:
+async def _daily_columns(db: Any, pg: bool, report: str) -> set[str]:
     """Pre-021 ledgers lack inbound byte accounting."""
-    if "bytes_in_total" in await report_columns(db, pg, "usage_daily"):
-        return True
+    available = await report_columns(db, pg, "usage_daily")
+    if "bytes_in_total" in available:
+        return available
     try:
         get_metrics_registry().increment(
             "app_warning_events_total",
@@ -116,7 +122,7 @@ async def _daily_has_bytes(db: Any, pg: bool, report: str) -> bool:
         )
     except _ADMIN_USAGE_NONCRITICAL_EXCEPTIONS:
         logger.debug("metrics increment failed for missing inbound bytes")
-    return False
+    return available
 
 
 async def _report_count(db: Any, pg: bool, sql: str, params: list[Any]) -> int:
@@ -144,7 +150,7 @@ async def fetch_usage_daily(
         return [], 0, True
     pg = _is_postgres_connection(db)
     where, params = _daily_filter(pg, org_ids, start, end, user_id)
-    has_in = await _daily_has_bytes(db, pg, "daily")
+    has_in = "bytes_in_total" in await _daily_columns(db, pg, "daily")
     inbound = "COALESCE(u.bytes_in_total,0)" if has_in else "NULL"
     total = await _report_count(db, pg, "SELECT COUNT(*) FROM usage_daily u" + where, params)  # nosec B608 - fixed projection and bound filters
     paging = f"LIMIT ${len(params) + 1} OFFSET ${len(params) + 2}" if pg else "LIMIT ? OFFSET ?"
@@ -177,19 +183,10 @@ async def export_usage_daily_csv_text(
         limit=limit,
     )
     header = ["user_id", "day", "requests", "errors", "bytes_total", "bytes_in_total", "latency_avg_ms"]
-    lines = [",".join(header)]
-    for r in rows:
-        row = [
-            r.get("user_id"),
-            r.get("day"),
-            r.get("requests"),
-            r.get("errors"),
-            r.get("bytes_total"),
-            (r.get("bytes_in_total") if has_in else None),
-            r.get("latency_avg_ms"),
-        ]
-        lines.append(",".join(_fmt_csv_value(c) for c in row))
-    return "\n".join(lines) + "\n"
+    return _usage_csv(
+        header,
+        ([row.get(key) if has_in or key != "bytes_in_total" else None for key in header] for row in rows),
+    )
 
 
 async def fetch_usage_top(
@@ -201,19 +198,23 @@ async def fetch_usage_top(
     metric: str,
     org_ids: list[int] | None,
 ) -> list[dict[str, Any]]:
+    """Weight daily means by timed requests, using request totals for legacy means."""
     if org_ids is not None and not org_ids:
         return []
-    pg = _is_postgres_connection(db)
-    where, params = _daily_filter(pg, org_ids, start, end)
-    has_in = await _daily_has_bytes(db, pg, "top")
-    inbound = "COALESCE(SUM(u.bytes_in_total),0)" if has_in else "NULL"
-    # A missing metric is null for every user. Break ties consistently by user ID.
     if metric not in {"requests", "bytes_total", "errors", "bytes_in_total"}:
         raise ValueError("Unsupported usage metric")
+    pg = _is_postgres_connection(db)
+    where, params = _daily_filter(pg, org_ids, start, end)
+    available = await _daily_columns(db, pg, "top")
+    inbound = "COALESCE(SUM(u.bytes_in_total),0)" if "bytes_in_total" in available else "NULL"
+    count = "COALESCE(u.latency_samples, u.requests)" if "latency_samples" in available else "u.requests"
+    # A missing mean contributes neither time nor weight, even on pre-upgrade days.
+    weight = f"CASE WHEN u.latency_avg_ms IS NOT NULL THEN {count} ELSE 0 END"
     bound = f"${len(params) + 1}" if pg else "?"
     sql = (
         "SELECT u.user_id, SUM(u.requests) AS requests, SUM(u.errors) AS errors, SUM(u.bytes_total) AS bytes_total, "  # nosec B608 - fixed projection and bound filters
-        f"{inbound} AS bytes_in_total, AVG(u.latency_avg_ms) AS latency_avg_ms "
+        f"{inbound} AS bytes_in_total, "
+        f"SUM(CAST(u.latency_avg_ms AS DOUBLE PRECISION) * {weight}) / NULLIF(SUM({weight}), 0) AS latency_avg_ms "
         f"FROM usage_daily u{where} GROUP BY u.user_id ORDER BY {metric} DESC, u.user_id ASC LIMIT {bound}"
     )
     columns = ("user_id", "requests", "errors", "bytes_total", "bytes_in_total", "latency_avg_ms")
@@ -231,15 +232,7 @@ async def export_usage_top_csv_text(
 ) -> str:
     rows = await fetch_usage_top(db, start=start, end=end, limit=limit, metric=metric, org_ids=org_ids)
     header = ["user_id", "requests", "errors", "bytes_total", "bytes_in_total", "latency_avg_ms"]
-    out = [",".join(header)]
-    for r in rows:
-        out.append(
-            ",".join(
-                _fmt_csv_value(r.get(k))
-                for k in ["user_id", "requests", "errors", "bytes_total", "bytes_in_total", "latency_avg_ms"]
-            )
-        )
-    return "\n".join(out) + "\n"
+    return _usage_csv(header, ([row.get(key) for key in header] for row in rows))
 
 
 _LLM_COLUMNS = (
@@ -779,7 +772,7 @@ async def export_llm_usage_csv(
         org_ids = await admin_scope_service.get_admin_org_ids(principal)
         if org_id is not None:
             org_ids = [org_id] if org_ids is None else [org_id] if org_id in org_ids else []
-        lines = [",".join(_LLM_COLUMNS)]
+        rows: list[dict[str, Any]] = []
         if org_ids is None or org_ids:
             pg = _is_postgres_connection(db)
             where, params = _llm_filter(
@@ -794,9 +787,7 @@ async def export_llm_usage_csv(
                 status_code=status_code,
             )
             rows = await _llm_rows(db, pg, where, params, limit, 0, csv=True)
-            for row in rows:
-                lines.append(",".join(_fmt_csv_value(row[name]) for name in _LLM_COLUMNS))
-        return "\n".join(lines) + "\n"
+        return _usage_csv(_LLM_COLUMNS, ([row[name] for name in _LLM_COLUMNS] for row in rows))
     except _ADMIN_USAGE_NONCRITICAL_EXCEPTIONS as exc:
         logger.error("Failed to export llm usage CSV")
         raise HTTPException(status_code=500, detail="Failed to export CSV") from exc

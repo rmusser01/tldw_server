@@ -40,6 +40,9 @@ class _TimeoutSSEStream:
     async def done(self, *, force: bool = False) -> None:
         self._closed = True
 
+    async def error(self, *_args, **_kwargs) -> None:
+        self._closed = True
+
     async def iter_sse(self):
         while not self._closed:
             await asyncio.sleep(0)
@@ -54,6 +57,9 @@ class _LoopErrorSSEStream:
         return None
 
     async def done(self, *, force: bool = False) -> None:
+        self._closed = True
+
+    async def error(self, *_args, **_kwargs) -> None:
         self._closed = True
 
     async def iter_sse(self):
