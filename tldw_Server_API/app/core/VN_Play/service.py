@@ -1744,7 +1744,7 @@ class VNPlayService:
                     branch_node_id=branch_node_id,
                 )
             )
-            self._advance_scene_state(session_id)
+            advanced_state = self._advance_scene_state(session_id)
             next_position = dict(execution["position"])
             self.repo.update_session(
                 session_id,
@@ -1753,7 +1753,7 @@ class VNPlayService:
             )
             response = self._script_action_response(
                 session_id=session_id,
-                scene_version=next_scene_version,
+                scene_version=advanced_state.scene_version,
                 position=next_position,
                 events=events,
                 replayed=False,
@@ -3235,7 +3235,7 @@ class VNPlayService:
                 cue_events=cue_events,
                 branch_node_id=branch_node_id,
             )
-            self._advance_scene_state(session_id)
+            advanced_state = self._advance_scene_state(session_id)
             self.repo.update_session(
                 session_id,
                 {"script_position": execution["position"]},
@@ -3243,7 +3243,7 @@ class VNPlayService:
             )
             response = self._script_action_response(
                 session_id=session_id,
-                scene_version=next_scene_version,
+                scene_version=advanced_state.scene_version,
                 position=execution["position"],
                 events=events,
                 replayed=False,
@@ -3344,7 +3344,7 @@ class VNPlayService:
                 scene_version=next_scene_version,
                 selected_choice_id=None,
             )
-            self._advance_scene_state(session_id)
+            advanced_state = self._advance_scene_state(session_id)
             self.repo.update_session(
                 session_id,
                 {"script_position": next_position},
@@ -3352,7 +3352,7 @@ class VNPlayService:
             )
             response = self._script_action_response(
                 session_id=session_id,
-                scene_version=next_scene_version,
+                scene_version=advanced_state.scene_version,
                 position=next_position,
                 events=events,
                 replayed=False,
@@ -3504,7 +3504,7 @@ class VNPlayService:
                 branch_node_id=branch_node_id,
             )
         )
-        self._advance_scene_state(session_id)
+        advanced_state = self._advance_scene_state(session_id)
         self.repo.update_session(
             session_id,
             {"script_position": next_position},
@@ -3512,7 +3512,7 @@ class VNPlayService:
         )
         return self._script_action_response(
             session_id=session_id,
-            scene_version=next_scene_version,
+            scene_version=advanced_state.scene_version,
             position=next_position,
             events=events,
             replayed=False,
@@ -4345,7 +4345,7 @@ class VNPlayService:
         )
         new_events.extend([scene_state_changed, turn_completed])
 
-        self._advance_scene_state(session_id)
+        advanced_state = self._advance_scene_state(session_id)
         self.repo.update_session(
             session_id,
             {"active_turn_request_id": None},
@@ -4354,7 +4354,7 @@ class VNPlayService:
         response = VNPlayTurnResponse(
             turn_request_id=turn_request_id,
             status=TURN_STATUS_COMPLETED,
-            scene_version=next_scene_version,
+            scene_version=advanced_state.scene_version,
             events=new_events,
             warnings=all_warnings,
         )
