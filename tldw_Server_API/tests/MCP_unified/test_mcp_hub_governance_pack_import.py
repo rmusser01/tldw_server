@@ -2074,3 +2074,130 @@ async def test_execute_upgrade_in_transaction_stale_source_keeps_domain_error(
             planner_inputs_fingerprint=plan.planner_inputs_fingerprint,
             adapter_state_fingerprint=plan.adapter_state_fingerprint,
         )
+
+
+async def _exercise_upgrade_batches(repo: McpHubRepo, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check the rows crossing the database boundary as well as their upgrade effects."""
+    from tldw_Server_API.app.core.MCP_unified.governance_packs import load_governance_pack_fixture
+    from tldw_Server_API.app.services.mcp_hub_governance_pack_service import McpHubGovernancePackService
+
+    await _seed_research_capability_mappings(repo)
+    service = McpHubGovernancePackService(repo=repo)
+    pack = load_governance_pack_fixture("minimal_researcher_pack")
+    for index in range(1, 10):
+        assignment = deepcopy(pack.assignments[0])
+        assignment.assignment_template_id = f"researcher.extra{index}"
+        pack.assignments.append(assignment)
+    scope: dict[str, Any] = {"owner_scope_type": "user", "owner_scope_id": 7}
+    imported = await service.import_pack(pack=pack, actor_id=7, **scope)
+    assignment_ids = imported.imported_object_ids["policy_assignments"]
+    profile_id = imported.imported_object_ids["permission_profiles"][0]
+    approval_id = imported.imported_object_ids["approval_policies"][0]
+    for assignment_id in assignment_ids:
+        for workspace in ("z", "a"):
+            await repo.add_policy_assignment_workspace(
+                assignment_id, workspace_id=f"{assignment_id}-{workspace}", actor_id=7
+            )
+    for index in (0, 1):
+        await repo.upsert_policy_override(
+            assignment_ids[index],
+            override_policy_document={},
+            broadens_access=False,
+            grant_authority_snapshot={},
+            actor_id=7,
+            is_active=index == 0,
+        )
+
+    async def local(target: str, **changes: Any) -> int:
+        options = dict(scope, profile_id=profile_id, approval_policy_id=approval_id)
+        options.update(changes)
+        row = await repo.create_policy_assignment(
+            target_type="persona",
+            target_id=target,
+            inline_policy_document={},
+            actor_id=7,
+            **options,
+        )
+        return int(row["id"])
+
+    both = await local("z")
+    profile_only = await local("b", approval_policy_id=None, is_active=False)
+    approval_only = await local("a", profile_id=None)
+    await repo.add_policy_assignment_workspace(both, workspace_id="local-only", actor_id=7)
+    await local("immutable", is_immutable=True)
+    await local("other-user", owner_scope_id=8)
+    await local("other-scope", owner_scope_type="team")
+    for index in range(100):
+        await local(f"unrelated-{index}", profile_id=None, approval_policy_id=None)
+
+    reads: list[set[tuple[int, str | None]]] = []
+    fetchall = repo.db_pool.fetchall
+
+    async def record_reads(query: str, *args: Any) -> list[Any]:
+        rows: list[Any] = await fetchall(query, *args)
+        if "mcp_policy_assignments" in query or "mcp_policy_assignment_workspaces" in query:
+            records = (dict(row) for row in rows)
+            reads.append({(row.get("id") or row["assignment_id"], row.get("workspace_id")) for row in records})
+        return rows
+
+    upgrade = dict(scope, source_governance_pack_id=imported.governance_pack_id)
+    pack.manifest.pack_version = "1.0.1"
+    changed = deepcopy(pack)
+    changed.approvals[0].mode = "allow"
+    changed.profiles[0].approval_intent = "allow"
+    for assignment in changed.assignments[:2]:
+        assignment.approval_template_id = None
+    conflicts = await service.dry_run_upgrade_pack(pack=changed, **upgrade)
+    assert [(d["dependent_type"], d["target_id"]) for d in conflicts.dependency_impact] == [  # nosec B101
+        ("policy_assignment", "a"),
+        ("policy_assignment", "z"),
+        ("policy_assignment", "b"),
+        ("policy_assignment", "z"),
+        ("policy_override", None),
+        ("policy_assignment_workspace", f"{assignment_ids[0]}-a"),
+        ("policy_assignment_workspace", f"{assignment_ids[0]}-z"),
+        ("policy_assignment_workspace", f"{assignment_ids[1]}-a"),
+        ("policy_assignment_workspace", f"{assignment_ids[1]}-z"),
+    ]
+
+    expected: set[tuple[int, str | None]] = {(local_id, None) for local_id in (both, profile_only, approval_only)}
+    expected.update((key, f"{key}-{suffix}") for key in assignment_ids for suffix in ("a", "z"))
+    with monkeypatch.context() as patch:
+        patch.setattr(repo.db_pool, "fetchall", record_reads)
+        plan = await service.dry_run_upgrade_pack(pack=pack, **upgrade)
+        assert reads == [expected]  # nosec B101
+        reads.clear()
+        result = await service.execute_upgrade_pack(
+            pack=pack,
+            actor_id=7,
+            planner_inputs_fingerprint=plan.planner_inputs_fingerprint,
+            adapter_state_fingerprint=plan.adapter_state_fingerprint,
+            **upgrade,
+        )
+        assert reads == [expected, expected]  # nosec B101
+
+    for old, new in zip(assignment_ids, result.imported_object_ids["policy_assignments"], strict=True):
+        workspaces = await repo.list_policy_assignment_workspaces(new)
+        assert [row["workspace_id"] for row in workspaces] == [f"{old}-a", f"{old}-z"]  # nosec B101
+    assert await repo.get_policy_override_by_assignment(assignment_ids[1]) is not None  # nosec B101
+
+
+@pytest.mark.asyncio
+async def test_upgrade_batches_related_assignments_and_workspaces(tmp_path, monkeypatch, fresh_services) -> None:
+    await _exercise_upgrade_batches(await _make_repo(tmp_path, monkeypatch), monkeypatch)
+
+
+@pytest.mark.pg_integration
+def test_postgres_upgrade_batches_related_assignments_and_workspaces(isolated_test_environment, monkeypatch) -> None:
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import ensure_mcp_hub_tables_pg
+    from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import McpHubRepo
+
+    client, _ = isolated_test_environment
+
+    async def exercise() -> None:
+        pool = await get_db_pool()
+        await ensure_mcp_hub_tables_pg(pool)
+        await _exercise_upgrade_batches(McpHubRepo(pool), monkeypatch)
+
+    client.portal.call(exercise)

@@ -71,7 +71,12 @@ def _validate(meta: Any, shape: tuple[int, ...], dtype: str = "tensor(float)") -
 @lru_cache(maxsize=4)
 def _session(factory: Any, path: str, version: tuple[int, int, int], providers: tuple[str, ...]) -> Any:
     """Cache only the read-only graph. Replacement of the model invalidates it."""
-    return factory(path, providers=list(providers))
+    try:
+        return factory(path, providers=list(providers))
+    except Exception:
+        if providers != ("CPUExecutionProvider",) and "CPUExecutionProvider" in providers:
+            return factory(path, providers=["CPUExecutionProvider"])
+        raise
 
 
 def load_predictor(runtime: Any, path: Path, rate: int) -> "SileroPredictor":
@@ -79,7 +84,8 @@ def load_predictor(runtime: Any, path: Path, rate: int) -> "SileroPredictor":
     stat = path.stat()
     version = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
     try:
-        session = _session(runtime.InferenceSession, str(path), version, tuple(runtime.get_available_providers()))
+        providers = tuple(runtime.get_available_providers())
+        session = _session(runtime.InferenceSession, str(path), version, providers)
     except Exception as exc:
         # The runtime defines its own exception hierarchy in a native extension.
         raise RuntimeError("onnx_session_error") from exc

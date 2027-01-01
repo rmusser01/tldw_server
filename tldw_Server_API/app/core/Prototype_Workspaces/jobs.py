@@ -59,6 +59,7 @@ def build_branch_session_bootstrap_idempotency_key(
     actor_user_id: int | None = None,
     actor_shared_actor_id: str | None = None,
     request_nonce: str,
+    prototype_session_id: str | None = None,
 ) -> str:
     actor_key = actor_key_for_session(
         actor_type=actor_type,
@@ -68,6 +69,12 @@ def build_branch_session_bootstrap_idempotency_key(
     nonce = str(request_nonce or "").strip()
     if not nonce:
         raise ValueError("request_nonce is required")
+    if prototype_session_id is not None:
+        # A replacement after closure needs a fresh job even with the original nonce.
+        return (
+            f"prototype:branch-session:{prototype_workspace_id}:{actor_key}:"
+            f"{base_snapshot_id}:{prototype_session_id}:{nonce}"
+        )
     return (
         "prototype:branch:"
         f"{prototype_workspace_id}:{actor_key}:{base_snapshot_id}:{nonce}"
@@ -161,16 +168,20 @@ class PrototypeWorkspaceJobs:
         request_nonce: str,
         share_link_id: int | None = None,
         expires_at: str | None = None,
+        prototype_session_id: str | None = None,
+        base_snapshot_id: str | None = None,
     ) -> dict[str, Any]:
+        """Pin route-created sessions. Retain legacy enqueue behavior for unpinned callers."""
         workspace = await self._repo.get_workspace(prototype_workspace_id)
         if not workspace:
             raise ValueError("prototype workspace not found")
 
-        base_snapshot_id = str(
-            workspace.get("canonical_snapshot_id")
-            or workspace.get("last_known_good_snapshot_id")
-            or ""
-        ).strip()
+        if prototype_session_id is None and base_snapshot_id is None:
+            base_snapshot_id = str(
+                workspace.get("canonical_snapshot_id") or workspace.get("last_known_good_snapshot_id") or ""
+            ).strip()
+        elif not prototype_session_id or not prototype_session_id.strip() or not (base_snapshot_id or "").strip():
+            raise ValueError("prototype_session_id and base_snapshot_id must be supplied together")
         if not base_snapshot_id:
             raise ValueError("prototype workspace does not have a canonical snapshot")
 
@@ -184,6 +195,8 @@ class PrototypeWorkspaceJobs:
             "expires_at": expires_at,
             "request_nonce": request_nonce,
         }
+        if prototype_session_id is not None:
+            payload["prototype_session_id"] = prototype_session_id
         return self._normalize_job_row(self._jobs_manager.create_job(
             domain=PROTOTYPE_DOMAIN,
             queue=self._queue,
@@ -191,6 +204,7 @@ class PrototypeWorkspaceJobs:
             payload=payload,
             owner_user_id=str(workspace["owner_user_id"]),
             idempotency_key=build_branch_session_bootstrap_idempotency_key(
+                prototype_session_id=prototype_session_id,
                 prototype_workspace_id=prototype_workspace_id,
                 base_snapshot_id=base_snapshot_id,
                 actor_type=actor_type,

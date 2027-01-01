@@ -140,6 +140,16 @@ async def is_key_over_budget(
             logger.error("Unable to verify rotated virtual key usage")
             return {"over": True, "reasons": ["budget_check_failed"], "day": {}, "month": {}, "limits": limits}
 
+    reasons = budget_exceeded_reasons(limits, day, month)
+    result = {"over": len(reasons) > 0, "reasons": reasons, "day": day, "month": month, "limits": limits}
+    _debug_log(f"VK over_budget check: key_id={key_id} -> {result}")
+    return result
+
+
+def budget_exceeded_reasons(limits: dict[str, Any] | None, day: dict[str, Any], month: dict[str, Any]) -> list[str]:
+    """Compare the supplied usage with the inclusive thresholds for a virtual key."""
+    if not limits or not limits.get("is_virtual"):
+        return []
     reasons = []
     d_tok = limits.get("llm_budget_day_tokens")
     if d_tok is not None and day["tokens"] >= int(d_tok):
@@ -153,7 +163,4 @@ async def is_key_over_budget(
     m_usd = limits.get("llm_budget_month_usd")
     if m_usd is not None and month["usd"] >= float(m_usd):
         reasons.append(f"month_usd_exceeded:{month['usd']}/{m_usd}")
-
-    result = {"over": len(reasons) > 0, "reasons": reasons, "day": day, "month": month, "limits": limits}
-    _debug_log(f"VK over_budget check: key_id={key_id} -> {result}")
-    return result
+    return reasons
