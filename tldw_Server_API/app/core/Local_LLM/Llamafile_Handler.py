@@ -215,14 +215,13 @@ class LlamafileHandler(BaseLLMHandler):
 
     def _pick_port(self, host: str, start_port: int) -> int:
         """Find an available port. Uses self._is_port_free for testability."""
-        if not getattr(self.config, "port_autoselect", True):
-            return start_port
-        max_probe = int(getattr(self.config, "port_probe_max", 10) or 0)
-        for i in range(max_probe + 1):
-            candidate = start_port + i
-            if self._is_port_free(host, candidate):
-                return candidate
-        return start_port  # Fallback
+        return handler_utils.pick_port(
+            host,
+            start_port,
+            autoselect=getattr(self.config, "port_autoselect", True),
+            max_probe=int(getattr(self.config, "port_probe_max", 10) or 0),
+            probe=self._is_port_free,
+        )
 
     def _denylist_check(self, args: dict[str, Any]):
         try:

@@ -81,10 +81,19 @@ class TestCaseManager:
     ####################################################################################################################
     # CRUD Operations
 
-    def create_test_case(self, project_id: int, name: Optional[str], inputs: dict[str, Any],
-                        description: Optional[str] = None, expected_outputs: Optional[dict[str, Any]] = None,
-                        tags: Optional[list[str]] = None, is_golden: bool = False,
-                        signature_id: Optional[int] = None) -> dict[str, Any]:
+    def create_test_case(
+        self,
+        project_id: int,
+        name: Optional[str],
+        inputs: dict[str, Any],
+        description: Optional[str] = None,
+        expected_outputs: Optional[dict[str, Any]] = None,
+        tags: Optional[list[str]] = None,
+        is_golden: bool = False,
+        signature_id: Optional[int] = None,
+        *,
+        is_generated: bool = False,
+    ) -> dict[str, Any]:
         """
         Create a new test case.
 
@@ -97,6 +106,7 @@ class TestCaseManager:
             tags: Tags for categorization
             is_golden: Whether this is a golden test case
             signature_id: Associated signature ID
+            is_generated: Record generation provenance in the initial insert.
 
         Returns:
             Created test case record
@@ -114,6 +124,7 @@ class TestCaseManager:
                 expected_outputs=expected_outputs,
                 tags=tags,
                 is_golden=is_golden,
+                is_generated=is_generated,
                 signature_id=signature_id,
                 client_id=self.client_id,
             )

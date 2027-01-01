@@ -115,6 +115,8 @@ def test_validate_auth_rg_startup_guards_passes_when_requirements_met(monkeypatc
         policies={
             "authnz.default": {"requests": {"rpm": 60}},
             "authnz.forgot_password": {"requests": {"rpm": 10}},
+            "authnz.resend_verification": {"requests": {"rpm": 10}},
+            "authnz.resend_verification.email": {"requests": {"rpm": 1}},
             "authnz.magic_link.request": {"requests": {"rpm": 10}},
             "authnz.magic_link.email": {"requests": {"rpm": 1}},
         },
@@ -122,6 +124,7 @@ def test_validate_auth_rg_startup_guards_passes_when_requirements_met(monkeypatc
             "/api/v1/auth/login": "authnz.default",
             "/api/v1/auth/refresh": "authnz.default",
             "/api/v1/auth/forgot-password": "authnz.forgot_password",
+            "/api/v1/auth/resend-verification": "authnz.resend_verification",
             "/api/v1/auth/magic-link/request": "authnz.magic_link.request",
         },
     )
