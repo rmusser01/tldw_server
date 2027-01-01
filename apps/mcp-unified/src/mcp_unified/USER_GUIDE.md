@@ -694,7 +694,10 @@ Use `preview-profile-tools` when you need to review a profile's effective tool
 surface. It previews installed tools and profile recommendations, including
 whether tools are visible, deferred, denied, or unavailable. Include a
 `session_id` when runtime-effective preview should account for session-scoped
-approval grants.
+approval grants. For a matching profile and normalized subject, an active
+grant for the requested session takes precedence over a global grant. Within
+each scope, the earliest issued active grant wins. Expiry or revocation makes
+the next eligible grant available immediately.
 
 Local CLI examples:
 
