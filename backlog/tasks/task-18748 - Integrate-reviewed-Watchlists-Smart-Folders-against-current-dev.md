@@ -1,7 +1,7 @@
 ---
 id: TASK-18748
 title: Integrate reviewed Watchlists Smart Folders against current dev
-status: In Progress
+status: Done
 labels:
 - watchlists
 - smart-folders
@@ -31,12 +31,14 @@ Opened and verified draft https://github.com/rmusser01/tldw_server/pull/6129 aga
 PR #6129 release follow-up. Stage 1: diagnose and fix 50,000-entry recovery and p95 while keeping wall-clock, regex and query budgets intact. Stage 2: run the official AuthNZ PostgreSQL fixtures against an isolated local cluster and resolve regressions. Stage 3: resolve UI typecheck blockers, rerun release checks and update the existing draft. ADR required: no additional decision. This follow-up implements the existing ADR-376 boundaries.
 Both new input retention tests and the index-plan test failed before their fixes. 53 rule tests and 71 grouping/semantic tests passed. Both 50,000-entry SQLite runs passed unchanged. Final page p95 105.52/89.51 ms and badge p95 104.88/67.85 ms with at most seven reads. Ruff and compile passed. Bandit recorded test asserts only. Live PostgreSQL fixtures and the complete UI check are running. Also addressing the CI HTTP patch guard, API import order and shared React checks.
 Sub-agents fixed phase-two CI failures and the focused UI tests caught stale consent and a stale Undo action. Both now have regression coverage. Both UI typechecks passed, including strict checks for 12 additions. The Python 3.12 static checks passed for all 117 tests and both lint and typing ratchets reported no new findings. Of the PostgreSQL cases, 36 non-scale Watchlists tests and six feed-binding tests passed across the initial run and targeted reruns using the official fixtures on disposable PostgreSQL 18.7. A nested loop repeated a full article scan during first publication. Cancelled that isolated query after nine minutes and verified the revised query plan uses the owner/UID index. Rerunning the full PostgreSQL scale check.
+All required GitHub checks passed on ac5852a494 in run 53044486523. First publication and replay now complete on PostgreSQL. The first warm page phase revealed a separate query plan issue. PostgreSQL executed the live joins for 50,000 rows before restricting copies to the page. EXPLAIN ANALYZE on the same 50 groups showed 3,502 ms versus 19 ms with a bounded array predicate using idx_folder_group. Limit this change to PostgreSQL detail pages and rerun both engines.
+Final 50,000-entry cancellation, restart, publication and clean rebuild passed on both backends with original deadlines, p95, query count and plan assertions. After reordered arrivals and rebuild respectively, SQLite page p95 was 76.49/78.76 ms and badge p95 was 67.64/63.93 ms. PostgreSQL 18.7 measured 158.14/204.52 ms and 81.76/86.43 ms. Maximum seven reads per page. PostgreSQL now fetches the active revision once, limits lookups to requested groups for pages and small refreshes, and uses owner plus UID during cleanup. All 37 live Watchlists and six live feed-binding cases passed across focused runs, plus 90 grouping, scan and semantic cases after the final SQL change. An earlier SQLite run during concurrent work left an entry pending after a 100 ms timeout. Cause unconfirmed. Isolated reruns passed. Bandit on the 33 follow-up files only flagged test assertions. Required GitHub checks passed on ac5852a494. See https://github.com/rmusser01/tldw_server/pull/6129 for the final CI and any remaining release checks.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Integrated the reviewed Smart Folders implementation on current dev without replacing Saved Views or report review. Verified the draft PR, documented migration, local-first consent and recovery, and left rollout disabled pending scale, database and CI verification.
+Integrated Smart Folders on dev with independent Saved Views, shared source read state and explicit remote consent. Resolved the recovery, database parity, UI typing and CI blockers and documented measured results in the implementation plan. PR #6129 remains a draft. Keep rollout disabled pending human review, the requester-written Change summary and target installation checks.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done

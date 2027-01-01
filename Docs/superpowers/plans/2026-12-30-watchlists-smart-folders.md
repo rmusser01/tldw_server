@@ -19,14 +19,25 @@ ADR required: yes. [ADR-376](../../ADR/376-watchlists-smart-folders.md) records 
 | Stage | Goal and verification | Status |
 | --- | --- | --- |
 | 1 | Reproduce the retained inputs and the interrupted rebuild. Check collection without cyclic GC and run the 50,000-entry recovery benchmark without changing deadlines, row counts, query limits or latency targets. | Complete |
-| 2 | Run the official Watchlists and feed-binding fixtures against PostgreSQL, resolve any parity failures and verify transaction rollback and ownership. | In progress |
-| 3 | Repair the stale TypeScript test fixtures, check the full UI project and run targeted regressions. Resolve the HTTP mock guard and shared React lint failures from GitHub Actions. Update the PR and record any remaining release gate. | In progress |
+| 2 | Run the official Watchlists and feed-binding fixtures against PostgreSQL, resolve any parity failures and verify transaction rollback and ownership. | Complete |
+| 3 | Repair the stale TypeScript test fixtures, check the full UI project and run targeted regressions. Resolve the HTTP mock guard and shared React lint failures from GitHub Actions. Update the PR and record any remaining release gate. | Complete |
 
-All three 50,000-entry SQLite runs passed. Removing a recursive reference lets Python release article fields immediately. The final run, including the grouping change, measured 52.65/53.95 ms page p95 and 40.01/44.35 ms badge p95 after reordered arrivals and a clean rebuild respectively. Both phases used at most seven reads.
+The 50,000-entry cancellation, restart and rebuild test passed on SQLite and PostgreSQL 18.7. The test times 30 pages of 50 groups after reordered arrivals and again after a clean rebuild. All four measurements used at most seven reads per page. The original page and badge p95 limits are 500 ms and 250 ms. The query-plan and recovery assertions were unchanged.
 
-PostgreSQL 18.7 exposed two costly nested loops on initial publication. The view now looks up the authorized item by owner and UID, and grouping tests membership in a single conflict set. With a low cardinality estimate, a 1,400-row rehearsal reduced conflict aggregation from 1,400 executions to one. The official fixtures passed all 36 non-scale Watchlists cases and six PostgreSQL feed-binding cases across focused runs. The PostgreSQL scale rerun is in progress.
+| Database | Phase | Page p95 | Badge p95 |
+| --- | --- | ---: | ---: |
+| SQLite | Reordered arrivals | 76.49 ms | 67.64 ms |
+| SQLite | Clean rebuild | 78.76 ms | 63.93 ms |
+| PostgreSQL | Reordered arrivals | 158.14 ms | 81.76 ms |
+| PostgreSQL | Clean rebuild | 204.52 ms | 86.43 ms |
+
+Rule evaluation releases its article input immediately. Folder and cursor predicates can use existing indexes. One additional SQLite run during concurrent work hit the 100 ms rule deadline. The affected entry stayed pending as designed. The exact trigger is unconfirmed. Isolated reruns completed without changing the deadline.
+
+PostgreSQL initially scanned unrelated articles during publication, recomputed conflicts per result and validated the whole folder before paging. The database now checks each occurrence by owner and UID, computes conflicts once, reads the active revision once per page and looks up only the requested keys for pages and small refreshes. Large refreshes retain the set query. The official fixtures passed all 37 Watchlists cases and six PostgreSQL feed-binding cases across focused runs, including the scale test above.
 
 The shared UI typecheck, strict boundary and new-file checks passed. The revised components discard approval on disclosure changes and clear stale Undo actions on a batch change. Focused tests for both failed before the fixes. The CI Python 3.12 checks passed for 117 architecture cases, Ruff and mypy. Bandit reported only test assertions on the follow-up files.
+
+All 90 grouping, scan and semantic cases passed after the final SQL changes. The [first release-fix CI run](https://github.com/rmusser01/tldw_server/actions/runs/53044486523) passed the required checks. See [PR #6129](https://github.com/rmusser01/tldw_server/pull/6129) for the latest checks and rerun details. Keep rollout disabled pending human review, a requester-written change summary and the [target installation checks](../../Runbooks/watchlists_smart_folders.md#release-checklist).
 
 ## Original implementation
 

@@ -1238,10 +1238,14 @@ class ScanStore:
         from .smart_folder_jobs import cover_targets
 
         cover_targets(self.execute, scan, targets)
+        # Probe the same authorized occurrence as the reader. Without the owner
+        # key PostgreSQL can buffer the entire feed and rescan it for every result.
+        # LIMIT 1 keeps OFFSET 0 portable to SQLite and the lookup correlated.
         self.execute(
             """DELETE FROM smart_folder_results WHERE user_id=? AND scan_uid=?
                AND NOT EXISTS (SELECT 1 FROM reader_items si WHERE si.owner_id=smart_folder_results.user_id
-               AND si.uid=smart_folder_results.entry_uid AND si.status<>'ignored')""",
+               AND si.user_id=smart_folder_results.user_id AND si.uid=smart_folder_results.entry_uid
+               AND si.status<>'ignored' LIMIT 1 OFFSET 0)""",
             self.key,
         )
         # Preserve the observed delta before replacing the old revision. Live
@@ -1324,8 +1328,13 @@ _LIVE_MATCHES = """WITH visible AS (
 _VISIBLE = _LIVE_MATCHES + ")" + _GROUPED
 
 
-def _visible_keys(keys: str) -> str:
+def _visible_keys(keys: str, *, postgres_probes: bool = False) -> str:
     """Restrict live validation to complete URL keys, never a subset of copies within a key."""
+    # On PostgreSQL a semi-join can check every live membership before applying
+    # the page keys. Resolve bounded pages and small refreshes into index probes.
+    # Keep the set query when a refresh can span the entire folder.
+    if postgres_probes:
+        return _LIVE_MATCHES + " AND m.group_key = ANY(ARRAY(" + keys + ")))" + _GROUPED
     return _LIVE_MATCHES + " AND m.group_key IN (" + keys + "))" + _GROUPED
 
 
@@ -1366,7 +1375,8 @@ class FolderReader:
     def __init__(self, db: WatchlistsDatabase, conn: Any) -> None:
         self.owner = db.user_id
         self.execute = partial(db.backend.execute, connection=conn)
-        reader = _PG_READER if db.backend.backend_type == BackendType.POSTGRESQL else _READER
+        self.postgres = db.backend.backend_type == BackendType.POSTGRESQL
+        reader = _PG_READER if self.postgres else _READER
         self.original = reader.replace("r.", "m.") + _SOURCE
         self.refreshed = False
 
@@ -1376,7 +1386,7 @@ class FolderReader:
             return
         target = str(uid) if uid else None
         pending = self.execute(
-            """SELECT bucket, MIN(group_key) AS first_key
+            """SELECT bucket, MIN(group_key) AS first_key, COUNT(*) AS dirty_count
                FROM smart_folder_head_changes WHERE user_id=? AND bucket=COALESCE(?,bucket) GROUP BY bucket""",
             (self.owner, target),
         ).rows
@@ -1389,7 +1399,8 @@ class FolderReader:
                 retire += " AND group_key IN (" + dirty + ")"
             params = key * 2 if partial_refresh else key
             self.execute(retire, params)
-            visible = _visible_keys(dirty) if partial_refresh else _VISIBLE
+            probe = self.postgres and change["dirty_count"] <= 200
+            visible = _visible_keys(dirty, postgres_probes=probe) if partial_refresh else _VISIBLE
             self.execute(visible + _EXACT + _INDEX_HEADS, params)
             self.execute("DELETE FROM smart_folder_head_changes WHERE user_id=? AND bucket=?", key)
         self.refreshed = True
@@ -1518,7 +1529,16 @@ class FolderReader:
             group = "SELECT * FROM heads WHERE group_uid=?"
             return self.execute(_HEADS + group, (*params, str(group_uid))).rows
         if not similar:
-            query = "SELECT h.*,f.publication,h.group_uid AS cluster_uid,h.newest AS cluster_newest " + _FOLDER_HEADS
+            # Read the unique folder once. Joining it to the page can make PostgreSQL
+            # sort every matching head before LIMIT instead of seeking idx_head_order.
+            query = """WITH current_folder AS (
+                SELECT active_revision, publication FROM smart_folders WHERE user_id=? AND uid=?
+            )
+            SELECT h.*, (SELECT publication FROM current_folder) AS publication,
+                   h.group_uid AS cluster_uid, h.newest AS cluster_newest
+            FROM smart_folder_heads h
+            WHERE h.user_id=? AND h.bucket=? AND h.revision=(SELECT active_revision FROM current_folder)"""
+            params *= 2
             if before:
                 # Seek directly to the boundary in idx_head_order, then break
                 # ties in ascending group order within that arrival sequence.
@@ -1549,7 +1569,7 @@ class FolderReader:
         keys = "SELECT group_key FROM smart_folder_heads WHERE user_id=? AND bucket=?"
         keys += " AND group_uid IN (" + marks + ")"
         return self.execute(
-            _visible_keys(keys)
+            _visible_keys(keys, postgres_probes=self.postgres)
             + f""", ranked AS (
                 SELECT user_id,scan_uid,entry_uid,group_uid,
                        ROW_NUMBER() OVER (PARTITION BY group_uid ORDER BY arrival_seq DESC,entry_uid) AS position
