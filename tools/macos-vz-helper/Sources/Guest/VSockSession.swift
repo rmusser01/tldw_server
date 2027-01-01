@@ -17,10 +17,25 @@ protocol VSockChanneling: AnyObject {
     func close()
 }
 
-private struct VSockPendingRequest {
+/// A distinct identity for each attachment, including reconnects to the same VM.
+private final class VSockAttachment {
+    let channel: VSockChanneling
+    var initialized = false
+
+    init(_ channel: VSockChanneling) {
+        self.channel = channel
+    }
+}
+
+/// The caller retains its own result after the session releases the single request slot.
+private final class VSockPendingRequest {
     let requestID: String
-    let semaphore: DispatchSemaphore
+    let semaphore = DispatchSemaphore(value: 0)
     var result: Result<Data, Error>?
+
+    init(requestID: String) {
+        self.requestID = requestID
+    }
 }
 
 private let maxAbandonedExecRequestIDs = 128
@@ -34,7 +49,7 @@ final class VSockSession {
     let port: UInt32
 
     private let lock: NSLock
-    private var channel: VSockChanneling?
+    private var attachment: VSockAttachment?
     private var ready = false
     private var readinessError: Error?
     private var pendingRequest: VSockPendingRequest?
@@ -58,16 +73,21 @@ final class VSockSession {
     }
 
     func attach(channel newChannel: VSockChanneling) {
-        lock.lock()
-        let previousChannel = channel
-        channel = newChannel
-        ready = false
-        readinessError = nil
-        lock.unlock()
+        let next = VSockAttachment(newChannel)
+        let previous = lock.withLock {
+            let previous = attachment
+            finishPendingLocked(.failure(VSockSessionError.closed))
+            attachment = next
+            ready = false
+            readinessError = nil
+            guestInfo = nil
+            return previous
+        }
 
-        previousChannel?.close()
-        newChannel.startReading { [weak self] result in
-            self?.handleIncoming(result)
+        previous?.channel.close()
+        newChannel.startReading { [weak self, weak next] result in
+            guard let next else { return }
+            self?.handleIncoming(result, from: next)
         }
     }
 
@@ -105,58 +125,48 @@ final class VSockSession {
     }
 
     func sendExecRequest(_ requestData: Data, timeoutSeconds: TimeInterval) throws -> Data {
-        let requestID = try extractRequestID(from: requestData)
-        let waiter = DispatchSemaphore(value: 0)
-
-        let activeChannel: VSockChanneling = try lock.withLock {
-            guard ready, readinessError == nil else {
+        let request = VSockPendingRequest(requestID: try extractRequestID(from: requestData))
+        let activeChannel = try lock.withLock {
+            guard ready, readinessError == nil, let attachment else {
                 throw VSockSessionError.connectionNotReady(vmID)
             }
             guard pendingRequest == nil else {
                 throw VSockSessionError.requestAlreadyInFlight(vmID)
             }
-            guard let channel else {
-                throw VSockSessionError.connectionNotReady(vmID)
-            }
-            pendingRequest = VSockPendingRequest(
-                requestID: requestID,
-                semaphore: waiter,
-                result: nil
-            )
-            return channel
+            pendingRequest = request
+            return attachment.channel
         }
 
         do {
             try activeChannel.writeLine(requestData)
         } catch {
-            completePendingRequest(with: .failure(error))
-            throw error
+            lock.withLock {
+                if pendingRequest === request {
+                    rememberAbandonedRequestID(request.requestID)
+                    finishPendingLocked(.failure(error))
+                }
+            }
         }
 
-        let timedOut = waiter.wait(timeout: .now() + timeoutSeconds) == .timedOut
-        if timedOut {
-            markPendingRequestTimedOut(requestID)
-            throw VSockSessionError.requestTimedOut(requestID)
-        }
-
-        let result = try lock.withLock { () throws -> Result<Data, Error> in
-            guard let pendingRequest else {
+        let timedOut = request.semaphore.wait(timeout: .now() + timeoutSeconds) == .timedOut
+        return try lock.withLock {
+            if timedOut, pendingRequest === request {
+                rememberAbandonedRequestID(request.requestID)
+                finishPendingLocked(.failure(VSockSessionError.requestTimedOut(request.requestID)))
+            }
+            guard let result = request.result else {
                 throw VSockSessionError.connectionNotReady(vmID)
             }
-            if let result = pendingRequest.result {
-                self.pendingRequest = nil
-                return result
-            }
-            self.pendingRequest = nil
-            throw VSockSessionError.requestTimedOut(requestID)
+            return try result.get()
         }
+    }
 
-        switch result {
-        case let .success(data):
-            return data
-        case let .failure(error):
-            throw error
-        }
+    // All completion paths run under the session lock. The first one wins.
+    private func finishPendingLocked(_ result: Result<Data, Error>) {
+        guard let request = pendingRequest else { return }
+        pendingRequest = nil
+        request.result = result
+        request.semaphore.signal()
     }
 
     func currentGuestInfo() -> GuestAgentInfo? {
@@ -175,67 +185,57 @@ final class VSockSession {
         return nil
     }
 
-    private func handleIncoming(_ result: Result<Data, Error>) {
-        switch result {
-        case let .failure(error):
-            lock.lock()
-            readinessError = error
-            ready = false
-            let waiters = readinessWaiters
-            readinessWaiters.removeAll()
-            let pending = pendingRequest
-            pendingRequest = nil
-            lock.unlock()
-
-            waiters.forEach { $0.signal() }
-            pending?.semaphore.signal()
-        case let .success(line):
-            do {
-                try handleLine(line)
-            } catch {
-                handleIncoming(.failure(error))
+    private func handleIncoming(_ result: Result<Data, Error>, from source: VSockAttachment) {
+        do {
+            let line = try result.get()
+            let payload = try decodeJSONObject(from: line)
+            if let type = payload["type"] as? String {
+                switch type {
+                case "handshake", "reconnect":
+                    try initialize(payload, type: type, from: source)
+                case "ready":
+                    try handleReady(payload, from: source)
+                case "heartbeat":
+                    try handleHeartbeat(payload, from: source)
+                default:
+                    throw VSockSessionError.invalidMessage(type)
+                }
+            } else if payload["request_id"] != nil, payload["exit_code"] != nil || payload["error_code"] != nil {
+                try handleExecResponse(line, payload: payload, from: source)
+            } else {
+                throw VSockSessionError.invalidMessage("missing message type")
+            }
+        } catch {
+            lock.withLock {
+                guard attachment === source, readinessError == nil else { return }
+                readinessError = error
+                ready = false
+                finishPendingLocked(.failure(error))
+                signalReadinessWaitersLocked()
             }
         }
     }
 
-    private func handleLine(_ line: Data) throws {
-        let payload = try decodeJSONObject(from: line)
-        if let type = payload["type"] as? String {
-            switch type {
-            case "handshake":
-                try handleHandshake(payload)
-            case "reconnect":
-                try handleReconnect(payload)
-            case "ready":
-                try handleReady(payload)
-            case "heartbeat":
-                try handleHeartbeat(payload)
-            default:
-                throw VSockSessionError.invalidMessage(type)
-            }
-            return
-        }
-
-        if payload["request_id"] != nil, payload["exit_code"] != nil || payload["error_code"] != nil {
-            try handleExecResponse(line, payload: payload)
-            return
-        }
-
-        throw VSockSessionError.invalidMessage("missing message type")
+    private func signalReadinessWaitersLocked() {
+        for waiter in readinessWaiters { waiter.signal() }
+        readinessWaiters.removeAll()
     }
 
-    private func handleHandshake(_ payload: [String: Any]) throws {
-        try validateControlMessage(payload, requireToken: true)
-        let parsedGuestInfo = parseGuestInfo(from: payload)
-        try writeJSONObject([
-            "protocol_version": guestProtocolVersion,
-            "request_id": try requireString("request_id", in: payload),
-            "type": "handshake_ack",
-            "status": "accepted",
-            "vm_id": vmID,
-        ])
+    private func initialize(_ payload: [String: Any], type: String, from source: VSockAttachment) throws {
+        try validateControlMessage(payload)
+        let info = type == "handshake" ? parseGuestInfo(from: payload) : nil
+        try writeJSONObject(
+            [
+                "protocol_version": guestProtocolVersion,
+                "request_id": try requireString("request_id", in: payload),
+                "type": type + "_ack",
+                "status": "accepted",
+                "vm_id": vmID,
+            ], to: source)
         lock.withLock {
-            guestInfo = parsedGuestInfo
+            guard attachment === source, readinessError == nil else { return }
+            source.initialized = true
+            guestInfo = info
         }
     }
 
@@ -270,99 +270,53 @@ final class VSockSession {
         return (true, capabilities.sorted())
     }
 
-    private func handleReconnect(_ payload: [String: Any]) throws {
-        try validateControlMessage(payload, requireToken: true)
-        try writeJSONObject([
-            "protocol_version": guestProtocolVersion,
-            "request_id": try requireString("request_id", in: payload),
-            "type": "reconnect_ack",
-            "status": "accepted",
-            "vm_id": vmID,
-        ])
-    }
-
-    private func handleReady(_ payload: [String: Any]) throws {
+    private func handleReady(_ payload: [String: Any], from source: VSockAttachment) throws {
         try validateProtocolVersion(payload)
-        try writeJSONObject([
-            "protocol_version": guestProtocolVersion,
-            "request_id": try requireString("request_id", in: payload),
-            "status": "ready",
-            "workspace_root": workspaceRoot,
-        ])
+        guard lock.withLock({ source.initialized }) else {
+            throw VSockSessionError.connectionNotReady(vmID)
+        }
+        try writeJSONObject(
+            [
+                "protocol_version": guestProtocolVersion,
+                "request_id": try requireString("request_id", in: payload),
+                "status": "ready",
+                "workspace_root": workspaceRoot,
+            ], to: source)
 
-        lock.lock()
-        ready = true
-        readinessError = nil
-        let waiters = readinessWaiters
-        readinessWaiters.removeAll()
-        lock.unlock()
-
-        waiters.forEach { $0.signal() }
+        lock.withLock {
+            guard attachment === source, readinessError == nil else { return }
+            ready = true
+            signalReadinessWaitersLocked()
+        }
     }
 
-    private func handleHeartbeat(_ payload: [String: Any]) throws {
+    private func handleHeartbeat(_ payload: [String: Any], from source: VSockAttachment) throws {
         try validateProtocolVersion(payload)
         if let remoteVMID = payload["vm_id"] as? String, remoteVMID != vmID {
             throw VSockSessionError.connectionRejected(remoteVMID)
         }
-        try writeJSONObject([
-            "protocol_version": guestProtocolVersion,
-            "request_id": try requireString("request_id", in: payload),
-            "type": "heartbeat",
-            "status": "alive",
-            "vm_id": vmID,
-        ])
+        try writeJSONObject(
+            [
+                "protocol_version": guestProtocolVersion,
+                "request_id": try requireString("request_id", in: payload),
+                "type": "heartbeat",
+                "status": "alive",
+                "vm_id": vmID,
+            ], to: source)
     }
 
-    private func handleExecResponse(_ line: Data, payload: [String: Any]) throws {
+    private func handleExecResponse(_ line: Data, payload: [String: Any], from source: VSockAttachment) throws {
         let requestID = try requireString("request_id", in: payload)
-
-        var pending: VSockPendingRequest?
-        var shouldIgnoreLateResponse = false
-        lock.lock()
-        if let current = pendingRequest, current.requestID == requestID {
-            var updated = current
-            updated.result = .success(line)
-            pendingRequest = updated
-            pending = updated
-        } else if abandonedRequestIDs.remove(requestID) != nil {
-            if let index = abandonedRequestIDOrder.firstIndex(of: requestID) {
-                abandonedRequestIDOrder.remove(at: index)
+        try lock.withLock {
+            guard attachment === source, readinessError == nil else { return }
+            if pendingRequest?.requestID == requestID {
+                finishPendingLocked(.success(line))
+            } else if abandonedRequestIDs.remove(requestID) != nil {
+                abandonedRequestIDOrder.removeAll { $0 == requestID }
+            } else {
+                throw VSockSessionError.invalidMessage(requestID)
             }
-            shouldIgnoreLateResponse = true
         }
-        lock.unlock()
-
-        if shouldIgnoreLateResponse {
-            return
-        }
-
-        guard let pending else {
-            throw VSockSessionError.invalidMessage(requestID)
-        }
-
-        pending.semaphore.signal()
-    }
-
-    private func completePendingRequest(with result: Result<Data, Error>) {
-        var pending: VSockPendingRequest?
-        lock.lock()
-        if var current = pendingRequest {
-            current.result = result
-            pendingRequest = current
-            pending = current
-        }
-        lock.unlock()
-        pending?.semaphore.signal()
-    }
-
-    private func markPendingRequestTimedOut(_ requestID: String) {
-        lock.lock()
-        if let current = pendingRequest, current.requestID == requestID {
-            pendingRequest = nil
-            rememberAbandonedRequestID(requestID)
-        }
-        lock.unlock()
     }
 
     private func rememberAbandonedRequestID(_ requestID: String) {
@@ -375,17 +329,15 @@ final class VSockSession {
         }
     }
 
-    private func validateControlMessage(_ payload: [String: Any], requireToken: Bool) throws {
+    private func validateControlMessage(_ payload: [String: Any]) throws {
         try validateProtocolVersion(payload)
         let remoteVMID = try requireString("vm_id", in: payload)
         guard remoteVMID == vmID else {
             throw VSockSessionError.connectionRejected(remoteVMID)
         }
-        if requireToken {
-            let token = try requireString("connection_token", in: payload)
-            guard token == connectionToken else {
-                throw VSockSessionError.connectionRejected(remoteVMID)
-            }
+        let token = try requireString("connection_token", in: payload)
+        guard token == connectionToken else {
+            throw VSockSessionError.connectionRejected(remoteVMID)
         }
     }
 
@@ -403,14 +355,10 @@ final class VSockSession {
         return object
     }
 
-    private func writeJSONObject(_ object: [String: Any]) throws {
-        let data = try JSONSerialization.data(withJSONObject: object)
-        try lock.withLock {
-            guard let channel else {
-                throw VSockSessionError.connectionNotReady(vmID)
-            }
-            try channel.writeLine(data)
-        }
+    private func writeJSONObject(_ object: [String: Any], to source: VSockAttachment) throws {
+        guard lock.withLock({ attachment === source && readinessError == nil }) else { return }
+        // A write may race a replacement. Never redirect its reply to the new channel.
+        try source.channel.writeLine(JSONSerialization.data(withJSONObject: object))
     }
 
     private func extractRequestID(from data: Data) throws -> String {

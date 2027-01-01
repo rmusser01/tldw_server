@@ -7,12 +7,10 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_registration_service_dep, get_request_user
-from tldw_Server_API.app.api.v1.API_Deps.guardian_deps import (
-    get_guardian_db_for_user,
-    get_guardian_db_for_user_id,
-)
+from tldw_Server_API.app.api.v1.API_Deps.guardian_deps import get_guardian_db_for_user
 from tldw_Server_API.app.api.v1.schemas.family_wizard_schemas import (
     ActivationSummaryItem,
     ActivationSummaryResponse,
@@ -37,13 +35,20 @@ from tldw_Server_API.app.api.v1.schemas.family_wizard_schemas import (
     ResendPendingInvitesResponse,
 )
 from tldw_Server_API.app.api.v1.schemas.guardian_schemas import DetailResponse
-from tldw_Server_API.app.core.AuthNZ.exceptions import RegistrationError
+from tldw_Server_API.app.core.AuthNZ.exceptions import (
+    DuplicateUserError,
+    InvalidRegistrationCodeError,
+    RegistrationDisabledError,
+    RegistrationError,
+    WeakPasswordError,
+)
 from tldw_Server_API.app.core.DB_Management.Guardian_DB import (
     GuardianDB,
     InviteConflict,
     InviteRegistration,
     InviteUnavailable,
 )
+from tldw_Server_API.app.core.DB_Management.guardian_db_resolver import resolve_household_invite
 from tldw_Server_API.app.core.Moderation.family_wizard_materializer import (
     materialize_pending_plans_for_relationship,
 )
@@ -210,11 +215,11 @@ def _invite_errors() -> Iterator[None]:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-def _guardian_db_for_invite_token(token: str) -> GuardianDB:
-    owner_user_id, separator, _ = token.partition(".")
-    if not owner_user_id or not separator:
+def _require_household_invite(token: str) -> tuple[GuardianDB, dict]:
+    resolved = resolve_household_invite(token)
+    if resolved is None:
         raise HTTPException(status_code=404, detail="Invite not found")
-    return get_guardian_db_for_user_id(owner_user_id)
+    return resolved
 
 
 def _complete_household_invite_acceptance(
@@ -359,10 +364,7 @@ def preview_household_invite(
     token: str,
 ):
     """Return public preview data for a household invite token."""
-    db = _guardian_db_for_invite_token(token)
-    invite = db.get_household_member_invite_by_token(token)
-    if not invite:
-        raise HTTPException(status_code=404, detail="Invite not found")
+    db, invite = _require_household_invite(token)
     member = db.get_household_member_draft(invite["member_draft_id"])
     household = db.get_household_draft(invite["household_draft_id"])
     if not member or not household:
@@ -388,10 +390,7 @@ async def accept_household_invite_register(
     registration_service=Depends(get_registration_service_dep),
 ):
     """Create a new dependent account from an invite token and materialize queued plans."""
-    db = _guardian_db_for_invite_token(body.token)
-    invite = db.get_household_member_invite_by_token(body.token)
-    if not invite:
-        raise HTTPException(status_code=404, detail="Invite not found")
+    db, invite = _require_household_invite(body.token)
     identity = {"username": body.username, "email": str(body.email).lower(), "password": body.password}
     with _invite_errors():
         registration = db.reserve_invite_registration(invite["id"], body.username, identity["email"])
@@ -411,11 +410,43 @@ async def accept_household_invite_register(
                 account = await registration_service.register_user(
                     **identity, registration_code=None, reserved_user_uuid=registration.user_uuid,
                 )
-            except RegistrationError:
-                # Only an unambiguous first rejection releases the identity binding.
+                user_id = str(account["user_id"])
+            except DuplicateUserError as exc:
+                if registration.retry:
+                    try:
+                        resumed_user_id = await registration_service.registered_user_id(
+                            registration.user_uuid, **identity
+                        )
+                    except RegistrationError as resume_exc:
+                        raise HTTPException(
+                            status_code=409, detail="Cannot resume registration"
+                        ) from resume_exc
+                    if resumed_user_id is not None:
+                        user_id = str(resumed_user_id)
+                    else:
+                        rejected = True
+                        logger.info("Invite registration retry hit duplicate account: {}", type(exc).__name__)
+                        raise HTTPException(status_code=409, detail="Username or email already exists.") from exc
+                else:
+                    rejected = True
+                    logger.info("Invite registration hit duplicate account: {}", type(exc).__name__)
+                    raise HTTPException(status_code=409, detail="Username or email already exists.") from exc
+            except RegistrationDisabledError as exc:
                 rejected = not registration.retry
-                raise
-            user_id = str(account["user_id"])
+                logger.info("Invite registration rejected because registration is disabled")
+                raise HTTPException(status_code=403, detail="Registration is currently disabled.") from exc
+            except WeakPasswordError as exc:
+                rejected = not registration.retry
+                logger.info("Invite registration rejected weak password")
+                raise HTTPException(status_code=400, detail="Password does not meet requirements.") from exc
+            except InvalidRegistrationCodeError as exc:
+                rejected = not registration.retry
+                logger.info("Invite registration rejected invalid registration code")
+                raise HTTPException(status_code=400, detail="Invalid registration code.") from exc
+            except RegistrationError as exc:
+                rejected = not registration.retry
+                logger.warning("Invite registration failed ({})", type(exc).__name__)
+                raise HTTPException(status_code=400, detail="Registration failed.") from exc
         response = _complete_household_invite_acceptance(db, invite, user_id, registration=registration)
         completed = True
         return response
@@ -434,10 +465,7 @@ def accept_household_invite_claim(
     user: User = Depends(get_request_user),
 ):
     """Claim a household invite using the currently authenticated account."""
-    db = _guardian_db_for_invite_token(body.token)
-    invite = db.get_household_member_invite_by_token(body.token)
-    if not invite:
-        raise HTTPException(status_code=404, detail="Invite not found")
+    db, invite = _require_household_invite(body.token)
     if invite["status"] not in ("ready", "sent"):
         raise HTTPException(status_code=410, detail="Invite is no longer redeemable")
     return _complete_household_invite_acceptance(

@@ -1332,7 +1332,7 @@ def test_mcp_unified_publish_workflow_uses_trusted_publishing_for_pypi() -> None
     assert "uses" not in guard_step  # nosec B101
     assert set(guard_step.get("env", {})) == {"MCP_UNIFIED_PACKAGE_VERSION"}  # nosec B101
     assert download_step["uses"] == (  # nosec B101
-        "actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c"
+        "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333"
     )
     assert download_step["with"] == {  # nosec B101
         "name": "mcp-unified-publish-plan",

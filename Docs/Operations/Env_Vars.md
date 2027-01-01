@@ -224,7 +224,9 @@ Notes:
 - `PROFILE_BATCH_TIMEOUT_SECONDS`: Soft timeout threshold for batch profile reads (default `10`). Breaches emit metrics/log warnings.
 
 ## Jobs Backend / Worker
-- `JOBS_DB_URL`: PostgreSQL DSN for the core Jobs backend (e.g., `postgresql://user:pass@host:5432/jobs`). When unset, SQLite is used (Databases/jobs.db).
+- A PostgreSQL DSN in `JOBS_DB_URL` selects PostgreSQL and takes precedence over `JOBS_DB_PATH`.
+- For SQLite, set `JOBS_DB_PATH` to the database file. Relative paths resolve from the project root and the default is `Databases/jobs.db`. A SQLite URL in `JOBS_DB_URL` selects SQLite but does not supply the filename. The shared API dependency warns on an unsupported URL scheme and uses the same SQLite path or default.
+- Study Suggestions, Data Tables and Media Ingestion share up to four Jobs managers per API process. Changing the SQLite path selects a manager for the new file even when the URL stays fixed.
 - `JOBS_LEASE_SECONDS`: Default lease granted when acquiring a job (default `60`).
 - `JOBS_LEASE_RENEW_SECONDS`: Renewal cadence while a worker processes a job (default `30`).
 - `JOBS_LEASE_RENEW_JITTER_SECONDS`: Jitter (seconds) applied to renewals to avoid herd behavior (default `5`).
@@ -518,6 +520,8 @@ Config file support (optional):
   - `novita_*`: `novita_image_base_url`, `novita_image_api_key`, `novita_image_default_model`, `novita_image_allowed_extra_params`, `novita_image_timeout_seconds`, `novita_image_poll_interval_seconds`
   - `together_*`: `together_image_base_url`, `together_image_api_key`, `together_image_default_model`, `together_image_allowed_extra_params`, `together_image_timeout_seconds`
   - `modelstudio_*`: `modelstudio_image_base_url`, `modelstudio_image_api_key`, `modelstudio_image_default_model`, `modelstudio_image_region`, `modelstudio_image_mode`, `modelstudio_image_poll_interval_seconds`, `modelstudio_image_timeout_seconds`, `modelstudio_image_allowed_extra_params`
+    - `modelstudio_image_mode` defaults to `auto`. It tries synchronous generation first. Only a [Model Studio rejection of synchronous calls](https://www.alibabacloud.com/help/en/model-studio/error-code) triggers one asynchronous submission. Responses that also include a task receipt, output or usage are ambiguous. Jobs treats generation and output retrieval failures as terminal because the provider may have billed the request. Check the provider before submitting again.
+    - Set `sync` or `async` to select a single mode. Reference images always use synchronous generation.
 
 ## Chat / UI
 - `CHAT_SAVE_DEFAULT`: Persist new chats by default (`true|false`).

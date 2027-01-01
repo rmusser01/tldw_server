@@ -5,6 +5,7 @@ VN_Platform contains shared visual novel platform helpers that are reused across
 ## Start Here
 
 - `capabilities.py` derives platform capability output from registered VN routes.
+- `choices.py` checks option IDs before presentation and resolves a single exact match in saved menus.
 - `errors.py` formats VN-specific API error details.
 - `idempotency.py` builds canonical request hashes for idempotent VN operations.
 - Related API surface: `app/api/v1/endpoints/vn_capabilities.py`.
@@ -21,6 +22,7 @@ VN_Platform contains shared visual novel platform helpers that are reused across
 ## Module Map
 
 - `capabilities.py` - route-derived capability builder.
+- `choices.py` - per-menu ID validation and selection shared by authoring, playback and branch persistence.
 - `errors.py` - VN error response helper.
 - `idempotency.py` - canonical JSON, stream, and multipart hashing helpers.
 

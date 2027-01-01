@@ -31,12 +31,13 @@ Restored backups: an older backup without the marker, restored over a marked fil
 Change: the test now also removes the marker, which is the state older releases left. Its row assertions are unchanged. A new test checks on both backends that the local, update and Sync writers fill missing Character fields, because the skip depends on it.
 ADR required: no. This is a test correction; the repair marker contract in DB_Management/README.md is unchanged.
 Verification on Python 3.12 with PostgreSQL 18: test_conversation_assistant_startup.py passed 45 SQLite and 50 PostgreSQL cases, no skips; test_chacha_sqlite_reopen.py passed 11. run_local_ci.py --fast --no-pytest passed (compileall, ruff and mypy ratchets, repo guards); Bandit skipped because only a test file changed. An independent review found no product fault; its two wording corrections are applied.
+Update 2027-01-01: PR #5956 (TASK-16988) merged the same marker deletion into dev on 2026-12-31. dev was merged into this branch and its version of that line kept. This task now adds only test_local_and_sync_writers_fill_missing_character_identity, which guards the condition that makes the repair skip safe.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-The reopen test damaged a row in a SQLite file whose repairs were already recorded as complete, a state that current writers and restored backups do not produce. It now removes that record as well, so SQLite and PostgreSQL both run the repair against the same row assertions. A new test checks that local and Sync writes fill missing Character identity, which the skip relies on. No product code changed. In Progress until merged.
+The reopen test damaged a row in a SQLite file whose repairs were already recorded as complete, a state that current writers and restored backups do not produce. The test correction itself reached dev through PR #5956 (TASK-16988). What remains here is a new test, on SQLite and PostgreSQL, that local and Sync writes fill missing Character identity, which the repair skip relies on. No product code changed. In Progress until merged.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done

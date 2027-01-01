@@ -208,6 +208,28 @@ async def _upload_stt_policy(principal: AuthPrincipal, user_id: int | None) -> _
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
 
 
+def _reject_unsupported_upload_type(file: UploadFile) -> None:
+    """Raise 415 when the upload's declared Content-Type is not an allowed audio type."""
+    allowed_types = {
+        "audio/wav",
+        "audio/x-wav",
+        "audio/mpeg",
+        "audio/mp3",
+        "audio/mp4",
+        "audio/m4a",
+        "audio/x-m4a",
+        "audio/flac",
+        "audio/ogg",
+        "audio/opus",
+        "audio/webm",
+    }
+    ctype = (file.content_type or "").split(";", 1)[0].strip().lower()
+    if file.content_type and ctype not in allowed_types:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=f"Unsupported media type: {file.content_type}"
+        )
+
+
 def _max_upload_bytes(limits: dict[str, Any]) -> int:
     """The user's upload cap from their audio limits, else [Media-Processing] max_audio_file_size_mb."""
     from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Files as audio_files
@@ -506,25 +528,7 @@ async def create_transcription(
     # Validate file presence
     if not file:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No audio file provided")
-    # Content-Type whitelist
-    allowed_types = {
-        "audio/wav",
-        "audio/x-wav",
-        "audio/mpeg",
-        "audio/mp3",
-        "audio/mp4",
-        "audio/m4a",
-        "audio/x-m4a",
-        "audio/flac",
-        "audio/ogg",
-        "audio/opus",
-        "audio/webm",
-    }
-    ctype = (file.content_type or "").split(";", 1)[0].strip().lower()
-    if file.content_type and ctype not in allowed_types:
-        raise HTTPException(
-            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=f"Unsupported media type: {file.content_type}"
-        )
+    _reject_unsupported_upload_type(file)
 
     job_heartbeat_task: Optional[asyncio.Task] = None
 

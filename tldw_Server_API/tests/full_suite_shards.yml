@@ -721,6 +721,7 @@ shards:
       - tldw_Server_API/tests/RAG_NEW/integration/test_research_planner_outcomes.py
   rag-new-integration-batch:
     paths:
+      - tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_activity.py
       - tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_checkpoint_api.py
       - tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_resume_api.py
   rag-new-integration-research:
@@ -1215,6 +1216,7 @@ shards:
       - tldw_Server_API/tests/Evaluations/test_run_progress_response.py
       - tldw_Server_API/tests/Evaluations/test_run_terminal_writes.py
       - tldw_Server_API/tests/Evaluations/test_security.py
+      - tldw_Server_API/tests/Evaluations/test_synthetic_eval_migration.py
       - tldw_Server_API/tests/Evaluations/test_synthetic_eval_service.py
       - tldw_Server_API/tests/Evaluations/test_synthetic_eval_transactions.py
       - tldw_Server_API/tests/Evaluations/test_unified_evaluation_service_strict_audit.py
@@ -1430,6 +1432,7 @@ shards:
       - tldw_Server_API/tests/Services/test_executor_*.py
       - tldw_Server_API/tests/Services/test_file_*.py
       - tldw_Server_API/tests/Services/test_jobs_*.py
+      - tldw_Server_API/tests/Services/test_minimal_optional_router_contract.py
       - tldw_Server_API/tests/Services/test_kanban_*.py
       - tldw_Server_API/tests/Services/test_lifecycle_*.py
       - tldw_Server_API/tests/Services/test_loop_*.py
