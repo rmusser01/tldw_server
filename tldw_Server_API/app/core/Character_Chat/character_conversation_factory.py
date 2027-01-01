@@ -38,6 +38,10 @@ from tldw_Server_API.app.core.Character_Chat.roleplay_prompt_effects import (
 from tldw_Server_API.app.core.Character_Chat.world_book_manager import WorldBookService
 from tldw_Server_API.app.core.Chat.assistant_startup import AssistantStartup
 from tldw_Server_API.app.core.Chat.chat_service import is_model_known_for_provider
+from tldw_Server_API.app.core.DB_Management.chacha.character_memory import (
+    CHARACTER_MEMORY_SNAPSHOT_QUERY,
+    character_memory_profile_params,
+)
 from tldw_Server_API.app.core.DB_Management.chacha.conversation_resume_store import (
     build_materialized_behavior_settings,
 )
@@ -1097,19 +1101,8 @@ def _load_persona_memory_entries(
     owner_user_id: str,
     character_id: int,
 ) -> list[dict[str, Any]]:
-    rows = _select_rows(
-        conn,
-        """
-        SELECT id, memory_type, content, source_conversation_id,
-               salience, last_modified, version
-          FROM persona_memory_entries
-         WHERE user_id = ? AND persona_id = ?
-           AND archived = FALSE AND deleted = FALSE
-         ORDER BY last_modified DESC, id ASC
-         LIMIT 200
-        """,
-        (owner_user_id, f"char:{character_id}"),
-    )
+    profile_params = character_memory_profile_params(owner_user_id, f"char:{character_id}")
+    rows = _select_rows(conn, CHARACTER_MEMORY_SNAPSHOT_QUERY, (owner_user_id, *profile_params))
     rows.sort(
         key=lambda row: (
             float(row.get("salience") or 0.0),

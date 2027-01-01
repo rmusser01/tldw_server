@@ -9,6 +9,9 @@ errors, warnings, and basic stats. Also provides a CLI entrypoint:
 
 Supports .json/.yaml/.yml; optionally .md (key: value or multi-line blocks)
 via the existing markdown parser, converting each entry to a literal pattern.
+Unreadable input exits with status 2 even without --strict. Empty Markdown
+remains a warning. Replacements support expressions only, including in raw
+source where Jinja would otherwise discard block delimiters.
 """
 
 import argparse
@@ -26,7 +29,7 @@ except (ImportError, ModuleNotFoundError):  # pragma: no cover
 
 import contextlib
 
-from jinja2 import StrictUndefined, TemplateError, nodes
+from jinja2 import StrictUndefined, TemplateError
 from jinja2.sandbox import SandboxedEnvironment
 from loguru import logger
 
@@ -34,6 +37,11 @@ from tldw_Server_API.app.core.Chat.chat_dictionary import parse_user_dict_markdo
 from tldw_Server_API.app.core.Chunking.regex_safety import check_pattern as check_regex_pattern
 from tldw_Server_API.app.core.Chunking.regex_safety import warn_ambiguity
 from tldw_Server_API.app.core.Metrics import increment_counter, observe_histogram
+from tldw_Server_API.app.core.Templating.expression_checks import (
+    ForbiddenBlockTag,
+    expression_violations,
+    parse_expression,
+)
 from tldw_Server_API.app.core.testing import is_truthy
 
 _VALIDATE_DICT_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
@@ -138,25 +146,6 @@ STRICT_WARNING_TO_ERROR_CODES = {
 
 _TPL_ENV = SandboxedEnvironment(autoescape=False, undefined=StrictUndefined)
 
-_DISALLOWED_NODE_TYPES = {
-    nodes.For,
-    nodes.If,
-    nodes.Macro,
-    nodes.Block,
-    nodes.Import,
-    nodes.FromImport,
-    nodes.Include,
-    nodes.Assign,
-    nodes.AssignBlock,
-    nodes.CallBlock,
-    nodes.FilterBlock,
-    nodes.Extends,
-    nodes.With,
-    nodes.ScopedEvalContextModifier,
-    nodes.Mul,
-    nodes.Pow,
-}
-
 # Functions available in templates (Stage 1)
 _ALLOWED_FUNCS = {
     "now",
@@ -177,11 +166,6 @@ _ALLOWED_FUNCS = {
     "user",
 }
 
-_ALLOWED_METHOD_CALLS_BY_ROOT = {
-    "match": frozenset({"end", "group", "groupdict", "groups", "start"}),
-}
-
-
 def _template_ast_checks(text: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Return (errors, warnings) for a template string.
 
@@ -194,68 +178,42 @@ def _template_ast_checks(text: str) -> tuple[list[dict[str, Any]], list[dict[str
     if not isinstance(text, str) or ("{{" not in text and "{%" not in text):
         return errs, warns
     try:
-        ast = _TPL_ENV.parse(text)
-    except (TemplateError, TypeError, ValueError) as e:
-        errs.append({
-            "code": "template_parse_error",
-            "field": "replacement",
-            "message": str(e),
-        })
-        return errs, warns
-
-    def _root_name(n: nodes.Node) -> str | None:
-        if isinstance(n, nodes.Name):
-            return n.name
-        if isinstance(n, nodes.Getattr):
-            return _root_name(n.node)
-        if isinstance(n, nodes.Getitem):
-            return _root_name(n.node)
-        return None
-
-    def _walk(n: nodes.Node) -> None:
-        if isinstance(n, tuple(_DISALLOWED_NODE_TYPES)):
-            errs.append({
-                "code": "template_forbidden_construct",
-                "field": "replacement",
-                "message": f"Forbidden construct: {type(n).__name__}",
-            })
-        # Detect Name nodes used as callable (function calls)
-        if isinstance(n, nodes.Call):
-            target = n.node
-            if isinstance(target, nodes.Name):
-                func_name = target.name
-                if func_name not in _ALLOWED_FUNCS:
-                    if func_name == "weather":
-                        errs.append({
-                            "code": "template_external_calls_disabled",
-                            "field": "replacement",
-                            "message": "Function weather() requires external calls and is disabled",
-                        })
-                    else:
-                        warns.append({
-                            "code": "template_unknown_function",
-                            "field": "replacement",
-                            "message": f"Unknown function: {func_name}",
-                        })
-            elif isinstance(target, nodes.Getattr):
-                root = _root_name(target.node)
-                allowed_methods = _ALLOWED_METHOD_CALLS_BY_ROOT.get(str(root or ""))
-                if allowed_methods is None or target.attr not in allowed_methods:
-                    errs.append({
+        tree = parse_expression(text, _TPL_ENV)
+        for kind, name in expression_violations(tree, _ALLOWED_FUNCS):
+            if kind != "function":
+                errs.append(
+                    {
                         "code": "template_forbidden_construct",
                         "field": "replacement",
-                        "message": f"Forbidden method call: {target.attr}",
-                    })
+                        "message": f"Forbidden {kind}: {name}",
+                    }
+                )
+            elif name == "weather":
+                errs.append(
+                    {
+                        "code": "template_external_calls_disabled",
+                        "field": "replacement",
+                        "message": "Function weather() requires external calls and is disabled",
+                    }
+                )
             else:
-                errs.append({
-                    "code": "template_forbidden_construct",
-                    "field": "replacement",
-                    "message": f"Forbidden callable: {type(target).__name__}",
-                })
-        for child in n.iter_child_nodes():
-            _walk(child)
-
-    _walk(ast)
+                warns.append(
+                    {
+                        "code": "template_unknown_function",
+                        "field": "replacement",
+                        "message": f"Unknown function: {name}",
+                    }
+                )
+    except ForbiddenBlockTag:
+        errs.append(
+            {
+                "code": "template_forbidden_construct",
+                "field": "replacement",
+                "message": "Forbidden construct: BlockTag",
+            }
+        )
+    except (TemplateError, TypeError, ValueError) as exc:
+        errs.append({"code": "template_parse_error", "field": "replacement", "message": str(exc)})
     return errs, warns
 
 
@@ -562,7 +520,7 @@ def _load_file(path: str) -> dict[str, Any]:
         with open(p, encoding="utf-8") as f:
             return yaml.safe_load(f)
     if p.endswith(".md"):
-        kv = parse_user_dict_markdown_file(p)
+        kv = parse_user_dict_markdown_file(p, raise_read_errors=True)
         # Convert to a basic literal entries format
         entries = [{
             "type": "literal",

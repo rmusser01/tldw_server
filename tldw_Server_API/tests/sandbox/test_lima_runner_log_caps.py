@@ -65,9 +65,13 @@ def test_lima_real_run_replays_logs_with_configured_cap(
 
     monkeypatch.setattr(lima_module.tempfile, "mkdtemp", lambda prefix: str(run_dir))
 
+    limactl = str(tmp_path / "Host Tools" / "limactl")
+    monkeypatch.setattr(lima_module.shutil, "which", lambda name: limactl if name == "limactl" else None)
+
     def _fake_run(args: list[str], **kwargs: object) -> SimpleNamespace:
         del kwargs
-        if args[:2] == ["limactl", "shell"]:
+        assert args[0] == limactl
+        if args[1] == "shell":
             (workspace / "run.log").write_bytes(b"abcdef")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 

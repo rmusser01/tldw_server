@@ -251,7 +251,7 @@ async def test_rag_static_fallback_freezes_one_config_generation_at_adapter_boun
     dynamic_key_reads = 0
     adapter_calls: list[dict[str, Any]] = []
 
-    def legacy_dynamic_keys() -> dict[str, str]:
+    def legacy_dynamic_keys(**_kwargs: Any) -> dict[str, str]:
         nonlocal dynamic_key_reads, legacy_lookup_finished
         dynamic_key_reads += 1
         legacy_lookup_finished = True

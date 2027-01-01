@@ -178,6 +178,14 @@ def _build_review_prompt(task: Any, completion_summary: str) -> str:
     return prompt_text
 
 
+# Task status after a review -> (audit action, reason code).
+_REVIEW_OUTCOME_EVENTS = {
+    TaskStatus.COMPLETE: ("orchestration_task_finalized", "review_approved"),
+    TaskStatus.IN_PROGRESS: ("orchestration_task_requeued", "review_rejected_retry"),
+    TaskStatus.TRIAGE: ("orchestration_task_triaged", "review_rejected_max_attempts"),
+}
+
+
 def _record_orchestration_audit_event(
     *,
     action: str,
@@ -233,12 +241,13 @@ async def _finish_failed_dispatch(
 
 async def _apply_review_attempt(
     db: OrchestrationDB, task: AgentTask, approved: bool, feedback: str, reviewer: str | None,
+    *, run_id: int | None = None,
 ) -> AgentTask:
     """Commit a decision to the review generation observed by the route."""
     try:
         reviewed: AgentTask = await _run_sync(
             lambda: db.submit_review(
-                task.id, approved, feedback, reviewer=reviewer, expected_review_count=task.review_count
+                task.id, approved, feedback, reviewer=reviewer, expected_review_count=task.review_count, run_id=run_id
             )
         )
         return reviewed
@@ -476,14 +485,9 @@ def _run_failure_context(
     return None
 
 
-def _review_decision_for_run(run: Any, reviews: list[dict[str, Any]]) -> dict[str, Any] | None:
-    agent_type = getattr(run, "agent_type", None)
-    if not agent_type:
+def _review_decision_for_run(review: dict[str, Any] | None) -> dict[str, Any] | None:
+    if review is None:
         return None
-    matching = [review for review in reviews if str(review.get("reviewer") or "") == str(agent_type)]
-    if not matching:
-        return None
-    review = matching[-1]
     feedback = _coerce_preview_text(review.get("feedback"))
     if len(feedback) > _RUN_HISTORY_PREVIEW_LIMIT:
         feedback = f"{feedback[:_RUN_HISTORY_PREVIEW_LIMIT]}..."
@@ -681,42 +685,38 @@ def _redact_task_review_payloads(reviews: list[Any]) -> list[dict[str, Any]]:
 
 async def _enrich_task_runs(
     runs: list[Any],
-    reviews: list[dict[str, Any]],
+    reviews_by_run: dict[int, dict[str, Any]],
     *,
     user_id: int,
     run_summary_mode: RunSummaryMode = _RUN_SUMMARY_MODE_FULL,
 ) -> list[dict[str, Any]]:
     use_redacted_summaries = run_summary_mode == _RUN_SUMMARY_MODE_REDACTED
-    session_ids = [str(run.session_id) for run in runs if getattr(run, "session_id", None)]
-    session_store: Any | None = None
+    session_ids = list(dict.fromkeys(str(run.session_id) for run in runs if getattr(run, "session_id", None)))
+    records = {}
+    counts = {}
     if session_ids:
         try:
             from tldw_Server_API.app.services.admin_acp_sessions_service import get_acp_session_store
 
-            session_store = await get_acp_session_store()
+            store = await get_acp_session_store()
+            records = await store.get_run_sessions(session_ids, user_id)
         except Exception:
-            logger.warning("Failed to load ACP session store for orchestration run history")
+            logger.warning("Failed to load ACP sessions for orchestration run history")
+    if records:
+        try:
+            from tldw_Server_API.app.api.v1.endpoints.agent_client_protocol import _acp_count_audit_events
+
+            counts = await _run_sync(lambda: _acp_count_audit_events(session_ids=set(records), user_id=user_id))
+        except Exception:
+            logger.warning("Failed to count ACP audit events for orchestration run history")
 
     enriched: list[dict[str, Any]] = []
     for run in runs:
         run_dict = run.to_dict()
         session_id = str(run.session_id) if getattr(run, "session_id", None) else None
-        session_record = None
-        audit_event_count = 0
         if session_id:
-            if session_store is not None and hasattr(session_store, "get_session"):
-                try:
-                    candidate = await session_store.get_session(session_id)
-                    if candidate is not None and int(getattr(candidate, "user_id", user_id)) == int(user_id):
-                        session_record = candidate
-                except Exception:
-                    logger.warning("Failed to load ACP session {} for run history", session_id)
-            try:
-                from tldw_Server_API.app.api.v1.endpoints.agent_client_protocol import _acp_list_audit_events
-
-                audit_event_count = len(_acp_list_audit_events(session_id=session_id))
-            except Exception:
-                audit_event_count = 0
+            session_record = records.get(session_id)
+            audit_event_count = counts.get(session_id, 0)
             run_dict["session"] = _session_info(
                 session_id,
                 session_record,
@@ -748,7 +748,7 @@ async def _enrich_task_runs(
             run=run,
             diagnostics=history.get("diagnostics", []),
         )
-        run_dict["review_decision"] = _review_decision_for_run(run, reviews)
+        run_dict["review_decision"] = _review_decision_for_run(reviews_by_run.get(run.id))
         if use_redacted_summaries:
             run_dict = _redact_run_summary_payload(run_dict)
         enriched.append(run_dict)
@@ -1670,8 +1670,10 @@ async def list_projects(
                 canonical_workspace_source=canonical_filter_source,
             ):
                 continue
-            d["task_summary"] = db.get_project_summary(p.id)
             results.append(d)
+        summaries = db.get_project_summaries([row["id"] for row in results])
+        for row in results:
+            row["task_summary"] = summaries[row["id"]]
         return results
 
     rows = await _run_sync(_list)
@@ -1830,7 +1832,7 @@ async def get_task(
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
     runs = await _run_sync(lambda: db.list_runs(task_id))
-    reviews = await _run_sync(lambda: db.list_reviews(task_id))
+    reviews, reviews_by_run = await _run_sync(lambda: db.review_history(task_id))
     d = task.to_dict()
     project = await _run_sync(lambda: db.get_project(task.project_id))
     if project and project.workspace_id:
@@ -1839,7 +1841,7 @@ async def get_task(
     d["reviews"] = _redact_task_review_payloads(reviews) if run_summary_mode == _RUN_SUMMARY_MODE_REDACTED else reviews
     d["runs"] = await _enrich_task_runs(
         runs,
-        reviews,
+        reviews_by_run,
         user_id=_user_id_int(user),
         run_summary_mode=run_summary_mode,
     )
@@ -2185,7 +2187,8 @@ async def dispatch_run(
             review_decision_for_promotion = review_decision
             review_run_for_promotion = review_run
             task = await _apply_review_attempt(
-                db, task, review_decision.approved, review_decision.feedback, task.reviewer_agent_type
+                db, task, review_decision.approved, review_decision.feedback, task.reviewer_agent_type,
+                run_id=review_run.id,
             )
             _record_orchestration_audit_event(
                 action="orchestration_review_decision",
@@ -2200,29 +2203,14 @@ async def dispatch_run(
                     "feedback_present": bool(review_decision.feedback),
                 },
             )
-        if task.status == TaskStatus.COMPLETE:
+        if task.status in _REVIEW_OUTCOME_EVENTS:
+            action, reason_code = _REVIEW_OUTCOME_EVENTS[task.status]
             _record_orchestration_audit_event(
-                action="orchestration_task_finalized",
+                action=action,
                 user=user,
                 task=task,
                 session_id=review_session_id or session_id,
-                metadata={"reason_code": "review_approved"},
-            )
-        elif task.status == TaskStatus.IN_PROGRESS:
-            _record_orchestration_audit_event(
-                action="orchestration_task_requeued",
-                user=user,
-                task=task,
-                session_id=review_session_id or session_id,
-                metadata={"reason_code": "review_rejected_retry"},
-            )
-        elif task.status == TaskStatus.TRIAGE:
-            _record_orchestration_audit_event(
-                action="orchestration_task_triaged",
-                user=user,
-                task=task,
-                session_id=review_session_id or session_id,
-                metadata={"reason_code": "review_rejected_max_attempts"},
+                metadata={"reason_code": reason_code},
             )
     else:
         task = await _run_sync(lambda: db.transition_task(task_id, TaskStatus.COMPLETE))
