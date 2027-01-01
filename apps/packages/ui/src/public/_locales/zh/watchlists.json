@@ -1217,6 +1217,9 @@
   "overview_allClear_manual": {
     "message": "未发现问题。没有已安排运行的监视器。"
   },
+  "overview_allClear_healthy": {
+    "message": "所有订阅源和监视器均正常。"
+  },
   "overview_stats_feedProblems": {
     "message": "{{count}} 个有问题"
   },
@@ -1331,6 +1334,27 @@
   "alerts_filters_allFeeds": {
     "message": "所有订阅源"
   },
+  "alerts_filters_searchRules": {
+    "message": "搜索规则"
+  },
+  "alerts_filters_ruleSeverity": {
+    "message": "按严重程度筛选规则"
+  },
+  "alerts_filters_ruleKind": {
+    "message": "按类型筛选规则"
+  },
+  "alerts_filters_allKinds": {
+    "message": "所有类型"
+  },
+  "alerts_filters_ruleState": {
+    "message": "按状态筛选规则"
+  },
+  "alerts_filters_allStates": {
+    "message": "所有状态"
+  },
+  "alerts_filters_showingFeedsOfTotal": {
+    "message": "筛选列表中显示 {{shown}} 个订阅源，共 {{total}} 个。"
+  },
   "alerts_emptyInboxNoRules": {
     "message": "当有更新匹配您的某条规则时，提醒会显示在这里。"
   },
@@ -1339,6 +1363,171 @@
   },
   "alerts_totalItems_other": {
     "message": "{{total}} 条提醒"
+  },
+  "alerts_ruleKinds_keyword": {
+    "message": "关键词"
+  },
+  "alerts_ruleKinds_descriptor": {
+    "message": "描述词"
+  },
+  "alerts_ruleKinds_classification": {
+    "message": "分类"
+  },
+  "alerts_ruleKinds_entity": {
+    "message": "实体"
+  },
+  "alerts_ruleKinds_regex": {
+    "message": "正则表达式"
+  },
+  "alerts_ruleKinds_phrase": {
+    "message": "短语"
+  },
+  "alerts_ruleGuidance_keywordPlaceholder": {
+    "message": "例如：供应链攻击"
+  },
+  "alerts_ruleGuidance_keywordHelper": {
+    "message": "匹配更新标题、摘要或正文中的纯文本字词或短语。"
+  },
+  "alerts_ruleGuidance_descriptorPlaceholder": {
+    "message": "例如：在野利用"
+  },
+  "alerts_ruleGuidance_descriptorHelper": {
+    "message": "匹配从文章中提取的威胁或事件描述短语。"
+  },
+  "alerts_ruleGuidance_classificationPlaceholder": {
+    "message": "例如：勒索软件、零日漏洞"
+  },
+  "alerts_ruleGuidance_classificationHelper": {
+    "message": "匹配文章的分类或类别标签。"
+  },
+  "alerts_ruleGuidance_entityPlaceholder": {
+    "message": "例如：OpenSSL、APT29"
+  },
+  "alerts_ruleGuidance_entityHelper": {
+    "message": "匹配组织、产品、威胁主体或人物的名称。"
+  },
+  "alerts_ruleGuidance_iocPlaceholder": {
+    "message": "例如：198.51.100.42 或 evil.example"
+  },
+  "alerts_ruleGuidance_iocHelper": {
+    "message": "匹配 IP、域名、哈希值或 URL 等入侵指标。"
+  },
+  "alerts_ruleGuidance_cvePlaceholder": {
+    "message": "例如：CVE-2026-12345"
+  },
+  "alerts_ruleGuidance_cveHelper": {
+    "message": "匹配 CVE 漏洞编号（完全一致或前缀一致）。"
+  },
+  "alerts_ruleGuidance_regexPlaceholder": {
+    "message": "例如：CVE-202[56]-\\d{4,}"
+  },
+  "alerts_ruleGuidance_regexHelper": {
+    "message": "使用正则表达式匹配（始终采用正则表达式匹配方式）。"
+  },
+  "alerts_ruleGuidance_phrasePlaceholder": {
+    "message": "例如：供应链攻击"
+  },
+  "alerts_matchModes_contains": {
+    "message": "包含"
+  },
+  "alerts_matchModes_exact": {
+    "message": "精确匹配"
+  },
+  "alerts_matchModes_regex": {
+    "message": "正则表达式"
+  },
+  "alerts_severities_info": {
+    "message": "信息"
+  },
+  "alerts_severities_low": {
+    "message": "低"
+  },
+  "alerts_severities_medium": {
+    "message": "中"
+  },
+  "alerts_severities_high": {
+    "message": "高"
+  },
+  "alerts_severities_critical": {
+    "message": "严重"
+  },
+  "alerts_statuses_unread": {
+    "message": "未读"
+  },
+  "alerts_statuses_read": {
+    "message": "已读"
+  },
+  "alerts_statuses_dismissed": {
+    "message": "已忽略"
+  },
+  "alerts_statuses_all": {
+    "message": "全部"
+  },
+  "alerts_bulkEnableSuccess": {
+    "message": "已启用 {{count}} 条规则。"
+  },
+  "alerts_bulkDisableSuccess": {
+    "message": "已停用 {{count}} 条规则。"
+  },
+  "alerts_bulkDismissSuccess": {
+    "message": "已忽略 {{count}} 条提醒。"
+  },
+  "alerts_bulkMarkReadSuccess": {
+    "message": "已将 {{count}} 条提醒标为已读。"
+  },
+  "alerts_subViewAria": {
+    "message": "提醒视图"
+  },
+  "alerts_subViews_inbox": {
+    "message": "提醒收件箱"
+  },
+  "alerts_subViews_rules": {
+    "message": "提醒规则（{{count}}）"
+  },
+  "alerts_subViews_topics": {
+    "message": "跟踪主题"
+  },
+  "alerts_filteredByItem": {
+    "message": "已按条目 #{{id}} 筛选"
+  },
+  "alerts_clearItemFilter": {
+    "message": "清除条目筛选"
+  },
+  "alerts_filteredByRule": {
+    "message": "已按规则 #{{id}} 筛选"
+  },
+  "alerts_clearRuleFilter": {
+    "message": "清除规则筛选"
+  },
+  "alerts_bulkSelectedCount": {
+    "message": "已选择 {{count}} 条"
+  },
+  "alerts_selectPage": {
+    "message": "选择本页"
+  },
+  "alerts_selectAlertAria": {
+    "message": "选择提醒：{{title}}"
+  },
+  "alerts_enabled": {
+    "message": "已启用"
+  },
+  "alerts_selectAllRules": {
+    "message": "选择规则"
+  },
+  "alerts_emptyFilteredRules": {
+    "message": "没有符合这些筛选条件的规则。"
+  },
+  "alerts_selectRuleAria": {
+    "message": "选择规则：{{name}}"
+  },
+  "alerts_toggleRuleAria": {
+    "message": "切换规则启用状态：{{name}}"
+  },
+  "alerts_editRuleAria": {
+    "message": "编辑规则：{{name}}"
+  },
+  "alerts_deleteRuleAria": {
+    "message": "删除规则：{{name}}"
   },
   "healthBar_showAllViewsTooltip": {
     "message": "让每个视图使用独立的标签页"
@@ -1610,6 +1799,12 @@
   "runs_attention_stalled": {
     "message": "{{count}} 次停滞。"
   },
+  "runs_attention_showFailedPartial": {
+    "message": "显示失败和部分完成的运行"
+  },
+  "runs_attention_showActive": {
+    "message": "显示进行中的运行"
+  },
   "runs_statusLabels_partial": {
     "message": "部分完成"
   },
@@ -1727,6 +1922,9 @@
   "runs_sources_editAria": {
     "message": "编辑订阅源：{{name}}"
   },
+  "runs_sources_resumed": {
+    "message": "已恢复"
+  },
   "runs_totalItems_one": {
     "message": "{{total}} 次运行"
   },
@@ -1765,6 +1963,15 @@
   },
   "items_filters_summary": {
     "message": "摘要"
+  },
+  "items_filters_duplicate": {
+    "message": "重复"
+  },
+  "items_filters_ignored": {
+    "message": "已忽略"
+  },
+  "items_filters_duplicates": {
+    "message": "重复"
   },
   "items_unknownSource": {
     "message": "未知订阅源"
@@ -1900,6 +2107,12 @@
   },
   "items_stories_heading": {
     "message": "{{count}} 个订阅源报道了同一新闻事件"
+  },
+  "items_stories_articleCount": {
+    "message": "{{count}} 篇文章"
+  },
+  "items_stories_markStoryRead": {
+    "message": "将新闻事件标为已读"
   },
   "reports_builder_includeExcluded": {
     "message": "列出未纳入的内容"
@@ -2081,6 +2294,24 @@
   "settings_clusters_columns_subscribed": {
     "message": "已纳入"
   },
+  "settings_clusters_columns_topic": {
+    "message": "跟踪主题"
+  },
+  "settings_clusters_trackedTopicsTitle": {
+    "message": "跟踪主题"
+  },
+  "settings_clusters_movedHint": {
+    "message": "请在“提醒 → 跟踪主题”中管理各监视器的跟踪主题订阅。"
+  },
+  "settings_clusters_openInAlerts": {
+    "message": "在“提醒”中打开跟踪主题"
+  },
+  "settings_clusters_showingMonitorsOfTotal": {
+    "message": "显示 {{shown}} 个监视器，共 {{total}} 个。"
+  },
+  "settings_notificationsLink": {
+    "message": "通知偏好设置"
+  },
   "documentTitle": {
     "message": "{{name}} | 监视列表"
   },
@@ -2143,6 +2374,18 @@
   },
   "audioProvider_description": {
     "message": "在此服务器配置好可用的语音提供商之前，音频生成会失败。文字简报不受影响。"
+  },
+  "audioProvider_noVoicesDescription": {
+    "message": "可以连接到语音服务，但尚未配置用于音频简报的声音。文字简报不受影响。"
+  },
+  "audioProvider_noVoicesTitle": {
+    "message": "语音服务没有可用的声音"
+  },
+  "audioProvider_unknownDescription": {
+    "message": "如果此服务器未配置语音提供商，音频简报可能会失败。文字简报不受影响。"
+  },
+  "audioProvider_unknownTitle": {
+    "message": "无法验证语音提供商的状态"
   },
   "items_batch_scope_selected": {
     "message": "所选更新"
@@ -3074,6 +3317,9 @@
   "errors_next_generic": {
     "message": "请重试该请求。如果问题持续，请检查服务器诊断信息。"
   },
+  "errors_next_publishedTemplateReadOnly": {
+    "message": "已发布的默认模板为只读。请使用“另存为副本”创建可编辑的模板。"
+  },
   "commandPalette_open": {
     "message": "命令面板"
   },
@@ -3245,6 +3491,9 @@
   "alerts_validation_saveFailed": {
     "message": "保存内容提醒规则失败"
   },
+  "alerts_validation_invalidRegex": {
+    "message": "正则表达式无效：{{reason}}"
+  },
   "alerts_form_name": {
     "message": "规则名称"
   },
@@ -3262,6 +3511,27 @@
   },
   "alerts_form_sourceTagsPlaceholder": {
     "message": "安全公告, cti"
+  },
+  "alerts_form_namePlaceholder": {
+    "message": "例如：严重 CVE 监控"
+  },
+  "alerts_form_testSampleLabel": {
+    "message": "用示例文本测试匹配模式"
+  },
+  "alerts_form_testSamplePlaceholder": {
+    "message": "粘贴示例标题或片段以预览匹配结果..."
+  },
+  "alerts_form_invalidRegexBadge": {
+    "message": "正则表达式无效"
+  },
+  "alerts_form_sampleMatched": {
+    "message": "匹配内容：{{match}}"
+  },
+  "alerts_form_sampleNoMatch": {
+    "message": "无匹配项"
+  },
+  "alerts_form_advancedOptions": {
+    "message": "高级选项：范围、测试和生命周期"
   },
   "alerts_filters_status": {
     "message": "提醒状态"
@@ -3289,6 +3559,21 @@
   },
   "alerts_actions_dismiss": {
     "message": "忽略"
+  },
+  "alerts_actions_markAllRead": {
+    "message": "全部标为已读"
+  },
+  "alerts_actions_markSelectedRead": {
+    "message": "将所选标为已读"
+  },
+  "alerts_actions_dismissSelected": {
+    "message": "忽略所选"
+  },
+  "alerts_actions_enableSelected": {
+    "message": "启用所选"
+  },
+  "alerts_actions_disableSelected": {
+    "message": "停用所选"
   },
   "alerts_ids_item": {
     "message": "条目 #{{id}}"
@@ -3445,6 +3730,12 @@
   },
   "help_topics_claimClusters_description": {
     "message": "订阅说法聚类，无需手动添加标签即可追踪同一说法在各订阅源中的演变。"
+  },
+  "help_topics_clusters_description": {
+    "message": "订阅说法聚类，无需手动添加标签即可追踪同一说法在各订阅源中的演变。"
+  },
+  "help_shortLabel": {
+    "message": "指南"
   },
   "sources_title": {
     "message": "订阅源"
@@ -4967,6 +5258,9 @@
   "items_sort_unreadFirst": {
     "message": "未读优先"
   },
+  "items_sort_alertSeverity": {
+    "message": "提醒严重程度"
+  },
   "items_empty": {
     "message": "未找到更新"
   },
@@ -5147,11 +5441,44 @@
   "items_shortcuts_help": {
     "message": "打开此快捷键帮助面板。"
   },
+  "items_shortcuts_toggleQueue": {
+    "message": "为所选更新加星标，或将其加入/移出简报队列。"
+  },
+  "items_shortcuts_chat": {
+    "message": "打开聊天，讨论所选更新。"
+  },
+  "items_shortcuts_focusSearch": {
+    "message": "聚焦更新搜索框。"
+  },
+  "items_shortcuts_toggleSelect": {
+    "message": "切换所选更新的复选框。"
+  },
+  "items_shortcuts_markPageRead": {
+    "message": "将本页所有可见更新标为已读。"
+  },
+  "items_shortcuts_readerHelpHint": {
+    "message": "阅读器键盘快捷键"
+  },
+  "items_shortcuts_readerHintStrip": {
+    "message": "快捷键：j/k 导航，m 切换已读状态，s 加星标/加入队列，c 聊天，/ 搜索，o 打开原文，Delete 删除更新。"
+  },
   "items_live_selectionChanged": {
     "message": "已选择来自 {{source}} 的 {{title}}（{{state}}）。"
   },
   "items_live_selectionCleared": {
     "message": "未选择更新。"
+  },
+  "items_live_markedReviewed": {
+    "message": "已将“{{title}}”标为已读。"
+  },
+  "items_live_markedUnreviewed": {
+    "message": "已将“{{title}}”标为未读。"
+  },
+  "items_live_queuedForReport": {
+    "message": "已将“{{title}}”加入报告队列。"
+  },
+  "items_live_removedFromReport": {
+    "message": "已从报告队列移除“{{title}}”。"
   },
   "items_alertSummary_openAlerts": {
     "message": "打开提醒"
@@ -5294,6 +5621,12 @@
   "reports_evidence_columns_link": {
     "message": "链接"
   },
+  "reports_evidence_errorFallback": {
+    "message": "无法加载证据快照。"
+  },
+  "reports_evidence_openInUpdates": {
+    "message": "在“更新”中打开"
+  },
   "outputs_title": {
     "message": "报告"
   },
@@ -5375,6 +5708,9 @@
   "outputs_live_deliveryChangedMultiple": {
     "message": "{{count}} 份报告的投递状态已更新。"
   },
+  "outputs_live_deleted": {
+    "message": "已删除“{{title}}”。"
+  },
   "outputs_deliveryOverflowTitle": {
     "message": "其他投递状态"
   },
@@ -5398,6 +5734,9 @@
   },
   "outputs_deliveryStatus_stored": {
     "message": "已存储"
+  },
+  "outputs_deliveryStatus_issues": {
+    "message": "有问题"
   },
   "outputs_audioStatus_completed": {
     "message": "已完成"
@@ -5759,6 +6098,9 @@
   "templates_columns_actions": {
     "message": "操作"
   },
+  "templates_columns_usedBy": {
+    "message": "使用此模板的监视器"
+  },
   "templates_fields_name": {
     "message": "模板名称"
   },
@@ -5834,6 +6176,21 @@
   "templates_preview_liveEmpty": {
     "message": "暂无预览内容。模板将在片刻后渲染。"
   },
+  "templates_preview_sampleDataOption": {
+    "message": "示例简报数据（内置）"
+  },
+  "templates_preview_sampleNote": {
+    "message": "实时预览正在使用内置的示例简报数据在本地渲染。"
+  },
+  "templates_preview_useSampleData": {
+    "message": "使用示例数据预览"
+  },
+  "templates_preview_runAria": {
+    "message": "用于预览的运行或示例数据"
+  },
+  "templates_preview_runLabel": {
+    "message": "监视器"
+  },
   "templates_docs_tab": {
     "message": "变量"
   },
@@ -5902,6 +6259,9 @@
   },
   "items_savedViews_importPartialError_other": {
     "message": "{{count}} 个已保存的视图无法导入，可以重试。"
+  },
+  "items_savedViews_nameAria": {
+    "message": "已保存视图的名称"
   },
   "items_alertSummary_total_one": {
     "message": "{{count}} 个匹配项"
@@ -6053,6 +6413,24 @@
   "reports_builder_excludedCount_other": {
     "message": "{{count}} 条未排队的更新"
   },
+  "reports_builder_queueLoadError": {
+    "message": "无法加载此次运行中排队的更新。"
+  },
+  "reports_builder_requireReviewed": {
+    "message": "仅限已读更新"
+  },
+  "reports_builder_allowWeakEvidence": {
+    "message": "允许证据薄弱的来源"
+  },
+  "reports_builder_queueErrorTitle": {
+    "message": "加载已排队的更新失败"
+  },
+  "reports_builder_selectedOfTotal": {
+    "message": "已选择 {{selected}} / {{total}}"
+  },
+  "reports_builder_queueUnavailable": {
+    "message": "已排队的更新不可用"
+  },
   "jobs_scope_summary_feedCount_one": {
     "message": "{{count}} 个订阅源"
   },
@@ -6176,6 +6554,12 @@
   "containers_updated": {
     "message": "已更新监视列表"
   },
+  "containers_showingOfTotal": {
+    "message": "显示 {{shown}} 个监视列表，共 {{total}} 个。可输入文字筛选，或切换页面。"
+  },
+  "containers_morePagesHint": {
+    "message": "本页显示 {{shown}} 个监视列表。可使用分页控件浏览更多。"
+  },
   "emptyState_activity_title": {
     "message": "暂无活动"
   },
@@ -6193,6 +6577,9 @@
   },
   "errors_operation_apply": {
     "message": "应用"
+  },
+  "errors_operation_validate": {
+    "message": "验证"
   },
   "filters_addPreset": {
     "message": "添加预设"
@@ -6260,6 +6647,30 @@
   "items_batch_watchlistRequired": {
     "message": "请先选择一个监视列表。"
   },
+  "items_batch_completedUnreadScoped": {
+    "message": "已将{{scope}}标为未读（共 {{count}} 条）。"
+  },
+  "items_batch_undone": {
+    "message": "操作已撤销。"
+  },
+  "items_batch_undoError": {
+    "message": "撤销批量操作失败。"
+  },
+  "items_batch_noSelectedUnread": {
+    "message": "请选择一条或多条已读更新以标为未读。"
+  },
+  "items_batch_confirmSelectedUnreadTitle": {
+    "message": "将所选更新标为未读？"
+  },
+  "items_batch_queuedSelected": {
+    "message": "已将所选的 {{count}} 条更新加入简报队列。"
+  },
+  "items_batch_markSelectedUnread": {
+    "message": "将所选标为未读"
+  },
+  "items_batch_queueSelected": {
+    "message": "加入报告队列"
+  },
   "items_chatAbout": {
     "message": "就此更新聊天"
   },
@@ -6295,6 +6706,57 @@
   },
   "items_sourceCapHint": {
     "message": "仅显示前 {{limit}} 个订阅源。请使用“订阅源”标签页中的筛选器缩小订阅源列表。"
+  },
+  "items_savedToReadingList": {
+    "message": "已保存到阅读列表。"
+  },
+  "items_openCollections": {
+    "message": "打开收藏"
+  },
+  "items_saveToReadingListError": {
+    "message": "保存到阅读列表失败。"
+  },
+  "items_unstarItem": {
+    "message": "取消星标/移出简报队列（s）"
+  },
+  "items_starItem": {
+    "message": "加入报告队列（s）"
+  },
+  "items_starred": {
+    "message": "已加星标"
+  },
+  "items_star": {
+    "message": "加星标"
+  },
+  "items_saveToReadingListHint": {
+    "message": "保存到阅读列表"
+  },
+  "items_savedToReadingListButton": {
+    "message": "已保存"
+  },
+  "items_saveToReadingList": {
+    "message": "保存到阅读列表"
+  },
+  "items_operatorLinks": {
+    "message": "监视器、运行和报告链接"
+  },
+  "items_groups": {
+    "message": "分组"
+  },
+  "items_allGroups": {
+    "message": "所有分组"
+  },
+  "items_showPipelineFilters": {
+    "message": "显示处理状态筛选器"
+  },
+  "items_bulkToolsToggle": {
+    "message": "批量操作"
+  },
+  "items_previousUpdate": {
+    "message": "上一条更新"
+  },
+  "items_nextUpdate": {
+    "message": "下一条更新"
   },
   "jobs_clone": {
     "message": "复制"
@@ -6605,6 +7067,39 @@
   "outputs_chatAbout": {
     "message": "就此聊天"
   },
+  "outputs_chatLargeContentTitle": {
+    "message": "报告内容过大"
+  },
+  "outputs_chatLargeContentDescription": {
+    "message": "此报告包含 {{characters}} 个字符，可能会超出模型的上下文窗口。是否继续前往聊天？"
+  },
+  "outputs_chatContinue": {
+    "message": "继续前往聊天"
+  },
+  "outputs_stageRetryQueued": {
+    "message": "已开始重试：{{stage}}。"
+  },
+  "outputs_stageRetryError": {
+    "message": "重试阶段失败。"
+  },
+  "outputs_diagnosticsLabel": {
+    "message": "诊断"
+  },
+  "outputs_stageRecoveryLabel": {
+    "message": "阶段恢复"
+  },
+  "outputs_retryDeliveryAdapter": {
+    "message": "重试 {{adapter}} 投递"
+  },
+  "outputs_pageIndicator": {
+    "message": "第 {{page}} 页，共 {{total}} 页"
+  },
+  "outputs_deliveryIssuesShowIssues": {
+    "message": "显示问题"
+  },
+  "outputs_deliveryIssuesOpenActivity": {
+    "message": "打开活动"
+  },
   "runs_detail_audioRetryError": {
     "message": "重试音频失败"
   },
@@ -6652,6 +7147,54 @@
   },
   "runs_detail_talliesExported": {
     "message": "已导出统计 CSV"
+  },
+  "runs_detail_cancelledTitle": {
+    "message": "已由用户取消"
+  },
+  "runs_detail_cancelledDescription": {
+    "message": "此次运行在完成前已停止。已收集的更新仍可使用。"
+  },
+  "runs_detail_briefingPipelineSubtitle": {
+    "message": "无需重新收集订阅源内容，即可单独检查或重试报告、音频和投递阶段。"
+  },
+  "runs_detail_briefingPipelineTitle": {
+    "message": "简报处理阶段"
+  },
+  "runs_detail_retryStageAction": {
+    "message": "重试：{{stage}}"
+  },
+  "runs_detail_stageRetryError": {
+    "message": "重试简报阶段失败"
+  },
+  "runs_detail_stageRetrySkipped": {
+    "message": "未开始阶段重试。"
+  },
+  "runs_detail_stageRetryStarted": {
+    "message": "已开始重试：{{stage}}。"
+  },
+  "runs_detail_stages_composeAudioScript": {
+    "message": "编写音频脚本"
+  },
+  "runs_detail_stages_deliverChatbook": {
+    "message": "Chatbook 投递"
+  },
+  "runs_detail_stages_deliverEmail": {
+    "message": "电子邮件投递"
+  },
+  "runs_detail_stages_generateAudio": {
+    "message": "生成音频"
+  },
+  "runs_detail_stages_persistAudio": {
+    "message": "保存音频"
+  },
+  "runs_detail_stages_persistAudioScript": {
+    "message": "保存音频脚本"
+  },
+  "runs_detail_stages_persistText": {
+    "message": "保存报告"
+  },
+  "runs_detail_stages_renderText": {
+    "message": "生成报告"
   },
   "runs_exportCsv": {
     "message": "导出 CSV"
@@ -6709,6 +7252,15 @@
   },
   "schedule_weekdayA11y": {
     "message": "星期"
+  },
+  "schedule_intervalUnitOption_hours": {
+    "message": "小时"
+  },
+  "schedule_intervalUnitOption_minutes": {
+    "message": "分钟"
+  },
+  "schedule_unappliedWarning": {
+    "message": "cron 更改尚未应用，请点击“应用”以更新计划。"
   },
   "setupRequired": {
     "message": "监视列表依赖已连接的 tldw 服务器来监控订阅源、运行计划监视器并保存报告。"
@@ -6842,6 +7394,12 @@
   "sources_form_validationDiagnostics": {
     "message": "验证诊断"
   },
+  "sources_form_autoDetectedRss": {
+    "message": "已根据 URL 自动识别为 RSS/Atom 订阅源。"
+  },
+  "sources_form_autoDetectedSite": {
+    "message": "已根据 URL 自动识别为网站。"
+  },
   "sources_importTooltip": {
     "message": "从 OPML 文件导入订阅源（标准 RSS 阅读器导出格式）"
   },
@@ -6971,6 +7529,270 @@
   "templates_visual_tab": {
     "message": "可视化"
   },
+  "templates_visual_generateFailed": {
+    "message": "版块生成失败"
+  },
+  "templates_visual_title": {
+    "message": "可视化区块编辑器"
+  },
+  "templates_visual_addBlock": {
+    "message": "添加{{label}}"
+  },
+  "templates_visual_addRawCode": {
+    "message": "添加原始代码"
+  },
+  "templates_visual_sectionGeneration": {
+    "message": "基于运行数据的版块草稿（结果固定）"
+  },
+  "templates_visual_selectRunPlaceholder": {
+    "message": "选择用于生成版块的运行"
+  },
+  "templates_visual_emptyTitle": {
+    "message": "暂无可视化区块"
+  },
+  "templates_visual_emptyDescription": {
+    "message": "在上方添加区块，开始构建此模板。"
+  },
+  "templates_visual_generateSection": {
+    "message": "生成版块"
+  },
+  "templates_visual_disabled": {
+    "message": "已停用"
+  },
+  "templates_visual_toggleBlock": {
+    "message": "启用区块：{{label}}"
+  },
+  "templates_visual_moveUp": {
+    "message": "上移区块：{{label}}"
+  },
+  "templates_visual_moveDown": {
+    "message": "下移区块：{{label}}"
+  },
+  "templates_visual_removeBlockAria": {
+    "message": "移除区块：{{label}}"
+  },
+  "templates_visual_promptPlaceholder": {
+    "message": "此版块的内联提示词"
+  },
+  "templates_visual_stylePlaceholder": {
+    "message": "风格提示"
+  },
+  "templates_visual_length_short": {
+    "message": "短"
+  },
+  "templates_visual_length_medium": {
+    "message": "中"
+  },
+  "templates_visual_length_long": {
+    "message": "长"
+  },
+  "templates_visual_sourcePlaceholder": {
+    "message": "区块内容/Jinja 源代码"
+  },
+  "templates_visual_generateDisabledHint": {
+    "message": "请在上方选择一次已完成的运行，以使用 AI 生成此版块。"
+  },
+  "templates_visual_blocks_CtaFooterBlock": {
+    "message": "行动号召页脚"
+  },
+  "templates_visual_blocks_FinalFlowCheckBlock": {
+    "message": "最终连贯性检查"
+  },
+  "templates_visual_blocks_GroupSectionBlock": {
+    "message": "分组版块"
+  },
+  "templates_visual_blocks_HeaderBlock": {
+    "message": "页眉"
+  },
+  "templates_visual_blocks_IntroSummaryBlock": {
+    "message": "导语摘要"
+  },
+  "templates_visual_blocks_ItemLoopBlock": {
+    "message": "条目循环"
+  },
+  "templates_visual_blocks_RawCodeBlock": {
+    "message": "原始代码"
+  },
+  "templates_visual_lengthAria": {
+    "message": "{{label}}：长度"
+  },
+  "templates_visual_promptAria": {
+    "message": "{{label}}：提示词"
+  },
+  "templates_visual_sourceAria": {
+    "message": "{{label}}：内容源代码"
+  },
+  "templates_visual_styleAria": {
+    "message": "{{label}}：风格提示"
+  },
+  "templates_flowCheck_title": {
+    "message": "最终连贯性检查"
+  },
+  "templates_flowCheck_suggestOnly": {
+    "message": "仅建议"
+  },
+  "templates_flowCheck_autoApply": {
+    "message": "自动应用"
+  },
+  "templates_flowCheck_issuesTitle": {
+    "message": "连贯性问题"
+  },
+  "templates_flowCheck_diffAria": {
+    "message": "模板连贯性检查差异"
+  },
+  "templates_flowCheck_noDiffTitle": {
+    "message": "暂无差异"
+  },
+  "templates_flowCheck_noDiffDescription": {
+    "message": "运行连贯性检查以生成建议。"
+  },
+  "templates_flowCheck_accept": {
+    "message": "接受"
+  },
+  "templates_flowCheck_reject": {
+    "message": "拒绝"
+  },
+  "templates_flowCheck_revert": {
+    "message": "还原"
+  },
+  "templates_flowCheck_sampleEmptySections": {
+    "message": "请至少添加一个版块，以便使用示例数据运行连贯性检查。"
+  },
+  "templates_flowCheck_run": {
+    "message": "运行连贯性检查"
+  },
+  "templates_flowCheck_selectCompletedRunTooltip": {
+    "message": "选择一次已完成的运行以进行结构检查"
+  },
+  "templates_hideReferencePanel": {
+    "message": "隐藏变量和代码片段"
+  },
+  "templates_showReferencePanel": {
+    "message": "显示变量和代码片段"
+  },
+  "templates_formatLockedHint": {
+    "message": "创建后格式即锁定，以保持模板键一致。"
+  },
+  "templates_snippets_searchPlaceholder": {
+    "message": "搜索代码片段…"
+  },
+  "templates_snippets_empty": {
+    "message": "未找到匹配的代码片段。"
+  },
+  "templates_snippets_categories_basic": {
+    "message": "基本"
+  },
+  "templates_snippets_categories_conditional": {
+    "message": "条件语句"
+  },
+  "templates_snippets_categories_groups": {
+    "message": "分组"
+  },
+  "templates_snippets_categories_summary": {
+    "message": "摘要"
+  },
+  "templates_insert": {
+    "message": "插入"
+  },
+  "templates_variables_searchPlaceholder": {
+    "message": "搜索变量…"
+  },
+  "templates_variables_empty": {
+    "message": "未找到匹配的变量。"
+  },
+  "templates_variables_categories_conditional": {
+    "message": "条件语句/摘要"
+  },
+  "templates_variables_categories_groups": {
+    "message": "分组"
+  },
+  "templates_variables_categories_item": {
+    "message": "条目（循环内）"
+  },
+  "templates_variables_categories_job": {
+    "message": "监视器"
+  },
+  "templates_variables_categories_run": {
+    "message": "运行"
+  },
+  "templates_variables_categories_top_level": {
+    "message": "顶层"
+  },
+  "templates_assignedSuccess": {
+    "message": "已将 {{template}} 分配给 {{monitor}}。"
+  },
+  "templates_assignError": {
+    "message": "将模板分配给监视器失败。"
+  },
+  "templates_unused": {
+    "message": "未使用"
+  },
+  "templates_usedByMore": {
+    "message": "另有 {{count}} 个"
+  },
+  "templates_assignToMonitor": {
+    "message": "分配给监视器"
+  },
+  "templates_assignModalTitle": {
+    "message": "将模板分配给监视器"
+  },
+  "templates_assignAction": {
+    "message": "分配"
+  },
+  "templates_assignModalDescription": {
+    "message": "选择一个监视器，使用“{{name}}”生成文字简报。"
+  },
+  "templates_assignMonitorPlaceholder": {
+    "message": "选择监视器"
+  },
+  "templates_context": {
+    "message": "模板"
+  },
+  "templates_readOnlyCannotDelete": {
+    "message": "已发布的默认模板为只读"
+  },
+  "templates_readOnlyDefaultBadge": {
+    "message": "只读默认模板，请另存为副本"
+  },
+  "templates_readOnlyDefaultDescription": {
+    "message": "已发布的默认模板无法直接覆盖。请保存副本以自定义此模板。"
+  },
+  "templates_readOnlySaveError": {
+    "message": "已发布的默认模板为只读。点击“另存为副本”，用新名称保存您的更改。"
+  },
+  "templates_saveAsCopy": {
+    "message": "另存为副本"
+  },
+  "templates_saveAsCopyNotice": {
+    "message": "正在另存为可编辑的新副本（{{name}}）。保存前可自定义名称。"
+  },
+  "templates_saveCopyAction": {
+    "message": "保存副本"
+  },
+  "templates_validationContext": {
+    "message": "模板语法"
+  },
+  "templates_validationUnavailable": {
+    "message": "模板语法检查无法连接到服务器。"
+  },
+  "templates_validationUnavailableWarning": {
+    "message": "服务器语法检查不可用，将继续保存。"
+  },
+  "templates_validationWarningTitle": {
+    "message": "无法验证语法"
+  },
+  "templates_viewOrCopy": {
+    "message": "查看/另存为副本"
+  },
+  "templates_sharedWithCollectionsNotice": {
+    "message": "监视列表和收藏的输出共用这些模板。"
+  },
+  "templates_assignCurrentTemplate": {
+    "message": "当前使用：{{current}}。分配后，监视器格式将更新为 {{format}}，并取消版本固定。"
+  },
+  "templates_assignNoCurrentTemplate": {
+    "message": "当前使用默认简报模板。分配后，格式将设为 {{format}}。"
+  },
   "jobs_outputLinkage_audioRequested": {
     "message": "目标 {{minutes}} 分钟的 {{format}} 音频"
   },
@@ -6982,6 +7804,9 @@
   },
   "runs_exported": {
     "message": "已导出活动 CSV"
+  },
+  "runs_cancelConfirm": {
+    "message": "取消此次运行？"
   },
   "sources_emptyTableDescription": {
     "message": "暂无订阅源。添加订阅源或导入 OPML 即可开始"
@@ -7013,11 +7838,56 @@
   "sources_checkNowSelectedTooltip_other": {
     "message": "立即检查所选的 {{count}} 个订阅源"
   },
+  "sources_addFeed": {
+    "message": "添加订阅源"
+  },
+  "sources_feedTools": {
+    "message": "订阅源工具"
+  },
+  "sources_importFailedTableAria": {
+    "message": "OPML 导入失败项表格"
+  },
+  "sources_importPreviewTableAria": {
+    "message": "OPML 预检订阅源表格"
+  },
+  "sources_importPreviewTruncated": {
+    "message": "预览中显示 {{shown}} 个订阅源，共 {{total}} 个。全部 {{ready}} 个就绪的订阅源仍会导入。"
+  },
+  "sources_detachedTitle": {
+    "message": "已从此监视列表移除 {{name}}"
+  },
+  "sources_detachedDescription": {
+    "message": "该订阅源在其他监视列表中仍保持启用。撤销可将其重新添加到此处。"
+  },
+  "sources_detachError": {
+    "message": "从此监视列表移除订阅源失败"
+  },
+  "sources_deleteOrDetachTitle": {
+    "message": "移除还是删除共享的订阅源？"
+  },
+  "sources_sharedAcrossWatchlistsNotice": {
+    "message": "此订阅源属于 {{count}} 个监视列表。您可以仅将其从此监视列表移除，也可以从所有监视列表中删除。"
+  },
+  "sources_detachFromWatchlist": {
+    "message": "从此监视列表移除"
+  },
+  "sources_deleteEverywhere": {
+    "message": "从所有监视列表中删除"
+  },
   "sources_seen_resetSuccess_one": {
     "message": "已清除 {{count}} 个已见条目"
   },
   "sources_seen_resetSuccess_other": {
     "message": "已清除 {{count}} 个已见条目"
+  },
+  "sources_seen_pausedBackoff": {
+    "message": "多次出错后已暂停"
+  },
+  "sources_seen_errorBackoff": {
+    "message": "出错，等待重试（{{n}}）"
+  },
+  "sources_seen_deferredBackoff": {
+    "message": "已推迟"
   },
   "catalog_pageOf": {
     "message": "第 {{page}} 页，共 {{pages}} 页"
@@ -7028,8 +7898,17 @@
   "catalog_rulePages": {
     "message": "规则分页"
   },
+  "starterLists_emptyCardDescription": {
+    "message": "使用 AI、网络安全、科学和新闻方面的精选订阅源包，立即开始。"
+  },
   "jobs_preview_loadError": {
     "message": "无法加载监视器预览。"
+  },
+  "jobs_preview_tableAria": {
+    "message": "监视器预览条目表格"
+  },
+  "jobs_preview_showingSample": {
+    "message": "预览中显示 {{shown}} 条候选内容，共 {{total}} 条。"
   },
   "setupWizard_startModes_custom": {
     "message": "自定义监视列表"
@@ -7100,6 +7979,48 @@
   "overview_dismissReceipt": {
     "message": "关闭"
   },
+  "overview_operation_repeatStage": {
+    "message": "再次请求此步骤？"
+  },
+  "overview_operation_checkStage": {
+    "message": "重复此步骤前，请先在“活动”中查看运行 #{{id}}。"
+  },
+  "overview_operation_retryAgain": {
+    "message": "再次请求"
+  },
+  "overview_operation_repeatRun": {
+    "message": "开始新的运行？"
+  },
+  "overview_operation_repeatWarning": {
+    "message": "之前的请求可能已经执行。再次运行可能会产生重复的报告或投递。"
+  },
+  "overview_operation_runAgain": {
+    "message": "再次运行"
+  },
+  "overview_operation_unknown": {
+    "message": "运行请求未确认。重试前请先查看“活动”。"
+  },
+  "overview_operation_regenerate": {
+    "message": "已请求重新生成音频 · 运行 #{{id}}"
+  },
+  "overview_operation_retry": {
+    "message": "已请求重试 · {{stage}} · 运行 #{{id}}"
+  },
+  "overview_operation_run": {
+    "message": "运行 #{{id}} · {{status}}"
+  },
+  "overview_operation_accepted": {
+    "message": "已受理"
+  },
+  "overview_noMonitorBanner_cta": {
+    "message": "为这些订阅源创建每日监视器"
+  },
+  "overview_noMonitorBanner_description": {
+    "message": "只需一步引导，即可设置每日计划和报告格式。"
+  },
+  "overview_noMonitorBanner_title": {
+    "message": "您有 {{count}} 个订阅源已就绪，创建监视器即可开始收集更新"
+  },
   "alerts_trial_action": {
     "message": "用最近的条目测试"
   },
@@ -7163,11 +8084,50 @@
   "jobs_form_templateResolution": {
     "message": "定时报告按名称加载模板。即使之前已保存过版本，更改该模板也会影响后续报告。"
   },
+  "jobs_form_retentionDefaultUnit": {
+    "message": "默认保留期限单位"
+  },
+  "jobs_form_retentionTemporaryUnit": {
+    "message": "临时保留期限单位"
+  },
+  "jobs_form_basicFiltersTitle": {
+    "message": "内容筛选器（可选）"
+  },
+  "jobs_form_basicFiltersHint": {
+    "message": "无需离开基本模式，即可包含、排除或标记匹配的条目。"
+  },
+  "jobs_form_basicFiltersHide": {
+    "message": "隐藏筛选器"
+  },
+  "jobs_form_basicFiltersShow": {
+    "message": "配置筛选器"
+  },
   "jobs_scope_incomplete": {
     "message": "部分订阅源加载失败，列表可能不完整。"
   },
+  "jobs_scope_showingGroupsOfTotal": {
+    "message": "显示 {{shown}} 个分组，共 {{total}} 个。"
+  },
+  "jobs_scope_showingTagsOfTotal": {
+    "message": "显示 {{shown}} 个标签，共 {{total}} 个。"
+  },
+  "jobs_scope_unionHelp": {
+    "message": "订阅源、分组和标签中的选择会合并（逻辑“或”，OR）：只要符合任一选择，订阅源就会包含在内。"
+  },
+  "jobs_scope_resolvedFeedCount": {
+    "message": "匹配到 {{count}} 个不重复的订阅源"
+  },
+  "jobs_scope_pausedSelectionWarning": {
+    "message": "匹配的订阅源中有 {{count}} 个已暂停，恢复前会被跳过。"
+  },
   "jobs_cloneReview": {
     "message": "已创建暂停状态的副本，保留了范围、筛选条件、计划和输出设置。已清空邮件收件人，并关闭邮件和 Chatbook 投递。启用前请检查。"
+  },
+  "jobs_scopeCatalogTruncated": {
+    "message": "显示 {{shown}} 个订阅源名称，共 {{total}} 个。"
+  },
+  "jobs_groupCatalogTruncated": {
+    "message": "显示 {{shown}} 个分组名称，共 {{total}} 个。"
   },
   "filters_conditionalSummary": {
     "message": "待收集 {{ingestable}} 项，已过滤 {{filtered}} 项，{{count}} 项取决于继承的纳入策略。"
@@ -7232,6 +8192,9 @@
   "reports_builder_excludedCount": {
     "message": "{{count}} 条更新未加入队列"
   },
+  "reports_builder_showingRunsOfTotal": {
+    "message": "显示最近 {{shown}} 次运行，共 {{total}} 次。"
+  },
   "reports_only": {
     "message": "仅保存到报告。邮件、Chatbook 和音频已关闭。"
   },
@@ -7292,6 +8255,87 @@
   "outputs_latest": {
     "message": "最新/默认"
   },
+  "outputs_untitledReplacement": {
+    "message": "无标题报告"
+  },
+  "outputs_replacementHelp": {
+    "message": "“{{title}}”的原始输入不可用。请选择更新以创建新报告。"
+  },
+  "outputs_cancelReplacement": {
+    "message": "取消替换"
+  },
+  "outputs_createReplacement": {
+    "message": "用 {{count}} 项新建报告"
+  },
+  "outputs_audioSkipBack": {
+    "message": "后退 15 秒"
+  },
+  "outputs_audioSkipForward": {
+    "message": "前进 15 秒"
+  },
+  "outputs_audioSpeedAria": {
+    "message": "播放速度"
+  },
+  "outputs_audioSpeedLabel": {
+    "message": "速度"
+  },
+  "outputs_inlineAudioError": {
+    "message": "无法在此处直接播放音频。请打开预览以了解详情。"
+  },
+  "outputs_searchAria": {
+    "message": "搜索报告"
+  },
+  "outputs_searchPlaceholder": {
+    "message": "搜索报告..."
+  },
+  "outputs_stageRecoveryAvailable": {
+    "message": "可进行阶段恢复"
+  },
+  "outputs_tabs_aria": {
+    "message": "报告分区"
+  },
+  "outputs_tabs_audio": {
+    "message": "音频"
+  },
+  "outputs_tabs_deliveryStages": {
+    "message": "投递和阶段"
+  },
+  "outputs_tabs_evidence": {
+    "message": "证据"
+  },
+  "outputs_tabs_report": {
+    "message": "报告"
+  },
+  "outputs_typeFilter_all": {
+    "message": "全部"
+  },
+  "outputs_typeFilter_audio": {
+    "message": "音频"
+  },
+  "outputs_typeFilter_written": {
+    "message": "文字"
+  },
+  "outputs_typeFilterAria": {
+    "message": "按报告类型筛选"
+  },
+  "outputs_deletedTitle": {
+    "message": "已删除“{{title}}”"
+  },
+  "outputs_deletedUndoDescription": {
+    "message": "撤销可将此报告恢复到“报告”中。"
+  },
+  "outputs_deleteError": {
+    "message": "删除报告失败"
+  },
+  "outputs_deleteConfirmTitle": {
+    "message": "删除报告？"
+  },
+  "outputs_deleteConfirmDescription": {
+    "message": "“{{title}}”将从“报告”中移除。删除后可立即撤销。"
+  },
+  "outputs_delete": {
+    "message": "删除"
+  },
   "setup_scheduledSuccess": {
     "message": "简报已排期。可在“监控器”中编辑订阅源、筛选条件或投递设置。"
   },
@@ -7300,6 +8344,45 @@
   },
   "items_descriptionRows": {
     "message": "说明行数"
+  },
+  "items_openNotes": {
+    "message": "打开笔记"
+  },
+  "items_openReadingList": {
+    "message": "打开阅读列表"
+  },
+  "items_queueForReport": {
+    "message": "加入报告队列"
+  },
+  "items_queueForReportHint": {
+    "message": "加入报告队列（s）"
+  },
+  "items_removeFromReportQueueHint": {
+    "message": "从报告队列移除（s）"
+  },
+  "items_saveToNotes": {
+    "message": "保存到笔记"
+  },
+  "items_saveToNotesError": {
+    "message": "保存到笔记失败。"
+  },
+  "items_saveToNotesHint": {
+    "message": "将文章保存到笔记"
+  },
+  "items_savedToNotes": {
+    "message": "已保存到笔记。"
+  },
+  "items_savedToNotesButton": {
+    "message": "已保存到笔记"
+  },
+  "items_showHidden": {
+    "message": "显示隐藏条目"
+  },
+  "items_showHiddenTooltip": {
+    "message": "同时显示默认列表中排除的已过滤条目和重复条目"
+  },
+  "items_articleImageAlt": {
+    "message": "文章图片"
   },
   "alerts_ruleSaved": {
     "message": "规则已保存 · {{name}}"
@@ -7436,6 +8519,9 @@
   "draft_briefingFields": {
     "message": "保存已选的现有订阅源、计划和写作设置。恢复后请检查订阅源。不会保存网址、投递设置、语音、服务商和测试结果。新建前，请在“监控器”中查看已测试的草稿。"
   },
+  "allWatchlists_noResults": {
+    "message": "没有匹配的监视列表"
+  },
   "reports_combined_one": {
     "message": "共 {{count}} 次运行（{{runs}}）。保存到运行 #{{primary}} 下。仅包含勾选的文章。"
   },
@@ -7448,11 +8534,86 @@
   "alerts_caseHint": {
     "message": "默认不区分大小写。"
   },
+  "alerts_showAllAlerts": {
+    "message": "显示所有提醒"
+  },
+  "alerts_noRecordedAlerts": {
+    "message": "此监视列表暂无提醒记录。"
+  },
+  "alerts_finishDraft": {
+    "message": "请先完成或取消当前规则，再从更新创建新规则。"
+  },
+  "alerts_historyUnavailable": {
+    "message": "评估历史不可用。请在“活动”中查看最近的订阅源运行记录，或检查您的规则和筛选器。"
+  },
+  "alerts_allWatchlistsInboxTitle": {
+    "message": "所有监视列表的提醒收件箱"
+  },
+  "alerts_editRuleTitle": {
+    "message": "编辑提醒规则"
+  },
+  "alerts_exactHintWord": {
+    "message": "整词/完整标识（不区分大小写）"
+  },
+  "alerts_inboxZeroCalm": {
+    "message": "一切正常。监视器运行时，规则会自动检查新更新。"
+  },
+  "alerts_invalidExpiryLocal": {
+    "message": "请选择未来的本地日期/时间，或清除结束日期。"
+  },
+  "alerts_matchHelpHonest": {
+    "message": "匹配条目的标题、摘要、内容、URL 和标签。“关键词”和“短语”匹配文本（在“精确匹配”模式下按整词匹配），“CVE”和“IOC”只匹配边界完整的标识，“正则表达式”匹配时不区分大小写。"
+  },
   "reports_fixedCount_one": {
     "message": "已选择 {{count}} 条更新"
   },
   "filters_policyUnknown": {
-    "message": "Depends on inherited policy"
+    "message": "取决于继承的策略"
+  },
+  "filters_includeGatingLabel": {
+    "message": "仅保留匹配纳入规则的更新"
+  },
+  "filters_includeGatingOn": {
+    "message": "必须匹配（此监视器单独设置）"
+  },
+  "filters_includeGatingOff": {
+    "message": "无需匹配（此监视器单独设置）"
+  },
+  "filters_includeGatingInheritOn": {
+    "message": "继承（当前：开启）"
+  },
+  "filters_includeGatingInheritOff": {
+    "message": "继承（当前：关闭）"
+  },
+  "filters_includeGatingInherit": {
+    "message": "继承默认设置"
+  },
+  "filters_includeGatingOptionOn": {
+    "message": "必须匹配"
+  },
+  "filters_includeGatingOptionOff": {
+    "message": "无需匹配"
+  },
+  "filters_sampleTitlePlaceholder": {
+    "message": "示例文章标题..."
+  },
+  "filters_sampleTitleAria": {
+    "message": "用示例标题测试筛选器"
+  },
+  "filters_sampleSummaryPlaceholder": {
+    "message": "示例摘要或正文（可选）..."
+  },
+  "filters_sampleSummaryAria": {
+    "message": "用示例文本测试筛选器"
+  },
+  "filters_sampleAuthorPlaceholder": {
+    "message": "示例作者（可选）..."
+  },
+  "filters_sampleAuthorAria": {
+    "message": "用示例作者测试筛选器"
+  },
+  "filters_sampleDateAria": {
+    "message": "用示例发布日期测试筛选器"
   },
   "overview_latest_actions_runDeliverHint": {
     "message": "立即运行此监控并发送已配置的推送。"
@@ -7473,307 +8634,307 @@
     "message": "请在第 4 步启用电子邮件或 Chatbook 推送以发送测试推送。"
   },
   "jobs_runNowAria": {
-    "message": "Run {{name}} now"
+    "message": "立即运行 {{name}}"
   },
   "jobs_runNowDisabledAria": {
-    "message": "Activate {{name}} to run it manually"
+    "message": "启用 {{name}} 后才能手动运行"
   },
   "jobs_previewMonitorAria": {
-    "message": "Preview {{name}}"
+    "message": "预览 {{name}}"
   },
   "runs_viewDetailsAria": {
-    "message": "View details for run #{{id}}"
+    "message": "查看运行 #{{id}} 的详情"
   },
   "runs_openReportsAria": {
-    "message": "Open reports for run #{{id}}"
+    "message": "打开运行 #{{id}} 的报告"
   },
   "runs_cancellingAria": {
-    "message": "Cancelling run #{{id}}"
+    "message": "正在取消运行 #{{id}}"
   },
   "runs_cancelFailedRetryAria": {
-    "message": "Cancel failed for run #{{id}}. Retry."
+    "message": "取消运行 #{{id}} 失败，请重试。"
   },
   "runs_cancelRunAria": {
-    "message": "Cancel run #{{id}}"
+    "message": "取消运行 #{{id}}"
   },
   "outputs_previewAria": {
-    "message": "Preview {{title}}"
+    "message": "预览 {{title}}"
   },
   "outputs_regenerateAria": {
-    "message": "Regenerate {{title}}"
+    "message": "重新生成 {{title}}"
   },
   "templates_assignToMonitorAria": {
-    "message": "Assign {{name}} to monitor"
+    "message": "将 {{name}} 分配给监视器"
   },
   "templates_viewOrCopyAria": {
-    "message": "View or copy {{name}}"
+    "message": "查看或复制 {{name}}"
   },
   "templates_editAria": {
-    "message": "Edit {{name}}"
+    "message": "编辑 {{name}}"
   },
   "templates_deleteAria": {
-    "message": "Delete {{name}}"
+    "message": "删除 {{name}}"
   },
   "runs_cancelRunConfirm": {
-    "message": "Stop this active run now?"
+    "message": "立即停止此次进行中的运行？"
   },
   "header_moreActionsAria": {
-    "message": "Watchlist actions"
+    "message": "监视列表操作"
   },
   "jobs_allScheduledTasks": {
-    "message": "All scheduled tasks"
+    "message": "所有计划任务"
   },
   "jobs_viewActivity": {
-    "message": "View Activity"
+    "message": "查看活动"
   },
   "jobs_scope_inactiveFeedsHint": {
-    "message": "Inactive or paused feeds are disabled. Enable them in Feeds to include them here."
+    "message": "未启用或已暂停的订阅源无法选择。请先在“订阅源”中启用，再将其包含在此处。"
   },
   "jobs_form_topicSubscriptionError": {
-    "message": "Failed to update tracked topic subscription"
+    "message": "更新跟踪主题订阅失败"
   },
   "reports_builder_open": {
-    "message": "Create report"
+    "message": "创建报告"
   },
   "jobs_searchPlaceholder": {
-    "message": "Search monitors..."
+    "message": "搜索监视器..."
   },
   "jobs_searchAria": {
-    "message": "Search monitors"
+    "message": "搜索监视器"
   },
   "jobs_statusFilterAria": {
-    "message": "Filter monitors by status"
+    "message": "按状态筛选监视器"
   },
   "jobs_statusFilterAll": {
-    "message": "All statuses"
+    "message": "所有状态"
   },
   "jobs_statusActive": {
-    "message": "Active"
+    "message": "已启用"
   },
   "jobs_statusInactive": {
-    "message": "Inactive"
+    "message": "未启用"
   },
   "jobs_clearFilters": {
-    "message": "Clear filters"
+    "message": "清除筛选条件"
   },
   "jobs_emptyNoFeeds": {
-    "message": "Add feeds to this Watchlist first, then create a monitor to check them on a schedule."
+    "message": "请先向此监视列表添加订阅源，再创建监视器按计划检查这些订阅源。"
   },
   "jobs_emptyFiltered": {
-    "message": "No monitors match your current filter."
+    "message": "没有符合当前筛选条件的监视器。"
   },
   "jobs_empty": {
-    "message": "No monitors yet. Create one to check feeds on a schedule."
+    "message": "暂无监视器。创建一个监视器，即可按计划检查订阅源。"
   },
   "jobs_emptyGoToFeeds": {
-    "message": "Add feeds"
+    "message": "添加订阅源"
   },
   "jobs_form_savedPresetsCount": {
-    "message": "{{count}} saved"
+    "message": "已保存 {{count}} 个"
   },
   "jobs_form_savedPresetsOptional": {
-    "message": "Optional"
+    "message": "可选"
   },
   "runs_empty": {
-    "message": "No monitor activity yet. Run a monitor to see results here."
+    "message": "暂无监视器活动。运行监视器后，即可在此处查看结果。"
   },
   "runs_emptyFiltered": {
-    "message": "No activity runs match your current filters."
+    "message": "没有符合当前筛选条件的运行记录。"
   },
   "runs_statusFailedPartial": {
-    "message": "Failed & partial"
+    "message": "失败和部分完成"
   },
   "runs_monitorFallback": {
-    "message": "Monitor #{{id}}"
+    "message": "监视器 #{{id}}"
   },
   "runs_attention_partial": {
-    "message": "{{count}} partly completed."
+    "message": "{{count}} 次部分完成。"
   },
   "runs_attention_viewNewestProblemRun": {
-    "message": "View newest problem run"
+    "message": "查看最近一次有问题的运行"
   },
   "runs_hideAdvancedColumns": {
-    "message": "Hide advanced columns"
+    "message": "隐藏高级列"
   },
   "runs_showAdvancedColumns": {
-    "message": "Show advanced columns"
+    "message": "显示高级列"
   },
   "runs_detail_audioStatusContext": {
-    "message": "audio status"
+    "message": "音频状态"
   },
   "runs_detail_filterLogsPlaceholder": {
-    "message": "Filter logs..."
+    "message": "筛选日志..."
   },
   "runs_detail_filterLogsAria": {
-    "message": "Filter logs"
+    "message": "筛选日志"
   },
   "runs_detail_logMatchCount": {
-    "message": "{{matched}} / {{total}} lines"
+    "message": "{{matched}} / {{total}} 行"
   },
   "runs_detail_copyLogs": {
-    "message": "Copy logs"
+    "message": "复制日志"
   },
   "runs_detail_noMatchingLogLines": {
-    "message": "No matching log lines."
+    "message": "没有匹配的日志行。"
   },
   "outputs_previewContext": {
-    "message": "report preview"
+    "message": "报告预览"
   },
   "outputs_previewError": {
-    "message": "Failed to load report content"
+    "message": "加载报告内容失败"
   },
   "outputs_emptyFiltered": {
-    "message": "No reports match your current filters."
+    "message": "没有符合当前筛选条件的报告。"
   },
   "outputs_empty": {
-    "message": "No reports yet. Run a monitor or build a report from your Updates."
+    "message": "暂无报告。请运行监视器，或用您的更新生成报告。"
   },
   "templates_preview_context": {
-    "message": "template preview"
+    "message": "模板预览"
   },
   "templates_preview_error": {
-    "message": "Preview failed"
+    "message": "预览失败"
   },
   "templates_preview_flowCheckContext": {
-    "message": "template flow check"
+    "message": "模板连贯性检查"
   },
   "templates_preview_flowCheckError": {
-    "message": "Flow-check failed"
+    "message": "连贯性检查失败"
   },
   "items_moreViews": {
-    "message": "More views"
+    "message": "更多视图"
   },
   "items_moreActions": {
-    "message": "More actions"
+    "message": "更多操作"
   },
   "items_filtersAndDisplay": {
-    "message": "Filters"
+    "message": "筛选器"
   },
   "items_markReadHint": {
-    "message": "Mark as read (m)"
+    "message": "标为已读（m）"
   },
   "items_markUnreadHint": {
-    "message": "Mark as unread (m)"
+    "message": "标为未读（m）"
   },
   "items_openOriginalHint": {
-    "message": "Open original article (o)"
+    "message": "打开原文（o）"
   },
   "alerts_filters_moreFilters": {
-    "message": "More filters"
+    "message": "更多筛选条件"
   },
   "alerts_topics_context": {
-    "message": "tracked topics"
+    "message": "跟踪主题"
   },
   "overview_stats_allCaughtUp": {
-    "message": "All caught up"
+    "message": "全部已读"
   },
   "overview_stats_noOpenAlerts": {
-    "message": "None open"
+    "message": "暂无待处理"
   },
   "healthBar_runsAttention": {
-    "message": "{{count}} need review"
+    "message": "{{count}} 次运行需要检查"
   },
   "healthBar_runsAttention_one": {
-    "message": "{{count}} needs review"
+    "message": "{{count}} 次运行需要检查"
   },
   "healthBar_runsAttention_other": {
-    "message": "{{count}} need review"
+    "message": "{{count}} 次运行需要检查"
   },
   "healthBar_reportsCount": {
-    "message": "{{count}} saved"
+    "message": "已保存 {{count}} 份"
   },
   "forms_discardTitle": {
-    "message": "Discard unsaved changes?"
+    "message": "舍弃未保存的更改？"
   },
   "forms_discardBody": {
-    "message": "You have unsaved edits in this form. Closing now will discard them."
+    "message": "此表单中有未保存的更改。现在关闭将舍弃这些更改。"
   },
   "forms_discardAction": {
-    "message": "Discard changes"
+    "message": "舍弃更改"
   },
   "forms_keepEditing": {
-    "message": "Keep editing"
+    "message": "继续编辑"
   },
   "sources_filterByStatus": {
-    "message": "Filter by status"
+    "message": "按状态筛选"
   },
   "sources_allStatuses": {
-    "message": "All statuses"
+    "message": "所有状态"
   },
   "sources_healthOptions_healthy": {
-    "message": "Healthy"
+    "message": "正常"
   },
   "sources_healthOptions_paused": {
-    "message": "Paused"
+    "message": "已暂停"
   },
   "sources_healthOptions_error": {
-    "message": "Error / Backoff"
+    "message": "错误/等待重试"
   },
   "sources_healthOptions_inactive": {
-    "message": "Inactive"
+    "message": "未启用"
   },
   "sources_resumePausedCount": {
-    "message": "Resume paused ({{count}})"
+    "message": "恢复已暂停的订阅源（{{count}}）"
   },
   "sources_resumedPausedSuccess": {
-    "message": "Resumed {{count}} paused feeds"
+    "message": "已恢复 {{count}} 个暂停的订阅源"
   },
   "sources_resumedPausedSuccess_one": {
-    "message": "Resumed {{count}} paused feed"
+    "message": "已恢复 {{count}} 个暂停的订阅源"
   },
   "sources_resumedPausedSuccess_other": {
-    "message": "Resumed {{count}} paused feeds"
+    "message": "已恢复 {{count}} 个暂停的订阅源"
   },
   "sources_resumedPausedPartial": {
-    "message": "Resumed {{succeeded}} paused feeds, {{failed}} failed"
+    "message": "已恢复 {{succeeded}} 个暂停的订阅源，{{failed}} 个恢复失败"
   },
   "sources_form_skipArticleFetch": {
-    "message": "Use feed summary only (skip full article fetch)"
+    "message": "仅使用订阅源摘要（不抓取文章全文）"
   },
   "sources_form_skipArticleFetchHelp": {
-    "message": "Keep RSS/Atom entry summaries without downloading each linked article page."
+    "message": "保留 RSS/Atom 条目摘要，不下载每个链接对应的文章页面。"
   },
   "sources_form_groupsHelp": {
-    "message": "Assign this feed to one or more groups."
+    "message": "将此订阅源分配到一个或多个分组。"
   },
   "sources_seen_context": {
-    "message": "seen stats"
+    "message": "已见条目统计"
   },
   "sources_seen_loadError": {
-    "message": "Failed to load seen stats"
+    "message": "加载已见条目统计失败"
   },
   "containers_emptyPresets_newsTitle": {
-    "message": "Daily News Digest"
+    "message": "每日新闻摘要"
   },
   "containers_emptyPresets_newsDescription": {
-    "message": "Track developing news with a scheduled written briefing and optional spoken audio."
+    "message": "按计划生成文字简报，并可选择添加语音版本，持续跟踪新闻进展。"
   },
   "containers_emptyPresets_ctiTitle": {
-    "message": "CTI / Advisory Watch"
+    "message": "CTI/安全公告监控"
   },
   "containers_emptyPresets_ctiDescription": {
-    "message": "Monitor advisories, CVEs, and threat feeds with briefings and content alert rules."
+    "message": "通过简报和内容提醒规则，监控安全公告、CVE 和威胁情报源。"
   },
   "containers_emptyPresets_researchTitle": {
-    "message": "Research & Release Tracker"
+    "message": "研究与版本发布跟踪"
   },
   "containers_emptyPresets_researchDescription": {
-    "message": "Follow releases, papers, or blogs and turn new updates into a clean written digest."
+    "message": "关注版本发布、论文或博客，并将新更新整理成清晰的文字摘要。"
   },
   "containers_emptyPresets_opmlDescription": {
-    "message": "Create a Watchlist and jump straight into importing your existing RSS feed subscriptions."
+    "message": "创建监视列表，并直接开始导入您现有的 RSS 订阅。"
   },
   "help_startTour": {
-    "message": "Start guided tour"
+    "message": "开始导览"
   },
   "keyboardShortcuts_readerTitle": {
-    "message": "Updates reader shortcuts"
+    "message": "更新阅读器快捷键"
   },
   "commandPalette_commands_switchWatchlist": {
-    "message": "Switch Watchlist: {{name}}"
+    "message": "切换监视列表：{{name}}"
   },
   "outputs_deleteAria": {
-    "message": "Delete {{title}}"
+    "message": "删除 {{title}}"
   },
   "overview_latest_actions_generateNow": {
     "message": "立即生成简报"

@@ -1235,6 +1235,9 @@
   "overview_allClear_manual": {
     "message": "Проблем не найдено. Запланированных мониторов нет."
   },
+  "overview_allClear_healthy": {
+    "message": "Все ленты и мониторы в порядке."
+  },
   "overview_stats_feedProblems": {
     "message": "С проблемами: {{count}}"
   },
@@ -1373,6 +1376,27 @@
   "alerts_filters_allFeeds": {
     "message": "Все ленты"
   },
+  "alerts_filters_searchRules": {
+    "message": "Поиск правил"
+  },
+  "alerts_filters_ruleSeverity": {
+    "message": "Фильтр правил по важности"
+  },
+  "alerts_filters_ruleKind": {
+    "message": "Фильтр правил по типу"
+  },
+  "alerts_filters_allKinds": {
+    "message": "Все типы"
+  },
+  "alerts_filters_ruleState": {
+    "message": "Фильтр правил по состоянию"
+  },
+  "alerts_filters_allStates": {
+    "message": "Все состояния"
+  },
+  "alerts_filters_showingFeedsOfTotal": {
+    "message": "Показано лент в списке фильтра: {{shown}} из {{total}}."
+  },
   "alerts_emptyInboxNoRules": {
     "message": "Оповещения появятся здесь, когда обновление совпадёт с одним из ваших правил."
   },
@@ -1387,6 +1411,171 @@
   },
   "alerts_totalItems_other": {
     "message": "{{total}} оповещения"
+  },
+  "alerts_ruleKinds_keyword": {
+    "message": "Ключевое слово"
+  },
+  "alerts_ruleKinds_descriptor": {
+    "message": "Дескриптор"
+  },
+  "alerts_ruleKinds_classification": {
+    "message": "Классификация"
+  },
+  "alerts_ruleKinds_entity": {
+    "message": "Сущность"
+  },
+  "alerts_ruleKinds_regex": {
+    "message": "Регулярное выражение"
+  },
+  "alerts_ruleKinds_phrase": {
+    "message": "Фраза"
+  },
+  "alerts_ruleGuidance_keywordPlaceholder": {
+    "message": "например, компрометация цепочки поставок"
+  },
+  "alerts_ruleGuidance_keywordHelper": {
+    "message": "Ищет обычные слова или фразы в заголовке, кратком описании или тексте обновления."
+  },
+  "alerts_ruleGuidance_descriptorPlaceholder": {
+    "message": "например, активная эксплуатация"
+  },
+  "alerts_ruleGuidance_descriptorHelper": {
+    "message": "Ищет описательные фразы об угрозах или событиях, извлечённые из статей."
+  },
+  "alerts_ruleGuidance_classificationPlaceholder": {
+    "message": "например, программа-вымогатель, уязвимость нулевого дня"
+  },
+  "alerts_ruleGuidance_classificationHelper": {
+    "message": "Ищет совпадения с классификацией или метками категорий статьи."
+  },
+  "alerts_ruleGuidance_entityPlaceholder": {
+    "message": "например, OpenSSL, APT29"
+  },
+  "alerts_ruleGuidance_entityHelper": {
+    "message": "Ищет упоминания организаций, продуктов, хакерских групп или людей."
+  },
+  "alerts_ruleGuidance_iocPlaceholder": {
+    "message": "например, 198.51.100.42 или evil.example"
+  },
+  "alerts_ruleGuidance_iocHelper": {
+    "message": "Ищет индикаторы компрометации: IP-адреса, домены, хеши или URL."
+  },
+  "alerts_ruleGuidance_cvePlaceholder": {
+    "message": "например, CVE-2026-12345"
+  },
+  "alerts_ruleGuidance_cveHelper": {
+    "message": "Ищет идентификаторы уязвимостей CVE (точное совпадение или совпадение по префиксу)."
+  },
+  "alerts_ruleGuidance_regexPlaceholder": {
+    "message": "например, CVE-202[56]-\\d{4,}"
+  },
+  "alerts_ruleGuidance_regexHelper": {
+    "message": "Ищет по регулярному выражению (всегда используется режим «Регулярное выражение»)."
+  },
+  "alerts_ruleGuidance_phrasePlaceholder": {
+    "message": "например, компрометация цепочки поставок"
+  },
+  "alerts_matchModes_contains": {
+    "message": "Содержит"
+  },
+  "alerts_matchModes_exact": {
+    "message": "Точное совпадение"
+  },
+  "alerts_matchModes_regex": {
+    "message": "Регулярное выражение"
+  },
+  "alerts_severities_info": {
+    "message": "Информационная"
+  },
+  "alerts_severities_low": {
+    "message": "Низкая"
+  },
+  "alerts_severities_medium": {
+    "message": "Средняя"
+  },
+  "alerts_severities_high": {
+    "message": "Высокая"
+  },
+  "alerts_severities_critical": {
+    "message": "Критическая"
+  },
+  "alerts_statuses_unread": {
+    "message": "Не прочитано"
+  },
+  "alerts_statuses_read": {
+    "message": "Прочитано"
+  },
+  "alerts_statuses_dismissed": {
+    "message": "Скрыто"
+  },
+  "alerts_statuses_all": {
+    "message": "Все"
+  },
+  "alerts_bulkEnableSuccess": {
+    "message": "Включено правил: {{count}}."
+  },
+  "alerts_bulkDisableSuccess": {
+    "message": "Отключено правил: {{count}}."
+  },
+  "alerts_bulkDismissSuccess": {
+    "message": "Скрыто оповещений: {{count}}."
+  },
+  "alerts_bulkMarkReadSuccess": {
+    "message": "Оповещений отмечено прочитанными: {{count}}."
+  },
+  "alerts_subViewAria": {
+    "message": "Разделы оповещений"
+  },
+  "alerts_subViews_inbox": {
+    "message": "Входящие оповещения"
+  },
+  "alerts_subViews_rules": {
+    "message": "Правила оповещений ({{count}})"
+  },
+  "alerts_subViews_topics": {
+    "message": "Отслеживаемые темы"
+  },
+  "alerts_filteredByItem": {
+    "message": "Фильтр по материалу #{{id}}"
+  },
+  "alerts_clearItemFilter": {
+    "message": "Сбросить фильтр по материалу"
+  },
+  "alerts_filteredByRule": {
+    "message": "Фильтр по правилу #{{id}}"
+  },
+  "alerts_clearRuleFilter": {
+    "message": "Сбросить фильтр по правилу"
+  },
+  "alerts_bulkSelectedCount": {
+    "message": "Выбрано: {{count}}"
+  },
+  "alerts_selectPage": {
+    "message": "Выбрать страницу"
+  },
+  "alerts_selectAlertAria": {
+    "message": "Выбрать оповещение: {{title}}"
+  },
+  "alerts_enabled": {
+    "message": "Включено"
+  },
+  "alerts_selectAllRules": {
+    "message": "Выбрать правила"
+  },
+  "alerts_emptyFilteredRules": {
+    "message": "Нет правил, подходящих под эти фильтры."
+  },
+  "alerts_selectRuleAria": {
+    "message": "Выбрать правило «{{name}}»"
+  },
+  "alerts_toggleRuleAria": {
+    "message": "Включить или отключить правило «{{name}}»"
+  },
+  "alerts_editRuleAria": {
+    "message": "Изменить правило «{{name}}»"
+  },
+  "alerts_deleteRuleAria": {
+    "message": "Удалить правило «{{name}}»"
   },
   "healthBar_showAllViewsTooltip": {
     "message": "Показать каждый раздел на отдельной вкладке"
@@ -1730,6 +1919,12 @@
   "runs_attention_stalled": {
     "message": "Зависло: {{count}}."
   },
+  "runs_attention_showFailedPartial": {
+    "message": "Показать неудачные и частичные"
+  },
+  "runs_attention_showActive": {
+    "message": "Показать активные запуски"
+  },
   "runs_statusLabels_partial": {
     "message": "Завершено частично"
   },
@@ -1859,6 +2054,9 @@
   "runs_sources_editAria": {
     "message": "Изменить ленту: {{name}}"
   },
+  "runs_sources_resumed": {
+    "message": "Возобновлено"
+  },
   "runs_totalItems_one": {
     "message": "{{total}} запуск"
   },
@@ -1903,6 +2101,15 @@
   },
   "items_filters_summary": {
     "message": "Анонс"
+  },
+  "items_filters_duplicate": {
+    "message": "Дубликат"
+  },
+  "items_filters_ignored": {
+    "message": "Проигнорировано"
+  },
+  "items_filters_duplicates": {
+    "message": "Дубликаты"
   },
   "items_unknownSource": {
     "message": "Неизвестная лента"
@@ -2044,6 +2251,12 @@
   },
   "items_stories_heading": {
     "message": "Тот же сюжет, лент: {{count}}"
+  },
+  "items_stories_articleCount": {
+    "message": "Статей: {{count}}"
+  },
+  "items_stories_markStoryRead": {
+    "message": "Отметить сюжет как прочитанный"
   },
   "reports_builder_includeExcluded": {
     "message": "Перечислить то, что не вошло"
@@ -2243,6 +2456,24 @@
   "settings_clusters_columns_subscribed": {
     "message": "Включено"
   },
+  "settings_clusters_columns_topic": {
+    "message": "Отслеживаемая тема"
+  },
+  "settings_clusters_trackedTopicsTitle": {
+    "message": "Отслеживаемые темы"
+  },
+  "settings_clusters_movedHint": {
+    "message": "Управляйте подписками каждого монитора на отслеживаемые темы в разделе «Оповещения» → «Отслеживаемые темы»."
+  },
+  "settings_clusters_openInAlerts": {
+    "message": "Открыть «Отслеживаемые темы» в «Оповещениях»"
+  },
+  "settings_clusters_showingMonitorsOfTotal": {
+    "message": "Показано мониторов: {{shown}} из {{total}}."
+  },
+  "settings_notificationsLink": {
+    "message": "Настройки уведомлений"
+  },
   "documentTitle": {
     "message": "{{name}} | Списки наблюдения"
   },
@@ -2311,6 +2542,18 @@
   },
   "audioProvider_description": {
     "message": "Аудио не будет создаваться, пока на этом сервере не появится рабочий поставщик синтеза речи. На текстовые сводки это не влияет."
+  },
+  "audioProvider_noVoicesDescription": {
+    "message": "Сервис речи доступен, но голоса для аудиосводок не настроены. На текстовые сводки это не влияет."
+  },
+  "audioProvider_noVoicesTitle": {
+    "message": "Нет доступных голосов"
+  },
+  "audioProvider_unknownDescription": {
+    "message": "Аудиосводки могут не создаваться, если на этом сервере не настроен поставщик синтеза речи. На текстовые сводки это не влияет."
+  },
+  "audioProvider_unknownTitle": {
+    "message": "Не удалось проверить статус поставщика синтеза речи"
   },
   "items_batch_scope_selected": {
     "message": "выбранные обновления"
@@ -3266,6 +3509,9 @@
   "errors_next_generic": {
     "message": "Повторите запрос. Если проблема сохраняется, изучите диагностику сервера."
   },
+  "errors_next_publishedTemplateReadOnly": {
+    "message": "Опубликованные шаблоны по умолчанию доступны только для чтения. Чтобы создать редактируемый шаблон, нажмите «Сохранить как копию»."
+  },
   "commandPalette_open": {
     "message": "Палитра команд"
   },
@@ -3437,6 +3683,9 @@
   "alerts_validation_saveFailed": {
     "message": "Не удалось сохранить правило оповещения"
   },
+  "alerts_validation_invalidRegex": {
+    "message": "Недопустимое регулярное выражение: {{reason}}"
+  },
   "alerts_form_name": {
     "message": "Название правила"
   },
@@ -3454,6 +3703,27 @@
   },
   "alerts_form_sourceTagsPlaceholder": {
     "message": "бюллетени, cti"
+  },
+  "alerts_form_namePlaceholder": {
+    "message": "например, Отслеживание критических CVE"
+  },
+  "alerts_form_testSampleLabel": {
+    "message": "Проверить шаблон поиска на примере текста"
+  },
+  "alerts_form_testSamplePlaceholder": {
+    "message": "Вставьте пример заголовка или фрагмента, чтобы увидеть совпадения..."
+  },
+  "alerts_form_invalidRegexBadge": {
+    "message": "Недопустимое регулярное выражение"
+  },
+  "alerts_form_sampleMatched": {
+    "message": "Совпадение: {{match}}"
+  },
+  "alerts_form_sampleNoMatch": {
+    "message": "Нет совпадений"
+  },
+  "alerts_form_advancedOptions": {
+    "message": "Расширенные настройки: область действия, проверка и сроки"
   },
   "alerts_filters_status": {
     "message": "Статус оповещения"
@@ -3481,6 +3751,21 @@
   },
   "alerts_actions_dismiss": {
     "message": "Скрыть"
+  },
+  "alerts_actions_markAllRead": {
+    "message": "Отметить все как прочитанные"
+  },
+  "alerts_actions_markSelectedRead": {
+    "message": "Отметить выбранные как прочитанные"
+  },
+  "alerts_actions_dismissSelected": {
+    "message": "Скрыть выбранные"
+  },
+  "alerts_actions_enableSelected": {
+    "message": "Включить выбранные"
+  },
+  "alerts_actions_disableSelected": {
+    "message": "Отключить выбранные"
   },
   "alerts_ids_item": {
     "message": "Материал #{{id}}"
@@ -3634,6 +3919,12 @@
   },
   "help_topics_claimClusters_description": {
     "message": "Подпишитесь на группы утверждений, чтобы следить, как одно и то же утверждение меняется в разных лентах, без ручной расстановки тегов."
+  },
+  "help_topics_clusters_description": {
+    "message": "Подпишитесь на группы утверждений, чтобы следить, как одно и то же утверждение меняется в разных лентах, без ручной расстановки тегов."
+  },
+  "help_shortLabel": {
+    "message": "Справка"
   },
   "sources_title": {
     "message": "Ленты"
@@ -5156,6 +5447,9 @@
   "items_sort_unreadFirst": {
     "message": "Сначала непрочитанные"
   },
+  "items_sort_alertSeverity": {
+    "message": "Важность оповещения"
+  },
   "items_empty": {
     "message": "Обновления не найдены"
   },
@@ -5336,11 +5630,44 @@
   "items_shortcuts_help": {
     "message": "Открыть эту справку по сочетаниям клавиш."
   },
+  "items_shortcuts_toggleQueue": {
+    "message": "Отметить выбранное обновление звездой: добавить его в очередь на брифинг или убрать из неё."
+  },
+  "items_shortcuts_chat": {
+    "message": "Открыть чат о выбранном обновлении."
+  },
+  "items_shortcuts_focusSearch": {
+    "message": "Перейти к поиску обновлений."
+  },
+  "items_shortcuts_toggleSelect": {
+    "message": "Установить или снять флажок у выбранного обновления."
+  },
+  "items_shortcuts_markPageRead": {
+    "message": "Отметить все видимые обновления на этой странице как прочитанные."
+  },
+  "items_shortcuts_readerHelpHint": {
+    "message": "Сочетания клавиш для просмотра"
+  },
+  "items_shortcuts_readerHintStrip": {
+    "message": "Клавиши: j/k — переход, m — прочитано или не прочитано, s — звезда и очередь, c — чат, / — поиск, o — открыть оригинал, Delete — удалить обновление."
+  },
   "items_live_selectionChanged": {
     "message": "Выбрано: {{title}} из {{source}} ({{state}})."
   },
   "items_live_selectionCleared": {
     "message": "Обновление не выбрано."
+  },
+  "items_live_markedReviewed": {
+    "message": "Отмечено как прочитанное: {{title}}."
+  },
+  "items_live_markedUnreviewed": {
+    "message": "Отмечено как непрочитанное: {{title}}."
+  },
+  "items_live_queuedForReport": {
+    "message": "Добавлено в очередь отчёта: {{title}}."
+  },
+  "items_live_removedFromReport": {
+    "message": "Удалено из очереди отчёта: {{title}}."
   },
   "items_alertSummary_openAlerts": {
     "message": "Открыть «Оповещения»"
@@ -5483,6 +5810,12 @@
   "reports_evidence_columns_link": {
     "message": "Ссылка"
   },
+  "reports_evidence_errorFallback": {
+    "message": "Не удалось загрузить снимок подтверждений."
+  },
+  "reports_evidence_openInUpdates": {
+    "message": "Открыть в «Обновлениях»"
+  },
   "outputs_title": {
     "message": "Отчёты"
   },
@@ -5564,6 +5897,9 @@
   "outputs_live_deliveryChangedMultiple": {
     "message": "Статус доставки обновлён. Отчётов: {{count}}."
   },
+  "outputs_live_deleted": {
+    "message": "Удалено: {{title}}."
+  },
   "outputs_deliveryOverflowTitle": {
     "message": "Другие статусы доставки"
   },
@@ -5587,6 +5923,9 @@
   },
   "outputs_deliveryStatus_stored": {
     "message": "Сохранено"
+  },
+  "outputs_deliveryStatus_issues": {
+    "message": "Проблемы"
   },
   "outputs_audioStatus_completed": {
     "message": "Завершено"
@@ -5948,6 +6287,9 @@
   "templates_columns_actions": {
     "message": "Действия"
   },
+  "templates_columns_usedBy": {
+    "message": "Используется мониторами"
+  },
   "templates_fields_name": {
     "message": "Название шаблона"
   },
@@ -6022,6 +6364,21 @@
   },
   "templates_preview_liveEmpty": {
     "message": "Предпросмотра пока нет. Шаблон отобразится через несколько секунд."
+  },
+  "templates_preview_sampleDataOption": {
+    "message": "Примеры данных сводки (встроенные)"
+  },
+  "templates_preview_sampleNote": {
+    "message": "Предпросмотр строится локально на встроенных примерах данных сводки."
+  },
+  "templates_preview_useSampleData": {
+    "message": "Предпросмотр на примерах данных"
+  },
+  "templates_preview_runAria": {
+    "message": "Запуск или примеры данных для предпросмотра"
+  },
+  "templates_preview_runLabel": {
+    "message": "Монитор"
   },
   "templates_docs_tab": {
     "message": "Переменные"
@@ -6103,6 +6460,9 @@
   },
   "items_savedViews_importPartialError_other": {
     "message": "Не удалось импортировать {{count}} сохранённого вида. Можно повторить."
+  },
+  "items_savedViews_nameAria": {
+    "message": "Название сохранённого вида"
   },
   "items_alertSummary_total_one": {
     "message": "{{count}} совпадение"
@@ -6404,6 +6764,24 @@
   "reports_builder_excludedCount_other": {
     "message": "{{count}} обновления не в очереди"
   },
+  "reports_builder_queueLoadError": {
+    "message": "Не удалось загрузить обновления из очереди для этого запуска."
+  },
+  "reports_builder_requireReviewed": {
+    "message": "Только прочитанные обновления"
+  },
+  "reports_builder_allowWeakEvidence": {
+    "message": "Разрешить слабые подтверждения"
+  },
+  "reports_builder_queueErrorTitle": {
+    "message": "Не удалось загрузить обновления из очереди"
+  },
+  "reports_builder_selectedOfTotal": {
+    "message": "Выбрано {{selected}} из {{total}}"
+  },
+  "reports_builder_queueUnavailable": {
+    "message": "Обновления из очереди недоступны"
+  },
   "jobs_scope_summary_feedCount_one": {
     "message": "{{count}} лента"
   },
@@ -6444,7 +6822,7 @@
     "message": "https://example.com/feed.xml"
   },
   "healthBar_runsOk": {
-    "message": "Healthy"
+    "message": "В порядке"
   },
   "sources_columns_url": {
     "message": "URL"
@@ -6548,6 +6926,12 @@
   "containers_updated": {
     "message": "Список наблюдения обновлён"
   },
+  "containers_showingOfTotal": {
+    "message": "Показано списков наблюдения: {{shown}} из {{total}}. Введите текст для фильтрации или переключайте страницы."
+  },
+  "containers_morePagesHint": {
+    "message": "Показано списков наблюдения на этой странице: {{shown}}. Чтобы увидеть остальные, переключайте страницы."
+  },
   "emptyState_activity_title": {
     "message": "Активности пока нет"
   },
@@ -6565,6 +6949,9 @@
   },
   "errors_operation_apply": {
     "message": "применение"
+  },
+  "errors_operation_validate": {
+    "message": "проверка"
   },
   "filters_addPreset": {
     "message": "Добавить готовый фильтр"
@@ -6632,6 +7019,30 @@
   "items_batch_watchlistRequired": {
     "message": "Сначала выберите список наблюдения."
   },
+  "items_batch_completedUnreadScoped": {
+    "message": "Отмечено непрочитанными: {{count}} ({{scope}})."
+  },
+  "items_batch_undone": {
+    "message": "Действие отменено."
+  },
+  "items_batch_undoError": {
+    "message": "Не удалось отменить массовое изменение."
+  },
+  "items_batch_noSelectedUnread": {
+    "message": "Выберите хотя бы одно прочитанное обновление, чтобы отметить его непрочитанным."
+  },
+  "items_batch_confirmSelectedUnreadTitle": {
+    "message": "Отметить выбранные обновления как непрочитанные?"
+  },
+  "items_batch_queuedSelected": {
+    "message": "Выбранных обновлений добавлено в очередь на брифинг: {{count}}."
+  },
+  "items_batch_markSelectedUnread": {
+    "message": "Отметить выбранные как непрочитанные"
+  },
+  "items_batch_queueSelected": {
+    "message": "В очередь отчёта"
+  },
   "items_chatAbout": {
     "message": "Обсудить это обновление в чате"
   },
@@ -6667,6 +7078,57 @@
   },
   "items_sourceCapHint": {
     "message": "Показаны первые ленты (не более {{limit}}). Чтобы сузить список, используйте фильтры на вкладке «Ленты»."
+  },
+  "items_savedToReadingList": {
+    "message": "Сохранено в «Списке чтения»."
+  },
+  "items_openCollections": {
+    "message": "Открыть «Коллекции»"
+  },
+  "items_saveToReadingListError": {
+    "message": "Не удалось сохранить в «Список чтения»."
+  },
+  "items_unstarItem": {
+    "message": "Снять звезду / удалить из очереди брифинга (s)"
+  },
+  "items_starItem": {
+    "message": "В очередь отчёта (s)"
+  },
+  "items_starred": {
+    "message": "Отмечено звездой"
+  },
+  "items_star": {
+    "message": "Отметить звездой"
+  },
+  "items_saveToReadingListHint": {
+    "message": "Сохранить в «Список чтения»"
+  },
+  "items_savedToReadingListButton": {
+    "message": "Сохранено"
+  },
+  "items_saveToReadingList": {
+    "message": "Сохранить в «Список чтения»"
+  },
+  "items_operatorLinks": {
+    "message": "Ссылки на монитор, запуск и отчёт"
+  },
+  "items_groups": {
+    "message": "Группы"
+  },
+  "items_allGroups": {
+    "message": "Все группы"
+  },
+  "items_showPipelineFilters": {
+    "message": "Показать фильтры обработки"
+  },
+  "items_bulkToolsToggle": {
+    "message": "Массовые действия"
+  },
+  "items_previousUpdate": {
+    "message": "Предыдущее обновление"
+  },
+  "items_nextUpdate": {
+    "message": "Следующее обновление"
   },
   "jobs_clone": {
     "message": "Дублировать"
@@ -6977,6 +7439,39 @@
   "outputs_chatAbout": {
     "message": "Обсудить в чате"
   },
+  "outputs_chatLargeContentTitle": {
+    "message": "Большой объём контекста отчёта"
+  },
+  "outputs_chatLargeContentDescription": {
+    "message": "Символов в отчёте: {{characters}}. Это может превысить контекстное окно модели. Перейти в чат?"
+  },
+  "outputs_chatContinue": {
+    "message": "Перейти в чат"
+  },
+  "outputs_stageRetryQueued": {
+    "message": "Повтор запущен: {{stage}}."
+  },
+  "outputs_stageRetryError": {
+    "message": "Не удалось повторить этап."
+  },
+  "outputs_diagnosticsLabel": {
+    "message": "Диагностика"
+  },
+  "outputs_stageRecoveryLabel": {
+    "message": "Восстановление этапов"
+  },
+  "outputs_retryDeliveryAdapter": {
+    "message": "Повторить доставку: {{adapter}}"
+  },
+  "outputs_pageIndicator": {
+    "message": "Страница {{page}} из {{total}}"
+  },
+  "outputs_deliveryIssuesShowIssues": {
+    "message": "Показать проблемы"
+  },
+  "outputs_deliveryIssuesOpenActivity": {
+    "message": "Открыть «Активность»"
+  },
   "runs_detail_audioRetryError": {
     "message": "Не удалось повторить создание аудио"
   },
@@ -7024,6 +7519,54 @@
   },
   "runs_detail_talliesExported": {
     "message": "Статистика экспортирована в CSV"
+  },
+  "runs_detail_cancelledTitle": {
+    "message": "Отменён пользователем"
+  },
+  "runs_detail_cancelledDescription": {
+    "message": "Этот запуск остановлен до завершения. Уже собранные материалы остаются доступны."
+  },
+  "runs_detail_briefingPipelineSubtitle": {
+    "message": "Проверяйте или повторяйте отдельные этапы отчёта, аудио и доставки, не собирая ленты заново."
+  },
+  "runs_detail_briefingPipelineTitle": {
+    "message": "Этапы подготовки сводки"
+  },
+  "runs_detail_retryStageAction": {
+    "message": "Повторить: {{stage}}"
+  },
+  "runs_detail_stageRetryError": {
+    "message": "Не удалось повторить этап подготовки сводки"
+  },
+  "runs_detail_stageRetrySkipped": {
+    "message": "Повтор этапа не запущен."
+  },
+  "runs_detail_stageRetryStarted": {
+    "message": "Повтор запущен: {{stage}}."
+  },
+  "runs_detail_stages_composeAudioScript": {
+    "message": "Составление аудиосценария"
+  },
+  "runs_detail_stages_deliverChatbook": {
+    "message": "Доставка в Chatbook"
+  },
+  "runs_detail_stages_deliverEmail": {
+    "message": "Доставка по почте"
+  },
+  "runs_detail_stages_generateAudio": {
+    "message": "Создание аудио"
+  },
+  "runs_detail_stages_persistAudio": {
+    "message": "Сохранение аудио"
+  },
+  "runs_detail_stages_persistAudioScript": {
+    "message": "Сохранение аудиосценария"
+  },
+  "runs_detail_stages_persistText": {
+    "message": "Сохранение отчёта"
+  },
+  "runs_detail_stages_renderText": {
+    "message": "Создание отчёта"
   },
   "runs_exportCsv": {
     "message": "Экспорт в CSV"
@@ -7081,6 +7624,15 @@
   },
   "schedule_weekdayA11y": {
     "message": "День недели"
+  },
+  "schedule_intervalUnitOption_hours": {
+    "message": "часы"
+  },
+  "schedule_intervalUnitOption_minutes": {
+    "message": "минуты"
+  },
+  "schedule_unappliedWarning": {
+    "message": "Изменения cron не применены. Нажмите «Применить», чтобы обновить расписание."
   },
   "setupRequired": {
     "message": "Для работы списков наблюдения нужен подключённый сервер tldw: он отслеживает ленты, выполняет задания по расписанию и сохраняет результаты."
@@ -7214,6 +7766,12 @@
   "sources_form_validationDiagnostics": {
     "message": "Диагностика проверки"
   },
+  "sources_form_autoDetectedRss": {
+    "message": "По URL автоматически определена лента RSS/Atom."
+  },
+  "sources_form_autoDetectedSite": {
+    "message": "По URL автоматически определён сайт."
+  },
   "sources_importTooltip": {
     "message": "Импорт лент из файла OPML (стандартный формат экспорта RSS-читалок)"
   },
@@ -7343,6 +7901,270 @@
   "templates_visual_tab": {
     "message": "Визуальный"
   },
+  "templates_visual_generateFailed": {
+    "message": "Не удалось создать раздел"
+  },
+  "templates_visual_title": {
+    "message": "Визуальный редактор блоков"
+  },
+  "templates_visual_addBlock": {
+    "message": "Добавить: {{label}}"
+  },
+  "templates_visual_addRawCode": {
+    "message": "Добавить произвольный код"
+  },
+  "templates_visual_sectionGeneration": {
+    "message": "Черновик раздела по данным запуска (результат всегда одинаков)"
+  },
+  "templates_visual_selectRunPlaceholder": {
+    "message": "Выберите запуск для создания раздела"
+  },
+  "templates_visual_emptyTitle": {
+    "message": "Визуальных блоков пока нет"
+  },
+  "templates_visual_emptyDescription": {
+    "message": "Добавьте блоки выше, чтобы начать собирать этот шаблон."
+  },
+  "templates_visual_generateSection": {
+    "message": "Создать раздел"
+  },
+  "templates_visual_disabled": {
+    "message": "Отключено"
+  },
+  "templates_visual_toggleBlock": {
+    "message": "Включить блок «{{label}}»"
+  },
+  "templates_visual_moveUp": {
+    "message": "Переместить «{{label}}» вверх"
+  },
+  "templates_visual_moveDown": {
+    "message": "Переместить «{{label}}» вниз"
+  },
+  "templates_visual_removeBlockAria": {
+    "message": "Удалить блок «{{label}}»"
+  },
+  "templates_visual_promptPlaceholder": {
+    "message": "Запрос для этого раздела"
+  },
+  "templates_visual_stylePlaceholder": {
+    "message": "Указание по стилю"
+  },
+  "templates_visual_length_short": {
+    "message": "Короткий"
+  },
+  "templates_visual_length_medium": {
+    "message": "Средний"
+  },
+  "templates_visual_length_long": {
+    "message": "Длинный"
+  },
+  "templates_visual_sourcePlaceholder": {
+    "message": "Содержимое блока или код Jinja"
+  },
+  "templates_visual_generateDisabledHint": {
+    "message": "Выберите выше завершённый запуск, чтобы создать этот раздел с помощью ИИ."
+  },
+  "templates_visual_blocks_CtaFooterBlock": {
+    "message": "Завершающий призыв к действию"
+  },
+  "templates_visual_blocks_FinalFlowCheckBlock": {
+    "message": "Итоговая проверка связности"
+  },
+  "templates_visual_blocks_GroupSectionBlock": {
+    "message": "Раздел группы"
+  },
+  "templates_visual_blocks_HeaderBlock": {
+    "message": "Шапка"
+  },
+  "templates_visual_blocks_IntroSummaryBlock": {
+    "message": "Вводное резюме"
+  },
+  "templates_visual_blocks_ItemLoopBlock": {
+    "message": "Цикл по материалам"
+  },
+  "templates_visual_blocks_RawCodeBlock": {
+    "message": "Произвольный код"
+  },
+  "templates_visual_lengthAria": {
+    "message": "{{label}}: длина"
+  },
+  "templates_visual_promptAria": {
+    "message": "{{label}}: запрос"
+  },
+  "templates_visual_sourceAria": {
+    "message": "{{label}}: содержимое или код"
+  },
+  "templates_visual_styleAria": {
+    "message": "{{label}}: указание по стилю"
+  },
+  "templates_flowCheck_title": {
+    "message": "Итоговая проверка связности"
+  },
+  "templates_flowCheck_suggestOnly": {
+    "message": "Только предлагать"
+  },
+  "templates_flowCheck_autoApply": {
+    "message": "Применять автоматически"
+  },
+  "templates_flowCheck_issuesTitle": {
+    "message": "Проблемы связности"
+  },
+  "templates_flowCheck_diffAria": {
+    "message": "Различия после проверки связности шаблона"
+  },
+  "templates_flowCheck_noDiffTitle": {
+    "message": "Различий для сравнения пока нет"
+  },
+  "templates_flowCheck_noDiffDescription": {
+    "message": "Запустите проверку связности, чтобы получить предложения."
+  },
+  "templates_flowCheck_accept": {
+    "message": "Принять"
+  },
+  "templates_flowCheck_reject": {
+    "message": "Отклонить"
+  },
+  "templates_flowCheck_revert": {
+    "message": "Вернуть исходный вариант"
+  },
+  "templates_flowCheck_sampleEmptySections": {
+    "message": "Добавьте хотя бы один раздел, чтобы запустить проверку связности на примерах данных."
+  },
+  "templates_flowCheck_run": {
+    "message": "Запустить проверку связности"
+  },
+  "templates_flowCheck_selectCompletedRunTooltip": {
+    "message": "Выберите завершённый запуск, чтобы проверить структуру"
+  },
+  "templates_hideReferencePanel": {
+    "message": "Скрыть переменные и фрагменты"
+  },
+  "templates_showReferencePanel": {
+    "message": "Показать переменные и фрагменты"
+  },
+  "templates_formatLockedHint": {
+    "message": "После создания формат изменить нельзя, чтобы ключи шаблонов оставались согласованными."
+  },
+  "templates_snippets_searchPlaceholder": {
+    "message": "Поиск фрагментов…"
+  },
+  "templates_snippets_empty": {
+    "message": "Подходящих фрагментов не найдено."
+  },
+  "templates_snippets_categories_basic": {
+    "message": "Основные"
+  },
+  "templates_snippets_categories_conditional": {
+    "message": "Условия"
+  },
+  "templates_snippets_categories_groups": {
+    "message": "Группы"
+  },
+  "templates_snippets_categories_summary": {
+    "message": "Резюме"
+  },
+  "templates_insert": {
+    "message": "Вставить"
+  },
+  "templates_variables_searchPlaceholder": {
+    "message": "Поиск переменных…"
+  },
+  "templates_variables_empty": {
+    "message": "Подходящих переменных не найдено."
+  },
+  "templates_variables_categories_conditional": {
+    "message": "Условия / Резюме"
+  },
+  "templates_variables_categories_groups": {
+    "message": "Группы"
+  },
+  "templates_variables_categories_item": {
+    "message": "Материал (внутри цикла)"
+  },
+  "templates_variables_categories_job": {
+    "message": "Монитор"
+  },
+  "templates_variables_categories_run": {
+    "message": "Запуск"
+  },
+  "templates_variables_categories_top_level": {
+    "message": "Верхний уровень"
+  },
+  "templates_assignedSuccess": {
+    "message": "Шаблон «{{template}}» назначен монитору «{{monitor}}»."
+  },
+  "templates_assignError": {
+    "message": "Не удалось назначить шаблон монитору."
+  },
+  "templates_unused": {
+    "message": "Не используется"
+  },
+  "templates_usedByMore": {
+    "message": "ещё +{{count}}"
+  },
+  "templates_assignToMonitor": {
+    "message": "Назначить монитору"
+  },
+  "templates_assignModalTitle": {
+    "message": "Назначить шаблон монитору"
+  },
+  "templates_assignAction": {
+    "message": "Назначить"
+  },
+  "templates_assignModalDescription": {
+    "message": "Выберите монитор, который будет использовать шаблон «{{name}}» для текстовых сводок."
+  },
+  "templates_assignMonitorPlaceholder": {
+    "message": "Выберите монитор"
+  },
+  "templates_context": {
+    "message": "шаблон"
+  },
+  "templates_readOnlyCannotDelete": {
+    "message": "Опубликованные шаблоны по умолчанию доступны только для чтения"
+  },
+  "templates_readOnlyDefaultBadge": {
+    "message": "Шаблон по умолчанию, только чтение — сохраните как копию"
+  },
+  "templates_readOnlyDefaultDescription": {
+    "message": "Опубликованные шаблоны по умолчанию нельзя перезаписать. Сохраните копию, чтобы изменить этот шаблон."
+  },
+  "templates_readOnlySaveError": {
+    "message": "Опубликованные шаблоны по умолчанию доступны только для чтения. Нажмите «Сохранить как копию», чтобы сохранить изменения под новым названием."
+  },
+  "templates_saveAsCopy": {
+    "message": "Сохранить как копию"
+  },
+  "templates_saveAsCopyNotice": {
+    "message": "Будет сохранена новая редактируемая копия ({{name}}). Перед сохранением название можно изменить."
+  },
+  "templates_saveCopyAction": {
+    "message": "Сохранить копию"
+  },
+  "templates_validationContext": {
+    "message": "синтаксис шаблона"
+  },
+  "templates_validationUnavailable": {
+    "message": "Не удалось связаться с сервером для проверки синтаксиса шаблона."
+  },
+  "templates_validationUnavailableWarning": {
+    "message": "Проверка синтаксиса на сервере недоступна; сохранение продолжается."
+  },
+  "templates_validationWarningTitle": {
+    "message": "Проверка синтаксиса недоступна"
+  },
+  "templates_viewOrCopy": {
+    "message": "Просмотреть / Сохранить как копию"
+  },
+  "templates_sharedWithCollectionsNotice": {
+    "message": "Шаблоны используются совместно: и в списках наблюдения, и в «Коллекциях»."
+  },
+  "templates_assignCurrentTemplate": {
+    "message": "Сейчас используется: {{current}}. После назначения формат монитора изменится на {{format}}, а закрепление версии, если оно есть, будет снято."
+  },
+  "templates_assignNoCurrentTemplate": {
+    "message": "Сейчас используется шаблон сводки по умолчанию. После назначения будет установлен формат {{format}}."
+  },
   "jobs_outputLinkage_audioRequested": {
     "message": "Аудио {{format}} на {{minutes}} мин"
   },
@@ -7354,6 +8176,9 @@
   },
   "runs_exported": {
     "message": "Активность экспортирована в CSV"
+  },
+  "runs_cancelConfirm": {
+    "message": "Отменить этот запуск?"
   },
   "sources_emptyTableDescription": {
     "message": "Лент пока нет. Добавьте ленту или импортируйте OPML, чтобы начать"
@@ -7409,6 +8234,42 @@
   "sources_checkNowSelectedTooltip_other": {
     "message": "Проверить сейчас {{count}} выбранной ленты"
   },
+  "sources_addFeed": {
+    "message": "Добавить ленту"
+  },
+  "sources_feedTools": {
+    "message": "Действия с лентами"
+  },
+  "sources_importFailedTableAria": {
+    "message": "Таблица лент OPML, которые не удалось импортировать"
+  },
+  "sources_importPreviewTableAria": {
+    "message": "Таблица лент для предварительной проверки OPML"
+  },
+  "sources_importPreviewTruncated": {
+    "message": "В предпросмотре показано лент: {{shown}} из {{total}}. Импортированы будут все готовые ленты ({{ready}})."
+  },
+  "sources_detachedTitle": {
+    "message": "Лента «{{name}}» убрана из этого списка наблюдения"
+  },
+  "sources_detachedDescription": {
+    "message": "Лента останется активной в других списках наблюдения. Кнопка «Отменить» вернёт её сюда."
+  },
+  "sources_detachError": {
+    "message": "Не удалось убрать ленту из этого списка наблюдения"
+  },
+  "sources_deleteOrDetachTitle": {
+    "message": "Убрать или удалить общую ленту?"
+  },
+  "sources_sharedAcrossWatchlistsNotice": {
+    "message": "Эта лента входит в несколько списков наблюдения ({{count}}). Её можно убрать только из этого списка или удалить везде."
+  },
+  "sources_detachFromWatchlist": {
+    "message": "Убрать из этого списка наблюдения"
+  },
+  "sources_deleteEverywhere": {
+    "message": "Удалить везде"
+  },
   "sources_seen_resetSuccess_one": {
     "message": "Очищен {{count}} полученный элемент"
   },
@@ -7421,6 +8282,15 @@
   "sources_seen_resetSuccess_other": {
     "message": "Очищено {{count}} полученного элемента"
   },
+  "sources_seen_pausedBackoff": {
+    "message": "Приостановлено из-за ошибок"
+  },
+  "sources_seen_errorBackoff": {
+    "message": "Пауза перед повтором (ошибок: {{n}})"
+  },
+  "sources_seen_deferredBackoff": {
+    "message": "Отложено"
+  },
   "catalog_pageOf": {
     "message": "Страница {{page}} из {{pages}}"
   },
@@ -7430,8 +8300,17 @@
   "catalog_rulePages": {
     "message": "Страницы правил"
   },
+  "starterLists_emptyCardDescription": {
+    "message": "Начните сразу с готовых наборов лент: ИИ, кибербезопасность, наука и новости."
+  },
   "jobs_preview_loadError": {
     "message": "Не удалось загрузить предпросмотр монитора."
+  },
+  "jobs_preview_tableAria": {
+    "message": "Таблица материалов в предпросмотре монитора"
+  },
+  "jobs_preview_showingSample": {
+    "message": "В предпросмотре показано материалов: {{shown}} из {{total}}."
   },
   "setupWizard_startModes_custom": {
     "message": "Настраиваемый список наблюдения"
@@ -7502,6 +8381,48 @@
   "overview_dismissReceipt": {
     "message": "Закрыть"
   },
+  "overview_operation_repeatStage": {
+    "message": "Запросить этот этап ещё раз?"
+  },
+  "overview_operation_checkStage": {
+    "message": "Прежде чем повторять этот этап, проверьте запуск #{{id}} в разделе «Активность»."
+  },
+  "overview_operation_retryAgain": {
+    "message": "Запросить ещё раз"
+  },
+  "overview_operation_repeatRun": {
+    "message": "Начать ещё один запуск?"
+  },
+  "overview_operation_repeatWarning": {
+    "message": "Предыдущий запрос, возможно, уже выполнен. Ещё один запуск может привести к дублированию отчётов или доставок."
+  },
+  "overview_operation_runAgain": {
+    "message": "Запустить ещё раз"
+  },
+  "overview_operation_unknown": {
+    "message": "Запрос на запуск не подтверждён. Прежде чем повторять попытку, проверьте раздел «Активность»."
+  },
+  "overview_operation_regenerate": {
+    "message": "Запрошено повторное создание аудио · Запуск #{{id}}"
+  },
+  "overview_operation_retry": {
+    "message": "Запрошен повтор · {{stage}} · Запуск #{{id}}"
+  },
+  "overview_operation_run": {
+    "message": "Запуск #{{id}} · {{status}}"
+  },
+  "overview_operation_accepted": {
+    "message": "Принят"
+  },
+  "overview_noMonitorBanner_cta": {
+    "message": "Создать ежедневный монитор для этих лент"
+  },
+  "overview_noMonitorBanner_description": {
+    "message": "Задайте ежедневное расписание и формат отчёта за один шаг с подсказками."
+  },
+  "overview_noMonitorBanner_title": {
+    "message": "Готовых лент: {{count}} — создайте монитор, чтобы начать собирать обновления"
+  },
   "alerts_trial_action": {
     "message": "Проверить на недавних записях"
   },
@@ -7565,11 +8486,50 @@
   "jobs_form_templateResolution": {
     "message": "Отчёты по расписанию загружают шаблон по имени. Его изменения повлияют на будущие отчёты, даже если ранее была сохранена версия."
   },
+  "jobs_form_retentionDefaultUnit": {
+    "message": "Единица обычного срока хранения"
+  },
+  "jobs_form_retentionTemporaryUnit": {
+    "message": "Единица срока хранения временных отчётов"
+  },
+  "jobs_form_basicFiltersTitle": {
+    "message": "Необязательные фильтры содержимого"
+  },
+  "jobs_form_basicFiltersHint": {
+    "message": "Включайте, исключайте или отмечайте подходящие материалы, не выходя из простого режима."
+  },
+  "jobs_form_basicFiltersHide": {
+    "message": "Скрыть фильтры"
+  },
+  "jobs_form_basicFiltersShow": {
+    "message": "Настроить фильтры"
+  },
   "jobs_scope_incomplete": {
     "message": "Некоторые ленты не загрузились. Список может быть неполным."
   },
+  "jobs_scope_showingGroupsOfTotal": {
+    "message": "Показано групп: {{shown}} из {{total}}."
+  },
+  "jobs_scope_showingTagsOfTotal": {
+    "message": "Показано тегов: {{shown}} из {{total}}."
+  },
+  "jobs_scope_unionHelp": {
+    "message": "Выбранные ленты, группы и теги объединяются (логическое ИЛИ): лента включается, если подходит хотя бы под один выбранный вариант."
+  },
+  "jobs_scope_resolvedFeedCount": {
+    "message": "Найдено уникальных лент: {{count}}"
+  },
+  "jobs_scope_pausedSelectionWarning": {
+    "message": "Приостановлено подходящих лент: {{count}}. Приостановленные ленты пропускаются, пока их не возобновят."
+  },
   "jobs_cloneReview": {
     "message": "Создана приостановленная копия с прежней областью действия, фильтрами, расписанием и параметрами вывода. Адресаты удалены, доставка по почте и в Chatbook отключена. Проверьте настройки перед включением."
+  },
+  "jobs_scopeCatalogTruncated": {
+    "message": "Показано названий лент: {{shown}} из {{total}}."
+  },
+  "jobs_groupCatalogTruncated": {
+    "message": "Показано названий групп: {{shown}} из {{total}}."
   },
   "filters_conditionalSummary": {
     "message": "К сбору — {{ingestable}}, отфильтровано — {{filtered}}, зависит от унаследованной политики включения — {{count}}."
@@ -7634,6 +8594,9 @@
   "reports_builder_excludedCount": {
     "message": "Обновлений вне очереди — {{count}}"
   },
+  "reports_builder_showingRunsOfTotal": {
+    "message": "Показано последних запусков: {{shown}} из {{total}}."
+  },
   "reports_only": {
     "message": "Сохранить только в отчётах. Почта, Chatbook и аудио отключены."
   },
@@ -7694,6 +8657,87 @@
   "outputs_latest": {
     "message": "последняя/по умолчанию"
   },
+  "outputs_untitledReplacement": {
+    "message": "Отчёт без названия"
+  },
+  "outputs_replacementHelp": {
+    "message": "Исходные данные отчёта «{{title}}» недоступны. Выберите обновления для нового отчёта."
+  },
+  "outputs_cancelReplacement": {
+    "message": "Отменить замену"
+  },
+  "outputs_createReplacement": {
+    "message": "Создать новый отчёт по выбранным ({{count}})"
+  },
+  "outputs_audioSkipBack": {
+    "message": "Назад на 15 секунд"
+  },
+  "outputs_audioSkipForward": {
+    "message": "Вперёд на 15 секунд"
+  },
+  "outputs_audioSpeedAria": {
+    "message": "Скорость воспроизведения"
+  },
+  "outputs_audioSpeedLabel": {
+    "message": "Скорость"
+  },
+  "outputs_inlineAudioError": {
+    "message": "Не удалось воспроизвести аудио здесь. Подробности смотрите в предпросмотре."
+  },
+  "outputs_searchAria": {
+    "message": "Поиск отчётов"
+  },
+  "outputs_searchPlaceholder": {
+    "message": "Поиск отчётов..."
+  },
+  "outputs_stageRecoveryAvailable": {
+    "message": "Доступно восстановление этапов"
+  },
+  "outputs_tabs_aria": {
+    "message": "Разделы отчёта"
+  },
+  "outputs_tabs_audio": {
+    "message": "Аудио"
+  },
+  "outputs_tabs_deliveryStages": {
+    "message": "Доставка и этапы"
+  },
+  "outputs_tabs_evidence": {
+    "message": "Подтверждения"
+  },
+  "outputs_tabs_report": {
+    "message": "Отчёт"
+  },
+  "outputs_typeFilter_all": {
+    "message": "Все"
+  },
+  "outputs_typeFilter_audio": {
+    "message": "Аудио"
+  },
+  "outputs_typeFilter_written": {
+    "message": "Текстовые"
+  },
+  "outputs_typeFilterAria": {
+    "message": "Фильтр по типу отчёта"
+  },
+  "outputs_deletedTitle": {
+    "message": "Удалено: {{title}}"
+  },
+  "outputs_deletedUndoDescription": {
+    "message": "Кнопка «Отменить» вернёт этот отчёт в раздел «Отчёты»."
+  },
+  "outputs_deleteError": {
+    "message": "Не удалось удалить отчёт"
+  },
+  "outputs_deleteConfirmTitle": {
+    "message": "Удалить отчёт?"
+  },
+  "outputs_deleteConfirmDescription": {
+    "message": "Отчёт «{{title}}» будет удалён из раздела «Отчёты». Удаление можно отменить сразу после него."
+  },
+  "outputs_delete": {
+    "message": "Удалить"
+  },
   "setup_scheduledSuccess": {
     "message": "Сводка запланирована. Ленты, фильтры и доставку можно изменить в разделе «Мониторы»."
   },
@@ -7702,6 +8746,45 @@
   },
   "items_descriptionRows": {
     "message": "Строки описания"
+  },
+  "items_openNotes": {
+    "message": "Открыть «Заметки»"
+  },
+  "items_openReadingList": {
+    "message": "Открыть «Список чтения»"
+  },
+  "items_queueForReport": {
+    "message": "В очередь отчёта"
+  },
+  "items_queueForReportHint": {
+    "message": "В очередь отчёта (s)"
+  },
+  "items_removeFromReportQueueHint": {
+    "message": "Удалить из очереди отчёта (s)"
+  },
+  "items_saveToNotes": {
+    "message": "Сохранить в «Заметки»"
+  },
+  "items_saveToNotesError": {
+    "message": "Не удалось сохранить в «Заметки»."
+  },
+  "items_saveToNotesHint": {
+    "message": "Сохранить статью в «Заметки»"
+  },
+  "items_savedToNotes": {
+    "message": "Сохранено в «Заметках»."
+  },
+  "items_savedToNotesButton": {
+    "message": "Сохранено в «Заметках»"
+  },
+  "items_showHidden": {
+    "message": "Показать скрытые"
+  },
+  "items_showHiddenTooltip": {
+    "message": "Показать также отфильтрованные материалы и дубликаты, которых нет в обычном списке"
+  },
+  "items_articleImageAlt": {
+    "message": "Изображение к статье"
   },
   "alerts_ruleSaved": {
     "message": "Правило сохранено · {{name}}"
@@ -7838,6 +8921,9 @@
   "draft_briefingFields": {
     "message": "Сохраните выбор существующих лент, расписание и настройки текста. После восстановления проверьте ленты. Адреса, параметры доставки, голоса, поставщики и результаты тестов не сохраняются. Перед созданием нового черновика проверьте уже протестированные в разделе «Мониторы»."
   },
+  "allWatchlists_noResults": {
+    "message": "Подходящих списков наблюдения нет"
+  },
   "reports_combined_one": {
     "message": "Запусков — {{count}} ({{runs}}). Отчёт сохраняется в запуске №{{primary}}. В него войдут только отмеченные статьи."
   },
@@ -7850,11 +8936,86 @@
   "alerts_caseHint": {
     "message": "По умолчанию регистр игнорируется."
   },
+  "alerts_showAllAlerts": {
+    "message": "Показать все оповещения"
+  },
+  "alerts_noRecordedAlerts": {
+    "message": "Для этого списка наблюдения оповещений пока нет."
+  },
+  "alerts_finishDraft": {
+    "message": "Прежде чем создавать правило из обновления, завершите или отмените настройку текущего правила."
+  },
+  "alerts_historyUnavailable": {
+    "message": "История проверок недоступна. Посмотрите последние запуски лент в разделе «Активность» или проверьте свои правила и фильтры."
+  },
+  "alerts_allWatchlistsInboxTitle": {
+    "message": "Входящие оповещения всех списков наблюдения"
+  },
+  "alerts_editRuleTitle": {
+    "message": "Изменить правило оповещения"
+  },
+  "alerts_exactHintWord": {
+    "message": "Слово целиком / точное совпадение (без учёта регистра)"
+  },
+  "alerts_inboxZeroCalm": {
+    "message": "Всё спокойно: правила автоматически проверяют новые обновления при каждом запуске мониторов."
+  },
+  "alerts_invalidExpiryLocal": {
+    "message": "Укажите будущие дату и время (местные) или очистите дату окончания."
+  },
+  "alerts_matchHelpHonest": {
+    "message": "Поиск ведётся в заголовке, кратком описании, тексте, URL и тегах материала. «Ключевое слово» и «Фраза» ищут текст (в режиме «Точное совпадение» — слово целиком), для CVE и IOC учитываются границы значений, а «Регулярное выражение» не учитывает регистр."
+  },
   "reports_fixedCount_one": {
     "message": "Выбрано {{count}} обновление"
   },
   "filters_policyUnknown": {
-    "message": "Depends on inherited policy"
+    "message": "Зависит от унаследованной политики"
+  },
+  "filters_includeGatingLabel": {
+    "message": "Отбор по правилам включения"
+  },
+  "filters_includeGatingOn": {
+    "message": "Требовать совпадения (задано в мониторе)"
+  },
+  "filters_includeGatingOff": {
+    "message": "Необязательно (задано в мониторе)"
+  },
+  "filters_includeGatingInheritOn": {
+    "message": "Наследовать (сейчас: вкл.)"
+  },
+  "filters_includeGatingInheritOff": {
+    "message": "Наследовать (сейчас: выкл.)"
+  },
+  "filters_includeGatingInherit": {
+    "message": "Наследовать значение по умолчанию"
+  },
+  "filters_includeGatingOptionOn": {
+    "message": "Требовать совпадения"
+  },
+  "filters_includeGatingOptionOff": {
+    "message": "Необязательно"
+  },
+  "filters_sampleTitlePlaceholder": {
+    "message": "Пример заголовка статьи..."
+  },
+  "filters_sampleTitleAria": {
+    "message": "Проверить фильтры на примере заголовка"
+  },
+  "filters_sampleSummaryPlaceholder": {
+    "message": "Пример анонса или текста (необязательно)..."
+  },
+  "filters_sampleSummaryAria": {
+    "message": "Проверить фильтры на примере текста"
+  },
+  "filters_sampleAuthorPlaceholder": {
+    "message": "Пример автора (необязательно)..."
+  },
+  "filters_sampleAuthorAria": {
+    "message": "Проверить фильтры на примере автора"
+  },
+  "filters_sampleDateAria": {
+    "message": "Проверить фильтры на примере даты публикации"
   },
   "overview_latest_actions_runDeliverHint": {
     "message": "Запускает этот монитор сейчас и отправляет настроенные доставки."
@@ -7875,307 +9036,319 @@
     "message": "Включите доставку по электронной почте или Chatbook на шаге 4, чтобы отправить тестовую доставку."
   },
   "jobs_runNowAria": {
-    "message": "Run {{name}} now"
+    "message": "Запустить сейчас: {{name}}"
   },
   "jobs_runNowDisabledAria": {
-    "message": "Activate {{name}} to run it manually"
+    "message": "Активируйте «{{name}}», чтобы запустить вручную"
   },
   "jobs_previewMonitorAria": {
-    "message": "Preview {{name}}"
+    "message": "Предпросмотр: {{name}}"
   },
   "runs_viewDetailsAria": {
-    "message": "View details for run #{{id}}"
+    "message": "Подробности запуска #{{id}}"
   },
   "runs_openReportsAria": {
-    "message": "Open reports for run #{{id}}"
+    "message": "Открыть отчёты запуска #{{id}}"
   },
   "runs_cancellingAria": {
-    "message": "Cancelling run #{{id}}"
+    "message": "Отмена запуска #{{id}}"
   },
   "runs_cancelFailedRetryAria": {
-    "message": "Cancel failed for run #{{id}}. Retry."
+    "message": "Не удалось отменить запуск #{{id}}. Повторите."
   },
   "runs_cancelRunAria": {
-    "message": "Cancel run #{{id}}"
+    "message": "Отменить запуск #{{id}}"
   },
   "outputs_previewAria": {
-    "message": "Preview {{title}}"
+    "message": "Предпросмотр: {{title}}"
   },
   "outputs_regenerateAria": {
-    "message": "Regenerate {{title}}"
+    "message": "Создать заново: {{title}}"
   },
   "templates_assignToMonitorAria": {
-    "message": "Assign {{name}} to monitor"
+    "message": "Назначить шаблон «{{name}}» монитору"
   },
   "templates_viewOrCopyAria": {
-    "message": "View or copy {{name}}"
+    "message": "Просмотреть или скопировать «{{name}}»"
   },
   "templates_editAria": {
-    "message": "Edit {{name}}"
+    "message": "Изменить «{{name}}»"
   },
   "templates_deleteAria": {
-    "message": "Delete {{name}}"
+    "message": "Удалить «{{name}}»"
   },
   "runs_cancelRunConfirm": {
-    "message": "Stop this active run now?"
+    "message": "Остановить этот активный запуск сейчас?"
   },
   "header_moreActionsAria": {
-    "message": "Watchlist actions"
+    "message": "Действия со списком наблюдения"
   },
   "jobs_allScheduledTasks": {
-    "message": "All scheduled tasks"
+    "message": "Все задания по расписанию"
   },
   "jobs_viewActivity": {
-    "message": "View Activity"
+    "message": "Открыть «Активность»"
   },
   "jobs_scope_inactiveFeedsHint": {
-    "message": "Inactive or paused feeds are disabled. Enable them in Feeds to include them here."
+    "message": "Неактивные и приостановленные ленты нельзя выбрать. Включите их в разделе «Ленты», чтобы добавить сюда."
   },
   "jobs_form_topicSubscriptionError": {
-    "message": "Failed to update tracked topic subscription"
+    "message": "Не удалось обновить подписку на отслеживаемую тему"
   },
   "reports_builder_open": {
-    "message": "Create report"
+    "message": "Создать отчёт"
   },
   "jobs_searchPlaceholder": {
-    "message": "Search monitors..."
+    "message": "Поиск мониторов..."
   },
   "jobs_searchAria": {
-    "message": "Search monitors"
+    "message": "Поиск мониторов"
   },
   "jobs_statusFilterAria": {
-    "message": "Filter monitors by status"
+    "message": "Фильтр мониторов по статусу"
   },
   "jobs_statusFilterAll": {
-    "message": "All statuses"
+    "message": "Все статусы"
   },
   "jobs_statusActive": {
-    "message": "Active"
+    "message": "Активен"
   },
   "jobs_statusInactive": {
-    "message": "Inactive"
+    "message": "Неактивен"
   },
   "jobs_clearFilters": {
-    "message": "Clear filters"
+    "message": "Сбросить фильтры"
   },
   "jobs_emptyNoFeeds": {
-    "message": "Add feeds to this Watchlist first, then create a monitor to check them on a schedule."
+    "message": "Сначала добавьте ленты в этот список наблюдения, затем создайте монитор, чтобы проверять их по расписанию."
   },
   "jobs_emptyFiltered": {
-    "message": "No monitors match your current filter."
+    "message": "Нет мониторов, соответствующих текущему фильтру."
   },
   "jobs_empty": {
-    "message": "No monitors yet. Create one to check feeds on a schedule."
+    "message": "Мониторов пока нет. Создайте монитор, чтобы проверять ленты по расписанию."
   },
   "jobs_emptyGoToFeeds": {
-    "message": "Add feeds"
+    "message": "Добавить ленты"
   },
   "jobs_form_savedPresetsCount": {
-    "message": "{{count}} saved"
+    "message": "Сохранено: {{count}}"
   },
   "jobs_form_savedPresetsOptional": {
-    "message": "Optional"
+    "message": "Необязательно"
   },
   "runs_empty": {
-    "message": "No monitor activity yet. Run a monitor to see results here."
+    "message": "Активности мониторов пока нет. Запустите монитор, чтобы увидеть здесь результаты."
   },
   "runs_emptyFiltered": {
-    "message": "No activity runs match your current filters."
+    "message": "Нет запусков, соответствующих текущим фильтрам."
   },
   "runs_statusFailedPartial": {
-    "message": "Failed & partial"
+    "message": "Неудачные и частичные"
   },
   "runs_monitorFallback": {
-    "message": "Monitor #{{id}}"
+    "message": "Монитор #{{id}}"
   },
   "runs_attention_partial": {
-    "message": "{{count}} partly completed."
+    "message": "Завершено частично: {{count}}."
   },
   "runs_attention_viewNewestProblemRun": {
-    "message": "View newest problem run"
+    "message": "Открыть последний проблемный запуск"
   },
   "runs_hideAdvancedColumns": {
-    "message": "Hide advanced columns"
+    "message": "Скрыть дополнительные столбцы"
   },
   "runs_showAdvancedColumns": {
-    "message": "Show advanced columns"
+    "message": "Показать дополнительные столбцы"
   },
   "runs_detail_audioStatusContext": {
-    "message": "audio status"
+    "message": "статус аудио"
   },
   "runs_detail_filterLogsPlaceholder": {
-    "message": "Filter logs..."
+    "message": "Фильтр журнала..."
   },
   "runs_detail_filterLogsAria": {
-    "message": "Filter logs"
+    "message": "Фильтр журнала"
   },
   "runs_detail_logMatchCount": {
-    "message": "{{matched}} / {{total}} lines"
+    "message": "Строк: {{matched}} / {{total}}"
   },
   "runs_detail_copyLogs": {
-    "message": "Copy logs"
+    "message": "Копировать журнал"
   },
   "runs_detail_noMatchingLogLines": {
-    "message": "No matching log lines."
+    "message": "В журнале нет подходящих строк."
   },
   "outputs_previewContext": {
-    "message": "report preview"
+    "message": "предпросмотр отчёта"
   },
   "outputs_previewError": {
-    "message": "Failed to load report content"
+    "message": "Не удалось загрузить содержимое отчёта"
   },
   "outputs_emptyFiltered": {
-    "message": "No reports match your current filters."
+    "message": "Нет отчётов, соответствующих текущим фильтрам."
   },
   "outputs_empty": {
-    "message": "No reports yet. Run a monitor or build a report from your Updates."
+    "message": "Отчётов пока нет. Запустите монитор или создайте отчёт из своих обновлений."
   },
   "templates_preview_context": {
-    "message": "template preview"
+    "message": "предпросмотр шаблона"
   },
   "templates_preview_error": {
-    "message": "Preview failed"
+    "message": "Не удалось построить предпросмотр"
   },
   "templates_preview_flowCheckContext": {
-    "message": "template flow check"
+    "message": "проверка связности шаблона"
   },
   "templates_preview_flowCheckError": {
-    "message": "Flow-check failed"
+    "message": "Не удалось проверить связность"
   },
   "items_moreViews": {
-    "message": "More views"
+    "message": "Другие виды"
   },
   "items_moreActions": {
-    "message": "More actions"
+    "message": "Другие действия"
   },
   "items_filtersAndDisplay": {
-    "message": "Filters"
+    "message": "Фильтры"
   },
   "items_markReadHint": {
-    "message": "Mark as read (m)"
+    "message": "Отметить как прочитанное (m)"
   },
   "items_markUnreadHint": {
-    "message": "Mark as unread (m)"
+    "message": "Отметить как непрочитанное (m)"
   },
   "items_openOriginalHint": {
-    "message": "Open original article (o)"
+    "message": "Открыть оригинал статьи (o)"
   },
   "alerts_filters_moreFilters": {
-    "message": "More filters"
+    "message": "Больше фильтров"
   },
   "alerts_topics_context": {
-    "message": "tracked topics"
+    "message": "отслеживаемые темы"
   },
   "overview_stats_allCaughtUp": {
-    "message": "All caught up"
+    "message": "Всё прочитано"
   },
   "overview_stats_noOpenAlerts": {
-    "message": "None open"
+    "message": "Нет открытых"
   },
   "healthBar_runsAttention": {
-    "message": "{{count}} need review"
+    "message": "Требуют проверки: {{count}}"
+  },
+  "healthBar_runsAttention_few": {
+    "message": "{{count}} требуют проверки"
+  },
+  "healthBar_runsAttention_many": {
+    "message": "{{count}} требуют проверки"
   },
   "healthBar_runsAttention_one": {
-    "message": "{{count}} needs review"
+    "message": "{{count}} требует проверки"
   },
   "healthBar_runsAttention_other": {
-    "message": "{{count}} need review"
+    "message": "{{count}} требуют проверки"
   },
   "healthBar_reportsCount": {
-    "message": "{{count}} saved"
+    "message": "Сохранено: {{count}}"
   },
   "forms_discardTitle": {
-    "message": "Discard unsaved changes?"
+    "message": "Отменить несохранённые изменения?"
   },
   "forms_discardBody": {
-    "message": "You have unsaved edits in this form. Closing now will discard them."
+    "message": "В этой форме есть несохранённые изменения. Если закрыть её сейчас, они будут потеряны."
   },
   "forms_discardAction": {
-    "message": "Discard changes"
+    "message": "Отменить изменения"
   },
   "forms_keepEditing": {
-    "message": "Keep editing"
+    "message": "Продолжить редактирование"
   },
   "sources_filterByStatus": {
-    "message": "Filter by status"
+    "message": "Фильтр по статусу"
   },
   "sources_allStatuses": {
-    "message": "All statuses"
+    "message": "Все статусы"
   },
   "sources_healthOptions_healthy": {
-    "message": "Healthy"
+    "message": "В порядке"
   },
   "sources_healthOptions_paused": {
-    "message": "Paused"
+    "message": "Приостановлено"
   },
   "sources_healthOptions_error": {
-    "message": "Error / Backoff"
+    "message": "Ошибка / пауза перед повтором"
   },
   "sources_healthOptions_inactive": {
-    "message": "Inactive"
+    "message": "Неактивно"
   },
   "sources_resumePausedCount": {
-    "message": "Resume paused ({{count}})"
+    "message": "Возобновить приостановленные ({{count}})"
   },
   "sources_resumedPausedSuccess": {
-    "message": "Resumed {{count}} paused feeds"
+    "message": "Возобновлено приостановленных лент: {{count}}"
+  },
+  "sources_resumedPausedSuccess_few": {
+    "message": "Возобновлены {{count}} приостановленные ленты"
+  },
+  "sources_resumedPausedSuccess_many": {
+    "message": "Возобновлено {{count}} приостановленных лент"
   },
   "sources_resumedPausedSuccess_one": {
-    "message": "Resumed {{count}} paused feed"
+    "message": "Возобновлена {{count}} приостановленная лента"
   },
   "sources_resumedPausedSuccess_other": {
-    "message": "Resumed {{count}} paused feeds"
+    "message": "Возобновлено {{count}} приостановленной ленты"
   },
   "sources_resumedPausedPartial": {
-    "message": "Resumed {{succeeded}} paused feeds, {{failed}} failed"
+    "message": "Возобновлено приостановленных лент: {{succeeded}}, не удалось: {{failed}}"
   },
   "sources_form_skipArticleFetch": {
-    "message": "Use feed summary only (skip full article fetch)"
+    "message": "Использовать только анонс из ленты (не загружать полный текст статьи)"
   },
   "sources_form_skipArticleFetchHelp": {
-    "message": "Keep RSS/Atom entry summaries without downloading each linked article page."
+    "message": "Сохранять анонсы записей RSS/Atom, не загружая страницу каждой статьи."
   },
   "sources_form_groupsHelp": {
-    "message": "Assign this feed to one or more groups."
+    "message": "Добавьте эту ленту в одну или несколько групп."
   },
   "sources_seen_context": {
-    "message": "seen stats"
+    "message": "статистика полученных элементов"
   },
   "sources_seen_loadError": {
-    "message": "Failed to load seen stats"
+    "message": "Не удалось загрузить статистику полученных элементов"
   },
   "containers_emptyPresets_newsTitle": {
-    "message": "Daily News Digest"
+    "message": "Ежедневный дайджест новостей"
   },
   "containers_emptyPresets_newsDescription": {
-    "message": "Track developing news with a scheduled written briefing and optional spoken audio."
+    "message": "Следите за развитием новостей с помощью текстовых сводок по расписанию и, при желании, озвученной версии."
   },
   "containers_emptyPresets_ctiTitle": {
-    "message": "CTI / Advisory Watch"
+    "message": "CTI / Отслеживание бюллетеней"
   },
   "containers_emptyPresets_ctiDescription": {
-    "message": "Monitor advisories, CVEs, and threat feeds with briefings and content alert rules."
+    "message": "Отслеживайте бюллетени, CVE и ленты об угрозах с помощью сводок и правил оповещений по содержимому."
   },
   "containers_emptyPresets_researchTitle": {
-    "message": "Research & Release Tracker"
+    "message": "Исследования и релизы"
   },
   "containers_emptyPresets_researchDescription": {
-    "message": "Follow releases, papers, or blogs and turn new updates into a clean written digest."
+    "message": "Следите за релизами, научными статьями или блогами и получайте новые обновления в виде аккуратного текстового дайджеста."
   },
   "containers_emptyPresets_opmlDescription": {
-    "message": "Create a Watchlist and jump straight into importing your existing RSS feed subscriptions."
+    "message": "Создайте список наблюдения и сразу перейдите к импорту своих подписок на RSS-ленты."
   },
   "help_startTour": {
-    "message": "Start guided tour"
+    "message": "Начать тур"
   },
   "keyboardShortcuts_readerTitle": {
-    "message": "Updates reader shortcuts"
+    "message": "Сочетания клавиш для просмотра обновлений"
   },
   "commandPalette_commands_switchWatchlist": {
-    "message": "Switch Watchlist: {{name}}"
+    "message": "Переключиться на список наблюдения: {{name}}"
   },
   "outputs_deleteAria": {
-    "message": "Delete {{title}}"
+    "message": "Удалить «{{title}}»"
   },
   "overview_latest_actions_generateNow": {
     "message": "Создать сводку сейчас"

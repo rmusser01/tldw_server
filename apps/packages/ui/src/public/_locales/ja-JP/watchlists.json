@@ -1217,6 +1217,9 @@
   "overview_allClear_manual": {
     "message": "問題は見つかりませんでした。実行予定のモニターはありません。"
   },
+  "overview_allClear_healthy": {
+    "message": "すべてのフィードとモニターは正常です。"
+  },
   "overview_stats_feedProblems": {
     "message": "問題あり {{count}} 件"
   },
@@ -1331,6 +1334,27 @@
   "alerts_filters_allFeeds": {
     "message": "すべてのフィード"
   },
+  "alerts_filters_searchRules": {
+    "message": "ルールを検索"
+  },
+  "alerts_filters_ruleSeverity": {
+    "message": "重要度でルールを絞り込む"
+  },
+  "alerts_filters_ruleKind": {
+    "message": "種類でルールを絞り込む"
+  },
+  "alerts_filters_allKinds": {
+    "message": "すべての種類"
+  },
+  "alerts_filters_ruleState": {
+    "message": "状態でルールを絞り込む"
+  },
+  "alerts_filters_allStates": {
+    "message": "すべての状態"
+  },
+  "alerts_filters_showingFeedsOfTotal": {
+    "message": "フィルターの一覧に、全 {{total}} 件中 {{shown}} 件のフィードを表示しています。"
+  },
   "alerts_emptyInboxNoRules": {
     "message": "更新がルールに一致すると、ここにアラートが表示されます。"
   },
@@ -1339,6 +1363,171 @@
   },
   "alerts_totalItems_other": {
     "message": "アラート {{total}} 件"
+  },
+  "alerts_ruleKinds_keyword": {
+    "message": "キーワード"
+  },
+  "alerts_ruleKinds_descriptor": {
+    "message": "記述子"
+  },
+  "alerts_ruleKinds_classification": {
+    "message": "分類"
+  },
+  "alerts_ruleKinds_entity": {
+    "message": "エンティティ"
+  },
+  "alerts_ruleKinds_regex": {
+    "message": "正規表現"
+  },
+  "alerts_ruleKinds_phrase": {
+    "message": "フレーズ"
+  },
+  "alerts_ruleGuidance_keywordPlaceholder": {
+    "message": "例: サプライチェーン侵害"
+  },
+  "alerts_ruleGuidance_keywordHelper": {
+    "message": "更新のタイトル、要約、本文に含まれる単語やフレーズに一致します。"
+  },
+  "alerts_ruleGuidance_descriptorPlaceholder": {
+    "message": "例: 実環境での悪用"
+  },
+  "alerts_ruleGuidance_descriptorHelper": {
+    "message": "記事から抽出した、脅威や出来事を表すフレーズに一致します。"
+  },
+  "alerts_ruleGuidance_classificationPlaceholder": {
+    "message": "例: ランサムウェア, ゼロデイ"
+  },
+  "alerts_ruleGuidance_classificationHelper": {
+    "message": "記事の分類やカテゴリのラベルに一致します。"
+  },
+  "alerts_ruleGuidance_entityPlaceholder": {
+    "message": "例: OpenSSL, APT29"
+  },
+  "alerts_ruleGuidance_entityHelper": {
+    "message": "組織、製品、攻撃者、人物の名前に一致します。"
+  },
+  "alerts_ruleGuidance_iocPlaceholder": {
+    "message": "例: 198.51.100.42 または evil.example"
+  },
+  "alerts_ruleGuidance_iocHelper": {
+    "message": "IP アドレス、ドメイン、ハッシュ、URL などの侵害指標（IOC）に一致します。"
+  },
+  "alerts_ruleGuidance_cvePlaceholder": {
+    "message": "例: CVE-2026-12345"
+  },
+  "alerts_ruleGuidance_cveHelper": {
+    "message": "CVE 脆弱性識別子に一致します（完全一致または前方一致）。"
+  },
+  "alerts_ruleGuidance_regexPlaceholder": {
+    "message": "例: CVE-202[56]-\\d{4,}"
+  },
+  "alerts_ruleGuidance_regexHelper": {
+    "message": "正規表現で照合します（一致モードは常に「正規表現」になります）。"
+  },
+  "alerts_ruleGuidance_phrasePlaceholder": {
+    "message": "例: サプライチェーン侵害"
+  },
+  "alerts_matchModes_contains": {
+    "message": "含む"
+  },
+  "alerts_matchModes_exact": {
+    "message": "完全一致"
+  },
+  "alerts_matchModes_regex": {
+    "message": "正規表現"
+  },
+  "alerts_severities_info": {
+    "message": "情報"
+  },
+  "alerts_severities_low": {
+    "message": "低"
+  },
+  "alerts_severities_medium": {
+    "message": "中"
+  },
+  "alerts_severities_high": {
+    "message": "高"
+  },
+  "alerts_severities_critical": {
+    "message": "重大"
+  },
+  "alerts_statuses_unread": {
+    "message": "未読"
+  },
+  "alerts_statuses_read": {
+    "message": "既読"
+  },
+  "alerts_statuses_dismissed": {
+    "message": "クローズ済み"
+  },
+  "alerts_statuses_all": {
+    "message": "すべて"
+  },
+  "alerts_bulkEnableSuccess": {
+    "message": "ルール {{count}} 件を有効にしました。"
+  },
+  "alerts_bulkDisableSuccess": {
+    "message": "ルール {{count}} 件を無効にしました。"
+  },
+  "alerts_bulkDismissSuccess": {
+    "message": "アラート {{count}} 件を閉じました。"
+  },
+  "alerts_bulkMarkReadSuccess": {
+    "message": "アラート {{count}} 件を既読にしました。"
+  },
+  "alerts_subViewAria": {
+    "message": "アラートの画面"
+  },
+  "alerts_subViews_inbox": {
+    "message": "アラートの受信トレイ"
+  },
+  "alerts_subViews_rules": {
+    "message": "アラートルール（{{count}}）"
+  },
+  "alerts_subViews_topics": {
+    "message": "追跡中のトピック"
+  },
+  "alerts_filteredByItem": {
+    "message": "項目 #{{id}} で絞り込み中"
+  },
+  "alerts_clearItemFilter": {
+    "message": "項目フィルターをクリア"
+  },
+  "alerts_filteredByRule": {
+    "message": "ルール #{{id}} で絞り込み中"
+  },
+  "alerts_clearRuleFilter": {
+    "message": "ルールフィルターをクリア"
+  },
+  "alerts_bulkSelectedCount": {
+    "message": "{{count}} 件選択中"
+  },
+  "alerts_selectPage": {
+    "message": "ページを選択"
+  },
+  "alerts_selectAlertAria": {
+    "message": "アラートを選択: {{title}}"
+  },
+  "alerts_enabled": {
+    "message": "有効"
+  },
+  "alerts_selectAllRules": {
+    "message": "ルールを選択"
+  },
+  "alerts_emptyFilteredRules": {
+    "message": "このフィルターに一致するルールはありません。"
+  },
+  "alerts_selectRuleAria": {
+    "message": "ルールを選択: {{name}}"
+  },
+  "alerts_toggleRuleAria": {
+    "message": "ルールの有効/無効を切り替え: {{name}}"
+  },
+  "alerts_editRuleAria": {
+    "message": "ルールを編集: {{name}}"
+  },
+  "alerts_deleteRuleAria": {
+    "message": "ルールを削除: {{name}}"
   },
   "healthBar_showAllViewsTooltip": {
     "message": "すべての画面を個別のタブで表示"
@@ -1610,6 +1799,12 @@
   "runs_attention_stalled": {
     "message": "{{count}} 件が停滞。"
   },
+  "runs_attention_showFailedPartial": {
+    "message": "失敗と一部完了を表示"
+  },
+  "runs_attention_showActive": {
+    "message": "進行中の実行を表示"
+  },
   "runs_statusLabels_partial": {
     "message": "一部完了"
   },
@@ -1727,6 +1922,9 @@
   "runs_sources_editAria": {
     "message": "フィードを編集: {{name}}"
   },
+  "runs_sources_resumed": {
+    "message": "再開しました"
+  },
   "runs_totalItems_one": {
     "message": "実行 {{total}} 件"
   },
@@ -1765,6 +1963,15 @@
   },
   "items_filters_summary": {
     "message": "要約"
+  },
+  "items_filters_duplicate": {
+    "message": "重複"
+  },
+  "items_filters_ignored": {
+    "message": "無視済み"
+  },
+  "items_filters_duplicates": {
+    "message": "重複"
   },
   "items_unknownSource": {
     "message": "不明なフィード"
@@ -1900,6 +2107,12 @@
   },
   "items_stories_heading": {
     "message": "{{count}} 件のフィードに同じ話題"
+  },
+  "items_stories_articleCount": {
+    "message": "記事 {{count}} 件"
+  },
+  "items_stories_markStoryRead": {
+    "message": "この話題を既読にする"
   },
   "reports_builder_includeExcluded": {
     "message": "除外した項目を記載"
@@ -2081,6 +2294,24 @@
   "settings_clusters_columns_subscribed": {
     "message": "含める"
   },
+  "settings_clusters_columns_topic": {
+    "message": "追跡中のトピック"
+  },
+  "settings_clusters_trackedTopicsTitle": {
+    "message": "追跡中のトピック"
+  },
+  "settings_clusters_movedHint": {
+    "message": "追跡中のトピックの購読は、「アラート」→「追跡中のトピック」でモニターごとに管理できます。"
+  },
+  "settings_clusters_openInAlerts": {
+    "message": "「アラート」の「追跡中のトピック」を開く"
+  },
+  "settings_clusters_showingMonitorsOfTotal": {
+    "message": "全 {{total}} 件中 {{shown}} 件のモニターを表示しています。"
+  },
+  "settings_notificationsLink": {
+    "message": "通知の設定"
+  },
   "documentTitle": {
     "message": "{{name}} | ウォッチリスト"
   },
@@ -2143,6 +2374,18 @@
   },
   "audioProvider_description": {
     "message": "このサーバーで音声プロバイダーが使えるようになるまで、音声の生成は失敗します。テキストのブリーフィングには影響しません。"
+  },
+  "audioProvider_noVoicesDescription": {
+    "message": "音声サービスには接続できますが、音声ブリーフィング用の声が設定されていません。テキストのブリーフィングには影響しません。"
+  },
+  "audioProvider_noVoicesTitle": {
+    "message": "利用できる声がありません"
+  },
+  "audioProvider_unknownDescription": {
+    "message": "このサーバーに音声プロバイダーが設定されていない場合、音声ブリーフィングは失敗する可能性があります。テキストのブリーフィングには影響しません。"
+  },
+  "audioProvider_unknownTitle": {
+    "message": "音声プロバイダーの状態を確認できませんでした"
   },
   "items_batch_scope_selected": {
     "message": "選択した更新"
@@ -3074,6 +3317,9 @@
   "errors_next_generic": {
     "message": "リクエストを再試行してください。問題が続く場合は、サーバーの診断情報を確認してください。"
   },
+  "errors_next_publishedTemplateReadOnly": {
+    "message": "公開済みの既定のテンプレートは読み取り専用です。編集できるテンプレートを作成するには、「コピーとして保存」を使用してください。"
+  },
   "commandPalette_open": {
     "message": "コマンドパレット"
   },
@@ -3245,6 +3491,9 @@
   "alerts_validation_saveFailed": {
     "message": "コンテンツアラートルールを保存できませんでした"
   },
+  "alerts_validation_invalidRegex": {
+    "message": "無効な正規表現: {{reason}}"
+  },
   "alerts_form_name": {
     "message": "ルール名"
   },
@@ -3262,6 +3511,27 @@
   },
   "alerts_form_sourceTagsPlaceholder": {
     "message": "例: advisory, cti"
+  },
+  "alerts_form_namePlaceholder": {
+    "message": "例: 重大な CVE の監視"
+  },
+  "alerts_form_testSampleLabel": {
+    "message": "サンプルテキストでパターンをテスト"
+  },
+  "alerts_form_testSamplePlaceholder": {
+    "message": "見出しや抜粋のサンプルを貼り付けて、一致をプレビュー..."
+  },
+  "alerts_form_invalidRegexBadge": {
+    "message": "無効な正規表現"
+  },
+  "alerts_form_sampleMatched": {
+    "message": "一致: {{match}}"
+  },
+  "alerts_form_sampleNoMatch": {
+    "message": "一致なし"
+  },
+  "alerts_form_advancedOptions": {
+    "message": "範囲、テスト、ライフサイクルの詳細設定"
   },
   "alerts_filters_status": {
     "message": "アラートの状態"
@@ -3289,6 +3559,21 @@
   },
   "alerts_actions_dismiss": {
     "message": "閉じる"
+  },
+  "alerts_actions_markAllRead": {
+    "message": "すべて既読にする"
+  },
+  "alerts_actions_markSelectedRead": {
+    "message": "選択項目を既読にする"
+  },
+  "alerts_actions_dismissSelected": {
+    "message": "選択項目を閉じる"
+  },
+  "alerts_actions_enableSelected": {
+    "message": "選択項目を有効にする"
+  },
+  "alerts_actions_disableSelected": {
+    "message": "選択項目を無効にする"
   },
   "alerts_ids_item": {
     "message": "項目 #{{id}}"
@@ -3445,6 +3730,12 @@
   },
   "help_topics_claimClusters_description": {
     "message": "主張クラスターを購読すると、手動でタグ付けしなくても、同じ主張がフィード間でどのように変化するかを追跡できます。"
+  },
+  "help_topics_clusters_description": {
+    "message": "主張クラスターを購読すると、手動でタグ付けしなくても、同じ主張がフィード間でどのように変化するかを追跡できます。"
+  },
+  "help_shortLabel": {
+    "message": "ガイド"
   },
   "sources_title": {
     "message": "フィード"
@@ -4967,6 +5258,9 @@
   "items_sort_unreadFirst": {
     "message": "未読を先に表示"
   },
+  "items_sort_alertSeverity": {
+    "message": "アラートの重要度"
+  },
   "items_empty": {
     "message": "更新が見つかりません"
   },
@@ -5147,11 +5441,44 @@
   "items_shortcuts_help": {
     "message": "このショートカットのヘルプパネルを開きます。"
   },
+  "items_shortcuts_toggleQueue": {
+    "message": "選択した更新のスターまたはブリーフィングキューへの追加を切り替えます。"
+  },
+  "items_shortcuts_chat": {
+    "message": "選択した更新についてチャットを開きます。"
+  },
+  "items_shortcuts_focusSearch": {
+    "message": "更新の検索ボックスにフォーカスします。"
+  },
+  "items_shortcuts_toggleSelect": {
+    "message": "選択した更新のチェックボックスのオン/オフを切り替えます。"
+  },
+  "items_shortcuts_markPageRead": {
+    "message": "このページに表示されている更新をすべて既読にします。"
+  },
+  "items_shortcuts_readerHelpHint": {
+    "message": "リーダーのキーボードショートカット"
+  },
+  "items_shortcuts_readerHintStrip": {
+    "message": "ショートカット: j/k で移動、m で既読/未読を切り替え、s でスター/キューに追加、c でチャット、/ で検索、o で元の記事を開く、Delete で更新を削除。"
+  },
   "items_live_selectionChanged": {
     "message": "{{source}}の{{title}}を選択しました（{{state}}）。"
   },
   "items_live_selectionCleared": {
     "message": "更新が選択されていません。"
+  },
+  "items_live_markedReviewed": {
+    "message": "「{{title}}」を既読にしました。"
+  },
+  "items_live_markedUnreviewed": {
+    "message": "「{{title}}」を未読にしました。"
+  },
+  "items_live_queuedForReport": {
+    "message": "「{{title}}」をレポートキューに追加しました。"
+  },
+  "items_live_removedFromReport": {
+    "message": "「{{title}}」をレポートキューから削除しました。"
   },
   "items_alertSummary_openAlerts": {
     "message": "アラートを開く"
@@ -5294,6 +5621,12 @@
   "reports_evidence_columns_link": {
     "message": "リンク"
   },
+  "reports_evidence_errorFallback": {
+    "message": "根拠のスナップショットを読み込めませんでした。"
+  },
+  "reports_evidence_openInUpdates": {
+    "message": "「更新」で開く"
+  },
   "outputs_title": {
     "message": "レポート"
   },
@@ -5375,6 +5708,9 @@
   "outputs_live_deliveryChangedMultiple": {
     "message": "{{count}} 件のレポートの配信状態が更新されました。"
   },
+  "outputs_live_deleted": {
+    "message": "「{{title}}」を削除しました。"
+  },
   "outputs_deliveryOverflowTitle": {
     "message": "その他の配信状態"
   },
@@ -5398,6 +5734,9 @@
   },
   "outputs_deliveryStatus_stored": {
     "message": "保存済み"
+  },
+  "outputs_deliveryStatus_issues": {
+    "message": "問題あり"
   },
   "outputs_audioStatus_completed": {
     "message": "完了"
@@ -5759,6 +6098,9 @@
   "templates_columns_actions": {
     "message": "操作"
   },
+  "templates_columns_usedBy": {
+    "message": "使用中のモニター"
+  },
   "templates_fields_name": {
     "message": "テンプレート名"
   },
@@ -5834,6 +6176,21 @@
   "templates_preview_liveEmpty": {
     "message": "プレビューの内容はまだありません。少し待つとテンプレートがレンダリングされます。"
   },
+  "templates_preview_sampleDataOption": {
+    "message": "サンプルのブリーフィングデータ（内蔵）"
+  },
+  "templates_preview_sampleNote": {
+    "message": "ライブプレビューは、内蔵のサンプルのブリーフィングデータを使ってローカルでレンダリングしています。"
+  },
+  "templates_preview_useSampleData": {
+    "message": "サンプルデータでプレビュー"
+  },
+  "templates_preview_runAria": {
+    "message": "プレビューに使う実行またはサンプルデータ"
+  },
+  "templates_preview_runLabel": {
+    "message": "モニター"
+  },
   "templates_docs_tab": {
     "message": "変数"
   },
@@ -5902,6 +6259,9 @@
   },
   "items_savedViews_importPartialError_other": {
     "message": "保存済みビュー {{count}} 件をインポートできませんでした。再試行できます。"
+  },
+  "items_savedViews_nameAria": {
+    "message": "保存済みビューの名前"
   },
   "items_alertSummary_total_one": {
     "message": "{{count}} 件の一致"
@@ -6053,6 +6413,24 @@
   "reports_builder_excludedCount_other": {
     "message": "キューにない更新 {{count}} 件"
   },
+  "reports_builder_queueLoadError": {
+    "message": "この実行のキュー済みの更新を読み込めませんでした。"
+  },
+  "reports_builder_requireReviewed": {
+    "message": "既読の更新のみ使用"
+  },
+  "reports_builder_allowWeakEvidence": {
+    "message": "根拠が弱い項目も許可"
+  },
+  "reports_builder_queueErrorTitle": {
+    "message": "キュー済みの更新を読み込めませんでした"
+  },
+  "reports_builder_selectedOfTotal": {
+    "message": "{{total}} 件中 {{selected}} 件を選択"
+  },
+  "reports_builder_queueUnavailable": {
+    "message": "キュー済みの更新を利用できません"
+  },
   "jobs_scope_summary_feedCount_one": {
     "message": "フィード {{count}} 件"
   },
@@ -6176,6 +6554,12 @@
   "containers_updated": {
     "message": "ウォッチリストを更新しました"
   },
+  "containers_showingOfTotal": {
+    "message": "全 {{total}} 件中 {{shown}} 件のウォッチリストを表示しています。入力して絞り込むか、ページを切り替えてください。"
+  },
+  "containers_morePagesHint": {
+    "message": "このページに {{shown}} 件のウォッチリストを表示しています。ほかのウォッチリストは、ページを切り替えて表示できます。"
+  },
   "emptyState_activity_title": {
     "message": "まだアクティビティはありません"
   },
@@ -6193,6 +6577,9 @@
   },
   "errors_operation_apply": {
     "message": "適用"
+  },
+  "errors_operation_validate": {
+    "message": "検証"
   },
   "filters_addPreset": {
     "message": "プリセットを追加"
@@ -6260,6 +6647,30 @@
   "items_batch_watchlistRequired": {
     "message": "先にウォッチリストを選択してください。"
   },
+  "items_batch_completedUnreadScoped": {
+    "message": "{{scope}} {{count}} 件を未読にしました。"
+  },
+  "items_batch_undone": {
+    "message": "操作を元に戻しました。"
+  },
+  "items_batch_undoError": {
+    "message": "更新の一括処理を元に戻せませんでした。"
+  },
+  "items_batch_noSelectedUnread": {
+    "message": "未読にするには、既読の更新を 1 件以上選択してください。"
+  },
+  "items_batch_confirmSelectedUnreadTitle": {
+    "message": "選択した更新を未読にしますか？"
+  },
+  "items_batch_queuedSelected": {
+    "message": "選択した更新 {{count}} 件をブリーフィングキューに追加しました。"
+  },
+  "items_batch_markSelectedUnread": {
+    "message": "選択項目を未読にする"
+  },
+  "items_batch_queueSelected": {
+    "message": "レポートキューに追加"
+  },
   "items_chatAbout": {
     "message": "この更新についてチャット"
   },
@@ -6295,6 +6706,57 @@
   },
   "items_sourceCapHint": {
     "message": "最初の {{limit}} 件のフィードを表示しています。フィードタブのフィルターで一覧を絞り込めます。"
+  },
+  "items_savedToReadingList": {
+    "message": "読書リストに保存しました。"
+  },
+  "items_openCollections": {
+    "message": "コレクションを開く"
+  },
+  "items_saveToReadingListError": {
+    "message": "読書リストに保存できませんでした。"
+  },
+  "items_unstarItem": {
+    "message": "スターを外す／ブリーフィングキューから削除（s）"
+  },
+  "items_starItem": {
+    "message": "レポートキューに追加（s）"
+  },
+  "items_starred": {
+    "message": "スター付き"
+  },
+  "items_star": {
+    "message": "スターを付ける"
+  },
+  "items_saveToReadingListHint": {
+    "message": "読書リストに保存"
+  },
+  "items_savedToReadingListButton": {
+    "message": "保存済み"
+  },
+  "items_saveToReadingList": {
+    "message": "読書リストに保存"
+  },
+  "items_operatorLinks": {
+    "message": "モニター、実行、レポートへのリンク"
+  },
+  "items_groups": {
+    "message": "グループ"
+  },
+  "items_allGroups": {
+    "message": "すべてのグループ"
+  },
+  "items_showPipelineFilters": {
+    "message": "処理状態のフィルターを表示"
+  },
+  "items_bulkToolsToggle": {
+    "message": "一括操作"
+  },
+  "items_previousUpdate": {
+    "message": "前の更新"
+  },
+  "items_nextUpdate": {
+    "message": "次の更新"
   },
   "jobs_clone": {
     "message": "複製"
@@ -6605,6 +7067,39 @@
   "outputs_chatAbout": {
     "message": "これについてチャット"
   },
+  "outputs_chatLargeContentTitle": {
+    "message": "レポートのコンテキスト量の警告"
+  },
+  "outputs_chatLargeContentDescription": {
+    "message": "このレポートは {{characters}} 文字あり、モデルのコンテキストウィンドウを超える可能性があります。チャットへ進みますか？"
+  },
+  "outputs_chatContinue": {
+    "message": "チャットへ進む"
+  },
+  "outputs_stageRetryQueued": {
+    "message": "「{{stage}}」の再試行を開始しました。"
+  },
+  "outputs_stageRetryError": {
+    "message": "ステージを再試行できませんでした。"
+  },
+  "outputs_diagnosticsLabel": {
+    "message": "診断"
+  },
+  "outputs_stageRecoveryLabel": {
+    "message": "ステージの復旧"
+  },
+  "outputs_retryDeliveryAdapter": {
+    "message": "{{adapter}} 配信を再試行"
+  },
+  "outputs_pageIndicator": {
+    "message": "{{total}} ページ中 {{page}} ページ"
+  },
+  "outputs_deliveryIssuesShowIssues": {
+    "message": "問題を表示"
+  },
+  "outputs_deliveryIssuesOpenActivity": {
+    "message": "アクティビティを開く"
+  },
   "runs_detail_audioRetryError": {
     "message": "音声を再試行できませんでした"
   },
@@ -6652,6 +7147,54 @@
   },
   "runs_detail_talliesExported": {
     "message": "集計を CSV でエクスポートしました"
+  },
+  "runs_detail_cancelledTitle": {
+    "message": "ユーザーがキャンセルしました"
+  },
+  "runs_detail_cancelledDescription": {
+    "message": "この実行は完了前に停止されました。収集済みの更新は引き続き利用できます。"
+  },
+  "runs_detail_briefingPipelineSubtitle": {
+    "message": "フィードの収集をやり直さずに、レポート、音声、配信の各ステージを個別に確認または再試行できます。"
+  },
+  "runs_detail_briefingPipelineTitle": {
+    "message": "ブリーフィングのパイプラインステージ"
+  },
+  "runs_detail_retryStageAction": {
+    "message": "{{stage}}を再試行"
+  },
+  "runs_detail_stageRetryError": {
+    "message": "ブリーフィングのステージを再試行できませんでした"
+  },
+  "runs_detail_stageRetrySkipped": {
+    "message": "ステージの再試行は開始されませんでした。"
+  },
+  "runs_detail_stageRetryStarted": {
+    "message": "「{{stage}}」の再試行を開始しました。"
+  },
+  "runs_detail_stages_composeAudioScript": {
+    "message": "音声台本の作成"
+  },
+  "runs_detail_stages_deliverChatbook": {
+    "message": "Chatbook への配信"
+  },
+  "runs_detail_stages_deliverEmail": {
+    "message": "メール配信"
+  },
+  "runs_detail_stages_generateAudio": {
+    "message": "音声の生成"
+  },
+  "runs_detail_stages_persistAudio": {
+    "message": "音声の保存"
+  },
+  "runs_detail_stages_persistAudioScript": {
+    "message": "音声台本の保存"
+  },
+  "runs_detail_stages_persistText": {
+    "message": "レポートの保存"
+  },
+  "runs_detail_stages_renderText": {
+    "message": "レポートの生成"
   },
   "runs_exportCsv": {
     "message": "CSV をエクスポート"
@@ -6709,6 +7252,15 @@
   },
   "schedule_weekdayA11y": {
     "message": "曜日"
+  },
+  "schedule_intervalUnitOption_hours": {
+    "message": "時間"
+  },
+  "schedule_intervalUnitOption_minutes": {
+    "message": "分"
+  },
+  "schedule_unappliedWarning": {
+    "message": "cron の変更がまだ適用されていません。「適用」をクリックしてスケジュールを更新してください。"
   },
   "setupRequired": {
     "message": "ウォッチリストでフィードの監視、スケジュールされたジョブの実行、出力の保存を行うには、接続済みの tldw サーバーが必要です。"
@@ -6842,6 +7394,12 @@
   "sources_form_validationDiagnostics": {
     "message": "検証の診断情報"
   },
+  "sources_form_autoDetectedRss": {
+    "message": "URL から RSS/Atom フィードを自動検出しました。"
+  },
+  "sources_form_autoDetectedSite": {
+    "message": "URL からウェブサイトを自動検出しました。"
+  },
   "sources_importTooltip": {
     "message": "OPML ファイル（RSS リーダーの標準的なエクスポート形式）からフィードをインポート"
   },
@@ -6971,6 +7529,270 @@
   "templates_visual_tab": {
     "message": "ビジュアル"
   },
+  "templates_visual_generateFailed": {
+    "message": "セクションを生成できませんでした"
+  },
+  "templates_visual_title": {
+    "message": "ビジュアルブロックエディター"
+  },
+  "templates_visual_addBlock": {
+    "message": "{{label}}を追加"
+  },
+  "templates_visual_addRawCode": {
+    "message": "生のコードを追加"
+  },
+  "templates_visual_sectionGeneration": {
+    "message": "実行データに基づくセクションの下書き（毎回同じ結果）"
+  },
+  "templates_visual_selectRunPlaceholder": {
+    "message": "セクションの生成に使う実行を選択"
+  },
+  "templates_visual_emptyTitle": {
+    "message": "ビジュアルブロックはまだありません"
+  },
+  "templates_visual_emptyDescription": {
+    "message": "上のボタンからブロックを追加して、このテンプレートの作成を始めてください。"
+  },
+  "templates_visual_generateSection": {
+    "message": "セクションを生成"
+  },
+  "templates_visual_disabled": {
+    "message": "無効"
+  },
+  "templates_visual_toggleBlock": {
+    "message": "{{label}}ブロックを有効にする"
+  },
+  "templates_visual_moveUp": {
+    "message": "{{label}}を上へ移動"
+  },
+  "templates_visual_moveDown": {
+    "message": "{{label}}を下へ移動"
+  },
+  "templates_visual_removeBlockAria": {
+    "message": "{{label}}ブロックを削除"
+  },
+  "templates_visual_promptPlaceholder": {
+    "message": "このセクション用のインラインプロンプト"
+  },
+  "templates_visual_stylePlaceholder": {
+    "message": "スタイルのヒント"
+  },
+  "templates_visual_length_short": {
+    "message": "短め"
+  },
+  "templates_visual_length_medium": {
+    "message": "標準"
+  },
+  "templates_visual_length_long": {
+    "message": "長め"
+  },
+  "templates_visual_sourcePlaceholder": {
+    "message": "ブロックの内容／Jinja ソース"
+  },
+  "templates_visual_generateDisabledHint": {
+    "message": "AI でこのセクションを生成するには、上で完了した実行を選択してください。"
+  },
+  "templates_visual_blocks_CtaFooterBlock": {
+    "message": "CTA フッター"
+  },
+  "templates_visual_blocks_FinalFlowCheckBlock": {
+    "message": "最終の流れチェック"
+  },
+  "templates_visual_blocks_GroupSectionBlock": {
+    "message": "グループセクション"
+  },
+  "templates_visual_blocks_HeaderBlock": {
+    "message": "ヘッダー"
+  },
+  "templates_visual_blocks_IntroSummaryBlock": {
+    "message": "冒頭の要約"
+  },
+  "templates_visual_blocks_ItemLoopBlock": {
+    "message": "項目のループ"
+  },
+  "templates_visual_blocks_RawCodeBlock": {
+    "message": "生のコード"
+  },
+  "templates_visual_lengthAria": {
+    "message": "{{label}}の長さ"
+  },
+  "templates_visual_promptAria": {
+    "message": "{{label}}のプロンプト"
+  },
+  "templates_visual_sourceAria": {
+    "message": "{{label}}の内容／Jinja ソース"
+  },
+  "templates_visual_styleAria": {
+    "message": "{{label}}のスタイルのヒント"
+  },
+  "templates_flowCheck_title": {
+    "message": "最終の流れチェック"
+  },
+  "templates_flowCheck_suggestOnly": {
+    "message": "提案のみ"
+  },
+  "templates_flowCheck_autoApply": {
+    "message": "自動適用"
+  },
+  "templates_flowCheck_issuesTitle": {
+    "message": "流れの問題"
+  },
+  "templates_flowCheck_diffAria": {
+    "message": "テンプレートの流れチェックの差分"
+  },
+  "templates_flowCheck_noDiffTitle": {
+    "message": "差分はまだありません"
+  },
+  "templates_flowCheck_noDiffDescription": {
+    "message": "流れチェックを実行すると、提案が生成されます。"
+  },
+  "templates_flowCheck_accept": {
+    "message": "承認"
+  },
+  "templates_flowCheck_reject": {
+    "message": "却下"
+  },
+  "templates_flowCheck_revert": {
+    "message": "元に戻す"
+  },
+  "templates_flowCheck_sampleEmptySections": {
+    "message": "サンプルデータで流れチェックを実行するには、セクションを 1 つ以上追加してください。"
+  },
+  "templates_flowCheck_run": {
+    "message": "流れチェックを実行"
+  },
+  "templates_flowCheck_selectCompletedRunTooltip": {
+    "message": "構造チェックを実行するには、完了した実行を選択してください"
+  },
+  "templates_hideReferencePanel": {
+    "message": "変数とスニペットを非表示"
+  },
+  "templates_showReferencePanel": {
+    "message": "変数とスニペットを表示"
+  },
+  "templates_formatLockedHint": {
+    "message": "テンプレートのキーの一貫性を保つため、作成後は形式を変更できません。"
+  },
+  "templates_snippets_searchPlaceholder": {
+    "message": "スニペットを検索…"
+  },
+  "templates_snippets_empty": {
+    "message": "一致するスニペットは見つかりませんでした。"
+  },
+  "templates_snippets_categories_basic": {
+    "message": "基本"
+  },
+  "templates_snippets_categories_conditional": {
+    "message": "条件分岐"
+  },
+  "templates_snippets_categories_groups": {
+    "message": "グループ"
+  },
+  "templates_snippets_categories_summary": {
+    "message": "要約"
+  },
+  "templates_insert": {
+    "message": "挿入"
+  },
+  "templates_variables_searchPlaceholder": {
+    "message": "変数を検索…"
+  },
+  "templates_variables_empty": {
+    "message": "一致する変数は見つかりませんでした。"
+  },
+  "templates_variables_categories_conditional": {
+    "message": "条件分岐／要約"
+  },
+  "templates_variables_categories_groups": {
+    "message": "グループ"
+  },
+  "templates_variables_categories_item": {
+    "message": "項目（ループ内）"
+  },
+  "templates_variables_categories_job": {
+    "message": "モニター"
+  },
+  "templates_variables_categories_run": {
+    "message": "実行"
+  },
+  "templates_variables_categories_top_level": {
+    "message": "トップレベル"
+  },
+  "templates_assignedSuccess": {
+    "message": "「{{template}}」を「{{monitor}}」に割り当てました。"
+  },
+  "templates_assignError": {
+    "message": "テンプレートをモニターに割り当てられませんでした。"
+  },
+  "templates_unused": {
+    "message": "未使用"
+  },
+  "templates_usedByMore": {
+    "message": "+{{count}} 件"
+  },
+  "templates_assignToMonitor": {
+    "message": "モニターに割り当て"
+  },
+  "templates_assignModalTitle": {
+    "message": "テンプレートをモニターに割り当て"
+  },
+  "templates_assignAction": {
+    "message": "割り当て"
+  },
+  "templates_assignModalDescription": {
+    "message": "テキストのブリーフィングに「{{name}}」を使用するモニターを選択してください。"
+  },
+  "templates_assignMonitorPlaceholder": {
+    "message": "モニターを選択"
+  },
+  "templates_context": {
+    "message": "テンプレート"
+  },
+  "templates_readOnlyCannotDelete": {
+    "message": "公開済みの既定のテンプレートは読み取り専用です"
+  },
+  "templates_readOnlyDefaultBadge": {
+    "message": "読み取り専用の既定テンプレート：コピーとして保存"
+  },
+  "templates_readOnlyDefaultDescription": {
+    "message": "公開済みの既定のテンプレートは直接上書きできません。カスタマイズするには、コピーを保存してください。"
+  },
+  "templates_readOnlySaveError": {
+    "message": "公開済みの既定のテンプレートは読み取り専用です。「コピーとして保存」をクリックして、変更を新しい名前で保存してください。"
+  },
+  "templates_saveAsCopy": {
+    "message": "コピーとして保存"
+  },
+  "templates_saveAsCopyNotice": {
+    "message": "編集可能な新しいコピー（{{name}}）として保存します。保存する前に名前を変更できます。"
+  },
+  "templates_saveCopyAction": {
+    "message": "コピーを保存"
+  },
+  "templates_validationContext": {
+    "message": "テンプレートの構文"
+  },
+  "templates_validationUnavailable": {
+    "message": "サーバーに接続できず、テンプレートの構文をチェックできませんでした。"
+  },
+  "templates_validationUnavailableWarning": {
+    "message": "サーバーの構文チェックを利用できなかったため、そのまま保存します。"
+  },
+  "templates_validationWarningTitle": {
+    "message": "構文を検証できません"
+  },
+  "templates_viewOrCopy": {
+    "message": "表示／コピーとして保存"
+  },
+  "templates_sharedWithCollectionsNotice": {
+    "message": "テンプレートは、ウォッチリストとコレクションの出力で共有されます。"
+  },
+  "templates_assignCurrentTemplate": {
+    "message": "現在使用中: {{current}}。割り当てると、モニターの形式が {{format}} に変更され、バージョンの固定は解除されます。"
+  },
+  "templates_assignNoCurrentTemplate": {
+    "message": "現在は既定のブリーフィングテンプレートを使用しています。割り当てると、形式が {{format}} に設定されます。"
+  },
   "jobs_outputLinkage_audioRequested": {
     "message": "{{format}} 音声（目標 {{minutes}} 分）"
   },
@@ -6982,6 +7804,9 @@
   },
   "runs_exported": {
     "message": "アクティビティを CSV でエクスポートしました"
+  },
+  "runs_cancelConfirm": {
+    "message": "この実行をキャンセルしますか？"
   },
   "sources_emptyTableDescription": {
     "message": "まだフィードはありません。フィードを追加するか OPML をインポートして始めましょう"
@@ -7013,11 +7838,56 @@
   "sources_checkNowSelectedTooltip_other": {
     "message": "選択した {{count}} 件のフィードを今すぐ確認"
   },
+  "sources_addFeed": {
+    "message": "フィードを追加"
+  },
+  "sources_feedTools": {
+    "message": "フィードツール"
+  },
+  "sources_importFailedTableAria": {
+    "message": "OPML インポートに失敗したフィードの表"
+  },
+  "sources_importPreviewTableAria": {
+    "message": "OPML の事前チェック対象フィードの表"
+  },
+  "sources_importPreviewTruncated": {
+    "message": "プレビューには、全 {{total}} 件中 {{shown}} 件のフィードを表示しています。準備ができている {{ready}} 件のフィードはすべてインポートされます。"
+  },
+  "sources_detachedTitle": {
+    "message": "{{name}}をこのウォッチリストから外しました"
+  },
+  "sources_detachedDescription": {
+    "message": "このフィードは他のウォッチリストでは引き続き有効です。元に戻すと、このウォッチリストに再び登録されます。"
+  },
+  "sources_detachError": {
+    "message": "このウォッチリストからフィードを外せませんでした"
+  },
+  "sources_deleteOrDetachTitle": {
+    "message": "共有フィードを外しますか、それとも削除しますか？"
+  },
+  "sources_sharedAcrossWatchlistsNotice": {
+    "message": "このフィードは {{count}} 件のウォッチリストに登録されています。このウォッチリストからのみ外すことも、すべてのウォッチリストから削除することもできます。"
+  },
+  "sources_detachFromWatchlist": {
+    "message": "このウォッチリストから外す"
+  },
+  "sources_deleteEverywhere": {
+    "message": "すべてのウォッチリストから削除"
+  },
   "sources_seen_resetSuccess_one": {
     "message": "取得済み項目 {{count}} 件をクリアしました"
   },
   "sources_seen_resetSuccess_other": {
     "message": "取得済み項目 {{count}} 件をクリアしました"
+  },
+  "sources_seen_pausedBackoff": {
+    "message": "エラーにより一時停止"
+  },
+  "sources_seen_errorBackoff": {
+    "message": "エラーによる再試行待ち（{{n}}）"
+  },
+  "sources_seen_deferredBackoff": {
+    "message": "延期"
   },
   "catalog_pageOf": {
     "message": "{{pages}} ページ中 {{page}} ページ"
@@ -7028,8 +7898,17 @@
   "catalog_rulePages": {
     "message": "ルールのページ"
   },
+  "starterLists_emptyCardDescription": {
+    "message": "AI、サイバーセキュリティ、科学、ニュースの厳選フィードパックで、すぐに始められます。"
+  },
   "jobs_preview_loadError": {
     "message": "モニターのプレビューを読み込めませんでした。"
+  },
+  "jobs_preview_tableAria": {
+    "message": "モニターのプレビュー項目の表"
+  },
+  "jobs_preview_showingSample": {
+    "message": "プレビューには、全 {{total}} 件中 {{shown}} 件の候補を表示しています。"
   },
   "setupWizard_startModes_custom": {
     "message": "カスタム ウォッチリスト"
@@ -7100,6 +7979,48 @@
   "overview_dismissReceipt": {
     "message": "閉じる"
   },
+  "overview_operation_repeatStage": {
+    "message": "このステージをもう一度リクエストしますか？"
+  },
+  "overview_operation_checkStage": {
+    "message": "このステージを繰り返す前に、「アクティビティ」で実行 #{{id}} を確認してください。"
+  },
+  "overview_operation_retryAgain": {
+    "message": "もう一度リクエスト"
+  },
+  "overview_operation_repeatRun": {
+    "message": "もう一度実行を開始しますか？"
+  },
+  "overview_operation_repeatWarning": {
+    "message": "前回のリクエストがすでに実行されている可能性があります。もう一度実行すると、レポートや配信が重複することがあります。"
+  },
+  "overview_operation_runAgain": {
+    "message": "もう一度実行"
+  },
+  "overview_operation_unknown": {
+    "message": "実行リクエストを確認できませんでした。もう一度試す前に「アクティビティ」を確認してください。"
+  },
+  "overview_operation_regenerate": {
+    "message": "音声の再生成をリクエスト済み · 実行 #{{id}}"
+  },
+  "overview_operation_retry": {
+    "message": "再試行をリクエスト済み · {{stage}} · 実行 #{{id}}"
+  },
+  "overview_operation_run": {
+    "message": "実行 #{{id}} · {{status}}"
+  },
+  "overview_operation_accepted": {
+    "message": "受付済み"
+  },
+  "overview_noMonitorBanner_cta": {
+    "message": "これらのフィードの毎日のモニターを作成"
+  },
+  "overview_noMonitorBanner_description": {
+    "message": "毎日のスケジュールとレポート形式を、ガイドに沿って一度に設定できます。"
+  },
+  "overview_noMonitorBanner_title": {
+    "message": "{{count}} 件のフィードの準備ができました。モニターを作成して、更新の収集を始めましょう"
+  },
   "alerts_trial_action": {
     "message": "最近の項目でテスト"
   },
@@ -7163,11 +8084,50 @@
   "jobs_form_templateResolution": {
     "message": "定期レポートは名前でテンプレートを読み込みます。以前にバージョンを保存していても、テンプレートの変更は今後のレポートに反映されます。"
   },
+  "jobs_form_retentionDefaultUnit": {
+    "message": "既定の保持期間の単位"
+  },
+  "jobs_form_retentionTemporaryUnit": {
+    "message": "一時保存期間の単位"
+  },
+  "jobs_form_basicFiltersTitle": {
+    "message": "コンテンツフィルター（任意）"
+  },
+  "jobs_form_basicFiltersHint": {
+    "message": "基本モードのまま、一致する項目を含めたり、除外したり、フラグを付けたりできます。"
+  },
+  "jobs_form_basicFiltersHide": {
+    "message": "フィルターを非表示"
+  },
+  "jobs_form_basicFiltersShow": {
+    "message": "フィルターを構成"
+  },
   "jobs_scope_incomplete": {
     "message": "一部のフィードを読み込めませんでした。一覧に漏れがある可能性があります。"
   },
+  "jobs_scope_showingGroupsOfTotal": {
+    "message": "全 {{total}} 件中 {{shown}} 件のグループを表示しています。"
+  },
+  "jobs_scope_showingTagsOfTotal": {
+    "message": "全 {{total}} 件中 {{shown}} 件のタグを表示しています。"
+  },
+  "jobs_scope_unionHelp": {
+    "message": "フィード、グループ、タグの選択は OR 条件で組み合わされます。いずれかの選択に一致するフィードが対象になります。"
+  },
+  "jobs_scope_resolvedFeedCount": {
+    "message": "一致したフィード（重複なし）: {{count}} 件"
+  },
+  "jobs_scope_pausedSelectionWarning": {
+    "message": "一致したフィードのうち {{count}} 件は一時停止中のため、再開するまでスキップされます。"
+  },
   "jobs_cloneReview": {
     "message": "対象範囲、フィルター、スケジュール、出力を引き継いだコピーを一時停止状態で作成しました。メールの宛先は消去し、メールと Chatbook への配信はオフにしました。有効にする前に確認してください。"
+  },
+  "jobs_scopeCatalogTruncated": {
+    "message": "全 {{total}} 件中 {{shown}} 件のフィード名を表示しています。"
+  },
+  "jobs_groupCatalogTruncated": {
+    "message": "全 {{total}} 件中 {{shown}} 件のグループ名を表示しています。"
   },
   "filters_conditionalSummary": {
     "message": "収集予定 {{ingestable}} 件、除外 {{filtered}} 件、継承した取り込み方針により決まる項目 {{count}} 件。"
@@ -7232,6 +8192,9 @@
   "reports_builder_excludedCount": {
     "message": "キューに未追加の更新 {{count}} 件"
   },
+  "reports_builder_showingRunsOfTotal": {
+    "message": "最近の実行 {{total}} 件中 {{shown}} 件を表示しています。"
+  },
   "reports_only": {
     "message": "レポートにのみ保存します。メール、Chatbook、音声はオフです。"
   },
@@ -7292,6 +8255,87 @@
   "outputs_latest": {
     "message": "最新／既定"
   },
+  "outputs_untitledReplacement": {
+    "message": "無題のレポート"
+  },
+  "outputs_replacementHelp": {
+    "message": "「{{title}}」の元の入力を利用できません。新しいレポートに使う更新を選択してください。"
+  },
+  "outputs_cancelReplacement": {
+    "message": "再作成をキャンセル"
+  },
+  "outputs_createReplacement": {
+    "message": "{{count}} 件から新しいレポートを作成"
+  },
+  "outputs_audioSkipBack": {
+    "message": "15 秒戻る"
+  },
+  "outputs_audioSkipForward": {
+    "message": "15 秒進む"
+  },
+  "outputs_audioSpeedAria": {
+    "message": "再生速度"
+  },
+  "outputs_audioSpeedLabel": {
+    "message": "速度"
+  },
+  "outputs_inlineAudioError": {
+    "message": "ここでは音声を再生できませんでした。詳細はプレビューを開いて確認してください。"
+  },
+  "outputs_searchAria": {
+    "message": "レポートを検索"
+  },
+  "outputs_searchPlaceholder": {
+    "message": "レポートを検索..."
+  },
+  "outputs_stageRecoveryAvailable": {
+    "message": "ステージを復旧できます"
+  },
+  "outputs_tabs_aria": {
+    "message": "レポートのセクション"
+  },
+  "outputs_tabs_audio": {
+    "message": "音声"
+  },
+  "outputs_tabs_deliveryStages": {
+    "message": "配信とステージ"
+  },
+  "outputs_tabs_evidence": {
+    "message": "根拠"
+  },
+  "outputs_tabs_report": {
+    "message": "レポート"
+  },
+  "outputs_typeFilter_all": {
+    "message": "すべて"
+  },
+  "outputs_typeFilter_audio": {
+    "message": "音声"
+  },
+  "outputs_typeFilter_written": {
+    "message": "テキスト"
+  },
+  "outputs_typeFilterAria": {
+    "message": "レポートの種類で絞り込む"
+  },
+  "outputs_deletedTitle": {
+    "message": "「{{title}}」を削除しました"
+  },
+  "outputs_deletedUndoDescription": {
+    "message": "「元に戻す」で、このレポートを「レポート」に復元できます。"
+  },
+  "outputs_deleteError": {
+    "message": "レポートを削除できませんでした"
+  },
+  "outputs_deleteConfirmTitle": {
+    "message": "レポートを削除しますか？"
+  },
+  "outputs_deleteConfirmDescription": {
+    "message": "「{{title}}」を「レポート」から削除します。削除した直後であれば元に戻せます。"
+  },
+  "outputs_delete": {
+    "message": "削除"
+  },
   "setup_scheduledSuccess": {
     "message": "ブリーフィングを予約しました。フィード、フィルター、配信は「モニター」で編集できます。"
   },
@@ -7300,6 +8344,45 @@
   },
   "items_descriptionRows": {
     "message": "説明の行数"
+  },
+  "items_openNotes": {
+    "message": "ノートを開く"
+  },
+  "items_openReadingList": {
+    "message": "読書リストを開く"
+  },
+  "items_queueForReport": {
+    "message": "レポートキューに追加"
+  },
+  "items_queueForReportHint": {
+    "message": "レポートキューに追加（s）"
+  },
+  "items_removeFromReportQueueHint": {
+    "message": "レポートキューから削除（s）"
+  },
+  "items_saveToNotes": {
+    "message": "ノートに保存"
+  },
+  "items_saveToNotesError": {
+    "message": "ノートに保存できませんでした。"
+  },
+  "items_saveToNotesHint": {
+    "message": "記事をノートに保存"
+  },
+  "items_savedToNotes": {
+    "message": "ノートに保存しました。"
+  },
+  "items_savedToNotesButton": {
+    "message": "ノートに保存済み"
+  },
+  "items_showHidden": {
+    "message": "非表示の項目を表示"
+  },
+  "items_showHiddenTooltip": {
+    "message": "通常の一覧に表示されない、フィルターで除外された項目や重複した項目も含める"
+  },
+  "items_articleImageAlt": {
+    "message": "記事の画像"
   },
   "alerts_ruleSaved": {
     "message": "ルールを保存しました · {{name}}"
@@ -7436,6 +8519,9 @@
   "draft_briefingFields": {
     "message": "選択済みの既存フィード、スケジュール、執筆設定を保存します。復元後にフィードを確認してください。URL、配信、音声、提供元、テスト結果は保存されません。新規作成前に、テスト済みの下書きが「モニター」にないか確認してください。"
   },
+  "allWatchlists_noResults": {
+    "message": "一致するウォッチリストはありません"
+  },
   "reports_combined_one": {
     "message": "実行 {{count}} 件（{{runs}}）。実行 #{{primary}} に保存されます。チェックした記事のみが対象です。"
   },
@@ -7448,11 +8534,86 @@
   "alerts_caseHint": {
     "message": "既定では大文字と小文字を区別しません。"
   },
+  "alerts_showAllAlerts": {
+    "message": "すべてのアラートを表示"
+  },
+  "alerts_noRecordedAlerts": {
+    "message": "このウォッチリストのアラートの記録はありません。"
+  },
+  "alerts_finishDraft": {
+    "message": "更新から新しいルールを作成する前に、編集中のルールを完了するかキャンセルしてください。"
+  },
+  "alerts_historyUnavailable": {
+    "message": "評価履歴を利用できません。「アクティビティ」で最近のフィードの実行を確認するか、ルールとフィルターを見直してください。"
+  },
+  "alerts_allWatchlistsInboxTitle": {
+    "message": "アラートの受信トレイ（すべてのウォッチリスト）"
+  },
+  "alerts_editRuleTitle": {
+    "message": "アラートルールを編集"
+  },
+  "alerts_exactHintWord": {
+    "message": "単語全体／トークンの完全一致（大文字と小文字を区別しない）"
+  },
+  "alerts_inboxZeroCalm": {
+    "message": "対応が必要なアラートはありません。モニターが実行されるたびに、ルールが新しい更新を自動で確認します。"
+  },
+  "alerts_invalidExpiryLocal": {
+    "message": "ローカル時間で未来の日時を指定するか、終了日時を消去してください。"
+  },
+  "alerts_matchHelpHonest": {
+    "message": "項目のタイトル、要約、本文、URL、タグを照合します。「キーワード」と「フレーズ」はテキストに一致し（「完全一致」モードでは単語全体）、「CVE」と「IOC」はトークンの境界を厳密に判定し、「正規表現」は大文字と小文字を区別せずに正規表現で照合します。"
+  },
   "reports_fixedCount_one": {
     "message": "選択した更新 {{count}} 件"
   },
   "filters_policyUnknown": {
-    "message": "Depends on inherited policy"
+    "message": "継承した方針により決定"
+  },
+  "filters_includeGatingLabel": {
+    "message": "取り込みルールへの一致"
+  },
+  "filters_includeGatingOn": {
+    "message": "一致を必須にする（モニターで上書き）"
+  },
+  "filters_includeGatingOff": {
+    "message": "任意（モニターで上書き）"
+  },
+  "filters_includeGatingInheritOn": {
+    "message": "継承（現在: オン）"
+  },
+  "filters_includeGatingInheritOff": {
+    "message": "継承（現在: オフ）"
+  },
+  "filters_includeGatingInherit": {
+    "message": "既定値を継承"
+  },
+  "filters_includeGatingOptionOn": {
+    "message": "一致を必須にする"
+  },
+  "filters_includeGatingOptionOff": {
+    "message": "任意"
+  },
+  "filters_sampleTitlePlaceholder": {
+    "message": "記事タイトルのサンプル..."
+  },
+  "filters_sampleTitleAria": {
+    "message": "サンプルのタイトルでフィルターをテスト"
+  },
+  "filters_sampleSummaryPlaceholder": {
+    "message": "要約または本文のサンプル（任意）..."
+  },
+  "filters_sampleSummaryAria": {
+    "message": "サンプルのテキストでフィルターをテスト"
+  },
+  "filters_sampleAuthorPlaceholder": {
+    "message": "著者のサンプル（任意）..."
+  },
+  "filters_sampleAuthorAria": {
+    "message": "サンプルの著者でフィルターをテスト"
+  },
+  "filters_sampleDateAria": {
+    "message": "サンプルの公開日でフィルターをテスト"
   },
   "overview_latest_actions_runDeliverHint": {
     "message": "このモニターを今すぐ実行し、設定済みの配信を送信します。"
@@ -7473,307 +8634,307 @@
     "message": "テスト配信を送るには、ステップ4でメールまたはChatbook配信を有効にしてください。"
   },
   "jobs_runNowAria": {
-    "message": "Run {{name}} now"
+    "message": "{{name}}を今すぐ実行"
   },
   "jobs_runNowDisabledAria": {
-    "message": "Activate {{name}} to run it manually"
+    "message": "手動で実行するには、{{name}}を有効にしてください"
   },
   "jobs_previewMonitorAria": {
-    "message": "Preview {{name}}"
+    "message": "{{name}}をプレビュー"
   },
   "runs_viewDetailsAria": {
-    "message": "View details for run #{{id}}"
+    "message": "実行 #{{id}} の詳細を表示"
   },
   "runs_openReportsAria": {
-    "message": "Open reports for run #{{id}}"
+    "message": "実行 #{{id}} のレポートを開く"
   },
   "runs_cancellingAria": {
-    "message": "Cancelling run #{{id}}"
+    "message": "実行 #{{id}} をキャンセルしています"
   },
   "runs_cancelFailedRetryAria": {
-    "message": "Cancel failed for run #{{id}}. Retry."
+    "message": "実行 #{{id}} のキャンセルに失敗しました。再試行してください。"
   },
   "runs_cancelRunAria": {
-    "message": "Cancel run #{{id}}"
+    "message": "実行 #{{id}} をキャンセル"
   },
   "outputs_previewAria": {
-    "message": "Preview {{title}}"
+    "message": "「{{title}}」をプレビュー"
   },
   "outputs_regenerateAria": {
-    "message": "Regenerate {{title}}"
+    "message": "「{{title}}」を再生成"
   },
   "templates_assignToMonitorAria": {
-    "message": "Assign {{name}} to monitor"
+    "message": "{{name}}をモニターに割り当て"
   },
   "templates_viewOrCopyAria": {
-    "message": "View or copy {{name}}"
+    "message": "{{name}}を表示またはコピー"
   },
   "templates_editAria": {
-    "message": "Edit {{name}}"
+    "message": "{{name}}を編集"
   },
   "templates_deleteAria": {
-    "message": "Delete {{name}}"
+    "message": "{{name}}を削除"
   },
   "runs_cancelRunConfirm": {
-    "message": "Stop this active run now?"
+    "message": "進行中のこの実行を今すぐ停止しますか？"
   },
   "header_moreActionsAria": {
-    "message": "Watchlist actions"
+    "message": "ウォッチリストの操作"
   },
   "jobs_allScheduledTasks": {
-    "message": "All scheduled tasks"
+    "message": "すべてのスケジュール済みタスク"
   },
   "jobs_viewActivity": {
-    "message": "View Activity"
+    "message": "アクティビティを表示"
   },
   "jobs_scope_inactiveFeedsHint": {
-    "message": "Inactive or paused feeds are disabled. Enable them in Feeds to include them here."
+    "message": "無効または一時停止中のフィードは選択できません。対象に含めるには、フィード画面で有効にしてください。"
   },
   "jobs_form_topicSubscriptionError": {
-    "message": "Failed to update tracked topic subscription"
+    "message": "追跡中のトピックの購読を更新できませんでした"
   },
   "reports_builder_open": {
-    "message": "Create report"
+    "message": "レポートを作成"
   },
   "jobs_searchPlaceholder": {
-    "message": "Search monitors..."
+    "message": "モニターを検索..."
   },
   "jobs_searchAria": {
-    "message": "Search monitors"
+    "message": "モニターを検索"
   },
   "jobs_statusFilterAria": {
-    "message": "Filter monitors by status"
+    "message": "状態でモニターを絞り込む"
   },
   "jobs_statusFilterAll": {
-    "message": "All statuses"
+    "message": "すべての状態"
   },
   "jobs_statusActive": {
-    "message": "Active"
+    "message": "有効"
   },
   "jobs_statusInactive": {
-    "message": "Inactive"
+    "message": "無効"
   },
   "jobs_clearFilters": {
-    "message": "Clear filters"
+    "message": "フィルターをクリア"
   },
   "jobs_emptyNoFeeds": {
-    "message": "Add feeds to this Watchlist first, then create a monitor to check them on a schedule."
+    "message": "まずこのウォッチリストにフィードを追加してから、スケジュールに従って確認するモニターを作成してください。"
   },
   "jobs_emptyFiltered": {
-    "message": "No monitors match your current filter."
+    "message": "現在のフィルターに一致するモニターはありません。"
   },
   "jobs_empty": {
-    "message": "No monitors yet. Create one to check feeds on a schedule."
+    "message": "まだモニターはありません。モニターを作成すると、スケジュールに従ってフィードを確認できます。"
   },
   "jobs_emptyGoToFeeds": {
-    "message": "Add feeds"
+    "message": "フィードを追加"
   },
   "jobs_form_savedPresetsCount": {
-    "message": "{{count}} saved"
+    "message": "保存済み {{count}} 件"
   },
   "jobs_form_savedPresetsOptional": {
-    "message": "Optional"
+    "message": "任意"
   },
   "runs_empty": {
-    "message": "No monitor activity yet. Run a monitor to see results here."
+    "message": "モニターのアクティビティはまだありません。モニターを実行すると、ここに結果が表示されます。"
   },
   "runs_emptyFiltered": {
-    "message": "No activity runs match your current filters."
+    "message": "現在のフィルターに一致する実行はありません。"
   },
   "runs_statusFailedPartial": {
-    "message": "Failed & partial"
+    "message": "失敗と一部完了"
   },
   "runs_monitorFallback": {
-    "message": "Monitor #{{id}}"
+    "message": "モニター #{{id}}"
   },
   "runs_attention_partial": {
-    "message": "{{count}} partly completed."
+    "message": "{{count}} 件が一部完了。"
   },
   "runs_attention_viewNewestProblemRun": {
-    "message": "View newest problem run"
+    "message": "問題のある最新の実行を表示"
   },
   "runs_hideAdvancedColumns": {
-    "message": "Hide advanced columns"
+    "message": "詳細列を非表示"
   },
   "runs_showAdvancedColumns": {
-    "message": "Show advanced columns"
+    "message": "詳細列を表示"
   },
   "runs_detail_audioStatusContext": {
-    "message": "audio status"
+    "message": "音声の状態"
   },
   "runs_detail_filterLogsPlaceholder": {
-    "message": "Filter logs..."
+    "message": "ログを絞り込む..."
   },
   "runs_detail_filterLogsAria": {
-    "message": "Filter logs"
+    "message": "ログを絞り込む"
   },
   "runs_detail_logMatchCount": {
-    "message": "{{matched}} / {{total}} lines"
+    "message": "{{matched}} / {{total}} 行"
   },
   "runs_detail_copyLogs": {
-    "message": "Copy logs"
+    "message": "ログをコピー"
   },
   "runs_detail_noMatchingLogLines": {
-    "message": "No matching log lines."
+    "message": "一致するログの行はありません。"
   },
   "outputs_previewContext": {
-    "message": "report preview"
+    "message": "レポートのプレビュー"
   },
   "outputs_previewError": {
-    "message": "Failed to load report content"
+    "message": "レポートの内容を読み込めませんでした"
   },
   "outputs_emptyFiltered": {
-    "message": "No reports match your current filters."
+    "message": "現在のフィルターに一致するレポートはありません。"
   },
   "outputs_empty": {
-    "message": "No reports yet. Run a monitor or build a report from your Updates."
+    "message": "まだレポートはありません。モニターを実行するか、「更新」からレポートを作成してください。"
   },
   "templates_preview_context": {
-    "message": "template preview"
+    "message": "テンプレートのプレビュー"
   },
   "templates_preview_error": {
-    "message": "Preview failed"
+    "message": "プレビューに失敗しました"
   },
   "templates_preview_flowCheckContext": {
-    "message": "template flow check"
+    "message": "テンプレートの流れチェック"
   },
   "templates_preview_flowCheckError": {
-    "message": "Flow-check failed"
+    "message": "流れチェックに失敗しました"
   },
   "items_moreViews": {
-    "message": "More views"
+    "message": "その他のビュー"
   },
   "items_moreActions": {
-    "message": "More actions"
+    "message": "その他の操作"
   },
   "items_filtersAndDisplay": {
-    "message": "Filters"
+    "message": "フィルター"
   },
   "items_markReadHint": {
-    "message": "Mark as read (m)"
+    "message": "既読にする（m）"
   },
   "items_markUnreadHint": {
-    "message": "Mark as unread (m)"
+    "message": "未読にする（m）"
   },
   "items_openOriginalHint": {
-    "message": "Open original article (o)"
+    "message": "元の記事を開く（o）"
   },
   "alerts_filters_moreFilters": {
-    "message": "More filters"
+    "message": "フィルターをさらに表示"
   },
   "alerts_topics_context": {
-    "message": "tracked topics"
+    "message": "追跡中のトピック"
   },
   "overview_stats_allCaughtUp": {
-    "message": "All caught up"
+    "message": "すべて既読です"
   },
   "overview_stats_noOpenAlerts": {
-    "message": "None open"
+    "message": "未対応なし"
   },
   "healthBar_runsAttention": {
-    "message": "{{count}} need review"
+    "message": "要確認 {{count}} 件"
   },
   "healthBar_runsAttention_one": {
-    "message": "{{count}} needs review"
+    "message": "要確認 {{count}} 件"
   },
   "healthBar_runsAttention_other": {
-    "message": "{{count}} need review"
+    "message": "要確認 {{count}} 件"
   },
   "healthBar_reportsCount": {
-    "message": "{{count}} saved"
+    "message": "保存済み {{count}} 件"
   },
   "forms_discardTitle": {
-    "message": "Discard unsaved changes?"
+    "message": "保存していない変更を破棄しますか？"
   },
   "forms_discardBody": {
-    "message": "You have unsaved edits in this form. Closing now will discard them."
+    "message": "このフォームには保存していない変更があります。今閉じると、変更は破棄されます。"
   },
   "forms_discardAction": {
-    "message": "Discard changes"
+    "message": "変更を破棄"
   },
   "forms_keepEditing": {
-    "message": "Keep editing"
+    "message": "編集を続ける"
   },
   "sources_filterByStatus": {
-    "message": "Filter by status"
+    "message": "状態で絞り込む"
   },
   "sources_allStatuses": {
-    "message": "All statuses"
+    "message": "すべての状態"
   },
   "sources_healthOptions_healthy": {
-    "message": "Healthy"
+    "message": "正常"
   },
   "sources_healthOptions_paused": {
-    "message": "Paused"
+    "message": "一時停止中"
   },
   "sources_healthOptions_error": {
-    "message": "Error / Backoff"
+    "message": "エラー／再試行待ち"
   },
   "sources_healthOptions_inactive": {
-    "message": "Inactive"
+    "message": "無効"
   },
   "sources_resumePausedCount": {
-    "message": "Resume paused ({{count}})"
+    "message": "一時停止中のフィードを再開（{{count}}）"
   },
   "sources_resumedPausedSuccess": {
-    "message": "Resumed {{count}} paused feeds"
+    "message": "一時停止中のフィード {{count}} 件を再開しました"
   },
   "sources_resumedPausedSuccess_one": {
-    "message": "Resumed {{count}} paused feed"
+    "message": "一時停止中のフィード {{count}} 件を再開しました"
   },
   "sources_resumedPausedSuccess_other": {
-    "message": "Resumed {{count}} paused feeds"
+    "message": "一時停止中のフィード {{count}} 件を再開しました"
   },
   "sources_resumedPausedPartial": {
-    "message": "Resumed {{succeeded}} paused feeds, {{failed}} failed"
+    "message": "一時停止中のフィード {{succeeded}} 件を再開しました（失敗 {{failed}} 件）"
   },
   "sources_form_skipArticleFetch": {
-    "message": "Use feed summary only (skip full article fetch)"
+    "message": "フィードの要約のみ使用（記事全文の取得をスキップ）"
   },
   "sources_form_skipArticleFetchHelp": {
-    "message": "Keep RSS/Atom entry summaries without downloading each linked article page."
+    "message": "リンク先の記事ページをダウンロードせず、RSS/Atom エントリーの要約をそのまま使用します。"
   },
   "sources_form_groupsHelp": {
-    "message": "Assign this feed to one or more groups."
+    "message": "このフィードを 1 つ以上のグループに割り当てます。"
   },
   "sources_seen_context": {
-    "message": "seen stats"
+    "message": "取得済み項目の統計"
   },
   "sources_seen_loadError": {
-    "message": "Failed to load seen stats"
+    "message": "取得済み項目の統計を読み込めませんでした"
   },
   "containers_emptyPresets_newsTitle": {
-    "message": "Daily News Digest"
+    "message": "デイリーニュースダイジェスト"
   },
   "containers_emptyPresets_newsDescription": {
-    "message": "Track developing news with a scheduled written briefing and optional spoken audio."
+    "message": "定期的に届くテキストのブリーフィングで、進行中のニュースを追跡します。音声も追加できます。"
   },
   "containers_emptyPresets_ctiTitle": {
-    "message": "CTI / Advisory Watch"
+    "message": "CTI／勧告ウォッチ"
   },
   "containers_emptyPresets_ctiDescription": {
-    "message": "Monitor advisories, CVEs, and threat feeds with briefings and content alert rules."
+    "message": "勧告、CVE、脅威フィードを、ブリーフィングとコンテンツアラートルールで監視します。"
   },
   "containers_emptyPresets_researchTitle": {
-    "message": "Research & Release Tracker"
+    "message": "調査とリリースの追跡"
   },
   "containers_emptyPresets_researchDescription": {
-    "message": "Follow releases, papers, or blogs and turn new updates into a clean written digest."
+    "message": "リリース、論文、ブログを追跡し、新しい更新を読みやすいテキストのダイジェストにまとめます。"
   },
   "containers_emptyPresets_opmlDescription": {
-    "message": "Create a Watchlist and jump straight into importing your existing RSS feed subscriptions."
+    "message": "ウォッチリストを作成し、既存の RSS フィードの購読をすぐにインポートします。"
   },
   "help_startTour": {
-    "message": "Start guided tour"
+    "message": "ガイドツアーを開始"
   },
   "keyboardShortcuts_readerTitle": {
-    "message": "Updates reader shortcuts"
+    "message": "更新リーダーのショートカット"
   },
   "commandPalette_commands_switchWatchlist": {
-    "message": "Switch Watchlist: {{name}}"
+    "message": "ウォッチリストを切り替え: {{name}}"
   },
   "outputs_deleteAria": {
-    "message": "Delete {{title}}"
+    "message": "「{{title}}」を削除"
   },
   "overview_latest_actions_generateNow": {
     "message": "今すぐブリーフィングを生成"

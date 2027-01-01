@@ -1235,6 +1235,9 @@
   "overview_allClear_manual": {
     "message": "Проблем не знайдено. Запланованих моніторів немає."
   },
+  "overview_allClear_healthy": {
+    "message": "Усі стрічки й монітори справні."
+  },
   "overview_stats_feedProblems": {
     "message": "З проблемами: {{count}}"
   },
@@ -1373,6 +1376,27 @@
   "alerts_filters_allFeeds": {
     "message": "Усі стрічки"
   },
+  "alerts_filters_searchRules": {
+    "message": "Пошук правил"
+  },
+  "alerts_filters_ruleSeverity": {
+    "message": "Фільтр правил за важливістю"
+  },
+  "alerts_filters_ruleKind": {
+    "message": "Фільтр правил за типом"
+  },
+  "alerts_filters_allKinds": {
+    "message": "Усі типи"
+  },
+  "alerts_filters_ruleState": {
+    "message": "Фільтр правил за станом"
+  },
+  "alerts_filters_allStates": {
+    "message": "Усі стани"
+  },
+  "alerts_filters_showingFeedsOfTotal": {
+    "message": "Показано стрічок у списку фільтра: {{shown}} із {{total}}."
+  },
   "alerts_emptyInboxNoRules": {
     "message": "Сповіщення з’являться тут, коли оновлення збіжиться з одним із ваших правил."
   },
@@ -1387,6 +1411,171 @@
   },
   "alerts_totalItems_other": {
     "message": "{{total}} сповіщення"
+  },
+  "alerts_ruleKinds_keyword": {
+    "message": "Ключове слово"
+  },
+  "alerts_ruleKinds_descriptor": {
+    "message": "Дескриптор"
+  },
+  "alerts_ruleKinds_classification": {
+    "message": "Класифікація"
+  },
+  "alerts_ruleKinds_entity": {
+    "message": "Сутність"
+  },
+  "alerts_ruleKinds_regex": {
+    "message": "Regex"
+  },
+  "alerts_ruleKinds_phrase": {
+    "message": "Фраза"
+  },
+  "alerts_ruleGuidance_keywordPlaceholder": {
+    "message": "наприклад, компрометація ланцюга постачання"
+  },
+  "alerts_ruleGuidance_keywordHelper": {
+    "message": "Шукає звичайні слова або фрази в заголовку, описі чи тексті оновлення."
+  },
+  "alerts_ruleGuidance_descriptorPlaceholder": {
+    "message": "наприклад, активна експлуатація"
+  },
+  "alerts_ruleGuidance_descriptorHelper": {
+    "message": "Шукає описові фрази про загрози або події, виділені зі статей."
+  },
+  "alerts_ruleGuidance_classificationPlaceholder": {
+    "message": "наприклад, програма-вимагач, вразливість нульового дня"
+  },
+  "alerts_ruleGuidance_classificationHelper": {
+    "message": "Шукає збіги з класифікацією або мітками категорій статті."
+  },
+  "alerts_ruleGuidance_entityPlaceholder": {
+    "message": "наприклад, OpenSSL, APT29"
+  },
+  "alerts_ruleGuidance_entityHelper": {
+    "message": "Шукає згадки організацій, продуктів, хакерських угруповань або людей."
+  },
+  "alerts_ruleGuidance_iocPlaceholder": {
+    "message": "наприклад, 198.51.100.42 або evil.example"
+  },
+  "alerts_ruleGuidance_iocHelper": {
+    "message": "Шукає індикатори компрометації: IP-адреси, домени, хеші або URL."
+  },
+  "alerts_ruleGuidance_cvePlaceholder": {
+    "message": "наприклад, CVE-2026-12345"
+  },
+  "alerts_ruleGuidance_cveHelper": {
+    "message": "Шукає ідентифікатори вразливостей CVE (точний збіг або збіг за префіксом)."
+  },
+  "alerts_ruleGuidance_regexPlaceholder": {
+    "message": "наприклад, CVE-202[56]-\\d{4,}"
+  },
+  "alerts_ruleGuidance_regexHelper": {
+    "message": "Шукає за регулярним виразом (завжди використовується режим Regex)."
+  },
+  "alerts_ruleGuidance_phrasePlaceholder": {
+    "message": "наприклад, компрометація ланцюга постачання"
+  },
+  "alerts_matchModes_contains": {
+    "message": "Містить"
+  },
+  "alerts_matchModes_exact": {
+    "message": "Точний збіг"
+  },
+  "alerts_matchModes_regex": {
+    "message": "Regex"
+  },
+  "alerts_severities_info": {
+    "message": "Інформаційна"
+  },
+  "alerts_severities_low": {
+    "message": "Низька"
+  },
+  "alerts_severities_medium": {
+    "message": "Середня"
+  },
+  "alerts_severities_high": {
+    "message": "Висока"
+  },
+  "alerts_severities_critical": {
+    "message": "Критична"
+  },
+  "alerts_statuses_unread": {
+    "message": "Не прочитано"
+  },
+  "alerts_statuses_read": {
+    "message": "Прочитано"
+  },
+  "alerts_statuses_dismissed": {
+    "message": "Приховано"
+  },
+  "alerts_statuses_all": {
+    "message": "Усі"
+  },
+  "alerts_bulkEnableSuccess": {
+    "message": "Увімкнено правил: {{count}}."
+  },
+  "alerts_bulkDisableSuccess": {
+    "message": "Вимкнено правил: {{count}}."
+  },
+  "alerts_bulkDismissSuccess": {
+    "message": "Приховано сповіщень: {{count}}."
+  },
+  "alerts_bulkMarkReadSuccess": {
+    "message": "Сповіщень позначено прочитаними: {{count}}."
+  },
+  "alerts_subViewAria": {
+    "message": "Розділи сповіщень"
+  },
+  "alerts_subViews_inbox": {
+    "message": "Вхідні сповіщення"
+  },
+  "alerts_subViews_rules": {
+    "message": "Правила сповіщень ({{count}})"
+  },
+  "alerts_subViews_topics": {
+    "message": "Відстежувані теми"
+  },
+  "alerts_filteredByItem": {
+    "message": "Фільтр за матеріалом #{{id}}"
+  },
+  "alerts_clearItemFilter": {
+    "message": "Скинути фільтр за матеріалом"
+  },
+  "alerts_filteredByRule": {
+    "message": "Фільтр за правилом #{{id}}"
+  },
+  "alerts_clearRuleFilter": {
+    "message": "Скинути фільтр за правилом"
+  },
+  "alerts_bulkSelectedCount": {
+    "message": "Вибрано: {{count}}"
+  },
+  "alerts_selectPage": {
+    "message": "Вибрати сторінку"
+  },
+  "alerts_selectAlertAria": {
+    "message": "Вибрати сповіщення: {{title}}"
+  },
+  "alerts_enabled": {
+    "message": "Увімкнено"
+  },
+  "alerts_selectAllRules": {
+    "message": "Вибрати правила"
+  },
+  "alerts_emptyFilteredRules": {
+    "message": "Немає правил, що відповідають цим фільтрам."
+  },
+  "alerts_selectRuleAria": {
+    "message": "Вибрати правило «{{name}}»"
+  },
+  "alerts_toggleRuleAria": {
+    "message": "Увімкнути або вимкнути правило «{{name}}»"
+  },
+  "alerts_editRuleAria": {
+    "message": "Змінити правило «{{name}}»"
+  },
+  "alerts_deleteRuleAria": {
+    "message": "Видалити правило «{{name}}»"
   },
   "healthBar_showAllViewsTooltip": {
     "message": "Показати кожен розділ на окремій вкладці"
@@ -1730,6 +1919,12 @@
   "runs_attention_stalled": {
     "message": "Зависло: {{count}}."
   },
+  "runs_attention_showFailedPartial": {
+    "message": "Показати невдалі та часткові"
+  },
+  "runs_attention_showActive": {
+    "message": "Показати активні запуски"
+  },
   "runs_statusLabels_partial": {
     "message": "Завершено частково"
   },
@@ -1859,6 +2054,9 @@
   "runs_sources_editAria": {
     "message": "Змінити стрічку: {{name}}"
   },
+  "runs_sources_resumed": {
+    "message": "Відновлено"
+  },
   "runs_totalItems_one": {
     "message": "{{total}} запуск"
   },
@@ -1903,6 +2101,15 @@
   },
   "items_filters_summary": {
     "message": "Анонс"
+  },
+  "items_filters_duplicate": {
+    "message": "Дублікат"
+  },
+  "items_filters_ignored": {
+    "message": "Проігноровано"
+  },
+  "items_filters_duplicates": {
+    "message": "Дублікати"
   },
   "items_unknownSource": {
     "message": "Невідома стрічка"
@@ -2044,6 +2251,12 @@
   },
   "items_stories_heading": {
     "message": "Той самий сюжет, стрічок: {{count}}"
+  },
+  "items_stories_articleCount": {
+    "message": "Статей: {{count}}"
+  },
+  "items_stories_markStoryRead": {
+    "message": "Позначити сюжет як прочитаний"
   },
   "reports_builder_includeExcluded": {
     "message": "Перелічити те, що не ввійшло"
@@ -2243,6 +2456,24 @@
   "settings_clusters_columns_subscribed": {
     "message": "Включено"
   },
+  "settings_clusters_columns_topic": {
+    "message": "Відстежувана тема"
+  },
+  "settings_clusters_trackedTopicsTitle": {
+    "message": "Відстежувані теми"
+  },
+  "settings_clusters_movedHint": {
+    "message": "Керуйте підписками кожного монітора на відстежувані теми в розділі «Сповіщення» → «Відстежувані теми»."
+  },
+  "settings_clusters_openInAlerts": {
+    "message": "Відкрити «Відстежувані теми» у «Сповіщеннях»"
+  },
+  "settings_clusters_showingMonitorsOfTotal": {
+    "message": "Показано моніторів: {{shown}} із {{total}}."
+  },
+  "settings_notificationsLink": {
+    "message": "Налаштування сповіщень"
+  },
   "documentTitle": {
     "message": "{{name}} | Списки спостереження"
   },
@@ -2311,6 +2542,18 @@
   },
   "audioProvider_description": {
     "message": "Аудіо не створюватиметься, доки на цьому сервері не з’явиться робочий постачальник синтезу мовлення. На текстові зведення це не впливає."
+  },
+  "audioProvider_noVoicesDescription": {
+    "message": "Сервіс мовлення доступний, але голоси для аудіозведень не налаштовано. На текстові зведення це не впливає."
+  },
+  "audioProvider_noVoicesTitle": {
+    "message": "Немає доступних голосів"
+  },
+  "audioProvider_unknownDescription": {
+    "message": "Аудіозведення можуть не створюватися, якщо на цьому сервері не налаштовано постачальника синтезу мовлення. На текстові зведення це не впливає."
+  },
+  "audioProvider_unknownTitle": {
+    "message": "Не вдалося перевірити статус постачальника синтезу мовлення"
   },
   "items_batch_scope_selected": {
     "message": "вибрані оновлення"
@@ -3266,6 +3509,9 @@
   "errors_next_generic": {
     "message": "Повторіть запит. Якщо проблема не зникає, перегляньте діагностику сервера."
   },
+  "errors_next_publishedTemplateReadOnly": {
+    "message": "Опубліковані типові шаблони доступні лише для читання. Щоб створити шаблон, який можна редагувати, натисніть «Зберегти як копію»."
+  },
   "commandPalette_open": {
     "message": "Палітра команд"
   },
@@ -3437,6 +3683,9 @@
   "alerts_validation_saveFailed": {
     "message": "Не вдалося зберегти правило сповіщення"
   },
+  "alerts_validation_invalidRegex": {
+    "message": "Недопустимий регулярний вираз: {{reason}}"
+  },
   "alerts_form_name": {
     "message": "Назва правила"
   },
@@ -3454,6 +3703,27 @@
   },
   "alerts_form_sourceTagsPlaceholder": {
     "message": "бюлетені, cti"
+  },
+  "alerts_form_namePlaceholder": {
+    "message": "наприклад, Відстеження критичних CVE"
+  },
+  "alerts_form_testSampleLabel": {
+    "message": "Перевірити шаблон пошуку на прикладі тексту"
+  },
+  "alerts_form_testSamplePlaceholder": {
+    "message": "Вставте приклад заголовка або фрагмента, щоб побачити збіги..."
+  },
+  "alerts_form_invalidRegexBadge": {
+    "message": "Недопустимий регулярний вираз"
+  },
+  "alerts_form_sampleMatched": {
+    "message": "Збіг: {{match}}"
+  },
+  "alerts_form_sampleNoMatch": {
+    "message": "Немає збігів"
+  },
+  "alerts_form_advancedOptions": {
+    "message": "Розширені налаштування: область дії, перевірка та терміни"
   },
   "alerts_filters_status": {
     "message": "Статус сповіщення"
@@ -3481,6 +3751,21 @@
   },
   "alerts_actions_dismiss": {
     "message": "Приховати"
+  },
+  "alerts_actions_markAllRead": {
+    "message": "Позначити всі як прочитані"
+  },
+  "alerts_actions_markSelectedRead": {
+    "message": "Позначити вибрані як прочитані"
+  },
+  "alerts_actions_dismissSelected": {
+    "message": "Приховати вибрані"
+  },
+  "alerts_actions_enableSelected": {
+    "message": "Увімкнути вибрані"
+  },
+  "alerts_actions_disableSelected": {
+    "message": "Вимкнути вибрані"
   },
   "alerts_ids_item": {
     "message": "Матеріал #{{id}}"
@@ -3634,6 +3919,12 @@
   },
   "help_topics_claimClusters_description": {
     "message": "Підпишіться на групи тверджень, щоб стежити, як те саме твердження змінюється в різних стрічках, без ручного проставлення тегів."
+  },
+  "help_topics_clusters_description": {
+    "message": "Підпишіться на групи тверджень, щоб стежити, як те саме твердження змінюється в різних стрічках, без ручного проставлення тегів."
+  },
+  "help_shortLabel": {
+    "message": "Довідка"
   },
   "sources_title": {
     "message": "Стрічки"
@@ -5156,6 +5447,9 @@
   "items_sort_unreadFirst": {
     "message": "Спершу непрочитані"
   },
+  "items_sort_alertSeverity": {
+    "message": "Важливість сповіщення"
+  },
   "items_empty": {
     "message": "Оновлення не знайдено"
   },
@@ -5336,11 +5630,44 @@
   "items_shortcuts_help": {
     "message": "Відкрити цю довідку щодо комбінацій клавіш."
   },
+  "items_shortcuts_toggleQueue": {
+    "message": "Позначити вибране оновлення зірочкою: додати його до черги на брифінг або прибрати з неї."
+  },
+  "items_shortcuts_chat": {
+    "message": "Відкрити чат про вибране оновлення."
+  },
+  "items_shortcuts_focusSearch": {
+    "message": "Перейти до пошуку оновлень."
+  },
+  "items_shortcuts_toggleSelect": {
+    "message": "Установити або зняти прапорець біля вибраного оновлення."
+  },
+  "items_shortcuts_markPageRead": {
+    "message": "Позначити всі видимі оновлення на цій сторінці як прочитані."
+  },
+  "items_shortcuts_readerHelpHint": {
+    "message": "Комбінації клавіш для перегляду"
+  },
+  "items_shortcuts_readerHintStrip": {
+    "message": "Клавіші: j/k — перехід, m — прочитано чи не прочитано, s — зірочка й черга, c — чат, / — пошук, o — відкрити оригінал, Delete — видалити оновлення."
+  },
   "items_live_selectionChanged": {
     "message": "Вибрано: {{title}} з {{source}} ({{state}})."
   },
   "items_live_selectionCleared": {
     "message": "Оновлення не вибрано."
+  },
+  "items_live_markedReviewed": {
+    "message": "Позначено як прочитане: {{title}}."
+  },
+  "items_live_markedUnreviewed": {
+    "message": "Позначено як непрочитане: {{title}}."
+  },
+  "items_live_queuedForReport": {
+    "message": "Додано до черги звіту: {{title}}."
+  },
+  "items_live_removedFromReport": {
+    "message": "Вилучено з черги звіту: {{title}}."
   },
   "items_alertSummary_openAlerts": {
     "message": "Відкрити «Сповіщення»"
@@ -5483,6 +5810,12 @@
   "reports_evidence_columns_link": {
     "message": "Посилання"
   },
+  "reports_evidence_errorFallback": {
+    "message": "Не вдалося завантажити знімок підтверджень."
+  },
+  "reports_evidence_openInUpdates": {
+    "message": "Відкрити в «Оновленнях»"
+  },
   "outputs_title": {
     "message": "Звіти"
   },
@@ -5564,6 +5897,9 @@
   "outputs_live_deliveryChangedMultiple": {
     "message": "Статус доставки оновлено. Звітів: {{count}}."
   },
+  "outputs_live_deleted": {
+    "message": "Видалено: {{title}}."
+  },
   "outputs_deliveryOverflowTitle": {
     "message": "Інші статуси доставки"
   },
@@ -5587,6 +5923,9 @@
   },
   "outputs_deliveryStatus_stored": {
     "message": "Збережено"
+  },
+  "outputs_deliveryStatus_issues": {
+    "message": "Проблеми"
   },
   "outputs_audioStatus_completed": {
     "message": "Завершено"
@@ -5948,6 +6287,9 @@
   "templates_columns_actions": {
     "message": "Дії"
   },
+  "templates_columns_usedBy": {
+    "message": "Використовується моніторами"
+  },
   "templates_fields_name": {
     "message": "Назва шаблону"
   },
@@ -6022,6 +6364,21 @@
   },
   "templates_preview_liveEmpty": {
     "message": "Перегляду поки немає. Шаблон відобразиться за кілька секунд."
+  },
+  "templates_preview_sampleDataOption": {
+    "message": "Приклади даних зведення (вбудовані)"
+  },
+  "templates_preview_sampleNote": {
+    "message": "Попередній перегляд будується локально на вбудованих прикладах даних зведення."
+  },
+  "templates_preview_useSampleData": {
+    "message": "Переглянути на прикладах даних"
+  },
+  "templates_preview_runAria": {
+    "message": "Запуск або приклади даних для попереднього перегляду"
+  },
+  "templates_preview_runLabel": {
+    "message": "Монітор"
   },
   "templates_docs_tab": {
     "message": "Змінні"
@@ -6103,6 +6460,9 @@
   },
   "items_savedViews_importPartialError_other": {
     "message": "Не вдалося імпортувати {{count}} збереженого подання. Можна повторити."
+  },
+  "items_savedViews_nameAria": {
+    "message": "Назва збереженого подання"
   },
   "items_alertSummary_total_one": {
     "message": "{{count}} збіг"
@@ -6404,6 +6764,24 @@
   "reports_builder_excludedCount_other": {
     "message": "{{count}} оновлення не в черзі"
   },
+  "reports_builder_queueLoadError": {
+    "message": "Не вдалося завантажити оновлення з черги для цього запуску."
+  },
+  "reports_builder_requireReviewed": {
+    "message": "Лише прочитані оновлення"
+  },
+  "reports_builder_allowWeakEvidence": {
+    "message": "Дозволити слабкі підтвердження"
+  },
+  "reports_builder_queueErrorTitle": {
+    "message": "Не вдалося завантажити оновлення з черги"
+  },
+  "reports_builder_selectedOfTotal": {
+    "message": "Вибрано {{selected}} із {{total}}"
+  },
+  "reports_builder_queueUnavailable": {
+    "message": "Оновлення з черги недоступні"
+  },
   "jobs_scope_summary_feedCount_one": {
     "message": "{{count}} стрічка"
   },
@@ -6444,7 +6822,7 @@
     "message": "https://example.com/feed.xml"
   },
   "healthBar_runsOk": {
-    "message": "Healthy"
+    "message": "Справно"
   },
   "sources_columns_url": {
     "message": "URL"
@@ -6548,6 +6926,12 @@
   "containers_updated": {
     "message": "Список спостереження оновлено"
   },
+  "containers_showingOfTotal": {
+    "message": "Показано списків спостереження: {{shown}} із {{total}}. Введіть текст для фільтрування або перемикайте сторінки."
+  },
+  "containers_morePagesHint": {
+    "message": "Показано списків спостереження на цій сторінці: {{shown}}. Щоб побачити решту, перемикайте сторінки."
+  },
   "emptyState_activity_title": {
     "message": "Активності поки немає"
   },
@@ -6565,6 +6949,9 @@
   },
   "errors_operation_apply": {
     "message": "застосування"
+  },
+  "errors_operation_validate": {
+    "message": "перевірка"
   },
   "filters_addPreset": {
     "message": "Додати готовий варіант"
@@ -6632,6 +7019,30 @@
   "items_batch_watchlistRequired": {
     "message": "Спочатку виберіть список спостереження."
   },
+  "items_batch_completedUnreadScoped": {
+    "message": "Позначено непрочитаними: {{count}} ({{scope}})."
+  },
+  "items_batch_undone": {
+    "message": "Дію скасовано."
+  },
+  "items_batch_undoError": {
+    "message": "Не вдалося скасувати масову зміну."
+  },
+  "items_batch_noSelectedUnread": {
+    "message": "Виберіть принаймні одне прочитане оновлення, щоб позначити його непрочитаним."
+  },
+  "items_batch_confirmSelectedUnreadTitle": {
+    "message": "Позначити вибрані оновлення як непрочитані?"
+  },
+  "items_batch_queuedSelected": {
+    "message": "Вибраних оновлень додано до черги на брифінг: {{count}}."
+  },
+  "items_batch_markSelectedUnread": {
+    "message": "Позначити вибрані як непрочитані"
+  },
+  "items_batch_queueSelected": {
+    "message": "До черги звіту"
+  },
   "items_chatAbout": {
     "message": "Обговорити це оновлення"
   },
@@ -6667,6 +7078,57 @@
   },
   "items_sourceCapHint": {
     "message": "Показано перші стрічки: {{limit}}. Щоб звузити список, скористайтеся фільтрами на вкладці «Стрічки»."
+  },
+  "items_savedToReadingList": {
+    "message": "Збережено в «Списку читання»."
+  },
+  "items_openCollections": {
+    "message": "Відкрити «Колекції»"
+  },
+  "items_saveToReadingListError": {
+    "message": "Не вдалося зберегти до «Списку читання»."
+  },
+  "items_unstarItem": {
+    "message": "Зняти зірочку / видалити з черги брифінгу (s)"
+  },
+  "items_starItem": {
+    "message": "До черги звіту (s)"
+  },
+  "items_starred": {
+    "message": "Позначено зірочкою"
+  },
+  "items_star": {
+    "message": "Позначити зірочкою"
+  },
+  "items_saveToReadingListHint": {
+    "message": "Зберегти до «Списку читання»"
+  },
+  "items_savedToReadingListButton": {
+    "message": "Збережено"
+  },
+  "items_saveToReadingList": {
+    "message": "Зберегти до «Списку читання»"
+  },
+  "items_operatorLinks": {
+    "message": "Посилання на монітор, запуск і звіт"
+  },
+  "items_groups": {
+    "message": "Групи"
+  },
+  "items_allGroups": {
+    "message": "Усі групи"
+  },
+  "items_showPipelineFilters": {
+    "message": "Показати фільтри обробки"
+  },
+  "items_bulkToolsToggle": {
+    "message": "Масові дії"
+  },
+  "items_previousUpdate": {
+    "message": "Попереднє оновлення"
+  },
+  "items_nextUpdate": {
+    "message": "Наступне оновлення"
   },
   "jobs_clone": {
     "message": "Клонувати"
@@ -6977,6 +7439,39 @@
   "outputs_chatAbout": {
     "message": "Обговорити"
   },
+  "outputs_chatLargeContentTitle": {
+    "message": "Великий обсяг контексту звіту"
+  },
+  "outputs_chatLargeContentDescription": {
+    "message": "Символів у звіті: {{characters}}. Це може перевищити контекстне вікно моделі. Перейти до чату?"
+  },
+  "outputs_chatContinue": {
+    "message": "Перейти до чату"
+  },
+  "outputs_stageRetryQueued": {
+    "message": "Повтор запущено: {{stage}}."
+  },
+  "outputs_stageRetryError": {
+    "message": "Не вдалося повторити етап."
+  },
+  "outputs_diagnosticsLabel": {
+    "message": "Діагностика"
+  },
+  "outputs_stageRecoveryLabel": {
+    "message": "Відновлення етапів"
+  },
+  "outputs_retryDeliveryAdapter": {
+    "message": "Повторити доставку: {{adapter}}"
+  },
+  "outputs_pageIndicator": {
+    "message": "Сторінка {{page}} з {{total}}"
+  },
+  "outputs_deliveryIssuesShowIssues": {
+    "message": "Показати проблеми"
+  },
+  "outputs_deliveryIssuesOpenActivity": {
+    "message": "Відкрити «Активність»"
+  },
   "runs_detail_audioRetryError": {
     "message": "Не вдалося повторити аудіо"
   },
@@ -7024,6 +7519,54 @@
   },
   "runs_detail_talliesExported": {
     "message": "Статистику експортовано в CSV"
+  },
+  "runs_detail_cancelledTitle": {
+    "message": "Скасовано користувачем"
+  },
+  "runs_detail_cancelledDescription": {
+    "message": "Цей запуск зупинено до завершення. Уже зібрані матеріали залишаються доступними."
+  },
+  "runs_detail_briefingPipelineSubtitle": {
+    "message": "Перевіряйте або повторюйте окремі етапи звіту, аудіо й доставки, не збираючи стрічки знову."
+  },
+  "runs_detail_briefingPipelineTitle": {
+    "message": "Етапи підготовки зведення"
+  },
+  "runs_detail_retryStageAction": {
+    "message": "Повторити: {{stage}}"
+  },
+  "runs_detail_stageRetryError": {
+    "message": "Не вдалося повторити етап підготовки зведення"
+  },
+  "runs_detail_stageRetrySkipped": {
+    "message": "Повтор етапу не розпочато."
+  },
+  "runs_detail_stageRetryStarted": {
+    "message": "Повтор запущено: {{stage}}."
+  },
+  "runs_detail_stages_composeAudioScript": {
+    "message": "Складання аудіосценарію"
+  },
+  "runs_detail_stages_deliverChatbook": {
+    "message": "Доставка в Chatbook"
+  },
+  "runs_detail_stages_deliverEmail": {
+    "message": "Доставка електронною поштою"
+  },
+  "runs_detail_stages_generateAudio": {
+    "message": "Створення аудіо"
+  },
+  "runs_detail_stages_persistAudio": {
+    "message": "Збереження аудіо"
+  },
+  "runs_detail_stages_persistAudioScript": {
+    "message": "Збереження аудіосценарію"
+  },
+  "runs_detail_stages_persistText": {
+    "message": "Збереження звіту"
+  },
+  "runs_detail_stages_renderText": {
+    "message": "Створення звіту"
   },
   "runs_exportCsv": {
     "message": "Експорт у CSV"
@@ -7081,6 +7624,15 @@
   },
   "schedule_weekdayA11y": {
     "message": "День тижня"
+  },
+  "schedule_intervalUnitOption_hours": {
+    "message": "години"
+  },
+  "schedule_intervalUnitOption_minutes": {
+    "message": "хвилини"
+  },
+  "schedule_unappliedWarning": {
+    "message": "Зміни cron не застосовано. Натисніть «Застосувати», щоб оновити розклад."
   },
   "setupRequired": {
     "message": "Щоб відстежувати стрічки, виконувати завдання за розкладом і зберігати результати, спискам спостереження потрібен під’єднаний сервер tldw."
@@ -7214,6 +7766,12 @@
   "sources_form_validationDiagnostics": {
     "message": "Діагностика перевірки"
   },
+  "sources_form_autoDetectedRss": {
+    "message": "За URL автоматично визначено стрічку RSS/Atom."
+  },
+  "sources_form_autoDetectedSite": {
+    "message": "За URL автоматично визначено сайт."
+  },
   "sources_importTooltip": {
     "message": "Імпорт стрічок із файлу OPML (стандартний формат експорту RSS-читачів)"
   },
@@ -7343,6 +7901,270 @@
   "templates_visual_tab": {
     "message": "Візуальний"
   },
+  "templates_visual_generateFailed": {
+    "message": "Не вдалося створити розділ"
+  },
+  "templates_visual_title": {
+    "message": "Візуальний редактор блоків"
+  },
+  "templates_visual_addBlock": {
+    "message": "Додати: {{label}}"
+  },
+  "templates_visual_addRawCode": {
+    "message": "Додати довільний код"
+  },
+  "templates_visual_sectionGeneration": {
+    "message": "Чернетка розділу за даними запуску (результат завжди однаковий)"
+  },
+  "templates_visual_selectRunPlaceholder": {
+    "message": "Виберіть запуск для створення розділу"
+  },
+  "templates_visual_emptyTitle": {
+    "message": "Візуальних блоків поки немає"
+  },
+  "templates_visual_emptyDescription": {
+    "message": "Додайте блоки вище, щоб почати складати цей шаблон."
+  },
+  "templates_visual_generateSection": {
+    "message": "Створити розділ"
+  },
+  "templates_visual_disabled": {
+    "message": "Вимкнено"
+  },
+  "templates_visual_toggleBlock": {
+    "message": "Увімкнути блок «{{label}}»"
+  },
+  "templates_visual_moveUp": {
+    "message": "Перемістити «{{label}}» вгору"
+  },
+  "templates_visual_moveDown": {
+    "message": "Перемістити «{{label}}» вниз"
+  },
+  "templates_visual_removeBlockAria": {
+    "message": "Видалити блок «{{label}}»"
+  },
+  "templates_visual_promptPlaceholder": {
+    "message": "Запит для цього розділу"
+  },
+  "templates_visual_stylePlaceholder": {
+    "message": "Вказівка щодо стилю"
+  },
+  "templates_visual_length_short": {
+    "message": "Короткий"
+  },
+  "templates_visual_length_medium": {
+    "message": "Середній"
+  },
+  "templates_visual_length_long": {
+    "message": "Довгий"
+  },
+  "templates_visual_sourcePlaceholder": {
+    "message": "Вміст блоку або код Jinja"
+  },
+  "templates_visual_generateDisabledHint": {
+    "message": "Виберіть вище завершений запуск, щоб створити цей розділ за допомогою ШІ."
+  },
+  "templates_visual_blocks_CtaFooterBlock": {
+    "message": "Завершальний заклик до дії"
+  },
+  "templates_visual_blocks_FinalFlowCheckBlock": {
+    "message": "Підсумкова перевірка зв’язності"
+  },
+  "templates_visual_blocks_GroupSectionBlock": {
+    "message": "Розділ групи"
+  },
+  "templates_visual_blocks_HeaderBlock": {
+    "message": "Шапка"
+  },
+  "templates_visual_blocks_IntroSummaryBlock": {
+    "message": "Вступне резюме"
+  },
+  "templates_visual_blocks_ItemLoopBlock": {
+    "message": "Цикл за матеріалами"
+  },
+  "templates_visual_blocks_RawCodeBlock": {
+    "message": "Довільний код"
+  },
+  "templates_visual_lengthAria": {
+    "message": "{{label}}: довжина"
+  },
+  "templates_visual_promptAria": {
+    "message": "{{label}}: запит"
+  },
+  "templates_visual_sourceAria": {
+    "message": "{{label}}: вміст або код"
+  },
+  "templates_visual_styleAria": {
+    "message": "{{label}}: вказівка щодо стилю"
+  },
+  "templates_flowCheck_title": {
+    "message": "Підсумкова перевірка зв’язності"
+  },
+  "templates_flowCheck_suggestOnly": {
+    "message": "Лише пропонувати"
+  },
+  "templates_flowCheck_autoApply": {
+    "message": "Застосовувати автоматично"
+  },
+  "templates_flowCheck_issuesTitle": {
+    "message": "Проблеми зв’язності"
+  },
+  "templates_flowCheck_diffAria": {
+    "message": "Відмінності після перевірки зв’язності шаблону"
+  },
+  "templates_flowCheck_noDiffTitle": {
+    "message": "Відмінностей для порівняння поки немає"
+  },
+  "templates_flowCheck_noDiffDescription": {
+    "message": "Запустіть перевірку зв’язності, щоб отримати пропозиції."
+  },
+  "templates_flowCheck_accept": {
+    "message": "Прийняти"
+  },
+  "templates_flowCheck_reject": {
+    "message": "Відхилити"
+  },
+  "templates_flowCheck_revert": {
+    "message": "Повернути початковий варіант"
+  },
+  "templates_flowCheck_sampleEmptySections": {
+    "message": "Додайте принаймні один розділ, щоб запустити перевірку зв’язності на прикладах даних."
+  },
+  "templates_flowCheck_run": {
+    "message": "Запустити перевірку зв’язності"
+  },
+  "templates_flowCheck_selectCompletedRunTooltip": {
+    "message": "Виберіть завершений запуск, щоб перевірити структуру"
+  },
+  "templates_hideReferencePanel": {
+    "message": "Сховати змінні та фрагменти"
+  },
+  "templates_showReferencePanel": {
+    "message": "Показати змінні та фрагменти"
+  },
+  "templates_formatLockedHint": {
+    "message": "Після створення формат змінити не можна, щоб ключі шаблонів залишалися узгодженими."
+  },
+  "templates_snippets_searchPlaceholder": {
+    "message": "Пошук фрагментів…"
+  },
+  "templates_snippets_empty": {
+    "message": "Відповідних фрагментів не знайдено."
+  },
+  "templates_snippets_categories_basic": {
+    "message": "Основні"
+  },
+  "templates_snippets_categories_conditional": {
+    "message": "Умови"
+  },
+  "templates_snippets_categories_groups": {
+    "message": "Групи"
+  },
+  "templates_snippets_categories_summary": {
+    "message": "Резюме"
+  },
+  "templates_insert": {
+    "message": "Вставити"
+  },
+  "templates_variables_searchPlaceholder": {
+    "message": "Пошук змінних…"
+  },
+  "templates_variables_empty": {
+    "message": "Відповідних змінних не знайдено."
+  },
+  "templates_variables_categories_conditional": {
+    "message": "Умови / Резюме"
+  },
+  "templates_variables_categories_groups": {
+    "message": "Групи"
+  },
+  "templates_variables_categories_item": {
+    "message": "Матеріал (усередині циклу)"
+  },
+  "templates_variables_categories_job": {
+    "message": "Монітор"
+  },
+  "templates_variables_categories_run": {
+    "message": "Запуск"
+  },
+  "templates_variables_categories_top_level": {
+    "message": "Верхній рівень"
+  },
+  "templates_assignedSuccess": {
+    "message": "Шаблон «{{template}}» призначено монітору «{{monitor}}»."
+  },
+  "templates_assignError": {
+    "message": "Не вдалося призначити шаблон монітору."
+  },
+  "templates_unused": {
+    "message": "Не використовується"
+  },
+  "templates_usedByMore": {
+    "message": "ще +{{count}}"
+  },
+  "templates_assignToMonitor": {
+    "message": "Призначити монітору"
+  },
+  "templates_assignModalTitle": {
+    "message": "Призначити шаблон монітору"
+  },
+  "templates_assignAction": {
+    "message": "Призначити"
+  },
+  "templates_assignModalDescription": {
+    "message": "Виберіть монітор, який використовуватиме шаблон «{{name}}» для текстових зведень."
+  },
+  "templates_assignMonitorPlaceholder": {
+    "message": "Виберіть монітор"
+  },
+  "templates_context": {
+    "message": "шаблон"
+  },
+  "templates_readOnlyCannotDelete": {
+    "message": "Опубліковані типові шаблони доступні лише для читання"
+  },
+  "templates_readOnlyDefaultBadge": {
+    "message": "Типовий шаблон, лише для читання — збережіть як копію"
+  },
+  "templates_readOnlyDefaultDescription": {
+    "message": "Опубліковані типові шаблони не можна перезаписати. Збережіть копію, щоб змінити цей шаблон."
+  },
+  "templates_readOnlySaveError": {
+    "message": "Опубліковані типові шаблони доступні лише для читання. Натисніть «Зберегти як копію», щоб зберегти зміни під новою назвою."
+  },
+  "templates_saveAsCopy": {
+    "message": "Зберегти як копію"
+  },
+  "templates_saveAsCopyNotice": {
+    "message": "Буде збережено нову копію, яку можна редагувати ({{name}}). Перед збереженням назву можна змінити."
+  },
+  "templates_saveCopyAction": {
+    "message": "Зберегти копію"
+  },
+  "templates_validationContext": {
+    "message": "синтаксис шаблону"
+  },
+  "templates_validationUnavailable": {
+    "message": "Не вдалося зв’язатися із сервером для перевірки синтаксису шаблону."
+  },
+  "templates_validationUnavailableWarning": {
+    "message": "Перевірка синтаксису на сервері недоступна; збереження триває."
+  },
+  "templates_validationWarningTitle": {
+    "message": "Перевірка синтаксису недоступна"
+  },
+  "templates_viewOrCopy": {
+    "message": "Переглянути / Зберегти як копію"
+  },
+  "templates_sharedWithCollectionsNotice": {
+    "message": "Шаблони спільні для списків спостереження та «Колекцій»."
+  },
+  "templates_assignCurrentTemplate": {
+    "message": "Зараз використовується: {{current}}. Після призначення формат монітора зміниться на {{format}}, а закріплення версії, якщо воно є, буде знято."
+  },
+  "templates_assignNoCurrentTemplate": {
+    "message": "Зараз використовується типовий шаблон зведення. Після призначення буде встановлено формат {{format}}."
+  },
   "jobs_outputLinkage_audioRequested": {
     "message": "Аудіо {{format}}, ціль — {{minutes}} хв"
   },
@@ -7354,6 +8176,9 @@
   },
   "runs_exported": {
     "message": "Активність експортовано в CSV"
+  },
+  "runs_cancelConfirm": {
+    "message": "Скасувати цей запуск?"
   },
   "sources_emptyTableDescription": {
     "message": "Стрічок поки немає. Щоб почати, додайте стрічку або імпортуйте OPML"
@@ -7409,6 +8234,42 @@
   "sources_checkNowSelectedTooltip_other": {
     "message": "Перевірити зараз {{count}} вибраної стрічки"
   },
+  "sources_addFeed": {
+    "message": "Додати стрічку"
+  },
+  "sources_feedTools": {
+    "message": "Дії зі стрічками"
+  },
+  "sources_importFailedTableAria": {
+    "message": "Таблиця стрічок OPML, які не вдалося імпортувати"
+  },
+  "sources_importPreviewTableAria": {
+    "message": "Таблиця стрічок для попередньої перевірки OPML"
+  },
+  "sources_importPreviewTruncated": {
+    "message": "У попередньому перегляді показано стрічок: {{shown}} із {{total}}. Імпортовано буде всі готові стрічки ({{ready}})."
+  },
+  "sources_detachedTitle": {
+    "message": "Стрічку «{{name}}» прибрано з цього списку спостереження"
+  },
+  "sources_detachedDescription": {
+    "message": "Стрічка залишиться активною в інших списках спостереження. Кнопка «Скасувати» поверне її сюди."
+  },
+  "sources_detachError": {
+    "message": "Не вдалося прибрати стрічку з цього списку спостереження"
+  },
+  "sources_deleteOrDetachTitle": {
+    "message": "Прибрати чи видалити спільну стрічку?"
+  },
+  "sources_sharedAcrossWatchlistsNotice": {
+    "message": "Ця стрічка належить до кількох списків спостереження ({{count}}). Її можна прибрати лише з цього списку або видалити всюди."
+  },
+  "sources_detachFromWatchlist": {
+    "message": "Прибрати з цього списку спостереження"
+  },
+  "sources_deleteEverywhere": {
+    "message": "Видалити всюди"
+  },
   "sources_seen_resetSuccess_one": {
     "message": "Очищено {{count}} бачений матеріал"
   },
@@ -7421,6 +8282,15 @@
   "sources_seen_resetSuccess_other": {
     "message": "Очищено {{count}} баченого матеріалу"
   },
+  "sources_seen_pausedBackoff": {
+    "message": "Призупинено через помилки"
+  },
+  "sources_seen_errorBackoff": {
+    "message": "Пауза перед повтором (помилок: {{n}})"
+  },
+  "sources_seen_deferredBackoff": {
+    "message": "Відкладено"
+  },
   "catalog_pageOf": {
     "message": "Сторінка {{page}} з {{pages}}"
   },
@@ -7430,8 +8300,17 @@
   "catalog_rulePages": {
     "message": "Сторінки правил"
   },
+  "starterLists_emptyCardDescription": {
+    "message": "Почніть одразу з готових пакетів стрічок: ШІ, кібербезпека, наука та новини."
+  },
   "jobs_preview_loadError": {
     "message": "Не вдалося завантажити попередній перегляд монітора."
+  },
+  "jobs_preview_tableAria": {
+    "message": "Таблиця матеріалів у попередньому перегляді монітора"
+  },
+  "jobs_preview_showingSample": {
+    "message": "У попередньому перегляді показано матеріалів: {{shown}} із {{total}}."
   },
   "setupWizard_startModes_custom": {
     "message": "Власний список спостереження"
@@ -7502,6 +8381,48 @@
   "overview_dismissReceipt": {
     "message": "Закрити"
   },
+  "overview_operation_repeatStage": {
+    "message": "Повторити запит на цей етап?"
+  },
+  "overview_operation_checkStage": {
+    "message": "Перш ніж повторювати цей етап, перевірте запуск #{{id}} у розділі «Активність»."
+  },
+  "overview_operation_retryAgain": {
+    "message": "Надіслати запит ще раз"
+  },
+  "overview_operation_repeatRun": {
+    "message": "Почати ще один запуск?"
+  },
+  "overview_operation_repeatWarning": {
+    "message": "Попередній запит, можливо, уже виконано. Ще один запуск може призвести до дублювання звітів або доставок."
+  },
+  "overview_operation_runAgain": {
+    "message": "Запустити ще раз"
+  },
+  "overview_operation_unknown": {
+    "message": "Запит на запуск не підтверджено. Перш ніж повторювати спробу, перевірте розділ «Активність»."
+  },
+  "overview_operation_regenerate": {
+    "message": "Запитано повторне створення аудіо · Запуск #{{id}}"
+  },
+  "overview_operation_retry": {
+    "message": "Запитано повтор · {{stage}} · Запуск #{{id}}"
+  },
+  "overview_operation_run": {
+    "message": "Запуск #{{id}} · {{status}}"
+  },
+  "overview_operation_accepted": {
+    "message": "Прийнято"
+  },
+  "overview_noMonitorBanner_cta": {
+    "message": "Створити щоденний монітор для цих стрічок"
+  },
+  "overview_noMonitorBanner_description": {
+    "message": "Задайте щоденний розклад і формат звіту за один крок із підказками."
+  },
+  "overview_noMonitorBanner_title": {
+    "message": "Готових стрічок: {{count}} — створіть монітор, щоб почати збирати оновлення"
+  },
   "alerts_trial_action": {
     "message": "Перевірити на останніх записах"
   },
@@ -7565,11 +8486,50 @@
   "jobs_form_templateResolution": {
     "message": "Заплановані звіти завантажують шаблон за назвою. Зміни шаблону впливають на майбутні звіти, навіть якщо версію було збережено раніше."
   },
+  "jobs_form_retentionDefaultUnit": {
+    "message": "Одиниця звичайного терміну зберігання"
+  },
+  "jobs_form_retentionTemporaryUnit": {
+    "message": "Одиниця терміну зберігання тимчасових звітів"
+  },
+  "jobs_form_basicFiltersTitle": {
+    "message": "Необов’язкові фільтри вмісту"
+  },
+  "jobs_form_basicFiltersHint": {
+    "message": "Включайте, виключайте або позначайте відповідні матеріали, не виходячи з простого режиму."
+  },
+  "jobs_form_basicFiltersHide": {
+    "message": "Сховати фільтри"
+  },
+  "jobs_form_basicFiltersShow": {
+    "message": "Налаштувати фільтри"
+  },
   "jobs_scope_incomplete": {
     "message": "Деякі стрічки не вдалося завантажити. Список може бути неповним."
   },
+  "jobs_scope_showingGroupsOfTotal": {
+    "message": "Показано груп: {{shown}} із {{total}}."
+  },
+  "jobs_scope_showingTagsOfTotal": {
+    "message": "Показано тегів: {{shown}} із {{total}}."
+  },
+  "jobs_scope_unionHelp": {
+    "message": "Вибрані стрічки, групи й теги об’єднуються (логічне АБО): стрічка включається, якщо відповідає хоча б одному з вибраних варіантів."
+  },
+  "jobs_scope_resolvedFeedCount": {
+    "message": "Знайдено унікальних стрічок: {{count}}"
+  },
+  "jobs_scope_pausedSelectionWarning": {
+    "message": "Призупинено відповідних стрічок: {{count}}. Призупинені стрічки пропускаються, доки їх не буде відновлено."
+  },
   "jobs_cloneReview": {
     "message": "Створено призупинену копію з тими самими джерелами, фільтрами, розкладом і параметрами звіту. Адреси отримувачів видалено, а доставку електронною поштою та через Chatbook вимкнено. Перевірте копію перед увімкненням."
+  },
+  "jobs_scopeCatalogTruncated": {
+    "message": "Показано назв стрічок: {{shown}} із {{total}}."
+  },
+  "jobs_groupCatalogTruncated": {
+    "message": "Показано назв груп: {{shown}} із {{total}}."
   },
   "filters_conditionalSummary": {
     "message": "До збирання — {{ingestable}}, відфільтровано — {{filtered}}, залежать від успадкованої політики включення — {{count}}."
@@ -7634,6 +8594,9 @@
   "reports_builder_excludedCount": {
     "message": "Оновлень поза чергою: {{count}}"
   },
+  "reports_builder_showingRunsOfTotal": {
+    "message": "Показано останніх запусків: {{shown}} із {{total}}."
+  },
   "reports_only": {
     "message": "Зберегти лише у звітах. Пошту, Chatbook і звук вимкнено."
   },
@@ -7694,6 +8657,87 @@
   "outputs_latest": {
     "message": "остання/типова"
   },
+  "outputs_untitledReplacement": {
+    "message": "Звіт без назви"
+  },
+  "outputs_replacementHelp": {
+    "message": "Початкові матеріали звіту «{{title}}» недоступні. Виберіть оновлення для нового звіту."
+  },
+  "outputs_cancelReplacement": {
+    "message": "Скасувати заміну"
+  },
+  "outputs_createReplacement": {
+    "message": "Новий звіт із вибраних ({{count}})"
+  },
+  "outputs_audioSkipBack": {
+    "message": "Назад на 15 секунд"
+  },
+  "outputs_audioSkipForward": {
+    "message": "Вперед на 15 секунд"
+  },
+  "outputs_audioSpeedAria": {
+    "message": "Швидкість відтворення"
+  },
+  "outputs_audioSpeedLabel": {
+    "message": "Швидкість"
+  },
+  "outputs_inlineAudioError": {
+    "message": "Не вдалося відтворити аудіо тут. Подробиці дивіться в попередньому перегляді."
+  },
+  "outputs_searchAria": {
+    "message": "Пошук звітів"
+  },
+  "outputs_searchPlaceholder": {
+    "message": "Пошук звітів..."
+  },
+  "outputs_stageRecoveryAvailable": {
+    "message": "Доступне відновлення етапів"
+  },
+  "outputs_tabs_aria": {
+    "message": "Розділи звіту"
+  },
+  "outputs_tabs_audio": {
+    "message": "Аудіо"
+  },
+  "outputs_tabs_deliveryStages": {
+    "message": "Доставка й етапи"
+  },
+  "outputs_tabs_evidence": {
+    "message": "Підтвердження"
+  },
+  "outputs_tabs_report": {
+    "message": "Звіт"
+  },
+  "outputs_typeFilter_all": {
+    "message": "Усі"
+  },
+  "outputs_typeFilter_audio": {
+    "message": "Аудіо"
+  },
+  "outputs_typeFilter_written": {
+    "message": "Текстові"
+  },
+  "outputs_typeFilterAria": {
+    "message": "Фільтр за типом звіту"
+  },
+  "outputs_deletedTitle": {
+    "message": "Видалено: {{title}}"
+  },
+  "outputs_deletedUndoDescription": {
+    "message": "Кнопка «Скасувати» поверне цей звіт до розділу «Звіти»."
+  },
+  "outputs_deleteError": {
+    "message": "Не вдалося видалити звіт"
+  },
+  "outputs_deleteConfirmTitle": {
+    "message": "Видалити звіт?"
+  },
+  "outputs_deleteConfirmDescription": {
+    "message": "Звіт «{{title}}» буде видалено з розділу «Звіти». Видалення можна скасувати одразу після нього."
+  },
+  "outputs_delete": {
+    "message": "Видалити"
+  },
   "setup_scheduledSuccess": {
     "message": "Огляд заплановано. Змінити стрічки, фільтри або доставку можна в розділі «Монітори»."
   },
@@ -7702,6 +8746,45 @@
   },
   "items_descriptionRows": {
     "message": "Рядки опису"
+  },
+  "items_openNotes": {
+    "message": "Відкрити «Нотатки»"
+  },
+  "items_openReadingList": {
+    "message": "Відкрити «Список читання»"
+  },
+  "items_queueForReport": {
+    "message": "До черги звіту"
+  },
+  "items_queueForReportHint": {
+    "message": "До черги звіту (s)"
+  },
+  "items_removeFromReportQueueHint": {
+    "message": "Вилучити з черги звіту (s)"
+  },
+  "items_saveToNotes": {
+    "message": "Зберегти до «Нотаток»"
+  },
+  "items_saveToNotesError": {
+    "message": "Не вдалося зберегти до «Нотаток»."
+  },
+  "items_saveToNotesHint": {
+    "message": "Зберегти статтю до «Нотаток»"
+  },
+  "items_savedToNotes": {
+    "message": "Збережено в «Нотатках»."
+  },
+  "items_savedToNotesButton": {
+    "message": "Збережено в «Нотатках»"
+  },
+  "items_showHidden": {
+    "message": "Показати приховані"
+  },
+  "items_showHiddenTooltip": {
+    "message": "Показати також відфільтровані матеріали й дублікати, яких немає у звичайному списку"
+  },
+  "items_articleImageAlt": {
+    "message": "Зображення до статті"
   },
   "alerts_ruleSaved": {
     "message": "Правило збережено · {{name}}"
@@ -7838,6 +8921,9 @@
   "draft_briefingFields": {
     "message": "Збережіть вибрані стрічки, розклад і налаштування тексту. Після відновлення перевірте стрічки. URL-адреси, параметри доставки, голоси, постачальники й результати тестів не зберігаються. Перш ніж створювати нову чернетку, перевірте вже протестовані в розділі «Монітори»."
   },
+  "allWatchlists_noResults": {
+    "message": "Відповідних списків спостереження немає"
+  },
   "reports_combined_one": {
     "message": "Запусків: {{count}} ({{runs}}). Звіт буде збережено в запуску №{{primary}}. До нього ввійдуть лише позначені статті."
   },
@@ -7850,11 +8936,86 @@
   "alerts_caseHint": {
     "message": "Типово регістр ігнорується."
   },
+  "alerts_showAllAlerts": {
+    "message": "Показати всі сповіщення"
+  },
+  "alerts_noRecordedAlerts": {
+    "message": "Для цього списку спостереження сповіщень поки немає."
+  },
+  "alerts_finishDraft": {
+    "message": "Перш ніж створювати правило з оновлення, завершіть або скасуйте налаштування поточного правила."
+  },
+  "alerts_historyUnavailable": {
+    "message": "Історія перевірок недоступна. Перегляньте останні запуски стрічок у розділі «Активність» або перевірте свої правила та фільтри."
+  },
+  "alerts_allWatchlistsInboxTitle": {
+    "message": "Вхідні сповіщення всіх списків спостереження"
+  },
+  "alerts_editRuleTitle": {
+    "message": "Змінити правило сповіщення"
+  },
+  "alerts_exactHintWord": {
+    "message": "Ціле слово / точний збіг (без урахування регістру)"
+  },
+  "alerts_inboxZeroCalm": {
+    "message": "Усе спокійно: правила автоматично перевіряють нові оновлення під час кожного запуску моніторів."
+  },
+  "alerts_invalidExpiryLocal": {
+    "message": "Виберіть майбутні дату й час (місцеві) або очистьте дату завершення."
+  },
+  "alerts_matchHelpHonest": {
+    "message": "Пошук виконується в заголовку, описі, вмісті, URL і тегах матеріалу. «Ключове слово» та «Фраза» шукають текст (у режимі «Точний збіг» — ціле слово), для CVE та IOC враховуються межі значень, а Regex не враховує регістр."
+  },
   "reports_fixedCount_one": {
     "message": "Вибрано {{count}} оновлення"
   },
   "filters_policyUnknown": {
-    "message": "Depends on inherited policy"
+    "message": "Залежить від успадкованої політики"
+  },
+  "filters_includeGatingLabel": {
+    "message": "Відбір за правилами включення"
+  },
+  "filters_includeGatingOn": {
+    "message": "Вимагати збігу (задано в моніторі)"
+  },
+  "filters_includeGatingOff": {
+    "message": "Необов’язково (задано в моніторі)"
+  },
+  "filters_includeGatingInheritOn": {
+    "message": "Успадкувати (зараз: увімк.)"
+  },
+  "filters_includeGatingInheritOff": {
+    "message": "Успадкувати (зараз: вимк.)"
+  },
+  "filters_includeGatingInherit": {
+    "message": "Успадкувати типове значення"
+  },
+  "filters_includeGatingOptionOn": {
+    "message": "Вимагати збігу"
+  },
+  "filters_includeGatingOptionOff": {
+    "message": "Необов’язково"
+  },
+  "filters_sampleTitlePlaceholder": {
+    "message": "Приклад заголовка статті..."
+  },
+  "filters_sampleTitleAria": {
+    "message": "Перевірити фільтри на прикладі заголовка"
+  },
+  "filters_sampleSummaryPlaceholder": {
+    "message": "Приклад анонсу або тексту (необов’язково)..."
+  },
+  "filters_sampleSummaryAria": {
+    "message": "Перевірити фільтри на прикладі тексту"
+  },
+  "filters_sampleAuthorPlaceholder": {
+    "message": "Приклад автора (необов’язково)..."
+  },
+  "filters_sampleAuthorAria": {
+    "message": "Перевірити фільтри на прикладі автора"
+  },
+  "filters_sampleDateAria": {
+    "message": "Перевірити фільтри на прикладі дати публікації"
   },
   "overview_latest_actions_runDeliverHint": {
     "message": "Запускає цей монітор зараз і надсилає налаштовані доставки."
@@ -7875,307 +9036,319 @@
     "message": "Увімкніть доставку електронною поштою або Chatbook на кроці 4, щоб надіслати тестову доставку."
   },
   "jobs_runNowAria": {
-    "message": "Run {{name}} now"
+    "message": "Запустити зараз: {{name}}"
   },
   "jobs_runNowDisabledAria": {
-    "message": "Activate {{name}} to run it manually"
+    "message": "Активуйте «{{name}}», щоб запустити вручну"
   },
   "jobs_previewMonitorAria": {
-    "message": "Preview {{name}}"
+    "message": "Попередній перегляд: {{name}}"
   },
   "runs_viewDetailsAria": {
-    "message": "View details for run #{{id}}"
+    "message": "Подробиці запуску #{{id}}"
   },
   "runs_openReportsAria": {
-    "message": "Open reports for run #{{id}}"
+    "message": "Відкрити звіти запуску #{{id}}"
   },
   "runs_cancellingAria": {
-    "message": "Cancelling run #{{id}}"
+    "message": "Скасування запуску #{{id}}"
   },
   "runs_cancelFailedRetryAria": {
-    "message": "Cancel failed for run #{{id}}. Retry."
+    "message": "Не вдалося скасувати запуск #{{id}}. Повторіть."
   },
   "runs_cancelRunAria": {
-    "message": "Cancel run #{{id}}"
+    "message": "Скасувати запуск #{{id}}"
   },
   "outputs_previewAria": {
-    "message": "Preview {{title}}"
+    "message": "Попередній перегляд: {{title}}"
   },
   "outputs_regenerateAria": {
-    "message": "Regenerate {{title}}"
+    "message": "Створити знову: {{title}}"
   },
   "templates_assignToMonitorAria": {
-    "message": "Assign {{name}} to monitor"
+    "message": "Призначити шаблон «{{name}}» монітору"
   },
   "templates_viewOrCopyAria": {
-    "message": "View or copy {{name}}"
+    "message": "Переглянути або скопіювати «{{name}}»"
   },
   "templates_editAria": {
-    "message": "Edit {{name}}"
+    "message": "Змінити «{{name}}»"
   },
   "templates_deleteAria": {
-    "message": "Delete {{name}}"
+    "message": "Видалити «{{name}}»"
   },
   "runs_cancelRunConfirm": {
-    "message": "Stop this active run now?"
+    "message": "Зупинити цей активний запуск зараз?"
   },
   "header_moreActionsAria": {
-    "message": "Watchlist actions"
+    "message": "Дії зі списком спостереження"
   },
   "jobs_allScheduledTasks": {
-    "message": "All scheduled tasks"
+    "message": "Усі завдання за розкладом"
   },
   "jobs_viewActivity": {
-    "message": "View Activity"
+    "message": "Відкрити «Активність»"
   },
   "jobs_scope_inactiveFeedsHint": {
-    "message": "Inactive or paused feeds are disabled. Enable them in Feeds to include them here."
+    "message": "Неактивні та призупинені стрічки не можна вибрати. Увімкніть їх у розділі «Стрічки», щоб додати сюди."
   },
   "jobs_form_topicSubscriptionError": {
-    "message": "Failed to update tracked topic subscription"
+    "message": "Не вдалося оновити підписку на відстежувану тему"
   },
   "reports_builder_open": {
-    "message": "Create report"
+    "message": "Створити звіт"
   },
   "jobs_searchPlaceholder": {
-    "message": "Search monitors..."
+    "message": "Пошук моніторів..."
   },
   "jobs_searchAria": {
-    "message": "Search monitors"
+    "message": "Пошук моніторів"
   },
   "jobs_statusFilterAria": {
-    "message": "Filter monitors by status"
+    "message": "Фільтр моніторів за статусом"
   },
   "jobs_statusFilterAll": {
-    "message": "All statuses"
+    "message": "Усі статуси"
   },
   "jobs_statusActive": {
-    "message": "Active"
+    "message": "Активний"
   },
   "jobs_statusInactive": {
-    "message": "Inactive"
+    "message": "Неактивний"
   },
   "jobs_clearFilters": {
-    "message": "Clear filters"
+    "message": "Скинути фільтри"
   },
   "jobs_emptyNoFeeds": {
-    "message": "Add feeds to this Watchlist first, then create a monitor to check them on a schedule."
+    "message": "Спочатку додайте стрічки до цього списку спостереження, а потім створіть монітор, щоб перевіряти їх за розкладом."
   },
   "jobs_emptyFiltered": {
-    "message": "No monitors match your current filter."
+    "message": "Жоден монітор не відповідає поточному фільтру."
   },
   "jobs_empty": {
-    "message": "No monitors yet. Create one to check feeds on a schedule."
+    "message": "Моніторів поки немає. Створіть монітор, щоб перевіряти стрічки за розкладом."
   },
   "jobs_emptyGoToFeeds": {
-    "message": "Add feeds"
+    "message": "Додати стрічки"
   },
   "jobs_form_savedPresetsCount": {
-    "message": "{{count}} saved"
+    "message": "Збережено: {{count}}"
   },
   "jobs_form_savedPresetsOptional": {
-    "message": "Optional"
+    "message": "Необов’язково"
   },
   "runs_empty": {
-    "message": "No monitor activity yet. Run a monitor to see results here."
+    "message": "Активності моніторів поки немає. Запустіть монітор, щоб побачити тут результати."
   },
   "runs_emptyFiltered": {
-    "message": "No activity runs match your current filters."
+    "message": "Жоден запуск не відповідає поточним фільтрам."
   },
   "runs_statusFailedPartial": {
-    "message": "Failed & partial"
+    "message": "Невдалі та часткові"
   },
   "runs_monitorFallback": {
-    "message": "Monitor #{{id}}"
+    "message": "Монітор #{{id}}"
   },
   "runs_attention_partial": {
-    "message": "{{count}} partly completed."
+    "message": "Завершено частково: {{count}}."
   },
   "runs_attention_viewNewestProblemRun": {
-    "message": "View newest problem run"
+    "message": "Відкрити останній проблемний запуск"
   },
   "runs_hideAdvancedColumns": {
-    "message": "Hide advanced columns"
+    "message": "Сховати додаткові стовпці"
   },
   "runs_showAdvancedColumns": {
-    "message": "Show advanced columns"
+    "message": "Показати додаткові стовпці"
   },
   "runs_detail_audioStatusContext": {
-    "message": "audio status"
+    "message": "стан аудіо"
   },
   "runs_detail_filterLogsPlaceholder": {
-    "message": "Filter logs..."
+    "message": "Фільтр журналу..."
   },
   "runs_detail_filterLogsAria": {
-    "message": "Filter logs"
+    "message": "Фільтр журналу"
   },
   "runs_detail_logMatchCount": {
-    "message": "{{matched}} / {{total}} lines"
+    "message": "Рядків: {{matched}} / {{total}}"
   },
   "runs_detail_copyLogs": {
-    "message": "Copy logs"
+    "message": "Копіювати журнал"
   },
   "runs_detail_noMatchingLogLines": {
-    "message": "No matching log lines."
+    "message": "У журналі немає відповідних рядків."
   },
   "outputs_previewContext": {
-    "message": "report preview"
+    "message": "попередній перегляд звіту"
   },
   "outputs_previewError": {
-    "message": "Failed to load report content"
+    "message": "Не вдалося завантажити вміст звіту"
   },
   "outputs_emptyFiltered": {
-    "message": "No reports match your current filters."
+    "message": "Жоден звіт не відповідає поточним фільтрам."
   },
   "outputs_empty": {
-    "message": "No reports yet. Run a monitor or build a report from your Updates."
+    "message": "Звітів поки немає. Запустіть монітор або створіть звіт зі своїх оновлень."
   },
   "templates_preview_context": {
-    "message": "template preview"
+    "message": "попередній перегляд шаблону"
   },
   "templates_preview_error": {
-    "message": "Preview failed"
+    "message": "Не вдалося побудувати попередній перегляд"
   },
   "templates_preview_flowCheckContext": {
-    "message": "template flow check"
+    "message": "перевірка зв’язності шаблону"
   },
   "templates_preview_flowCheckError": {
-    "message": "Flow-check failed"
+    "message": "Не вдалося перевірити зв’язність"
   },
   "items_moreViews": {
-    "message": "More views"
+    "message": "Інші подання"
   },
   "items_moreActions": {
-    "message": "More actions"
+    "message": "Інші дії"
   },
   "items_filtersAndDisplay": {
-    "message": "Filters"
+    "message": "Фільтри"
   },
   "items_markReadHint": {
-    "message": "Mark as read (m)"
+    "message": "Позначити як прочитане (m)"
   },
   "items_markUnreadHint": {
-    "message": "Mark as unread (m)"
+    "message": "Позначити як непрочитане (m)"
   },
   "items_openOriginalHint": {
-    "message": "Open original article (o)"
+    "message": "Відкрити оригінал статті (o)"
   },
   "alerts_filters_moreFilters": {
-    "message": "More filters"
+    "message": "Більше фільтрів"
   },
   "alerts_topics_context": {
-    "message": "tracked topics"
+    "message": "відстежувані теми"
   },
   "overview_stats_allCaughtUp": {
-    "message": "All caught up"
+    "message": "Усе прочитано"
   },
   "overview_stats_noOpenAlerts": {
-    "message": "None open"
+    "message": "Немає відкритих"
   },
   "healthBar_runsAttention": {
-    "message": "{{count}} need review"
+    "message": "Потребують перевірки: {{count}}"
+  },
+  "healthBar_runsAttention_few": {
+    "message": "{{count}} потребують перевірки"
+  },
+  "healthBar_runsAttention_many": {
+    "message": "{{count}} потребують перевірки"
   },
   "healthBar_runsAttention_one": {
-    "message": "{{count}} needs review"
+    "message": "{{count}} потребує перевірки"
   },
   "healthBar_runsAttention_other": {
-    "message": "{{count}} need review"
+    "message": "{{count}} потребують перевірки"
   },
   "healthBar_reportsCount": {
-    "message": "{{count}} saved"
+    "message": "Збережено: {{count}}"
   },
   "forms_discardTitle": {
-    "message": "Discard unsaved changes?"
+    "message": "Відкинути незбережені зміни?"
   },
   "forms_discardBody": {
-    "message": "You have unsaved edits in this form. Closing now will discard them."
+    "message": "У цій формі є незбережені зміни. Якщо закрити її зараз, їх буде втрачено."
   },
   "forms_discardAction": {
-    "message": "Discard changes"
+    "message": "Відкинути зміни"
   },
   "forms_keepEditing": {
-    "message": "Keep editing"
+    "message": "Продовжити редагування"
   },
   "sources_filterByStatus": {
-    "message": "Filter by status"
+    "message": "Фільтр за статусом"
   },
   "sources_allStatuses": {
-    "message": "All statuses"
+    "message": "Усі статуси"
   },
   "sources_healthOptions_healthy": {
-    "message": "Healthy"
+    "message": "Справно"
   },
   "sources_healthOptions_paused": {
-    "message": "Paused"
+    "message": "Призупинено"
   },
   "sources_healthOptions_error": {
-    "message": "Error / Backoff"
+    "message": "Помилка / пауза перед повтором"
   },
   "sources_healthOptions_inactive": {
-    "message": "Inactive"
+    "message": "Неактивно"
   },
   "sources_resumePausedCount": {
-    "message": "Resume paused ({{count}})"
+    "message": "Відновити призупинені ({{count}})"
   },
   "sources_resumedPausedSuccess": {
-    "message": "Resumed {{count}} paused feeds"
+    "message": "Відновлено призупинених стрічок: {{count}}"
+  },
+  "sources_resumedPausedSuccess_few": {
+    "message": "Відновлено {{count}} призупинені стрічки"
+  },
+  "sources_resumedPausedSuccess_many": {
+    "message": "Відновлено {{count}} призупинених стрічок"
   },
   "sources_resumedPausedSuccess_one": {
-    "message": "Resumed {{count}} paused feed"
+    "message": "Відновлено {{count}} призупинену стрічку"
   },
   "sources_resumedPausedSuccess_other": {
-    "message": "Resumed {{count}} paused feeds"
+    "message": "Відновлено {{count}} призупиненої стрічки"
   },
   "sources_resumedPausedPartial": {
-    "message": "Resumed {{succeeded}} paused feeds, {{failed}} failed"
+    "message": "Відновлено призупинених стрічок: {{succeeded}}, не вдалося: {{failed}}"
   },
   "sources_form_skipArticleFetch": {
-    "message": "Use feed summary only (skip full article fetch)"
+    "message": "Використовувати лише анонс зі стрічки (не завантажувати повний текст статті)"
   },
   "sources_form_skipArticleFetchHelp": {
-    "message": "Keep RSS/Atom entry summaries without downloading each linked article page."
+    "message": "Зберігати анонси записів RSS/Atom, не завантажуючи сторінку кожної статті."
   },
   "sources_form_groupsHelp": {
-    "message": "Assign this feed to one or more groups."
+    "message": "Додайте цю стрічку до однієї або кількох груп."
   },
   "sources_seen_context": {
-    "message": "seen stats"
+    "message": "статистика бачених матеріалів"
   },
   "sources_seen_loadError": {
-    "message": "Failed to load seen stats"
+    "message": "Не вдалося завантажити статистику бачених матеріалів"
   },
   "containers_emptyPresets_newsTitle": {
-    "message": "Daily News Digest"
+    "message": "Щоденний дайджест новин"
   },
   "containers_emptyPresets_newsDescription": {
-    "message": "Track developing news with a scheduled written briefing and optional spoken audio."
+    "message": "Стежте за розвитком новин за допомогою текстових зведень за розкладом і, за бажання, озвученої версії."
   },
   "containers_emptyPresets_ctiTitle": {
-    "message": "CTI / Advisory Watch"
+    "message": "CTI / Відстеження бюлетенів"
   },
   "containers_emptyPresets_ctiDescription": {
-    "message": "Monitor advisories, CVEs, and threat feeds with briefings and content alert rules."
+    "message": "Відстежуйте бюлетені, CVE і стрічки про загрози за допомогою зведень і правил сповіщень за вмістом."
   },
   "containers_emptyPresets_researchTitle": {
-    "message": "Research & Release Tracker"
+    "message": "Дослідження та релізи"
   },
   "containers_emptyPresets_researchDescription": {
-    "message": "Follow releases, papers, or blogs and turn new updates into a clean written digest."
+    "message": "Стежте за релізами, науковими статтями або блогами й отримуйте нові оновлення у вигляді охайного текстового дайджесту."
   },
   "containers_emptyPresets_opmlDescription": {
-    "message": "Create a Watchlist and jump straight into importing your existing RSS feed subscriptions."
+    "message": "Створіть список спостереження й одразу перейдіть до імпорту своїх підписок на RSS-стрічки."
   },
   "help_startTour": {
-    "message": "Start guided tour"
+    "message": "Почати тур"
   },
   "keyboardShortcuts_readerTitle": {
-    "message": "Updates reader shortcuts"
+    "message": "Комбінації клавіш для перегляду оновлень"
   },
   "commandPalette_commands_switchWatchlist": {
-    "message": "Switch Watchlist: {{name}}"
+    "message": "Перейти до списку спостереження: {{name}}"
   },
   "outputs_deleteAria": {
-    "message": "Delete {{title}}"
+    "message": "Видалити «{{title}}»"
   },
   "overview_latest_actions_generateNow": {
     "message": "Створити зведення зараз"
