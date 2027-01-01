@@ -545,7 +545,9 @@ async def test_onedrive_worker_archives_empty_tombstone_without_downloading(
         change=FileSyncChange(event_type="created", remote_id="report", remote_name="report.txt"),
         content=FileSyncContentPayload(text="Original text"),
     )
-    await svc.upsert_source_sync_state(connectors_db, source_id=source_id, cursor="https://graph.microsoft.com/delta")
+    await svc.upsert_source_sync_state(
+        connectors_db, source_id=source_id, cursor="https://graph.microsoft.com/v1.0/me/drive/root/delta"
+    )
 
     items = [{"id": "report", "deleted": {}}]
     if mixed_delta:
@@ -564,7 +566,7 @@ async def test_onedrive_worker_archives_empty_tombstone_without_downloading(
                 request=httpx.Request(method, url),
                 json={
                     "value": items,
-                    "@odata.deltaLink": "https://graph.microsoft.com/delta?cursor=2",
+                    "@odata.deltaLink": "https://graph.microsoft.com/v1.0/me/drive/root/delta?cursor=2",
                 },
             )
         if url.endswith("/items/file/content"):

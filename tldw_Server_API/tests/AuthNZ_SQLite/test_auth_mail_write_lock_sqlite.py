@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from tldw_Server_API.app.api.v1.endpoints import auth
 from tldw_Server_API.app.core.AuthNZ import account_lock
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.email_service import EmailService
@@ -79,6 +80,12 @@ async def test_mail_routes_send_without_the_write_lock(
             return True
 
         return send
+
+    async def admitted(*_args, **_kwargs) -> tuple[bool, None]:
+        return True, None
+
+    # Verification mail needs a working rate limiter, which this app does not start.
+    monkeypatch.setattr(auth, "_reserve_auth_rg_requests", admitted)
 
     mails = ("send_magic_link_email", "send_verification_email", "send_admin_reauth_email")
     for name in mails:
