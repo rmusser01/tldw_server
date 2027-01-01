@@ -31,12 +31,10 @@ class ImageOperation:
 
     def request_json(self, fetch: Callable[..., Any], failure: str, **kwargs: Any) -> Any:
         """Bound HTTP retries and reads as well as the per-request inactivity timeout."""
-        # Deadline-aware HTTP requires a bounded response. Allow an inline
-        # base64 image plus room for the provider's JSON envelope.
-        json_limit = 4 * ((self.max_bytes + 2) // 3) + 64 * 1024
+        # The acquisition limit includes the complete JSON envelope and encoded data.
         timeout = self.remaining()
         try:
-            data = fetch(timeout=timeout, deadline=self.deadline, max_response_bytes=json_limit, **kwargs)
+            data = fetch(timeout=timeout, deadline=self.deadline, max_response_bytes=self.max_bytes, **kwargs)
         except Exception as exc:
             self.remaining()
             raise ImageGenerationError(f"{self.provider} {failure}") from exc

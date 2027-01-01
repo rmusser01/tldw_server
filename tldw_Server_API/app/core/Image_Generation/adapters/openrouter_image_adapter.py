@@ -9,12 +9,10 @@ from tldw_Server_API.app.core.http_client import fetch_json
 from tldw_Server_API.app.core.Image_Generation.adapters.base import ImageGenRequest, ImageGenResult
 from tldw_Server_API.app.core.Image_Generation.adapters.image_format_utils import (
     content_type_for_format,
-    decode_base64_image,
-    decode_data_url,
     fetch_image_bytes,
-    maybe_decode_base64_image,
     validate_and_convert_image_output,
 )
+from tldw_Server_API.app.core.Image_Generation.adapters.response_images import extract_image_content
 from tldw_Server_API.app.core.Image_Generation.config import (
     DEFAULT_OPENROUTER_IMAGE_BASE_URL,
     DEFAULT_OPENROUTER_IMAGE_TIMEOUT_SECONDS,
@@ -22,7 +20,6 @@ from tldw_Server_API.app.core.Image_Generation.config import (
     resolve_image_generation_model,
 )
 from tldw_Server_API.app.core.Image_Generation.exceptions import ImageBackendUnavailableError, ImageGenerationError
-from tldw_Server_API.app.core.Image_Generation.request_validation import effective_inline_max_bytes
 
 
 class OpenRouterImageAdapter:
@@ -44,6 +41,7 @@ class OpenRouterImageAdapter:
 
         try:
             data = fetch_json(
+                max_response_bytes=self._config.acquisition_max_bytes,
                 method="POST",
                 url=url,
                 headers=self._headers(api_key),
@@ -58,12 +56,10 @@ class OpenRouterImageAdapter:
             content,
             content_type,
             output_format,
-            max_bytes=self._max_output_bytes(),
+            max_pixels=self._config.max_pixels,
+            max_bytes=self._config.acquisition_max_bytes,
         )
         return ImageGenResult(content=content, content_type=content_type, bytes_len=len(content))
-
-    def _max_output_bytes(self) -> int:
-        return effective_inline_max_bytes(self._config)
 
     def _resolve_api_key(self) -> str:
         api_key = (self._config.openrouter_image_api_key or "").strip()
@@ -136,64 +132,17 @@ class OpenRouterImageAdapter:
         return payload
 
     def _extract_image_content(self, data: Any) -> tuple[bytes, str]:
-        candidate = self._extract_from_node(data)
-        if candidate:
-            return candidate
-        raise ImageGenerationError("OpenRouter did not return image content")
+        return extract_image_content(
+            data,
+            provider="OpenRouter",
+            containers=("images", "data", "choices", "message", "content", "output", "result"),
+            fetch_url=self._fetch_image_url,
+            max_bytes=self._config.acquisition_max_bytes,
+        )
 
-    def _extract_from_node(self, node: Any) -> tuple[bytes, str] | None:
-        if isinstance(node, dict):
-            for key in ("b64_json", "image_base64", "base64", "image_b64"):
-                value = node.get(key)
-                if isinstance(value, str) and value.strip():
-                    return decode_base64_image(value.strip(), max_bytes=self._max_output_bytes()), "image/png"
-
-            for key in ("image_url", "url", "image"):
-                if key in node:
-                    extracted = self._extract_from_link_value(node.get(key))
-                    if extracted:
-                        return extracted
-
-            for key in ("images", "data", "choices", "message", "content", "output", "result"):
-                if key not in node:
-                    continue
-                extracted = self._extract_from_node(node.get(key))
-                if extracted:
-                    return extracted
-            return None
-
-        if isinstance(node, list):
-            for item in node:
-                extracted = self._extract_from_node(item)
-                if extracted:
-                    return extracted
-            return None
-
-        return self._extract_from_link_value(node)
-
-    def _extract_from_link_value(self, value: Any) -> tuple[bytes, str] | None:
-        if isinstance(value, dict):
-            for key in ("url", "image_url", "b64_json", "base64", "image"):
-                if key in value:
-                    extracted = self._extract_from_link_value(value.get(key))
-                    if extracted:
-                        return extracted
-            return None
-
-        if not isinstance(value, str):
-            return None
-        raw = value.strip()
-        if not raw:
-            return None
-        if raw.startswith("data:"):
-            return decode_data_url(raw, max_bytes=self._max_output_bytes())
-        if raw.startswith("http://") or raw.startswith("https://"):
-            return fetch_image_bytes(
-                raw,
-                timeout=self._config.openrouter_image_timeout_seconds or DEFAULT_OPENROUTER_IMAGE_TIMEOUT_SECONDS,
-                max_bytes=self._max_output_bytes(),
-            )
-        decoded = maybe_decode_base64_image(raw, max_bytes=self._max_output_bytes())
-        if decoded is not None:
-            return decoded, "image/png"
-        return None
+    def _fetch_image_url(self, raw: str) -> tuple[bytes, str]:
+        return fetch_image_bytes(
+            raw,
+            timeout=self._config.openrouter_image_timeout_seconds or DEFAULT_OPENROUTER_IMAGE_TIMEOUT_SECONDS,
+            max_bytes=self._config.acquisition_max_bytes,
+        )

@@ -16,6 +16,7 @@ DEFAULT_MAX_PIXELS = 1024 * 1024
 DEFAULT_MAX_STEPS = 50
 DEFAULT_MAX_PROMPT_LENGTH = 1000
 DEFAULT_INLINE_MAX_BYTES = 4_000_000
+DEFAULT_ACQUISITION_MAX_BYTES = 16 * 1024 * 1024
 
 DEFAULT_SD_CPP_STEPS = 25
 DEFAULT_SD_CPP_CFG_SCALE = 7.5
@@ -94,6 +95,7 @@ class ImageGenerationConfig:
     modelstudio_image_timeout_seconds: int
     modelstudio_image_allowed_extra_params: list[str]
     reference_image_supported_models: dict[str, list[str]] = field(default_factory=dict)
+    acquisition_max_bytes: int = DEFAULT_ACQUISITION_MAX_BYTES
 
 
 _config_cache: ImageGenerationConfig | None = None
@@ -243,6 +245,7 @@ def get_image_generation_config(*, reload: bool = False) -> ImageGenerationConfi
         max_steps=_coerce_int(section.get("max_steps"), DEFAULT_MAX_STEPS),
         max_prompt_length=_coerce_int(section.get("max_prompt_length"), DEFAULT_MAX_PROMPT_LENGTH),
         inline_max_bytes=inline_max_bytes,
+        acquisition_max_bytes=max(1, _coerce_int(section.get("acquisition_max_bytes"), DEFAULT_ACQUISITION_MAX_BYTES)),
         sd_cpp_diffusion_model_path=_get_config_value(section, "sd_cpp_diffusion_model_path"),
         sd_cpp_llm_path=_get_config_value(section, "sd_cpp_llm_path"),
         sd_cpp_binary_path=_get_config_value(section, "sd_cpp_binary_path"),

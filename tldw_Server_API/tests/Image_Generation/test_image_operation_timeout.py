@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from tldw_Server_API.app.core.Image_Generation.adapters import image_format_utils
+from tldw_Server_API.app.core.Image_Generation.adapters import image_format_utils, response_images
 from tldw_Server_API.app.core.Image_Generation.adapters import modelstudio_image_adapter as modelstudio
 from tldw_Server_API.app.core.Image_Generation.adapters import novita_image_adapter as novita
 from tldw_Server_API.app.core.Image_Generation.adapters.base import ImageGenRequest, ImageGenResult
@@ -17,7 +18,7 @@ from tldw_Server_API.app.core.Image_Generation.exceptions import ImageGeneration
 SUBMITTED = {"task_id": "job"}
 PENDING = {"status": "pending", "message": "in queue"}
 READY = {"output": {"task_status": "succeeded", "images": [{"image": {"url": "https://cdn.aliyuncs.com/a.png"}}]}}
-PNG = b"\x89PNG\r\n\x1a\nabc"
+PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC")
 
 
 class _Provider:
@@ -26,6 +27,7 @@ class _Provider:
     def __init__(self, monkeypatch: pytest.MonkeyPatch, module: Any) -> None:
         self.now = 100.0
         self.calls: list[tuple[str, float, float | None]] = []
+        self.byte_limits: list[tuple[str, int | None]] = []
         self.sleeps: list[float] = []
         self.responses: list[tuple[float, Any]] = []
         config = SimpleNamespace(
@@ -39,6 +41,8 @@ class _Provider:
             modelstudio_image_poll_interval_seconds=2,
             modelstudio_image_mode="async",
             inline_max_bytes=1000,
+            acquisition_max_bytes=4096,
+            max_pixels=1024 * 1024,
         )
         monkeypatch.setattr(module, "get_image_generation_config", lambda: config)
         monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: self.now, sleep=self.sleep))
@@ -54,8 +58,8 @@ class _Provider:
     def fetch(
         self, url: str, *, method: str = "download", timeout: float, deadline: float | None = None, **kwargs: Any
     ) -> Any:
-        if method != "download":
-            assert kwargs["max_response_bytes"] >= 4 * ((1000 + 2) // 3)  # nosec B101
+        limit_key = "max_bytes" if method == "download" else "max_response_bytes"
+        self.byte_limits.append((method, kwargs.get(limit_key)))
         self.calls.append((method, timeout, deadline))
         if not self.responses:
             pytest.fail(f"Unexpected {method} at {self.now}")
@@ -94,6 +98,7 @@ def test_late_poll_and_short_sleep_use_remaining_time(provider: _Provider) -> No
     with pytest.raises(ImageGenerationError, match="timed out"):
         provider.generate((6, SUBMITTED), (1, PENDING), (0.75, PENDING))
     assert provider.calls == [("POST", 10, 110), ("GET", 4, 110), ("GET", 1, 110)]  # nosec B101
+    assert provider.byte_limits == [("POST", 4096), ("GET", 4096), ("GET", 4096)]
     assert provider.sleeps == [2, 0.25]  # nosec B101
 
 
@@ -101,6 +106,7 @@ def test_result_download_uses_remaining_time(provider: _Provider) -> None:
     result = provider.generate((2, SUBMITTED), (7.75, READY), (0.125, (PNG, "image/png")))
     assert result.content == PNG  # nosec B101
     assert provider.calls == [("POST", 10, 110), ("GET", 8, 110), ("download", 0.25, 110)]  # nosec B101
+    assert provider.byte_limits == [("POST", 4096), ("GET", 4096), ("download", 4096)]
 
 
 @pytest.mark.parametrize(
@@ -173,8 +179,7 @@ def test_inline_result_must_be_ready_before_deadline(provider: _Provider, monkey
         provider.now += 1
         return PNG
 
-    module = novita if provider.adapter.name == "novita" else modelstudio
-    monkeypatch.setattr(module, "decode_base64_image", slow_decode)
+    monkeypatch.setattr(response_images, "decode_base64_image", slow_decode)
     with pytest.raises(ImageGenerationError, match="timed out"):
         provider.generate((1, SUBMITTED), (8.5, {"status": "success", "b64_json": "fixture"}))
 

@@ -12,14 +12,12 @@ from loguru import logger
 from tldw_Server_API.app.core.http_client import fetch_json
 from tldw_Server_API.app.core.Image_Generation.adapters.base import ImageGenRequest, ImageGenResult
 from tldw_Server_API.app.core.Image_Generation.adapters.image_format_utils import (
-    decode_base64_image,
-    decode_data_url,
     fetch_image_bytes,
-    maybe_decode_base64_image,
     reference_image_data_url,
     validate_and_convert_image_output,
 )
 from tldw_Server_API.app.core.Image_Generation.adapters.image_operation import ImageOperation
+from tldw_Server_API.app.core.Image_Generation.adapters.response_images import extract_image_content
 from tldw_Server_API.app.core.Image_Generation.capabilities import resolve_reference_image_capability
 from tldw_Server_API.app.core.Image_Generation.config import (
     DEFAULT_MODELSTUDIO_IMAGE_BASE_URL,
@@ -29,7 +27,6 @@ from tldw_Server_API.app.core.Image_Generation.config import (
     resolve_image_generation_model,
 )
 from tldw_Server_API.app.core.Image_Generation.exceptions import ImageBackendUnavailableError, ImageGenerationError
-from tldw_Server_API.app.core.Image_Generation.request_validation import effective_inline_max_bytes
 from tldw_Server_API.app.core.Security.egress import evaluate_url_policy
 
 
@@ -84,7 +81,7 @@ class ModelStudioImageAdapter:
         return ImageOperation(
             "Model Studio",
             self._config.modelstudio_image_timeout_seconds or DEFAULT_MODELSTUDIO_IMAGE_TIMEOUT_SECONDS,
-            self._max_output_bytes(),
+            self._config.acquisition_max_bytes,
             time.monotonic,
         )
 
@@ -93,12 +90,10 @@ class ModelStudioImageAdapter:
             content,
             content_type,
             output_format,
-            max_bytes=self._max_output_bytes(),
+            max_pixels=self._config.max_pixels,
+            max_bytes=self._config.acquisition_max_bytes,
         )
         return ImageGenResult(content=content, content_type=content_type, bytes_len=len(content))
-
-    def _max_output_bytes(self) -> int:
-        return effective_inline_max_bytes(self._config)
 
     def _generate_sync(self, request: ImageGenRequest, operation: ImageOperation) -> tuple[bytes, str]:
         api_key = self._resolve_api_key()
@@ -308,69 +303,24 @@ class ModelStudioImageAdapter:
         self._apply_extra_payload_fields(payload, request.extra_params or {})
         return payload
 
-    def _extract_image_content(self, data: Any, operation: ImageOperation) -> tuple[bytes, str]:
-        candidate = self._extract_from_node(data, operation)
-        operation.remaining()
-        if candidate:
-            return candidate
-        raise ImageGenerationError("Model Studio did not return image content")
+    def _extract_image_content(self, data: Any, operation: ImageOperation | None = None) -> tuple[bytes, str]:
+        budget = operation or self._new_operation()
 
-    def _extract_from_node(self, node: Any, operation: ImageOperation) -> tuple[bytes, str] | None:
-        if isinstance(node, dict):
-            for key in ("b64_json", "image_base64", "base64", "image_b64"):
-                value = node.get(key)
-                if isinstance(value, str) and value.strip():
-                    return decode_base64_image(value.strip(), max_bytes=self._max_output_bytes()), "image/png"
-
-            for key in ("image_url", "url", "image"):
-                if key in node:
-                    extracted = self._extract_from_link_value(node.get(key), operation)
-                    if extracted:
-                        return extracted
-
-            for key in ("images", "data", "choices", "message", "content", "output", "result", "results"):
-                if key not in node:
-                    continue
-                extracted = self._extract_from_node(node.get(key), operation)
-                if extracted:
-                    return extracted
-            return None
-
-        if isinstance(node, list):
-            for item in node:
-                extracted = self._extract_from_node(item, operation)
-                if extracted:
-                    return extracted
-            return None
-
-        return self._extract_from_link_value(node, operation)
-
-    def _extract_from_link_value(self, value: Any, operation: ImageOperation | None = None) -> tuple[bytes, str] | None:
-        if isinstance(value, dict):
-            for key in ("url", "image_url", "b64_json", "base64", "image"):
-                if key in value:
-                    extracted = self._extract_from_link_value(value.get(key), operation)
-                    if extracted:
-                        return extracted
-            return None
-
-        if not isinstance(value, str):
-            return None
-        raw = value.strip()
-        if not raw:
-            return None
-        if raw.startswith("data:"):
-            return decode_data_url(raw, max_bytes=self._max_output_bytes())
-        if raw.startswith("http://") or raw.startswith("https://"):
-            operation = operation or self._new_operation()
-            if not self._is_allowed_remote_image_url(raw, operation.deadline):
-                operation.remaining()
+        def download(url: str) -> tuple[bytes, str]:
+            if not self._is_allowed_remote_image_url(url, budget.deadline):
+                budget.remaining()
                 raise ImageGenerationError("Model Studio returned unsupported image URL host")
-            return operation.download(fetch_image_bytes, raw)
-        decoded = maybe_decode_base64_image(raw, max_bytes=self._max_output_bytes())
-        if decoded is not None:
-            return decoded, "image/png"
-        return None
+            return budget.download(fetch_image_bytes, url)
+
+        result = extract_image_content(
+            data,
+            provider="Model Studio",
+            containers=("images", "data", "choices", "message", "content", "output", "result", "results"),
+            fetch_url=download,
+            max_bytes=self._config.acquisition_max_bytes,
+        )
+        budget.remaining()
+        return result
 
     def _is_allowed_remote_image_url(self, raw_url: str, deadline: float) -> bool:
         base_host = (urlparse(self._resolve_base_url()).hostname or "").strip().lower()
