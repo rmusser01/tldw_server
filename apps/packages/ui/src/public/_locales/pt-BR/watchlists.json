@@ -2325,7 +2325,7 @@
     "message": "{{name}} | Listas de monitoramento"
   },
   "subViews_collect": {
-    "message": "Feeds e monitores"
+    "message": "Configuração e status"
   },
   "subViews_review": {
     "message": "Atualizações e atividade"
@@ -2556,7 +2556,7 @@
     "message": "Visão geral"
   },
   "mobileNav_collectGroup": {
-    "message": "Coletar"
+    "message": "Configuração e status"
   },
   "mobileNav_reviewGroup": {
     "message": "Revisar"
@@ -7542,7 +7542,7 @@
     "message": "Visual"
   },
   "templates_visual_generateFailed": {
-    "message": "Falha ao gerar a seção"
+    "message": "Falha ao criar o rascunho da seção"
   },
   "templates_visual_title": {
     "message": "Editor visual de blocos"
@@ -7557,7 +7557,7 @@
     "message": "Rascunho de seção a partir de uma execução (determinístico)"
   },
   "templates_visual_selectRunPlaceholder": {
-    "message": "Selecione uma execução para gerar a seção"
+    "message": "Selecione uma execução para o rascunho da seção"
   },
   "templates_visual_emptyTitle": {
     "message": "Ainda não há blocos visuais"
@@ -7566,7 +7566,7 @@
     "message": "Adicione blocos acima para começar a criar este modelo."
   },
   "templates_visual_generateSection": {
-    "message": "Gerar seção"
+    "message": "Criar rascunho a partir da execução"
   },
   "templates_visual_disabled": {
     "message": "Desativado"

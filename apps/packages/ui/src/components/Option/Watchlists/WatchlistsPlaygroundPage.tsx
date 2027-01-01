@@ -1272,7 +1272,7 @@ const WatchlistsPage: React.FC = () => {
       key: "sources",
       label: (
         <Tooltip title={t("watchlists:tabs.setupHealthTooltip", "Feeds, monitors, and run activity for this Watchlist")}>
-          <span className="flex items-center gap-2" data-tour="watchlists-add-feeds">
+          <span className="flex items-center gap-2" data-tour="watchlists-setup-health">
             <Wrench className="h-4 w-4" aria-hidden />
             {t("watchlists:subViews.collect", "Setup & Health")}
             {tabAttentionBadge(

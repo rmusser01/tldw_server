@@ -2325,7 +2325,7 @@
     "message": "{{name}} | Listes de veille"
   },
   "subViews_collect": {
-    "message": "Flux et moniteurs"
+    "message": "Configuration et état"
   },
   "subViews_review": {
     "message": "Mises à jour et activité"
@@ -2571,7 +2571,7 @@
     "message": "Vue d’ensemble"
   },
   "mobileNav_collectGroup": {
-    "message": "Collecte"
+    "message": "Configuration et état"
   },
   "mobileNav_reviewGroup": {
     "message": "Examen"
@@ -7542,7 +7542,7 @@
     "message": "Visuel"
   },
   "templates_visual_generateFailed": {
-    "message": "Échec de la génération de la section"
+    "message": "Échec de la création du brouillon de section"
   },
   "templates_visual_title": {
     "message": "Éditeur visuel de blocs"
@@ -7557,7 +7557,7 @@
     "message": "Brouillon de section basé sur une exécution (déterministe)"
   },
   "templates_visual_selectRunPlaceholder": {
-    "message": "Sélectionnez une exécution pour générer la section"
+    "message": "Sélectionnez une exécution pour le brouillon de section"
   },
   "templates_visual_emptyTitle": {
     "message": "Aucun bloc visuel pour l’instant"
@@ -7566,7 +7566,7 @@
     "message": "Ajoutez des blocs ci-dessus pour commencer à créer ce modèle."
   },
   "templates_visual_generateSection": {
-    "message": "Générer la section"
+    "message": "Créer un brouillon à partir de l’exécution"
   },
   "templates_visual_disabled": {
     "message": "Désactivé"

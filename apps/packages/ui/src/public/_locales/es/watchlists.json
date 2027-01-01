@@ -2325,7 +2325,7 @@
     "message": "{{name}} | Listas de seguimiento"
   },
   "subViews_collect": {
-    "message": "Fuentes y monitores"
+    "message": "Preparación y estado"
   },
   "subViews_review": {
     "message": "Actualizaciones y actividad"
@@ -2571,7 +2571,7 @@
     "message": "Resumen"
   },
   "mobileNav_collectGroup": {
-    "message": "Recopilar"
+    "message": "Preparación y estado"
   },
   "mobileNav_reviewGroup": {
     "message": "Revisar"
@@ -7542,7 +7542,7 @@
     "message": "Visual"
   },
   "templates_visual_generateFailed": {
-    "message": "No se pudo generar la sección"
+    "message": "No se pudo crear el borrador de la sección"
   },
   "templates_visual_title": {
     "message": "Editor visual de bloques"
@@ -7557,7 +7557,7 @@
     "message": "Borrador de sección a partir de una ejecución (determinista)"
   },
   "templates_visual_selectRunPlaceholder": {
-    "message": "Selecciona una ejecución para generar la sección"
+    "message": "Selecciona una ejecución para el borrador de la sección"
   },
   "templates_visual_emptyTitle": {
     "message": "Aún no hay bloques visuales"
@@ -7566,7 +7566,7 @@
     "message": "Añade bloques arriba para empezar a crear esta plantilla."
   },
   "templates_visual_generateSection": {
-    "message": "Generar sección"
+    "message": "Crear borrador a partir de la ejecución"
   },
   "templates_visual_disabled": {
     "message": "Desactivado"

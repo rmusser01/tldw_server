@@ -186,7 +186,7 @@ export const VisualComposerPane: React.FC<VisualComposerPaneProps> = ({
           error:
             error instanceof Error
               ? error.message
-              : t("watchlists:templates.visual.generateFailed", "Section generation failed")
+              : t("watchlists:templates.visual.generateFailed", "Section draft failed")
         }
       }))
     }

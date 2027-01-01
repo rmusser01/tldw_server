@@ -271,12 +271,16 @@
       "description": "Aprende a añadir fuentes, crear monitores y revisar las actualizaciones recopiladas",
       "setupTitle": "Tu lista de seguimiento",
       "setupContent": "Elige aquí una lista de seguimiento. Crear lista de seguimiento te guía por las fuentes, la programación, el formato y la entrega.",
+      "setupHealthTitle": "Preparación y estado",
+      "setupHealthContent": "Gestiona aquí las fuentes, los monitores y la actividad de las ejecuciones para que tu lista de seguimiento siga recopilando actualizaciones sin problemas.",
       "feedsTitle": "Añadir fuentes",
       "feedsContent": "Las fuentes son orígenes como canales RSS o sitios web que tus monitores revisan en busca de contenido nuevo.",
       "monitorsTitle": "Crear monitores",
       "monitorsContent": "Los monitores se ejecutan según una programación para obtener y procesar el contenido de tus fuentes. Los encontrarás junto a tus fuentes; elige una programación predefinida, como diaria o cada hora.",
       "articlesTitle": "Revisar actualizaciones",
-      "articlesContent": "Las actualizaciones son lo que han recopilado tus monitores. Abre Actualizaciones para leerlas y clasificarlas."
+      "articlesContent": "Las actualizaciones son lo que han recopilado tus monitores. Abre Actualizaciones para leerlas y clasificarlas.",
+      "reportsTitle": "Leer informes",
+      "reportsContent": "Abre Informes para leer los informes generados, escuchar resúmenes de audio y personalizar las plantillas."
     }
   },
   "monitoring": {

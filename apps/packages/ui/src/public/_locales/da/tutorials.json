@@ -609,7 +609,13 @@
     "message": "Din overvågningsliste"
   },
   "watchlists_basics_setupContent": {
-    "message": "Vælg en overvågningsliste her. Opret overvågningsliste guider dig gennem kilder, tidsplan, format og levering."
+    "message": "Vælg en overvågningsliste her. Opret overvågningsliste guider dig gennem feeds, tidsplan, format og levering."
+  },
+  "watchlists_basics_setupHealthTitle": {
+    "message": "Opsætning og status"
+  },
+  "watchlists_basics_setupHealthContent": {
+    "message": "Administrer feeds, overvågninger og kørselsaktivitet her, så din overvågningsliste bliver ved med at indsamle opdateringer uden problemer."
   },
   "watchlists_basics_feedsTitle": {
     "message": "Tilføj feeds"
@@ -628,6 +634,12 @@
   },
   "watchlists_basics_articlesContent": {
     "message": "Opdateringer er det, dine overvågninger har indsamlet. Åbn Opdateringer for at læse og sortere dem."
+  },
+  "watchlists_basics_reportsTitle": {
+    "message": "Læs rapporter"
+  },
+  "watchlists_basics_reportsContent": {
+    "message": "Åbn Rapporter for at læse genererede briefinger, lytte til lydresuméer og tilpasse skabeloner."
   },
   "monitoring_basics_label": {
     "message": "Grundlæggende om Overvågning"

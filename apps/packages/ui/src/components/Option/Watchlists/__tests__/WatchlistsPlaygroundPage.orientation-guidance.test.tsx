@@ -267,9 +267,9 @@ vi.mock("../ItemsTab/ItemsTab", () => ({
   ItemsTab: () => <div>Items tab</div>
 }))
 
-const renderPage = () =>
+const renderPage = (route = "/watchlists") =>
   render(
-    <MemoryRouter initialEntries={["/watchlists"]}>
+    <MemoryRouter initialEntries={[route]}>
       <WatchlistsPlaygroundPage />
     </MemoryRouter>
   )
@@ -300,6 +300,7 @@ describe("WatchlistsPlaygroundPage orientation guidance", () => {
     localStorage.removeItem("watchlists:guided-tour:v1")
     localStorage.removeItem("watchlists:ia-experiment:v1")
     localStorage.removeItem("watchlists:teach-points:v1")
+    localStorage.removeItem("watchlists:show-all-views:v1")
   })
 
   afterEach(() => {
@@ -308,15 +309,20 @@ describe("WatchlistsPlaygroundPage orientation guidance", () => {
     localStorage.removeItem("watchlists:guided-tour:v1")
     localStorage.removeItem("watchlists:ia-experiment:v1")
     localStorage.removeItem("watchlists:teach-points:v1")
+    localStorage.removeItem("watchlists:show-all-views:v1")
   })
 
-  it("renders every Watchlists tutorial target on the default route", async () => {
-    renderPage()
+  it.each([
+    ["default tab bar", "/watchlists", "watchlists-add-feeds"],
+    ["flat tab bar", "/watchlists?view=all", "watchlists-setup-health"]
+  ])("renders every Watchlists tutorial target of the %s", async (_layout, route, otherLayoutTarget) => {
+    renderPage(route)
     await screen.findByTestId("watchlists-container-shell")
 
-    for (const step of getTutorialById("watchlists-basics")?.steps ?? []) {
-      expect(document.querySelector(step.target), step.target).not.toBeNull()
-    }
+    const steps = getTutorialById("watchlists-basics")?.steps ?? []
+    const missing = steps.filter((step) => !document.querySelector(step.target))
+    expect(missing.map((step) => step.target)).toEqual([`[data-tour="${otherLayoutTarget}"]`])
+    expect(missing[0].optional).toBe(true)
   })
 
   it("closes Help before navigating from orientation guidance and restores trigger focus", async () => {

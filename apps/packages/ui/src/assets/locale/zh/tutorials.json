@@ -270,13 +270,17 @@
       "label": "监视列表基础",
       "description": "了解如何添加订阅源、创建监视器以及查看收集到的更新",
       "setupTitle": "您的监视列表",
-      "setupContent": "在此选择一个监视列表。“创建监视列表”会引导您设置来源、计划、格式和投递方式。",
+      "setupContent": "在此选择一个监视列表。“创建监视列表”会引导您设置订阅源、计划、格式和投递方式。",
+      "setupHealthTitle": "配置和状态",
+      "setupHealthContent": "在此管理订阅源、监视器和运行活动，让您的监视列表持续顺畅地收集内容。",
       "feedsTitle": "添加订阅源",
       "feedsContent": "订阅源是 RSS 源或网站等来源，监视器会从中检查新内容。",
       "monitorsTitle": "创建监视器",
       "monitorsContent": "监视器按计划运行，从订阅源获取并处理内容。它们位于订阅源旁边，您可以选择每天或每小时等预设计划。",
       "articlesTitle": "查看更新",
-      "articlesContent": "更新是监视器收集到的内容。打开“更新”即可阅读和分类处理。"
+      "articlesContent": "更新是监视器收集到的内容。打开“更新”即可阅读和分类处理。",
+      "reportsTitle": "阅读报告",
+      "reportsContent": "打开“报告”即可阅读生成的简报、收听音频摘要并自定义模板。"
     }
   },
   "monitoring": {

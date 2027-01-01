@@ -2316,7 +2316,7 @@
     "message": "{{name}} | 監視清單"
   },
   "subViews_collect": {
-    "message": "訂閱來源和監視器"
+    "message": "組態和狀態"
   },
   "subViews_review": {
     "message": "更新和活動"
@@ -2565,7 +2565,7 @@
     "message": "概覽"
   },
   "mobileNav_collectGroup": {
-    "message": "收集"
+    "message": "組態和狀態"
   },
   "mobileNav_reviewGroup": {
     "message": "檢閱"
@@ -7533,7 +7533,7 @@
     "message": "視覺化"
   },
   "templates_visual_generateFailed": {
-    "message": "區段產生失敗"
+    "message": "區段草稿建立失敗"
   },
   "templates_visual_title": {
     "message": "視覺化區塊編輯器"
@@ -7548,7 +7548,7 @@
     "message": "以執行資料建立的區段草稿（結果固定）"
   },
   "templates_visual_selectRunPlaceholder": {
-    "message": "選擇用於產生區段的執行"
+    "message": "選擇用於草擬區段的執行"
   },
   "templates_visual_emptyTitle": {
     "message": "尚無視覺化區塊"
@@ -7557,7 +7557,7 @@
     "message": "在上方新增區塊，開始建立此範本。"
   },
   "templates_visual_generateSection": {
-    "message": "產生區段"
+    "message": "依執行資料草擬區段"
   },
   "templates_visual_disabled": {
     "message": "已停用"

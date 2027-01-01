@@ -7722,7 +7722,7 @@
     "message": "Visual"
   },
   "templates_visual_generateFailed": {
-    "message": "Section generation failed"
+    "message": "Section draft failed"
   },
   "templates_visual_title": {
     "message": "Visual block composer"
@@ -7737,7 +7737,7 @@
     "message": "Run-backed section draft (deterministic)"
   },
   "templates_visual_selectRunPlaceholder": {
-    "message": "Select run for section generation"
+    "message": "Select run for section draft"
   },
   "templates_visual_emptyTitle": {
     "message": "No visual blocks yet"
@@ -7746,7 +7746,7 @@
     "message": "Add blocks above to start building this template."
   },
   "templates_visual_generateSection": {
-    "message": "Generate section"
+    "message": "Draft section from run"
   },
   "templates_visual_disabled": {
     "message": "Disabled"

@@ -2316,7 +2316,7 @@
     "message": "{{name}} | Watchlists"
   },
   "subViews_collect": {
-    "message": "Feeds und Monitore"
+    "message": "Einrichtung und Status"
   },
   "subViews_review": {
     "message": "Aktualisierungen und Aktivität"
@@ -2544,7 +2544,7 @@
     "message": "Übersicht"
   },
   "mobileNav_collectGroup": {
-    "message": "Sammeln"
+    "message": "Einrichtung und Status"
   },
   "mobileNav_reviewGroup": {
     "message": "Prüfen"
@@ -7533,7 +7533,7 @@
     "message": "Visuell"
   },
   "templates_visual_generateFailed": {
-    "message": "Abschnitt konnte nicht erstellt werden"
+    "message": "Abschnittsentwurf konnte nicht erstellt werden"
   },
   "templates_visual_title": {
     "message": "Visueller Block-Editor"
@@ -7548,7 +7548,7 @@
     "message": "Abschnittsentwurf aus Laufdaten (deterministisch)"
   },
   "templates_visual_selectRunPlaceholder": {
-    "message": "Lauf für die Abschnittserstellung auswählen"
+    "message": "Lauf für Abschnittsentwurf auswählen"
   },
   "templates_visual_emptyTitle": {
     "message": "Noch keine visuellen Blöcke"
@@ -7557,7 +7557,7 @@
     "message": "Fügen Sie oben Blöcke hinzu, um diese Vorlage aufzubauen."
   },
   "templates_visual_generateSection": {
-    "message": "Abschnitt erstellen"
+    "message": "Abschnittsentwurf aus Lauf erstellen"
   },
   "templates_visual_disabled": {
     "message": "Deaktiviert"

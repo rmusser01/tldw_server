@@ -2316,7 +2316,7 @@
     "message": "{{name}} | Overvåkingslister"
   },
   "subViews_collect": {
-    "message": "Feeder og monitorer"
+    "message": "Oppsett og status"
   },
   "subViews_review": {
     "message": "Oppdateringer og aktivitet"
@@ -2559,7 +2559,7 @@
     "message": "Oversikt"
   },
   "mobileNav_collectGroup": {
-    "message": "Samle inn"
+    "message": "Oppsett og status"
   },
   "mobileNav_reviewGroup": {
     "message": "Gjennomgå"
@@ -7533,7 +7533,7 @@
     "message": "Visuell"
   },
   "templates_visual_generateFailed": {
-    "message": "Kunne ikke generere delen"
+    "message": "Kunne ikke lage utkast til delen"
   },
   "templates_visual_title": {
     "message": "Visuell blokkbygger"
@@ -7548,7 +7548,7 @@
     "message": "Utkast til del basert på en kjøring (deterministisk)"
   },
   "templates_visual_selectRunPlaceholder": {
-    "message": "Velg kjøring for generering av del"
+    "message": "Velg kjøring for utkast til delen"
   },
   "templates_visual_emptyTitle": {
     "message": "Ingen visuelle blokker ennå"
@@ -7557,7 +7557,7 @@
     "message": "Legg til blokker ovenfor for å begynne å bygge denne malen."
   },
   "templates_visual_generateSection": {
-    "message": "Generer del"
+    "message": "Lag utkast til delen fra kjøringen"
   },
   "templates_visual_disabled": {
     "message": "Deaktivert"

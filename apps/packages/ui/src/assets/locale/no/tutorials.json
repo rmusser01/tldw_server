@@ -270,13 +270,17 @@
       "label": "Grunnleggende om overvåkingslister",
       "description": "Lær hvordan du legger til feeder, oppretter monitorer og ser gjennom innsamlede oppdateringer",
       "setupTitle": "Overvåkingslisten din",
-      "setupContent": "Velg en overvåkingsliste her. «Opprett overvåkingsliste» leder deg gjennom kilder, tidsplan, format og levering.",
+      "setupContent": "Velg en overvåkingsliste her. «Opprett overvåkingsliste» leder deg gjennom feeder, tidsplan, format og levering.",
+      "setupHealthTitle": "Oppsett og status",
+      "setupHealthContent": "Administrer feeder, monitorer og kjøringsaktivitet her, slik at overvåkingslisten din fortsetter å samle inn oppdateringer uten problemer.",
       "feedsTitle": "Legg til feeder",
       "feedsContent": "Feeder er kilder som RSS-feeder eller nettsteder som monitorene dine sjekker for nytt innhold.",
       "monitorsTitle": "Opprett monitorer",
       "monitorsContent": "Monitorer kjører etter en tidsplan for å hente og behandle innhold fra feedene dine. Du finner dem ved siden av feedene, og kan velge en forhåndsdefinert tidsplan som daglig eller hver time.",
       "articlesTitle": "Se gjennom oppdateringer",
-      "articlesContent": "Oppdateringer er det monitorene dine har samlet inn. Åpne Oppdateringer for å lese og sortere dem."
+      "articlesContent": "Oppdateringer er det monitorene dine har samlet inn. Åpne Oppdateringer for å lese og sortere dem.",
+      "reportsTitle": "Les rapporter",
+      "reportsContent": "Åpne Rapporter for å lese genererte orienteringer, lytte til lydsammendrag og tilpasse maler."
     }
   },
   "monitoring": {

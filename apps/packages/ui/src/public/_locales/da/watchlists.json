@@ -2316,7 +2316,7 @@
     "message": "{{name}} | Overvågningslister"
   },
   "subViews_collect": {
-    "message": "Feeds og overvågninger"
+    "message": "Opsætning og status"
   },
   "subViews_review": {
     "message": "Opdateringer og aktivitet"
@@ -2553,7 +2553,7 @@
     "message": "Oversigt"
   },
   "mobileNav_collectGroup": {
-    "message": "Indsaml"
+    "message": "Opsætning og status"
   },
   "mobileNav_reviewGroup": {
     "message": "Gennemgå"
@@ -7533,7 +7533,7 @@
     "message": "Visuel"
   },
   "templates_visual_generateFailed": {
-    "message": "Afsnittet kunne ikke genereres"
+    "message": "Afsnitskladden kunne ikke laves"
   },
   "templates_visual_title": {
     "message": "Visuel blokeditor"
@@ -7548,7 +7548,7 @@
     "message": "Afsnitskladde ud fra en kørsel (deterministisk)"
   },
   "templates_visual_selectRunPlaceholder": {
-    "message": "Vælg kørsel til generering af afsnit"
+    "message": "Vælg kørsel til afsnitskladde"
   },
   "templates_visual_emptyTitle": {
     "message": "Ingen visuelle blokke endnu"
@@ -7557,7 +7557,7 @@
     "message": "Tilføj blokke ovenfor for at begynde at opbygge denne skabelon."
   },
   "templates_visual_generateSection": {
-    "message": "Generer afsnit"
+    "message": "Lav afsnitskladde ud fra kørsel"
   },
   "templates_visual_disabled": {
     "message": "Deaktiveret"

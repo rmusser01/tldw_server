@@ -609,7 +609,13 @@
     "message": "Din bevakningslista"
   },
   "watchlists_basics_setupContent": {
-    "message": "Välj en bevakningslista här. ”Skapa bevakningslista” guidar dig genom källor, schema, format och leverans."
+    "message": "Välj en bevakningslista här. ”Skapa bevakningslista” guidar dig genom flöden, schema, format och leverans."
+  },
+  "watchlists_basics_setupHealthTitle": {
+    "message": "Konfiguration och status"
+  },
+  "watchlists_basics_setupHealthContent": {
+    "message": "Hantera flöden, bevakare och körningsaktivitet här så att din bevakningslista fortsätter att samla in uppdateringar utan problem."
   },
   "watchlists_basics_feedsTitle": {
     "message": "Lägg till flöden"
@@ -628,6 +634,12 @@
   },
   "watchlists_basics_articlesContent": {
     "message": "Uppdateringar är det som dina bevakare har samlat in. Öppna Uppdateringar för att läsa och sortera dem."
+  },
+  "watchlists_basics_reportsTitle": {
+    "message": "Läs rapporter"
+  },
+  "watchlists_basics_reportsContent": {
+    "message": "Öppna Rapporter för att läsa skapade briefingar, lyssna på ljudsammanfattningar och anpassa mallar."
   },
   "monitoring_basics_label": {
     "message": "Grunderna i övervakning"

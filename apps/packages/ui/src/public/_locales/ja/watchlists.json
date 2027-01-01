@@ -2316,7 +2316,7 @@
     "message": "{{name}} | ウォッチリスト"
   },
   "subViews_collect": {
-    "message": "フィードとモニター"
+    "message": "セットアップと状態"
   },
   "subViews_review": {
     "message": "更新とアクティビティ"
@@ -2565,7 +2565,7 @@
     "message": "概要"
   },
   "mobileNav_collectGroup": {
-    "message": "収集"
+    "message": "セットアップと状態"
   },
   "mobileNav_reviewGroup": {
     "message": "確認"
@@ -7533,7 +7533,7 @@
     "message": "ビジュアル"
   },
   "templates_visual_generateFailed": {
-    "message": "セクションを生成できませんでした"
+    "message": "セクションの下書きを作成できませんでした"
   },
   "templates_visual_title": {
     "message": "ビジュアルブロックエディター"
@@ -7548,7 +7548,7 @@
     "message": "実行データに基づくセクションの下書き（毎回同じ結果）"
   },
   "templates_visual_selectRunPlaceholder": {
-    "message": "セクションの生成に使う実行を選択"
+    "message": "セクションの下書きに使う実行を選択"
   },
   "templates_visual_emptyTitle": {
     "message": "ビジュアルブロックはまだありません"
@@ -7557,7 +7557,7 @@
     "message": "上のボタンからブロックを追加して、このテンプレートの作成を始めてください。"
   },
   "templates_visual_generateSection": {
-    "message": "セクションを生成"
+    "message": "実行からセクションの下書きを作成"
   },
   "templates_visual_disabled": {
     "message": "無効"

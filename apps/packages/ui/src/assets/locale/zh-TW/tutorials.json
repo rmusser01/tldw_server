@@ -270,13 +270,17 @@
       "label": "監視清單基礎",
       "description": "了解如何新增訂閱來源、建立監視器，並檢閱收集到的更新",
       "setupTitle": "你的監視清單",
-      "setupContent": "在此選擇監視清單。「建立監視清單」會引導你完成來源、排程、格式與傳送設定。",
+      "setupContent": "在此選擇監視清單。「建立監視清單」會引導你完成訂閱來源、排程、格式與傳送設定。",
+      "setupHealthTitle": "組態和狀態",
+      "setupHealthContent": "在此管理訂閱來源、監視器和執行活動，讓你的監視清單持續順暢地收集內容。",
       "feedsTitle": "新增訂閱來源",
       "feedsContent": "訂閱來源是 RSS 訂閱或網站等來源，你的監視器會檢查其中是否有新內容。",
       "monitorsTitle": "建立監視器",
       "monitorsContent": "監視器會依排程從你的訂閱來源擷取並處理內容。你可以在訂閱來源旁邊找到它們，並選擇每日或每小時等預設排程。",
       "articlesTitle": "檢閱更新",
-      "articlesContent": "更新是你的監視器收集到的內容。開啟「更新」即可閱讀並分類處理。"
+      "articlesContent": "更新是你的監視器收集到的內容。開啟「更新」即可閱讀並分類處理。",
+      "reportsTitle": "閱讀報告",
+      "reportsContent": "開啟「報告」即可閱讀產生的簡報、收聽音訊摘要並自訂範本。"
     }
   },
   "monitoring": {

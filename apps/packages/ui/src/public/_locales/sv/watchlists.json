@@ -2316,7 +2316,7 @@
     "message": "{{name}} | Bevakningslistor"
   },
   "subViews_collect": {
-    "message": "Flöden och bevakare"
+    "message": "Konfiguration och status"
   },
   "subViews_review": {
     "message": "Uppdateringar och aktivitet"
@@ -2565,7 +2565,7 @@
     "message": "Översikt"
   },
   "mobileNav_collectGroup": {
-    "message": "Samla in"
+    "message": "Konfiguration och status"
   },
   "mobileNav_reviewGroup": {
     "message": "Granska"
@@ -7533,7 +7533,7 @@
     "message": "Visuell"
   },
   "templates_visual_generateFailed": {
-    "message": "Det gick inte att skapa avsnittet"
+    "message": "Det gick inte att skapa avsnittsutkastet"
   },
   "templates_visual_title": {
     "message": "Visuell blockredigerare"
@@ -7548,7 +7548,7 @@
     "message": "Avsnittsutkast från körningsdata (deterministiskt)"
   },
   "templates_visual_selectRunPlaceholder": {
-    "message": "Välj en körning att skapa avsnitt från"
+    "message": "Välj en körning för avsnittsutkastet"
   },
   "templates_visual_emptyTitle": {
     "message": "Inga visuella block ännu"
@@ -7557,7 +7557,7 @@
     "message": "Lägg till block ovan för att börja bygga mallen."
   },
   "templates_visual_generateSection": {
-    "message": "Skapa avsnitt"
+    "message": "Skapa avsnittsutkast från körning"
   },
   "templates_visual_disabled": {
     "message": "Inaktiverat"
