@@ -757,8 +757,8 @@ class TestBulkPromptKeywordsNoFullFetch:
     def test_30_prompts_no_prompt_body_selects(self, db: PromptsDatabase) -> None:
         ids = _make_prompts(db, 30)
 
-        conn = db.get_connection()
-        with count_statements(conn) as counter:
+        # The batch owns a connection on its worker thread.
+        with _trace_new_sqlite_connections() as statements:
             response = asyncio.run(
                 prompts_endpoints.bulk_update_prompt_keywords(
                     PromptBulkKeywordsRequest(
@@ -771,14 +771,10 @@ class TestBulkPromptKeywordsNoFullFetch:
         assert response.updated == 30
         assert response.failed == 0
         # No statement may materialize prompt rows (bodies).
-        body_selects = [
-            s
-            for s in counter.statements
-            if s.strip().upper().startswith("SELECT * FROM PROMPTS")
-        ]
+        body_selects = [s for s in statements if s.strip().upper().startswith("SELECT * FROM PROMPTS")]
         assert not body_selects, body_selects[:3]
         # Existence check is one batched IN query over ids.
-        id_in_checks = [s for s in counter.statements if "FROM Prompts WHERE id IN" in s]
+        id_in_checks = [s for s in statements if "FROM Prompts WHERE id IN" in s]
         assert len(id_in_checks) == 1, id_in_checks[:3]
         for prompt_id in ids:
             assert "added-kw" in db.fetch_keywords_for_prompt(prompt_id)
