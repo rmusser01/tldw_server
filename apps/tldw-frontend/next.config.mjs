@@ -242,6 +242,11 @@ const nextConfig = {
   },
   turbopack: {
     root: repoWorkspaceRoot,
+    // Turbopack resolves the shared viewer's Vite ?raw glob even on the web.
+    rules: {
+      '*.md': { condition: { path: /extension\/docs\/User_Documentation\// }, type: 'raw' },
+      '*.mdx': { condition: { path: /extension\/docs\/User_Documentation\// }, type: 'raw' },
+    },
     // Keep Turbopack aliases aligned with shared UI + web shims.
     resolveAlias: {
       '@tldw/ui': '../packages/ui/src',
