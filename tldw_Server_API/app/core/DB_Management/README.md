@@ -64,7 +64,7 @@ Central data stores and database abstractions for content, prompts, notes, evalu
   - General app config merges env + config files via `load_comprehensive_config`.
 - Concurrency & Performance:
   - SQLite: WAL mode, busy_timeout, thread-local pooled connections; memory DBs keep a persistent connection to retain state.
-  - Postgres: pooled connections via backend factory; transactions via context managers.
+  - PostgreSQL connections use the explicit DSN when configured. Otherwise psycopg quotes the individual parameters. Pool checkout sets the current role, row security and tenant settings before use. A cached Media connection reapplies them on the next borrow. If setup fails, the connection is discarded and the error reaches the caller. Retry the whole operation with a fresh checkout, since an unfinished transaction cannot be resumed on a replacement connection.
   - Collections serializes schema setup the first time each migration-capable worker opens a database. Allow one extra PostgreSQL connection per starting migration worker for its advisory lock. Subsequent adapters in the same process reuse the schema result. In a split-role deployment, run initialization with the migration role before starting DML-only workers.
   - Each Collections opener reconciles that user's catalog templates and pending legacy audiobook settings. Reconciliation preserves user-edited or locked templates and records the examined audiobook revision. Changing a project's settings makes an unresolved identifier eligible for repair again.
   - FTS: SQLite FTS5 with translator; Postgres FTS/ranking via backend support.
@@ -116,7 +116,8 @@ Central data stores and database abstractions for content, prompts, notes, evalu
   - In-memory SQLite DBs are process-local; keep a persistent connection (handled internally) or use file-backed DBs in tests requiring multiple connections.
   - Ensure per-user DB paths are used (avoid legacy root-level Media_DB paths) via `DatabasePaths`.
   - Postgres content mode requires RLS policies and up-to-date schema; use `validate_postgres_content_backend()` on startup.
-  - FTS tokenization and LIKE queries differ between backends; use `fts_translator` and helper functions to keep behavior consistent.
+  - FTS tokenization and LIKE queries differ between backends. Use `fts_translator` for search expressions up to 8,192 input characters. Double-quoted phrases and spaced FTS5 `+` map to ordered PostgreSQL `<->`. A trailing `*` maps to `:*`. Use `AND`, `OR` and binary `NOT`, or `&`, `|` and `& !`.
+  - FTS5 cannot express a standalone tsquery complement, weighted lexemes or arbitrary positional distances. The translator returns a no-match phrase for unsupported tsquery operators. An unordered SQLite `NEAR(...)` group yields an empty translation on PostgreSQL, which the backend rejects before execution. Native tokenizer and stopword rules still apply.
 - Follow-up candidates:
   - Expand property-based tests for Media v2 synchronization and conflict resolution.
   - Add more Postgres integration tests for FTS, ranking, and RLS policy coverage.

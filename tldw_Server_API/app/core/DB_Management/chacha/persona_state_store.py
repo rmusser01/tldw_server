@@ -24,6 +24,10 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseError as BackendDatabaseError,
 )
 from tldw_Server_API.app.core.DB_Management.chacha import exemplar_normalization
+from tldw_Server_API.app.core.DB_Management.chacha.character_memory import (
+    CHARACTER_MEMORY_PROFILE_FILTER,
+    character_memory_profile_params,
+)
 from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
 from tldw_Server_API.app.core.Persona.buddy import (
     normalize_persona_buddy_overlay_preferences,
@@ -47,6 +51,7 @@ _EXEMPLAR_INSERT = (
 )
 
 _UNSET = object()
+_VISUAL_ASSET_PAGE_SIZE = 500
 _SEALED_VISUAL_PACK_STATUSES = frozenset({"active", "archived"})
 # The previous Python fold used str.strip() on stored event fields. SQL TRIM
 # defaults to a single space on both backends, so supply Python's whitespace set.
@@ -1200,6 +1205,7 @@ class PersonaStateStore:
         user_id: str,
         entry_id: str | None = None,
         persona_id: str | None = None,
+        include_character_aliases: bool = False,
         memory_type: str | None = None,
         scope_snapshot_id: str | None = None,
         session_id: str | None = None,
@@ -1234,7 +1240,10 @@ class PersonaStateStore:
             params.append(str(entry_id).strip())
         clauses.append("user_id = ?")
         params.append(user_id_value)
-        if persona_id is not None:
+        if include_character_aliases:
+            clauses.append(CHARACTER_MEMORY_PROFILE_FILTER)
+            params.extend(character_memory_profile_params(user_id_value, str(persona_id)))
+        elif persona_id is not None:
             clauses.append("persona_id = ?")
             params.append(str(persona_id).strip())
         if memory_type is not None:
@@ -2182,99 +2191,73 @@ class PersonaStateStore:
         except ValueError as exc:
             raise InputError(str(exc)) from exc  # noqa: TRY003
         now = self._get_current_utc_timestamp_iso()
-        update_query = (
-            "UPDATE persona_buddies "
-            "SET user_id = ?, derivation_version = ?, source_fingerprint = ?, derived_core_json = ?, "
-            "overlay_preferences_json = ?, last_modified = ?, version = version + 1 "
-            "WHERE persona_id = ? AND ("
-            "user_id <> ? OR derivation_version <> ? OR source_fingerprint <> ? OR "
-            "derived_core_json <> ? OR overlay_preferences_json <> ?"
-            ")"
-        )
-        insert_query = (
-            "INSERT INTO persona_buddies("
-            "persona_id, user_id, derivation_version, source_fingerprint, derived_core_json, "
-            "overlay_preferences_json, created_at, last_modified, version"
-            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
-        )
-        def _load_persisted_item(connection: Any) -> dict[str, Any]:
-            row = connection.execute(
-                "SELECT * FROM persona_buddies WHERE persona_id = ? LIMIT 1",
-                (persona_id,),
+        with self.transaction() as conn:
+            self._require_active_persona_profile_owner(conn, persona_id=persona_id, user_id=user_id)
+            row = conn.execute(
+                """
+                INSERT INTO persona_buddies(
+                    persona_id, user_id, derivation_version, source_fingerprint, derived_core_json,
+                    overlay_preferences_json, created_at, last_modified, version
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+                ON CONFLICT (persona_id) DO NOTHING RETURNING *
+                """,
+                (
+                    persona_id,
+                    user_id,
+                    derivation_version_value,
+                    source_fingerprint,
+                    derived_core_json,
+                    self._ensure_json_string(incoming_overlay_preferences),
+                    now,
+                    now,
+                ),
             ).fetchone()
+            if row is None:
+                # Merge against the winning row, including any concurrent preference edits.
+                # SQLite already holds the writer lock from BEGIN IMMEDIATE.
+                query = "SELECT * FROM persona_buddies WHERE persona_id = ?"
+                if self.backend_type == BackendType.POSTGRESQL:
+                    query += " FOR UPDATE"
+                row = conn.execute(query, (persona_id,)).fetchone()
+                if row is None:
+                    raise CharactersRAGDBError("Failed to load persona buddy after conflict.")  # noqa: TRY003 -- Keep the error independent of private Buddy preferences.
+                overlay = self._decode_persona_json_object(
+                    row["overlay_preferences_json"],
+                    field_name="overlay_preferences_json",
+                    context_label=f"persona buddy {persona_id}",
+                )
+                overlay.update(incoming_overlay_preferences)
+                overlay_json = self._ensure_json_string(overlay)
+                if (
+                    row["user_id"] != user_id
+                    or row["derivation_version"] != derivation_version_value
+                    or row["source_fingerprint"] != source_fingerprint
+                    or row["derived_core_json"] != derived_core_json
+                    or row["overlay_preferences_json"] != overlay_json
+                ):
+                    row = conn.execute(
+                        """
+                        UPDATE persona_buddies
+                           SET user_id = ?, derivation_version = ?, source_fingerprint = ?, derived_core_json = ?,
+                               overlay_preferences_json = ?, last_modified = ?, version = version + 1
+                         WHERE persona_id = ?
+                        RETURNING *
+                        """,
+                        (
+                            user_id,
+                            derivation_version_value,
+                            source_fingerprint,
+                            derived_core_json,
+                            overlay_json,
+                            now,
+                            persona_id,
+                        ),
+                    ).fetchone()
+
             item = self._persona_buddy_row_to_dict(row)
             if not item:
                 raise CharactersRAGDBError("Failed to load persona buddy after upsert.")  # noqa: TRY003
             return item
-
-        with self.transaction() as conn:
-            self._require_active_persona_profile_owner(conn, persona_id=persona_id, user_id=user_id)
-            existing_row = conn.execute(
-                "SELECT overlay_preferences_json FROM persona_buddies WHERE persona_id = ? LIMIT 1",
-                (persona_id,),
-            ).fetchone()
-            existing_overlay_preferences = self._decode_persona_json_object(
-                dict(existing_row).get("overlay_preferences_json") if existing_row else None,
-                field_name="overlay_preferences_json",
-                context_label=f"persona buddy {persona_id}",
-            )
-            merged_overlay_preferences = dict(existing_overlay_preferences)
-            merged_overlay_preferences.update(incoming_overlay_preferences)
-            overlay_preferences_json = self._ensure_json_string(merged_overlay_preferences) or "{}"
-            update_params = (
-                user_id,
-                derivation_version_value,
-                source_fingerprint,
-                derived_core_json,
-                overlay_preferences_json,
-                now,
-                persona_id,
-                user_id,
-                derivation_version_value,
-                source_fingerprint,
-                derived_core_json,
-                overlay_preferences_json,
-            )
-            insert_params = (
-                persona_id,
-                user_id,
-                derivation_version_value,
-                source_fingerprint,
-                derived_core_json,
-                overlay_preferences_json,
-                now,
-                now,
-                1,
-            )
-            prepared_update, prepared_update_params = self._prepare_backend_statement(update_query, update_params)
-            update_cursor = conn.execute(prepared_update, prepared_update_params or ())
-
-            if update_cursor.rowcount == 0:
-                existing_row = conn.execute(
-                    "SELECT 1 FROM persona_buddies WHERE persona_id = ? LIMIT 1",
-                    (persona_id,),
-                ).fetchone()
-                if existing_row:
-                    return _load_persisted_item(conn)
-
-                prepared_insert, prepared_insert_params = self._prepare_backend_statement(insert_query, insert_params)
-                try:
-                    conn.execute(prepared_insert, prepared_insert_params or ())
-                except sqlite3.IntegrityError as exc:
-                    msg = str(exc).lower()
-                    if "unique constraint failed" not in msg:
-                        raise
-                    update_cursor = conn.execute(prepared_update, prepared_update_params or ())
-                    if update_cursor.rowcount == 0:
-                        return _load_persisted_item(conn)
-                except BackendDatabaseError as exc:
-                    if not self._is_unique_violation(exc):
-                        raise
-                    update_cursor = conn.execute(prepared_update, prepared_update_params or ())
-                    if update_cursor.rowcount == 0:
-                        return _load_persisted_item(conn)
-
-            return _load_persisted_item(conn)
 
     def get_persona_buddy_preferences(self, *, user_id: str) -> dict[str, Any] | None:
         """Return the stored global companion preference for a user, if any."""
@@ -2718,7 +2701,7 @@ class PersonaStateStore:
         pack = self._persona_visual_pack_row_to_dict(cursor.fetchone())
         if not pack:
             return None
-        assets = self.list_persona_visual_assets(
+        assets = self.read_persona_visual_assets(
             pack_id=str(pack["id"]),
             persona_id=persona_id,
             user_id=user_id,
@@ -3286,54 +3269,21 @@ class PersonaStateStore:
             if not title_value:
                 raise InputError("title is required for persona visual library items.")  # noqa: TRY003
 
-            def _load_existing_library_item_id() -> str | None:
-                row = conn.execute(
-                    """
-                    SELECT id
-                      FROM persona_visual_library_items
-                     WHERE user_id = ?
-                       AND source_persona_id = ?
-                       AND source_pack_id = ?
-                       AND deleted = ?
-                     LIMIT 1
-                    """,
-                    (user_id, source_persona_id, source_pack_id, deleted_false),
-                ).fetchone()
-                return str(dict(row)["id"]) if row else None
-
-            def _update_existing_library_item(existing_item_id: str) -> None:
-                update_query = (
-                    "UPDATE persona_visual_library_items "
-                    "SET title = ?, notes = ?, tags_json = ?, source_pack_version = ?, "
-                    "last_modified = ?, version = version + 1 "
-                    "WHERE id = ? AND user_id = ? AND deleted = ?"
-                )
-                update_params = (
-                    title_value,
-                    notes_value,
-                    tags_json,
-                    int(source["source_pack_version"]),
-                    now,
-                    existing_item_id,
-                    user_id,
-                    deleted_false,
-                )
-                prepared_update, prepared_update_params = self._prepare_backend_statement(update_query, update_params)
-                conn.execute(prepared_update, prepared_update_params or ())
-
-            existing_item_id = _load_existing_library_item_id()
-            if existing_item_id:
-                item_id_value = existing_item_id
-                _update_existing_library_item(item_id_value)
-            else:
-                insert_query = (
-                    "INSERT INTO persona_visual_library_items("
-                    "id, user_id, source_persona_id, source_pack_id, title, notes, tags_json, "
-                    "source_pack_version, "
-                    "created_at, last_modified, deleted, version"
-                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-                )
-                insert_params = (
+            # Match the partial live-source index. The PostgreSQL adapter rewrites
+            # deleted = 0 to deleted = FALSE. A duplicate item ID still raises.
+            conn.execute(
+                """
+                INSERT INTO persona_visual_library_items(
+                    id, user_id, source_persona_id, source_pack_id, title, notes, tags_json,
+                    source_pack_version, created_at, last_modified, deleted, version
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (user_id, source_persona_id, source_pack_id)
+                    WHERE deleted = 0 AND source_persona_id IS NOT NULL AND source_pack_id IS NOT NULL
+                DO UPDATE SET title = excluded.title, notes = excluded.notes, tags_json = excluded.tags_json,
+                              source_pack_version = excluded.source_pack_version, last_modified = excluded.last_modified,
+                              version = persona_visual_library_items.version + 1
+                """,
+                (
                     item_id_value,
                     user_id,
                     source_persona_id,
@@ -3346,32 +3296,14 @@ class PersonaStateStore:
                     now,
                     deleted_false,
                     1,
-                )
-                prepared_insert, prepared_insert_params = self._prepare_backend_statement(insert_query, insert_params)
-                try:
-                    conn.execute(prepared_insert, prepared_insert_params or ())
-                except sqlite3.IntegrityError as exc:
-                    msg = str(exc).lower()
-                    if "unique constraint failed" not in msg:
-                        raise
-                    raced_item_id = _load_existing_library_item_id()
-                    if not raced_item_id:
-                        raise
-                    item_id_value = raced_item_id
-                    _update_existing_library_item(item_id_value)
-                except BackendDatabaseError as exc:
-                    if not self._is_unique_violation(exc):
-                        raise
-                    raced_item_id = _load_existing_library_item_id()
-                    if not raced_item_id:
-                        raise
-                    item_id_value = raced_item_id
-                    _update_existing_library_item(item_id_value)
-
-        item = self.get_persona_visual_library_item(item_id=item_id_value, user_id=user_id)
-        if not item:
-            raise CharactersRAGDBError("Failed to load persona visual library item after upsert.")  # noqa: TRY003
-        return item
+                ),
+            )
+            item = self.get_persona_visual_library_item_by_source(
+                user_id=user_id, source_persona_id=source_persona_id, source_pack_id=source_pack_id
+            )
+            if not item:
+                raise CharactersRAGDBError("Failed to load persona visual library item after upsert.")  # noqa: TRY003 -- Keep source pack details out of the database error.
+            return item
 
     def list_persona_visual_library_items(
         self,
@@ -3788,6 +3720,33 @@ class PersonaStateStore:
         )
         return int(cursor.fetchone()["assets_count"])
 
+    def read_persona_visual_assets(
+        self, *, pack_id: str, persona_id: str, user_id: str, asset_ids: set[str] | None = None
+    ) -> list[dict[str, Any]]:
+        """Read all live pack assets or only requested IDs, preserving inventory order."""
+        assets: list[dict[str, Any]] = []
+        if asset_ids is None:
+            while True:
+                page = self.list_persona_visual_assets(
+                    pack_id=pack_id, persona_id=persona_id, user_id=user_id, offset=len(assets)
+                )
+                assets.extend(page)
+                if len(page) < _VISUAL_ASSET_PAGE_SIZE:
+                    return assets
+
+        # Keep each IN clause below SQLite's legacy bind limit, including scope parameters.
+        ids = sorted(asset_ids)
+        for start in range(0, len(ids), _VISUAL_ASSET_PAGE_SIZE):
+            batch = ids[start : start + _VISUAL_ASSET_PAGE_SIZE]
+            assets.extend(
+                self.list_persona_visual_assets(
+                    pack_id=pack_id, persona_id=persona_id, user_id=user_id, asset_ids=batch
+                )
+            )
+        if len(ids) > _VISUAL_ASSET_PAGE_SIZE:
+            assets.sort(key=lambda asset: (asset["created_at"], asset["id"]))
+        return assets
+
     def list_persona_visual_assets(
         self,
         *,
@@ -3795,9 +3754,13 @@ class PersonaStateStore:
         persona_id: str,
         user_id: str,
         include_deleted: bool = False,
-        limit: int = 500,
+        limit: int = _VISUAL_ASSET_PAGE_SIZE,
         offset: int = 0,
+        asset_ids: list[str] | None = None,
     ) -> list[dict[str, Any]]:
+        """Return one page of the owned pack, optionally restricted to a batch of IDs."""
+        if asset_ids is not None and not asset_ids:
+            return []
         deleted_false = False if self.backend_type == BackendType.POSTGRESQL else 0
         query = """
             SELECT a.*
@@ -3811,9 +3774,11 @@ class PersonaStateStore:
                AND a.user_id = ?
                AND (? OR a.deleted = ?)
                AND p.deleted = ?
-             ORDER BY a.created_at ASC, a.id ASC
-             LIMIT ? OFFSET ?
         """
+        if asset_ids:
+            placeholders = ", ".join("?" for _ in asset_ids)
+            query += f" AND a.id IN ({placeholders})"
+        query += " ORDER BY a.created_at ASC, a.id ASC LIMIT ? OFFSET ?"
         cursor = self.execute_query(
             query,
             (
@@ -3823,6 +3788,7 @@ class PersonaStateStore:
                 bool(include_deleted),
                 deleted_false,
                 deleted_false,
+                *(asset_ids or ()),
                 max(1, int(limit)),
                 max(0, int(offset)),
             ),
@@ -4986,6 +4952,7 @@ class PersonaStateStore:
         *,
         user_id: str,
         persona_id: str | None = None,
+        include_character_aliases: bool = False,
         memory_type: str | None = None,
         scope_snapshot_id: str | None = None,
         session_id: str | None = None,
@@ -4998,6 +4965,7 @@ class PersonaStateStore:
         where_sql, params = self._build_persona_memory_where_clause(
             user_id=user_id,
             persona_id=persona_id,
+            include_character_aliases=include_character_aliases,
             memory_type=memory_type,
             scope_snapshot_id=scope_snapshot_id,
             session_id=session_id,
@@ -5022,12 +4990,14 @@ class PersonaStateStore:
         entry_id: str,
         user_id: str,
         persona_id: str | None = None,
+        include_character_aliases: bool = False,
         include_deleted: bool = False,
     ) -> dict[str, Any] | None:
         where_sql, params = self._build_persona_memory_where_clause(
             user_id=user_id,
             entry_id=entry_id,
             persona_id=persona_id,
+            include_character_aliases=include_character_aliases,
             include_archived=True,
             include_deleted=include_deleted,
         )
@@ -5040,6 +5010,7 @@ class PersonaStateStore:
         *,
         user_id: str,
         persona_id: str | None = None,
+        include_character_aliases: bool = False,
         memory_type: str | None = None,
         include_archived: bool = False,
         include_deleted: bool = False,
@@ -5047,6 +5018,7 @@ class PersonaStateStore:
         where_sql, params = self._build_persona_memory_where_clause(
             user_id=user_id,
             persona_id=persona_id,
+            include_character_aliases=include_character_aliases,
             memory_type=memory_type,
             include_archived=include_archived,
             include_deleted=include_deleted,
@@ -5063,6 +5035,7 @@ class PersonaStateStore:
         user_id: str,
         archived: bool = True,
         persona_id: str | None = None,
+        include_character_aliases: bool = False,
     ) -> bool:
         bool_cast = bool if self.backend_type == BackendType.POSTGRESQL else int
         now = self._get_current_utc_timestamp_iso()
@@ -5070,6 +5043,7 @@ class PersonaStateStore:
             user_id=user_id,
             entry_id=entry_id,
             persona_id=persona_id,
+            include_character_aliases=include_character_aliases,
             include_archived=True,
             include_deleted=False,
         )
@@ -5106,6 +5080,7 @@ class PersonaStateStore:
         user_id: str,
         persona_id: str,
         update_data: dict[str, Any],
+        include_character_aliases: bool = False,
     ) -> bool:
         if not update_data:
             raise InputError("No persona memory fields provided for update.")  # noqa: TRY003
@@ -5161,11 +5136,15 @@ class PersonaStateStore:
         params.append(now)
 
         with self.transaction() as conn:
-            self._require_active_persona_profile_owner(conn, persona_id=persona_id, user_id=user_id)
+            # Character updates check ownership and deletion of the actual backing
+            # profile in the UPDATE predicate. A canonical profile need not exist yet.
+            if not include_character_aliases:
+                self._require_active_persona_profile_owner(conn, persona_id=persona_id, user_id=user_id)
             where_sql, where_params = self._build_persona_memory_where_clause(
                 user_id=user_id,
                 entry_id=entry_id,
                 persona_id=persona_id,
+                include_character_aliases=include_character_aliases,
                 include_archived=True,
                 include_deleted=False,
             )

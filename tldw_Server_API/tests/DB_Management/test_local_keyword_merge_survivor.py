@@ -210,10 +210,7 @@ def test_resolver_fails_closed_for_invalid_chain(keywords, invalid):
     assert db.keyword_store.resolve_merge_survivor(identity) is None
 
 
-@pytest.mark.parametrize(
-    "invalid",
-    [None, "", "not-a-uuid", pytest.param("E12A989D-3E7C-49F8-9AA9-631C7987DE55", id="uppercase-uuid"), 7],
-)
+@pytest.mark.parametrize("invalid", [None, "", "not-a-uuid", "ABCDEF12-3456-4789-8ABC-DEF012345678", 7])
 def test_invalid_input_identity_is_not_guessed(keywords, invalid):
     assert keywords.db.keyword_store.resolve_merge_survivor(invalid) is None
 

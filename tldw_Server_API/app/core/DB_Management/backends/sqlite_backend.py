@@ -17,7 +17,7 @@ import weakref
 from collections.abc import Generator, Iterable, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import replace
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from types import GetSetDescriptorType
 from typing import Any, Optional, Union, cast
 
@@ -29,6 +29,7 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import e
 from tldw_Server_API.app.core.Utils.backoff import is_sqlite_locked_error
 from tldw_Server_API.app.core.Utils.iso_datetime import utc_iso_sort_key
 
+from ..sql_utils import normalized_text_key
 from ..sqlite_policy import configure_sqlite_connection, execute_sqlite_schema
 from .base import (
     BackendFeatures,
@@ -68,10 +69,11 @@ def _classify_sqlite_path(db_path: str) -> tuple[bool, bool]:
     return False, use_uri
 
 
-def _sqlite_file_path_from_uri(db_uri: str) -> Optional[Path]:
+def _sqlite_file_path_from_uri(db_uri: str, *, parsed: _url.ParseResult | None = None) -> Optional[Path]:
     """Extract a filesystem path from a file: URI, if present."""
     try:
-        parsed = _url.urlparse(db_uri)
+        if parsed is None:
+            parsed = _url.urlparse(db_uri)
     except (TypeError, ValueError):
         return None
     if parsed.scheme != "file":
@@ -80,6 +82,9 @@ def _sqlite_file_path_from_uri(db_uri: str) -> Optional[Path]:
     if not path or path in {":memory:", "/:memory:"}:
         return None
     candidate = Path(path).expanduser()
+    # file:///C:/... (or %5C-encoded backslashes) has a URI separator before the drive, not a current-drive root.
+    if isinstance(candidate, PureWindowsPath) and re.match(r"^/[A-Za-z]:[\\/]", path):
+        candidate = Path(path[1:])
     try:
         if not candidate.is_absolute():
             return (Path.cwd() / candidate).resolve()
@@ -696,6 +701,7 @@ class SQLiteConnectionPool(ConnectionPool):
             sqlite3.Connection.create_function(
                 conn, "tldw_unicode_lower", 1, lambda s: s.lower() if s is not None else None, deterministic=True
             )
+            sqlite3.Connection.create_function(conn, "tldw_normalized_text_key", 1, normalized_text_key, deterministic=True)
         except BaseException:
             conn.close()
             raise

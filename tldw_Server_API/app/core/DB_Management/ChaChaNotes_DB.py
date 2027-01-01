@@ -87,14 +87,6 @@ if TYPE_CHECKING:
         """The runtime delegate replaces the store receiver and forwards the remaining arguments."""
         raise NotImplementedError
 
-
-try:  # Prefer psycopg v3 sql helper, fall back to psycopg2 if available
-    from psycopg import sql as psycopg_sql
-except ImportError:  # pragma: no cover - compatibility fallback
-    try:
-        from psycopg2 import sql as psycopg_sql  # type: ignore
-    except ImportError:  # pragma: no cover - driver not installed
-        psycopg_sql = None  # type: ignore
 #
 # Third-Party Libraries
 #
@@ -1260,7 +1252,6 @@ class CharactersRAGDB:
             self, message_id: str, include_deleted: bool = False, *, strict_images: bool = False
         ) -> dict[str, Any] | None: ...
 
-        def count_messages_by_content(self, content_query: str, conversation_id: str) -> int: ...
 
         def search_messages_by_content(
             self, content_query: str, conversation_id: str | None = None, limit: int = 10, offset: int = 0
@@ -1924,6 +1915,7 @@ class CharactersRAGDB:
         from tldw_Server_API.app.core.DB_Management.chacha.study_assistant_store import StudyAssistantStore
         from tldw_Server_API.app.core.DB_Management.chacha.sync_outbox_store import SyncOutboxStore
         from tldw_Server_API.app.core.DB_Management.chacha.task_store import TaskStore
+        from tldw_Server_API.app.core.DB_Management.chacha.voice_store import VoiceStore
         from tldw_Server_API.app.core.DB_Management.chacha.workspace_chat_startup_store import WorkspaceChatStartupStore
         from tldw_Server_API.app.core.DB_Management.chacha.workspace_store import WorkspaceStore
         from tldw_Server_API.app.core.DB_Management.chacha.writing_store import WritingStore
@@ -1959,6 +1951,7 @@ class CharactersRAGDB:
         self.study_assistant_store = StudyAssistantStore(self)
         self.note_clipper_store = NoteClipperStore(ctx)
         self.sync_outbox = SyncOutboxStore(ctx)
+        self.voice_store = VoiceStore(ctx)
 
         if self.backend_type != BackendType.SQLITE:
             self.is_memory_db = False
@@ -2209,82 +2202,18 @@ class CharactersRAGDB:
         conn: RawBackendConnection,
         pool,
     ) -> RawBackendConnection:
-        """Best-effort helper to set session-scoped client_id in PostgreSQL.
-
-        Ensures failed SET/COMMIT attempts do not leave pooled connections in a
-        broken transaction state by rolling back (or replacing) the connection.
-        """
-        user_value = str(self.client_id)
-
-        def _set_session(target) -> None:
-            cur = target.cursor()
-            if psycopg_sql is not None:
-                statement = psycopg_sql.SQL(
-                    "SELECT set_config('app.current_user_id', {}, false)"
-                ).format(psycopg_sql.Literal(user_value))
-                cur.execute(statement)
-            else:
-                cur.execute(
-                    "SELECT set_config('app.current_user_id', %s, false)",
-                    (user_value,),
-                )
-
-        def _replace_connection(bad_conn: RawBackendConnection) -> RawBackendConnection:
-            with contextlib.suppress(*_CHACHA_NONCRITICAL_EXCEPTIONS):
-                bad_conn.close()
-            with contextlib.suppress(*_CHACHA_NONCRITICAL_EXCEPTIONS):
-                pool.return_connection(bad_conn)
-            replacement: RawBackendConnection = pool.get_connection()
-            return replacement
-
-        def _safe_rollback(target, context: str) -> bool:
-            try:
-                target.rollback()
-                return True
-            except _CHACHA_NONCRITICAL_EXCEPTIONS as rollback_exc:
-                logger.warning(
-                    'Rollback failed after {} while setting PostgreSQL session scope: {}',
-                    context,
-                    rollback_exc,
-                )
-                return False
-
+        """Bind a checkout to this owner or discard it before any application query."""
         try:
-            _set_session(conn)
-            try:
-                conn.commit()
-            except _CHACHA_NONCRITICAL_EXCEPTIONS as commit_exc:
-                logger.warning(
-                    'Commit failed after setting PostgreSQL session scope; attempting rollback: {}',
-                    commit_exc,
+            with contextlib.closing(conn.cursor()) as cursor:
+                cursor.execute(
+                    "SELECT set_config('app.current_user_id', %s, false)",
+                    (str(self.client_id),),
                 )
-                if not _safe_rollback(conn, "commit failure"):
-                    conn = _replace_connection(conn)
-                    try:
-                        _set_session(conn)
-                        conn.commit()
-                    except _CHACHA_NONCRITICAL_EXCEPTIONS as retry_exc:
-                        logger.warning(
-                            'Retrying PostgreSQL session scope setup failed: {}',
-                            retry_exc,
-                        )
-                        _safe_rollback(conn, "retry failure")
-        except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
-            logger.warning(
-                'Failed to set PostgreSQL session scope; attempting rollback: {}',
-                exc,
-            )
-            if not _safe_rollback(conn, "SET failure"):
-                conn = _replace_connection(conn)
-                try:
-                    _set_session(conn)
-                    conn.commit()
-                except _CHACHA_NONCRITICAL_EXCEPTIONS as retry_exc:
-                    logger.warning(
-                        'Retrying PostgreSQL session scope setup failed: {}',
-                        retry_exc,
-                    )
-                    _safe_rollback(conn, "retry failure")
+            conn.commit()
+        except Exception as exc:  # noqa: BLE001 - a failed driver operation leaves scope uncertain
+            pool.discard_connection(conn)
+            logger.error("PostgreSQL owner binding failed ({})", type(exc).__name__)
+            raise CharactersRAGDBError("PostgreSQL owner binding failed") from None
         return conn
 
     def _release_connection(
@@ -2793,49 +2722,6 @@ class CharactersRAGDB:
             )
             raise CharactersRAGDBError(f"Query execution failed: {exc}") from exc
 
-    def discard_voice_confirmation(
-        self, session_id: str, user_id: int, pending: dict[str, Any], history: list[dict[str, Any]]
-    ) -> None:
-        """Clear only the failed confirmation, leaving a newer or already claimed turn intact."""
-        with self.transaction() as conn:
-            row = conn.execute(
-                """SELECT pending_intent, conversation_history, last_activity FROM voice_sessions
-                   WHERE session_id = ? AND user_id = ? AND state = 'awaiting_confirmation'""",
-                (session_id, user_id),
-            ).fetchone()
-            if not row or not row["pending_intent"]:
-                return
-            # Older saves and resumed sessions can encode the same JSON with different whitespace.
-            if json.loads(row["pending_intent"]) != pending or json.loads(row["conversation_history"]) != history:
-                return
-            conn.execute(
-                """UPDATE voice_sessions SET state = 'idle', pending_intent = NULL
-                   WHERE session_id = ? AND user_id = ? AND state = 'awaiting_confirmation'
-                     AND last_activity = ? AND pending_intent = ?""",
-                (session_id, user_id, row["last_activity"], row["pending_intent"]),
-            )
-
-    def delete_owned_voice_command(
-        self, command_id: str, user_id: int, *, persona_id: str | None = None, hard_delete: bool = False
-    ) -> dict[str, Any] | None:
-        """Delete one live user command and return the actual registry bucket in the same statement."""
-        if user_id == 0:
-            return None
-        params: list[Any] = []
-        if hard_delete:
-            query = "DELETE FROM voice_commands"
-        else:
-            query = "UPDATE voice_commands SET deleted = ?, updated_at = ?"
-            params.extend((1, self._get_current_utc_timestamp_iso()))
-        query += " WHERE id = ? AND user_id = ? AND deleted = ?"
-        params.extend((command_id, user_id, 0))
-        if persona_id is not None:
-            query += " AND persona_id = ?"
-            params.append(persona_id)
-        with self.transaction() as conn:
-            row = conn.execute(query + " RETURNING id, persona_id", tuple(params)).fetchone()
-            return dict(row) if row else None
-
     def upsert_voice_command(
         self,
         *,
@@ -2900,39 +2786,6 @@ class CharactersRAGDB:
             ),
             commit=True,
         )
-
-    def transition_voice_session(
-        self, session_id: str, user_id: int, *, activity: str, previous: str, target: str
-    ) -> bool:
-        """Claim a specific snapshot for a command or cancel its pending confirmation."""
-        # Older SQLite rows can spell the same instant with different UTC offsets.
-        observed = _utc_timestamp_expr(self.backend_type, "last_activity")
-        with self.transaction() as conn:
-            row = conn.execute(
-                f"""UPDATE voice_sessions SET state = ?, pending_intent = NULL
-                   WHERE session_id = ? AND user_id = ? AND {observed} = ? AND state = ?
-                   RETURNING session_id""",  # nosec B608 - fixed last_activity expression, all values bound
-                (target, session_id, user_id, utc_iso_sort_key(activity), previous),
-            ).fetchone()
-            return row is not None
-
-    def complete_voice_turn(
-        self, session_id: str, user_id: int, *, activity: str, state: str, context: str,
-        history: str, pending: str | None, result: str | None, last_activity: str,
-    ) -> None:
-        """Finish a claimed turn without recreating a session deleted during the action."""
-        # Older SQLite rows can spell the same instant with different UTC offsets.
-        observed = _utc_timestamp_expr(self.backend_type, "last_activity")
-        with self.transaction() as conn:
-            row = conn.execute(
-                f"""UPDATE voice_sessions SET state = ?, context = ?, conversation_history = ?,
-                          pending_intent = ?, last_action_result = ?, last_activity = ?
-                   WHERE session_id = ? AND user_id = ? AND {observed} = ? AND state = 'processing'
-                   RETURNING session_id""",  # nosec B608 - fixed last_activity expression, all values bound
-                (state, context, history, pending, result, last_activity, session_id, user_id, utc_iso_sort_key(activity)),
-            ).fetchone()
-            if row is None:
-                raise CharactersRAGDBError("Voice session changed during command")
 
     @_owned_database_call
     def execute_many(
@@ -3440,15 +3293,18 @@ class CharactersRAGDB:
         including the shared conversation-table helpers used by PostgreSQL.
         """
         from .chacha.migrations.flashcard_sessions import ensure_sqlite_review_session_scope
+        from .chacha.migrations.sync_history import only_version_marker
 
         conn = self.get_connection()
         target_version = self._CURRENT_SCHEMA_VERSION
         current_db_version = sqlite_schema._get_db_version(self.ctx, conn)
+        # The core-table check below resets this marker so the schema is rebuilt.
+        marker_only = current_db_version == target_version and only_version_marker(conn)
         if target_version >= 93 and current_db_version < 87:
             from .chacha.migrations.sync_history import verify_sqlite_predecessor
 
             verify_sqlite_predecessor(conn, current_db_version)
-        if target_version >= 93 and current_db_version >= 87:
+        if target_version >= 93 and current_db_version >= 87 and not marker_only:
             from .chacha.migrations.sync_history import incoming_sqlite_history, upgrade_sqlite
 
             if current_db_version > target_version:
@@ -12392,7 +12248,6 @@ for _message_store_method in (
     "has_system_message_for_conversation",
     "update_message",
     "soft_delete_message",
-    "count_messages_by_content",
     "search_messages_by_content",
     "add_message_metadata",
     "get_message_metadata",

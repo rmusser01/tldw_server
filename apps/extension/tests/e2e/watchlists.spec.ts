@@ -3006,12 +3006,12 @@ test.describe('Watchlists playground smoke', () => {
 
     await page.getByRole('tab', { name: 'Activity' }).click()
     await expect(
-      page.locator('.ant-tabs-tabpane-active').getByText('Completed', { exact: true }).first()
+      page.locator('.ant-tabs-content-active').getByText('Completed', { exact: true }).first()
     ).toBeVisible()
 
     await page.getByRole('tab', { name: 'Reports' }).click()
     await expect(
-      page.locator('.ant-tabs-tabpane-active').getByText('Demo report with failed audio')
+      page.locator('.ant-tabs-content-active').getByText('Demo report with failed audio')
     ).toBeVisible()
     await page.getByRole('button', { name: 'Regenerate' }).first().click()
     await page
