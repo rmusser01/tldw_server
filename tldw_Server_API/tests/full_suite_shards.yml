@@ -1265,6 +1265,7 @@ shards:
       - tldw_Server_API/tests/Watchlists/test_companion_*.py
       - tldw_Server_API/tests/Watchlists/test_dedup_*.py
       - tldw_Server_API/tests/Watchlists/test_delivery_*.py
+      - tldw_Server_API/tests/Watchlists/test_dynamic_*.py
       - tldw_Server_API/tests/Watchlists/test_e2e_*.py
       - tldw_Server_API/tests/Watchlists/test_fetchers_*.py
       - tldw_Server_API/tests/Watchlists/test_filter_*.py
@@ -1272,6 +1273,7 @@ shards:
       - tldw_Server_API/tests/Watchlists/test_first_*.py
       - tldw_Server_API/tests/Watchlists/test_full_*.py
       - tldw_Server_API/tests/Watchlists/test_include_*.py
+      - tldw_Server_API/tests/Watchlists/test_items_*.py
       - tldw_Server_API/tests/Watchlists/test_job_*.py
       - tldw_Server_API/tests/Watchlists/test_newsletter_*.py
       - tldw_Server_API/tests/Watchlists/test_operational_*.py
