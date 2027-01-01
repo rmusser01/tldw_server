@@ -1246,7 +1246,7 @@
       "iocHelper": "Matches indicators of compromise such as IPs, domains, hashes, or URLs.",
       "cvePlaceholder": "e.g., CVE-2026-12345",
       "cveHelper": "Matches CVE vulnerability identifiers (exact or prefix match).",
-      "regexPlaceholder": "e.g., CVE-202[56]-\\\\d{4,}",
+      "regexPlaceholder": "e.g., CVE-202[56]-\\d{4,}",
       "regexHelper": "Matches using a regular expression (always uses regex match mode).",
       "phrasePlaceholder": "e.g., supply chain compromise"
     },
