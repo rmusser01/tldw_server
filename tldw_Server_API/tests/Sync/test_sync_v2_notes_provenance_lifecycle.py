@@ -1202,17 +1202,17 @@ def test_resolution_retains_reservation_after_lost_product_commit_ack(env, monke
 
     service, db = env
     conflict_id, request = conflict_delete(env)
-    transaction = db.transaction
+    publication = db._keyword_publication
     args = {"user_id": "alice", "dataset_id": "personal", "conflict_id": conflict_id, "resolved_by_device_id": "old"}
 
     @contextmanager
     def lost_ack(*args, **kwargs):
-        with transaction(*args, **kwargs) as connection:
+        with publication(*args, **kwargs) as connection:
             yield connection
         raise OSError("product commit acknowledgement was lost")
 
     with monkeypatch.context() as fail:
-        fail.setattr(db, "transaction", lost_ack)
+        fail.setattr(db, "_keyword_publication", lost_ack)
         with pytest.raises(SyncStoreError):
             service.resolve_conflict(**args, action="overwrite", resolution_envelope=request)
     assert db.get_note_by_id("note") is None
