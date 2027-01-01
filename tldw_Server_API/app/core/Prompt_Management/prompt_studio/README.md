@@ -262,6 +262,12 @@ signature = {
 }
 ```
 
+### Python prompt generation
+
+`PromptGenerator(db).generate_prompt(..., template_name="json")` includes the selected system and user templates in one generation request. The default request stays unchanged. Unknown templates raise `ValueError` before a provider call or database write. Use `generate_react_prompt(..., tools=["lookup", "read"])` to include available tool names in that request.
+
+`PromptGenerator().generate(..., max_length=500)` limits the combined character count of the returned `system` and `user` strings, including the JSON instruction for an explicit empty schema (`{}`). Omit the limit for unrestricted length. A positive integer limit can shorten a plain task. A limit that would remove required text or cut a composed prompt raises `ValueError`.
+
 ### Test Case Management
 
 ```python
@@ -311,6 +317,14 @@ scores = metrics.evaluate(
     metrics=[MetricType.FUZZY_MATCH, MetricType.TOKEN_OVERLAP]
 )
 ```
+
+### Local prompt improvement
+
+The clarity, specificity, simplification and formalization heuristics replace complete lowercase phrases. They preserve case elsewhere and skip placeholders, code spans, quoted examples and labeled example blocks. Use these heuristics on prose.
+
+`PromptImprover(db, enable_cache=True)` reuses the 128 most recently used successful results per instance. Inputs include the requested strategy, context, examples, constraints, fallback flag and current policy. Callers receive independent results. The cache preserves nested dictionary order because it affects rendered examples. Values outside the native JSON types, such as tuples and dictionaries with non-string keys, bypass caching. Use `clear_cache()` to release entries.
+
+`fuzzy_compare_outputs` measures sequence similarity after trimming and case folding. The threshold is inclusive and must be between 0 and 1. Missing, blank and non-string text never matches.
 
 ### Optimization Strategies
 

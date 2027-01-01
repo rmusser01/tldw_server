@@ -143,51 +143,13 @@ class SessionRecord:
         return d
 
 
-# Re-use the canonical implementation from the DB layer
-_normalize_text_content = ACPSessionsDB._normalize_text_content
-
-
-def _normalize_prompt_messages(prompt: list[dict[str, Any]], timestamp: str) -> tuple[list[dict[str, Any]], bool]:
-    entries: list[dict[str, Any]] = []
-    bootstrap_ready = True
-    for item in prompt:
-        role = "user"
-        if isinstance(item, dict):
-            role = str(item.get("role") or "user")
-            content = _normalize_text_content(item.get("content"))
-            entry: dict[str, Any] = {"role": role, "content": content, "timestamp": timestamp}
-            entry["raw_prompt"] = copy.deepcopy(item)
-        else:
-            content = None
-            entry = {"role": role, "content": None, "timestamp": timestamp, "raw_prompt": copy.deepcopy(item)}
-        if content is None:
-            bootstrap_ready = False
-        entries.append(entry)
-    return entries, bootstrap_ready
-
-
-def _normalize_result_message(
-    result: dict[str, Any], timestamp: str, assistant_text: str | None = None,
-) -> tuple[dict[str, Any], bool]:
-    content = ACPSessionsDB.select_assistant_text(result, assistant_text)
-    entry: dict[str, Any] = {
-        "role": "assistant",
-        "content": content,
-        "timestamp": timestamp,
-        "raw_result": copy.deepcopy(result),
-    }
-    return entry, bool(content.strip())
-
-
 def _messages_bootstrap_ready(messages: list[dict[str, Any]]) -> bool:
-    for message in messages:
-        if not isinstance(message, dict):
-            return False
-        role = str(message.get("role") or "").strip()
-        content = message.get("content")
-        if not role or not isinstance(content, str) or not content.strip():
-            return False
-    return True
+    """Validate reloaded history with the same rule used at write time."""
+    return all(
+        isinstance(message, dict)
+        and ACPSessionsDB.message_bootstrap_ready(message.get("role"), message.get("content"))
+        for message in messages
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -675,18 +637,9 @@ class ACPSessionStore:
         *, assistant_text: str | None = None,
     ) -> SessionTokenUsage | None:
         """Record a prompt+response exchange and accumulate token usage."""
-        # 1. Persist to DB
         usage_dict = self._db.record_prompt(session_id, prompt, result, assistant_text=assistant_text)
         if usage_dict is None:
             return None
-
-        # 2. Handle bootstrap_ready tracking (DB doesn't track this)
-        now = datetime.now(timezone.utc).isoformat()
-        _, prompt_bootstrap_ready = _normalize_prompt_messages(prompt, now)
-        _, result_bootstrap_ready = _normalize_result_message(result, now, assistant_text)
-
-        if not (prompt_bootstrap_ready and result_bootstrap_ready):
-            self._db.set_bootstrap_ready(session_id, False)
 
         return SessionTokenUsage(
             prompt_tokens=usage_dict["prompt_tokens"],
@@ -713,6 +666,18 @@ class ACPSessionStore:
         db_messages = self._db.get_messages(session_id)
         messages = self._db_messages_to_record_messages(db_messages)
         return self._dict_to_record(d, messages)
+
+    @_storage_worker()
+    def get_run_sessions(self, session_ids: list[str], user_id: int) -> dict[str, SessionRecord]:
+        """Load owned run sessions and their ordered messages on the storage worker."""
+        rows = self._db.get_owned_sessions(session_ids, user_id)
+        messages = self._db.get_messages_for_sessions([row["session_id"] for row in rows])
+        return {
+            row["session_id"]: self._dict_to_record(
+                row, self._db_messages_to_record_messages(messages.get(row["session_id"], []))
+            )
+            for row in rows
+        }
 
     @_storage_worker()
     def get_fork_lineage(self, session_id: str, *, max_depth: int = 50) -> list[str]:
