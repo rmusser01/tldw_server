@@ -218,6 +218,7 @@ async def test_local_setup_write_rejects_conflicting_forwarded_client_headers(mo
 
 @pytest.mark.asyncio
 async def test_local_setup_write_allows_loopback_forwarded_for_chain(monkeypatch):
+    monkeypatch.setenv("TLDW_SETUP_TRUST_PROXY", "1")
     monkeypatch.delenv("TLDW_SETUP_ALLOW_REMOTE", raising=False)
     monkeypatch.setattr(setup_deps, "_config_allows_remote", lambda: False)
 
@@ -296,3 +297,33 @@ def test_config_allows_remote_sanitizes_config_read_fallback_log(monkeypatch):
     assert sensitive_path not in rendered_record
     assert sensitive_token not in rendered_record
     assert sensitive_detail not in rendered_record
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("trust", [None, "invalid", "0", "1"])
+async def test_setup_write_requires_explicit_proxy_trust_and_unambiguous_chain(monkeypatch, trust):
+    """A rewritten Host or an untrusted or duplicate client header cannot authorize setup writes."""
+    monkeypatch.delenv("TLDW_SETUP_ALLOW_REMOTE", raising=False)
+    monkeypatch.delenv("TLDW_SETUP_TRUST_PROXY", raising=False)
+    monkeypatch.setattr(setup_deps, "_config_allows_remote", lambda: False)
+    if trust is not None:
+        monkeypatch.setenv("TLDW_SETUP_TRUST_PROXY", trust)
+    extra = [(b"x-forwarded-for", b"192.0.2.1")] if trust == "1" else []
+    request = _make_local_proxied_post_request("127.0.0.1", extra_headers=extra)
+    with pytest.raises(HTTPException) as exc:
+        await setup_deps.require_local_setup_access(request)
+    assert exc.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_production_setup_write_requires_admin_even_for_loopback(monkeypatch):
+    """An unmarked same-host proxy is indistinguishable from a direct local client."""
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setenv("TLDW_PRODUCTION", "1")
+    guard = AsyncMock()
+    monkeypatch.setattr(setup_deps, "_require_admin_for_remote", guard)
+    request = Request({"type": "http", "method": "POST", "path": "/api/v1/setup/config",
+                       "headers": [(b"host", b"localhost")], "client": ("127.0.0.1", 4123)})
+    await setup_deps.require_local_setup_access(request)
+    guard.assert_awaited_once_with(request)
