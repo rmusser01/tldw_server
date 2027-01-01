@@ -3,6 +3,7 @@ import json
 import shutil
 import zipfile
 from pathlib import Path
+from time import monotonic
 from unittest.mock import patch
 
 import jsonschema
@@ -10,7 +11,6 @@ import pytest
 from pydantic import ValidationError
 
 from tldw_Server_API.app.api.v1.schemas.chatbook_schemas import CreateChatbookRequest
-from tldw_Server_API.app.services import core_jobs_worker as active_core_jobs_worker
 from tldw_Server_API.app.core.Chatbooks.chatbook_models import (
     FULL_ACCOUNT_EXPORT_MODE,
     ChatbookManifest,
@@ -22,6 +22,7 @@ from tldw_Server_API.app.core.Chatbooks.chatbook_models import (
 from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService
 from tldw_Server_API.app.core.Chatbooks.services.jobs_worker import ChatbooksJobError, _handle_export
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.services import core_jobs_worker as active_core_jobs_worker
 
 pytestmark = pytest.mark.integration
 
@@ -317,7 +318,8 @@ async def test_core_jobs_worker_marks_export_job_failed_for_unsupported_format_v
     assert "Unsupported chatbook export format_version" in saved_jobs[0].error_message
 
 
-async def _run_active_core_jobs_worker_export_once(monkeypatch, payload, *, service_captures: bool = True):
+async def _run_active_core_jobs_worker_export_once(monkeypatch, tmp_path, payload, *, service_captures: bool = True):
+    from contextlib import nullcontext
     captured_kwargs = {}
     fail_calls = []
     stop_event = asyncio.Event()
@@ -326,9 +328,11 @@ async def _run_active_core_jobs_worker_export_once(monkeypatch, payload, *, serv
         def acquire_next_job(self, **_kwargs):
             return {
                 "id": 42,
+                "uuid": "source-job",
                 "owner_user_id": "1",
                 "payload": {"action": "export", "chatbooks_job_id": "job-1", **payload},
                 "lease_id": "lease-1",
+                "lease_deadline_monotonic": monotonic() + 60,
             }
 
         def get_job(self, _job_id):
@@ -344,17 +348,31 @@ async def _run_active_core_jobs_worker_export_once(monkeypatch, payload, *, serv
         def finalize_cancelled(self, *_args, **_kwargs):
             stop_event.set()
 
-        def renew_job_lease(self, *_args, **_kwargs):
-            return None
+        def renew_live_lease(self, *_args, **_kwargs):
+            return True
 
+        def renew_owned_job_lease(self, *_args, **_kwargs):
+            return monotonic() + 60
+
+        def lock_live_lease(self, *_args, cancel_requested=False, **_kwargs):
+            return nullcontext(not cancel_requested)
+
+    record = ExportJob(job_id="job-1", user_id="1", status=ExportStatus.PENDING, chatbook_name="queued")
     class _Service:
-        export_dir = Path("/")
+        export_dir = tmp_path
+        _get_export_expiry = staticmethod(lambda now: now)
+        _get_download_expiry = staticmethod(lambda now, expiry: expiry)
+        _build_download_url = staticmethod(lambda job_id, expiry: "/download/" + job_id)
+        build_export_job_metadata = staticmethod(lambda path: {})
 
         def __init__(self, *_args, **_kwargs):
             return None
 
         def _get_export_job(self, _job_id):
-            return None
+            return record
+
+        def _save_export_job(self, job, **_kwargs):
+            vars(record).update(vars(job))
 
         async def _create_chatbook_sync_wrapper(self, **kwargs):
             if not service_captures:
@@ -371,9 +389,9 @@ async def _run_active_core_jobs_worker_export_once(monkeypatch, payload, *, serv
     return captured_kwargs, fail_calls
 
 
-async def test_active_core_jobs_worker_forwards_format_version_to_archive_creation(monkeypatch):
+async def test_active_core_jobs_worker_forwards_format_version_to_archive_creation(monkeypatch, tmp_path):
     captured_kwargs, _fail_calls = await _run_active_core_jobs_worker_export_once(
-        monkeypatch,
+        monkeypatch, tmp_path,
         {
             "name": "v1.1 active queued",
             "description": "v1.1 active queued",
@@ -386,9 +404,9 @@ async def test_active_core_jobs_worker_forwards_format_version_to_archive_creati
     assert captured_kwargs["format_version"] == ChatbookVersion.V1_1
 
 
-async def test_active_core_jobs_worker_defaults_format_version_to_v1(monkeypatch):
+async def test_active_core_jobs_worker_defaults_format_version_to_v1(monkeypatch, tmp_path):
     captured_kwargs, _fail_calls = await _run_active_core_jobs_worker_export_once(
-        monkeypatch,
+        monkeypatch, tmp_path,
         {
             "name": "v1 active queued",
             "description": "v1 active queued",
@@ -400,9 +418,9 @@ async def test_active_core_jobs_worker_defaults_format_version_to_v1(monkeypatch
     assert captured_kwargs["format_version"] == ChatbookVersion.V1
 
 
-async def test_active_core_jobs_worker_treats_legacy_empty_mapping_payload_as_full_account(monkeypatch):
+async def test_active_core_jobs_worker_treats_legacy_empty_mapping_payload_as_full_account(monkeypatch, tmp_path):
     captured_kwargs, _fail_calls = await _run_active_core_jobs_worker_export_once(
-        monkeypatch,
+        monkeypatch, tmp_path,
         {
             "name": "legacy active queued",
             "description": "legacy active queued",
@@ -414,9 +432,9 @@ async def test_active_core_jobs_worker_treats_legacy_empty_mapping_payload_as_fu
     assert captured_kwargs["content_selections"] is None
 
 
-async def test_active_core_jobs_worker_fails_unsupported_format_version_nonretryably(monkeypatch):
+async def test_active_core_jobs_worker_fails_unsupported_format_version_nonretryably(monkeypatch, tmp_path):
     captured_kwargs, fail_calls = await _run_active_core_jobs_worker_export_once(
-        monkeypatch,
+        monkeypatch, tmp_path,
         {
             "name": "v2 active queued",
             "description": "v2 active queued",

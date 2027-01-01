@@ -1,8 +1,10 @@
 import React from "react"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { NotesDockPanel } from "../NotesDockPanel"
+import type { ServicePromptSnapshot } from "@/services/service-prompts"
 import { useNotesDockStore } from "@/store/notes-dock"
+import * as plainTextPreview from "@/utils/plain-text-preview"
 
 const {
   mockBgRequest,
@@ -58,6 +60,24 @@ vi.mock("@/services/background-proxy", () => ({
   bgRequest: mockBgRequest
 }))
 
+vi.mock("@/services/service-prompts", () => ({
+  loadServicePromptSnapshot: async (): Promise<ServicePromptSnapshot> => {
+    const signal = new AbortController().signal
+    return {
+      scopeKey: "notes-archive-fixture",
+      requestScope: {
+        config: { serverUrl: "https://notes.example.test", authMode: "multi-user" },
+        userId: 1
+      },
+      capability: "unchecked",
+      definitions: {},
+      scopeSignal: signal,
+      scopeInvalidatedSignal: signal,
+      release: vi.fn()
+    }
+  }
+}))
+
 vi.mock("@/hooks/useAntdMessage", () => ({
   useAntdMessage: () => stableMessageApi
 }))
@@ -100,6 +120,7 @@ describe("NotesDockPanel stage 1 accessibility", () => {
       activeNoteId: null
     })
     vi.unstubAllGlobals()
+    vi.restoreAllMocks()
   })
 
   it("closes unsaved modal with Cancel and restores focus to dock close trigger", async () => {
@@ -119,5 +140,129 @@ describe("NotesDockPanel stage 1 accessibility", () => {
     await waitFor(() => {
       expect(closeButton).toHaveFocus()
     })
+  })
+
+  it("names the title and tags fields the way /notes does (R2-XS-02)", () => {
+    render(<NotesDockPanel />)
+
+    expect(screen.getByRole("textbox", { name: "Note title" })).toHaveAttribute("placeholder", "Title")
+    expect(screen.getByRole("textbox", { name: "Tags" })).toHaveAttribute("placeholder", "Tags, separated by commas")
+  })
+
+  it("starts a note when you type into an empty dock, keeping the same field (R2-XS-02)", () => {
+    useNotesDockStore.setState({ notes: [], activeNoteId: null })
+    render(<NotesDockPanel />)
+
+    const body = screen.getByRole("textbox", { name: "Note content" })
+    fireEvent.change(body, { target: { value: "Quick thought" } })
+
+    const { notes } = useNotesDockStore.getState()
+    expect(notes).toHaveLength(1)
+    expect(notes[0]).toEqual(expect.objectContaining({ content: "Quick thought", isDirty: true }))
+    expect(screen.getByRole("textbox", { name: "Note content" })).toBe(body)
+  })
+
+  it("suggests notes for a [[ link in the dock and inserts the pick, as /notes does (R2-XS-02)", async () => {
+    mockBgRequest.mockImplementation(async ({ path }) =>
+      String(path).includes("title_only=true")
+        ? { items: [{ id: 77, title: "Launch plan", version: 1 }] }
+        : { items: [], pagination: { total_items: 0, total_pages: 1 } }
+    )
+    render(<NotesDockPanel />)
+    const body = screen.getByRole("textbox", { name: "Note content" })
+    body.focus()
+    fireEvent.change(body, { target: { value: "See [[Lau" } })
+
+    expect(await screen.findByRole("option", { name: /Launch plan/ })).toBeInTheDocument()
+    expect(mockBgRequest).toHaveBeenCalledWith(expect.objectContaining({
+      path: expect.stringContaining("title_only=true"),
+      headers: expect.objectContaining({ "X-TLDW-Expected-User-ID": "1" })
+    }))
+    fireEvent.keyDown(body, { key: "Enter" })
+
+    await waitFor(() => expect(body).toHaveValue("See [[Launch plan]]"))
+    expect(screen.queryByRole("option", { name: /Launch plan/ })).not.toBeInTheDocument()
+  })
+
+  it("asks about unsaved dock notes before opening the Notes page (R2-XS-01)", async () => {
+    render(<NotesDockPanel />)
+
+    fireEvent.click(screen.getByRole("button", { name: "Open in Notes" }))
+
+    expect(await screen.findByRole("dialog", { name: "Unsaved notes" })).toBeInTheDocument()
+    expect(mockNavigate).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }))
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalledTimes(1))
+    expect(String(mockNavigate.mock.calls[0][0])).toMatch(/^\/notes/)
+  })
+
+  it("names an archive row with readable preview text and opens the full note", async () => {
+    const note = {
+      id: 42,
+      title: "Release checklist",
+      content: [
+        "# Release checklist",
+        "<!-- tldw-knowledge:v1:%7B%22origin%22%3A%22knowledge_qa%22%7D -->",
+        "- [ ] Review **status** in [[Launch|plan]].",
+        "A second line remains in the editor."
+      ].join("\n\n"),
+      keywords: [],
+      version: 1
+    }
+    mockBgRequest.mockImplementation(async ({ path }) =>
+      path === "/api/v1/notes/42"
+        ? note
+        : { items: [note], pagination: { total_items: 1, total_pages: 1 } }
+    )
+    render(<NotesDockPanel />)
+    const dock = screen.getByRole("dialog", { name: "Quick note" })
+
+    const row = await within(dock).findByRole("button", { name: /^Release checklist/ })
+    expect(row).toHaveAccessibleName("Release checklist Review status in plan.")
+    fireEvent.click(row)
+
+    const editor = await within(dock).findByPlaceholderText("Jot down notes, ideas, or observations...")
+    expect(editor).toHaveValue(note.content)
+  })
+
+  it("names the Dock 'Quick note' and its list 'Notes', not 'Archive' (XP-11)", async () => {
+    render(<NotesDockPanel />)
+    const dock = screen.getByRole("dialog", { name: "Quick note" })
+
+    expect(within(dock).getByText("Notes")).toBeInTheDocument()
+    expect(within(dock).queryByText(/archive/i)).not.toBeInTheDocument()
+    expect(within(dock).getByRole("button", { name: "Refresh notes" })).toBeInTheDocument()
+    fireEvent.click(within(dock).getByRole("button", { name: "Collapse notes list" }))
+    expect(within(dock).getByRole("button", { name: "Expand notes list" })).toBeInTheDocument()
+    expect(dock.querySelector("[aria-label*='rchive']")).toBeNull()
+  })
+
+  it("shows the localized empty fallback for a note with only a repeated title", async () => {
+    mockBgRequest.mockResolvedValue({
+      items: [{ id: 43, title: "Title only", content: "# Title only", keywords: [] }],
+      pagination: { total_items: 1, total_pages: 1 }
+    })
+    render(<NotesDockPanel />)
+
+    const row = await screen.findByRole("button", { name: /^Title only/ })
+    expect(row).toHaveAccessibleName("Title only No content")
+  })
+
+  it("keeps archive previews cached while a different note is edited", async () => {
+    const formatPreview = vi.spyOn(plainTextPreview, "toPlainPreview")
+    mockBgRequest.mockResolvedValue({
+      items: [{ id: 42, title: "Saved note", content: "**Archive body**", keywords: [] }],
+      pagination: { total_items: 1, total_pages: 1 }
+    })
+    render(<NotesDockPanel />)
+    await screen.findByRole("button", { name: "Saved note Archive body" })
+    formatPreview.mockClear()
+
+    const editor = screen.getByPlaceholderText("Jot down notes, ideas, or observations...")
+    fireEvent.change(editor, { target: { value: "Edited draft" } })
+
+    expect(editor).toHaveValue("Edited draft")
+    expect(formatPreview).not.toHaveBeenCalled()
   })
 })

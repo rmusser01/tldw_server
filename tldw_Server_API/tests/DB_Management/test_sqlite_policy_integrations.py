@@ -462,13 +462,14 @@ def test_guardian_delete_all_for_user_uses_begin_immediate(tmp_path):
 @pytest.mark.unit
 def test_prompts_database_transaction_uses_begin_immediate():
     db = PromptsDatabase.__new__(PromptsDatabase)
+    db._artifact_schema_ready = False  # Match the pre-migration constructor state.
     conn = _RecordingConnection()
     db.get_connection = lambda: conn
 
     with db.transaction():
         pass
 
-    assert conn.statements[0] == "BEGIN IMMEDIATE"
+    assert conn.statements == ["BEGIN IMMEDIATE", "COMMIT()"]
 
 
 @pytest.mark.unit

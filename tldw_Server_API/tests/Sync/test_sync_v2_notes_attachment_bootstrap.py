@@ -15,14 +15,14 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
     QueryResult,
 )
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.legacy_attachment_source import (
+    LegacyAttachmentSource,
+    legacy_attachment_note_directory,
+)
 from tldw_Server_API.app.core.DB_Management.Sync_DB import (
     SYNC_POSTGRES_SCHEMA,
     SYNC_SQLITE_SCHEMA,
     SyncDatabase,
-)
-from tldw_Server_API.app.core.Notes.legacy_attachment_source import (
-    LegacyAttachmentSource,
-    legacy_attachment_note_directory,
 )
 from tldw_Server_API.app.core.Sync.v2.adapters import (
     AttachmentRefAdapter,
@@ -1303,6 +1303,27 @@ def test_attachment_bootstrap_resumes_retryable_projection(tmp_path: Path) -> No
         assert env.store.db.execute(
             "SELECT COUNT(*) AS total FROM sync_envelopes WHERE domain = 'attachment.ref'"
         ).rows == [{"total": 1}]
+    finally:
+        env.note_db.close_connection()
+
+
+@pytest.mark.integration
+def test_attachment_bootstrap_preserves_metadata_named_document_and_skips_private_sidecars(tmp_path: Path) -> None:
+    env = _bootstrap_environment(tmp_path, max_candidates_per_run=1)
+    name = "archive.txt.meta.json"
+    document = b'{"user":"document"}'
+    _write_legacy_attachment(env, name, document, metadata={"content_type": "application/json"})
+    _write_legacy_attachment(env, "current.txt", b"other", metadata={"content_type": "text/plain"})
+    _write_legacy_attachment(env, "unclaimed.meta.json", b"{}")
+    try:
+        ready = _run_attachment_bootstrap_until_ready(env)
+        assert ready.metadata["notes_attachment_v2"]["state"] == "ready"  # nosec B101
+        rows = env.store.db.execute("SELECT attachment_id FROM sync_notes_attachment_source_map").rows
+        records = [env.note_db.note_attachment_store.get(_DATASET_ID, row["attachment_id"]) for row in rows]
+        assert {record.original_file_name: record.blob_hash for record in records} == {  # nosec B101
+            name: "sha256:" + hashlib.sha256(document).hexdigest(),
+            "current.txt": "sha256:" + hashlib.sha256(b"other").hexdigest(),
+        }
     finally:
         env.note_db.close_connection()
 

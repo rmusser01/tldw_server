@@ -18,6 +18,16 @@ curl http://localhost:8000/health
 ### 3. Check API documentation
 Visit http://localhost:8000/docs for interactive API documentation.
 
+## Initializing a local evaluation database
+
+The standalone CLI can initialize or upgrade a selected SQLite file.
+
+```bash
+tldw-evals --db-path "$EVAL_DB" db init
+```
+
+Set `EVAL_DB` to the file you intend to use. On an existing database, the command fills in missing legacy evaluation rows and preserves values already present in the unified table. It also verifies the evaluation audit schema without retaining its test event. A failed migration exits nonzero so it can be diagnosed and retried.
+
 ## Authentication
 
 The tldw_server supports two authentication modes:

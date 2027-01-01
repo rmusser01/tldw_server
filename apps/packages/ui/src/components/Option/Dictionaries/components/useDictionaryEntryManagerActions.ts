@@ -47,7 +47,6 @@ export function useDictionaryEntryManagerActions({
     cancelInlineEdit,
     saveInlineEdit,
   } = useDictionaryInlineEdit({
-    dictionaryId,
     allEntriesById: context.allEntriesById,
     allEntriesQueryKey: context.allEntriesQueryKey,
     notification: context.notification,
@@ -62,7 +61,6 @@ export function useDictionaryEntryManagerActions({
     closeEditEntryPanel,
     handleEditEntrySubmit,
   } = useDictionaryEntryEdit({
-    dictionaryId,
     allEntriesQueryKey: context.allEntriesQueryKey,
     editEntryForm: context.editEntryForm,
     notification: context.notification,

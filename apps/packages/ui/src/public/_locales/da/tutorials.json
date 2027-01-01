@@ -1,0 +1,692 @@
+{
+  "controls_back": {
+    "message": "Tilbage"
+  },
+  "controls_close": {
+    "message": "Luk"
+  },
+  "controls_finish": {
+    "message": "Afslut"
+  },
+  "controls_next": {
+    "message": "Næste"
+  },
+  "controls_skip": {
+    "message": "Spring rundvisningen over"
+  },
+  "controls_open": {
+    "message": "Åbn dialogen"
+  },
+  "status_completed": {
+    "message": "Gennemført"
+  },
+  "status_inProgress": {
+    "message": "I gang"
+  },
+  "status_notStarted": {
+    "message": "Ikke startet"
+  },
+  "actions_start": {
+    "message": "Start"
+  },
+  "actions_replay": {
+    "message": "Afspil igen"
+  },
+  "actions_locked": {
+    "message": "Låst"
+  },
+  "actions_resetProgress": {
+    "message": "Nulstil fremskridt"
+  },
+  "actions_resetProgressConfirm": {
+    "message": "Dette rydder gennemførelsesstatus for alle vejledninger. Du vil se introduktionerne ved første besøg igen."
+  },
+  "steps": {
+    "message": "{count, plural, one {# trin} other {# trin}}"
+  },
+  "empty_noTutorials": {
+    "message": "Ingen vejledninger tilgængelige for denne side."
+  },
+  "empty_noTutorialsDescription": {
+    "message": "Vejledninger vises her, når du går til sider med guidede rundvisninger."
+  },
+  "prompt_title": {
+    "message": "Ny på denne side?"
+  },
+  "prompt_description": {
+    "message": "Tag en hurtig rundvisning for at lære de vigtigste funktioner at kende."
+  },
+  "prompt_dismiss": {
+    "message": "Ikke nu"
+  },
+  "prompt_startTour": {
+    "message": "Start rundvisning"
+  },
+  "playground_basics_label": {
+    "message": "Grundlæggende om chat"
+  },
+  "playground_basics_description": {
+    "message": "Lær at vælge modeller og sende din første besked"
+  },
+  "playground_basics_modelTitle": {
+    "message": "Vælg en model"
+  },
+  "playground_basics_modelContent": {
+    "message": "Vælg en AI-model at chatte med. Forskellige modeller har forskellige egenskaber – kig efter mærker som \"Vision\" eller \"Hurtig\". Stjernemarkér dine favoritter for hurtig adgang."
+  },
+  "playground_basics_inputTitle": {
+    "message": "Start en samtale"
+  },
+  "playground_basics_inputContent": {
+    "message": "Skriv din besked her, og tryk på Enter for at sende. Du kan stille spørgsmål, bede om hjælp til opgaver eller bare føre en samtale."
+  },
+  "playground_basics_slashTitle": {
+    "message": "Skråstregskommandoer"
+  },
+  "playground_basics_slashContent": {
+    "message": "Skriv / for at se de tilgængelige kommandoer. Prøv /search for at finde indhold i din vidensbase eller /web for at søge på internettet."
+  },
+  "playground_basics_promptTitle": {
+    "message": "Systemprompter"
+  },
+  "playground_basics_promptContent": {
+    "message": "Vælg en systemprompt for at styre, hvordan AI'en svarer. Du kan oprette brugerdefinerede prompter i arbejdsområdet Prompter."
+  },
+  "playground_basics_newChatTitle": {
+    "message": "Start forfra"
+  },
+  "playground_basics_newChatContent": {
+    "message": "Klik her for at starte en ny samtale. Dine tidligere chats gemmes i sidepanelet, så de er lette at finde."
+  },
+  "playground_basics_customizeTitle": {
+    "message": "Tilpas svar"
+  },
+  "playground_basics_customizeContent": {
+    "message": "En systemprompt styrer, hvordan assistenten svarer. Brug chattens tilpasningsfunktioner til at vælge en eller justere svaret; opret genbrugelige prompter i arbejdsområdet Prompter."
+  },
+  "playground_basics_newChatContentV2": {
+    "message": "Start en ny samtale fra sidepanelet eller med genvejen Ny chat, som står i tastaturhjælpen. Gemte samtaler kan genåbnes med Find samtaler. En midlertidig samtale spørger, før du kasserer den."
+  },
+  "playground_tools_label": {
+    "message": "Værktøjer og vedhæftninger"
+  },
+  "playground_tools_description": {
+    "message": "Opdag Søgning og kontekst, filupload og avancerede værktøjer"
+  },
+  "playground_tools_toolsButtonTitle": {
+    "message": "Værktøjer og vedhæftninger"
+  },
+  "playground_tools_toolsButtonContent": {
+    "message": "Åbn Søgning og kontekst, upload filer, konfigurer MCP-værktøjer og meget mere her."
+  },
+  "playground_tools_knowledgeTitle": {
+    "message": "Søgning og kontekst"
+  },
+  "playground_tools_knowledgeContent": {
+    "message": "Søg i dine dokumenter, noter og medier, og føj det, du finder, til chatten som kontekst. God til research og faktatjek."
+  },
+  "playground_tools_webSearchTitle": {
+    "message": "Websøgning"
+  },
+  "playground_tools_webSearchContent": {
+    "message": "Slå websøgning til, så AI'en kan søge efter aktuelle oplysninger på internettet. Perfekt til seneste nyt eller emner, der ikke findes i din vidensbase."
+  },
+  "playground_tools_uploadTitle": {
+    "message": "Vedhæft filer"
+  },
+  "playground_tools_uploadContent": {
+    "message": "Upload billeder eller dokumenter for at drøfte dem med AI'en. Modeller med billedforståelse kan analysere billeder direkte."
+  },
+  "playground_tools_ingestTitle": {
+    "message": "Hurtig import"
+  },
+  "playground_tools_ingestContent": {
+    "message": "Brug Hurtig import til at føje websider, PDF-filer eller andet indhold til din vidensbase, så du kan slå op i det senere."
+  },
+  "playground_tools_mcpTitle": {
+    "message": "MCP-værktøjer"
+  },
+  "playground_tools_mcpContent": {
+    "message": "MCP-værktøjer (Model Context Protocol) lader AI'en interagere med eksterne tjenester og udføre handlinger på dine vegne."
+  },
+  "playground_voice_label": {
+    "message": "Stemmechat"
+  },
+  "playground_voice_description": {
+    "message": "Lær at bruge stemmeinput og føre talte samtaler"
+  },
+  "playground_voice_voiceChatTitle": {
+    "message": "Stemmechat"
+  },
+  "playground_voice_voiceChatContent": {
+    "message": "Start en håndfri stemmesamtale. Tal naturligt, og hør AI'ens svar læst højt."
+  },
+  "playground_voice_dictationTitle": {
+    "message": "Diktering"
+  },
+  "playground_voice_dictationContent": {
+    "message": "Brug diktering til at indtale dine beskeder i stedet for at skrive dem. God til længere input, eller når du har hænderne fulde."
+  },
+  "playground_voice_ttsTitle": {
+    "message": "Tekst til tale"
+  },
+  "playground_voice_ttsContent": {
+    "message": "Klik på et hvilket som helst AI-svar for at få det læst op. Tilpas stemme og hastighed under Indstillinger."
+  },
+  "playground_voice_settingsTitle": {
+    "message": "Stemmeindstillinger"
+  },
+  "playground_voice_settingsContent": {
+    "message": "Konfigurer indstillinger for stemmechat, herunder stemmemodel, timing for automatisk afsendelse og aktiveringsfraser."
+  },
+  "researchWorkspace_basics_label": {
+    "message": "Grundlæggende om researcharbejdsområdet"
+  },
+  "researchWorkspace_basics_description": {
+    "message": "Lær arbejdsgangen i det tredelte arbejdsområde: kilder, chat og Studio-output"
+  },
+  "researchWorkspace_basics_headerTitle": {
+    "message": "Arbejdsområdets overskrift"
+  },
+  "researchWorkspace_basics_headerContent": {
+    "message": "Brug overskriften til at omdøbe, skifte, importere og administrere arbejdsområder, mens du holder øje med systemstatus."
+  },
+  "researchWorkspace_basics_sourcesTitle": {
+    "message": "Kildepanel"
+  },
+  "researchWorkspace_basics_sourcesContent": {
+    "message": "Tilføj og vælg kilder her. De valgte kilder bestemmer, hvad chatten og Studio bruger."
+  },
+  "researchWorkspace_basics_chatTitle": {
+    "message": "Chatarbejdsområde"
+  },
+  "researchWorkspace_basics_chatContent": {
+    "message": "Stil spørgsmål til dine valgte kilder, og gennemgå underbyggede svar, før du genererer output."
+  },
+  "researchWorkspace_basics_studioTitle": {
+    "message": "Studio-output"
+  },
+  "researchWorkspace_basics_studioContent": {
+    "message": "Gør kildekontekst til resuméer, rapporter, quizzer, huskekort og andre artefakter."
+  },
+  "researchWorkspace_basics_switcherTitle": {
+    "message": "Skift arbejdsområde"
+  },
+  "researchWorkspace_basics_switcherContent": {
+    "message": "Åbn arbejdsområdevælgeren for at skifte mellem gemte arbejdsområder og fortsætte forskellige projekter."
+  },
+  "media_basics_label": {
+    "message": "Grundlæggende om Medier"
+  },
+  "media_basics_description": {
+    "message": "Åbn et gemt element, og undersøg dets indhold."
+  },
+  "media_basics_searchTitle": {
+    "message": "Søg i medier"
+  },
+  "media_basics_searchContent": {
+    "message": "Start med en forespørgsel her for at finde elementer efter titel eller indhold."
+  },
+  "media_basics_filtersTitle": {
+    "message": "Filtrér og afgræns"
+  },
+  "media_basics_filtersContent": {
+    "message": "Afgræns efter medietyper, metadata, nøgleord og samlingsfiltre, før du søger."
+  },
+  "media_basics_submitTitle": {
+    "message": "Kør søgning"
+  },
+  "media_basics_submitContent": {
+    "message": "Send din forespørgsel, når du har justeret filtrene, for at opdatere resultaterne."
+  },
+  "media_basics_resultsTitle": {
+    "message": "Resultatliste"
+  },
+  "media_basics_resultsContent": {
+    "message": "Vælg et element for at undersøge det. Hvis listen er tom, kan du tilføje en fil eller URL med Tilføj medier."
+  },
+  "media_basics_viewerTitle": {
+    "message": "Indholdsfremviser"
+  },
+  "media_basics_viewerContent": {
+    "message": "Undersøg det valgte indhold, metadata og navigationsdetaljer i hovedfremviserens panel."
+  },
+  "media_basics_toolsTitle": {
+    "message": "Biblioteksværktøjer"
+  },
+  "media_basics_toolsContent": {
+    "message": "Åbn biblioteksværktøjerne for at overvåge importjob og se statistik over lager og forbrug."
+  },
+  "knowledge_basics_label": {
+    "message": "Grundlæggende om Viden"
+  },
+  "knowledge_basics_description": {
+    "message": "Søg i dine indekserede kilder, og gennemgå underbyggede svar med kildehenvisninger"
+  },
+  "knowledge_basics_searchTitle": {
+    "message": "Stil et spørgsmål"
+  },
+  "knowledge_basics_searchContent": {
+    "message": "Stil et spørgsmål, som dine gemte kilder kan besvare, f.eks. \"Hvilke beslutninger blev truffet på det seneste møde?\""
+  },
+  "knowledge_basics_sourcesTitle": {
+    "message": "Vælg kilder"
+  },
+  "knowledge_basics_sourcesContent": {
+    "message": "Vælg, hvilke kildegrupper der skal søges i, så svarene holder sig til det, du interesserer dig for."
+  },
+  "knowledge_basics_contextTitle": {
+    "message": "Søgekontekstlinje"
+  },
+  "knowledge_basics_contextContent": {
+    "message": "Justér forudindstillingen for hentning og kontekstindstillingerne, før du søger."
+  },
+  "knowledge_basics_historyTitle": {
+    "message": "Historik og gendannelse"
+  },
+  "knowledge_basics_historyContent": {
+    "message": "Genbrug tidligere tråde og forespørgsler fra historikken, så du hurtigt kan fortsætte dine undersøgelser."
+  },
+  "knowledge_basics_resultsTitle": {
+    "message": "Resultatområde"
+  },
+  "knowledge_basics_resultsContent": {
+    "message": "Gennemgå svaret, de citerede kilder og dokumentationen, når en søgning er færdig."
+  },
+  "characters_basics_label": {
+    "message": "Grundlæggende om Karakterer"
+  },
+  "characters_basics_description": {
+    "message": "Opret, filtrér og administrer genbrugelige karakterassistenter til dine chatarbejdsgange"
+  },
+  "characters_basics_newTitle": {
+    "message": "Opret karakter"
+  },
+  "characters_basics_newContent": {
+    "message": "Start her for at oprette en ny karakter med persona, prompt, hilsen og metadata."
+  },
+  "characters_basics_searchTitle": {
+    "message": "Søg i karakterer"
+  },
+  "characters_basics_searchContent": {
+    "message": "Filtrér dit karakterbibliotek efter navn, beskrivelse, tags eller promptindhold."
+  },
+  "characters_basics_scopeTitle": {
+    "message": "Aktive og slettede"
+  },
+  "characters_basics_scopeContent": {
+    "message": "Skift mellem aktive og slettede karakterer for at gendanne eller permanent fjerne poster."
+  },
+  "characters_basics_viewTitle": {
+    "message": "Tabel- og gallerivisning"
+  },
+  "characters_basics_viewContent": {
+    "message": "Skift mellem tabel- og gallerilayout, alt efter om du har brug for kompakte kontroller eller visuel gennemsyn."
+  },
+  "characters_basics_libraryTitle": {
+    "message": "Karakterbibliotek"
+  },
+  "characters_basics_libraryContent": {
+    "message": "Åbn karakterhandlinger for at chatte, bruge hurtig chat, redigere, duplikere, eksportere eller gennemgå versionshistorik."
+  },
+  "prompts_basics_label": {
+    "message": "Grundlæggende om Prompter"
+  },
+  "prompts_basics_description": {
+    "message": "Gem instruktioner, du kan genbruge i chatten."
+  },
+  "prompts_basics_segmentedTitle": {
+    "message": "Promptområder"
+  },
+  "prompts_basics_segmentedContent": {
+    "message": "Skift mellem Brugerdefinerede, Copilot, Studio og Papirkurv for at administrere forskellige promptkilder."
+  },
+  "prompts_basics_createTitle": {
+    "message": "Opret prompt"
+  },
+  "prompts_basics_createContent": {
+    "message": "Vælg Ny prompt, og gem et sæt instruktioner, du bruger ofte. Indsæt den gemte prompt i chatten, når du har brug for den."
+  },
+  "prompts_basics_searchTitle": {
+    "message": "Søg i prompter"
+  },
+  "prompts_basics_searchContent": {
+    "message": "Søg i promptnavne, indhold og nøgleord for hurtigt at finde den rigtige skabelon."
+  },
+  "prompts_basics_filtersTitle": {
+    "message": "Filtrér og afgræns"
+  },
+  "prompts_basics_filtersContent": {
+    "message": "Brug type- og tagfiltre til at indsnævre din promptliste, før du redigerer eller kører prompter."
+  },
+  "prompts_basics_transferTitle": {
+    "message": "Import og eksport"
+  },
+  "prompts_basics_transferContent": {
+    "message": "Eksportér prompter til sikkerhedskopiering eller deling, og importér promptsæt for at komme i gang med nye arbejdsgange."
+  },
+  "evaluations_basics_label": {
+    "message": "Grundlæggende om Evalueringer"
+  },
+  "evaluations_basics_description": {
+    "message": "Opret evalueringer, undersøg seneste kørsler, og navigér mellem evalueringsfanerne"
+  },
+  "evaluations_basics_headerTitle": {
+    "message": "Evalueringsarbejdsområde"
+  },
+  "evaluations_basics_headerContent": {
+    "message": "Brug dette arbejdsområde til at definere evalueringsspecifikationer og overvåge kvaliteten over tid."
+  },
+  "evaluations_basics_tabsTitle": {
+    "message": "Fanenavigation"
+  },
+  "evaluations_basics_tabsContent": {
+    "message": "Skift mellem Evalueringer, Kørsler, Datasæt, Webhooks og Historik afhængigt af, hvor du er i din arbejdsgang."
+  },
+  "evaluations_basics_createTitle": {
+    "message": "Opret evaluering"
+  },
+  "evaluations_basics_createContent": {
+    "message": "Start her for at definere en ny evaluering og tilknytte et datasæt eller indlejrede eksempler."
+  },
+  "evaluations_basics_listTitle": {
+    "message": "Seneste evalueringer"
+  },
+  "evaluations_basics_listContent": {
+    "message": "Vælg en evaluering på listen for at se detaljer, redigere eller køre den."
+  },
+  "evaluations_basics_detailTitle": {
+    "message": "Evalueringsdetaljer"
+  },
+  "evaluations_basics_detailContent": {
+    "message": "Gennemgå metadata for den valgte evaluering, og kopiér de id'er, der skal bruges til automatisering og fejlfinding."
+  },
+  "notes_basics_label": {
+    "message": "Grundlæggende om Noter"
+  },
+  "notes_basics_quickStartDescription": {
+    "message": "Lær at oprette, redigere og gemme en note."
+  },
+  "notes_basics_createTitle": {
+    "message": "Opret en note"
+  },
+  "notes_basics_quickStartCreate": {
+    "message": "Vælg + eller Opret note. Hvis notelisten er lukket, skal du åbne den først. Tilføj en titel og tekst, og vælg derefter Gem."
+  },
+  "notes_basics_quickStartEditTitle": {
+    "message": "Tilføj en titel og tekst"
+  },
+  "notes_basics_quickStartEdit": {
+    "message": "Giv din note en titel, du kan genkende senere, og tilføj derefter din tekst i editoren nedenfor."
+  },
+  "notes_basics_quickStartSaveTitle": {
+    "message": "Gem din note"
+  },
+  "notes_basics_quickStartSave": {
+    "message": "Vælg Gem for at beholde din note. Du kan også bruge Ctrl+S eller ⌘S."
+  },
+  "flashcards_basics_label": {
+    "message": "Grundlæggende om Huskekort"
+  },
+  "flashcards_basics_description": {
+    "message": "Brug forløbene til at studere, administrere og overføre for at vedligeholde kortsæt med spaced repetition"
+  },
+  "flashcards_basics_tabsTitle": {
+    "message": "Studér, Administrer, Overfør"
+  },
+  "flashcards_basics_tabsContent": {
+    "message": "Skift faner for at studere kort, administrere indholdet af kortsæt og importere eller eksportere kortdata."
+  },
+  "flashcards_basics_reviewTitle": {
+    "message": "Fanen Studér"
+  },
+  "flashcards_basics_reviewContent": {
+    "message": "Kør repetitionssessioner her, og vurdér, hvor godt du huskede, for at opdatere tidsplanerne for spaced repetition."
+  },
+  "flashcards_basics_manageTitle": {
+    "message": "Fanen Administrer"
+  },
+  "flashcards_basics_manageContent": {
+    "message": "Åbn fanen Administrer for at søge i kort, filtrere efter kortsæt/tags og foretage masseopdateringer."
+  },
+  "flashcards_basics_transferTitle": {
+    "message": "Fanen Overfør"
+  },
+  "flashcards_basics_transferContent": {
+    "message": "Brug Overfør til import og eksport i CSV/JSON/APKG."
+  },
+  "flashcards_basics_quizTitle": {
+    "message": "Videre til Quiz"
+  },
+  "flashcards_basics_quizContent": {
+    "message": "Hop til Quiz-tilstand fra dit valgte kortsæt for at teste, hvor meget du husker."
+  },
+  "moderation_basics_label": {
+    "message": "Grundlæggende om Indholdsregler"
+  },
+  "moderation_basics_description": {
+    "message": "Lær at opsætte moderationspolitikker, blokeringslister, undtagelser og test."
+  },
+  "moderation_basics_heroTitle": {
+    "message": "Indholdsregler"
+  },
+  "moderation_basics_heroContent": {
+    "message": "Dette er dit centrale sted til konfiguration af regler. Statusmærket viser, om din server er forbundet."
+  },
+  "moderation_basics_policyTitle": {
+    "message": "Politik og indstillinger"
+  },
+  "moderation_basics_policyContent": {
+    "message": "Start her. Angiv din grundlæggende politik for indholdssikkerhed – hvilke kategorier der skal filtreres, og hvor strengt."
+  },
+  "moderation_basics_blocklistTitle": {
+    "message": "Blokeringslistestudie"
+  },
+  "moderation_basics_blocklistContent": {
+    "message": "Tilføj bestemte ord, sætninger eller mønstre, som du altid vil blokere eller markere."
+  },
+  "moderation_basics_testTitle": {
+    "message": "Testsandkasse"
+  },
+  "moderation_basics_testContent": {
+    "message": "Afprøv dine regler i realtid. Skriv en besked, og se, om den ville blive tilladt eller blokeret."
+  },
+  "worldBooks_basics_label": {
+    "message": "Grundlæggende om Verdensbøger"
+  },
+  "worldBooks_basics_description": {
+    "message": "Opret verdensbøger, filtrér efter tilstand, og administrer genbrugelige baggrundsposter"
+  },
+  "worldBooks_basics_headerTitle": {
+    "message": "Arbejdsområde for verdensbøger"
+  },
+  "worldBooks_basics_headerContent": {
+    "message": "Verdensbøger indeholder genbrugelig baggrundsviden og struktureret kontekst, som kan knyttes til karakterer og chatsessioner."
+  },
+  "worldBooks_basics_searchTitle": {
+    "message": "Søg i verdensbøger"
+  },
+  "worldBooks_basics_searchContent": {
+    "message": "Søg efter titel, metadata og indhold for hurtigt at finde den rigtige verdensbog."
+  },
+  "worldBooks_basics_filtersTitle": {
+    "message": "Statusfiltre"
+  },
+  "worldBooks_basics_filtersContent": {
+    "message": "Filtrér efter status og tilknytning, før du redigerer eller eksporterer. På mindre skærme skal du åbne Filtre for at vise disse kontroller."
+  },
+  "worldBooks_basics_tableTitle": {
+    "message": "Verdensbogsbibliotek"
+  },
+  "worldBooks_basics_tableContent": {
+    "message": "Vælg en gemt verdensbog for at administrere poster og tilknytninger. Hvis biblioteket er tomt, kan du oprette eller importere din første verdensbog."
+  },
+  "worldBooks_basics_actionsTitle": {
+    "message": "Opret og importér"
+  },
+  "worldBooks_basics_actionsContent": {
+    "message": "Opret en ny verdensbog, eller importér en eksisterende JSON-pakke for at fylde din vidensbase."
+  },
+  "mcpHub_basics_label": {
+    "message": "Grundlæggende om MCP Hub"
+  },
+  "mcpHub_basics_description": {
+    "message": "Lær at gennemse værktøjer, forbinde servere og administrere tilladelser."
+  },
+  "mcpHub_basics_welcomeTitle": {
+    "message": "Velkommen til MCP Hub"
+  },
+  "mcpHub_basics_welcomeContent": {
+    "message": "MCP Hub administrerer eksterne AI-værktøjer. Start her for at se, hvilke værktøjer der er tilgængelige, og forbinde nye servere."
+  },
+  "mcpHub_basics_catalogTitle": {
+    "message": "Værktøjskatalog"
+  },
+  "mcpHub_basics_catalogContent": {
+    "message": "Gennemse alle registrerede værktøjer her. Hvert værktøj viser sine egenskaber og sit risikoniveau."
+  },
+  "mcpHub_basics_credentialsTitle": {
+    "message": "Servere og legitimationsoplysninger"
+  },
+  "mcpHub_basics_credentialsContent": {
+    "message": "Forbind eksterne MCP-servere her. Hver server giver din AI-assistent ekstra værktøjer."
+  },
+  "mcpHub_basics_profilesTitle": {
+    "message": "Adgangsforløb"
+  },
+  "mcpHub_basics_profilesContent": {
+    "message": "Brug Adgang til at oprette profiler og bestemme, hvilke værktøjer hver bruger eller persona kan få adgang til."
+  },
+  "mcpHub_basics_auditTitle": {
+    "message": "Styringsrevision"
+  },
+  "mcpHub_basics_auditContent": {
+    "message": "Gennemgå politikfund og konfigurationsproblemer på tværs af alle dine MCP Hub-indstillinger."
+  },
+  "quiz_basics_label": {
+    "message": "Grundlæggende om Quiz"
+  },
+  "quiz_basics_description": {
+    "message": "Lær at generere, tage og gennemgå quizzer ud fra dit medieindhold."
+  },
+  "quiz_basics_tabsTitle": {
+    "message": "Quiz-legeplads"
+  },
+  "quiz_basics_tabsContent": {
+    "message": "Quiz-legepladsen har fem faner. Generér quizzer ud fra dine medier, opret dem manuelt, tag quizzer, administrer dit bibliotek, og gennemgå resultater."
+  },
+  "quiz_basics_generateTitle": {
+    "message": "Generér ud fra medier"
+  },
+  "quiz_basics_generateContent": {
+    "message": "Start her. Vælg en video, en artikel eller et dokument fra dit mediebibliotek, så genererer AI'en quizspørgsmål til dig."
+  },
+  "quiz_basics_createTitle": {
+    "message": "Opret manuelt"
+  },
+  "quiz_basics_createContent": {
+    "message": "Vil du hellere skrive dine egne? Opret quizzer med multiple choice-, sandt/falsk-, udfyld hullet- og parringsspørgsmål."
+  },
+  "quiz_basics_takeTitle": {
+    "message": "Tag en quiz"
+  },
+  "quiz_basics_takeContent": {
+    "message": "Når du har quizzer, kan du tage dem her. Dine svar gemmes og pointgives automatisk."
+  },
+  "quiz_basics_resultsTitle": {
+    "message": "Gennemgå resultater"
+  },
+  "quiz_basics_resultsContent": {
+    "message": "Se dine point, gennemgå forkerte svar, og følg dine fremskridt over tid."
+  },
+  "watchlists_basics_label": {
+    "message": "Grundlæggende om Overvågningslister"
+  },
+  "watchlists_basics_description": {
+    "message": "Lær at tilføje feeds, oprette overvågninger og gennemgå indsamlede opdateringer"
+  },
+  "watchlists_basics_setupTitle": {
+    "message": "Din overvågningsliste"
+  },
+  "watchlists_basics_setupContent": {
+    "message": "Vælg en overvågningsliste her. Opret overvågningsliste guider dig gennem kilder, tidsplan, format og levering."
+  },
+  "watchlists_basics_feedsTitle": {
+    "message": "Tilføj feeds"
+  },
+  "watchlists_basics_feedsContent": {
+    "message": "Feeds er kilder som RSS-feeds eller websteder, som dine overvågninger tjekker for nyt indhold."
+  },
+  "watchlists_basics_monitorsTitle": {
+    "message": "Opret overvågninger"
+  },
+  "watchlists_basics_monitorsContent": {
+    "message": "Overvågninger kører efter en tidsplan for at hente og behandle indhold fra dine feeds. Du finder dem ved siden af dine feeds; vælg en forudindstillet tidsplan som dagligt eller hver time."
+  },
+  "watchlists_basics_articlesTitle": {
+    "message": "Gennemgå opdateringer"
+  },
+  "watchlists_basics_articlesContent": {
+    "message": "Opdateringer er det, dine overvågninger har indsamlet. Åbn Opdateringer for at læse og sortere dem."
+  },
+  "monitoring_basics_label": {
+    "message": "Grundlæggende om Overvågning"
+  },
+  "monitoring_basics_description": {
+    "message": "Lær at overvåge serverens tilstand og opsætte alarmregler"
+  },
+  "monitoring_basics_overviewTitle": {
+    "message": "Systemoversigt"
+  },
+  "monitoring_basics_overviewContent": {
+    "message": "Dette afsnit viser din servers aktuelle tilstandsmålinger og sikkerhedsstatus. Brug opdateringsknappen, eller slå automatisk opdatering til for at holde den ajour."
+  },
+  "monitoring_basics_createRuleTitle": {
+    "message": "Opret alarmregler"
+  },
+  "monitoring_basics_createRuleContent": {
+    "message": "Opsæt regler, så du får besked, når målinger overskrider tærskler. Vælg et målingsnavn, angiv en tærskel og en varighed, og vælg derefter et alvorlighedsniveau."
+  },
+  "monitoring_basics_historyTitle": {
+    "message": "Alarmhistorik"
+  },
+  "monitoring_basics_historyContent": {
+    "message": "Når alarmer udløses, vises de her. Du kan tildele alarmer til dig selv, udsætte dem eller eskalere dem til kritiske."
+  },
+  "settings_basics_label": {
+    "message": "Grundlæggende om Indstillinger"
+  },
+  "settings_basics_description": {
+    "message": "Find de indstillinger, du har brug for, og se, hvad hvert afsnit styrer."
+  },
+  "settings_basics_overviewTitle": {
+    "message": "Indstillinger efter afsnit"
+  },
+  "settings_basics_overviewContent": {
+    "message": "Tjek overskriften, når du skifter afsnit, så du ved, hvilke indstillinger dine ændringer påvirker."
+  },
+  "settings_basics_navigationTitle": {
+    "message": "Find en indstilling"
+  },
+  "settings_basics_navigationContent": {
+    "message": "Søg efter et afsnit på computeren, eller vælg et afsnit i menuen Indstillinger på mobilen."
+  },
+  "collections_basics_label": {
+    "message": "Grundlæggende om Samlinger"
+  },
+  "collections_basics_description": {
+    "message": "Organiser gemte artikler, markeringer og læseoversigter."
+  },
+  "collections_basics_overviewTitle": {
+    "message": "Din gemte læsning"
+  },
+  "collections_basics_overviewContent": {
+    "message": "Samlinger holder din læseliste, markeringer, skabeloner og tidsplaner for læseoversigter samlet."
+  },
+  "collections_basics_tabsTitle": {
+    "message": "Vælg et værktøj"
+  },
+  "collections_basics_tabsContent": {
+    "message": "Brug Læseliste til at administrere artikler, Markeringer til at genbesøge passager eller Import/Eksport til at flytte din læseliste."
+  }
+}

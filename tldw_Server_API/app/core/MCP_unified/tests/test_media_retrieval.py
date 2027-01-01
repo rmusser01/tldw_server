@@ -212,6 +212,59 @@ async def test_search_media_semantic_path(monkeypatch):
     assert result["results"][0]["semantic_score"] == pytest.approx(0.9)  # nosec B101
 
 
+
+@pytest.mark.asyncio
+async def test_semantic_search_embeddings_refusal_is_an_authorization_error(monkeypatch):
+    """An admin-denied embedding model is the MCP authorization error with its code, not "Internal error"."""
+    from fastapi import HTTPException
+
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import is_embeddings_refusal
+    from tldw_Server_API.app.core.MCP_unified.protocol import ErrorCode
+    from tldw_Server_API.app.core.MCP_unified.tests.test_tool_use_reporting_protocol import (
+        _protocol,
+        _request_context,
+    )
+
+    refusal = HTTPException(
+        status_code=403,
+        detail={"error_code": "model_denied", "message": "The selected model is disabled by administrator policy."},
+    )
+    assert is_embeddings_refusal(refusal)  # nosec B101 - the refusal the embeddings runtime raises (TASK-13950.221)
+    queries: list[str] = []
+
+    class DeniedRetriever:
+        config = SimpleNamespace(max_results=0)
+
+        async def _retrieve_vector(self, query: str, **_kwargs):
+            queries.append(query)
+            raise refusal
+
+    mod = MediaModule(ModuleConfig(name="media"))
+    mod._media_cache = {}
+    mod._semantic_retrievers = {}
+    mod._cache_ttl = 300
+    db = RecordingDB()
+    monkeypatch.setattr(mod, "_open_media_db", lambda _context: db)
+    monkeypatch.setattr(mod, "_get_semantic_retriever", lambda _db, _context: DeniedRetriever())
+    protocol, _ = _protocol(module=mod)
+
+    response = await protocol.process_request(
+        {
+            "jsonrpc": "2.0",
+            "id": "denied-semantic",
+            "method": "tools/call",
+            "params": {"name": "search_media", "arguments": {"query": "denied semantic", "search_type": "semantic"}},
+        },
+        _request_context(),
+    )
+
+    assert response.error is not None  # nosec B101
+    assert response.error.code == ErrorCode.AUTHORIZATION_ERROR  # nosec B101
+    assert response.error.message == (  # nosec B101
+        "model_denied: The selected model is disabled by administrator policy."
+    )
+    assert queries == ["denied semantic"]  # nosec B101
+
 def test_media_open_db_requires_context():
     mod = MediaModule(ModuleConfig(name="media"))
     mod.db = SimpleNamespace(db_path_str=":memory:", close_connection=lambda: None)

@@ -5,12 +5,14 @@
 import asyncio
 import base64
 import hashlib
+import heapq
 import hmac
 import json
 import os
+import re
 import stat
 import threading
-from contextlib import contextmanager, suppress
+from contextlib import asynccontextmanager, contextmanager, suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -31,6 +33,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+from fastapi import HTTPException
 from jose import jwt as jose_jwt
 from jose.exceptions import JWSError, JWTError
 from loguru import logger
@@ -38,11 +41,20 @@ from redis import asyncio as redis_async
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import RedisError
 
+from tldw_Server_API.app.core.AuthNZ.account_lock_errors import (
+    ACCOUNT_LOCK_REVOKE_REASON,
+    AccountSecurityLockedError,
+)
 from tldw_Server_API.app.core.AuthNZ.crypto_utils import (
     derive_hmac_key,
     derive_hmac_key_candidates,
 )
-from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool, reset_db_pool
+from tldw_Server_API.app.core.AuthNZ.database import (
+    DatabasePool,
+    await_cancellation_safe_cleanup,
+    get_db_pool,
+    reset_db_pool,
+)
 from tldw_Server_API.app.core.AuthNZ.exceptions import (
     ConnectionPoolExhaustedError,
     DatabaseConcurrencyConflict,
@@ -52,15 +64,26 @@ from tldw_Server_API.app.core.AuthNZ.exceptions import (
     SessionError,
     SessionRevokedException,
 )
-from tldw_Server_API.app.core.AuthNZ.repos.sessions_repo import AuthnzSessionsRepo
+from tldw_Server_API.app.core.AuthNZ.repos.sessions_repo import (
+    SESSION_CAP_REVOKE_REASON,
+    AuthnzSessionsRepo,
+)
+from tldw_Server_API.app.core.AuthNZ.repos.token_blacklist_repo import AuthnzTokenBlacklistRepo
 
 #
 # Local imports
 from tldw_Server_API.app.core.AuthNZ.settings import Settings, get_settings
+from tldw_Server_API.app.core.AuthNZ.sign_in_alert import (
+    SIGN_IN_ALERT_NONCRITICAL_EXCEPTIONS,
+    schedule_new_sign_in_alert,
+)
 from tldw_Server_API.app.core.AuthNZ.token_blacklist import get_token_blacklist
 from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter, log_histogram
 from tldw_Server_API.app.core.testing import is_test_mode, is_truthy
 from tldw_Server_API.app.core.Utils.app_services import app_services
+
+# Most recently active evicted sessions whose tokens are blacklisted inside one sign-in.
+SESSION_CAP_INLINE_BLACKLIST_LIMIT = 100
 
 _SESSION_MANAGER_NONCRITICAL_EXCEPTIONS = (
     asyncio.TimeoutError,
@@ -95,9 +118,55 @@ try:
 except _SESSION_MANAGER_NONCRITICAL_EXCEPTIONS:  # pragma: no cover - defensive fallback
     core_settings = {}
 
+# Browser install id, which groups a user's sessions for the per-user cap.
+DEVICE_ID_HEADER = "X-TLDW-Device-Id"
+# No ":", so a client id can never pose as a server-composed tag such as "single-user-cookie:v1:<id>".
+_DEVICE_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{8,64}")
+
+
+def request_device_id(request: Any) -> Optional[str]:
+    """Return the request's install id header, or None when it is absent or malformed."""
+    headers = getattr(request, "headers", None)
+    value = headers.get(DEVICE_ID_HEADER) if headers is not None else None
+    if isinstance(value, str) and _DEVICE_ID_PATTERN.fullmatch(value):
+        return value
+    return None
+
+def session_replaced_http_exception() -> HTTPException:
+    """401 telling a browser its session was ended by the per-user session cap."""
+    return HTTPException(
+        status_code=401,
+        detail={
+            "code": "session_replaced",
+            "message": "You were signed out because your account was signed in on another device.",
+        },
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
 #######################################################################################################################
 #
 # Session Manager Class
+
+def _matches_cached_session(
+    row: dict[str, Any], cached: dict[str, Any], candidates: list[str]
+) -> bool:
+    """A cache hit only identifies a row. Verify the current binding before normalization."""
+    stored = row.get("token_hash")
+    return (
+        row["user_id"] == cached["user_id"]
+        and isinstance(stored, str)
+        and any(hmac.compare_digest(stored, candidate) for candidate in candidates)
+    )
+
+
+def _index_session_member(pipe: Any, key: str, member: str, now: float, ttl: int) -> None:
+    """Bound each reverse index by its longest live member, even on shorter writes."""
+    pipe.zremrangebyscore(key, "-inf", now)
+    pipe.zadd(key, {member: now + ttl}, gt=True)
+    pipe.expire(key, ttl, nx=True)
+    pipe.expire(key, ttl, gt=True)
+
 
 class SessionManager:
     """Manages user sessions with database persistence, encryption, and optional Redis caching"""
@@ -119,6 +188,7 @@ class SessionManager:
         self._fernet_candidates: list[Fernet] = []
         self._persisted_key_path: Optional[Path] = None
         self._ephemeral_cache: dict[str, tuple[str, float]] = {}
+        self._ephemeral_deadlines: list[tuple[float, str]] = []
         self._ephemeral_lock = threading.Lock()
         self._init_encryption()
 
@@ -148,8 +218,8 @@ class SessionManager:
                 logger.info("Redis connected for session caching")
 
             except (RedisConnectionError, RedisError) as e:
-                logger.warning(f"Redis unavailable, using database only: {e}")
-                self.redis_client = None
+                logger.warning("Redis unavailable, using database only ({})", type(e).__name__)
+                await self._close_session_redis()
 
         # Schedule inline cleanup only for explicit fallback modes.
         # The dedicated AuthNZ scheduler owns periodic cleanup in normal startup.
@@ -1055,6 +1125,8 @@ class SessionManager:
         device_id: Optional[str] = None,
         expires_at_override: Optional[datetime] = None,
         refresh_expires_at_override: Optional[datetime] = None,
+        alert_new_sign_in: bool = False,
+        credential_checked_at: Optional[int] = None,
     ) -> dict[str, Any]:
         """
         Create a new session for a user
@@ -1068,6 +1140,9 @@ class SessionManager:
             device_id: Optional device identifier
             expires_at_override: Optional override for access token expiry
             refresh_expires_at_override: Optional override for refresh token expiry
+            alert_new_sign_in: Write a new-sign-in inbox alert (best-effort, off the request path)
+            credential_checked_at: Whole second at which the sign-in read the account; the insert raises
+                ``StaleCredentialError`` when it is before ``credentials_valid_after`` (None: no time check)
 
         Returns:
             Session information dictionary
@@ -1106,7 +1181,7 @@ class SessionManager:
         try:
             db_pool = await self._ensure_db_pool()
             repo = AuthnzSessionsRepo(db_pool)
-            session_id = await repo.create_session_record(
+            session_id, evicted = await repo.create_session_record_with_cap(
                 user_id=user_id,
                 token_hash=access_hash,
                 refresh_token_hash=refresh_hash,
@@ -1119,7 +1194,64 @@ class SessionManager:
                 device_id=device_id,
                 access_jti=access_jti,
                 refresh_jti=refresh_jti,
+                max_live_sessions=self.settings.MAX_SESSIONS_PER_USER,
+                credential_checked_at=credential_checked_at,
             )
+            if evicted:
+                # Evicted session:<hash> cache keys lapse on their TTL; validation re-reads is_active.
+                # ponytail: at most SESSION_CAP_INLINE_BLACKLIST_LIMIT evicted sessions are blacklisted
+                # inline; beyond it a token gets the generic 401 instead of session_replaced once
+                # its revoked row is purged. Move the rest to a background task if that matters.
+                recent_first = sorted(
+                    evicted,
+                    key=lambda e: str(e.get("last_activity") or e.get("created_at") or ""),
+                    reverse=True,
+                )
+                await self._blacklist_session_tokens(
+                    recent_first[:SESSION_CAP_INLINE_BLACKLIST_LIMIT],
+                    reason=SESSION_CAP_REVOKE_REASON,
+                    revoked_by=None,
+                )
+                if len(evicted) > SESSION_CAP_INLINE_BLACKLIST_LIMIT:
+                    logger.info(
+                        f"Session cap blacklisted {SESSION_CAP_INLINE_BLACKLIST_LIMIT} of "
+                        f"{len(evicted)} evicted sessions inline; "
+                        f"{len(evicted) - SESSION_CAP_INLINE_BLACKLIST_LIMIT} left to row validation"
+                    )
+                log_counter("auth_session_cap_evicted", value=len(evicted))
+                if self.settings.PII_REDACT_LOGS:
+                    logger.info(f"Session cap evicted {len(evicted)} session(s) [redacted]")
+                else:
+                    logger.info(f"Session cap evicted {len(evicted)} session(s) for user {user_id}")
+                # Own try, like the alert below: the row exists, so nothing here may fail the sign-in.
+                try:
+                    from tldw_Server_API.app.core.Audit.unified_audit_service import AuditEventType
+                    from tldw_Server_API.app.core.AuthNZ.account_lock import write_account_audit
+
+                    await write_account_audit(
+                        AuditEventType.AUTH_SESSION_EVICTED,
+                        user_id=user_id,
+                        session_id=session_id,
+                        metadata={"evicted_session_ids": [int(e["id"]) for e in evicted]},
+                    )
+                except _SESSION_MANAGER_NONCRITICAL_EXCEPTIONS as exc:
+                    logger.bind(error_type=type(exc).__name__).warning("Session eviction audit not written")
+
+            if alert_new_sign_in:
+                # Own try: the outer except would turn an error here into SessionError after the row exists.
+                try:
+                    schedule_new_sign_in_alert(
+                        user_id=user_id,
+                        session_id=session_id,
+                        ip_address=ip_address,
+                        user_agent=user_agent,
+                        device_id=device_id,
+                        db_pool=db_pool,
+                        evicted_device_ids=tuple(e.get("device_id") for e in evicted),
+                    )
+                except SIGN_IN_ALERT_NONCRITICAL_EXCEPTIONS as exc:
+                    log_counter("auth_sign_in_alert_failed")
+                    logger.bind(error_type=type(exc).__name__).warning("New sign-in alert not scheduled")
 
             # Cache in Redis if available
             if self.redis_client:
@@ -1202,15 +1334,19 @@ class SessionManager:
 
             # Attempt to reuse cached session_id to minimize lookups,
             # but always verify current DB state.
-            if cached and cached.get("session_id") is not None:
-                session_data = await repo.fetch_session_for_validation_by_id(
-                    int(cached["session_id"])
-                )
-                if session_data:
-                    matched_hash = session_data.get("token_hash")
-                if not session_data and cached.get("session_id") is not None:
-                    # Cache is stale; purge it.
-                    await self._clear_session_cache(int(cached["session_id"]))
+            if cached:
+                session_data = await repo.fetch_session_for_validation_by_id(cached["session_id"])
+                if session_data and _matches_cached_session(session_data, cached, token_hash_candidates):
+                    matched_hash = session_data["token_hash"]
+                else:
+                    # A legacy writer or an in-flight refresh can leave a stale hint.
+                    session_data = None
+                    cache = self.redis_client
+                    if cache is not None:
+                        try:
+                            await cache.delete(f"session:{candidate_hash}")
+                        except RedisError:
+                            logger.debug("Could not evict stale session hint")
 
             if not session_data:
                 for candidate_hash in token_hash_candidates:
@@ -1252,11 +1388,25 @@ class SessionManager:
             # Use timing-safe comparison to prevent timing attacks
             if matched_hash and not hmac.compare_digest(matched_hash, token_hash_primary):
                 try:
-                    await repo.normalize_session_token_hash(
+                    normalized = await repo.normalize_session_token_hash(
+                        expected_token_hash=matched_hash,
                         session_id=session_data["id"],
                         new_token_hash=token_hash_primary,
                     )
-                    session_data["token_hash"] = token_hash_primary
+                    if not normalized:
+                        current = await repo.fetch_session_for_validation_by_id(session_data["id"])
+                        current_hash = current.get("token_hash") if current else None
+                        if (
+                            not current
+                            or not bool(current.get("user_active"))
+                            or bool(current.get("revoked_at"))
+                            or not isinstance(current_hash, str)
+                            or not hmac.compare_digest(current_hash, token_hash_primary)
+                        ):
+                            return None
+                        session_data = current
+                    else:
+                        session_data["token_hash"] = token_hash_primary
                     cache_normalize_required = True
                 except _SESSION_MANAGER_NONCRITICAL_EXCEPTIONS as normalize_exc:
                     logger.warning(
@@ -1282,7 +1432,7 @@ class SessionManager:
 
             # Always clear old cache if normalization was required (cache consistency)
             if self.redis_client and cache_normalize_required:
-                await self._clear_session_cache(session_data['id'])
+                await self._clear_session_cache(session_data['id'], known_hash=matched_hash)
 
             # Update cache with new validation status
             if self.redis_client and expires_at_dt:
@@ -1329,7 +1479,7 @@ class SessionManager:
 
             # Clear from cache
             if self.redis_client and session_details:
-                await self._clear_session_cache(session_id)
+                await self._clear_session_cache(session_id, owner_id=session_details.get("user_id"))
 
             if session_details:
                 if self.settings.PII_REDACT_LOGS:
@@ -1350,6 +1500,27 @@ class SessionManager:
                     revoked_by=revoked_by,
                 )
             return session_details is not None
+
+    @asynccontextmanager
+    async def revoke_on_failure(self, session_id: int, user_id: int):
+        """
+        Guard the steps after ``create_session`` commits a placeholder row.
+
+        If the body raises, best-effort revoke that row (so it does not stay live
+        holding temporary tokens until refresh expiry), then re-raise the original error.
+        """
+        try:
+            yield
+        except Exception:
+            try:
+                await self.revoke_session(
+                    session_id, reason="sign_in_failed", expected_user_id=int(user_id)
+                )
+            except Exception as revoke_exc:  # noqa: BLE001 - best-effort; must not mask the original error
+                logger.bind(exception_type=type(revoke_exc).__name__).warning(
+                    "Could not revoke the placeholder session after a failed sign-in"
+                )
+            raise
 
     async def revoke_all_user_sessions(
         self,
@@ -1400,7 +1571,8 @@ class SessionManager:
                 except_session_id=except_session_id,
             )
         except _SESSION_MANAGER_NONCRITICAL_EXCEPTIONS as bl_error:
-            logger.bind(exception_type=type(bl_error).__name__).warning(
+            # The session rows above are the authority: a refused session stays refused without its blacklist entry.
+            logger.bind(exception_type=type(bl_error).__name__).error(
                 "Failed to blacklist tokens for authenticated user"
             )
 
@@ -1498,7 +1670,7 @@ class SessionManager:
 
             # Update cache
             if self.redis_client:
-                await self._clear_session_cache(session_data["id"])
+                await self._clear_session_cache(session_data["id"], known_hash=expected_access_hash)
                 await self._cache_session(
                     new_access_hash,
                     session_data["user_id"],
@@ -1563,6 +1735,9 @@ class SessionManager:
                 encrypted_access_token=encrypted_access_token,
                 encrypted_refresh_token=encrypted_refresh_token,
             )
+            if user_id is None:
+                # No live row to update: the session was revoked (e.g. cap-evicted) meanwhile.
+                raise SessionError("Session is no longer active")
 
             expires_at_dt = access_exp
             if isinstance(expires_at_dt, str):
@@ -1666,6 +1841,54 @@ class SessionManager:
             logger.error(f"Error checking token blacklist; treating token as revoked: {e}")
             return True
 
+    async def get_revoke_reason(self, token: str) -> Optional[str]:
+        """
+        Return why a revoked token was revoked, or None (unknown or any lookup error).
+
+        Call only for a token whose signature and expiry were already verified
+        and which is already known to be revoked; this never decides access.
+        """
+        try:
+            claims = self._get_unverified_claims(token) or {}
+            jti = claims.get("jti")
+            db_pool = await self._ensure_db_pool()
+            if jti:
+                reason = await AuthnzTokenBlacklistRepo(db_pool).get_reason_for_jti(jti)
+                if reason:
+                    return reason
+            return await AuthnzSessionsRepo(db_pool).fetch_revoke_reason_for_token_hash_candidates(
+                self._token_hash_candidates(token)
+            )
+        except _SESSION_MANAGER_NONCRITICAL_EXCEPTIONS as exc:
+            logger.warning("Revoke reason lookup failed ({})", type(exc).__name__)
+            return None
+
+    async def revoked_by_current_lock(self, token: str, reason: Optional[str]) -> bool:
+        """Whether ``reason`` is the account-lock revocation and the token's user is locked right now.
+
+        After an unlock the same token keeps that reason but gets the ordinary 401. Call only for a
+        token whose signature was already verified; False on any lookup error.
+        """
+        if reason != ACCOUNT_LOCK_REVOKE_REASON:
+            return False
+        from tldw_Server_API.app.core.AuthNZ.account_lock import is_user_security_locked
+
+        try:
+            return await is_user_security_locked(int((self._get_unverified_claims(token) or {}).get("sub")))
+        except _SESSION_MANAGER_NONCRITICAL_EXCEPTIONS as exc:
+            logger.warning("Lock lookup for a revoked token failed ({})", type(exc).__name__)
+            return False
+
+    async def revoked_token_exception(self, token: str, default: HTTPException) -> HTTPException:
+        """The session_replaced 401 for a cap-evicted token, the 423 while a lock-revoked token's user is
+        locked, else ``default``."""
+        reason = await self.get_revoke_reason(token)
+        if reason == SESSION_CAP_REVOKE_REASON:
+            return session_replaced_http_exception()
+        if await self.revoked_by_current_lock(token, reason):
+            return AccountSecurityLockedError()
+        return default
+
     async def get_user_sessions(
         self,
         user_id: int,
@@ -1703,11 +1926,24 @@ class SessionManager:
             await self.initialize()
 
         try:
+            # Drain the deadlines already due when maintenance began. Yield
+            # between batches so login traffic can still use the cache.
+            cutoff = time.monotonic()
+            while True:
+                with self._ephemeral_lock:
+                    self._purge_ephemeral_cache_locked(cutoff)
+                    if not self._ephemeral_deadlines or self._ephemeral_deadlines[0][0] > cutoff:
+                        break
+                await asyncio.sleep(0)
             logger.info("Starting session cleanup...")
 
             db_pool = await self._ensure_db_pool()
             repo = AuthnzSessionsRepo(db_pool)
-            deleted = await repo.cleanup_expired_sessions()
+            deleted = await repo.cleanup_expired_sessions(
+                session_cap_retention=timedelta(
+                    minutes=max(60, self.settings.ACCESS_TOKEN_EXPIRE_MINUTES)
+                )
+            )
 
             if deleted:
                 logger.info(f"Cleaned up {deleted} expired sessions")
@@ -1748,21 +1984,16 @@ class SessionManager:
 
             # Calculate TTL - ensure expires_at is timezone-aware for comparison
             expires_at_aware = expires_at.replace(tzinfo=timezone.utc) if expires_at.tzinfo is None else expires_at
-            ttl = int((expires_at_aware - datetime.now(timezone.utc)).total_seconds())
+            now = datetime.now(timezone.utc).timestamp()
+            ttl = int(expires_at_aware.timestamp() - now)
             if ttl > 0:
-                # Cache session data
-                await self.redis_client.setex(
-                    f"session:{token_hash}",
-                    ttl,
-                    json.dumps(cache_data)
-                )
-
-                # Add to user's session set
-                await self.redis_client.sadd(f"user:{user_id}:sessions", session_id)
-                await self.redis_client.expire(f"user:{user_id}:sessions", ttl)
-
-        except RedisError as e:
-            logger.warning(f"Failed to cache session: {e}")
+                pipe = self.redis_client.pipeline(transaction=True)
+                pipe.setex(f"session:{token_hash}", ttl, json.dumps(cache_data))
+                _index_session_member(pipe, f"authnz:session:{session_id}:hashes", token_hash, now, ttl)
+                _index_session_member(pipe, f"authnz:user:{user_id}:sessions", str(session_id), now, ttl)
+                await pipe.execute()
+        except RedisError:
+            logger.warning("Failed to cache session")
 
     async def _get_cached_session(self, token_hash: str) -> Optional[dict[str, Any]]:
         """Get session metadata from Redis cache (if still valid)."""
@@ -1773,6 +2004,10 @@ class SessionManager:
             cached = await self.redis_client.get(f"session:{token_hash}")
             if cached:
                 data = json.loads(cached)
+                if not isinstance(data, dict) or any(
+                    type(data.get(field)) is not int for field in ("session_id", "user_id")
+                ):
+                    return None
                 expires = datetime.fromisoformat(data['expires_at'])
                 # Ensure timezone-aware comparison
                 if expires.tzinfo is None:
@@ -1786,50 +2021,46 @@ class SessionManager:
                     await self.redis_client.delete(f"session:{token_hash}")
             return None
 
-        except RedisError:
+        except (RedisError, KeyError, TypeError, ValueError):
             return None
 
-    async def _clear_session_cache(self, session_id: int):
-        """Clear specific session from cache"""
+    async def _clear_session_cache(
+        self, session_id: int, *, known_hash: str | None = None, owner_id: int | None = None
+    ) -> None:
+        """Detach all aliases together. Also evict a known pre-index hash on rotation."""
         if not self.redis_client:
             return
 
         try:
-            # Find and delete session by scanning (not ideal but necessary)
-            async for key in self.redis_client.scan_iter("session:*"):
-                data = await self.redis_client.get(key)
-                if data:
-                    session_data = json.loads(data)
-                    if session_data.get('session_id') == session_id:
-                        await self.redis_client.delete(key)
-                        break
+            key = f"authnz:session:{session_id}:hashes"
+            pipe = self.redis_client.pipeline(transaction=True)
+            pipe.zrange(key, 0, -1)
+            pipe.delete(key)
+            if owner_id is not None:
+                pipe.zrem(f"authnz:user:{owner_id}:sessions", str(session_id))
+            aliases = (await pipe.execute())[0]
+            if known_hash:
+                aliases.append(known_hash)
+            if aliases:
+                await self.redis_client.delete(*(f"session:{alias}" for alias in set(aliases)))
+        except RedisError:
+            logger.warning("Failed to clear session cache")
 
-        except _SESSION_MANAGER_NONCRITICAL_EXCEPTIONS as exc:
-            logger.bind(exception_type=type(exc).__name__).warning(
-                "Failed to clear session cache"
-            )
-
-    async def _clear_user_sessions_cache(self, user_id: int):
-        """Clear all sessions for a user from cache"""
+    async def _clear_user_sessions_cache(self, user_id: int) -> None:
+        """Clear one owner's index. Unknown legacy hints expire and require DB verification."""
         if not self.redis_client:
             return
 
         try:
-            # Clear each session
-            async for key in self.redis_client.scan_iter("session:*"):
-                data = await self.redis_client.get(key)
-                if data:
-                    session_data = json.loads(data)
-                    if session_data.get('user_id') == user_id:
-                        await self.redis_client.delete(key)
-
-            # Clear user's session set
-            await self.redis_client.delete(f"user:{user_id}:sessions")
-
-        except _SESSION_MANAGER_NONCRITICAL_EXCEPTIONS as exc:
-            logger.bind(exception_type=type(exc).__name__).warning(
-                "Failed to clear user session cache"
-            )
+            key = f"authnz:user:{user_id}:sessions"
+            pipe = self.redis_client.pipeline(transaction=True)
+            pipe.zrange(key, 0, -1)
+            pipe.delete(key, f"user:{user_id}:sessions")
+            session_ids, _ = await pipe.execute()
+            for session_id in session_ids:
+                await self._clear_session_cache(int(session_id))
+        except (RedisError, ValueError):
+            logger.warning("Failed to clear user session cache")
 
     async def _cleanup_redis_cache(self):
         """Clean up expired sessions from Redis"""
@@ -1855,11 +2086,20 @@ class SessionManager:
         return f"authnz:ephemeral:{key}"
 
     def _purge_ephemeral_cache_locked(self, now: float) -> None:
-        if not self._ephemeral_cache:
-            return
-        expired = [k for k, (_, exp) in self._ephemeral_cache.items() if exp <= now]
-        for key in expired:
-            self._ephemeral_cache.pop(key, None)
+        """Drain a bounded batch. A replacement invalidates the old deadline."""
+        deadlines = self._ephemeral_deadlines
+        for _ in range(64):
+            if not deadlines or deadlines[0][0] > now:
+                break
+            deadline, key = heapq.heappop(deadlines)
+            current = self._ephemeral_cache.get(key)
+            if current is not None and current[1] == deadline:
+                del self._ephemeral_cache[key]
+        # Amortize removal of stale future deadlines after overwrites or
+        # consumption. Never rebuild on a burst of distinct live entries.
+        if len(deadlines) > 2 * len(self._ephemeral_cache) + 128:
+            deadlines[:] = [(expiry, key) for key, (_, expiry) in self._ephemeral_cache.items()]
+            heapq.heapify(deadlines)
 
     async def store_ephemeral_value(self, key: str, value: str, ttl_seconds: int) -> None:
         """Store an encrypted ephemeral value with TTL in Redis or memory."""
@@ -1872,13 +2112,18 @@ class SessionManager:
         if self.redis_client:
             try:
                 await self.redis_client.setex(self._ephemeral_redis_key(key), ttl, encrypted)
+                with self._ephemeral_lock:
+                    self._ephemeral_cache.pop(key, None)
+                    self._purge_ephemeral_cache_locked(time.monotonic())
                 return
             except RedisError as exc:
                 logger.warning("Failed to cache ephemeral value in Redis: {}", exc)
         now = time.monotonic()
         with self._ephemeral_lock:
             self._purge_ephemeral_cache_locked(now)
-            self._ephemeral_cache[key] = (encrypted, now + ttl)
+            deadline = now + ttl
+            self._ephemeral_cache[key] = (encrypted, deadline)
+            heapq.heappush(self._ephemeral_deadlines, (deadline, key))
 
     async def get_ephemeral_value(self, key: str) -> Optional[str]:
         """Retrieve and decrypt an ephemeral value if present and unexpired."""
@@ -1899,6 +2144,7 @@ class SessionManager:
                 return None
         now = time.monotonic()
         with self._ephemeral_lock:
+            self._purge_ephemeral_cache_locked(now)
             entry = self._ephemeral_cache.get(key)
             if not entry:
                 return None
@@ -1942,6 +2188,7 @@ class SessionManager:
                 return None
         now = time.monotonic()
         with self._ephemeral_lock:
+            self._purge_ephemeral_cache_locked(now)
             entry = self._ephemeral_cache.pop(key, None)
             if not entry:
                 return None
@@ -2058,15 +2305,21 @@ class SessionManager:
             # In tests, teardown may run after the loop is closed; ignore scheduler shutdown errors
             logger.debug(f"SessionManager scheduler shutdown skipped: {e}")
 
+        with self._ephemeral_lock:
+            self._ephemeral_cache.clear()
+            self._ephemeral_deadlines.clear()
+        await self._close_session_redis()
+        logger.info("SessionManager shutdown complete")
+
+    async def _close_session_redis(self) -> None:
+        """Release a client even if initialization never completed."""
         if self.redis_client:
             try:
                 await self.redis_client.close()
             except _SESSION_MANAGER_NONCRITICAL_EXCEPTIONS as e:
-                logger.debug(f"Ignoring Redis client shutdown error: {e}")
+                logger.debug("Ignoring Redis client shutdown error ({})", type(e).__name__)
             finally:
                 self.redis_client = None
-
-        logger.info("SessionManager shutdown complete")
 
 
 #######################################################################################################################
@@ -2084,8 +2337,14 @@ async def get_session_manager() -> SessionManager:
         return services.session_manager
     async with services.session_manager_lock:
         if not services.session_manager:
-            manager = SessionManager()
-            await manager.initialize()
+            # Keep the app lock until key-file access and compatibility KDFs
+            # finish, even if the caller is cancelled while the thread runs.
+            manager = await await_cancellation_safe_cleanup(asyncio.to_thread(SessionManager))
+            try:
+                await manager.initialize()
+            except BaseException:
+                await await_cancellation_safe_cleanup(manager.shutdown())
+                raise
             # Publish only after initialize() succeeds; a failure leaves nothing behind.
             services.session_manager = manager
     return services.session_manager

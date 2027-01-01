@@ -98,13 +98,18 @@ The primary M2 upload path is resumable:
 4. `POST /api/v1/sync/blob-uploads/{upload_id}/complete`
 5. `DELETE /api/v1/sync/blob-uploads/{upload_id}`
 
-Upload creation requires the dataset, registered device, parent domain/object,
-attachment ID, content type, size, full `sha256:<hex>` payload hash, chunk size,
-chunk count, and idempotency key.
+Upload creation requires the dataset, parent domain/object, attachment ID,
+content type, size, full `sha256:<hex>` payload hash, chunk size, and chunk count.
+Both `device_id` and `idempotency_key` are optional. A supplied device must be
+registered to the uploader. Retrying the same key for the same uploader, dataset,
+and device (including an omitted device) returns the original upload ID and
+current session state, even at full quota. Changing the content or upload
+metadata under that key returns HTTP 409.
 
 Chunk upload requires `dataset_id`, `offset_bytes`, and a per-chunk
 `sha256:<hex>` hash. Completion succeeds only after all chunks and the full
-logical blob verify.
+logical blob verify. A chunk sent after the upload deadline returns HTTP 410
+with `sync_blob_upload_expired`. Start a new upload session to send the bytes.
 
 `POST /api/v1/sync/attachments` remains a small-blob convenience wrapper around
 the same blob commit path. It is not a separate storage model.
@@ -118,6 +123,13 @@ Quota accounting is DB-backed:
 - completion moves bytes from reserved to committed usage;
 - dedupe by dataset and full payload hash must not double-charge committed
   blobs.
+
+The user byte limit covers the uploader’s active reservations and available
+blobs across all datasets. Both inline attachments and resumable uploads count
+toward it and respect the maximum blob size. Reusing available content already
+charged to that uploader in the same dataset consumes no additional bytes.
+Completing a resumable upload applies to its upload ID and returns the same
+blob on retry after staged chunks have been removed.
 
 ### Canonical Notes attachment APIs
 
@@ -214,6 +226,23 @@ none and are capped at 100. Samples expose only source-key hashes, stable
 attachment IDs, and blocker codes—not legacy paths or filenames. Legacy source
 files remain rollback evidence and are never automatically removed.
 
+While attachment Sync is inactive, ordinary Notes uploads stage their bytes in
+the note directory. The filesystem must support hard links within that directory.
+Each completed upload gets its own filename and URL, even when two workers receive
+the same name. Clients should use the returned URL. For example, a second
+`report.tar.gz` can become `report-1.tar.gz`. An uploaded `report.meta.json`
+becomes `report.meta-1.json` so readers can distinguish it from a metadata
+sidecar. Notes, Web Clipper and legacy Sync bootstrap keep the original URL
+or source identity for an older `report.meta.json` when it has its own sidecar
+and there is no adjacent `report`. On a case-sensitive filesystem, a distinct
+`report.META.json` can also keep its URL alongside `report.meta.json`. If a
+file could be both the base attachment’s sidecar and an older attachment,
+readers keep the ambiguous file private. Deleting the base attachment
+returns HTTP 409 and leaves all three files intact. Web Clipper skips a write
+to an ambiguous slot with a warning. It also returns a warning for new slot
+names ending in `.meta.json`. Existing identifiable Clipper slots keep their
+original URLs on retry.
+
 Every dataset receives an opaque physical storage namespace. New blobs are
 written and verified inside that namespace. A legacy global-digest blob is
 relocated lazily under descriptor-anchored, no-follow filesystem checks; the
@@ -256,3 +285,16 @@ M2 intentionally defers:
 - cloud object-store backends;
 - retention release and physical blob garbage collection; those are documented
   in the implemented M3 retention contract.
+
+
+### Saved personal Chat originals
+
+The `chat_message_attachments_v2` compatibility flag and writable `chat.message` version 2 require enabled M2 byte transfer, server-trusted personal Chat and a configured `SYNC_V2_PULL_TOKEN_SIGNING_SECRET`. Existing devices add version 2 with `PATCH /api/v1/sync/devices/{device_id}`. The Chat frontier returns a freshly signed all-zero `initial_pull_cursor` for its negotiated streams. Save each subsequent token after applying its page. A client limited to version 1 receives HTTP 409 with `chat_attachment_upgrade_required` when the selected library contains binary messages.
+
+An attachment-bearing append sets both schema and adapter version to 2. Its ordinary message payload includes an ordered `attachments` array of `attachment_id`, nullable `display_name`, `mime_type`, `size_bytes` and lowercase hexadecimal `sha256`. Each UUID is UUIDv5 in the URL namespace over compact UTF-8 JSON `[dataset_id,"chat.message",message_id,zero_based_position,sha256]`. Upload under domain `chat.message`, the exact message object ID, the attachment ID, declared MIME and `sha256:<digest>`. An empty ordinary file has one empty upload chunk and zero download chunks. The message limit is 16 files and 32 MiB combined, with a 5 MiB maximum per image. The configured M2 limits also apply.
+
+The saved Chat API accepts `attachments` on `POST /api/v1/chats/{chat_id}/messages`. Each element supplies `mime_type`, optional `display_name` and `data_base64`. The standard history response includes ordered file descriptors. Request `include_images=true` to render the stored images as data URLs. Fetch original bytes with authenticated `GET /api/v1/chats/{chat_id}/messages/{message_id}/attachments/{position}`. Plain turns retain version 1. Native fork and document-workspace ownership follow their existing capture rules.
+
+Upload and download manifests support up to 65,536 chunks. Use a larger chunk size for larger files.
+
+In the WebUI, open a saved personal Chat and choose **Attach original files**. Pick the files and choose **Save originals to Chat**. The saved turn displays each original as a download, and renders its images inline. The existing document processing and retrieval options remain available for model input.

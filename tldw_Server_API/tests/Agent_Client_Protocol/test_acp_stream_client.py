@@ -1,5 +1,6 @@
 import asyncio
 import json
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -14,19 +15,16 @@ from tldw_Server_API.app.core.Agent_Client_Protocol.stdio_client import (
 
 @pytest.mark.asyncio
 async def test_stream_client_call_roundtrip() -> None:
-    sent: list[bytes] = []
+    sent: asyncio.Queue[bytes] = asyncio.Queue()
 
     async def send_bytes(data: bytes) -> None:
-        sent.append(data)
+        await sent.put(data)
 
     client = ACPStreamClient(send_bytes=send_bytes)
     await client.start()
 
     task = asyncio.create_task(client.call("ping", {"a": 1}))
-    await asyncio.sleep(0)
-
-    assert sent, "client did not send request"
-    payload = json.loads(sent[0].decode("utf-8").strip())
+    payload = json.loads(await asyncio.wait_for(sent.get(), 1))
     assert payload["method"] == "ping"
     req_id = payload["id"]
 
@@ -104,7 +102,7 @@ async def test_stream_client_call_times_out_and_cleans_pending() -> None:
 async def test_stdio_client_call_times_out_and_cleans_pending(monkeypatch: pytest.MonkeyPatch) -> None:
     sent: list[dict[str, Any]] = []
     client = ACPStdioClient("agent", [], rpc_timeout_sec=0.01)
-    client._proc = object()
+    client._proc = SimpleNamespace(returncode=None)
 
     async def send(payload: dict[str, Any]) -> None:
         sent.append(payload)

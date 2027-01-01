@@ -9,11 +9,12 @@ from urllib.parse import parse_qs, urlencode
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 from loguru import logger
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, RequireRole, User
 
-from tldw_Server_API.app.api.v1.endpoints._chatops import ingress as _chatops_ingress
-from tldw_Server_API.app.api.v1.endpoints._chatops import policy as _chatops_policy
-from tldw_Server_API.app.api.v1.endpoints.slack_oauth_admin import (
+import tldw_Server_API.app.api.v1.utils.chatops.slack_support as _slack_support
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequireRole, User, get_request_user
+from tldw_Server_API.app.api.v1.utils.chatops import ingress as _chatops_ingress
+from tldw_Server_API.app.api.v1.utils.chatops import policy as _chatops_policy
+from tldw_Server_API.app.api.v1.utils.chatops.slack_oauth_admin import (
     slack_admin_delete_installation_impl,
     slack_admin_get_policy_impl,
     slack_admin_list_installations_impl,
@@ -22,20 +23,16 @@ from tldw_Server_API.app.api.v1.endpoints.slack_oauth_admin import (
     slack_oauth_callback_impl,
     slack_oauth_start_impl,
 )
-from tldw_Server_API.app.api.v1.endpoints.slack_support import (
+from tldw_Server_API.app.api.v1.utils.chatops.slack_support import (
     _COMMAND_RECEIPTS,
     _EVENT_RECEIPTS,
     _RATE_LIMITER,
     _coerce_nonempty_string,
     _command_fingerprint,
-    _decrypt_slack_payload,
     _dedupe_ttl_seconds,
-    _encrypt_slack_payload,
     _error_response,
     _evaluate_slack_policy,
     _get_job_manager,
-    _get_oauth_state_repo,
-    _get_user_secret_repo,
     _ingress_rate_limit_per_minute,
     _is_bot_event,
     _normalize_installations_payload,
@@ -51,15 +48,19 @@ from tldw_Server_API.app.api.v1.endpoints.slack_support import (
     _public_installation_record,
     _rate_limit_key_for_commands,
     _rate_limit_key_for_events,
-    _reset_slack_state_for_tests,
     _resolve_slack_actor_id,
     _safe_int,
     _set_slack_policy,
-    _slack_oauth_token_exchange,
     _slack_policy_error_response,
     _slack_policy_for_workspace,
     _slack_response_mode,
     _verify_slack_signature,
+)
+from tldw_Server_API.app.api.v1.utils.chatops.slack_support import (
+    _reset_slack_state_for_tests as _reset_slack_state_for_tests,
+)
+from tldw_Server_API.app.api.v1.utils.chatops.slack_support import (
+    _slack_oauth_token_exchange as _slack_oauth_token_exchange,
 )
 from tldw_Server_API.app.core.AuthNZ.orgs_teams import list_org_memberships_for_user
 from tldw_Server_API.app.core.AuthNZ.repos import (
@@ -182,6 +183,13 @@ async def slack_events(request: Request) -> JSONResponse:
                     team_id=team_id,
                     action=str(mention_parsed.get("action") or ""),
                 )
+            locked_error = await _chatops_policy.locked_actor_error(actor_user_id)
+            if locked_error:
+                return _slack_policy_error_response(
+                    locked_error,
+                    team_id=team_id,
+                    action=str(mention_parsed.get("action") or ""),
+                )
             policy_error = _evaluate_slack_policy(
                 policy=policy,
                 team_id=team_id,
@@ -266,6 +274,10 @@ async def slack_commands(request: Request) -> JSONResponse:
     actor_user_id, mapping_error = _resolve_slack_actor_id(policy, slack_user_id)
     if mapping_error:
         return _slack_policy_error_response(mapping_error, team_id=team_id, action=action)
+
+    locked_error = await _chatops_policy.locked_actor_error(actor_user_id)
+    if locked_error:
+        return _slack_policy_error_response(locked_error, team_id=team_id, action=action)
 
     policy_error = _evaluate_slack_policy(
         policy=policy,
@@ -358,8 +370,8 @@ async def slack_oauth_start(
         oauth_client_id=_oauth_client_id,
         oauth_redirect_uri=_oauth_redirect_uri,
         oauth_state_ttl_seconds=_oauth_state_ttl_seconds,
-        get_oauth_state_repo=_get_oauth_state_repo,
-        encrypt_slack_payload=_encrypt_slack_payload,
+        get_oauth_state_repo=_slack_support._get_oauth_state_repo,
+        encrypt_slack_payload=_slack_support._encrypt_slack_payload,
         oauth_auth_url=_oauth_auth_url,
         oauth_scopes=_oauth_scopes,
         urlencode_fn=urlencode,
@@ -375,17 +387,17 @@ async def slack_oauth_callback(
         code=code,
         state=state,
         coerce_nonempty_string=_coerce_nonempty_string,
-        get_oauth_state_repo=_get_oauth_state_repo,
+        get_oauth_state_repo=_slack_support._get_oauth_state_repo,
         oauth_client_id=_oauth_client_id,
         oauth_client_secret=_oauth_client_secret,
         oauth_token_url=_oauth_token_url,
-        slack_oauth_token_exchange=_slack_oauth_token_exchange,
-        get_user_secret_repo=_get_user_secret_repo,
+        slack_oauth_token_exchange=_slack_support._slack_oauth_token_exchange,
+        get_user_secret_repo=_slack_support._get_user_secret_repo,
         get_workspace_provider_installations_repo=_get_workspace_provider_installations_repo,
         resolve_workspace_org_id=lambda user_id: _resolve_workspace_org_id(None, user_id),
-        decrypt_slack_payload=_decrypt_slack_payload,
+        decrypt_slack_payload=_slack_support._decrypt_slack_payload,
         normalize_installations_payload=_normalize_installations_payload,
-        encrypt_slack_payload=_encrypt_slack_payload,
+        encrypt_slack_payload=_slack_support._encrypt_slack_payload,
     )
 
 
@@ -424,8 +436,8 @@ async def slack_admin_list_installations(
 ):
     return await slack_admin_list_installations_impl(
         user=user,
-        get_user_secret_repo=_get_user_secret_repo,
-        decrypt_slack_payload=_decrypt_slack_payload,
+        get_user_secret_repo=_slack_support._get_user_secret_repo,
+        decrypt_slack_payload=_slack_support._decrypt_slack_payload,
         normalize_installations_payload=_normalize_installations_payload,
         public_installation_record=_public_installation_record,
     )
@@ -441,12 +453,12 @@ async def slack_admin_delete_installation(
         team_id=team_id,
         user=user,
         coerce_nonempty_string=_coerce_nonempty_string,
-        get_user_secret_repo=_get_user_secret_repo,
+        get_user_secret_repo=_slack_support._get_user_secret_repo,
         get_workspace_provider_installations_repo=_get_workspace_provider_installations_repo,
         resolve_workspace_org_id=lambda resolved_user_id: _resolve_workspace_org_id(request, resolved_user_id),
-        decrypt_slack_payload=_decrypt_slack_payload,
+        decrypt_slack_payload=_slack_support._decrypt_slack_payload,
         normalize_installations_payload=_normalize_installations_payload,
-        encrypt_slack_payload=_encrypt_slack_payload,
+        encrypt_slack_payload=_slack_support._encrypt_slack_payload,
     )
 
 
@@ -462,10 +474,10 @@ async def slack_admin_set_installation_state(
         payload=payload,
         user=user,
         coerce_nonempty_string=_coerce_nonempty_string,
-        get_user_secret_repo=_get_user_secret_repo,
+        get_user_secret_repo=_slack_support._get_user_secret_repo,
         get_workspace_provider_installations_repo=_get_workspace_provider_installations_repo,
         resolve_workspace_org_id=lambda resolved_user_id: _resolve_workspace_org_id(request, resolved_user_id),
-        decrypt_slack_payload=_decrypt_slack_payload,
+        decrypt_slack_payload=_slack_support._decrypt_slack_payload,
         normalize_installations_payload=_normalize_installations_payload,
-        encrypt_slack_payload=_encrypt_slack_payload,
+        encrypt_slack_payload=_slack_support._encrypt_slack_payload,
     )

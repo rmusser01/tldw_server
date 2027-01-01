@@ -1,5 +1,5 @@
 import React from "react"
-import { Button, Card, Collapse, Empty, Input, List, Space, Typography } from "antd"
+import { Button, Card, Collapse, Empty, Input, List, Modal, Select, Space, Spin, Typography } from "antd"
 import { useTranslation } from "react-i18next"
 
 import { Alert } from "@/components/ui/primitives"
@@ -211,16 +211,6 @@ export const SchedulerTab: React.FC<SchedulerTabProps> = ({
 
   const draftPreview = schedulerDraft.summary
 
-  const applyPreset = React.useCallback(
-    (presetId: Parameters<typeof schedulerDraft.applyPreset>[0]) => {
-      schedulerDraft.applyPreset(presetId)
-      setConflictDraft(null)
-      setSaveError(null)
-      setEditorStatus("dirty")
-    },
-    [schedulerDraft]
-  )
-
   const copyFromSelectedDeck = React.useCallback(() => {
     const sourceDeck = otherDecks.find((deck) => String(deck.id) === copyDeckId)
     if (!sourceDeck) return
@@ -228,19 +218,12 @@ export const SchedulerTab: React.FC<SchedulerTabProps> = ({
       schedulerType: sourceDeck.scheduler_type,
       settings: sourceDeck.scheduler_settings
     })
+    setReviewPromptSide(sourceDeck.review_prompt_side)
     setConflictDraft(null)
     setConflictReviewPromptSide(null)
     setSaveError(null)
     setEditorStatus("dirty")
   }, [copyDeckId, otherDecks, schedulerDraft])
-
-  const resetToDefaults = React.useCallback(() => {
-    schedulerDraft.resetToDefaults()
-    setConflictDraft(null)
-    setConflictReviewPromptSide(null)
-    setSaveError(null)
-    setEditorStatus("dirty")
-  }, [schedulerDraft])
 
   const reloadLatest = React.useCallback(async () => {
     if (!activeDeck) return
@@ -350,14 +333,27 @@ export const SchedulerTab: React.FC<SchedulerTabProps> = ({
     syncDraftFromDeck(activeDeck)
   }, [activeDeck, discardSignal, syncDraftFromDeck])
 
-  const confirmDiscardChanges = React.useCallback(() => {
-    if (!isDirty) return true
-    return window.confirm(
-      t("option:flashcards.schedulerDiscardChangesPrompt", {
-        defaultValue: "Discard unsaved deck changes?"
+  const confirmDiscardAndRun = React.useCallback(
+    (action: () => void) => {
+      if (!isDirty) {
+        action()
+        return
+      }
+      Modal.confirm({
+        title: t("option:flashcards.schedulerDiscardChangesPrompt", {
+          defaultValue: "Discard unsaved deck changes?"
+        }),
+        content: t("option:flashcards.schedulerDiscardChangesBody", {
+          defaultValue: "Switching decks will discard your unsaved scheduler edits."
+        }),
+        okText: t("common:discard", { defaultValue: "Discard" }),
+        cancelText: t("common:cancel", { defaultValue: "Cancel" }),
+        okButtonProps: { danger: true },
+        onOk: action
       })
-    )
-  }, [isDirty, t])
+    },
+    [isDirty, t]
+  )
 
   return (
     <div className="space-y-4">
@@ -372,6 +368,26 @@ export const SchedulerTab: React.FC<SchedulerTabProps> = ({
         </Text>
       </div>
 
+      {decksQuery.isError && (
+        <Alert
+          variant="error"
+          title={t("option:flashcards.schedulerDecksLoadError", {
+            defaultValue: "Failed to load decks."
+          })}
+          action={{
+            label: t("common:retry", { defaultValue: "Retry" }),
+            onClick: () => void decksQuery.refetch()
+          }}
+        >
+          {decksQuery.error instanceof Error
+            ? decksQuery.error.message
+            : t("option:flashcards.schedulerReloadError", {
+                defaultValue: "Failed to reload scheduler settings."
+              })}
+        </Alert>
+      )}
+
+      <Spin spinning={decksQuery.isLoading}>
       <div className="grid gap-4 lg:grid-cols-[320px_minmax(0,1fr)]">
         <Card size="small" title={t("option:flashcards.schedulerDecks", { defaultValue: "Decks" })}>
           <Space orientation="vertical" size={12} className="w-full">
@@ -397,18 +413,28 @@ export const SchedulerTab: React.FC<SchedulerTabProps> = ({
                     <Button
                       type={deck.id === selectedDeckId ? "primary" : "text"}
                       className="!h-auto !w-full !justify-start"
+                      aria-current={deck.id === selectedDeckId ? "true" : undefined}
                       onClick={() => {
                         if (deck.id === selectedDeckId) return
-                        if (!confirmDiscardChanges()) return
-                        setSelectedDeckId(deck.id)
+                        confirmDiscardAndRun(() => setSelectedDeckId(deck.id))
                       }}
                     >
                       <div className="min-w-0 text-left">
                         <div className="font-medium">{deck.name}</div>
                         {deck.description ? (
-                          <div className="text-xs text-text-muted">{deck.description}</div>
+                          <div
+                            className={`text-xs ${
+                              deck.id === selectedDeckId ? "text-white/85" : "text-text-muted"
+                            }`}
+                          >
+                            {deck.description}
+                          </div>
                         ) : null}
-                        <div className="text-xs text-text-subtle">
+                        <div
+                          className={`text-xs ${
+                            deck.id === selectedDeckId ? "text-white/80" : "text-text-subtle"
+                          }`}
+                        >
                           {formatSchedulerSummary(deck.scheduler_type, deck.scheduler_settings)}
                         </div>
                       </div>
@@ -440,7 +466,7 @@ export const SchedulerTab: React.FC<SchedulerTabProps> = ({
 
               {editorStatus === "conflict" && (
                 <div
-                  className="rounded border border-amber-300 bg-amber-50 p-3"
+                  className="rounded border border-warn/40 bg-warn/10 p-3"
                   data-testid="flashcards-scheduler-conflict"
                 >
                   <div className="font-medium">
@@ -487,20 +513,6 @@ export const SchedulerTab: React.FC<SchedulerTabProps> = ({
 
               <Card
                 size="small"
-                title={t("option:flashcards.schedulerSummaryCard", {
-                  defaultValue: "Current draft"
-                })}
-              >
-                <Text type={draftPreview ? "secondary" : "danger"}>
-                  {draftPreview ??
-                    t("option:flashcards.schedulerDraftInvalid", {
-                      defaultValue: "Draft has validation errors."
-                    })}
-                </Text>
-              </Card>
-
-              <Card
-                size="small"
                 title={t("option:flashcards.schedulerCountsCard", {
                   defaultValue: "Active deck counts"
                 })}
@@ -525,49 +537,40 @@ export const SchedulerTab: React.FC<SchedulerTabProps> = ({
                 </div>
               </Card>
 
-              <Card
-                size="small"
-                title={t("option:flashcards.schedulerTools", { defaultValue: "Tools" })}
-              >
-                <Space orientation="vertical" size={12} className="w-full">
+              {otherDecks.length > 0 && (
+                <Card
+                  size="small"
+                  title={t("option:flashcards.schedulerTools", { defaultValue: "Copy settings" })}
+                >
                   <div className="flex flex-wrap items-end gap-2">
-                    <label className="flex min-w-[220px] flex-col gap-1 text-sm text-text-muted">
+                    <div className="flex min-w-[220px] flex-col gap-1 text-sm text-text-muted">
                       <span>
                         {t("option:flashcards.schedulerCopyFromDeck", {
                           defaultValue: "Copy from deck"
                         })}
                       </span>
-                      <select
-                        value={copyDeckId}
-                        onChange={(event) => setCopyDeckId(event.target.value)}
+                      <Select<string>
+                        allowClear
+                        value={copyDeckId || undefined}
+                        onChange={(value) => setCopyDeckId(value ?? "")}
+                        placeholder={t("option:flashcards.schedulerCopySelectPlaceholder", {
+                          defaultValue: "Choose another deck"
+                        })}
                         data-testid="flashcards-scheduler-copy-select"
-                        className="rounded border border-border bg-background px-2 py-1"
-                      >
-                        <option value="">
-                          {t("option:flashcards.schedulerCopySelectPlaceholder", {
-                            defaultValue: "Choose another deck"
-                          })}
-                        </option>
-                        {otherDecks.map((deck) => (
-                          <option key={deck.id} value={String(deck.id)}>
-                            {deck.name}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
+                        options={otherDecks.map((deck) => ({
+                          value: String(deck.id),
+                          label: deck.name
+                        }))}
+                      />
+                    </div>
                     <Button onClick={copyFromSelectedDeck} disabled={!copyDeckId}>
                       {t("option:flashcards.schedulerCopyAction", {
                         defaultValue: "Copy settings"
                       })}
                     </Button>
-                    <Button onClick={resetToDefaults}>
-                      {t("option:flashcards.schedulerResetAction", {
-                        defaultValue: "Reset to defaults"
-                      })}
-                    </Button>
                   </div>
-                </Space>
-              </Card>
+                </Card>
+              )}
 
               <Card size="small" title={t("option:flashcards.studyDefaults", { defaultValue: "Study defaults" })}>
                 <DeckStudyDefaultsFields
@@ -615,6 +618,7 @@ export const SchedulerTab: React.FC<SchedulerTabProps> = ({
               <div className="flex flex-wrap items-center gap-3">
                 <Button
                   type="primary"
+                  disabled={!isDirty}
                   onClick={() => void handleSave()}
                   loading={editorStatus === "saving" || updateDeckMutation.isPending}
                 >
@@ -648,6 +652,7 @@ export const SchedulerTab: React.FC<SchedulerTabProps> = ({
           )}
         </Card>
       </div>
+      </Spin>
     </div>
   )
 }

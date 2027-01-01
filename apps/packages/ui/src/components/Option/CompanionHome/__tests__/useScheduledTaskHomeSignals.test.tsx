@@ -106,6 +106,8 @@ describe("Home automation through caller discovery, verified scope and protected
     const view = renderHook(() => useScheduledTaskHomeSignals({ enabled: true }))
     await waitFor(() => expect(view.result.current.loading).toBe(false))
     expect(protectedCalls()).toHaveLength(3)
+    const resultsRequest = protectedCalls().find(([url]) => String(url).includes("/scheduled-tasks/results"))
+    expect(String(resultsRequest?.[0])).toContain("destination=home")
     expect(view.result.current.sourceStates).toEqual({ tasks: "denied", results: "denied", notifications: "ready" })
     expect(protectedCalls().every(([, init]) => new Headers(init.headers).get("X-TLDW-Expected-User-ID") === "7")).toBe(true)
   })

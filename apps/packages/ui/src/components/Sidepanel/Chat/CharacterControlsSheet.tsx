@@ -155,8 +155,6 @@ export const CharacterControlsSheet = ({
   const isTrackedMode =
     effectiveAssistantState.mode === "tracked_character" ||
     effectiveAssistantState.mode === "tracked_persona"
-  const overlayTab =
-    effectiveAssistantState.kind === "persona" ? "persona" : "character"
   const overlayActionLabel =
     effectiveAssistantState.mode === "overlay"
       ? t("playground:characterRail.changeOverlay", "Change overlay")
@@ -219,14 +217,14 @@ export const CharacterControlsSheet = ({
   return (
     <div
       data-testid="chat-character-controls-sheet"
-      className="flex flex-col gap-4">
+      className="flex flex-col gap-4 break-words text-caption">
       <div className="space-y-2">
         <div className="space-y-1">
-          <p className="text-sm text-text">
+          <p className="text-body text-text">
             {resolveAssistantModeLabel(effectiveAssistantState.mode)}
           </p>
           {effectiveAssistantState.displayName ? (
-            <p className="text-xs text-text-subtle">
+            <p className="text-text-subtle">
               {effectiveAssistantState.displayName}
             </p>
           ) : null}
@@ -245,10 +243,10 @@ export const CharacterControlsSheet = ({
 
       <section className="space-y-2">
         <div>
-          <p className="text-xs uppercase tracking-wide text-text-subtle">
+          <p className="text-label font-semibold uppercase text-text-subtle">
             {t("playground:characterRail.overlayHeading", "Overlay")}
           </p>
-          <p className="text-sm text-text-subtle">
+          <p className="text-body text-text-subtle">
             {isTrackedMode
               ? t(
                   "playground:characterRail.overlayUnavailableTracked",
@@ -269,7 +267,7 @@ export const CharacterControlsSheet = ({
               onOpenChange={handleOverlayOpenChange}
               labelOverride={overlayActionLabel}
               iconClassName="h-4 w-4"
-              className="rounded-md border border-border bg-surface px-3 py-2 text-sm font-medium text-text hover:bg-surface2"
+              className="rounded-md border border-border bg-surface px-3 py-2 font-medium text-text hover:bg-surface2"
             />
             {effectiveAssistantState.mode === "overlay" ? (
               <Button
@@ -284,10 +282,10 @@ export const CharacterControlsSheet = ({
 
       <section className="space-y-2">
         <div>
-          <p className="text-xs uppercase tracking-wide text-text-subtle">
+          <p className="text-label font-semibold uppercase text-text-subtle">
             {t("playground:characterRail.trackedHeading", "Tracked chats")}
           </p>
-          <p className="text-sm text-text-subtle">
+          <p className="text-body text-text-subtle">
             {t(
               "playground:characterRail.trackedBody",
               "Start or open chats that stay attached to a specific character or persona."
@@ -315,7 +313,7 @@ export const CharacterControlsSheet = ({
           </Button>
         </div>
         {trackedPersonaUnavailable && (
-          <p id={personaGuidanceId} className="text-sm text-text-muted">
+          <p id={personaGuidanceId} className="text-body text-text-muted">
             {t("option:assistant.trackedPersonaUnavailable", "Tracked persona chat is unavailable here. Use a persona prompt overlay in a regular chat, or choose a character for tracked chat.")}
           </p>
         )}
@@ -335,23 +333,23 @@ export const CharacterControlsSheet = ({
       </section>
 
       <section className="space-y-2">
-        <p className="text-xs uppercase tracking-wide text-text-subtle">
+        <p className="text-label font-semibold uppercase text-text-subtle">
           {t("playground:characterRail.characterSessions", "Character sessions")}
         </p>
         {!isConnected ? (
-          <p role="status" className="text-xs text-text-muted">{t("playground:characterRail.sessionsOffline", "Connect to your server to view character sessions.")}</p>
+          <p role="status" className="text-text-muted">{t("playground:characterRail.sessionsOffline", "Connect to your server to view character sessions.")}</p>
         ) : !owner?.isCurrent() ? (
-          <div role="status" className="space-y-2 text-xs text-text-muted">
+          <div role="status" className="space-y-2 text-text-muted">
             <p>{verified.verificationState === "pending"
               ? t("playground:characterRail.sessionsVerifying", "Verifying your server account...")
               : t("playground:characterRail.sessionsAccountError", "Your server account could not be verified.")}</p>
             {verified.verificationState === "error" ? <Button variant="outline" onClick={verified.retryVerification}>{t("playground:characterRail.retryVerification", "Retry account verification")}</Button> : null}
           </div>
         ) : history.isLoading || (history.sidebarRefreshState === "idle" && trackedSessions.length === 0) ? (
-          <p role="status" className="text-xs text-text-muted">{t("playground:characterRail.sessionsLoading", "Loading character sessions...")}</p>
+          <p role="status" className="text-text-muted">{t("playground:characterRail.sessionsLoading", "Loading character sessions...")}</p>
         ) : historyFailed || history.isShowingStaleData ? (
           <div className="space-y-2">
-            <p role={trackedSessions.length ? "status" : "alert"} className="text-xs text-text-muted">
+            <p role={trackedSessions.length ? "status" : "alert"} className="text-text-muted">
               {trackedSessions.length
                 ? t("playground:characterRail.sessionsStale", "Showing character sessions from the last successful refresh.")
                 : t("playground:characterRail.sessionsLoadFailed", "Character sessions could not be loaded.")}
@@ -359,7 +357,7 @@ export const CharacterControlsSheet = ({
             <Button variant="outline" disabled={history.isFetching} onClick={() => void history.refetch()}>{t("playground:characterRail.retrySessions", "Retry character sessions")}</Button>
           </div>
         ) : null}
-        {isConnected && owner?.isCurrent() && unverifiedSessions ? <div role="alert" className="space-y-2 text-xs text-text-muted">
+        {isConnected && owner?.isCurrent() && unverifiedSessions ? <div role="alert" className="space-y-2 text-text-muted">
           <p>{t("playground:characterRail.sessionsUnverified", "Some sessions on this page could not be verified for character chat. Retry to refresh.")}</p>
           <Button variant="outline" disabled={history.isFetching} onClick={() => void history.refetch()}>{t("playground:characterRail.retrySessions", "Retry character sessions")}</Button>
         </div> : null}
@@ -382,13 +380,13 @@ export const CharacterControlsSheet = ({
                     ? t("playground:characterRail.currentSessionReferenceAction", "Current {{title}}, session {{id}}", { title, id: item.id })
                     : t("playground:characterRail.currentSessionAction", "Current {{title}}", { title })
                   : duplicate ? t("playground:characterRail.resumeSessionAction", "Resume {{title}}, session {{id}}", { title, id: item.id }) : title}
-                className="flex items-start justify-between rounded-md border border-border bg-surface px-3 py-2 text-left hover:bg-surface2">
+                className="flex items-start justify-between gap-2 rounded-md border border-border bg-surface px-3 py-2 text-left hover:bg-surface2">
                 <span className="min-w-0">
-                  <span className="block truncate text-sm text-text">
+                  <span className="block truncate text-body text-text">
                     {title}
                   </span>
-                  {duplicate ? <span className="block break-all text-[11px] text-text-muted">{t("playground:characterRail.sessionReference", "Session {{id}}", { id: item.id })}</span> : null}
-                  <span className="mt-1 block text-[11px] text-text-muted">
+                  {duplicate ? <span className="block break-all text-text-muted">{t("playground:characterRail.sessionReference", "Session {{id}}", { id: item.id })}</span> : null}
+                  <span className="mt-1 block text-text-muted">
                     {characterName || (item.assistant_kind === "persona"
                       ? t("playground:characterRail.personaSession", "Persona")
                       : t(
@@ -396,23 +394,23 @@ export const CharacterControlsSheet = ({
                           "Character"
                         ))}
                   </span>
-                  {updatedAt ? <time dateTime={updatedAt} title={updatedAt} className="block text-[11px] text-text-muted">{formatRelativeTime(updatedAt, t, { compact: true })}</time> : null}
+                  {updatedAt ? <time dateTime={updatedAt} title={updatedAt} className="block text-text-muted">{formatRelativeTime(updatedAt, t, { compact: true })}</time> : null}
                 </span>
-                {current ? <span className="text-xs text-text-muted">{t("playground:characterRail.currentSession", "Current")}</span> : null}
+                {current ? <span className="text-text-muted">{t("playground:characterRail.currentSession", "Current")}</span> : null}
               </button>
             )})}
           </div>
         ) : isConnected && owner?.isCurrent() && !history.isLoading && !historyFailed && history.sidebarRefreshState === "ready" && history.data.length === 0 ? (
-          <p className="text-xs text-text-muted">
+          <p className="text-text-muted">
             {historyPage > 1 ? t("playground:characterRail.pageEmpty", "No sessions on this page. Return to the previous page.") : t(
               "playground:characterRail.noCharacterSessions",
               "No character sessions yet."
             )}
           </p>
         ) : null}
-        {isConnected && owner?.isCurrent() && (historyPage > 1 || hasNextHistoryPage) ? <nav aria-label={t("playground:characterRail.pagesLabel", "Character sessions pages")} className="flex items-center gap-2">
+        {isConnected && owner?.isCurrent() && (historyPage > 1 || hasNextHistoryPage) ? <nav aria-label={t("playground:characterRail.pagesLabel", "Character sessions pages")} className="flex flex-wrap items-center gap-2">
           <Button variant="outline" disabled={historyPage === 1} aria-label={t("playground:characterRail.previousPage", "Previous sessions page")} onClick={() => setHistoryPage(historyPage - 1)}>{t("common:previous", "Previous")}</Button>
-          <span role="status" className="text-xs text-text-muted">{t("playground:characterRail.pageLabel", "Page")} {historyPage}</span>
+          <span role="status" className="text-text-muted">{t("playground:characterRail.pageLabel", "Page")} {historyPage}</span>
           <Button variant="outline" disabled={history.isFetching || historyFailed || !hasNextHistoryPage} aria-label={t("playground:characterRail.nextPage", "Next sessions page")} onClick={() => setHistoryPage(historyPage + 1)}>{t("common:next", "Next")}</Button>
         </nav> : null}
       </section>

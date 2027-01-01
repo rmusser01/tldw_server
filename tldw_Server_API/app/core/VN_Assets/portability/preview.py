@@ -29,6 +29,7 @@ from tldw_Server_API.app.core.VN_Assets.portability.fingerprints import (
     sha256_file,
     sha256_stream,
 )
+from tldw_Server_API.app.core.VN_Assets.portability.relationships import ordered_slots, validate_item_parents
 
 
 class VNPackImportPreviewer:
@@ -76,6 +77,8 @@ class VNPackImportPreviewer:
             )
 
             self._progress(progress, "validating_assets", {"item_count": len(items)})
+            ordered_slots(slots)
+            validate_item_parents(slots, items, source_pack_id=pack.get("source_pack_id"))
             asset_summary = _validate_items_and_assets(archive, members, slots=slots, items=items)
 
         bundle_summary = _bundle_summary(

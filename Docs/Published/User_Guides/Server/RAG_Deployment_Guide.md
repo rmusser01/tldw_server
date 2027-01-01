@@ -113,7 +113,7 @@ pip install --upgrade pip
 pip install -e .
 
 # Install production server
-pip install gunicorn uvicorn[standard]
+pip install uvicorn[standard]
 ```
 
 #### 2.4 Install optional ML dependencies
@@ -230,21 +230,17 @@ Description=tldw RAG Service
 After=network.target
 
 [Service]
-Type=notify
+Type=exec
 User=tldw
 Group=tldw
 WorkingDirectory=/opt/tldw
 Environment="PATH=/opt/tldw/venv/bin"
 EnvironmentFile=/etc/tldw/environment
-ExecStart=/opt/tldw/venv/bin/gunicorn \
-    -w 4 \
-    -k uvicorn.workers.UvicornWorker \
-    --bind 127.0.0.1:8000 \
-    --timeout 120 \
-    --graceful-timeout 30 \
-    --access-logfile /var/log/tldw/access.log \
-    --error-logfile /var/log/tldw/error.log \
-    tldw_Server_API.app.main:app
+ExecStart=/opt/tldw/venv/bin/uvicorn tldw_Server_API.app.main:app \
+    --host 127.0.0.1 --port 8000 --workers 4 \
+    --timeout-graceful-shutdown 30
+ExecReload=/bin/kill -HUP $MAINPID
+TimeoutStopSec=120
 Restart=always
 RestartSec=10
 
@@ -452,7 +448,7 @@ RUN apt-get update && apt-get install -y \
 # Install from pyproject (editable)
 COPY pyproject.toml .
 RUN pip install --no-cache-dir -e . && \
-    pip install --no-cache-dir gunicorn uvicorn[standard]
+    pip install --no-cache-dir uvicorn[standard]
 
 # Copy application
 COPY tldw_Server_API/ ./tldw_Server_API/
@@ -467,8 +463,9 @@ ENV LOG_PATH=/data/logs
 
 EXPOSE 8000
 
-CMD ["gunicorn", "-w", "4", "-k", "uvicorn.workers.UvicornWorker", \
-     "--bind", "0.0.0.0:8000", "tldw_Server_API.app.main:app"]
+# Docker kills the container 10 seconds after a stop: use `docker stop --time 120` or `stop_grace_period: 120s`.
+CMD ["uvicorn", "tldw_Server_API.app.main:app", "--host", "0.0.0.0", "--port", "8000", \
+     "--workers", "4", "--timeout-graceful-shutdown", "30"]
 ```
 
 ### Docker Compose
@@ -483,6 +480,7 @@ services:
     build: .
     ports:
       - "8000:8000"
+    stop_grace_period: 120s
     volumes:
       - ./data:/data
       - ./config:/etc/tldw

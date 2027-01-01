@@ -12,10 +12,12 @@ Provides:
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import os
 import secrets
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlencode
@@ -23,6 +25,12 @@ from urllib.parse import urlencode
 from defusedxml import ElementTree as ET
 from defusedxml.common import DefusedXmlException
 from loguru import logger
+
+from tldw_Server_API.app.core.AuthNZ import blocked_owners
+from tldw_Server_API.app.core.config_sections.auth import resolve_auth_mode, single_user_fixed_id_env
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
+from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase, WebSubRow
+from tldw_Server_API.app.core.exceptions import EgressPolicyError, NetworkError
 
 _WEBSUB_NONCRITICAL_EXCEPTIONS = (
     OSError,
@@ -35,7 +43,10 @@ _WEBSUB_NONCRITICAL_EXCEPTIONS = (
     TimeoutError,
     ET.ParseError,
     DefusedXmlException,
+    EgressPolicyError,
+    NetworkError,
 )
+_WEBSUB_STORAGE_ERRORS = (DatabaseError, sqlite3.Error, *_WEBSUB_NONCRITICAL_EXCEPTIONS)
 
 
 # ---------------------------------------------------------------------------
@@ -114,8 +125,8 @@ async def send_subscribe_request(
         status = getattr(resp, "status_code", None) or getattr(resp, "status", 500)
         return {"status": int(status), "ok": 200 <= int(status) < 300}
     except _WEBSUB_NONCRITICAL_EXCEPTIONS as exc:
-        logger.warning(f"WebSub subscribe request to {hub_url} failed: {exc}")
-        return {"status": 500, "ok": False, "error": str(exc)}
+        logger.bind(error_type=type(exc).__name__).warning("WebSub subscribe request failed")
+        return {"status": 500, "ok": False}
 
 
 async def send_unsubscribe_request(
@@ -150,8 +161,8 @@ async def send_unsubscribe_request(
         status = getattr(resp, "status_code", None) or getattr(resp, "status", 500)
         return {"status": int(status), "ok": 200 <= int(status) < 300}
     except _WEBSUB_NONCRITICAL_EXCEPTIONS as exc:
-        logger.warning(f"WebSub unsubscribe request to {hub_url} failed: {exc}")
-        return {"status": 500, "ok": False, "error": str(exc)}
+        logger.bind(error_type=type(exc).__name__).warning("WebSub unsubscribe request failed")
+        return {"status": 500, "ok": False}
 
 
 # ---------------------------------------------------------------------------
@@ -267,73 +278,97 @@ def parse_push_items(xml_bytes: bytes) -> list[dict[str, Any]]:
 
 _RENEWAL_BEFORE_SECONDS = int(os.getenv("WEBSUB_RENEWAL_BEFORE_SECONDS", "3600") or "3600")
 _RENEWAL_CHECK_INTERVAL = int(os.getenv("WEBSUB_RENEWAL_CHECK_INTERVAL", "1800") or "1800")
+_RETRY_SECONDS = 300
+
+
+def retry_cutoff() -> str:
+    """A hub has five minutes to confirm before another attempt can be reserved."""
+    return (datetime.now(timezone.utc) - timedelta(seconds=_RETRY_SECONDS)).isoformat()
 
 
 def _iter_user_ids_with_websub() -> list[int]:
-    """Return user IDs that may have WebSub subscriptions.
-
-    Scans the ``user_databases/`` directory for numeric subdirectories whose
-    SQLite DB contains the ``feed_websub_subscriptions`` table.  Falls back to
-    ``[1]`` when the directory cannot be listed (e.g. single-user mode).
-    """
-    from pathlib import Path
-
+    """Find existing owners, retaining the single-user fallback for an unavailable directory."""
     try:
-        from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+        return WatchlistsDatabase.websub_owners()
+    except OSError as exc:
+        from tldw_Server_API.app.core.config import load_comprehensive_config
 
-        base = DatabasePaths.get_base_directory()
-        ids: list[int] = []
-        for child in base.iterdir():
-            if child.is_dir() and child.name.isdigit():
-                ids.append(int(child.name))
-        if ids:
-            return sorted(ids)
+        logger.bind(error_type=type(exc).__name__).debug("WebSub owner directory unavailable")
+        if resolve_auth_mode(load_comprehensive_config()).value == "single_user":
+            return [int(single_user_fixed_id_env() or "1")]
+        return []
+
+
+def existing_websub_operation(user_id: int | str, operation, *args):
+    """Run one storage operation, releasing the local handle before any outbound request."""
+    with WatchlistsDatabase.existing_websub_owner(user_id) as db:
+        return operation(db, *args) if db is not None else None
+
+
+async def send_attempt(sub: WebSubRow, mode: str, *, log=logger) -> bool:
+    """Send the reserved request. Only the verification callback confirms a subscription."""
+    try:
+        args = {
+            "hub_url": sub.hub_url, "callback_url": build_callback_url(sub.callback_token, user_id=sub.user_id),
+            "topic_url": sub.topic_url, "secret": sub.secret,
+        }
+        result = (
+            await send_subscribe_request(**args, lease_seconds=sub.lease_seconds or _DEFAULT_LEASE_SECONDS)
+            if mode == "subscribe" else await send_unsubscribe_request(**args)
+        )
     except _WEBSUB_NONCRITICAL_EXCEPTIONS:
-        pass
-    # Fallback: single-user
-    return [int(os.getenv("SINGLE_USER_FIXED_ID", "1") or "1")]
+        log.warning(f"WebSub: {mode} request failed")
+        return False
+    if not result.get("ok"):
+        log.warning(f"WebSub: hub returned non-2xx for {mode}")
+        return False
+    return True
 
 
 async def renew_expiring_subscriptions(renew_before_seconds: int | None = None) -> int:
     """Find subscriptions expiring soon and re-subscribe to their hubs.
 
     Iterates over all user databases so multi-user subscriptions are renewed.
-    Returns the number of subscriptions renewed.
+    Returns the number of accepted outbound subscribe requests.
     """
     before_sec = renew_before_seconds if renew_before_seconds is not None else _RENEWAL_BEFORE_SECONDS
     cutoff = (datetime.now(timezone.utc) + timedelta(seconds=before_sec)).isoformat()
     renewed = 0
 
     try:
-        from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
-
-        for user_id in _iter_user_ids_with_websub():
+        # A locked or deactivated owner's subscriptions are not renewed (TASK-15852). They stay as they are, so the
+        # first pass after the unlock renews them, also once they have expired: the query has no lower bound.
+        blocked = await asyncio.to_thread(blocked_owners.blocked_owner_ids)
+        retry_before = retry_cutoff()
+        for user_id in await asyncio.to_thread(_iter_user_ids_with_websub):
+            if blocked_owners.is_blocked(blocked, user_id):
+                logger.debug("WebSub: renewal skipped for user {}: {}", user_id, blocked_owners.OWNER_BLOCKED_REASON)
+                continue
             try:
-                db = WatchlistsDatabase.for_user(user_id)
-                expiring = db.list_expiring_websub_subscriptions(cutoff)
-
-                for sub in expiring:
+                expiring = await asyncio.to_thread(
+                    existing_websub_operation, user_id, WatchlistsDatabase.list_expiring_websub_subscriptions, cutoff, retry_before,
+                )
+                for sub in expiring or []:
                     try:
-                        callback_url = build_callback_url(sub.callback_token, user_id=sub.user_id)
-                        result = await send_subscribe_request(
-                            hub_url=sub.hub_url,
-                            callback_url=callback_url,
-                            topic_url=sub.topic_url,
-                            secret=sub.secret,
-                            lease_seconds=sub.lease_seconds or _DEFAULT_LEASE_SECONDS,
+                        mode = "unsubscribe" if sub.state in ("unsubscribing", "unsubscribe_failed") else "subscribe"
+                        awaiting = "unsubscribing" if mode == "unsubscribe" else "pending"
+                        claimed = await asyncio.to_thread(
+                            existing_websub_operation, user_id, WatchlistsDatabase.transition_websub_subscription, sub, awaiting,
                         )
-                        if result.get("ok"):
-                            db.update_websub_subscription(sub.id, {"state": "pending"})
-                            renewed += 1
-                            logger.debug(f"WebSub: renewed subscription {sub.id} for {sub.topic_url}")
+                        if claimed is None:
+                            continue
+                        if await send_attempt(claimed, mode):
+                            renewed += int(mode == "subscribe")
                         else:
-                            logger.warning(f"WebSub: renewal failed for sub {sub.id}: {result}")
-                    except _WEBSUB_NONCRITICAL_EXCEPTIONS as exc:
-                        logger.warning(f"WebSub: renewal error for sub {sub.id}: {exc}")
-            except _WEBSUB_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug(f"WebSub: error scanning user {user_id}: {exc}")
-    except _WEBSUB_NONCRITICAL_EXCEPTIONS as exc:
-        logger.debug(f"WebSub: renew_expiring_subscriptions error: {exc}")
+                            await asyncio.to_thread(
+                                existing_websub_operation, user_id, WatchlistsDatabase.transition_websub_subscription, claimed, f"{mode}_failed",
+                            )
+                    except _WEBSUB_STORAGE_ERRORS as exc:
+                        logger.bind(error_type=type(exc).__name__).warning("WebSub attempt could not be reconciled")
+            except _WEBSUB_STORAGE_ERRORS as exc:
+                logger.bind(error_type=type(exc).__name__).warning("WebSub owner scan failed")
+    except _WEBSUB_STORAGE_ERRORS as exc:
+        logger.bind(error_type=type(exc).__name__).warning("WebSub subscription discovery failed")
 
     return renewed
 
@@ -343,8 +378,6 @@ async def websub_renewal_loop() -> None:
 
     Designed to be launched via ``asyncio.create_task()`` and cancelled on shutdown.
     """
-    import asyncio
-
     interval = _RENEWAL_CHECK_INTERVAL
     logger.info(f"WebSub renewal loop started (interval={interval}s, renew_before={_RENEWAL_BEFORE_SECONDS}s)")
     while True:
@@ -357,4 +390,4 @@ async def websub_renewal_loop() -> None:
             logger.info("WebSub renewal loop cancelled")
             break
         except _WEBSUB_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug(f"WebSub renewal loop error: {exc}")
+            logger.bind(error_type=type(exc).__name__).warning("WebSub renewal loop failed")

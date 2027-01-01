@@ -1,8 +1,12 @@
 """Background roots get a user, and an executor hand-off keeps it (LLM usage accounting spec §1)."""
 
 import asyncio
+import threading
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 import pytest
+from fastapi import APIRouter, FastAPI
 
 from tldw_Server_API.app.core.Usage import llm_roots
 from tldw_Server_API.app.core.Usage.llm_call_context import (
@@ -14,8 +18,11 @@ from tldw_Server_API.app.core.Usage.llm_call_context import (
 from tldw_Server_API.app.core.Usage.llm_roots import (
     LLMStateThreadPoolExecutor,
     ensure_llm_state_executor,
+    fresh_threads_for_shutdown,
     llm_call_root,
+    set_aside_llm_state_executor,
 )
+from tldw_Server_API.app.core.Utils import executor_registry
 
 pytestmark = pytest.mark.unit
 
@@ -112,6 +119,43 @@ def test_on_uvloop_the_executor_is_installed_once_and_carries_the_user(monkeypat
     assert len(created) == 1
 
 
+async def test_shutdown_steps_get_a_thread_while_every_worker_waits_for_a_provider(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Saving audit events needs a thread, and the calls that hold them all still finish and are waited for."""
+    monkeypatch.setattr(executor_registry, "_executors", {})
+    loop = asyncio.get_running_loop()
+    busy = LLMStateThreadPoolExecutor(max_workers=1)
+    loop.set_default_executor(busy)
+    monkeypatch.setitem(llm_roots._INSTALLED, loop, busy)
+    started, reply = threading.Event(), threading.Event()
+
+    def _provider_call() -> str:
+        started.set()
+        assert reply.wait(30)
+        return "answered"
+
+    call = asyncio.create_task(asyncio.to_thread(_provider_call))
+    try:
+        while not started.is_set():
+            await asyncio.sleep(0.01)
+        # Some queued calls are writes that somebody was promised.
+        queued = asyncio.create_task(asyncio.to_thread(lambda: "written"))
+        await asyncio.sleep(0)
+        set_aside_llm_state_executor()
+        with llm_call_context(user_id=4):
+            assert await asyncio.wait_for(asyncio.to_thread(_probe), 10) == (4, "llm_call")
+        waiting = asyncio.create_task(executor_registry.shutdown_all_registered_executors())
+        await asyncio.sleep(0.1)
+        assert not waiting.done()
+        reply.set()
+        await asyncio.wait_for(waiting, 10)
+        assert await call == "answered"
+        assert await queued == "written"
+    finally:
+        reply.set()
+
+
 def test_with_no_running_loop_nothing_is_installed() -> None:
     """Outside an event loop there is nothing to install on, and nothing raises."""
     assert ensure_llm_state_executor() is False
@@ -122,3 +166,33 @@ async def test_a_root_installs_the_executor_on_its_own_loop() -> None:
     loop = asyncio.get_running_loop()
     with llm_call_root(8):
         assert await loop.run_in_executor(None, _probe) == (8, "llm_call")
+
+
+async def test_a_router_added_before_it_stops_on_fresh_threads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Routers stop before the app's own shutdown steps, and some of them need a thread too."""
+    monkeypatch.setattr(executor_registry, "_executors", {})
+    loop = asyncio.get_running_loop()
+    busy = LLMStateThreadPoolExecutor(max_workers=1)
+    loop.set_default_executor(busy)
+    monkeypatch.setitem(llm_roots._INSTALLED, loop, busy)
+    reply = threading.Event()
+    stopped = []
+
+    @asynccontextmanager
+    async def _router_lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        yield
+        await asyncio.wait_for(asyncio.to_thread(stopped.append, "router"), 10)
+
+    app = FastAPI()
+    app.include_router(APIRouter(lifespan=_router_lifespan))
+    app.include_router(APIRouter(lifespan=fresh_threads_for_shutdown))
+    try:
+        async with app.router.lifespan_context(app):
+            call = asyncio.create_task(asyncio.to_thread(reply.wait, 30))
+            await asyncio.sleep(0)
+        assert stopped == ["router"]
+        assert not call.done()
+    finally:
+        reply.set()
+        await executor_registry.shutdown_all_registered_executors()
+    assert await call

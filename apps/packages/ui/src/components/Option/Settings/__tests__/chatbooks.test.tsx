@@ -84,6 +84,18 @@ describe("ChatbooksSettings", () => {
     ).not.toBeInTheDocument()
   })
 
+  it("renders the shared availability notice and disables export when Chatbooks are unavailable", () => {
+    mocks.capabilities.hasChatbooks = false
+    renderSettings()
+
+    const notice = screen.getByRole("status")
+    expect(notice).toHaveAttribute("data-ds-component", "Alert")
+    expect(notice).toHaveTextContent("Chatbooks are not available on this server.")
+    expect(
+      screen.getByRole("button", { name: /export selected conversations/i })
+    ).toBeDisabled()
+  })
+
   it("keeps the settings export shortcut explicitly conversation-only", async () => {
     renderSettings()
 

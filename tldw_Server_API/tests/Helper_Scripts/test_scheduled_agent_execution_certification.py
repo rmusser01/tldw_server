@@ -151,15 +151,20 @@ def _base_cli_args(runtime: str = "docker") -> list[str]:
     ]
 
 
+@pytest.mark.parametrize(
+    ("runtime", "outcome"), [("docker", "unsupported"), ("lima", "unsupported"), ("firecracker", "draft_only")]
+)
 def test_manifest_has_exact_sanitized_schema_and_all_seven_domains(
     tmp_path: Path,
+    runtime: str,
+    outcome: str,
 ) -> None:
     """A missing or extra public field must not silently change the evidence API."""
 
     module = _load_module()
 
     manifest = module.build_evidence_manifest(
-        _inputs(module),
+        _inputs(module, runtime=runtime),
         now=NOW,
         temporary_directory=tmp_path,
         sentinels=_sentinels(module),
@@ -169,7 +174,11 @@ def test_manifest_has_exact_sanitized_schema_and_all_seven_domains(
     assert manifest["schema_version"] == (
         "scheduled-agent-execution-certification.v1"
     )
-    assert manifest["outcome"] == "draft_only"
+    assert manifest["outcome"] == outcome
+    if runtime == "docker":
+        assert "runtime_not_untrusted_eligible" in manifest["reason_codes"]
+    if runtime == "lima":
+        assert "runtime_strict_deny_all_unavailable" in manifest["reason_codes"]
     assert [item["requirement_id"] for item in manifest["requirements"]] == list(
         REQUIREMENT_IDS
     )
@@ -386,9 +395,9 @@ def test_markdown_runtime_appendix_is_derived_and_pair_validated(
     )
     markdown = module.render_manifest_markdown(manifest)
     expected = {
-        "docker": "draft_only",
+        "docker": "unsupported",
         "firecracker": "draft_only",
-        "lima": "draft_only",
+        "lima": "unsupported",
         "vz_linux": "draft_only",
         "vz_macos": "unsupported",
         "seatbelt": "unsupported",
@@ -404,7 +413,7 @@ def test_markdown_runtime_appendix_is_derived_and_pair_validated(
     json_path.write_text(module.render_manifest_json(manifest), encoding="utf-8")
     markdown_path.write_text(
         markdown.replace(
-            "| `docker` | `draft_only` |",
+            "| `docker` | `unsupported` |",
             "| `docker` | `certified` |",
             1,
         ),
@@ -524,19 +533,28 @@ def test_hostile_probe_remains_blocked_without_server_verifier(tmp_path: Path) -
     )
 
 
-def test_cli_emits_draft_json_for_eligible_runtime(
+@pytest.mark.parametrize(
+    ("runtime", "outcome"), [("docker", "unsupported"), ("lima", "unsupported"), ("firecracker", "draft_only")]
+)
+def test_cli_emits_json_for_runtime_eligibility(
     capsys: pytest.CaptureFixture[str],
+    runtime: str,
+    outcome: str,
 ) -> None:
-    """The default CLI path must produce machine-readable draft evidence."""
+    """The CLI must distinguish isolation and network denials from a draft VM."""
 
     module = _load_module()
 
-    result = module.main([*_base_cli_args(), "--format", "json"])
+    result = module.main([*_base_cli_args(runtime), "--format", "json"])
     captured = capsys.readouterr()
     payload = json.loads(captured.out)
 
     assert result == 0
-    assert payload["outcome"] == "draft_only"
+    assert payload["outcome"] == outcome
+    if runtime == "docker":
+        assert "runtime_not_untrusted_eligible" in payload["reason_codes"]
+    if runtime == "lima":
+        assert "runtime_strict_deny_all_unavailable" in payload["reason_codes"]
     assert captured.err == ""
 
 

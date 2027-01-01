@@ -28,7 +28,9 @@ const baseOperationalKpis: DashboardOperationalKpis = {
   activeJobs: 5,
   activeJobsTrend: { direction: 'up', delta: 1, percentChange: 25 },
   queuedJobs: 13,
-  failedJobs: 3,
+  scheduledJobs: 3,
+  quarantinedJobs: 4,
+  failedJobs: null,
   queueDepth: 16,
   queueDepthTrend: { direction: 'down', delta: -4, percentChange: -20 },
 };
@@ -79,8 +81,10 @@ describe('StatsGrid', () => {
     expect(screen.getByText('Error Rate')).toBeInTheDocument();
     expect(screen.getByText('Daily LLM Cost')).toBeInTheDocument();
     expect(screen.getByText('Jobs & Queue')).toBeInTheDocument();
-    expect(screen.getByText('5 / 13 / 3')).toBeInTheDocument();
-    expect(screen.getByText('active / queued / failed')).toBeInTheDocument();
+    expect(screen.getByText('Queue depth 16')).toBeInTheDocument();
+    const buckets = 'Ready 13, scheduled 3, processing 5, quarantined 4, failed unavailable';
+    expect(screen.getByText(buckets)).toBeInTheDocument();
+    expect(screen.getByText(/Dashboard metrics updated/).textContent).toContain(buckets);
     expect(screen.getByText('Active Sessions')).toBeInTheDocument();
     expect(screen.getByText('Token Consumption')).toBeInTheDocument();
     expect(screen.getByText('MCP Tool Invocations')).toBeInTheDocument();

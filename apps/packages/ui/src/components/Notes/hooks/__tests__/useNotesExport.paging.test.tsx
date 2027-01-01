@@ -113,6 +113,60 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("useNotesExport paging (NL-02)", () => {
+  it.each([
+    ["Markdown", "exportAll"],
+    ["CSV", "exportAllCSV"],
+    ["JSON", "exportAllJSON"],
+  ] as const)("reports a failed first request when exporting %s", async (_, action) => {
+    vi.mocked(bgRequest).mockRejectedValueOnce(
+      Object.assign(new Error("Unauthorized (GET /api/v1/notes/)"), { status: 401 }),
+    );
+    const options = deps({ t: (key, opts) => opts?.defaultValue ?? key });
+    const { result } = renderHook(() => useNotesExport(options));
+
+    await act(async () => {
+      await result.current[action]();
+    });
+
+    expect(options.message.error).toHaveBeenCalledWith(
+      "Could not export notes. Sign in again or check your API key in Settings.",
+    );
+    expect(options.message.info).not.toHaveBeenCalled();
+    expect(exportedBlobs).toHaveLength(0);
+    expect(result.current.exportProgress).toBeNull();
+  });
+
+  it("reports an empty library when the first request succeeds without notes", async () => {
+    installServer([]);
+    const options = deps();
+    const { result } = renderHook(() => useNotesExport(options));
+
+    await act(async () => {
+      await result.current.exportAllJSON();
+    });
+
+    expect(options.message.info).toHaveBeenCalledWith("No notes to export");
+    expect(options.message.error).not.toHaveBeenCalled();
+  });
+
+  it("downloads the collected notes when a later request fails", async () => {
+    vi.mocked(bgRequest)
+      .mockImplementationOnce(async ({ path }) => serveNotesList(String(path), makeNotes(250)))
+      .mockRejectedValueOnce(new Error("Failed to fetch"));
+    const options = deps({ total: 250 });
+    const { result } = renderHook(() => useNotesExport(options));
+
+    await act(async () => {
+      await result.current.exportAllJSON();
+    });
+
+    expect(await exportedJson()).toHaveLength(100);
+    expect(options.message.warning).toHaveBeenCalledWith(
+      "Export completed with partial data. 1 batch failed.",
+    );
+    expect(options.message.error).not.toHaveBeenCalled();
+  });
+
   it("exports 500 notes as 500 unique notes in ceil(500/limit) limit/offset requests", async () => {
     installServer(makeNotes(500));
     const options = deps({ total: 500 });
@@ -230,8 +284,8 @@ describe("useNotesExport paging (NL-02)", () => {
 
   it("stops a filtered export at the reported total", async () => {
     const matches = makeNotes(200);
-    const fetchFilteredNotesRaw = vi.fn(
-      async (_q: string, _toks: string[], page: number, pageSize: number) => ({
+    const fetchFilteredNotesRaw = vi.fn<UseNotesExportDeps["fetchFilteredNotesRaw"]>(
+      async (_q, _toks, page, pageSize) => ({
         items: matches.slice((page - 1) * pageSize, page * pageSize),
         total: matches.length,
       }),
@@ -250,6 +304,10 @@ describe("useNotesExport paging (NL-02)", () => {
     });
 
     expect(fetchFilteredNotesRaw).toHaveBeenCalledTimes(2);
+    // An export reads notes, not match excerpts.
+    for (const call of fetchFilteredNotesRaw.mock.calls) {
+      expect(call[5]).toEqual({ includeSnippets: false });
+    }
     const exported = await exportedJson();
     expect(exported).toHaveLength(200);
     expect(new Set(exported.map((note) => note.id)).size).toBe(200);

@@ -22,6 +22,7 @@ vi.mock("@/services/watchlists", () => ({
 
 import {
   buildOverviewHealthModel,
+  classifyOutputsAttention,
   classifySourceHealth,
   fetchWatchlistsOverviewData,
   getEarliestNextRunAt,
@@ -32,6 +33,27 @@ describe("watchlists overview service", () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.getLatestWatchlistBriefing.mockResolvedValue(null)
+  })
+
+  it.each([
+    ["paused:404", false, "degraded"],
+    ["error:404", false, "inactive"],
+    ["partial:extraction", true, "degraded"],
+    ["not_modified", true, "healthy"],
+    ["not_modified_backoff:3600", true, "healthy"]
+  ])("classifies %s (active %s) as %s", (status, active, bucket) => {
+    expect(
+      classifySourceHealth({
+        id: 9,
+        name: "Feed",
+        url: "https://feed.example",
+        source_type: "rss",
+        active,
+        tags: [],
+        status,
+        created_at: "2026-02-18T00:00:00Z"
+      })
+    ).toBe(bucket)
   })
 
   it("classifies source health from active flag and status", () => {
@@ -305,54 +327,54 @@ describe("watchlists overview service", () => {
       watchlist_id: 42,
       page: 1,
       size: 200
-    })
+    }, undefined)
     expect(mocks.fetchWatchlistJobs).toHaveBeenCalledWith({
       watchlist_id: 42,
       page: 1,
       size: 200
-    })
+    }, undefined)
     expect(mocks.fetchScrapedItems).toHaveBeenCalledWith({
       watchlist_id: 42,
       reviewed: false,
       page: 1,
       size: 1
-    })
+    }, undefined)
     expect(mocks.fetchWatchlistContentAlerts).toHaveBeenCalledWith(42, {
       status: "unread",
       page: 1,
       size: 1
-    })
+    }, undefined)
     expect(mocks.fetchWatchlistRuns).toHaveBeenNthCalledWith(1, {
       watchlist_id: 42,
       q: "running",
       page: 1,
       size: 1
-    })
+    }, undefined)
     expect(mocks.fetchWatchlistRuns).toHaveBeenNthCalledWith(2, {
       watchlist_id: 42,
       q: "pending",
       page: 1,
       size: 1
-    })
+    }, undefined)
     expect(mocks.fetchWatchlistRuns).toHaveBeenNthCalledWith(3, {
       watchlist_id: 42,
       q: "failed",
       page: 1,
       size: 5
-    })
+    }, undefined)
     expect(mocks.fetchWatchlistRuns).toHaveBeenNthCalledWith(4, {
       watchlist_id: 42,
       page: 1,
       size: 10
-    })
+    }, undefined)
     expect(mocks.fetchWatchlistOutputs).toHaveBeenCalledWith({
       watchlist_id: 42,
       page: 1,
       size: 100
-    })
+    }, undefined)
     expect(mocks.getLatestWatchlistBriefing).toHaveBeenCalledWith({
       watchlist_id: 42
-    })
+    }, undefined)
   })
 
   it("includes the latest briefing projection and surfaces request errors", async () => {
@@ -639,5 +661,164 @@ describe("watchlists overview service", () => {
       runs: 0,
       outputs: 0
     })
+  })
+
+  it("classifies active sources with consec_errors > 0 or future defer_until as degraded", () => {
+    const nowMs = Date.parse("2026-12-05T12:00:00Z")
+    expect(
+      classifySourceHealth(
+        {
+          id: 20,
+          name: "Flaky Feed",
+          url: "https://flaky.example/rss",
+          source_type: "rss",
+          active: true,
+          tags: [],
+          status: "ok",
+          consec_errors: 2,
+          created_at: "2026-12-01T00:00:00Z"
+        },
+        nowMs
+      )
+    ).toBe("degraded")
+
+    expect(
+      classifySourceHealth(
+        {
+          id: 21,
+          name: "Deferred Feed",
+          url: "https://deferred.example/rss",
+          source_type: "rss",
+          active: true,
+          tags: [],
+          status: null,
+          defer_until: "2026-12-05T13:00:00Z",
+          created_at: "2026-12-01T00:00:00Z"
+        },
+        nowMs
+      )
+    ).toBe("degraded")
+
+    expect(
+      classifySourceHealth(
+        {
+          id: 22,
+          name: "Recovered Feed",
+          url: "https://recovered.example/rss",
+          source_type: "rss",
+          active: true,
+          tags: [],
+          status: "ok",
+          consec_errors: 0,
+          defer_until: "2026-12-05T11:00:00Z",
+          created_at: "2026-12-01T00:00:00Z"
+        },
+        nowMs
+      )
+    ).toBe("healthy")
+  })
+
+  it("does not falsely flag healthy outputs whose prose mentions deliver/warning/error", () => {
+    const result = classifyOutputsAttention([
+      {
+        id: 1,
+        expired: false,
+        metadata: {
+          title: "Drone delivery warning: error rates fell 40%",
+          summary: "Vendors delivered failed-test analysis on schedule",
+          delivery_status: "delivered",
+          deliveries: { email: { status: "delivered" } }
+        }
+      },
+      {
+        id: 2,
+        expired: false,
+        metadata: {
+          delivery_status: "partially_delivered"
+        }
+      }
+    ])
+
+    expect(result).toEqual({
+      expired: 0,
+      deliveryIssues: 1,
+      audioIssues: 0,
+      attention: 1
+    })
+  })
+
+  it("tracks partial runs, paused sources, and marks healthy runs when recent runs succeeded", async () => {
+    mocks.fetchWatchlistSources.mockResolvedValueOnce({
+      items: [
+        {
+          id: 1,
+          name: "Auto-Paused Feed",
+          url: "https://paused.example/rss",
+          source_type: "rss",
+          active: false,
+          tags: [],
+          status: "paused:404",
+          created_at: "2026-12-01T00:00:00Z"
+        }
+      ],
+      total: 1,
+      has_more: false
+    })
+    mocks.fetchWatchlistJobs.mockResolvedValueOnce({
+      items: [
+        {
+          id: 10,
+          name: "Morning Monitor",
+          scope: {},
+          active: true,
+          created_at: "2026-12-01T00:00:00Z",
+          next_run_at: "2026-12-06T08:00:00Z"
+        }
+      ],
+      total: 1,
+      has_more: false
+    })
+    mocks.fetchScrapedItems.mockResolvedValueOnce({ items: [], total: 0 })
+    mocks.fetchWatchlistContentAlerts.mockResolvedValueOnce({ items: [], total: 0 })
+    mocks.fetchWatchlistRuns
+      .mockResolvedValueOnce({ items: [], total: 0 })
+      .mockResolvedValueOnce({ items: [], total: 0 })
+      .mockResolvedValueOnce({ items: [], total: 0 })
+      .mockResolvedValueOnce({
+        items: [
+          {
+            id: 501,
+            job_id: 10,
+            status: "partial",
+            started_at: "2026-12-05T08:00:00Z",
+            stats: { items_ingested: 2, source_errors: 1 }
+          }
+        ],
+        total: 1,
+        has_more: false
+      })
+    mocks.fetchWatchlistOutputs.mockResolvedValueOnce({ items: [], total: 0, has_more: false })
+
+    const partialResult = await fetchWatchlistsOverviewData({ watchlist_id: 1 })
+    expect(partialResult.pausedSources).toHaveLength(1)
+    expect(partialResult.pausedSources?.[0].id).toBe(1)
+    expect(partialResult.runs.partial).toBe(1)
+    expect(partialResult.runs.recentFailed).toHaveLength(1)
+    expect(partialResult.runs.recentProblemRuns?.[0]).toMatchObject({
+      id: 501,
+      status: "partial",
+      job_name: "Morning Monitor"
+    })
+    expect(partialResult.health.attention.runs).toBe(1)
+    expect(partialResult.health.statuses.runs).toBe("attention")
+
+    // When recent runs succeeded and have no errors, runsStatus is healthy (not unknown)
+    const healthyModel = buildOverviewHealthModel({
+      sources: { total: 1, degraded: 0, inactive: 0 },
+      jobs: { total: 1, active: 1, attention: 0 },
+      runs: { running: 0, pending: 0, failed: 0, succeeded: 3 },
+      outputs: { total: 1, attention: 0 }
+    })
+    expect(healthyModel.statuses.runs).toBe("healthy")
   })
 })

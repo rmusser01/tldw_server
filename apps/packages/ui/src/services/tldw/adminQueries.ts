@@ -21,6 +21,8 @@ export const adminKeys = {
   systemStats: ["admin", "system-stats"] as const,
   usersPage: (page: number, limit: number, search?: string) =>
     ["admin", "users", page, limit, search ?? ""] as const,
+  usersForConnection: (config: TldwConfig) =>
+    ["admin", "users", deriveConnectionAuthorityId(config)] as const,
   roles: ["admin", "roles"] as const,
   permissions: ["admin", "permissions"] as const,
   // Module-signal probes (admin-module-signals.ts). systemStats is shared
@@ -40,10 +42,20 @@ export const useSystemStats = (options?: { timeoutMs?: number; configSnapshot?: 
     queryFn: ({ signal }) => tldwClient.getSystemStats({ ...options, abortSignal: signal })
   })
 
-export const useUsersPage = (page: number, limit: number, search?: string) =>
+export const useUsersPage = (
+  page: number, limit: number, search?: string,
+  filters?: { config: TldwConfig; role?: string; active?: boolean }
+) =>
   useQuery({
-    queryKey: adminKeys.usersPage(page, limit, search),
-    queryFn: () => tldwClient.listAdminUsers({ page, limit, search })
+    queryKey: filters
+      ? [...adminKeys.usersForConnection(filters.config), page, limit, search ?? "", filters.role ?? null, filters.active ?? null]
+      : adminKeys.usersPage(page, limit, search),
+    queryFn: ({ signal }) => tldwClient.listAdminUsers(
+      { page, limit, search, role: filters?.role, is_active: filters?.active },
+      { configSnapshot: filters?.config, abortSignal: signal }
+    ),
+    // Revisit a Server Admin selection with fresh rows before enabling its actions.
+    ...(filters ? { staleTime: 0 } : {})
   })
 
 export const useAdminRoles = (config?: TldwConfig) =>

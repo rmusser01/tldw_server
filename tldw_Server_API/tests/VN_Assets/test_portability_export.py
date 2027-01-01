@@ -599,3 +599,29 @@ async def test_export_worker_resolves_api_created_portability_row_by_job_id(
     assert result["portability_job_id"] == portability_job["id"]
     assert updated is not None
     assert updated["status"] == "completed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["validate_archive_members", "sha256_file", "completed"])
+async def test_export_removes_staged_archive_on_final_failure(repo, pack_with_export_items, tmp_path, monkeypatch, failure):
+    staging = tmp_path / "exports"
+    module = portability_exporter
+    exporter = VNPackExporter(
+        repo=repo, owner_user_id=USER_ID, generated_files_repo=FakeGeneratedFilesRepo({}),
+        read_generated_file_bytes=lambda record: PNG_BYTES, staging_root=staging,
+    )
+
+    def fail(*args):
+        raise RuntimeError(failure)
+
+    def progress(stage, detail):
+        if stage == failure:
+            fail()
+
+    if failure != "completed":
+        monkeypatch.setattr(module, failure, fail)
+    with pytest.raises(RuntimeError, match=failure):
+        await exporter.export_pack(
+            pack_id=int(pack_with_export_items["pack"]["id"]), options=VNPackExportOptions(), progress=progress,
+        )
+    assert list(staging.iterdir()) == []

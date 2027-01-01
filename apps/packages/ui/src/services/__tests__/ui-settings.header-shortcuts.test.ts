@@ -139,6 +139,21 @@ describe("header shortcut defaults", () => {
     )
   })
 
+  it("includes Notifications and Persona Garden in the default selection and migrates pre-hub full selections", () => {
+    expect(DEFAULT_HEADER_SHORTCUT_SELECTION).toContain("notifications")
+    expect(DEFAULT_HEADER_SHORTCUT_SELECTION).toContain("persona-garden")
+
+    const preHubFull = DEFAULT_HEADER_SHORTCUT_SELECTION.filter(
+      (id) => id !== "notifications" && id !== "persona-garden"
+    )
+    const normalized = normalizeSettingValue(
+      HEADER_SHORTCUT_SELECTION_SETTING,
+      preHubFull
+    )
+    expect(normalized).toContain("notifications")
+    expect(normalized).toContain("persona-garden")
+  })
+
   it("migrates stored moderation playground shortcuts to review and rules", () => {
     const normalized = normalizeSettingValue(
       HEADER_SHORTCUT_SELECTION_SETTING,

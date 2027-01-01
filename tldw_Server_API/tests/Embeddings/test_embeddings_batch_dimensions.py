@@ -18,9 +18,10 @@ def _override_user():
 
 @pytest.mark.unit
 def test_batch_dimensions_allowed_for_non_openai(test_client, monkeypatch):
-    import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as emb_mod
+    import tldw_Server_API.app.core.Embeddings.request_policy as emb_policy
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
-    monkeypatch.setattr(emb_mod, "_should_enforce_policy", lambda _user=None: False)
+    monkeypatch.setattr(emb_policy, "_should_enforce_policy", lambda _user=None: False)
     cache_scope_values: list[bool] = []
 
     async def fake_batch_async(
@@ -36,7 +37,7 @@ def test_batch_dimensions_allowed_for_non_openai(test_client, monkeypatch):
         cache_scope_values.append(cache_scope_sensitive)
         return [[float(i) for i in range(256)] for _ in texts]
 
-    monkeypatch.setattr(emb_mod, "create_embeddings_batch_async", fake_batch_async, raising=True)
+    monkeypatch.setattr(emb_runtime, "create_embeddings_batch_async", fake_batch_async, raising=True)
 
     resp = test_client.post(
         "/api/v1/embeddings/batch",
@@ -55,9 +56,9 @@ def test_batch_dimensions_allowed_for_non_openai(test_client, monkeypatch):
 
 @pytest.mark.unit
 def test_batch_dimensions_rejected_for_non_openai_over_max(test_client, monkeypatch):
-    import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as emb_mod
+    import tldw_Server_API.app.core.Embeddings.request_policy as emb_policy
 
-    monkeypatch.setattr(emb_mod, "_should_enforce_policy", lambda _user=None: False)
+    monkeypatch.setattr(emb_policy, "_should_enforce_policy", lambda _user=None: False)
 
     resp = test_client.post(
         "/api/v1/embeddings/batch",
@@ -74,9 +75,9 @@ def test_batch_dimensions_rejected_for_non_openai_over_max(test_client, monkeypa
 
 @pytest.mark.unit
 def test_batch_dimensions_rejected_for_openai_non_3_models(test_client, monkeypatch):
-    import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as emb_mod
+    import tldw_Server_API.app.core.Embeddings.request_policy as emb_policy
 
-    monkeypatch.setattr(emb_mod, "_should_enforce_policy", lambda _user=None: False)
+    monkeypatch.setattr(emb_policy, "_should_enforce_policy", lambda _user=None: False)
 
     resp = test_client.post(
         "/api/v1/embeddings/batch",

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import os
 from collections.abc import Mapping
 from typing import Any
 
@@ -441,24 +443,81 @@ class VNPolicyProfileStore:
 
     def __init__(self, db_pool: DatabasePool | None = None):
         self.db_pool = db_pool
-        self._initialized = False
+        self._ready_database: object | None = None
+        self._initialize_lock = asyncio.Lock()
+
+    @classmethod
+    async def for_pool(cls, db_pool: DatabasePool) -> VNPolicyProfileStore:
+        """Return the initialized store owned by this AuthNZ pool."""
+        attribute = "_vn_policy_profile_store"
+        store = getattr(db_pool, attribute, None)
+        if store is None:
+            store = cls(db_pool)
+            setattr(db_pool, attribute, store)
+        await store.initialize()
+        return store
+
+    @staticmethod
+    async def _database_identity(pool: DatabasePool, conn: Any = None) -> object | None:
+        """Identify the open database and the schema seen by the active profile store."""
+        if pool.pool is not None:
+            # pg_restore --clean recreates archived tables without reopening application pools.
+            reader = pool if conn is None else conn
+            relations = await reader.fetchval(
+                """
+                SELECT ARRAY[
+                    to_regclass('vn_policy_profiles')::oid,
+                    to_regclass('vn_policy_profile_versions')::oid,
+                    to_regclass('vn_generation_profiles')::oid,
+                    to_regclass('vn_generation_profile_versions')::oid
+                ]
+                """
+            )
+            return pool.pool, tuple(relations)
+        path = pool._sqlite_fs_path
+        if path and path != ":memory:":
+            try:
+                info = os.stat(path)
+            except FileNotFoundError:
+                return None
+            # SQLite backup increments the destination schema cookie even when restoring
+            # the same schema into the same inode. Read through SQLite to include WAL pages.
+            query = "PRAGMA main.schema_version"
+            if conn is None:
+                schema_version = await pool.fetchval(query)
+            else:
+                rows = await conn.execute_fetchall(query)
+                schema_version = rows[0][0]
+            return info.st_dev, info.st_ino, schema_version
+        return pool.db_path
 
     async def initialize(self) -> None:
         """Create profile definition tables and seed built-ins."""
-        if self._initialized:
-            return
         if self.db_pool is None:
             self.db_pool = await get_db_pool()
-        statements = (
-            VN_PROFILE_DEFINITION_SCHEMA_POSTGRES_STATEMENTS
-            if self._is_postgres_backend()
-            else VN_PROFILE_DEFINITION_SCHEMA_SQLITE_STATEMENTS
-        )
-        async with self.db_pool.transaction() as conn:
-            for statement in statements:
-                await conn.execute(statement)
-        self._initialized = True
-        await self._seed_builtin_profiles()
+        await self.db_pool.initialize()
+        if self._ready_database is not None and self._ready_database == await self._database_identity(self.db_pool):
+            return
+        async with self._initialize_lock:
+            if self._ready_database is not None and self._ready_database == await self._database_identity(self.db_pool):
+                return
+            postgres = self._is_postgres_backend()
+            statements = (
+                VN_PROFILE_DEFINITION_SCHEMA_POSTGRES_STATEMENTS
+                if postgres
+                else VN_PROFILE_DEFINITION_SCHEMA_SQLITE_STATEMENTS
+            )
+            async with self.db_pool.transaction() as conn:
+                if postgres:
+                    # Take a fresh snapshot after waiting for a concurrent initializer's commit.
+                    await conn.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+                    await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended('vn_profile_definitions', 0))")
+                for statement in statements:
+                    await conn.execute(statement)
+                await self._seed_builtin_profiles(conn)
+                # Capture the post-DDL generation while the initialization transaction still owns it.
+                database = await self._database_identity(self.db_pool, conn)
+            self._ready_database = database
 
     async def list_policy_profiles(
         self,
@@ -525,7 +584,6 @@ class VNPolicyProfileStore:
             description=description,
             definition=definition,
             created_by_user_id=created_by_user_id,
-            builtin=False,
         )
 
     async def update_policy_profile(
@@ -569,7 +627,6 @@ class VNPolicyProfileStore:
             description=description,
             definition=definition,
             created_by_user_id=created_by_user_id,
-            builtin=False,
         )
 
     async def update_generation_profile(
@@ -631,24 +688,16 @@ class VNPolicyProfileStore:
         sql = _question_mark_to_dollar(query) if self._is_postgres_backend() else query
         return await conn.execute(sql, *args)
 
-    async def _seed_builtin_profiles(self) -> None:
-        for profile_id, display_name, description, definition in BUILTIN_POLICY_PROFILES:
-            if await self.get_policy_profile(profile_id, include_disabled=True) is None:
-                await self._create_profile(
-                    table_name="vn_policy_profiles",
-                    version_table_name="vn_policy_profile_versions",
-                    profile_id=profile_id,
-                    display_name=display_name,
-                    description=description,
-                    definition=definition,
-                    created_by_user_id=None,
-                    builtin=True,
-                )
-        for profile_id, display_name, description, definition in BUILTIN_GENERATION_PROFILES:
-            if await self.get_generation_profile(profile_id, include_disabled=True) is None:
-                await self._create_profile(
-                    table_name="vn_generation_profiles",
-                    version_table_name="vn_generation_profile_versions",
+    async def _seed_builtin_profiles(self, conn: Any) -> None:
+        for table, versions, profiles in (
+            ("vn_policy_profiles", "vn_policy_profile_versions", BUILTIN_POLICY_PROFILES),
+            ("vn_generation_profiles", "vn_generation_profile_versions", BUILTIN_GENERATION_PROFILES),
+        ):
+            for profile_id, display_name, description, definition in profiles:
+                await self._insert_new_profile(
+                    conn,
+                    table_name=table,
+                    version_table_name=versions,
                     profile_id=profile_id,
                     display_name=display_name,
                     description=description,
@@ -665,9 +714,9 @@ class VNPolicyProfileStore:
         offset: int,
         include_disabled: bool,
     ) -> tuple[list[dict[str, Any]], int]:
-        await self._ensure_initialized()
+        await self.initialize()
         _validate_table_name(table_name)
-        where_clause = "" if include_disabled else "WHERE disabled = 0"
+        where_clause = "" if include_disabled else "WHERE disabled = FALSE"
         total_row = await self.db_pool.fetchone(
             f"SELECT COUNT(*) AS total FROM {table_name} {where_clause}"  # nosec B608
         )
@@ -692,9 +741,9 @@ class VNPolicyProfileStore:
         profile_id: str,
         include_disabled: bool,
     ) -> dict[str, Any] | None:
-        await self._ensure_initialized()
+        await self.initialize()
         _validate_table_name(table_name)
-        where_clause = "profile_id = ?" if include_disabled else "profile_id = ? AND disabled = 0"
+        where_clause = "profile_id = ?" if include_disabled else "profile_id = ? AND disabled = FALSE"
         row = await self.db_pool.fetchone(
             f"SELECT * FROM {table_name} WHERE {where_clause}",  # nosec B608
             profile_id,
@@ -711,17 +760,46 @@ class VNPolicyProfileStore:
         description: str | None,
         definition: Mapping[str, Any],
         created_by_user_id: int | None,
-        builtin: bool,
     ) -> dict[str, Any]:
-        await self._ensure_initialized()
+        await self.initialize()
+        async with self.db_pool.transaction() as conn:
+            inserted = await self._insert_new_profile(
+                conn,
+                table_name=table_name,
+                version_table_name=version_table_name,
+                profile_id=profile_id,
+                display_name=display_name,
+                description=description,
+                definition=definition,
+                created_by_user_id=created_by_user_id,
+                builtin=False,
+            )
+        if not inserted:
+            raise ValueError("profile_already_exists")
+        row = await self._get_profile(table_name=table_name, profile_id=profile_id, include_disabled=True)
+        if row is None:
+            raise RuntimeError("created_profile_not_found")
+        return row
+
+    async def _insert_new_profile(
+        self,
+        conn: Any,
+        *,
+        table_name: str,
+        version_table_name: str,
+        profile_id: str,
+        display_name: str,
+        description: str | None,
+        definition: Mapping[str, Any],
+        created_by_user_id: int | None,
+        builtin: bool,
+    ) -> bool:
+        """Insert the definition and its first history row together, preserving existing profiles."""
         _validate_table_name(table_name)
         _validate_version_table_name(version_table_name)
-        if await self._get_profile(table_name=table_name, profile_id=profile_id, include_disabled=True) is not None:
-            raise ValueError("profile_already_exists")
-        async with self.db_pool.transaction() as conn:
-            await self._execute_tx(
-                conn,
-                f"""
+        result = await self._execute_tx(
+            conn,
+            f"""
                 INSERT INTO {table_name} (
                     profile_id,
                     display_name,
@@ -733,29 +811,29 @@ class VNPolicyProfileStore:
                     updated_by_user_id
                 )
                 VALUES (?, ?, ?, ?, 1, ?, ?, ?)
+                ON CONFLICT (profile_id) DO NOTHING
                 """,  # nosec B608
-                profile_id,
-                display_name,
-                description,
-                _json_dump(dict(definition)),
-                bool(builtin),
-                created_by_user_id,
-                created_by_user_id,
-            )
-            await self._insert_version_row(
-                conn,
-                version_table_name=version_table_name,
-                profile_id=profile_id,
-                version=1,
-                display_name=display_name,
-                description=description,
-                definition=definition,
-                created_by_user_id=created_by_user_id,
-            )
-        row = await self._get_profile(table_name=table_name, profile_id=profile_id, include_disabled=True)
-        if row is None:
-            raise RuntimeError("created_profile_not_found")
-        return row
+            profile_id,
+            display_name,
+            description,
+            _json_dump(dict(definition)),
+            bool(builtin),
+            created_by_user_id,
+            created_by_user_id,
+        )
+        if _affected_rows(result) == 0:
+            return False
+        await self._insert_version_row(
+            conn,
+            version_table_name=version_table_name,
+            profile_id=profile_id,
+            version=1,
+            display_name=display_name,
+            description=description,
+            definition=definition,
+            created_by_user_id=created_by_user_id,
+        )
+        return True
 
     async def _update_profile(
         self,
@@ -768,7 +846,7 @@ class VNPolicyProfileStore:
         definition: Mapping[str, Any] | None,
         updated_by_user_id: int | None,
     ) -> dict[str, Any]:
-        await self._ensure_initialized()
+        await self.initialize()
         _validate_table_name(table_name)
         _validate_version_table_name(version_table_name)
         existing = await self._get_profile(table_name=table_name, profile_id=profile_id, include_disabled=True)
@@ -822,7 +900,7 @@ class VNPolicyProfileStore:
         profile_id: str,
         updated_by_user_id: int | None,
     ) -> None:
-        await self._ensure_initialized()
+        await self.initialize()
         _validate_table_name(table_name)
         existing = await self._get_profile(table_name=table_name, profile_id=profile_id, include_disabled=True)
         if existing is None:
@@ -832,7 +910,7 @@ class VNPolicyProfileStore:
         result = await self.db_pool.execute(
             f"""
             UPDATE {table_name}
-            SET disabled = 1,
+            SET disabled = TRUE,
                 updated_by_user_id = ?,
                 updated_at = CURRENT_TIMESTAMP
             WHERE profile_id = ?
@@ -844,7 +922,7 @@ class VNPolicyProfileStore:
             raise ValueError("profile_not_found")
 
     async def _list_profile_versions(self, version_table_name: str, profile_id: str) -> list[dict[str, Any]]:
-        await self._ensure_initialized()
+        await self.initialize()
         _validate_version_table_name(version_table_name)
         rows = await self.db_pool.fetchall(
             f"""
@@ -890,10 +968,6 @@ class VNPolicyProfileStore:
             _json_dump(dict(definition)),
             created_by_user_id,
         )
-
-    async def _ensure_initialized(self) -> None:
-        if not self._initialized:
-            await self.initialize()
 
 
 class SyncVNPolicyProfileStoreAdapter:

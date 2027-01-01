@@ -158,7 +158,7 @@ export const STUDY_SAFETY_SPECIALIZED_ROUTE_JOBS: SpecializedRouteJob[] = [
     route: "/content-review",
     concept: "review_queue",
     classification: "review_workflow",
-    label: "Content Review",
+    label: "Ingest Drafts",
     primaryJob: "Review and commit drafts created before saving content.",
     primaryActionLabel: "Open draft",
     routeOwner: "shared_route",

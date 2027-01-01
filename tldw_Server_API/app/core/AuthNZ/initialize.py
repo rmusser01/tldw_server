@@ -35,16 +35,29 @@ SINGLE_USER_API_KEY_PLACEHOLDERS = {
 # Add parent directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent.parent))
 
-from tldw_Server_API.app.core.AuthNZ.api_key_manager import APIKeyManager, get_api_key_manager
+from tldw_Server_API.app.core.AuthNZ.api_key_manager import (
+    APIKeyManager,
+    get_api_key_manager,
+    invalidate_api_key_verify_cache,
+)
+from tldw_Server_API.app.core.AuthNZ.api_key_workers import run_api_key_kdf
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError as AuthNZDatabaseError
 from tldw_Server_API.app.core.AuthNZ.migrations import check_migration_status, ensure_authnz_tables
 from tldw_Server_API.app.core.AuthNZ.monitoring import get_authnz_monitor
 from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService
+from tldw_Server_API.app.core.AuthNZ.pg_setup_scope import coordinated_pg_setup
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings, reset_settings
 from tldw_Server_API.app.core.AuthNZ.username_utils import normalize_admin_username
 from tldw_Server_API.app.core.config import get_tldw_env_file_path, is_tldw_env_file_exclusive
+from tldw_Server_API.app.core.config_sections.auth import (
+    api_key_env,
+    auth_mode_env,
+    jwt_secret_key_env,
+    single_user_api_key_env,
+)
+from tldw_Server_API.app.core.config_sections.database import database_url_env
 from tldw_Server_API.app.core.DB_Management.Users_DB import ensure_user_directories, get_users_db
 from tldw_Server_API.app.core.testing import is_test_mode
 
@@ -251,8 +264,8 @@ def _detect_env_issues(auth_mode: str, env_values: dict[str, str]) -> tuple[set[
 
     if mode == "single_user":
         single_key = (
-            _effective_env_value("SINGLE_USER_API_KEY", env_values)
-            or _effective_env_value("API_KEY", env_values)
+            _normalize_env_value(single_user_api_key_env() or env_values.get("SINGLE_USER_API_KEY"))
+            or _normalize_env_value(api_key_env() or env_values.get("API_KEY"))
         )
         if not single_key:
             missing_keys.add("SINGLE_USER_API_KEY")
@@ -265,7 +278,7 @@ def _detect_env_issues(auth_mode: str, env_values: dict[str, str]) -> tuple[set[
             issues.append("SINGLE_USER_API_KEY must be at least 16 characters")
 
     if mode == "multi_user":
-        jwt_key = _effective_env_value("JWT_SECRET_KEY", env_values)
+        jwt_key = _normalize_env_value(jwt_secret_key_env() or env_values.get("JWT_SECRET_KEY"))
         if not jwt_key:
             missing_keys.add("JWT_SECRET_KEY")
             issues.append("JWT_SECRET_KEY must be set for multi-user mode")
@@ -421,7 +434,7 @@ def check_environment():
         print(f"⚠️  Failed to load .env at {selected_env}: {e}")
 
     env_values = _read_env_values(selected_env)
-    auth_mode = _effective_env_value("AUTH_MODE", env_values) or "single_user"
+    auth_mode = _normalize_env_value(auth_mode_env() or env_values.get("AUTH_MODE")) or "single_user"
     missing_keys, issues = _detect_env_issues(auth_mode, env_values)
 
     if issues:
@@ -513,6 +526,7 @@ def _allow_unrepresentable_status_text() -> None:
         reconfigure(errors="backslashreplace")
 
 
+@coordinated_pg_setup()
 async def setup_database():
     """Setup database and run migrations"""
     _allow_unrepresentable_status_text()
@@ -524,24 +538,21 @@ async def setup_database():
     db_url = settings.DATABASE_URL
     db_path = _resolve_sqlite_db_path(db_url)
     if db_path is not None:
-
         # Ensure directory exists
         db_path.parent.mkdir(parents=True, exist_ok=True)
         print(f"   Database path: {db_path}")
 
         # Check migration status
-        status = check_migration_status(db_path)
+        status = await asyncio.to_thread(check_migration_status, db_path)
         print(f"   Current version: {status['current_version']}")
         print(f"   Latest version: {status['latest_version']}")
 
         if not status['is_up_to_date']:
             print(f"   Pending migrations: {len(status['pending_migrations'])}")
 
-            # Apply migrations
-            ensure_authnz_tables(db_path)
-            print("✅ Database migrations applied")
-        else:
-            print("✅ Database is up to date")
+        # Additive runtime tables are also ensured on already-current ledgers.
+        await asyncio.to_thread(ensure_authnz_tables, db_path)
+        print("✅ Database is up to date" if status["is_up_to_date"] else "✅ Database migrations applied")
     else:
         # Basic Postgres bootstrap: ensure required tables exist
         print("⚙️  Non-SQLite database detected - attempting basic schema bootstrap (users, sessions, api_keys, RBAC)...")
@@ -583,8 +594,14 @@ async def setup_database():
             if not await ensure_sharing_tables_pg(pool):
                 raise RuntimeError("Failed to ensure Postgres sharing tables")
 
+            await pool.data_subject_requests_schema.ensure(pool)
             if not await ensure_admin_webhook_canonical_tables_pg(pool):
                 raise RuntimeError("Failed to ensure Postgres canonical admin webhook tables")
+
+            from tldw_Server_API.app.core.DB_Management.admin_storage import ensure_admin_storage_pg
+
+            if not await ensure_admin_storage_pg(pool):
+                raise RuntimeError("Failed to ensure Postgres admin settings and dependency history")
 
             # Ensure billing tables used by webhook/invoice/audit paths.
             ok_billing_tables = await ensure_billing_tables_pg(pool)
@@ -774,15 +791,15 @@ async def ensure_single_user_rbac_seed_if_needed() -> None:
     # In test suites we may switch DATABASE_URL or AUTH_MODE between runs (e.g., SQLite → Postgres).
     # Detect and realign settings/pools so the seed targets the active backend.
     try:
-        effective_db_url = os.getenv("DATABASE_URL")
+        effective_db_url = database_url_env()
     except _AUTHNZ_INIT_NONCRITICAL_EXCEPTIONS:
         effective_db_url = None
     try:
-        effective_auth_mode = os.getenv("AUTH_MODE")
+        effective_auth_mode = auth_mode_env()
     except _AUTHNZ_INIT_NONCRITICAL_EXCEPTIONS:
         effective_auth_mode = None
     try:
-        effective_single_user_api_key = os.getenv("SINGLE_USER_API_KEY") or os.getenv("API_KEY")
+        effective_single_user_api_key = single_user_api_key_env() or api_key_env()
     except _AUTHNZ_INIT_NONCRITICAL_EXCEPTIONS:
         effective_single_user_api_key = None
 
@@ -919,7 +936,7 @@ async def ensure_single_user_rbac_seed_if_needed() -> None:
             primary_api_key = (settings.SINGLE_USER_API_KEY or "").strip()
             if primary_api_key and primary_api_key != "CHANGE_ME_TO_SECURE_API_KEY":
                 api_manager = APIKeyManager(db_pool=pool)
-                key_hash = api_manager.hash_api_key(primary_api_key)
+                key_hash = await run_api_key_kdf(api_manager.hash_api_key, primary_api_key)
                 key_prefix = (
                     (primary_api_key[:10] + "...")
                     if len(primary_api_key) > 10
@@ -947,6 +964,8 @@ async def ensure_single_user_rbac_seed_if_needed() -> None:
                     scope="admin",
                     is_virtual=False,
                 )
+                # A key hash row was (re)written: drop any cached verifications.
+                invalidate_api_key_verify_cache()
             await _revoke_stale_single_user_test_keys(api_repo, single_user_id, key_hash)
         except _AUTHNZ_SINGLE_USER_OPTIONAL_BACKFILL_EXCEPTIONS as role_assign_err:
             # Log at warning level with context so repeated failures surface operationally
@@ -1250,7 +1269,7 @@ async def bootstrap_single_user_profile() -> bool:
         manager = APIKeyManager(db_pool=pool)
         await manager.initialize()
 
-        key_hash = manager.hash_api_key(api_key_value)
+        key_hash = await run_api_key_kdf(manager.hash_api_key, api_key_value)
         key_prefix = (api_key_value[:10] + "...") if len(api_key_value) > 10 else api_key_value
         key_identifier = None
         try:
@@ -1279,6 +1298,8 @@ async def bootstrap_single_user_profile() -> bool:
             scope="admin",
             is_virtual=False,
         )
+        # A key hash row was (re)written: drop any cached verifications.
+        invalidate_api_key_verify_cache()
 
         print("✅ Single-user primary API key ensured in AuthNZ store")
         logger.info("Single-user primary API key ensured in AuthNZ store")

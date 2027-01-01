@@ -224,6 +224,50 @@ class TestAntiContextRetrieverQueryGeneration:
         assert len(contrary_queries) >= 1
 
 
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "values", "expected"),
+    [
+        (ClaimType.STATISTIC, {"topic": "enrollment"}, "different statistics for enrollment"),
+        (ClaimType.CAUSAL, {"cause": "rain", "effect": "flooding"}, "alternative causes of flooding"),
+        (ClaimType.COMPARATIVE, {"item_a": "A", "item_b": "B"}, "B better than A"),
+        (ClaimType.RANKING, {"subject": "schools"}, "alternatives to schools ranking"),
+        (ClaimType.TEMPORAL, {"event": "opening"}, "different timeline for opening"),
+    ],
+)
+async def test_typed_claim_dispatches_both_strategies_within_default_budget(kind, values, expected) -> None:
+    backend = MockRetriever()
+    claim = MockClaim("c", "example", kind, values)
+    await AntiContextRetriever(backend).retrieve_anti_context(claim, set())
+    assert [call["query"] for call in backend.retrieve_calls] == [
+        "evidence against example", expected, "contradicts example",
+    ]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "limit", "negate", "contrary", "expected"),
+    [
+        (ClaimType.CAUSAL, 0, True, True, []),
+        (ClaimType.CAUSAL, -1, True, True, []),
+        (ClaimType.CAUSAL, 1, True, True, ["evidence against example"]),
+        (ClaimType.CAUSAL, 2, True, True, ["evidence against example", "alternative causes of example"]),
+        (ClaimType.CAUSAL, 1, False, True, ["alternative causes of example"]),
+        (ClaimType.CAUSAL, 2, True, False, ["evidence against example", "contradicts example"]),
+        (ClaimType.CAUSAL, 2, False, False, []),
+        (ClaimType.GENERAL, 3, True, True, ["evidence against example", "contradicts example", "disproves example"]),
+        (ClaimType.QUOTE, 3, False, True, []),
+    ],
+)
+async def test_query_limit_applies_at_dispatch(kind, limit, negate, contrary, expected) -> None:
+    backend = MockRetriever()
+    config = AntiContextConfig(max_queries=limit, use_negation_templates=negate, use_contrary_templates=contrary)
+    await AntiContextRetriever(backend, config).retrieve_anti_context(MockClaim("c", "example", kind), set())
+    assert [call["query"] for call in backend.retrieve_calls] == expected
+
+
 class TestAntiContextRetrieverDiversification:
     """Tests for source diversity logic."""
 
@@ -508,6 +552,7 @@ async def test_counter_evidence_from_a_real_hybrid_retriever_is_kept(tmp_path, m
     """
     from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
     from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+    from tldw_Server_API.app.core.Embeddings import provider_runtime
     from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
     from tldw_Server_API.app.core.RAG.rag_service import database_retrievers
     from tldw_Server_API.app.core.RAG.rag_service.vector_stores.base import VectorSearchResult
@@ -532,7 +577,11 @@ async def test_counter_evidence_from_a_real_hybrid_retriever_is_kept(tmp_path, m
         database_retrievers, "create_from_settings_for_user", lambda settings, user_id="0": store if with_vector_store else None
     )
     monkeypatch.setattr(Embeddings_Create, "get_embedding_config", lambda: {})
-    monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", lambda texts, *a, **k: [[0.1, 0.2, 0.3] for _ in texts])
+
+    async def _embed(texts, *_args, **_kwargs):  # the embeddings runtime's batch function
+        return [[0.1, 0.2, 0.3] for _ in texts]
+
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_async", _embed)
     retriever = database_retrievers.MultiDatabaseRetriever({}, user_id="7", media_db=db)
     try:
         with scoped_context(user_id=7, is_admin=False):

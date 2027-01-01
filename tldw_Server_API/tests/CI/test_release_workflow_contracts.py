@@ -72,7 +72,7 @@ def test_publish_pypi_workflow_runs_targeted_release_contract_gate() -> None:
     tests_step = _get_step(steps, "Run release contract tests")
     smoke_step = _get_step(steps, "Run minimal startup smoke")
 
-    assert ".github/workflows/publish-pypi.yml" in on["push"]["paths"]  # nosec B101
+    assert on["push"] == {"branches": ["main"]}  # nosec B101
     assert install_step["uses"] == "./.github/actions/setup-ffmpeg"  # nosec B101
     assert install_step["with"]["install-ffmpeg"] == "false"  # nosec B101
     assert install_step["with"]["install-portaudio"] == "true"  # nosec B101
@@ -87,12 +87,20 @@ def test_publish_pypi_workflow_runs_targeted_release_contract_gate() -> None:
 
 def test_publish_ghcr_main_workflow_remains_push_to_main_driven() -> None:
     workflow = _load(".github/workflows/publish-ghcr-main.yml")
-    on = _workflow_on(workflow)
-
-    assert "push" in on
-    assert on["push"] == {"branches": ["main"]}
-    assert "release" not in on
-    assert "workflow_dispatch" not in on
+    assert _workflow_on(workflow) == {"workflow_call": None}
+    caller = _load(".github/workflows/publish-pypi.yml")
+    assert _workflow_on(caller)["push"] == {"branches": ["main"]}
+    job = caller["jobs"]["rolling-image"]
+    assert job["uses"] == "./.github/workflows/publish-ghcr-main.yml"
+    assert job["needs"] == "qualify"
+    condition = job["if"]
+    for event, output, expected in (("push", "true", True), ("push", "", False), ("workflow_dispatch", "true", False)):
+        context = {
+            "github.event_name": event,
+            "needs.qualify.result": "success",
+            "needs.qualify.outputs.qualified": output,
+        }
+        assert _evaluate(condition, context) is expected
 
 
 def test_publish_ghcr_main_matrix_is_backend_only_during_frontend_freeze() -> None:
@@ -267,6 +275,25 @@ def test_container_backend_smoke_uses_the_built_image_and_isolated_imports() -> 
     assert "import mcp_unified; import tldw_profile_core" in smoke["run"]
     assert "--network none" in smoke["run"]
     assert "--read-only" in smoke["run"]
+    assert not smoke.get("continue-on-error", False)
+
+
+@pytest.mark.parametrize(
+    ("worker", "step_name"),
+    [
+        ("worker", "Smoke embedding worker commands"),
+        ("audio-worker", "Smoke audio worker command"),
+    ],
+)
+def test_worker_startup_smoke_uses_the_loaded_matrix_image(worker: str, step_name: str) -> None:
+    """Exercise worker startup on the runner that already built the corresponding image."""
+    steps = _load(".github/workflows/container-build-check.yml")["jobs"]["build"]["steps"]
+    build = _get_step(steps, "Build container images")
+    smoke = _get_step(steps, step_name)
+    assert steps.index(smoke) > steps.index(build)
+    assert smoke["if"] == f"matrix.name == '{worker}'"
+    assert smoke["env"]["IMAGE_REF"] == build["with"]["tags"]
+    assert smoke["timeout-minutes"] > 0
     assert not smoke.get("continue-on-error", False)
 
 

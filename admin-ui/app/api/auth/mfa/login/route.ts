@@ -26,6 +26,8 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   }
 
   const body = await request.text();
+  const challenge = request.cookies.get('admin_mfa_csrf')?.value;
+  const submitted = request.headers.get('X-CSRF-Token');
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 10_000);
 
@@ -35,6 +37,8 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       method: 'POST',
       headers: {
         'Content-Type': request.headers.get('content-type') ?? 'application/json',
+        ...(challenge ? { Cookie: `csrf_token=${encodeURIComponent(challenge)}` } : {}),
+        ...(submitted ? { 'X-CSRF-Token': submitted } : {}),
       },
       body,
       cache: 'no-store',
@@ -66,6 +70,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     { status: response.status }
   );
 
+  nextResponse.cookies.delete('admin_mfa_csrf');
   setJwtSessionCookies(nextResponse, {
     accessToken: payload.access_token,
     refreshToken: payload.refresh_token,

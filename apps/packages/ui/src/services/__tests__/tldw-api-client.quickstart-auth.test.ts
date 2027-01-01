@@ -339,7 +339,10 @@ describe("TldwApiClient quickstart auth bootstrap", () => {
 
     expect(mocks.storage.has("tldwCookieSessionConfig")).toBe(false)
     expect(isCookieSessionConfigInvalidated()).toBe(true)
-    await expect(client.getConfig()).resolves.toEqual(manualConfig)
+    // Requests go to the WebUI, so they must not see the other server's key.
+    const { apiKey: _apiKey, ...withheld } = manualConfig
+    await expect(client.getConfig()).resolves.toStrictEqual(withheld)
+    await expect(client.hydrateManualSingleUserCredential()).resolves.toEqual(manualConfig)
     expect(mocks.storage.get("tldwConfig")).toEqual(manualConfig)
   })
 
@@ -369,7 +372,10 @@ describe("TldwApiClient quickstart auth bootstrap", () => {
     )
 
     expect(isCookieSessionConfigInvalidated()).toBe(true)
-    await expect(client.getConfig()).resolves.toEqual(manualConfig)
+    // Requests go to the WebUI, so they must not see the other server's key.
+    const { apiKey: _apiKey, ...withheld } = manualConfig
+    await expect(client.getConfig()).resolves.toStrictEqual(withheld)
+    await expect(client.hydrateManualSingleUserCredential()).resolves.toEqual(manualConfig)
     expect(mocks.storage.get("tldwCookieSessionConfig")).toBeDefined()
   })
 

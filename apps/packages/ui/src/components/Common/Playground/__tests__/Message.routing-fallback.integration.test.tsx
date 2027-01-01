@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { PlaygroundMessage } from "../Message"
 import { mapServerChatMessagesToPlaygroundMessages } from "@/hooks/chat/useServerChatLoader"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
+import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 
 const uiModeState = vi.hoisted(() => ({ mode: "pro" }))
 const knowledgeCapabilities = vi.hoisted(() => ({ enabled: false, actions: vi.fn() }))
@@ -17,6 +18,7 @@ const resolveCharacterMoodImageUrlMock = vi.hoisted(() =>
 )
 const initializeMock = vi.hoisted(() => vi.fn(async () => undefined))
 const saveChatKnowledgeMock = vi.hoisted(() => vi.fn(async () => undefined))
+const createNoteMock = vi.hoisted(() => vi.fn(async () => ({ id: "reply-note" })))
 const staticMessageMock = vi.hoisted(() => ({
   success: vi.fn(),
   error: vi.fn(),
@@ -48,7 +50,13 @@ vi.mock("antd", () => ({
     <img src={src || ""} alt={alt || ""} />
   ),
   Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  Collapse: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  Collapse: ({
+    activeKey,
+    items
+  }: {
+    activeKey: string[]
+    items: { key: string; children: React.ReactNode }[]
+  }) => <>{items.find(({ key }) => activeKey.includes(key))?.children}</>,
   Avatar: ({ src, alt }: { src?: string; alt?: string }) => (
     <img src={src || ""} alt={alt || ""} />
   ),
@@ -207,6 +215,7 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
   tldwClient: {
     initialize: initializeMock,
     saveChatKnowledge: saveChatKnowledgeMock,
+    createNote: createNoteMock,
     createChatCompletion: vi.fn(async () => ({}))
   }
 }))
@@ -338,6 +347,7 @@ describe("PlaygroundMessage routing fallback integration", () => {
     storageOverrides.clear()
     initializeMock.mockClear()
     saveChatKnowledgeMock.mockClear()
+    createNoteMock.mockClear()
     staticMessageMock.success.mockClear()
     staticMessageMock.error.mockClear()
     contextMessageMock.success.mockClear()
@@ -361,6 +371,25 @@ describe("PlaygroundMessage routing fallback integration", () => {
     rerender(<PlaygroundMessage {...props} messageView="transcript" />)
     expect(screen.queryByText(/20 prompt/)).toBeNull()
     expect(screen.getByTestId("chat-message")).toBe(row)
+  })
+
+  it("uses the shared caption scale for citation guidance and actions", () => {
+    render(
+      <PlaygroundMessage
+        {...baseProps}
+        messageView="research"
+        sources={[{ name: "Project notes" }]}
+      />
+    )
+
+    const guidance = screen.getByText(/^Inspect source rationale/).parentElement
+    expect(guidance).toHaveClass("text-caption")
+    expect(guidance).toContainElement(
+      screen.getByRole("button", { name: "Ask with these sources" })
+    )
+    expect(guidance).toContainElement(
+      screen.getByRole("button", { name: "Open Search & Context" })
+    )
   })
 
   it.each(["transcript", "research"] as const)("preserves the saved user avatar in %s with portraits and bubbles disabled", (messageView) => {
@@ -410,6 +439,23 @@ describe("PlaygroundMessage routing fallback integration", () => {
     expect(screen.queryByTestId("message-fallback-audit")).toBeNull()
   })
 
+  // Stage 4, Task 21: only /chat asks for answer notes; the side panel renders the same Message without them.
+  it("shows no answer notes unless asked", () => {
+    const sources = [
+      { mode: "web_search", name: "Alpha", url: "https://alpha.example" },
+      { mode: "web_search", name: "Beta", url: "https://beta.example" }
+    ]
+    const view = render(
+      <PlaygroundMessage {...baseProps} sources={sources as never} metadataExtra={{ webSearchRan: true }} />
+    )
+    expect(screen.queryByText("Searched the web · 2 results")).toBeNull()
+    view.unmount()
+    render(
+      <PlaygroundMessage {...baseProps} sources={sources as never} metadataExtra={{ webSearchRan: true }} showAnswerNotes />
+    )
+    expect(screen.getByText("Searched the web · 2 results")).toBeVisible()
+  })
+
   it("hides mood badge when chat mood visibility is disabled", () => {
     storageOverrides.set("chatShowMoodBadge", false)
 
@@ -431,6 +477,13 @@ describe("PlaygroundMessage routing fallback integration", () => {
 
     const moodBadge = screen.getByTestId("message-mood-indicator")
     expect(moodBadge).toHaveTextContent("Mood: neutral")
+  })
+
+  it("skips mood inference when the visual tool returned no state", () => {
+    storageOverrides.set("chatShowMoodBadge", true)
+    render(<PlaygroundMessage {...baseProps} visualToolActive />)
+    expect(detectCharacterMoodMock).not.toHaveBeenCalled()
+    expect(screen.queryByTestId("message-mood-indicator")).toBeNull()
   })
 
   it("formats hyphenated mood labels in the badge", () => {
@@ -612,6 +665,53 @@ describe("PlaygroundMessage routing fallback integration", () => {
     await waitFor(() => expect(saveChatKnowledgeMock).toHaveBeenCalledWith(expect.objectContaining({
       snippet: "The garden has seven raised beds."
     }), undefined))
+  })
+
+  it.each([
+    [401, "Sign in again or check your API key in Settings."],
+    [503, "Check Notes before trying again."]
+  ])("gives plain Notes recovery for a saved reply when the request returns %i", async (status, hint) => {
+    knowledgeCapabilities.enabled = true
+    saveChatKnowledgeMock.mockRejectedValueOnce(Object.assign(new Error("Private note save details"), { status }))
+    render(<PlaygroundMessage {...baseProps} serverChatId="chat-1" serverMessageId="message-1" />)
+    fireEvent.click(screen.getByRole("button", { name: "Save to Notes" }))
+
+    await waitFor(() => expect(contextMessageMock.error).toHaveBeenCalledExactlyOnceWith(
+      `Could not confirm the save to Notes. ${hint}`
+    ))
+    expect(contextMessageMock.success).not.toHaveBeenCalled()
+    expect(saveChatKnowledgeMock).toHaveBeenCalledOnce()
+  })
+
+  it("gives the scope-change recovery when a temporary Chat reply could not be saved as a note", async () => {
+    knowledgeCapabilities.enabled = true
+    createNoteMock.mockRejectedValueOnce(createServicePromptScopeChangedError("Private temporary note scope"))
+    render(<PlaygroundMessage {...baseProps} temporaryChat />)
+    fireEvent.click(screen.getByRole("button", { name: "Save to Notes" }))
+
+    await waitFor(() => expect(contextMessageMock.error).toHaveBeenCalledExactlyOnceWith(
+      "Could not confirm the save to Notes. The active server or account changed. Reopen the page and try again."
+    ))
+    expect(createNoteMock).toHaveBeenCalledOnce()
+    expect(saveChatKnowledgeMock).not.toHaveBeenCalled()
+  })
+
+  it("keeps reviewed flashcard text and points to both destinations after a connection failure", async () => {
+    knowledgeCapabilities.enabled = true
+    saveChatKnowledgeMock.mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    render(<PlaygroundMessage {...baseProps} serverChatId="chat-1" serverMessageId="message-1"
+      message="The garden has seven raised beds." />)
+    fireEvent.click(screen.getByRole("button", { name: "Save to Flashcards" }))
+    fireEvent.change(screen.getByLabelText("Question"), { target: { value: "How many beds?" } })
+    fireEvent.click(screen.getByRole("button", { name: "Save flashcard" }))
+
+    await waitFor(() => expect(contextMessageMock.error).toHaveBeenCalledExactlyOnceWith(
+      "Could not confirm the save to Flashcards. Check Flashcards and Notes before trying again."
+    ))
+    expect(screen.getByLabelText("Question")).toHaveValue("How many beds?")
+    expect(screen.getByLabelText("Answer")).toHaveValue("The garden has seven raised beds.")
+    expect(contextMessageMock.success).not.toHaveBeenCalled()
+    expect(saveChatKnowledgeMock).toHaveBeenCalledOnce()
   })
 
   it("requires a question and answer before saving a Chat flashcard", async () => {

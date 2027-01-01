@@ -1,7 +1,10 @@
 import { createSafeStorage } from "@/utils/safe-storage"
 import { COOKIE_SESSION_CONFIG_KEY } from "@/services/tldw/browser-networking"
 import { isCookieSessionConfigInvalidated } from "@/services/tldw/runtime-auth-override"
-import { resolveEffectiveTldwConfig } from "@/services/tldw/single-user-credential"
+import {
+  resolveEffectiveTldwConfig,
+  withholdForeignQuickstartKey
+} from "@/services/tldw/single-user-credential"
 import type { CredentialStorage } from "@/services/tldw/single-user-credential"
 import type { TldwConfig } from "@/services/tldw/TldwApiClient"
 
@@ -35,10 +38,10 @@ const getQuickstartWebUiCookie = async (
 export const resolveDirectBrowserConfig = async (
   storage: DirectRuntimeStorage
 ): Promise<TldwConfig | null> =>
-  await resolveEffectiveTldwConfig(
+  withholdForeignQuickstartKey(await resolveEffectiveTldwConfig(
     {
       persistent: storage,
       session: createSafeStorage({ area: "session" })
     },
     await getQuickstartWebUiCookie(storage)
-  )
+  ))

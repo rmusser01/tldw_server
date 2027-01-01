@@ -37,15 +37,15 @@ export function SidepanelImportedContextBanner({
   return (
     <section
       aria-label={labels?.regionLabel || "Imported sidepanel context"}
-      className="mb-2 rounded-lg border border-border bg-surface2/70 px-3 py-2 text-sm text-text"
+      className="mb-2 rounded-lg border border-border bg-surface2/70 px-3 py-2 text-caption text-text"
     >
-      <div className="flex min-w-0 items-center justify-between gap-2">
+      <div className="flex min-w-0 items-start justify-between gap-2">
         <div className="min-w-0">
-          <div className="truncate font-medium">{title}</div>
+          <div className="line-clamp-2 break-words text-body font-medium">{title}</div>
           {context.url ? (
-            <div className="truncate text-xs text-text-muted">{context.url}</div>
+            <div className="truncate text-text-muted">{context.url}</div>
           ) : null}
-          <div className="truncate text-xs text-text-muted">
+          <div className="truncate text-text-muted">
             {preview ? `${snippetSummary} - ${preview}` : snippetSummary}
           </div>
         </div>
@@ -53,7 +53,7 @@ export function SidepanelImportedContextBanner({
           type="button"
           onClick={onRemove}
           aria-label={removeLabel}
-          className="rounded p-1 text-text-subtle hover:bg-surface hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-text-subtle hover:bg-surface hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
         >
           <X className="h-4 w-4" aria-hidden="true" />
         </button>

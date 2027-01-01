@@ -3,9 +3,9 @@
  * replace them, and must offer an Undo that never clobbers later edits.
  *
  * The bgRequest mock mirrors the real notes endpoints
- * (tldw_Server_API/app/api/v1/endpoints/notes.py): `PATCH /api/v1/notes/{id}`
+ * (tldw_Server_API/app/api/v1/endpoints/notes.py): `PUT /api/v1/notes/{id}`
  * REPLACES the keyword set, checks the `expected-version` header, and a
- * keyword-only PATCH does not bump the note version.
+ * tag change moves the note version (re-sending the same tags does not).
  */
 import React from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
@@ -14,6 +14,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import NotesManagerPage from "../NotesManagerPage"
 import userEvent from "@testing-library/user-event"
 import type { BgRequestInit } from "@/services/background-proxy"
+import { isServicePromptRequestPath } from "@/services/tldw/service-prompt-scope-error"
 
 // Pin the notes authority scope like the other Notes stage suites (see stage44).
 // Without it the notes list never loads when this file runs on its own.
@@ -103,7 +104,11 @@ vi.mock("react-i18next", () => ({
           }
     ) => {
       if (typeof defaultValueOrOptions === "string") return defaultValueOrOptions
-      if (defaultValueOrOptions?.defaultValue) return defaultValueOrOptions.defaultValue
+      if (defaultValueOrOptions?.defaultValue) {
+        return defaultValueOrOptions.defaultValue.replace(/\{\{(\w+)\}\}/g, (_match, name: string) =>
+          String(defaultValueOrOptions[name] ?? "")
+        )
+      }
       return key
     }
   })
@@ -253,7 +258,7 @@ type BgRequest = Pick<BgRequestInit, "servicePromptConfig" | "abortSignal"> & {
 let serverNotes: ServerNote[] = []
 /** Keywords the list endpoint reports; lets a test make list rows stale. */
 let listKeywordsOverride: Record<string, string[]> = {}
-let patchFailures: Map<string, Error> = new Map()
+let tagWriteFailures: Map<string, Error> = new Map()
 let listVersionlessIds = new Set<string>()
 let notesByOwner = new Map<string, ServerNote[]>()
 let initialServerNotes: ServerNote[] = []
@@ -282,6 +287,10 @@ const toNoteResponse = (note: ServerNote, keywords = note.keywords) => ({
 const findServerNote = (id: string) => serverNotes.find((note) => note.id === id)
 
 const notesServerResponse = async (request: BgRequest): Promise<unknown> => {
+    // The real request layer refuses owner-checked calls the guard does not allow.
+    if (request.servicePromptConfig && !isServicePromptRequestPath(request.path, request.method)) {
+      throw new Error(`Refused by the request guard: ${request.method} ${request.path}`)
+    }
     const key = ownerKey(request.servicePromptConfig?.serverUrl ?? notesConnectionConfig.serverUrl, request.servicePromptConfig?.expectedUserId ?? notesAuthority.userId)
     let notes = notesByOwner.get(key)
     if (!notes) {
@@ -325,20 +334,6 @@ const notesServerResponse = async (request: BgRequest): Promise<unknown> => {
     if (note && method === "GET") {
       return toNoteResponse(note)
     }
-    if (note && method === "PATCH") {
-      const failure = patchFailures.get(note.id)
-      if (failure) throw failure
-      const expected = request.headers?.["expected-version"]
-      if (expected != null && Number(expected) !== note.version) {
-        throw versionConflict(note.id)
-      }
-      if (Array.isArray(request.body?.keywords)) {
-        // The server replaces the whole keyword set with what was sent.
-        note.keywords = [...request.body.keywords]
-      }
-      // Keyword-only PATCH does not bump the note version on the server.
-      return toNoteResponse(note)
-    }
     if (note && method === "DELETE") {
       if (Number(request.headers?.["expected-version"]) !== note.version) throw versionConflict(note.id)
       note.deleted = true
@@ -346,11 +341,17 @@ const notesServerResponse = async (request: BgRequest): Promise<unknown> => {
       return undefined
     }
     if (note && method === "PUT") {
+      const failure = tagWriteFailures.get(note.id)
+      if (failure) throw failure
       if (Number(request.headers?.["expected-version"]) !== note.version) throw versionConflict(note.id)
+      // The server replaces the whole keyword set with what was sent.
+      const keywords = Array.isArray(request.body?.keywords) ? [...request.body.keywords] : note.keywords
+      const edited = request.body?.title != null || request.body?.content != null ||
+        keywords.join("\n") !== note.keywords.join("\n")
       note.title = request.body?.title ?? note.title
       note.content = request.body?.content ?? note.content
-      if (Array.isArray(request.body?.keywords)) note.keywords = [...request.body.keywords]
-      note.version += 1
+      note.keywords = keywords
+      if (edited) note.version += 1
       return toNoteResponse(note)
     }
     return {}
@@ -370,12 +371,12 @@ const renderPage = () => {
   return { ...view, rerenderPage: () => view.rerender(page()) }
 }
 
-const patchCallsFor = (noteId: string) =>
+const tagWritesFor = (noteId: string) =>
   mockBgRequest.mock.calls
     .map(([request]) => request as BgRequest)
     .filter(
       (request) =>
-        String(request?.method || "").toUpperCase() === "PATCH" &&
+        String(request?.method || "").toUpperCase() === "PUT" &&
         String(request?.path || "").startsWith(`/api/v1/notes/${noteId}`)
     )
 
@@ -422,7 +423,7 @@ describe("NotesManagerPage stage 16 bulk add tags (NL-03)", { timeout: 30_000 },
     mockSetSetting.mockResolvedValue(undefined)
     mockClearSetting.mockResolvedValue(undefined)
     listKeywordsOverride = {}
-    patchFailures = new Map()
+    tagWriteFailures = new Map()
     serverNotes = [
       { id: "n1", title: "Alpha", content: "a", version: 3, keywords: ["alpha", "beta"] },
       { id: "n2", title: "Beta", content: "b", version: 1, keywords: [] },
@@ -446,12 +447,12 @@ describe("NotesManagerPage stage 16 bulk add tags (NL-03)", { timeout: 30_000 },
     await addTagsToSelection(["n1", "n2"], ["gamma"])
 
     await waitFor(() => {
-      expect(patchCallsFor("n2")).toHaveLength(1)
+      expect(tagWritesFor("n2")).toHaveLength(1)
     })
-    const [n1Patch] = patchCallsFor("n1")
+    const [n1Patch] = tagWritesFor("n1")
     expect(n1Patch.body?.keywords).toEqual(["alpha", "beta", "gamma"])
     expect(n1Patch.headers?.["expected-version"]).toBe("3")
-    expect(patchCallsFor("n2")[0].body?.keywords).toEqual(["gamma"])
+    expect(tagWritesFor("n2")[0].body?.keywords).toEqual(["gamma"])
     expect(findServerNote("n1")?.keywords).toEqual(["alpha", "beta", "gamma"])
 
     const undoOffer = await waitForUndoOffer()
@@ -480,20 +481,20 @@ describe("NotesManagerPage stage 16 bulk add tags (NL-03)", { timeout: 30_000 },
     await addTagsToSelection(["n1", "n2"], ["research", "Gamma", " gamma "])
 
     await waitFor(() => {
-      expect(patchCallsFor("n1")).toHaveLength(1)
+      expect(tagWritesFor("n1")).toHaveLength(1)
     })
-    expect(patchCallsFor("n1")[0].body?.keywords).toEqual(["Research", "beta", "Gamma"])
+    expect(tagWritesFor("n1")[0].body?.keywords).toEqual(["Research", "beta", "Gamma"])
     // n2 already has every tag, so it is left untouched.
     await waitFor(() => {
       expect(mockMessageInfo).toHaveBeenCalledWith(expect.stringMatching(/1 selected note already had/))
     })
-    expect(patchCallsFor("n2")).toHaveLength(0)
+    expect(tagWritesFor("n2")).toHaveLength(0)
     const undoOffer = await waitForUndoOffer()
     expect(undoOffer.title).toContain("1 note")
   })
 
   it("reports a note that fails and still updates the others", async () => {
-    patchFailures.set("n2", versionConflict("n2"))
+    tagWriteFailures.set("n2", versionConflict("n2"))
     renderPage()
     await addTagsToSelection(["n1", "n2", "n3"], ["gamma"])
 
@@ -520,8 +521,23 @@ describe("NotesManagerPage stage 16 bulk add tags (NL-03)", { timeout: 30_000 },
     const undoPatches = mockBgRequest.mock.calls
       .slice(patchesBeforeUndo)
       .map(([request]) => request as BgRequest)
-      .filter((request) => String(request.method).toUpperCase() === "PATCH")
-    expect(undoPatches.map((request) => request.headers?.["expected-version"])).toEqual(["3", "1"])
+      .filter((request) => String(request.method).toUpperCase() === "PUT")
+    // Adding the tags moved each note one version on.
+    expect(undoPatches.map((request) => request.headers?.["expected-version"])).toEqual(["4", "2"])
+  })
+
+  it("reports acknowledged tag restores and gives recovery for a refused note", async () => {
+    renderPage()
+    await addTagsToSelection(["n1", "n2"], ["gamma"])
+    const undoOffer = await waitForUndoOffer()
+    tagWriteFailures.set("n2", Object.assign(new Error("Private note details"), { status: 403 }))
+
+    await expect(undoOffer.onUndo()).rejects.toMatchObject({
+      partiallyRestored: true,
+      message: 'Restored tags on 1 note. Could not confirm the tag restore for "Beta". Your account does not have permission for this action.'
+    })
+    expect(findServerNote("n1")?.keywords).toEqual(["alpha", "beta"])
+    expect(findServerNote("n2")?.keywords).toEqual(["gamma"])
   })
 
   it("Undo skips notes edited since the tags were added and reports them", async () => {
@@ -575,7 +591,7 @@ describe("NotesManagerPage stage 16 bulk add tags (NL-03)", { timeout: 30_000 },
     const requests = (method: string) => mockBgRequest.mock.calls.map(([request]) => request)
       .filter(request => String(request.method || "GET").toUpperCase() === method)
     const mutations = () => mockBgRequest.mock.calls.map(([request]) => request)
-      .filter(request => ["PATCH", "DELETE", "POST"].includes(String(request.method || "GET").toUpperCase()) && String(request.path).startsWith("/api/v1/notes/"))
+      .filter(request => ["PUT", "DELETE", "POST"].includes(String(request.method || "GET").toUpperCase()) && String(request.path).startsWith("/api/v1/notes/"))
     const choose = async (ids = ["n1"]) => {
       for (const id of ids) await user.click(await screen.findByTestId(`mock-select-${id}`))
       expect(screen.getByTestId("notes-list-bulk-selected")).toHaveTextContent(ids.join("|"))
@@ -682,7 +698,7 @@ describe("NotesManagerPage stage 16 bulk add tags (NL-03)", { timeout: 30_000 },
       expect(mutations()).toHaveLength(0)
     })
 
-    it("does not PATCH after a fresh Add tags GET crosses a server away-and-return", async () => {
+    it("does not write tags after a fresh Add tags GET crosses a server away-and-return", async () => {
       const view = renderPage()
       await choose()
       const read = gateRequest("GET", "/api/v1/notes/n1")
@@ -691,15 +707,15 @@ describe("NotesManagerPage stage 16 bulk add tags (NL-03)", { timeout: 30_000 },
       await waitFor(() => expect(read.seen).toHaveLength(1))
       await changeOwner(view, "server-return")
       await release(read.gate)
-      expect(requests("PATCH")).toHaveLength(0)
+      expect(requests("PUT")).toHaveLength(0)
       expect(findServerNote("n1")?.keywords).toEqual(["alpha", "beta"])
       expect(mockShowUndoNotification).not.toHaveBeenCalled()
     })
 
-    it("does not publish an Add tags Undo offer after a late applied PATCH loses its owner", async () => {
+    it("does not publish an Add tags Undo offer after a late applied tag write loses its owner", async () => {
       const view = renderPage()
       await choose()
-      const write = gateRequest("PATCH", "/api/v1/notes/n1", true)
+      const write = gateRequest("PUT", "/api/v1/notes/n1", true)
       mockPromptBulkAddTags.mockResolvedValueOnce(["gamma"])
       await user.click(screen.getByTestId("notes-bulk-assign-keywords"))
       await waitFor(() => expect(write.seen).toHaveLength(1))
@@ -738,7 +754,8 @@ describe("NotesManagerPage stage 16 bulk add tags (NL-03)", { timeout: 30_000 },
         .filter(request => /^\/api\/v1\/notes\/n1(?:\?|$)/.test(String(request.path)))
       expect(operationRequests.length).toBeGreaterThanOrEqual(4)
       for (const request of operationRequests) expectOwned(request)
-      expect(patchCallsFor("n1").map(request => request.headers?.["expected-version"])).toEqual(["3", "3"])
+      // Add tags writes at version 3 and moves the note to 4; Undo writes at 4.
+      expect(tagWritesFor("n1").map(request => request.headers?.["expected-version"])).toEqual(["3", "4"])
       expect(findServerNote("n1")?.keywords).toEqual(["alpha", "beta"])
     })
 
@@ -771,11 +788,11 @@ describe("NotesManagerPage stage 16 bulk add tags (NL-03)", { timeout: 30_000 },
       const pending = undo.onUndo().then(() => true, () => false)
       await waitFor(() => expect(read.seen).toHaveLength(1))
       await changeOwner(view, "account-return")
-      const before = requests("PATCH").length
+      const before = requests("PUT").length
       let restored = true
       await act(async () => { read.gate.resolve(); restored = await pending })
       expect(restored).toBe(false)
-      expect(requests("PATCH")).toHaveLength(before)
+      expect(requests("PUT")).toHaveLength(before)
     })
 
     it("does not Undo the open note after newer typing during its detail GET", async () => {
@@ -788,11 +805,11 @@ describe("NotesManagerPage stage 16 bulk add tags (NL-03)", { timeout: 30_000 },
       const body = screen.getByPlaceholderText("Write your note here... (Markdown supported)")
       await user.clear(body)
       await user.type(body, "Newer draft during Undo")
-      const before = requests("PATCH").length
+      const before = requests("PUT").length
       let restored = true
       await act(async () => { read.gate.resolve(); restored = await pending })
       expect(restored).toBe(false)
-      expect(requests("PATCH")).toHaveLength(before)
+      expect(requests("PUT")).toHaveLength(before)
       expect(body).toHaveValue("Newer draft during Undo")
       expect(findServerNote("n1")?.keywords).toEqual(["alpha", "beta", "gamma"])
     })
@@ -800,7 +817,7 @@ describe("NotesManagerPage stage 16 bulk add tags (NL-03)", { timeout: 30_000 },
     it("rejects a late Undo acknowledgement after the owner changed without refreshing the new editor", async () => {
       const view = renderPage()
       const undo = await offerUndo()
-      const write = gateRequest("PATCH", "/api/v1/notes/n1", true)
+      const write = gateRequest("PUT", "/api/v1/notes/n1", true)
       const pending = undo.onUndo().then(() => true, () => false)
       await waitFor(() => expect(write.seen).toHaveLength(1))
       await changeOwner(view, "account-return")
@@ -813,21 +830,8 @@ describe("NotesManagerPage stage 16 bulk add tags (NL-03)", { timeout: 30_000 },
       expect(screen.getByDisplayValue("Beta")).toBeInTheDocument()
     })
 
-    it.each(["account-return", "server", "unmount"])("abandons bulk Delete after %s while its confirmation is pending", async change => {
-      const view = renderPage()
-      await choose()
-      const confirm = deferred<boolean>()
-      mockConfirmDanger.mockReturnValueOnce(confirm.promise)
-      await user.click(screen.getByTestId("notes-bulk-delete"))
-      await waitFor(() => expect(mockConfirmDanger).toHaveBeenCalledWith(expect.objectContaining({ title: "Delete selected notes?" })))
-      await changeOwner(view, change)
-      const before = requests("DELETE").length
-      await act(async () => { confirm.resolve(true) })
-      expect(requests("DELETE")).toHaveLength(before)
-      expect(findServerNote("n1")?.deleted).not.toBe(true)
-      expect(mockMessageSuccess).not.toHaveBeenCalled()
-    })
-
+    // Bulk Move to Trash no longer asks first (XP-17, decision 8); the owner
+    // fence on its version lookup is covered just below.
     it("does not DELETE after its missing-version lookup crosses an owner change", async () => {
       listVersionlessIds.add("n1")
       const view = renderPage()
@@ -867,19 +871,22 @@ describe("NotesManagerPage stage 16 bulk add tags (NL-03)", { timeout: 30_000 },
       expect(findServerNote("n1")?.deleted).toBe(true)
     })
 
-    it("abandons a single Delete after its original confirmation loses its owner", async () => {
+    // Single Move to Trash no longer asks first (XP-17, decision 8). Its
+    // inbound-link read still runs before the DELETE and is owner-fenced.
+    it("abandons a single Delete after its inbound-link read loses its owner", async () => {
       const view = renderPage()
       await open()
-      const confirm = deferred<boolean>()
-      mockConfirmDanger.mockReturnValueOnce(confirm.promise)
+      const read = gateRequest("GET", "/api/v1/notes/n1/neighbors?edge_types=manual,wikilink,backlink&max_nodes=120&max_edges=240")
       await user.click(screen.getByTestId("notes-overflow-menu-button"))
       await user.click(await screen.findByRole("menuitem", { name: "Delete" }))
-      await waitFor(() => expect(mockConfirmDanger).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining("to Trash?") })))
+      await waitFor(() => expect(read.seen).toHaveLength(1))
+      expect(mockConfirmDanger).not.toHaveBeenCalled()
       await changeOwner(view, "account-return")
       await open("n2")
-      await act(async () => { confirm.resolve(true) })
+      await release(read.gate)
       expect(requests("DELETE")).toHaveLength(0)
       expect(screen.getByDisplayValue("Beta")).toBeInTheDocument()
+      expect(screen.queryByTestId("notes-undo-undo")).not.toBeInTheDocument()
     })
 
     it("does not publish a late applied single Delete acknowledgement into a newer owner/editor", async () => {
@@ -896,6 +903,7 @@ describe("NotesManagerPage stage 16 bulk add tags (NL-03)", { timeout: 30_000 },
       const before = requests("GET").length
       await release(write.gate)
       expect(mockMessageOpen).not.toHaveBeenCalled()
+      expect(screen.queryByTestId("notes-undo-undo")).not.toBeInTheDocument()
       expect(mockMessageSuccess).not.toHaveBeenCalled()
       expect(requests("GET")).toHaveLength(before)
       expect(screen.getByDisplayValue("Beta")).toBeInTheDocument()
@@ -918,16 +926,34 @@ describe("NotesManagerPage stage 16 bulk add tags (NL-03)", { timeout: 30_000 },
       expect(findServerNote("n1")?.deleted).toBe(true)
     })
 
-    it("uses the original owner and versions for a legitimate single Delete and actual toast Undo", async () => {
+    // XP-17 review: Move to Trash no longer asks first, so the open note's
+    // unsaved edits are saved before it goes to Trash, never silently lost.
+    it("saves the open note's unsaved edits before moving it to Trash", async () => {
+      renderPage()
+      await open()
+      const body = screen.getByPlaceholderText("Write your note here... (Markdown supported)")
+      await user.clear(body)
+      await user.type(body, "Edited before delete")
+      await user.click(screen.getByTestId("notes-overflow-menu-button"))
+      await user.click(await screen.findByRole("menuitem", { name: "Delete" }))
+
+      await waitFor(() => expect(findServerNote("n1")?.deleted).toBe(true))
+      expect(findServerNote("n1")?.content).toBe("Edited before delete")
+      const calls = mockBgRequest.mock.calls.map(([request]) => request)
+      const firstPut = calls.findIndex(request => String(request.method).toUpperCase() === "PUT")
+      const firstDelete = calls.findIndex(request => String(request.method).toUpperCase() === "DELETE")
+      expect(firstPut).toBeGreaterThanOrEqual(0)
+      expect(firstPut).toBeLessThan(firstDelete)
+    })
+
+    it("uses the original owner and versions for a legitimate single Delete and its inline Undo", async () => {
       renderPage()
       await open()
       await user.click(screen.getByTestId("notes-overflow-menu-button"))
       await user.click(await screen.findByRole("menuitem", { name: "Delete" }))
-      await waitFor(() => expect(mockMessageOpen).toHaveBeenCalledTimes(1))
-      expect(findServerNote("n1")?.deleted).toBe(true)
-      const toast = mockMessageOpen.mock.calls[0][0]
-      render(<>{toast.content}</>)
-      await user.click(screen.getByTestId("notes-delete-undo-n1"))
+      const undo = await screen.findByTestId("notes-undo-undo")
+      await waitFor(() => expect(findServerNote("n1")?.deleted).toBe(true))
+      await user.click(undo)
       await screen.findByDisplayValue("Alpha")
       const deleted = requests("DELETE")[0]
       const trashRead = requests("GET").find(request => String(request.path).startsWith("/api/v1/notes/trash?"))
@@ -948,13 +974,15 @@ describe("NotesManagerPage stage 16 bulk add tags (NL-03)", { timeout: 30_000 },
       renderPage()
       await user.click(await screen.findByTestId("notes-mode-trash"))
       await user.click(await screen.findByTestId("mock-restore-n1"))
-      await screen.findByDisplayValue("Alpha")
+      // NL-05: Restore stays in Trash; its toast offers "Open note".
+      await waitFor(() =>
+        expect(mockMessageOpen).toHaveBeenCalledWith(expect.objectContaining({ key: "notes-restored" }))
+      )
       const restored = requests("POST").find(request => String(request.path).startsWith("/api/v1/notes/n1/restore?"))
       expect(restored).toBeDefined()
       if (restored) expectOwned(restored)
       expect(restored?.path).toBe("/api/v1/notes/n1/restore?expected_version=3")
       expect(findServerNote("n1")).toMatchObject({ deleted: false, version: 4, keywords: ["alpha", "beta"] })
-      expect(mockMessageSuccess).toHaveBeenCalledWith("Note restored")
     })
 
     it("preserves a newer same-owner Beta draft after an already-applied direct Restore acknowledgement", async () => {
@@ -995,13 +1023,13 @@ describe("NotesManagerPage stage 16 bulk add tags (NL-03)", { timeout: 30_000 },
         await user.click(screen.getByTestId("notes-bulk-assign-keywords"))
         await user.click(await screen.findByRole("button", { name: "Try saving again" }))
         await waitForUndoOffer()
-        const saves = requests("PUT")
+        const saves = requests("PUT").filter(request => request.body?.content !== undefined)
         expect(saves).toHaveLength(2)
         for (const request of saves) expectOwned(request)
         expect(saves.map(request => request.headers?.["expected-version"])).toEqual(["3", "3"])
         expect(saves[1].body?.content).toBe("Original draft saved before Add tags")
-        expect(patchCallsFor("n1").at(-1)?.headers?.["expected-version"]).toBe("4")
-        expect(findServerNote("n1")).toMatchObject({ title: "Alpha", content: "Original draft saved before Add tags", version: 4, keywords: ["alpha", "beta", "gamma"] })
+        expect(tagWritesFor("n1").at(-1)?.headers?.["expected-version"]).toBe("4")
+        expect(findServerNote("n1")).toMatchObject({ title: "Alpha", content: "Original draft saved before Add tags", version: 5, keywords: ["alpha", "beta", "gamma"] })
         expect(screen.getByDisplayValue("Alpha")).toBeInTheDocument()
         expect(body).toHaveValue("Original draft saved before Add tags")
       })
@@ -1057,18 +1085,16 @@ describe("NotesManagerPage stage 16 bulk add tags (NL-03)", { timeout: 30_000 },
       expect(screen.getByDisplayValue("Beta")).toBeInTheDocument()
     })
 
-    it("does not restore through a prior single Delete toast after the owner changed", async () => {
+    it("retires a single Delete's inline Undo when the owner changes", async () => {
       const view = renderPage()
       await open()
       await user.click(screen.getByTestId("notes-overflow-menu-button"))
       await user.click(await screen.findByRole("menuitem", { name: "Delete" }))
-      await waitFor(() => expect(mockMessageOpen).toHaveBeenCalledTimes(1))
-      const toast = mockMessageOpen.mock.calls[0][0]
-      await changeOwner(view, "account-return")
+      await screen.findByTestId("notes-undo-undo")
       const before = requests("POST").length
-      render(<>{toast.content}</>)
-      await user.click(screen.getByTestId("notes-delete-undo-n1"))
+      await changeOwner(view, "account-return")
       await act(async () => {})
+      expect(screen.queryByTestId("notes-undo-undo")).not.toBeInTheDocument()
       expect(requests("POST")).toHaveLength(before)
       expect(findServerNote("n1")?.deleted).toBe(true)
       expect(mockMessageSuccess).not.toHaveBeenCalled()

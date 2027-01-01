@@ -212,6 +212,19 @@ def test_promote_changelog_unreleased_section_moves_content_and_resets_headings(
     assert promoted_text.index("## [Unreleased]") < promoted_text.index("## [0.1.30] - 2026-04-22")
 
 
+def test_promote_changelog_keeps_security_notes_with_their_release() -> None:
+    promoted, warnings = promote_changelog_unreleased_section(
+        "## [Unreleased]\n\n### Security\n\n- Tighten permission checks.\n\n## [0.1.29]\n",
+        "0.1.30",
+        "2026-04-22",
+    )
+    empty, dated = promoted.split("## [0.1.30] - 2026-04-22")
+    assert "### Security" in empty
+    assert "### Security\n\n- Tighten permission checks." in dated.split("## [0.1.29]")[0]
+    assert promoted.count("Tighten permission checks.") == 1
+    assert not warnings
+
+
 def test_promote_changelog_unreleased_section_preserves_wrapped_bullets() -> None:
     changelog_text = (
         "# Changelog\n\n"
@@ -933,85 +946,251 @@ def test_shell_release_runner_create_or_update_tag_uses_annotated_tag(monkeypatc
     assert recorded_commands == [["git", "tag", "-a", "v1.2.3", "-m", "v1.2.3"]]
 
 
-def test_shell_release_runner_required_checks_reads_paginated_check_runs(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    calls: list[list[str]] = []
+BASE = "a" * 40
+HEAD = "b" * 40
+MERGE = "c" * 40
+TREE = "d" * 40
+AGGREGATE = "All required checks pass (v1)"
+QUALIFY = "Qualify the publication commit / Full release qualification"
 
-    def _fake_run_text(self: ShellReleaseRunner, args: list[str]) -> str:
-        calls.append(list(args))
+
+@pytest.fixture
+def promotion(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    """Capture git and gh at the process boundary. No PR check is on the merge SHA."""
+    pull = {
+        "number": 42,
+        "merged_at": "2026-12-18T12:00:00Z",
+        "merge_commit_sha": MERGE,
+        "base": {"ref": "main", "sha": BASE},
+        "head": {"sha": HEAD},
+    }
+    pr = {
+        "id": 11,
+        "head_sha": HEAD,
+        "event": "pull_request",
+        "status": "completed",
+        "path": ".github/workflows/required-checks.yml",
+        "run_attempt": 2,
+        "display_title": f"Required checks for main PR #42 at {BASE}",
+    }
+    push = {
+        "id": 12,
+        "head_sha": MERGE,
+        "event": "push",
+        "head_branch": "main",
+        "path": ".github/workflows/publish-pypi.yml",
+        "run_attempt": 1,
+        "status": "completed",
+    }
+
+    def job(run, name, conclusion="success"):
+        return {
+            "run_id": run["id"],
+            "run_attempt": run["run_attempt"],
+            "head_sha": run["head_sha"],
+            "name": name,
+            "status": "completed",
+            "conclusion": conclusion,
+        }
+
+    legacy = extract_required_check_names(REPO_ROOT / "Docs/Development/CI_REQUIRED_GATES.md")
+    evidence = {
+        "remote_tip": MERGE,
+        "parents": f"{BASE} {HEAD}",
+        "tree": TREE,
+        "pulls": [dict(pull, merged_at=None), pull],
+        "pr": [pr],
+        "push": [push],
+        "pr_jobs": [job(pr, AGGREGATE)] + [job(pr, n, "skipped") for n in legacy],
+        "push_jobs": [job(push, QUALIFY)],
+    }
+
+    def read(self, args):
         if args[:3] == ["gh", "repo", "view"]:
             return "example/repo"
-        if args[:2] == ["gh", "api"]:
-            return json.dumps(
-                [
-                    {
-                        "check_runs": [
-                            {
-                                "name": "backend-required",
-                                "status": "completed",
-                                "conclusion": "success",
-                            }
-                        ]
-                    },
-                    {
-                        "check_runs": [
-                            {
-                                "name": "security-required",
-                                "status": "completed",
-                                "conclusion": "success",
-                            }
-                        ]
-                    },
-                ]
-            )
-        raise AssertionError(f"Unexpected command: {args}")
+        if args == ["git", "show", "-s", "--format=%P", MERGE]:
+            return evidence["parents"]
+        if args == ["git", "rev-parse", f"{MERGE}^{{tree}}"]:
+            return evidence["tree"]
+        if args == ["git", "rev-parse", f"{HEAD}^{{tree}}"]:
+            return TREE
+        if args == ["git", "ls-remote", "--exit-code", "origin", "refs/heads/main"]:
+            return evidence["remote_tip"] + "\trefs/heads/main"
+        if args == ["git", "rev-parse", "origin/main"]:
+            return MERGE
+        assert args[:4] == ["gh", "api", "--paginate", "--slurp"]
+        url = args[-1].removeprefix("repos/example/repo/")
+        if url == f"commits/{MERGE}/pulls?per_page=100":
+            return json.dumps([evidence["pulls"][:1], evidence["pulls"][1:]])
+        for key, run in (("pr", pr), ("push", push)):
+            sha, event = (HEAD, "pull_request") if key == "pr" else (MERGE, "push")
+            if url == f"actions/runs?head_sha={sha}&event={event}&per_page=100":
+                return json.dumps([{"workflow_runs": []}, {"workflow_runs": evidence[key]}])
+            if url == f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100":
+                jobs = evidence[key + "_jobs"]
+                return json.dumps([{"jobs": jobs[1:]}, {"jobs": jobs[:1]}])
+        raise AssertionError(args)
 
-    monkeypatch.setattr(ShellReleaseRunner, "_run_text", _fake_run_text)
+    monkeypatch.setattr(ShellReleaseRunner, "_run_text", read)
+    return ShellReleaseRunner(repo_root=tmp_path, dry_run=True), evidence, legacy
 
-    runner = ShellReleaseRunner(repo_root=tmp_path, dry_run=False)
 
-    runner.ensure_required_checks_green(
-        "abc123",
-        ["backend-required", "security-required"],
-    )
+@pytest.mark.parametrize("workflow", ["pr", "push"])
+@pytest.mark.parametrize("change", [{"run_attempt": 3}, {"id": 99}, {"status": "in_progress"}])
+def test_release_rechecks_both_workflow_attempts_after_collecting_jobs(promotion, monkeypatch, workflow, change):
+    runner, evidence, legacy = promotion
+    read = ShellReleaseRunner._github_pages
 
-    api_calls = [call for call in calls if call[:2] == ["gh", "api"]]
-    assert api_calls == [
-        [
-            "gh",
-            "api",
-            "--paginate",
-            "--slurp",
-            "repos/example/repo/commits/abc123/check-runs?per_page=100",
-        ]
-    ]
+    def read_and_rerun(self, endpoint, key=None):
+        pages = read(self, endpoint, key)
+        if endpoint.startswith("actions/runs/12/attempts/1/jobs"):
+            evidence[workflow][0].update(change)
+        return pages
+
+    monkeypatch.setattr(ShellReleaseRunner, "_github_pages", read_and_rerun)
+    with pytest.raises(RuntimeError, match="changed|Incomplete"):
+        runner.ensure_required_checks_green(MERGE, legacy)
+
+
+def test_release_verifies_reviewed_tree_and_exact_main_push(promotion):
+    runner, _, legacy = promotion
+    runner.ensure_required_checks_green(MERGE, legacy)
+    runner.ensure_required_checks_green(MERGE, [AGGREGATE])
+
+
+@pytest.mark.parametrize(
+    "key,field,value",
+    [
+        ("pulls", "merge_commit_sha", HEAD),
+        ("pulls", "merged_at", None),
+        ("pulls", "base", {"ref": "dev", "sha": BASE}),
+        ("pulls", "base", {"ref": "main", "sha": HEAD}),
+        ("pulls", "head", {"sha": BASE}),
+        ("pr", "display_title", f"Required checks for dev PR #42 at {BASE}"),
+        ("pr", "display_title", f"Required checks for main PR #41 at {BASE}"),
+        ("pr", "display_title", f"Required checks for main PR #42 at {HEAD}"),
+        ("pr", "path", ".github/workflows/ci.yml"),
+        ("pr", "event", "workflow_dispatch"),
+        ("pr", "head_sha", BASE),
+        ("push", "head_branch", "dev"),
+        ("push", "head_sha", HEAD),
+        ("push", "path", ".github/workflows/publish-docker.yml"),
+        ("push", "event", "release"),
+        ("pr_jobs", "run_attempt", 1),
+        ("pr_jobs", "head_sha", MERGE),
+        ("pr_jobs", "run_id", 10),
+        ("pr_jobs", "conclusion", "skipped"),
+        ("pr_jobs", "conclusion", "failure"),
+        ("pr_jobs", "status", "in_progress"),
+        ("push_jobs", "conclusion", "skipped"),
+        ("push_jobs", "conclusion", "failure"),
+        ("push_jobs", "head_sha", HEAD),
+        ("push_jobs", "name", "Main PR release qualification"),
+    ],
+)
+def test_release_rejects_wrong_promotion_evidence(promotion, key, field, value):
+    runner, evidence, legacy = promotion
+    evidence[key][1 if key == "pulls" else 0][field] = value
+    with pytest.raises(RuntimeError):
+        runner.ensure_required_checks_green(MERGE, legacy)
+
+
+@pytest.mark.parametrize("key", ["pr", "push", "pr_jobs", "push_jobs", "pulls"])
+def test_release_rejects_missing_or_ambiguous_evidence(promotion, key):
+    runner, evidence, legacy = promotion
+    original = evidence[key]
+    for replacement in ([], original + original):
+        evidence[key] = replacement
+        with pytest.raises(RuntimeError):
+            runner.ensure_required_checks_green(MERGE, legacy)
+
+
+def test_release_rejects_changed_merge_tree_and_wrong_parent_count(promotion):
+    runner, evidence, legacy = promotion
+    evidence["tree"] = HEAD
+    with pytest.raises(RuntimeError, match="tree"):
+        runner.ensure_required_checks_green(MERGE, legacy)
+    evidence["tree"] = TREE
+    evidence["parents"] = BASE
+    with pytest.raises(RuntimeError, match="parent"):
+        runner.ensure_required_checks_green(MERGE, legacy)
+
+
+def test_release_never_uses_old_success_for_a_newer_pending_run(promotion):
+    runner, evidence, legacy = promotion
+    evidence["pr"].append(dict(evidence["pr"][0], id=13, status="queued"))
+    with pytest.raises(RuntimeError):
+        runner.ensure_required_checks_green(MERGE, legacy)
 
 
 @pytest.mark.parametrize(
     ("conclusion", "green"),
     [("success", True), ("skipped", True), ("failure", False), ("cancelled", False), ("neutral", False)],
 )
-def test_shell_release_runner_counts_a_skipped_required_check_as_passing(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    conclusion: str,
-    green: bool,
-) -> None:
-    """GitHub satisfies a required check that was skipped; E2E Critical skips by design."""
-    name = "E2E Critical (Tier 1 + Journeys)"
-
-    def _fake_run_text(self: ShellReleaseRunner, args: list[str]) -> str:
-        if args[:3] == ["gh", "repo", "view"]:
-            return "example/repo"
-        return json.dumps([{"check_runs": [{"name": name, "status": "completed", "conclusion": conclusion}]}])
-
-    monkeypatch.setattr(ShellReleaseRunner, "_run_text", _fake_run_text)
-    runner = ShellReleaseRunner(repo_root=tmp_path, dry_run=False)
-
+def test_shell_release_runner_counts_a_skipped_required_check_as_passing(promotion, conclusion, green):
+    runner, evidence, legacy = promotion
+    evidence["pr_jobs"][-1]["conclusion"] = conclusion
     if green:
-        runner.ensure_required_checks_green("abc123", [name])
+        runner.ensure_required_checks_green(MERGE, legacy)
     else:
         with pytest.raises(RuntimeError, match="non_green"):
-            runner.ensure_required_checks_green("abc123", [name])
+            runner.ensure_required_checks_green(MERGE, legacy)
+
+
+def test_shell_release_runner_required_checks_reads_paginated_check_runs(promotion):
+    runner, evidence, legacy = promotion
+    # The aggregate is on the second jobs page. A missing legacy job on the first must also block.
+    runner.ensure_required_checks_green(MERGE, legacy)
+    evidence["pr_jobs"].pop(1)
+    with pytest.raises(RuntimeError, match="backend-required"):
+        runner.ensure_required_checks_green(MERGE, legacy)
+
+
+def test_main_validation_is_read_only(promotion, monkeypatch, capsys):
+    runner, _, _ = promotion
+    monkeypatch.setattr(release_module, "ShellReleaseRunner", lambda **kwargs: runner)
+    monkeypatch.setattr(runner, "fetch_origin_main", lambda: MERGE)
+    assert release_module.main(["--verify-main"]) == 0
+    assert json.loads(capsys.readouterr().out)["validated_sha"] == MERGE
+
+
+def test_moved_tip_cannot_authorize_a_different_release():
+    runner = StubReleaseRunner()
+    runner.head_sha = "different"
+    runner.get_origin_main_sha = lambda: runner.head_sha
+    with pytest.raises(RuntimeError, match="origin/main"):
+        orchestrate_release(
+            bump="patch",
+            runner=runner,
+            pyproject_path=REPO_ROOT / "pyproject.toml",
+            ci_gates_doc_path=REPO_ROOT / "Docs/Development/CI_REQUIRED_GATES.md",
+        )
+    assert not runner.metadata_prepared
+
+
+def test_remote_moved_during_validation(promotion):
+    runner, evidence, legacy = promotion
+    evidence["remote_tip"] = HEAD
+    with pytest.raises(RuntimeError, match="origin/main"):
+        runner.ensure_required_checks_green(MERGE, legacy)
+
+
+@pytest.mark.parametrize(("key", "value"), [("head_sha", HEAD), ("branch", "dev"), ("worktree_clean", False)])
+def test_abort_if_checkout_changes_during_validation(key, value, monkeypatch):
+    runner = StubReleaseRunner()
+    monkeypatch.setattr(runner, "ensure_required_checks_green", lambda *_: setattr(runner, key, value))
+    with pytest.raises(RuntimeError, match="checkout changed"):
+        orchestrate_release(
+            bump="patch",
+            runner=runner,
+            pyproject_path=REPO_ROOT / "pyproject.toml",
+            ci_gates_doc_path=REPO_ROOT / "Docs/Development/CI_REQUIRED_GATES.md",
+        )
+    assert not runner.metadata_prepared
+
+
+def test_new_gate_cannot_inherit_compatibility_skip(promotion):
+    runner, evidence, legacy = promotion
+    evidence["pr_jobs"].append(dict(evidence["pr_jobs"][-1], name="new-check"))
+    with pytest.raises(RuntimeError, match="new-check"):
+        runner.ensure_required_checks_green(MERGE, [*legacy, "new-check"])

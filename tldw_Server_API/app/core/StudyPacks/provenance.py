@@ -90,29 +90,6 @@ def _route_kind_rank(route_kind: Any) -> int:
     }.get(str(route_kind or "citation_only"), 2)
 
 
-def _citation_route_rank(citation: Mapping[str, Any]) -> int:
-    return _route_kind_rank(_build_deep_dive_target(citation).get("route_kind"))
-
-
-def _primary_selection_key(citation: Mapping[str, Any], index: int) -> tuple[int, int, int]:
-    ordinal = _coerce_ordinal(citation.get("ordinal", None), fallback_ordinal=index)
-    return (
-        _citation_route_rank(citation),
-        ordinal,
-        index,
-    )
-
-
-def _deep_dive_selection_key(citation: Mapping[str, Any], index: int) -> tuple[int, int, int]:
-    ordinal = _coerce_ordinal(citation.get("ordinal", None), fallback_ordinal=index)
-    target = _build_deep_dive_target(citation)
-    return (
-        _route_kind_rank(target.get("route_kind")),
-        ordinal,
-        index,
-    )
-
-
 def _route_with_query(base_route: str, params: Mapping[str, Any]) -> str:
     normalized_params = {
         str(key): value
@@ -232,57 +209,52 @@ def _build_deep_dive_target(citation: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def normalize_citations_for_persistence(citations: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """Normalize raw citation payloads and assign a deterministic ordinal zero primary."""
-    normalized: list[dict[str, Any]] = []
+def _normalized_citations(citations: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    rows = []
     for index, citation in enumerate(citations):
         row = _normalize_citation_row(citation, fallback_ordinal=index)
         if row is not None:
-            normalized.append(row)
-    if not normalized:
+            rows.append(row)
+    return rows
+
+
+def _select_citation(
+    normalized: Sequence[dict[str, Any]],
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """Select a normalized citation and its route, retaining input order on ties."""
+    best_key = None
+    primary = None
+    target = None
+    for row in normalized:
+        candidate = _build_deep_dive_target(row)
+        key = (_route_kind_rank(candidate["route_kind"]), row["ordinal"])
+        if best_key is None or key < best_key:
+            best_key, primary, target = key, row, candidate
+    return primary, target
+
+
+def normalize_citations_for_persistence(citations: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Normalize raw citation payloads and assign a deterministic ordinal zero primary."""
+    normalized = _normalized_citations(citations)
+    primary, _ = _select_citation(normalized)
+    if primary is None:
         return []
-
-    primary_index = min(range(len(normalized)), key=lambda idx: _primary_selection_key(normalized[idx], idx))
-    primary = dict(normalized[primary_index])
-    primary["ordinal"] = 0
-
-    ordered_rows = [primary]
-    for index, citation in enumerate(normalized):
-        if index == primary_index:
-            continue
-        ordered_rows.append(dict(citation))
-
-    for ordinal, citation in enumerate(ordered_rows):
-        citation["ordinal"] = ordinal
+    ordered_rows = [primary, *(row for row in normalized if row is not primary)]
+    for ordinal, row in enumerate(ordered_rows):
+        row["ordinal"] = ordinal
     return ordered_rows
 
 
 def select_primary_citation(citations: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
-    """Return the citation marked primary, falling back deterministically when needed."""
-    normalized: list[dict[str, Any]] = []
-    for index, citation in enumerate(citations):
-        row = _normalize_citation_row(citation, fallback_ordinal=index)
-        if row is not None:
-            normalized.append(row)
-    if not normalized:
-        return None
-
-    selected = min(enumerate(normalized), key=lambda item: _primary_selection_key(item[1], item[0]))[1]
-    return dict(selected)
+    """Return the best normalized citation by route, ordinal and input order."""
+    primary, _ = _select_citation(_normalized_citations(citations))
+    return primary
 
 
 def resolve_deep_dive_target(citations: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
     """Resolve the best citation row to use for a source deep dive."""
-    normalized: list[dict[str, Any]] = []
-    for index, citation in enumerate(citations):
-        row = _normalize_citation_row(citation, fallback_ordinal=index)
-        if row is not None:
-            normalized.append(row)
-    if not normalized:
-        return None
-
-    selected = min(enumerate(normalized), key=lambda item: _deep_dive_selection_key(item[1], item[0]))[1]
-    return _build_deep_dive_target(selected)
+    _, target = _select_citation(_normalized_citations(citations))
+    return target
 
 
 class FlashcardProvenanceStore:
@@ -293,7 +265,7 @@ class FlashcardProvenanceStore:
 
     def list_citations(self, flashcard_uuid: str) -> list[dict[str, Any]]:
         """Return persisted citations in API-friendly form."""
-        rows = self.db.list_flashcard_citations(flashcard_uuid)
+        rows = self.db.flashcard_store.list_flashcard_citations(flashcard_uuid)
         citations: list[dict[str, Any]] = []
         for index, row in enumerate(rows):
             normalized = _normalize_citation_row(row, fallback_ordinal=index)
@@ -311,15 +283,16 @@ class FlashcardProvenanceStore:
 
     def get_study_pack_summary(self, flashcard_uuid: str) -> dict[str, Any] | None:
         """Return the first active study-pack summary containing the flashcard."""
-        return self.db.get_study_pack_for_flashcard(flashcard_uuid)
+        return self.db.flashcard_store.get_study_pack_for_flashcard(flashcard_uuid)
 
     def read_flashcard_provenance(self, flashcard_uuid: str) -> dict[str, Any]:
         """Read persisted citations and derive primary/deep-dive selections."""
         citations = self.list_citations(flashcard_uuid)
+        primary, target = _select_citation(citations)
         return {
             "citations": citations,
-            "primary_citation": select_primary_citation(citations),
-            "deep_dive_target": resolve_deep_dive_target(citations),
+            "primary_citation": dict(primary) if primary is not None else None,
+            "deep_dive_target": target,
         }
 
     def persist_flashcard_citations(
@@ -329,8 +302,8 @@ class FlashcardProvenanceStore:
     ) -> dict[str, Any]:
         """Normalize and persist flashcard citations, then mirror the primary citation."""
         prepared = normalize_citations_for_persistence(citations)
-        primary = select_primary_citation(prepared)
-        inserted = self.db.replace_flashcard_citations_and_source_reference_summary(
+        primary = prepared[0] if prepared else None
+        inserted = self.db.flashcard_store.replace_flashcard_citations_and_source_reference_summary(
             flashcard_uuid,
             prepared,
             source_ref_type=str(primary["source_type"]) if primary is not None else None,

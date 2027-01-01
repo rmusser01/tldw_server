@@ -34,53 +34,53 @@ export const FontSizeProvider = ({
     storageKey,
     initialScale
   );
-  
+
   const validScale = (scale: number) => {
     if (isNaN(scale) || scale < minScale) return minScale;
     if (scale > maxScale) return maxScale;
     return scale;
   };
-  
+
   const scale = validScale(storedScale);
 
   const increase = () => {
     setStoredScale(validScale(scale + step));
   };
-  
+
   const decrease = () => {
     setStoredScale(validScale(scale - step));
   };
-  
+
   const reset = () => {
     setStoredScale(initialScale);
   };
-  
+
   useEffect(() => {
     document.documentElement.style.setProperty('--font-scale', scale.toString());
-    
+
     let styleElement = document.getElementById('font-scale-styles');
     if (!styleElement) {
       styleElement = document.createElement('style');
       styleElement.id = 'font-scale-styles';
       document.head.appendChild(styleElement);
     }
-    
+
     const textSizeClasses = [
-      'text-xs', 'text-sm', 'text-base', 'text-lg', 
-      'text-xl', 'text-2xl', 'text-3xl', 'text-4xl', 
+      'text-xs', 'text-sm', 'text-base', 'text-lg',
+      'text-xl', 'text-2xl', 'text-3xl', 'text-4xl',
       'text-5xl', 'text-6xl', 'text-7xl', 'text-8xl', 'text-9xl'
     ];
-    
+
     const tailwindRules = textSizeClasses.map(className => {
       return `.${className} { font-size: calc(var(--${className}-size, 1rem) * var(--font-scale)) !important; }`;
     }).join('\n');
-    
+
     const proseRules = `
       /* Base prose class scaling */
       .prose {
         font-size: calc(1rem * var(--font-scale));
       }
-      
+
       /* Prose size variants */
       .prose-xs {
         font-size: calc(0.75rem * var(--font-scale));
@@ -100,31 +100,31 @@ export const FontSizeProvider = ({
       .prose-2xl {
         font-size: calc(1.5rem * var(--font-scale));
       }
-      
-      /* Scale all elements within prose */
+
+      /* The prose container already applies the preference. Keep its hierarchy in em. */
       .prose h1 {
-        font-size: calc(2.25em * var(--font-scale));
+        font-size: 2.25em;
       }
       .prose h2 {
-        font-size: calc(1.5em * var(--font-scale));
+        font-size: 1.5em;
       }
       .prose h3 {
-        font-size: calc(1.25em * var(--font-scale));
+        font-size: 1.25em;
       }
       .prose h4 {
-        font-size: calc(1em * var(--font-scale));
+        font-size: 1em;
       }
       .prose p, .prose ul, .prose ol, .prose blockquote {
-        font-size: calc(1em * var(--font-scale));
+        font-size: 1em;
       }
       .prose figcaption {
-        font-size: calc(0.875em * var(--font-scale));
+        font-size: 0.875em;
       }
       .prose code {
-        font-size: calc(0.875em * var(--font-scale));
+        font-size: 0.875em;
       }
     `;
-    
+
     const sizeDefinitions = `
       :root {
         --text-xs-size: 0.75rem;
@@ -142,9 +142,9 @@ export const FontSizeProvider = ({
         --text-9xl-size: 8rem;
       }
     `;
-    
+
     styleElement.textContent = sizeDefinitions + tailwindRules + proseRules;
-    
+
     return () => {
       if (styleElement && styleElement.parentNode) {
         styleElement.parentNode.removeChild(styleElement);
@@ -154,7 +154,7 @@ export const FontSizeProvider = ({
   const contextValue: FontSizeContextType = {
     scale,
     increase,
-    decrease, 
+    decrease,
     reset,
     minScale,
     maxScale

@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useNavigate } from 'react-router-dom'
-import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { Loader2, RefreshCw, Trash2, Undo2 } from 'lucide-react'
+import { useLocation, useNavigate } from 'react-router-dom'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { ArrowLeft, Loader2, RefreshCw, Trash2, Undo2 } from 'lucide-react'
 import FeatureEmptyState from '@/components/Common/FeatureEmptyState'
+import { useDebounce } from '@/hooks/useDebounce'
 import { useServerOnline } from '@/hooks/useServerOnline'
 import { useServerCapabilities } from '@/hooks/useServerCapabilities'
 import { useDemoMode } from '@/context/demo-mode'
@@ -83,10 +84,39 @@ const resolveTrashDate = (item: TrashItem): string | null =>
 
 const TrashPageContent: React.FC = () => {
   const { t } = useTranslation(['review', 'common'])
+  const navigate = useNavigate()
+  const location = useLocation()
   const message = useAntdMessage()
   const confirmDanger = useConfirmDanger()
+  const handoffContext = useMemo(() => {
+    const params = new URLSearchParams(location.search)
+    const fromParam = (params.get('from') || '').trim()
+    const rawIds = (params.get('ids') || '').trim()
+    const ids = rawIds
+      ? rawIds
+          .split(',')
+          .map((token) => Number(token.trim()))
+          .filter((id) => Number.isSafeInteger(id) && id > 0)
+      : []
+    const backPath = fromParam === 'media-multi' ? '/media?view=compare' : '/media'
+    const backLabel =
+      fromParam === 'media-multi'
+        ? t('review:trashPage.backToMultiReview', { defaultValue: 'Back to Compare & Review' })
+        : t('review:trashPage.backToMedia', { defaultValue: 'Back to Media Library' })
+    return { from: fromParam, ids: Array.from(new Set(ids)), backPath, backLabel }
+  }, [location.search, t])
+  const handoffIdSet = useMemo(() => new Set(handoffContext.ids), [handoffContext.ids])
+  const hasAppliedHandoffSelection = useRef(false)
   const [page, setPage] = useState(1)
   const [searchQuery, setSearchQuery] = useState('')
+  const requestedSearch = searchQuery.trim()
+  const search = useDebounce(requestedSearch, 300)
+  const isSearchPending = search !== requestedSearch
+  const queryClient = useQueryClient()
+  const refreshAfterMutation = useCallback(
+    () => queryClient.resetQueries({ queryKey: ['media-trash'] }),
+    [queryClient]
+  )
   const [actionId, setActionId] = useState<number | null>(null)
   const [actionType, setActionType] = useState<'restore' | 'delete' | null>(null)
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set())
@@ -94,52 +124,38 @@ const TrashPageContent: React.FC = () => {
   const selectAllRef = useRef<HTMLInputElement | null>(null)
   const bulkActionAbortRef = useRef<AbortController | null>(null)
 
-  const fetchTrash = useCallback(async (): Promise<TrashResponse> => {
-    const trimmed = searchQuery.trim()
-    const searchSuffix = trimmed.length > 0 ? `&search=${encodeURIComponent(trimmed)}` : ''
-    return await bgRequest<TrashResponse>({
-      path: toAllowedPath(`/api/v1/media/trash?page=${page}&results_per_page=${PAGE_SIZE}${searchSuffix}`)
-    })
-  }, [page, searchQuery])
+  const resultRevision = useRef(0)
 
-  const {
-    data,
-    isLoading,
-    isFetching,
-    isError,
-    refetch
-  } = useQuery({
-    queryKey: ['media-trash', page, PAGE_SIZE, searchQuery.trim()],
-    queryFn: fetchTrash,
-    placeholderData: keepPreviousData,
+  const { data: trash, isLoading, isFetching, isError, refetch } = useQuery({
+    queryKey: ['media-trash', page, PAGE_SIZE, search],
+    queryFn: ({ signal }) => {
+      const query = new URLSearchParams({ page: String(page), results_per_page: String(PAGE_SIZE) })
+      if (search) query.set('search', search)
+      return bgRequest<TrashResponse>({ path: toAllowedPath(`/api/v1/media/trash?${query}`), abortSignal: signal })
+    },
+    enabled: !isSearchPending,
     staleTime: 20_000
   })
 
-  const items = useMemo(() => data?.items ?? [], [data])
-  const normalizedQuery = searchQuery.trim().toLowerCase()
-  const displayItems = useMemo(() => {
-    if (!normalizedQuery) return items
-    return items.filter((item) => {
-      const haystack = `${item.title || ''} ${item.type || ''} ${item.id} ${item.url || ''}`.toLowerCase()
-      return haystack.includes(normalizedQuery)
-    })
-  }, [items, normalizedQuery])
+  const data = isSearchPending ? undefined : trash
+  const displayItems = useMemo(() => data?.items ?? [], [data])
   const hasData = Boolean(data)
   const pagination = hasData ? data?.pagination : undefined
-  const totalItems = hasData ? Number(pagination?.total_items ?? items.length ?? 0) : 0
+  const totalItems = hasData ? Number(pagination?.total_items ?? displayItems.length) : 0
   const totalPages = hasData
-    ? Number(pagination?.total_pages ?? (items.length > 0 ? 1 : 0))
+    ? Number(pagination?.total_pages ?? (displayItems.length > 0 ? 1 : 0))
     : 0
-  const visibleSelectedCount = useMemo(
-    () => displayItems.filter((item) => selectedIds.has(item.id)).length,
+  const visibleSelectedIds = useMemo(
+    () => displayItems.filter((item) => selectedIds.has(item.id)).map((item) => item.id),
     [displayItems, selectedIds]
   )
-  const selectedCount = visibleSelectedCount
-  const allVisibleSelected = displayItems.length > 0 && visibleSelectedCount === displayItems.length
-  const someVisibleSelected = visibleSelectedCount > 0 && !allVisibleSelected
+  const selectedCount = visibleSelectedIds.length
+  const allVisibleSelected = displayItems.length > 0 && selectedCount === displayItems.length
+  const someVisibleSelected = selectedCount > 0 && !allVisibleSelected
   const isBulkBusy = bulkAction !== null
   const isAnyActionBusy = isBulkBusy || actionId !== null
-  const showLoadingState = (isLoading || isFetching) && !hasData
+  const canEmptyTrash = hasData && !isError && !isFetching && !search && totalItems > 0
+  const showLoadingState = (isSearchPending || isLoading || isFetching) && !hasData
   const retentionDays = useMemo(() => {
     const fromRoot = data?.retention_days
     if (typeof fromRoot === 'number' && Number.isFinite(fromRoot)) return fromRoot
@@ -164,20 +180,36 @@ const TrashPageContent: React.FC = () => {
   useEffect(() => {
     return () => {
       bulkActionAbortRef.current?.abort()
-      bulkActionAbortRef.current = null
     }
-  }, [])
+  }, [page, requestedSearch])
 
   useEffect(() => {
-    if (!totalPages || page <= totalPages) return
-    setPage(Math.max(1, totalPages))
-  }, [page, totalPages])
+    // A confirmation belongs to the result that opened it, including across an A → B → A change.
+    return () => { resultRevision.current += 1 }
+  }, [page, requestedSearch, data, isError])
+
+  useEffect(() => {
+    const lastPage = Math.max(1, totalPages)
+    if (hasData && page > lastPage) setPage(lastPage)
+  }, [hasData, page, totalPages])
 
   useEffect(() => {
     if (selectAllRef.current) {
       selectAllRef.current.indeterminate = someVisibleSelected
     }
   }, [someVisibleSelected])
+
+  // Pre-select recently trashed items passed via ?ids= once visible
+  useEffect(() => {
+    if (hasAppliedHandoffSelection.current || handoffIdSet.size === 0 || displayItems.length === 0) {
+      return
+    }
+    const matching = displayItems.filter((item) => handoffIdSet.has(item.id)).map((item) => item.id)
+    if (matching.length > 0) {
+      hasAppliedHandoffSelection.current = true
+      setSelectedIds(new Set(matching))
+    }
+  }, [displayItems, handoffIdSet])
 
   // Keep bulk actions scoped to the currently visible results.
   useEffect(() => {
@@ -230,7 +262,7 @@ const TrashPageContent: React.FC = () => {
           defaultValue: 'Item restored'
         })
       )
-      await refetch()
+      await refreshAfterMutation()
     } catch (err) {
       console.error('Failed to restore trashed item:', err)
       message.error(
@@ -242,10 +274,11 @@ const TrashPageContent: React.FC = () => {
       setActionId(null)
       setActionType(null)
     }
-  }, [message, refetch, t])
+  }, [message, refreshAfterMutation, t])
 
   const deleteItem = useCallback(async (item: TrashItem) => {
     if (item.id == null) return
+    const revision = resultRevision.current
     const ok = await confirmDanger({
       title: t('common:confirmTitle', { defaultValue: 'Please confirm' }),
       content: t('review:trashPage.deletePermanentConfirm', {
@@ -254,7 +287,7 @@ const TrashPageContent: React.FC = () => {
       okText: t('common:delete', { defaultValue: 'Delete' }),
       cancelText: t('common:cancel', { defaultValue: 'Cancel' })
     })
-    if (!ok) return
+    if (!ok || resultRevision.current !== revision) return
 
     setActionId(item.id)
     setActionType('delete')
@@ -268,7 +301,7 @@ const TrashPageContent: React.FC = () => {
           defaultValue: 'Item permanently deleted'
         })
       )
-      await refetch()
+      await refreshAfterMutation()
     } catch (err) {
       console.error('Failed to permanently delete trashed item:', err)
       message.error(
@@ -280,10 +313,23 @@ const TrashPageContent: React.FC = () => {
       setActionId(null)
       setActionType(null)
     }
-  }, [confirmDanger, message, refetch, t])
+  }, [confirmDanger, message, refreshAfterMutation, t])
+
+  const finishBulkAction = useCallback(async (controller: AbortController) => {
+    // Even an interrupted batch can have completed individual writes.
+    try {
+      await refreshAfterMutation()
+    } finally {
+      if (bulkActionAbortRef.current === controller) {
+        bulkActionAbortRef.current = null
+        setSelectedIds(new Set())
+        setBulkAction(null)
+      }
+    }
+  }, [refreshAfterMutation])
 
   const handleBulkRestore = useCallback(async () => {
-    const ids = Array.from(selectedIds)
+    const ids = visibleSelectedIds
     if (ids.length === 0) return
     bulkActionAbortRef.current?.abort()
     const controller = new AbortController()
@@ -317,7 +363,6 @@ const TrashPageContent: React.FC = () => {
           })
         )
       }
-      await refetch()
     } catch (err) {
       if (isAbortError(err)) return
       console.error('Failed to restore selected items:', err)
@@ -327,17 +372,14 @@ const TrashPageContent: React.FC = () => {
         })
       )
     } finally {
-      if (bulkActionAbortRef.current === controller) {
-        bulkActionAbortRef.current = null
-      }
-      setSelectedIds(new Set())
-      setBulkAction(null)
+      await finishBulkAction(controller)
     }
-  }, [message, refetch, selectedIds, t])
+  }, [message, finishBulkAction, visibleSelectedIds, t])
 
   const handleBulkDelete = useCallback(async () => {
-    const ids = Array.from(selectedIds)
+    const ids = visibleSelectedIds
     if (ids.length === 0) return
+    const revision = resultRevision.current
     const ok = await confirmDanger({
       title: t('common:confirmTitle', { defaultValue: 'Please confirm' }),
       content: t('review:trashPage.deleteSelectedConfirm', {
@@ -347,7 +389,7 @@ const TrashPageContent: React.FC = () => {
       okText: t('common:delete', { defaultValue: 'Delete' }),
       cancelText: t('common:cancel', { defaultValue: 'Cancel' })
     })
-    if (!ok) return
+    if (!ok || resultRevision.current !== revision) return
     bulkActionAbortRef.current?.abort()
     const controller = new AbortController()
     bulkActionAbortRef.current = controller
@@ -380,7 +422,6 @@ const TrashPageContent: React.FC = () => {
           })
         )
       }
-      await refetch()
     } catch (err) {
       if (isAbortError(err)) return
       console.error('Failed to delete selected items:', err)
@@ -390,15 +431,13 @@ const TrashPageContent: React.FC = () => {
         })
       )
     } finally {
-      if (bulkActionAbortRef.current === controller) {
-        bulkActionAbortRef.current = null
-      }
-      setSelectedIds(new Set())
-      setBulkAction(null)
+      await finishBulkAction(controller)
     }
-  }, [confirmDanger, message, refetch, selectedIds, t])
+  }, [confirmDanger, message, finishBulkAction, visibleSelectedIds, t])
 
   const handleEmptyTrash = useCallback(async () => {
+    if (!canEmptyTrash) return
+    const revision = resultRevision.current
     const ok = await confirmDanger({
       title: t('common:confirmTitle', { defaultValue: 'Please confirm' }),
       content: t('review:trashPage.emptyTrashConfirm', {
@@ -408,7 +447,7 @@ const TrashPageContent: React.FC = () => {
       okText: t('common:delete', { defaultValue: 'Delete' }),
       cancelText: t('common:cancel', { defaultValue: 'Cancel' })
     })
-    if (!ok) return
+    if (!ok || resultRevision.current !== revision) return
     bulkActionAbortRef.current?.abort()
     const controller = new AbortController()
     bulkActionAbortRef.current = controller
@@ -448,7 +487,6 @@ const TrashPageContent: React.FC = () => {
           })
         )
       }
-      await refetch()
     } catch (err) {
       if (isAbortError(err)) return
       console.error('Failed to empty trash:', err)
@@ -458,16 +496,34 @@ const TrashPageContent: React.FC = () => {
         })
       )
     } finally {
-      if (bulkActionAbortRef.current === controller) {
-        bulkActionAbortRef.current = null
-      }
-      setSelectedIds(new Set())
-      setBulkAction(null)
+      await finishBulkAction(controller)
     }
-  }, [confirmDanger, message, refetch, t])
+  }, [canEmptyTrash, confirmDanger, message, finishBulkAction, t])
 
   return (
     <div className="flex flex-1 flex-col px-6 pb-8 pt-6">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => navigate(handoffContext.backPath)}
+          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md border border-border bg-surface px-2.5 py-1 text-xs font-medium text-text hover:bg-surface2"
+          data-testid="trash-back-button"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" />
+          {handoffContext.backLabel}
+        </button>
+        {handoffContext.ids.length > 0 ? (
+          <span
+            className="rounded-full bg-primary/10 px-2.5 py-1 text-xs font-medium text-primaryStrong"
+            data-testid="trash-handoff-summary"
+          >
+            {t('review:trashPage.recentlyTrashedCount', {
+              defaultValue: 'Showing {{count}} recently trashed item(s)',
+              count: handoffContext.ids.length
+            })}
+          </span>
+        ) : null}
+      </div>
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-lg font-semibold text-text">
@@ -520,7 +576,7 @@ const TrashPageContent: React.FC = () => {
             type="button"
             onClick={() => refetch()}
             className="inline-flex items-center gap-2 rounded-md border border-border px-3 py-1.5 text-xs text-text-muted hover:bg-surface2 hover:text-text disabled:opacity-60"
-            disabled={isFetching || isAnyActionBusy}
+            disabled={isSearchPending || isFetching || isAnyActionBusy}
           >
             {isFetching ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -533,7 +589,7 @@ const TrashPageContent: React.FC = () => {
             type="button"
             onClick={handleEmptyTrash}
             className="inline-flex items-center gap-2 rounded-md border border-danger/40 px-3 py-1.5 text-xs text-danger hover:bg-danger/10 disabled:opacity-60"
-            disabled={totalItems === 0 || isAnyActionBusy}
+            disabled={!canEmptyTrash || isAnyActionBusy}
           >
             {bulkAction === 'empty' ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -617,7 +673,7 @@ const TrashPageContent: React.FC = () => {
             onPrimaryAction={refetch}
             primaryDisabled={isFetching}
           />
-        ) : items.length === 0 ? (
+        ) : displayItems.length === 0 && !search ? (
           <FeatureEmptyState
             title={t('review:trashPage.emptyTitle', {
               defaultValue: 'Trash is empty'
@@ -651,10 +707,16 @@ const TrashPageContent: React.FC = () => {
               const isChecked = selectedIds.has(item.id)
               const isBusy = isAnyActionBusy
               const trashedAt = formatTrashDate(resolveTrashDate(item))
+              const isHandoffItem = handoffIdSet.has(item.id)
               return (
                 <div
                   key={item.id}
-                  className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-border bg-surface px-4 py-3"
+                  data-handoff-highlight={isHandoffItem ? 'true' : undefined}
+                  className={`flex flex-wrap items-center justify-between gap-4 rounded-lg border px-4 py-3 ${
+                    isHandoffItem
+                      ? 'border-primary/50 bg-primary/5'
+                      : 'border-border bg-surface'
+                  }`}
                 >
                   <div className="flex min-w-0 flex-1 items-start gap-3">
                     <input

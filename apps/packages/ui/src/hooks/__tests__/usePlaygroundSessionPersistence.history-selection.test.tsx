@@ -660,7 +660,7 @@ it.each(["local", "native-global", "native-workspace"])("installs a saved %s dra
   mount()
   await waitFor(() => expect(outcome).toBe("restored"))
   expect(useStoreMessageOption.getState().chatDraftAddress).toEqual(address)
-  expect(controller.getCurrent().owner?.conversation_id).toBe(address.id)
+  expect(controller.getCurrent().owner).toMatchObject({ conversation_id: address.id })
 })
 
 it.each(["local-profile", "native-owner"])("rejects a mismatched saved %s address after H1 qualification", async kind => {
@@ -808,7 +808,8 @@ it.each(["remote scope changed", "shared session expired"])(
     expect(mocks.recent).not.toHaveBeenCalled()
     expect(useStoreMessageOption.getState().queuedMessages).toEqual([])
     expect(useStoreMessageOption.getState().serverChatAssistantId).toBeNull()
-    expect(mocks.setPrompt).toHaveBeenLastCalledWith("A prompt")
+    // Chat A's own instructions come from useChatToolState; the restore writes no prompt.
+    expect(mocks.setPrompt).not.toHaveBeenCalled()
   }
 )
 it("validates a matching native bookmark even when the shared remote scope changed, with no recent fallback", async () => {

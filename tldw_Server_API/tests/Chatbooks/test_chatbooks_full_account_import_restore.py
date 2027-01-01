@@ -6,6 +6,7 @@ import zipfile
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
+from time import monotonic
 from types import SimpleNamespace
 
 import pytest
@@ -498,6 +499,7 @@ async def test_live_worker_restores_bundled_media_and_records_inventory_result(t
         def acquire_next_job(self, **_kwargs):
             return {
                 "id": 43,
+                "uuid": "source-43",
                 "owner_user_id": "1",
                 "payload": {
                     "action": "import",
@@ -509,6 +511,7 @@ async def test_live_worker_restores_bundled_media_and_records_inventory_result(t
                     "import_embeddings": True,
                 },
                 "lease_id": "lease-2",
+                "lease_deadline_monotonic": monotonic() + 60,
             }
 
         def get_job(self, _job_id):
@@ -518,6 +521,7 @@ async def test_live_worker_restores_bundled_media_and_records_inventory_result(t
             nonlocal public_job_status
             public_job_status = "completed"
             stop_event.set()
+            return True
 
         def fail_job(self, *_args, **kwargs):
             nonlocal public_job_status
@@ -528,8 +532,15 @@ async def test_live_worker_restores_bundled_media_and_records_inventory_result(t
         def finalize_cancelled(self, *_args, **_kwargs):
             stop_event.set()
 
-        def renew_job_lease(self, *_args, **_kwargs):
-            return None
+        def renew_live_lease(self, *_args, **_kwargs):
+            return True
+
+        def renew_owned_job_lease(self, *_args, **_kwargs):
+            return monotonic() + 60
+
+        def lock_live_lease(self, *_args, cancel_requested=False, **_kwargs):
+            from contextlib import nullcontext
+            return nullcontext(not cancel_requested)
 
     monkeypatch.setattr(core_jobs_worker, "JobManager", FakeJobManager)
     monkeypatch.setattr(core_jobs_worker, "_build_chacha_db_for_user", lambda _owner: db)
@@ -649,7 +660,7 @@ async def test_finalize_account_restore_removes_private_payload_before_return(tm
 
 
 @pytest.mark.asyncio
-async def test_account_restore_delegates_ordered_profile_updates_to_command_service(
+async def test_account_restore_delegates_settings_and_never_restores_the_email(
     monkeypatch,
 ):
     from tldw_Server_API.app.core.AuthNZ import database as database_module
@@ -687,7 +698,6 @@ async def test_account_restore_delegates_ordered_profile_updates_to_command_serv
             captured["scope"] = scope
             return LegacyProfileCommandResult(
                 applied=(
-                    "identity.email",
                     "preferences.audio.voice",
                     "preferences.ui.theme",
                 )
@@ -715,7 +725,6 @@ async def test_account_restore_delegates_ordered_profile_updates_to_command_serv
 
     command = captured["command"]
     assert command.updates == (
-        ("identity.email", "restored@example.com"),
         ("preferences.audio.voice", "alloy"),
         ("preferences.ui.theme", "paper"),
     )

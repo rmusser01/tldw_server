@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Literal
 
@@ -10,6 +10,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    ValidationInfo,
     field_validator,
     model_serializer,
     model_validator,
@@ -59,15 +60,53 @@ class TimeRange(BaseModel):
     end: datetime | None = Field(None, description="End timestamp (inclusive) in ISO-8601")
 
 
+def as_utc(value: datetime) -> datetime:
+    """Return ``value`` as an aware UTC datetime; a value without an offset is UTC.
+
+    Raises:
+        ValueError: The value's UTC instant is outside the years 1 to 9999.
+    """
+
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    try:
+        return value.astimezone(timezone.utc)
+    except OverflowError as exc:
+        raise ValueError("is outside the supported date range in UTC") from exc
+
+
+class GraphTimeFilter(BaseModel):
+    """The time window a graph was filtered by, as the server applied it (#3558)."""
+
+    field: Literal["created_at", "updated_at"] = Field(..., description="The note timestamp the window applies to")
+    start: datetime | None = Field(None, description="Inclusive UTC start, or null for no lower bound")
+    end: datetime | None = Field(None, description="Inclusive UTC end, or null for no upper bound")
+
+
 class GraphNode(BaseModel):
     id: str = Field(..., description="Opaque node identifier (e.g., note UUID or typed id)")
     type: Literal["note", "tag", "source"] = Field(..., description="Node entity type")
     label: str = Field(..., description="Human-readable label for rendering")
-    created_at: datetime | None = Field(None, description="Creation timestamp (where applicable)")
-    deleted: bool | None = Field(None, description="Soft-deleted status (applies to notes; clients should dim/mark)")
-    degree: int | None = Field(None, ge=0, description="Degree in the returned subgraph")
-    tag_count: int | None = Field(None, ge=0, description="Number of tags on a note (if computed)")
-    primary_source_id: str | None = Field(None, description="Primary source id for notes (when available)")
+    created_at: datetime | None = Field(default=None, description="Creation timestamp (where applicable)")
+    deleted: bool | None = Field(default=None, description="Soft-deleted status (applies to notes; clients should dim/mark)")
+    degree: int | None = Field(default=None, ge=0, description="Degree in the returned subgraph")
+    tag_count: int | None = Field(default=None, ge=0, description="Number of tags on a note (if computed)")
+    primary_source_id: str | None = Field(default=None, description="Primary source id for notes (when available)")
+    has_note_links: bool | None = Field(
+        default=None,
+        description=(
+            "Notes only, with include_link_status=true: whether the note has a manual link or a [[link]], "
+            "either way, with another live note anywhere in the library (semantic similarity does not "
+            "count). Omitted otherwise."
+        ),
+    )
+
+    @model_serializer(mode="wrap")
+    def _serialize_without_absent_link_status(self, handler):
+        data = handler(self)
+        if self.has_note_links is None:
+            data.pop("has_note_links", None)
+        return data
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -184,7 +223,7 @@ class GraphEdge(BaseModel):
     type: EdgeType = Field(..., description="Edge type")
     directed: bool = Field(..., description="Whether the edge is directed")
     weight: float | None = Field(1.0, ge=0.0, description="Optional weight; defaults to 1.0")
-    label: str | None = Field(None, description="Optional label for the edge")
+    label: str | None = Field(default=None, description="Optional label for the edge")
     evidence: SemanticEdgeEvidence | None = None
     evidence_omitted: Literal["response_byte_cap"] | None = None
 
@@ -238,12 +277,21 @@ class NoteGraphResponse(BaseModel):
     suggestions_authorized: bool = False
     manual_link_authorized: bool = False
     semantic_status: SemanticGraphStatus | None = None
+    time_filter: GraphTimeFilter | None = Field(
+        default=None,
+        description=(
+            "The time window the server applied. Present only when the request set "
+            "time_start or time_end, so a client can tell a server that ignores them."
+        ),
+    )
 
     @model_serializer(mode="wrap")
-    def _serialize_without_empty_semantic_status(self, handler):
+    def _serialize_without_empty_optional_fields(self, handler):
         data = handler(self)
         if self.semantic_status is None:
             data.pop("semantic_status", None)
+        if self.time_filter is None:
+            data.pop("time_filter", None)
         return data
 
     model_config = ConfigDict(
@@ -289,7 +337,7 @@ class NoteGraphResponse(BaseModel):
                 "cursor": None,
                 "limits": {"max_nodes": 300, "max_edges": 1200, "max_degree": 40},
                 "active_note_count": 2,
-                "all_notes_note_cap": 100,
+                "all_notes_note_cap": 500,
                 "all_notes_eligible": True,
                 "suggestions_authorized": False,
                 "manual_link_authorized": False,
@@ -430,9 +478,20 @@ class NoteGraphRequest(BaseModel):
     )
     tag: str | None = Field(default=None, description="Filter to notes with a specific tag id")
     source: str | None = Field(default=None, description="Filter to notes with a specific source id")
-    time_range: TimeRange | None = None
+    time_start: datetime | None = Field(
+        default=None,
+        description=(
+            "Keep notes whose time_range_field is at or after this ISO-8601 time; a time "
+            "without an offset is UTC. With no focus note, tag or source, the newest notes "
+            "in the window seed the graph, up to the All-notes cap. A focus note always stays."
+        ),
+    )
+    time_end: datetime | None = Field(
+        default=None,
+        description="Keep notes whose time_range_field is at or before this ISO-8601 time; a time without an offset is UTC.",
+    )
     time_range_field: Literal["created_at", "updated_at"] = Field(
-        "updated_at", description="Which timestamp field time_range applies to"
+        "updated_at", description="Which note timestamp time_start and time_end apply to"
     )
     max_nodes: int | None = Field(default=None, ge=1)
     max_edges: int | None = Field(default=None, ge=0)
@@ -447,30 +506,37 @@ class NoteGraphRequest(BaseModel):
     format: GraphFormat = GraphFormat.default
     cursor: str | None = None
     allow_heavy: bool = False
+    include_link_status: bool = Field(
+        False,
+        description="If true, each note node carries has_note_links (see GraphNode).",
+    )
 
     @field_validator("dataset_id", mode="before")
     @classmethod
     def _normalize_dataset_id(cls, value: object) -> object:
         return _normalize_optional_nonblank(value)
 
+    @staticmethod
+    def edge_type_tokens(value: object) -> list[str]:
+        """Split repeated or CSV edge names without losing order for error reporting."""
+        if value is None:
+            return []
+        values = value if isinstance(value, (list, tuple, set, frozenset)) else [value]
+        tokens: list[str] = []
+        for item in values:
+            if not isinstance(item, str):
+                raise ValueError("edge_types entries must be strings")
+            for part in item.split(","):
+                if token := part.strip():
+                    tokens.append(token)
+        return tokens
+
     @field_validator("edge_types", mode="before")
     @classmethod
-    def _split_csv_edge_types(cls, v):
-        if v is None:
-            return v
-        # Accept CSV string or repeated values that arrive as list[str]
-        if isinstance(v, str):
-            parts = [p.strip() for p in v.split(",") if p.strip()]
-            return list(_canonical_edge_types([EdgeType(p) for p in parts]))
-        if isinstance(v, list):
-            out: list[EdgeType] = []
-            for item in v:
-                if isinstance(item, EdgeType):
-                    out.append(item)
-                elif isinstance(item, str):
-                    out.extend(EdgeType(part) for part in (value.strip() for value in item.split(",")) if part)
-            return list(_canonical_edge_types(out))
-        return v
+    def normalize_edge_types(cls, value: object) -> list[EdgeType] | None:
+        """Resolve names and typed enums to a canonical selection, or the legacy default."""
+        edges = [EdgeType(token) for token in cls.edge_type_tokens(value)]
+        return list(_canonical_edge_types(edges)) or None
 
     @property
     def resolved_edge_types(self) -> tuple[EdgeType, ...]:
@@ -481,6 +547,40 @@ class NoteGraphRequest(BaseModel):
     @property
     def semantic_requested(self) -> bool:
         return EdgeType.semantic in self.resolved_edge_types and bool(self.edge_types)
+
+    @property
+    def time_range(self) -> TimeRange | None:
+        """The time window as one value, or None when neither bound is set."""
+        if self.time_start is None and self.time_end is None:
+            return None
+        return TimeRange(start=self.time_start, end=self.time_end)
+
+    @field_validator("time_start", "time_end")
+    @classmethod
+    def _bound_as_utc_instant(cls, value: datetime | None, info: ValidationInfo) -> datetime | None:
+        # Every reader compares instants, so keep the bound in UTC. One whose
+        # UTC instant is outside datetime's range is a 422, not an OverflowError.
+        if value is None:
+            return None
+        try:
+            return as_utc(value)
+        except ValueError as exc:
+            raise ValueError(f"{info.field_name} {exc}") from exc
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_nested_time_range(cls, data: Any) -> Any:
+        # time_range is derived from time_start and time_end; ignoring it would
+        # return an unfiltered graph to a caller that asked for a filter (#3558).
+        if isinstance(data, dict) and "time_range" in data:
+            raise ValueError("time_range is not a request field; use time_start and time_end")
+        return data
+
+    @model_validator(mode="after")
+    def _validate_time_window(self) -> NoteGraphRequest:
+        if self.time_start is not None and self.time_end is not None and self.time_start > self.time_end:
+            raise ValueError("time_start must not be after time_end")
+        return self
 
     @model_validator(mode="after")
     def _validate_semantic_controls(self) -> NoteGraphRequest:

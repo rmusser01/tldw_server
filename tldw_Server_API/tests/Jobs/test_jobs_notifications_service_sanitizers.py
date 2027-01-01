@@ -47,13 +47,13 @@ class _StateDb:
         return False
 
     def try_claim_notification_bridge_lease(self, **_kwargs):
-        return True
+        return _BridgeState()
 
     def get_notification_bridge_state(self, **_kwargs):
         return _BridgeState()
 
     def update_notification_bridge_state(self, **_kwargs):
-        return None
+        return _BridgeState()
 
 
 def _assert_safe_warning(rendered: str) -> None:

@@ -90,6 +90,27 @@ describe('Proxy route – forward()', () => {
     await expect(result.json()).resolves.toEqual({ data: 'hello' });
   });
 
+  it('streams download headers immediately and forwards browser cancellation after headers', async () => {
+    const abort = new AbortController();
+    let upstreamSignal: AbortSignal | undefined;
+    let upstream!: ReadableStreamDefaultController<Uint8Array>;
+    vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
+      upstreamSignal = init.signal;
+      return new Response(new ReadableStream<Uint8Array>({ start(controller) { upstream = controller; } }), {
+        headers: { 'content-disposition': 'attachment; filename="audit_log.csv"' },
+      });
+    }));
+    const { GET } = await import('@/app/api/proxy/[...path]/route');
+    const response = await GET(new NextRequest('http://localhost:3000/api/proxy/admin/audit-log/export', { signal: abort.signal }));
+    expect(response.headers.get('content-disposition')).toContain('audit_log.csv');
+    upstream.enqueue(new Uint8Array([1, 2]));
+    const reader = response.body!.getReader();
+    expect((await reader.read()).value).toEqual(new Uint8Array([1, 2]));
+    abort.abort();
+    expect(upstreamSignal?.aborted).toBe(true);
+    await reader.cancel();
+  });
+
   // 2. Auth header injection
   it('calls getBackendAuthHeaders with the request', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(okResponse()));

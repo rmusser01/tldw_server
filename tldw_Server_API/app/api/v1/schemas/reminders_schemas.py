@@ -4,12 +4,15 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from tldw_Server_API.app.api.v1.schemas.pagination import (
     OffsetPaginationMeta,
     default_offset_pagination_aliases,
     validate_offset_pagination_aliases,
 )
+
+from tldw_Server_API.app.core.Utils.reminder_schedule import build_reminder_trigger
+
 
 ReminderScheduleKind = Literal["one_time", "recurring"]
 
@@ -32,15 +35,7 @@ class ReminderTaskCreateRequest(BaseModel):
 
     @model_validator(mode="after")
     def _validate_schedule_fields(self) -> "ReminderTaskCreateRequest":
-        if self.schedule_kind == "one_time":
-            if not self.run_at:
-                raise ValueError("run_at is required for one_time schedules")
-            return self
-
-        if not self.cron:
-            raise ValueError("cron is required for recurring schedules")
-        if not self.timezone:
-            raise ValueError("timezone is required for recurring schedules")
+        build_reminder_trigger(self.schedule_kind, self.run_at, self.cron, self.timezone)
         return self
 
 
@@ -59,6 +54,13 @@ class ReminderTaskUpdateRequest(BaseModel):
     link_id: str | None = None
     link_url: str | None = None
     enabled: bool | None = None
+
+    @field_validator("title", "schedule_kind", "enabled")
+    @classmethod
+    def _required_when_supplied(cls, value: str | bool | None) -> str | bool:
+        if value is None:
+            raise ValueError("field cannot be null")
+        return value
 
 
 class ReminderTaskResponse(BaseModel):
@@ -113,6 +115,10 @@ NotificationKind = Literal[
     "automation_run_timed_out",
     "automation_run_skipped",
     "automation_run_approval_required",
+    # New-sign-in alert (TASK-15649), written by core/AuthNZ/sign_in_alert.py.
+    "new_sign_in",
+    # What an account take-back paused and removed (TASK-15683), written by core/AuthNZ/take_back_sweep.py.
+    "account_taken_back",
 ]
 
 
@@ -178,6 +184,7 @@ class NotificationsMarkReadResponse(BaseModel):
     """Result payload for mark-read operations."""
 
     updated: int
+    refused_ids: list[int] = Field(default_factory=list)
 
 
 class NotificationDismissResponse(BaseModel):

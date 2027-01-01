@@ -48,6 +48,7 @@ def test_auxiliary_worker_specs_match_legacy_scheduler_contract() -> None:
     expected = {
         "claims_alerts_task": "claims_alerts_scheduler",
         "claims_review_metrics_task": "claims_review_metrics_scheduler",
+        "personalization_consolidation": "personalization_consolidation_loop",
     }
     assert set(specs) == set(expected)
     for name, task_name in expected.items():
@@ -308,12 +309,11 @@ async def test_start_auxiliary_services_registers_usage_aggregators_with_worker_
 
     class _Settings:
         USAGE_LOG_ENABLED = True
-        USAGE_AGGREGATOR_INTERVAL_MINUTES = 60
         LLM_USAGE_AGGREGATOR_ENABLED = True
-        LLM_USAGE_AGGREGATOR_INTERVAL_MINUTES = 60
 
-    async def _noop_aggregate(*_args: object, **_kwargs: object) -> None:
-        return None
+    async def _wait_for_stop(stop_event: asyncio.Event) -> None:
+        """Stand in for the loops, which would first build the login database."""
+        await stop_event.wait()
 
     async def _fake_claims_alerts(**kwargs: object) -> None:
         assert kwargs == {"worker_inventory": worker_inventory}
@@ -327,9 +327,9 @@ async def test_start_auxiliary_services_registers_usage_aggregators_with_worker_
         return None
 
     monkeypatch.setattr(usage_aggregator, "get_settings", lambda: _Settings())
-    monkeypatch.setattr(usage_aggregator, "aggregate_usage_daily", _noop_aggregate)
+    monkeypatch.setattr(usage_aggregator, "_aggregator_loop", _wait_for_stop)
     monkeypatch.setattr(llm_usage_aggregator, "get_settings", lambda: _Settings())
-    monkeypatch.setattr(llm_usage_aggregator, "aggregate_llm_usage_daily", _noop_aggregate)
+    monkeypatch.setattr(llm_usage_aggregator, "_aggregator_loop", _wait_for_stop)
     monkeypatch.setattr(startup_aux, "_env_flag_enabled", lambda _key: False)
     monkeypatch.setattr(startup_aux, "_start_claims_alerts_scheduler", _fake_claims_alerts)
     monkeypatch.setattr(startup_aux, "_start_claims_review_metrics_scheduler", _fake_claims_review)

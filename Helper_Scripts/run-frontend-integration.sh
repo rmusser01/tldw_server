@@ -1,12 +1,18 @@
 #!/usr/bin/env bash
 # run-frontend-integration.sh
-# Purpose: Start the backend (optional), then run frontend unit tests + smoke integration checks.
+# Check backend readiness, then run optional backend tests and the frontend suite.
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-FRONTEND_DIR="${REPO_ROOT}/admin-ui"
+if [[ . -ef "${REPO_ROOT}/apps/tldw-frontend" ]]; then
+  FRONTEND_DIR="${REPO_ROOT}/apps/tldw-frontend"
+  FRONTEND_TEST=test:run
+else
+  FRONTEND_DIR="${REPO_ROOT}/admin-ui"
+  FRONTEND_TEST=test
+fi
 
 : "${TLDW_BACKEND_HOST:=127.0.0.1}"
 : "${TLDW_BACKEND_PORT:=8000}"
@@ -23,6 +29,8 @@ USE_DOCKER=0
 usage() {
   cat <<EOF
 Usage: $(basename "$0") [options]
+
+Run from apps/tldw-frontend for the WebUI suite or from the repository root for admin-ui.
 
 Options:
   --skip-backend     Do not start/stop the backend (assume already running)
@@ -249,8 +257,8 @@ if [[ ${RUN_BACKEND_TESTS} -eq 1 ]]; then
   (cd "${REPO_ROOT}" && python -m pytest -m "integration" -v)
 fi
 
-echo "[+] Running frontend tests"
-(cd "${FRONTEND_DIR}" && npm run test)
+echo "[+] Running frontend tests in ${FRONTEND_DIR}"
+(cd "${FRONTEND_DIR}" && "${npm_execpath:-npm}" run "${FRONTEND_TEST}")
 
 if [[ ${KEEP_BACKEND} -eq 1 ]]; then
   echo "[i] Keeping backend running as requested (--keep-backend)."

@@ -12,20 +12,18 @@ import {
   Segmented,
   Skeleton,
   Statistic,
-  Tag,
   Typography,
   message
 } from "antd"
 import { useTranslation } from "react-i18next"
 import {
-  CheckCircleOutlined,
   BookOutlined,
   ClockCircleOutlined,
-  CloseCircleOutlined,
   EyeOutlined,
   RedoOutlined,
   TrophyOutlined
 } from "@ant-design/icons"
+import { CheckCircle, XCircle } from "lucide-react"
 import { useNavigate } from "react-router-dom"
 import {
   useAllAttemptsQuery,
@@ -35,6 +33,7 @@ import {
   useGenerateRemediationQuizMutation,
   useQuizzesQuery
 } from "../hooks"
+import { Badge } from "@/components/ui/primitives"
 import { useDecksQuery } from "@/components/Flashcards/hooks/useFlashcardQueries"
 import { NewDeckConfigurationFields } from "@/components/Flashcards/components/NewDeckConfigurationFields"
 import { useDeckSchedulerDraft } from "@/components/Flashcards/hooks/useDeckSchedulerDraft"
@@ -1293,7 +1292,7 @@ export const ResultsTab: React.FC<ResultsTabProps> = ({ onRetakeQuiz }) => {
                     <List.Item>
                       <div className="w-full space-y-2">
                         <div className="flex items-start justify-between gap-3">
-                          <div className="font-medium">
+                          <div className="min-w-0 font-medium break-words">
                             <span className="block text-xs text-text-muted">
                               {t("option:quiz.questionNumberLabel", {
                                 defaultValue: "Question {{number}}",
@@ -1305,18 +1304,19 @@ export const ResultsTab: React.FC<ResultsTabProps> = ({ onRetakeQuiz }) => {
                               className="[&>p]:my-1"
                             />
                           </div>
-                          {!wasAnswered ? (
-                            <Tag>{t("option:quiz.unanswered", { defaultValue: "Unanswered" })}</Tag>
-                          ) : (
-                            <Tag
-                              color={isCorrect ? "success" : "error"}
-                              icon={isCorrect ? <CheckCircleOutlined /> : <CloseCircleOutlined />}
-                            >
-                              {isCorrect
+                          <Badge
+                            variant={!wasAnswered ? "secondary" : isCorrect ? "success" : "danger"}
+                            className="shrink-0"
+                          >
+                            {wasAnswered && (isCorrect
+                              ? <CheckCircle aria-hidden="true" className="size-3" />
+                              : <XCircle aria-hidden="true" className="size-3" />)}
+                            {!wasAnswered
+                              ? t("option:quiz.unanswered", { defaultValue: "Unanswered" })
+                              : isCorrect
                                 ? t("option:quiz.correct", { defaultValue: "Correct" })
                                 : t("option:quiz.incorrect", { defaultValue: "Incorrect" })}
-                            </Tag>
-                          )}
+                          </Badge>
                         </div>
 
                         <div className="text-sm text-text-muted">
@@ -1677,12 +1677,17 @@ export const ResultsTab: React.FC<ResultsTabProps> = ({ onRetakeQuiz }) => {
                     <div className="text-right">
                       {attempt.completed_at ? (
                         <div className="space-y-1">
-                          <Tag
-                            color={isPassing ? "success" : "error"}
-                            icon={isPassing ? <CheckCircleOutlined /> : <CloseCircleOutlined />}
+                          <Badge
+                            variant={isPassing ? "success" : "danger"}
+                            srLabel={isPassing
+                              ? t("option:quiz.attemptPassed", { defaultValue: "Passed" })
+                              : t("option:quiz.attemptFailed", { defaultValue: "Failed" })}
                           >
-                            {score}/{total} ({percentage}%)
-                          </Tag>
+                            {isPassing
+                              ? <CheckCircle aria-hidden="true" className="size-3" />
+                              : <XCircle aria-hidden="true" className="size-3" />}
+                            <span>{score}/{total} ({percentage}%)</span>
+                          </Badge>
                           <div>
                             <Button
                               type="link"
@@ -1725,9 +1730,9 @@ export const ResultsTab: React.FC<ResultsTabProps> = ({ onRetakeQuiz }) => {
                           </div>
                         </div>
                       ) : (
-                        <Tag color="processing">
+                        <Badge variant="info">
                           {t("option:quiz.incomplete", { defaultValue: "Incomplete" })}
-                        </Tag>
+                        </Badge>
                       )}
                     </div>
                   </div>

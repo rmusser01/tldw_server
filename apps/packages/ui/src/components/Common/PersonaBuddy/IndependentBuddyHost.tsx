@@ -1,4 +1,9 @@
 import React from "react"
+import { BuddyCharacterArtwork } from "./BuddyCharacterArtwork"
+import type { TldwConfig } from "@/services/tldw/TldwApiClient"
+import { GuideArtwork } from "./GuideArtwork"
+import { AvatarPat } from "./AvatarPat"
+import { useGuideSlot } from "./guide-slot"
 import { Button, Modal } from "antd"
 import { Settings, Move, RotateCcw, Unplug } from "lucide-react"
 import { useTranslation } from "react-i18next"
@@ -44,14 +49,17 @@ const emptyAttachment: BuddyAttachmentState = {
 }
 const passiveReadOptions = { suppressBackendUnavailableEvent: true }
 export const IndependentBuddySession = ({
-  root = "web"
+  root = "web",
+  connection
 }: {
+  connection?: TldwConfig
   root?: "web" | "sidepanel"
 }) => {
   const { t, i18n } = useTranslation("sidepanel")
   const label = (key: string, text: string) =>
     t(`buddyManagement.${key}`, { defaultValue: text })
   const management = useBuddyManagementStore()
+  const guide = useGuideSlot((state) => state.slot)
   const setAttached = useBuddyManagementStore((state) => state.setAttached)
   const [profiles, setProfiles] = React.useState<BuddyProfile[]>([])
   const [attachment, setAttachment] = React.useState(emptyAttachment)
@@ -60,6 +68,7 @@ export const IndependentBuddySession = ({
   >([])
   const [selectedId, setSelectedId] = React.useState("")
   const [open, setOpen] = React.useState(false)
+  const openHelpAfterClose = React.useRef(false)
   const [loaded, setLoaded] = React.useState(false)
   const [hasLoaded, setHasLoaded] = React.useState(false)
   const [fetching, setFetching] = React.useState(false)
@@ -67,7 +76,10 @@ export const IndependentBuddySession = ({
   const [conversationPages, setConversationPages] = React.useState(1)
   const [hasMoreProfiles, setHasMoreProfiles] = React.useState(false)
   const [hasMoreConversations, setHasMoreConversations] = React.useState(false)
-  const [loadedScope, setLoadedScope] = React.useState("")
+  // The scope the last read loaded, kept in a ref: a first read that pins an
+  // attached Buddy's scope must not restart the polling effect and read again
+  // at once (XP-16, #3101).
+  const loadedScopeRef = React.useRef("")
   const [drafts, setDrafts] = React.useState<Record<string, string>>({})
   const requestKeys = React.useRef(
     new Map<string, { text: string; key: string }>()
@@ -81,6 +93,7 @@ export const IndependentBuddySession = ({
   const [attention, setAttention] = React.useState(0)
   const [visualState, setVisualState] =
     React.useState<PersonaVisualStateId>("idle")
+  const [buddyBusy, setBuddyBusy] = React.useState(false)
   const [reducedMotion, setReducedMotion] = React.useState(false)
   const [viewport, setViewport] = React.useState({ width: 1024, height: 768 })
   const bucket = root === "sidepanel" ? "sidepanel-desktop" : "web-desktop"
@@ -100,6 +113,13 @@ export const IndependentBuddySession = ({
       alive.current = false
     }
   }, [])
+  // WP-39: the poll back off to once a minute while neither the interaction
+  // panel nor the management modal is open. Kept in a ref so panel changes do
+  // not restart the polling effect (and its immediate read).
+  const panelActiveRef = React.useRef(false)
+  React.useEffect(() => {
+    panelActiveRef.current = open || management.open
+  }, [open, management.open])
   const setPosition = usePersonaBuddyShellStore((s) => s.setPosition)
   const resetPosition = usePersonaBuddyShellStore((s) => s.resetPosition)
   React.useEffect(() => {
@@ -142,7 +162,7 @@ export const IndependentBuddySession = ({
           ? `${next.attachment.scope_type}:${next.attachment.scope_id}`
           : ""
         const nextConversationPages =
-          nextScope === loadedScope ? conversationPages : 1
+          nextScope === loadedScopeRef.current ? conversationPages : 1
         const profiles = [
           ...new Map(
             collections
@@ -212,7 +232,7 @@ export const IndependentBuddySession = ({
             pages.at(-1)?.conversations.length === BUDDY_PAGE_SIZE
         )
         setConversationPages(nextConversationPages)
-        setLoadedScope(nextScope)
+        loadedScopeRef.current = nextScope
         setHasLoaded(true)
         setAttached(Boolean(next.attachment || next.unavailable_reason))
         poll?.settle(
@@ -220,7 +240,7 @@ export const IndependentBuddySession = ({
         )
       } catch (e) {
         if (active) {
-          const message = e instanceof Error ? e.message : "Buddy unavailable"
+          const message = e instanceof Error ? e.message : "Avatar unavailable"
           setError(message)
           setConversations([])
           // The same failure again (Buddies disabled, forbidden, server down)
@@ -235,21 +255,30 @@ export const IndependentBuddySession = ({
         }
       }
     }
-    poll = startBuddyPoll(() => void refresh())
+    poll = startBuddyPoll(() => void refresh(), {
+      isActive: () => panelActiveRef.current
+    })
     return () => {
       active = false
       poll?.stop()
     }
-  }, [revision, profilePages, conversationPages, loadedScope, setAttached])
-  React.useEffect(
-    () => () => {
-      useBuddyManagementStore.getState().setAttached(false)
-      useBuddyManagementStore.getState().close()
-    },
-    []
-  )
+  }, [revision, profilePages, conversationPages, setAttached])
+  React.useEffect(() => {
+    useBuddyManagementStore.getState().setHostReady(true)
+    return () => {
+      const store = useBuddyManagementStore.getState()
+      store.setAttached(false)
+      store.setHostReady(false)
+      store.setCurrentName(null)
+      store.close()
+    }
+  }, [])
   const binding = attachment.attachment
   const profile = profiles.find((p) => p.id === binding?.buddy_id)
+  const profileName = profile?.name ?? null
+  React.useEffect(() => {
+    useBuddyManagementStore.getState().setCurrentName(profileName)
+  }, [profileName])
   const assets = React.useMemo(
     () => (profile ? buddyAssets(profile) : {}),
     [profile]
@@ -281,6 +310,21 @@ export const IndependentBuddySession = ({
     })
   const clamped = clamp(position)
   const refresh = () => setRevision((r) => r + 1)
+  const artwork = profile && {
+    manifest: profile.manifest,
+    assets,
+    state: visualState,
+    fitSize: 112,
+    animate: profile.display_mode === "dynamic" && !reducedMotion,
+    fallbackLabel: profile.name,
+    className: "max-h-28 max-w-28 object-contain"
+  }
+  const attachedChat = binding?.scope_type === "conversation"
+    ? conversations.find((row) => row.id === binding.scope_id)
+    : null
+  const characterId = attachedChat?.assistant_kind === "character"
+    ? String(attachedChat.assistant_id ?? "")
+    : ""
   const changeMode = async (mode: "dynamic" | "static") => {
     if (!profile) return
     try {
@@ -304,32 +348,65 @@ export const IndependentBuddySession = ({
       refresh()
     } catch (e) {
       if (alive.current)
-        setError(e instanceof Error ? e.message : "Could not detach Buddy")
+        setError(e instanceof Error ? e.message : "Could not detach avatar")
     }
   }
   return (
     <>
-      {profile && binding ? (
+      {profile && binding && artwork ? (
         <div
           className="fixed z-40 flex w-32 flex-col items-center"
-          style={{ left: clamped.x, top: clamped.y }}
+          style={{
+            left: clamped.x,
+            top: clamped.y,
+            visibility: guide ? "hidden" : undefined
+          }}
           data-testid="independent-buddy"
         >
+          {guide && (
+            <GuideArtwork
+              slot={guide}
+              manifest={profile.manifest}
+              assets={assets}
+              state={visualState}
+              animate={profile.display_mode === "dynamic" && !reducedMotion}
+            />
+          )}
           <button
             type="button"
             onClick={() => setOpen(true)}
             aria-label={`${label("open", "Open")} ${profile.name} — ${targetName}`}
             className="flex min-h-24 w-28 items-center justify-center rounded-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
           >
-            <SpriteFrameRenderer
-              manifest={profile.manifest}
-              assets={assets}
-              state={visualState}
-              fitSize={112}
-              animate={profile.display_mode === "dynamic" && !reducedMotion}
-              fallbackLabel={profile.name}
-              className="max-h-28 max-w-28 object-contain"
-            />
+            <AvatarPat
+              key={bindingKey}
+              enabled={
+                !reducedMotion &&
+                profile.display_mode === "dynamic" &&
+                visualState === "idle" &&
+                !open
+              }
+            >
+              {root === "web" && connection && attachedChat && characterId &&
+                attachment.version > 0 && profile.version > 0 && !attachment.unavailable_reason ? (
+                <BuddyCharacterArtwork
+                  connection={connection}
+                  conversationId={attachedChat.id}
+                  characterId={characterId}
+                  attachmentVersion={attachment.version}
+                  profileId={profile.id}
+                  profileVersion={profile.version}
+                  artwork={artwork}
+                  available={!guide && !buddyBusy}
+                  onOwnerLost={() => {
+                    setConversations([])
+                    refresh()
+                  }}
+                />
+              ) : (
+                <SpriteFrameRenderer {...artwork} />
+              )}
+            </AvatarPat>
           </button>
           <span
             className="max-w-full truncate rounded bg-surface px-2 text-xs text-text"
@@ -347,7 +424,7 @@ export const IndependentBuddySession = ({
           ) : null}
           <button
             type="button"
-            aria-label={label("move", "Move Buddy with arrow keys")}
+            aria-label={label("move", "Move avatar with arrow keys")}
             title={label(
               "moveHint",
               "Drag to move, or focus and use arrow keys. Home resets position."
@@ -416,12 +493,17 @@ export const IndependentBuddySession = ({
           className="fixed bottom-4 right-4 z-40 rounded-md border border-border bg-surface p-3 text-sm text-text"
           onClick={() => management.show()}
         >
-          {label("repair", "Buddy attachment needs attention")}
+          {label("repair", "Avatar attachment needs attention")}
         </button>
       ) : null}
       {binding && profile ? (
         <Modal
           open={open}
+          afterClose={() => {
+            if (!openHelpAfterClose.current) return
+            openHelpAfterClose.current = false
+            window.dispatchEvent(new Event("tldw:open-help-modal"))
+          }}
           onCancel={() => setOpen(false)}
           title={
             <span
@@ -492,6 +574,18 @@ export const IndependentBuddySession = ({
                 ) : null}
               </div>
             ) : null}
+            {root === "web" && (
+              <button
+                type="button"
+                className="min-h-10 text-sm text-primary"
+                onClick={() => {
+                  openHelpAfterClose.current = true
+                  setOpen(false)
+                }}
+              >
+                {t("tutorials:guide.pageHelp", "Help with this page")}
+              </button>
+            )}
             <BuddyInteraction
               key={bindingKey}
               draftState={draftState}
@@ -504,10 +598,11 @@ export const IndependentBuddySession = ({
               onSelectConversation={setSelectedId}
               onAttentionChange={setAttention}
               onVisualStateChange={setVisualState}
+              onBuddyBusyChange={setBuddyBusy}
             />
             <details className="border-t border-border pt-3 text-sm text-text">
               <summary className="cursor-pointer font-medium">
-                {label("options", "Buddy options")}
+                {label("options", "Avatar options")}
               </summary>
               <div className="mt-3 flex flex-wrap items-center gap-2">
                 <label htmlFor={expressionsId}>
@@ -545,13 +640,13 @@ export const IndependentBuddySession = ({
                     management.show()
                   }}
                 >
-                  {label("manage", "Manage Buddy & Persona")}
+                  {label("manage", "Manage avatar")}
                 </Button>
                 <Button
                   icon={<Unplug size={16} />}
                   onClick={() => void detach()}
                 >
-                  {label("detach", "Detach Buddy")}
+                  {label("detach", "Detach avatar")}
                 </Button>
               </div>
             </details>
@@ -562,7 +657,7 @@ export const IndependentBuddySession = ({
         <Modal
           open
           footer={null}
-          title={label("title", "Buddy & Persona Management")}
+          title={label("title", "Avatar settings")}
           onCancel={management.close}
         >
           <p role="alert" className="mb-3 text-danger">
@@ -592,7 +687,7 @@ export const IndependentBuddySession = ({
         <Modal
           open
           footer={null}
-          title={label("title", "Buddy & Persona Management")}
+          title={label("title", "Avatar settings")}
           onCancel={management.close}
         >
           <p role="status">{label("loading", "Loading available choices…")}</p>
@@ -602,6 +697,50 @@ export const IndependentBuddySession = ({
   )
 }
 
+const hashOpaqueTokenFingerprint = (token: string): string => {
+  // Deterministic non-reversible 64-bit FNV-1a pair so distinct opaque tokens
+  // always isolate Buddy sessions without storing or exposing raw credentials.
+  let h1 = 2166136261
+  let h2 = 374761393
+  for (let i = 0; i < token.length; i += 1) {
+    const code = token.charCodeAt(i)
+    h1 ^= code
+    h1 = Math.imul(h1, 16777619)
+    h2 ^= code ^ (i & 0xff)
+    h2 = Math.imul(h2, 2246822519)
+  }
+  return `opaque:${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`
+}
+
+const extractPrincipalSubjectFromToken = (
+  accessToken?: string | null
+): string | null => {
+  if (!accessToken || typeof accessToken !== "string") return null
+  const trimmed = accessToken.trim()
+  if (!trimmed) return null
+  const parts = trimmed.split(".")
+  if (parts.length === 3) {
+    try {
+      const normalized = parts[1].replace(/-/g, "+").replace(/_/g, "/")
+      const padded = normalized + "=".repeat((4 - (normalized.length % 4)) % 4)
+      const decoded = JSON.parse(atob(padded)) as Record<string, unknown>
+      const sub =
+        decoded.sub ?? decoded.user_id ?? decoded.uid ?? decoded.username
+      if (typeof sub === "string") {
+        const trimmedSub = sub.trim()
+        if (trimmedSub.length > 0) {
+          return `jwt:${trimmedSub}`
+        }
+      } else if (typeof sub === "number" && Number.isFinite(sub)) {
+        return `jwt:${String(sub)}`
+      }
+    } catch {
+      // Non-JSON JWT segment; fall through to non-reversible opaque fingerprint.
+    }
+  }
+  return hashOpaqueTokenFingerprint(trimmed)
+}
+
 export const IndependentBuddyHost = ({
   root = "web"
 }: {
@@ -609,14 +748,21 @@ export const IndependentBuddyHost = ({
 }) => {
   const { demoEnabled } = useSafeDemoMode()
   const { config, loading } = useCanonicalConnectionConfig()
-  const connection = useConnectionState()
-  // Authentication changes create a new ephemeral UI lifetime. No credential or
-  // conversation identity is written to localStorage or exposed in a React key.
+  const connection = useConnectionState((s) => ({
+    isConnected: s.isConnected,
+    phase: s.phase,
+    mode: s.mode,
+    offlineBypass: s.offlineBypass
+  }))
+  // Authentication principal changes create a new ephemeral UI lifetime, while
+  // same-user JWT token refreshes keep the Buddy session, speech, and drafts intact (R03).
+  // No credential or conversation identity is written to localStorage or exposed in a React key.
+  const principalSubject = extractPrincipalSubjectFromToken(config?.accessToken)
   const identity = [
     config?.serverUrl,
     config?.authMode,
     config?.apiKey,
-    config?.accessToken,
+    principalSubject,
     config?.authSource,
     config?.orgId
   ]
@@ -632,6 +778,6 @@ export const IndependentBuddyHost = ({
     connection.mode === "demo" || connection.offlineBypass
   ) return null
   return (
-    <IndependentBuddySession key={previous.current.generation} root={root} />
+    <IndependentBuddySession key={previous.current.generation} root={root} connection={config} />
   )
 }

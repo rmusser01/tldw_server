@@ -3,6 +3,7 @@ name: Jobs Suite
 on:
   workflow_dispatch: {}
   pull_request:
+    branches-ignore: [dev]
     paths:
       - 'tldw_Server_API/app/core/Jobs/**'
       - 'tldw_Server_API/app/api/v1/endpoints/jobs_admin.py'
@@ -304,7 +305,7 @@ jobs:
           python -m pip install "coverage==$COVERAGE_VERSION"
 
       - name: Download PostgreSQL coverage data
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: jobs-postgres-coverage-data-${{ github.run_attempt }}
           path: .

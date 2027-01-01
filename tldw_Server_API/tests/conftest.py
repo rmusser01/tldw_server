@@ -12,6 +12,8 @@ pytest_plugins = [
     # Opt-in `reset_embeddings_singletons` fixture (not autouse).
     "tldw_Server_API.tests._plugins.singleton_reset_fixtures",
     "tldw_Server_API.tests._plugins.app_services_fixtures",
+    # Clears the config caches after each item's teardown (TASK-15687).
+    "tldw_Server_API.tests._plugins.settings_cache_teardown",
 ]
 
 from collections.abc import Callable
@@ -99,6 +101,8 @@ except Exception:
     _ = None
 import pytest
 
+from tldw_Server_API.tests._plugins.env_isolation import leak_prone_env, restore_leak_prone_env
+
 
 class _LocalPatchProxy:
     def __init__(self, request):
@@ -181,6 +185,8 @@ async def _close_tracked_aiosqlite_connections() -> None:
     except RuntimeError:
         current_loop = None
     for conn in conns:
+        if not getattr(conn, "_thread", conn).is_alive():
+            continue  # Its worker is gone, so nothing would confirm a close and it would never return.
         try:
             loop = getattr(conn, "_loop", None)
             if loop and loop is not current_loop and loop.is_running():
@@ -287,7 +293,10 @@ _RISKY_ENV_KEYS = (
 def _restore_risky_env_and_logging():
     """Reset noisy env/logging settings that can leak between tests."""
     baseline = {k: os.environ.get(k) for k in _RISKY_ENV_KEYS}
+    leak_baseline = leak_prone_env()
     yield
+
+    restore_leak_prone_env(leak_baseline)
 
     for key, baseline_value in baseline.items():
         if baseline_value is None:
@@ -344,6 +353,49 @@ def _offline_provider_model_inventory(request, monkeypatch):
             monkeypatch.setattr(module, "_validate_provider_model_selection", lambda _provider, _request, **_kw: None)
 
 
+@pytest.fixture(autouse=True)
+def _no_live_network(request):
+    """Fail a test that reaches a non-loopback host (TASK-15486).
+
+    Opt out with the ``live_network`` marker (``external_api``, ``local_llm_service``,
+    ``provider_inventory``, ``requires_model`` and ``stt_golden`` count too), by a line in
+    tests/live_network_baseline.txt, or by living under tests/e2e, server_e2e_tests or
+    frontend_e2e; see tests/README.md. Function-scoped: session- and module-scoped
+    fixture setup runs outside it.
+    """
+    from tldw_Server_API.tests.helpers.offline_network import block_live_network, live_network_allowed
+
+    if live_network_allowed(request.node):
+        yield
+        return
+    with block_live_network() as attempts:
+        yield
+    assert attempts == [], "live network attempted: " + repr(list(attempts)) + "\n" + "\n".join(attempts.details)
+
+
+@pytest.fixture
+def offline_token_encodings(monkeypatch):
+    """Exercise real model selection and byte-level BPE without downloading vocabularies."""
+    import tiktoken
+    import tiktoken.registry
+
+    # Keep labels and the marker compact. Unicode still spans multiple byte
+    # tokens, so a small budget can end inside a multi-byte character.
+    ranks = {bytes([i]): i for i in range(256)}
+    pieces = (b"Title", b"Summary", b"Content", b"...", b"trunc", b"ated")
+    ranks.update({piece: 256 + i for i, piece in enumerate(pieces)})
+    encodings = {
+        name: tiktoken.Encoding(
+            name=name,
+            pat_str=r"Title|Summary|Content|\.\.\.|trunc|ated|(?s:.)",
+            mergeable_ranks=ranks,
+            special_tokens={},
+        )
+        for name in ("cl100k_base", "o200k_base")
+    }
+    monkeypatch.setattr(tiktoken.registry, "ENCODINGS", encodings)
+
+
 @pytest.fixture()
 def auth_headers():
     from tldw_Server_API.app.core.AuthNZ.settings import get_settings
@@ -371,6 +423,16 @@ def _reset_usage_quota_resolver_cache():
         quota_checks.reset_ledger_cache()
     except Exception:
         _ = None
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _reset_blocked_owner_cache():
+    """Each test starts with no blocked-owner snapshot, and no refresh an earlier test left running can store one
+    (TASK-15851). Imported here, not at module level, so collection does not import the AuthNZ settings."""
+    from tldw_Server_API.app.core.AuthNZ import blocked_owners
+
+    blocked_owners.reset()
     yield
 
 
@@ -702,6 +764,20 @@ def pytest_collection_modifyitems(config, items):  # pragma: no cover - collecti
 
 
 @pytest.fixture(autouse=True)
+def _sign_in_alerts_silent_by_default(request, monkeypatch) -> None:
+    """Stub the new-sign-in alert unless the test is marked ``sign_in_alerts``.
+
+    Every production sign-in requests the alert, so any test that signs one user in twice would
+    otherwise write into the real ``Databases/user_databases/`` (git-ignored, so invisible).
+    """
+    if request.node.get_closest_marker("sign_in_alerts"):
+        return
+    from tldw_Server_API.app.core.AuthNZ import session_manager as session_manager_module
+
+    monkeypatch.setattr(session_manager_module, "schedule_new_sign_in_alert", lambda **_: None)
+
+
+@pytest.fixture(autouse=True)
 def _keep_app_main_reloads_from_leaking() -> Iterator[None]:
     """Undo any ``reload_app_main()`` the test performed.
 
@@ -725,7 +801,7 @@ def _keep_app_main_reloads_from_leaking() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
-def _reset_main_app_lifecycle_state_between_tests():
+def _reset_main_app_lifecycle_state_between_tests(monkeypatch, tmp_path_factory):
     """Keep TestClient lifespan shutdown from leaking drain state across tests.
 
     Resets every app that has lifecycle state, not just the one the current
@@ -734,8 +810,12 @@ def _reset_main_app_lifecycle_state_between_tests():
     keep routing through the object they pinned -- and it is those pinned
     objects a lifespan exit tends to drain. Resetting only the current one
     leaves them draining, and ``DrainGateMiddleware`` then answers 503 to every
-    request through them.
+    request through them. Direct service tests also need settled Moderation
+    admission prepared after an earlier app lifespan closed it. Preparation
+    never forgets a live native owner or activates an unloaded module.
     """
+
+    from tldw_Server_API.tests.helpers.app_main_state import prepare_loaded_moderation_for_test
 
     def _reset() -> None:
         try:
@@ -747,7 +827,10 @@ def _reset_main_app_lifecycle_state_between_tests():
         except Exception:
             _ = None
 
+    review_directory = tmp_path_factory.mktemp("moderation-review")
+    monkeypatch.setenv("MODERATION_REVIEW_DB_PATH", str(review_directory / "review.db"))
     _reset()
+    prepare_loaded_moderation_for_test()
     yield
     _reset()
 
@@ -954,6 +1037,15 @@ def _healthy_empty_llm_provider_override_store(request):
         request.getfixturevalue("healthy_no_override_tts_credential_snapshot")
 
 
+@pytest.fixture(autouse=True)
+def _reset_embeddings_sync_bridge():
+    """Stop any embeddings bridge a test started and clear its atexit latch (TASK-13950.222)."""
+    yield
+    bridge = sys.modules.get("tldw_Server_API.app.core.Embeddings.sync_loop_thread")
+    if bridge is not None:
+        bridge.reset_for_tests()
+
+
 @pytest.fixture()
 def billing_repo_wired(monkeypatch):
     """Simulate the hosted product: a billing repository is wired into SubscriptionService."""
@@ -1028,16 +1120,17 @@ def client_with_single_user(monkeypatch):
                 logging.getLogger(__name__).debug("Failed to set request.state.auth: %s", e)
         return principal
 
-    fastapi_app.dependency_overrides[get_request_user] = _override_user
-    fastapi_app.dependency_overrides[get_usage_event_logger] = _override_logger
-    fastapi_app.dependency_overrides[get_auth_principal] = _override_principal
+    # Through monkeypatch, not set-then-pop: a test that also overrides one of
+    # these keys with monkeypatch.setitem recorded this fixture's value and, as
+    # monkeypatch tears down after this fixture, put it back on the shared app
+    # after the pop, so every later test in the process ran authenticated.
+    # monkeypatch undoes both in reverse order.
+    monkeypatch.setitem(fastapi_app.dependency_overrides, get_request_user, _override_user)
+    monkeypatch.setitem(fastapi_app.dependency_overrides, get_usage_event_logger, _override_logger)
+    monkeypatch.setitem(fastapi_app.dependency_overrides, get_auth_principal, _override_principal)
 
     with TestClient(fastapi_app) as client:
         yield client, usage_logger
-
-    fastapi_app.dependency_overrides.pop(get_request_user, None)
-    fastapi_app.dependency_overrides.pop(get_usage_event_logger, None)
-    fastapi_app.dependency_overrides.pop(get_auth_principal, None)
 
 
 @pytest.fixture()

@@ -187,7 +187,8 @@ describe('useMonitoringPageController', () => {
       activeRangeLabel: '24h',
       setCustomRangeStart: vi.fn(),
       setCustomRangeEnd: vi.fn(),
-      loadMetricsHistoryForRange: vi.fn(),
+      refreshMetricsHistory: vi.fn().mockResolvedValue(true),
+      historyLoading: false,
       handleSelectTimeRange: vi.fn(),
       handleApplyCustomTimeRange: vi.fn(),
     });

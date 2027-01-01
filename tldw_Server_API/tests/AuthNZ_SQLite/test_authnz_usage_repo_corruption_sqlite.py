@@ -12,7 +12,7 @@ class _CorruptingSQLitePool:
     def __init__(self, sqlite_fs_path: str) -> None:
         self._sqlite_fs_path = sqlite_fs_path
 
-    async def execute(self, *args, **kwargs):  # noqa: ANN002, ANN003, D401
+    def transaction(self, *, repeatable_read: bool = False):
         raise RuntimeError("database disk image is malformed")
 
 

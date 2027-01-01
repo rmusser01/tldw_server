@@ -2,63 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
 import json
+from collections.abc import Mapping, Sequence
 from typing import Any
 
+from .evidence import copy_source_bundle, safe_text, unique_labels, unique_sources
 from .types import SuggestionContext
-
-
-def _copy_source_bundle(source_bundle: Sequence[Mapping[str, Any]] | None) -> list[dict[str, Any]]:
-    return [dict(item) for item in (source_bundle or [])]
-
-
-def _safe_text(value: object) -> str | None:
-    text = str(value or "").strip()
-    return text or None
-
-
-def _unique_preserve(values: Sequence[object]) -> list[str]:
-    seen: set[str] = set()
-    ordered: list[str] = []
-    for value in values:
-        text = _safe_text(value)
-        if not text:
-            continue
-        key = text.casefold()
-        if key in seen:
-            continue
-        seen.add(key)
-        ordered.append(text)
-    return ordered
-
-
-def _unique_sources(values: Sequence[Mapping[str, Any]]) -> list[dict[str, str]]:
-    seen: set[tuple[str, str, str | None]] = set()
-    ordered: list[dict[str, str]] = []
-    for value in values:
-        source_type = _safe_text(value.get("source_type"))
-        source_id = _safe_text(value.get("source_id"))
-        label = _safe_text(value.get("label"))
-        if not source_type or not source_id:
-            continue
-        key = (source_type.casefold(), source_id.casefold(), label.casefold() if label else None)
-        if key in seen:
-            continue
-        seen.add(key)
-        item = {
-            "source_type": source_type,
-            "source_id": source_id,
-        }
-        if label:
-            item["label"] = label
-        ordered.append(item)
-    return ordered
 
 
 def _parse_tags(value: Any) -> list[str]:
     if isinstance(value, list):
-        return _unique_preserve(value)
+        return unique_labels(value)
     if isinstance(value, str):
         stripped = value.strip()
         if not stripped:
@@ -66,11 +20,11 @@ def _parse_tags(value: Any) -> list[str]:
         try:
             decoded = json.loads(stripped)
         except json.JSONDecodeError:
-            return _unique_preserve([stripped])
+            return unique_labels([stripped])
         if isinstance(decoded, list):
-            return _unique_preserve(decoded)
+            return unique_labels(decoded)
         if isinstance(decoded, str):
-            return _unique_preserve([decoded])
+            return unique_labels([decoded])
     return []
 
 
@@ -115,9 +69,9 @@ def extract_flashcard_suggestion_evidence(
 
     def add_source_items(items: Any) -> None:
         for item in _normalize_source_items(items):
-            source_type = _safe_text(item.get("source_type"))
-            source_id = _safe_text(item.get("source_id"))
-            label = _safe_text(item.get("label"))
+            source_type = safe_text(item.get("source_type"))
+            source_id = safe_text(item.get("source_id"))
+            label = safe_text(item.get("label"))
             if not source_type or not source_id:
                 continue
             if label:
@@ -135,15 +89,15 @@ def extract_flashcard_suggestion_evidence(
     study_pack = provenance.get("study_pack") if provenance else None
     if isinstance(study_pack, Mapping):
         add_source_items(study_pack.get("source_bundle_json"))
-        if _safe_text(study_pack.get("title")):
+        if safe_text(study_pack.get("title")):
             derived_labels.append(str(study_pack["title"]))
 
-    tag_filter = _safe_text(merged_session.get("tag_filter"))
+    tag_filter = safe_text(merged_session.get("tag_filter"))
     if tag_filter:
         tag_labels.append(tag_filter)
         adjacent_labels.append(tag_filter)
 
-    deck_name = _safe_text(merged_session.get("deck_name"))
+    deck_name = safe_text(merged_session.get("deck_name"))
     if deck_name:
         derived_labels.append(deck_name)
 
@@ -153,8 +107,8 @@ def extract_flashcard_suggestion_evidence(
             if not isinstance(card, Mapping):
                 continue
             tag_labels.extend(_parse_tags(card.get("tags_json")))
-            source_type = _safe_text(card.get("source_ref_type"))
-            source_id = _safe_text(card.get("source_ref_id"))
+            source_type = safe_text(card.get("source_ref_type"))
+            source_id = safe_text(card.get("source_ref_id"))
             if source_type and source_id and source_type != "manual":
                 source_bundle.append(
                     {
@@ -172,12 +126,12 @@ def extract_flashcard_suggestion_evidence(
         adjacent_labels.append("spaced repetition")
 
     return {
-        "source_labels": _unique_preserve(source_labels),
-        "tag_labels": _unique_preserve(tag_labels),
-        "derived_labels": _unique_preserve(derived_labels),
+        "source_labels": unique_labels(source_labels),
+        "tag_labels": unique_labels(tag_labels),
+        "derived_labels": unique_labels(derived_labels),
         "weakness_labels": [],
-        "adjacent_labels": _unique_preserve(adjacent_labels),
-        "source_bundle": _unique_sources(source_bundle),
+        "adjacent_labels": unique_labels(adjacent_labels),
+        "source_bundle": unique_sources(source_bundle),
     }
 
 
@@ -224,7 +178,7 @@ def build_flashcard_suggestion_context(
             "is_source_grounded_session": grounded,
             "supports_source_aware_adjacency": supports_source_aware_adjacency,
         },
-        source_bundle=_copy_source_bundle(merged_session.get("source_bundle")),
+        source_bundle=copy_source_bundle(merged_session.get("source_bundle")),
     )
 
 

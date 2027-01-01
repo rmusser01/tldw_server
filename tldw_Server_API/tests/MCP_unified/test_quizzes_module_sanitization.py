@@ -259,6 +259,7 @@ def captured_quiz_logs() -> list[str]:
                         "correct_answer": True,
                     }
                 ],
+                num_questions=1,
             ),
             id="create-generated-quiz",
         ),
@@ -414,6 +415,7 @@ def test_generated_question_validation_failure_log_is_sanitized(
             {"question_type": "true_false", "question_text": "Invalid?", "correct_answer": True},
             {"question_type": "true_false", "question_text": "Valid?", "correct_answer": True},
         ],
+        num_questions=2,
     )
 
     assert result["success"] is True
@@ -450,6 +452,7 @@ def test_generated_question_creation_failure_log_is_sanitized(
             {"question_type": "true_false", "question_text": "Skipped?", "correct_answer": True},
             {"question_type": "true_false", "question_text": "Created?", "correct_answer": True},
         ],
+        num_questions=2,
     )
 
     assert result["success"] is True

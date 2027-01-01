@@ -12,7 +12,8 @@ import {
   AlertTriangle,
   Link,
   Play,
-  History
+  History,
+  FlaskConical
 } from "lucide-react"
 import React from "react"
 import { useTranslation } from "react-i18next"
@@ -23,12 +24,14 @@ interface PromptActionsMenuProps {
   disabled?: boolean
   syncStatus?: PromptSyncStatus
   serverId?: number | null
+  studioPromptId?: number | null
   inlineUseInChat?: boolean
   isRecipe?: boolean
   onEdit: () => void
   onDuplicate: () => void
   onUseInChat: () => void
   onQuickTest?: () => void
+  onPromoteToStudio?: () => void
   onDelete: () => void
   onShareLink?: () => void
   onRetrySync?: () => void
@@ -44,12 +47,14 @@ export const PromptActionsMenu: React.FC<PromptActionsMenuProps> = ({
   disabled = false,
   syncStatus,
   serverId,
+  studioPromptId,
   inlineUseInChat = true,
   isRecipe = false,
   onEdit,
   onDuplicate,
   onUseInChat,
   onQuickTest,
+  onPromoteToStudio,
   onDelete,
   onShareLink,
   onRetrySync,
@@ -168,6 +173,23 @@ export const PromptActionsMenu: React.FC<PromptActionsMenuProps> = ({
           }
         ]
       : []),
+    ...(onPromoteToStudio && !isRecipe
+      ? [
+          {
+            key: "promoteToStudio",
+            label: studioPromptId
+              ? t("managePrompts.studio.openInStudio", {
+                  defaultValue: "Open in Prompt Studio"
+                })
+              : t("managePrompts.studio.promoteToStudio", {
+                  defaultValue: "Promote to Prompt Studio Project"
+                }),
+            icon: <FlaskConical className="size-4" />,
+            disabled,
+            onClick: onPromoteToStudio
+          }
+        ]
+      : []),
     {
       key: "duplicate",
       label: t("managePrompts.tooltip.duplicate", { defaultValue: "Duplicate" }),
@@ -208,7 +230,7 @@ export const PromptActionsMenu: React.FC<PromptActionsMenuProps> = ({
           data-testid={`prompt-edit-${promptId}`}
           onClick={onEdit}
           disabled={disabled}
-          className="inline-flex items-center rounded-md border border-transparent p-1.5 text-text-muted transition motion-reduce:transition-none hover:border-border hover:bg-surface2 focus:outline-none focus:ring-2 focus:ring-focus focus:ring-offset-1 focus:ring-offset-bg disabled:cursor-not-allowed disabled:opacity-60"
+          className="inline-flex min-h-9 min-w-9 items-center justify-center rounded-md border border-transparent p-1.5 text-text-muted transition motion-reduce:transition-none hover:border-border hover:bg-surface2 focus:outline-none focus:ring-2 focus:ring-focus focus:ring-offset-1 focus:ring-offset-bg disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-8 sm:min-w-8"
         >
           <Pen className="size-4" />
         </button>
@@ -241,7 +263,7 @@ export const PromptActionsMenu: React.FC<PromptActionsMenuProps> = ({
             data-testid={`prompt-use-${promptId}`}
             onClick={onUseInChat}
             disabled={disabled}
-            className="inline-flex items-center rounded-md border border-transparent p-1.5 text-primary transition motion-reduce:transition-none hover:border-primary/30 hover:bg-primary/10 focus:outline-none focus:ring-2 focus:ring-focus focus:ring-offset-1 focus:ring-offset-bg disabled:cursor-not-allowed disabled:opacity-60"
+            className="inline-flex min-h-9 min-w-9 items-center justify-center rounded-md border border-transparent p-1.5 text-primary-text transition motion-reduce:transition-none hover:border-primary/30 hover:bg-primary/10 focus:outline-none focus:ring-2 focus:ring-focus focus:ring-offset-1 focus:ring-offset-bg disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-8 sm:min-w-8"
           >
             <MessageCircle className="size-4" />
           </button>
@@ -258,7 +280,7 @@ export const PromptActionsMenu: React.FC<PromptActionsMenuProps> = ({
           aria-label={t("common:moreActions", { defaultValue: "More actions" })}
           data-testid={`prompt-more-${promptId}`}
           disabled={disabled}
-          className="inline-flex items-center rounded-md border border-transparent p-1.5 text-text-muted transition motion-reduce:transition-none hover:border-border hover:bg-surface2 focus:outline-none focus:ring-2 focus:ring-focus focus:ring-offset-1 focus:ring-offset-bg disabled:cursor-not-allowed disabled:opacity-60"
+          className="inline-flex min-h-9 min-w-9 items-center justify-center rounded-md border border-transparent p-1.5 text-text-muted transition motion-reduce:transition-none hover:border-border hover:bg-surface2 focus:outline-none focus:ring-2 focus:ring-focus focus:ring-offset-1 focus:ring-offset-bg disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-8 sm:min-w-8"
         >
           <MoreHorizontal className="size-4" />
         </button>

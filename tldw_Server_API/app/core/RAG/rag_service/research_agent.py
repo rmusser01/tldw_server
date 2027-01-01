@@ -23,6 +23,9 @@ from typing import Any, Callable, Literal
 from loguru import logger
 
 from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAPIError
+from tldw_Server_API.app.core.Chat.response_processor import extract_text_from_content
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
+from tldw_Server_API.app.core.LLM_Calls.provider_results import is_content_filtered, provider_result_contains_error
 from tldw_Server_API.app.core.LLM_Calls.structured_output import (
     StructuredOutputOptions,
     StructuredOutputParseError,
@@ -116,7 +119,37 @@ _LOCAL_SOURCE_ALIASES = {
     "chat_history": "chat_history",
     "kanban": "kanban",
     "kanban_db": "kanban",
+    "prompts": "prompts",
+    "prompts_db": "prompts",
+    "world_books": "world_books",
+    "world_books_db": "world_books",
+    "dictionaries": "dictionaries",
+    "chat_dictionaries": "dictionaries",
+    "chat_dictionaries_db": "dictionaries",
+    "claims": "claims",
 }
+
+
+def _normalize_local_sources(values: Any) -> list[str]:
+    """Resolve the research action's public source aliases, preserving request order."""
+    if not isinstance(values, (list, tuple, set)):
+        return []
+    sources: list[str] = []
+    for value in values:
+        if not isinstance(value, str):
+            continue
+        source = _LOCAL_SOURCE_ALIASES.get(value.strip().lower())
+        if source and source not in sources:
+            sources.append(source)
+    return sources
+
+
+def _unavailable_action(name: str) -> ActionOutput:
+    """Return a bounded result for a registered action the planner cannot use."""
+    return ActionOutput(
+        action_name=name, success=False, error="action_unavailable",
+        metadata={"failure_code": "action_unavailable"},
+    )
 
 
 def _action_failure_code(exc: BaseException) -> str:
@@ -165,19 +198,25 @@ class ActionRegistry:
 
     def get_available(self, classification: QueryClassification) -> list[ResearchAction]:
         """Get actions available for the given classification."""
-        available = []
-        for action in self._actions.values():
-            try:
-                if action.enabled(classification):
-                    available.append(action)
-            except Exception as action_error:
-                logger.debug(
-                    "Research action capability check failed; action skipped",
-                    error_type=type(action_error).__name__,
-                )
-        return available
+        return [action for action in self._actions.values() if self.is_available(action.name, classification)]
 
-    async def execute(self, name: str, params: dict[str, Any]) -> ActionOutput:
+    def is_available(self, name: str, classification: QueryClassification) -> bool:
+        """Check an action's current capability, failing closed if its predicate fails."""
+        action = self.get(name)
+        if action is None:
+            return False
+        try:
+            return bool(action.enabled(classification))
+        except Exception as action_error:
+            logger.debug(
+                "Research action capability check failed; action skipped",
+                error_type=type(action_error).__name__,
+            )
+            return False
+
+    async def execute(
+        self, name: str, params: dict[str, Any], *, classification: QueryClassification | None = None,
+    ) -> ActionOutput:
         """Execute a named action with given parameters."""
         action = self._actions.get(name)
         if action is None:
@@ -186,6 +225,8 @@ class ActionRegistry:
                 success=False,
                 error=f"Unknown action: {name}",
             )
+        if classification is not None and not self.is_available(name, classification):
+            return _unavailable_action(name)
         try:
             result = action.execute(params)
             if asyncio.iscoroutine(result):
@@ -272,18 +313,27 @@ def _create_local_db_search_action(credential_runtime: Any = None) -> ResearchAc
     async def _execute(params: dict[str, Any]) -> ActionOutput:
         try:
             from .database_retrievers import MultiDatabaseRetriever, RetrievalConfig
+            from .unified_pipeline import _filter_workspace_artifacts
 
             query = params.get("query", "")
             try:
                 top_k = max(1, int(params.get("top_k", 10)))
             except (TypeError, ValueError):
                 top_k = 10
-            sources = params.get("sources", ["media_db"])
+            allowed_sources = params.get("allowed_sources")
+            sources = _normalize_local_sources(params.get("sources", allowed_sources if allowed_sources is not None else ["media_db"]))
+            if allowed_sources is not None:
+                allowed = set(_normalize_local_sources(allowed_sources))
+                sources = [source for source in sources if source in allowed]
+            mode = params.get("search_mode", "hybrid")
+            if "max_results" in params:
+                top_k = min(top_k, max(1, int(params["max_results"])))
 
             config = RetrievalConfig(
                 max_results=top_k,
-                use_fts=True,
-                use_vector=True,
+                min_score=float(params.get("min_score", 0.0)),
+                use_fts=mode in {"fts", "hybrid"},
+                use_vector=mode in {"vector", "hybrid"},
             )
             path_aliases = {
                 "media_db_path": "media_db",
@@ -306,27 +356,34 @@ def _create_local_db_search_action(credential_runtime: Any = None) -> ResearchAc
                 if value is not None and str(value).strip():
                     db_paths[canonical_key] = str(value).strip()
 
-            retriever = MultiDatabaseRetriever(
+            with MultiDatabaseRetriever(
                 db_paths,
                 user_id=str(params.get("user_id") or "0"),
+                media_config=config,
                 media_db=params.get("media_db"),
                 chacha_db=params.get("chacha_db"),
+                prompts_db=params.get("prompts_db"),
                 credential_runtime=credential_runtime,
-            )
-            results = await retriever.retrieve(
-                query=query,
-                sources=sources,
-                config=config,
-            )
+            ) as retriever:
+                results = await retriever.retrieve(
+                    query=query,
+                    sources=sources,
+                    config=config,
+                    index_namespace=params.get("index_namespace"),
+                    allowed_media_ids=params.get("allowed_media_ids"),
+                    allowed_note_ids=params.get("allowed_note_ids"),
+                )
 
+            results, _ = _filter_workspace_artifacts(results, workspace_id=params.get("workspace_id"))
             docs = []
             for doc in results:
                 if hasattr(doc, "content"):
+                    source = getattr(doc, "source", "local_db")
                     docs.append({
                         "id": getattr(doc, "id", ""),
                         "content": doc.content[:500],  # Truncate for agent context
                         "score": getattr(doc, "score", 0.0),
-                        "source": str(getattr(doc, "source", "local_db")),
+                        "source": getattr(source, "value", source),
                         "metadata": getattr(doc, "metadata", {}),
                     })
                 elif isinstance(doc, dict):
@@ -581,7 +638,7 @@ def _create_scrape_url_action() -> ResearchAction:
 
             result = await scrape_article(url)
 
-            if result.get("extraction_successful"):
+            if result.get("extraction_successful") and (result.get("content") or "").strip():
                 content = result.get("content", "")
                 # Truncate for agent context
                 if len(content) > 3000:
@@ -693,7 +750,9 @@ def _create_reasoning_preamble_action(
     )
 
 
-def _create_image_search_action(credential_runtime: Any = None) -> ResearchAction:
+def _create_image_search_action(
+    credential_runtime: Any = None, *, llm_provider: str = "openai", llm_model: str | None = None,
+) -> ResearchAction:
     """Create the 'image_search' action for finding relevant images."""
 
     async def _execute(params: dict[str, Any]) -> ActionOutput:
@@ -703,8 +762,6 @@ def _create_image_search_action(credential_runtime: Any = None) -> ResearchActio
 
         max_results = int(params.get("max_results", 10))
         search_engine = params.get("search_engine", "duckduckgo")
-        llm_provider = params.get("llm_provider", "openai")
-        llm_model = params.get("llm_model")
 
         try:
             from .media_search import search_images
@@ -751,7 +808,9 @@ def _create_image_search_action(credential_runtime: Any = None) -> ResearchActio
     )
 
 
-def _create_video_search_action(credential_runtime: Any = None) -> ResearchAction:
+def _create_video_search_action(
+    credential_runtime: Any = None, *, llm_provider: str = "openai", llm_model: str | None = None,
+) -> ResearchAction:
     """Create the 'video_search' action for finding relevant videos."""
 
     async def _execute(params: dict[str, Any]) -> ActionOutput:
@@ -761,8 +820,6 @@ def _create_video_search_action(credential_runtime: Any = None) -> ResearchActio
 
         max_results = int(params.get("max_results", 10))
         search_engine = params.get("search_engine", "duckduckgo")
-        llm_provider = params.get("llm_provider", "openai")
-        llm_model = params.get("llm_model")
 
         try:
             from .media_search import search_videos
@@ -846,6 +903,8 @@ def create_default_registry(
     enable_url_scraping: bool = True,
     enable_image_search: bool = False,
     enable_video_search: bool = False,
+    llm_provider: str = "openai",
+    llm_model: str | None = None,
     on_progress: Callable[[ResearchProgressEvent], Any] | None = None,
     credential_runtime: Any = None,
 ) -> ActionRegistry:
@@ -860,6 +919,8 @@ def create_default_registry(
         enable_url_scraping=enable_url_scraping,
         enable_image_search=enable_image_search,
         enable_video_search=enable_video_search,
+        llm_provider=llm_provider,
+        llm_model=llm_model,
         on_progress=on_progress,
         **runtime_kwargs,
     )
@@ -871,6 +932,8 @@ def create_configured_registry(
     enable_url_scraping: bool = True,
     enable_image_search: bool = False,
     enable_video_search: bool = False,
+    llm_provider: str = "openai",
+    llm_model: str | None = None,
     on_progress: Callable[[ResearchProgressEvent], Any] | None = None,
     credential_runtime: Any = None,
 ) -> ActionRegistry:
@@ -882,6 +945,8 @@ def create_configured_registry(
         enable_url_scraping: Whether to register scrape_url action.
         enable_image_search: Whether to register image_search action.
         enable_video_search: Whether to register video_search action.
+        llm_provider: Planner provider for image and video query reformulation.
+        llm_model: Optional planner model for media query reformulation.
         on_progress: Optional progress callback for reasoning preamble events.
         credential_runtime: Optional request-scoped provider credential runtime.
     """
@@ -894,9 +959,9 @@ def create_configured_registry(
         registry.register(_create_scrape_url_action())
     registry.register(_create_reasoning_preamble_action(on_progress=on_progress))
     if enable_image_search:
-        registry.register(_create_image_search_action(credential_runtime))
+        registry.register(_create_image_search_action(credential_runtime, llm_provider=llm_provider, llm_model=llm_model))
     if enable_video_search:
-        registry.register(_create_video_search_action(credential_runtime))
+        registry.register(_create_video_search_action(credential_runtime, llm_provider=llm_provider, llm_model=llm_model))
     registry.register(_create_done_action())
     return registry
 
@@ -1093,6 +1158,35 @@ def _parse_research_action(raw: str) -> dict[str, Any]:
     raise ValueError(f"Could not parse research action JSON: {text[:200]}")
 
 
+def _planner_decision(response: Any) -> tuple[dict[str, Any], str | None]:
+    """Read the first planner reply and return a bounded reason when it is unusable."""
+    if is_content_filtered(response):
+        return {}, "llm_policy_refused"
+    try:
+        if provider_result_contains_error(response, legacy_error_prefix=True):
+            return {}, "provider_unavailable"
+        if isinstance(response, dict):
+            content = response.get("content") or response.get("text")
+            choices = response.get("choices", [])
+            if not isinstance(choices, list):
+                return {}, "invalid_response"
+            if choices:
+                message = choices[0].get("message")
+                if not isinstance(message, dict):
+                    return {}, "invalid_response"
+                content = message.get("content") or content
+        else:
+            content = getattr(response, "content", response)
+        if content is not None and not isinstance(content, (str, list, dict)):
+            return {}, "invalid_response"
+        text = extract_text_from_content(content)
+        if not text.strip():
+            return {}, "empty_response"
+        return _parse_research_action(text), None
+    except (AttributeError, TypeError, ValueError, RecursionError):
+        return {}, "invalid_response"
+
+
 # ---------------------------------------------------------------------------
 # Progress callback types
 # ---------------------------------------------------------------------------
@@ -1173,6 +1267,8 @@ async def research_loop(
             enable_url_scraping=enable_url_scraping,
             enable_image_search=enable_image_search,
             enable_video_search=enable_video_search,
+            llm_provider=llm_provider,
+            llm_model=llm_model,
             on_progress=on_progress,
             **registry_kwargs,
         )
@@ -1187,9 +1283,12 @@ async def research_loop(
 
     # URL deduplication tracking
     seen_urls: dict[str, dict[str, Any]] = {}  # url -> merged result dict
+    fetched_urls: dict[str, str] = {}  # requested URL -> extracted result URL
     _dedup_merged = 0
     _duplicate_fetches_skipped = 0
     seen_action_signatures: dict[tuple[Any, ...], ActionOutput] = {}
+    local_ids: set[tuple[str, str]] = set()
+    local_result_cap = (db_context or {}).get("max_results")
     _action_dedup_skipped = 0
     _action_dedup_reused = 0
 
@@ -1222,18 +1321,6 @@ async def research_loop(
             return ()
         normalized = sorted(_normalize_query(v) for v in values if str(v or "").strip())
         return tuple(v for v in normalized if v)
-
-    def _normalize_local_sources(values: Any) -> list[str]:
-        if not isinstance(values, (list, tuple, set)):
-            return []
-        sources: list[str] = []
-        for value in values:
-            if not isinstance(value, str):
-                continue
-            source = _LOCAL_SOURCE_ALIASES.get(value.strip().lower())
-            if source and source not in sources:
-                sources.append(source)
-        return sources
 
     def _bounded_int(value: Any, default: int) -> int:
         try:
@@ -1298,6 +1385,7 @@ async def research_loop(
                     error_type=type(progress_error).__name__,
                 )
 
+    terminal_reason = "iteration_limit"
     for iteration in range(1, max_iterations + 1):
         logger.debug(f"Research loop iteration {iteration}/{max_iterations}")
 
@@ -1338,52 +1426,34 @@ async def research_loop(
 
             raw_response = await asyncio.wait_for(
                 await_runtime_bound_provider_call(
-                    perform_chat_api_call_async(**call_kwargs),
+                    perform_chat_api_call_async(**call_kwargs, llm_surface="rag.auxiliary"),
                     credential_runtime=credential_runtime,
                     credential_handle=credential_handle,
                 ),
                 timeout=30.0,
             )
 
-            # Extract text
-            response_text = ""
-            if isinstance(raw_response, str):
-                response_text = raw_response
-            elif isinstance(raw_response, dict):
-                choices = raw_response.get("choices", [])
-                if choices:
-                    msg = choices[0].get("message", {})
-                    response_text = msg.get("content", "")
-                if not response_text:
-                    response_text = raw_response.get("content", "") or raw_response.get("text", "")
-            elif hasattr(raw_response, "content"):
-                response_text = str(raw_response.content)
-            else:
-                response_text = str(raw_response)
+        except LLMPolicyRefusal:
+            terminal_reason = "llm_policy_refused"
+            break
+        except TimeoutError:
+            terminal_reason = "planner_timeout"
+            break
+        except Exception:
+            terminal_reason = "provider_unavailable"
+            break
 
-            if not response_text.strip():
-                logger.warning("Empty LLM response in research loop, stopping")
-                break
-
-            action_dict = _parse_research_action(response_text)
-
-        except Exception as exc:
-            if credential_runtime is not None:
-                logger.warning("Research loop provider unavailable")
-                output.metadata["provider_stage"] = {
-                    "failure_code": "provider_unavailable",
-                    "verification_available": False,
-                }
-            else:
-                logger.warning(f"Research loop LLM call failed at iteration {iteration}: {exc!r}")
+        action_dict, failure = _planner_decision(raw_response)
+        if failure:
+            terminal_reason = failure
             break
 
         raw_action_name = action_dict.get("action")
         action_name = raw_action_name.strip().lower() if isinstance(raw_action_name, str) else ""
         raw_action_params = action_dict.get("params")
         if not action_name or (action_name != "done" and registry.get(action_name) is None):
-            action_name = "done"
-            raw_action_params = {}
+            terminal_reason = "invalid_response"
+            break
         action_params = dict(raw_action_params) if isinstance(raw_action_params, dict) else {}
         raw_reasoning = action_dict.get("reasoning")
         reasoning = raw_reasoning[:4000] if isinstance(raw_reasoning, str) else ""
@@ -1407,7 +1477,7 @@ async def research_loop(
             action_params = {
                 "query": action_query,
                 "sources": _normalize_local_sources(
-                    action_params.get("sources", ["media_db"])
+                    action_params.get("sources", (db_context or {}).get("allowed_sources", ["media_db"]))
                 ),
                 "top_k": _bounded_int(action_params.get("top_k", 10), 10),
             }
@@ -1462,12 +1532,9 @@ async def research_loop(
                 action_params=action_params,
             )
             steps.append(step)
-            output.final_reasoning = action_params.get("reason", reasoning)
-            output.completed = True
-            await _emit("research_complete", {
-                "total_iterations": iteration,
-                "reason": output.final_reasoning,
-            })
+            terminal_reason = "done"
+            reason = action_params.get("reason")
+            output.final_reasoning = reason[:4000] if isinstance(reason, str) else reasoning
             break
 
         # Balanced/quality enforcement: run reasoning preamble before first tool call.
@@ -1483,7 +1550,7 @@ async def research_loop(
                 ),
                 "plan": f"Initial intended action: {action_name}",
             }
-            preamble_output = await registry.execute("__reasoning_preamble", preamble_params)
+            preamble_output = await registry.execute("__reasoning_preamble", preamble_params, classification=classification)
             if preamble_output.success:
                 _reasoning_preamble_completed = True
             _preamble_auto_injected += 1
@@ -1493,27 +1560,22 @@ async def research_loop(
                 mode,
             )
 
-        # Inject DB context into local_db_search params
-        if action_name == "local_db_search":
-            if db_context:
-                for key in (
-                    "db_paths",
-                    "media_db_path",
-                    "notes_db_path",
-                    "character_db_path",
-                    "kanban_db_path",
-                    "prompts_db_path",
-                    "world_books_db_path",
-                    "chat_dictionaries_db_path",
-                    "media_db",
-                    "chacha_db",
-                    "user_id",
-                ):
-                    if key in db_context:
-                        action_params[key] = db_context[key]
+        # Keep request handles and scope out of planner history and progress events.
+        execution_params = action_params
+        if action_name == "local_db_search" and db_context:
+            context_keys = (
+                "db_paths", "media_db_path", "notes_db_path", "character_db_path", "kanban_db_path",
+                "prompts_db_path", "world_books_db_path", "chat_dictionaries_db_path",
+                "media_db", "chacha_db", "prompts_db", "user_id", "allowed_sources", "allowed_media_ids", "allowed_note_ids",
+                "search_mode", "max_results", "min_score", "index_namespace", "workspace_id",
+            )
+            execution_params = {**action_params, **{key: db_context[key] for key in context_keys if key in db_context}}
 
         action_signature = _action_signature(action_name, action_params)
-        if (
+        if not registry.is_available(action_name, classification):
+            action_output = _unavailable_action(action_name)
+            step_duration = 0.0
+        elif (
             enable_action_dedup
             and action_name not in {"scrape_url", "__reasoning_preamble"}
             and action_signature in seen_action_signatures
@@ -1544,7 +1606,7 @@ async def research_loop(
             pass
         elif action_name == "scrape_url":
             candidate_url = str(action_params.get("url", "")).strip()
-            if candidate_url and candidate_url in seen_urls:
+            if candidate_url in fetched_urls:
                 url_reused = True
                 reused_url = candidate_url
                 _duplicate_fetches_skipped += 1
@@ -1557,7 +1619,7 @@ async def research_loop(
                 action_output = ActionOutput(
                     action_name="scrape_url",
                     success=True,
-                    results=[seen_urls[candidate_url]],
+                    results=[seen_urls[fetched_urls[candidate_url]]],
                     result_count=1,
                     metadata={
                         "url_reused": True,
@@ -1574,7 +1636,7 @@ async def research_loop(
                 })
                 # Execute the action
                 step_start = time.time()
-                action_output = await registry.execute(action_name, action_params)
+                action_output = await registry.execute(action_name, execution_params, classification=classification)
                 step_duration = time.time() - step_start
         else:
             # Emit searching event
@@ -1586,7 +1648,7 @@ async def research_loop(
 
             # Execute the action
             step_start = time.time()
-            action_output = await registry.execute(action_name, action_params)
+            action_output = await registry.execute(action_name, execution_params, classification=classification)
             step_duration = time.time() - step_start
 
         if (
@@ -1612,22 +1674,40 @@ async def research_loop(
         # Collect results with URL deduplication
         if action_output.success and action_output.results:
             for result_item in action_output.results:
+                if action_name == "local_db_search":
+                    identity = (str(result_item.get("source", "")), str(result_item.get("id", "")))
+                    if identity in local_ids or (local_result_cap is not None and len(local_ids) >= local_result_cap):
+                        continue
+                    local_ids.add(identity)
                 url = _extract_result_url(result_item)
-                if url and url in seen_urls:
-                    # Merge: append new content if different, update score if higher
-                    existing = seen_urls[url]
-                    new_content = str(result_item.get("content", ""))
-                    existing_content = str(existing.get("content", ""))
-                    if new_content and new_content not in existing_content:
-                        existing["content"] = f"{existing_content}\n\n{new_content}"
-                    new_score = result_item.get("score", 0)
-                    if isinstance(new_score, (int, float)) and new_score > existing.get("score", 0):
-                        existing["score"] = new_score
-                    _dedup_merged += 1
-                else:
-                    output.all_results.append(result_item)
+                requested_url = str(action_params.get("url", "")).strip() if action_name == "scrape_url" else ""
+                if requested_url and url and not url_reused:
+                    fetched_urls[requested_url] = fetched_urls[url] = url
+
+                canonical_result = seen_urls.get(fetched_urls.get(url, url))
+                requested_result = seen_urls.get(requested_url)
+                existing = canonical_result or requested_result
+                if existing is None:
+                    merged = dict(result_item)
+                    output.all_results.append(merged)
                     if url:
-                        seen_urls[url] = result_item
+                        seen_urls[url] = merged
+                else:
+                    if requested_url and not url_reused:
+                        # The fetched article supersedes the discovery snippet.
+                        if requested_result is not None and requested_result is not existing:
+                            output.all_results.remove(requested_result)
+                        existing.update(result_item)
+                        seen_urls[url] = seen_urls[requested_url] = existing
+                    elif not url_reused:
+                        new_content = str(result_item.get("content", ""))
+                        content = str(existing.get("content", ""))
+                        if new_content and new_content not in content and url not in fetched_urls:
+                            existing["content"] = f"{content}\n\n{new_content}"
+                        new_score = result_item.get("score", 0)
+                        if isinstance(new_score, (int, float)) and new_score > existing.get("score", 0):
+                            existing["score"] = new_score
+                    _dedup_merged += 1
 
         # Emit results event
         await _emit("research_results", {
@@ -1645,13 +1725,25 @@ async def research_loop(
     output.total_results = len(output.all_results)
     output.total_duration_sec = time.time() - start_time
 
-    if not output.completed:
+    output.completed = terminal_reason in {"done", "iteration_limit"}
+    output.metadata["terminal_reason"] = terminal_reason
+    if terminal_reason == "iteration_limit":
         output.final_reasoning = "Iteration limit reached"
-        output.completed = True
-        await _emit("research_complete", {
-            "total_iterations": output.total_iterations,
-            "reason": "iteration_limit",
-        })
+    elif not output.completed:
+        output.final_reasoning = terminal_reason
+        # The provider-stage signal is consumed by existing retrieval fallback logic.
+        code = "llm_policy_refused" if terminal_reason == "llm_policy_refused" else "provider_unavailable"
+        output.metadata["provider_stage"] = {"failure_code": code, "verification_available": False}
+        if terminal_reason == "provider_unavailable":
+            logger.warning("Research loop provider unavailable")
+        else:
+            logger.warning("Research planner stopped: {}", terminal_reason)
+    await _emit("research_complete", {
+        "total_iterations": output.total_iterations,
+        "reason": output.final_reasoning if terminal_reason == "done" else terminal_reason,
+        "terminal_reason": terminal_reason,
+        "completed": output.completed,
+    })
 
     # Add preamble and dedup stats to output metadata
     output.metadata["reasoning_preamble"] = {

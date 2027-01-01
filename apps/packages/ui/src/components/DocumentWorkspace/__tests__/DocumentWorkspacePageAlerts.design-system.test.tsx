@@ -27,7 +27,8 @@ vi.mock("react-i18next", () => ({
 }))
 
 vi.mock("react-router-dom", () => ({
-  useSearchParams: () => [testState.searchParams, testState.setSearchParams]
+  useSearchParams: () => [testState.searchParams, testState.setSearchParams],
+  useNavigate: () => vi.fn()
 }))
 
 vi.mock("@plasmohq/storage/hook", () => ({
@@ -35,6 +36,7 @@ vi.mock("@plasmohq/storage/hook", () => ({
 }))
 
 vi.mock("@/hooks/useMediaQuery", () => ({
+  useMediaQuery: () => false,
   useMobile: () => false,
   useTablet: () => false
 }))

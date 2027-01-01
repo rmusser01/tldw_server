@@ -1,16 +1,26 @@
+import sqlite3
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     get_auth_principal,
-    get_db_transaction,
+    get_login_db_connection,
 )
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.endpoints import email as email_endpoint
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.config import API_V1_PREFIX
-from tldw_Server_API.app.core.DB_Management.media_db.errors import InputError
+from tldw_Server_API.app.core.DB_Management.DB_Backups import restore_sqlite_database_file
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError, InputError
+from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+from tldw_Server_API.app.core.DB_Management.media_db.schema.backends import (
+    sqlite_helpers as sqlite_schema_helpers,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.schema.email_schema_structures import (
+    sqlite_email_fts_current,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -129,10 +139,10 @@ def email_search_client(monkeypatch):
         is_admin=True,
     )
 
-    async def _fake_db_transaction():
+    async def _fake_db():
         yield object()
 
-    app.dependency_overrides[get_db_transaction] = _fake_db_transaction
+    app.dependency_overrides[get_login_db_connection] = _fake_db
     with TestClient(app) as client:
         yield client
     app.dependency_overrides.clear()
@@ -145,6 +155,255 @@ def test_email_search_endpoint_returns_paginated_payload(email_search_client):
     assert "items" in body and isinstance(body["items"], list)
     assert "pagination" in body and isinstance(body["pagination"], dict)
     assert body["pagination"]["total"] == 1
+
+
+@pytest.fixture
+def native_mailbox(tmp_path, monkeypatch):
+    monkeypatch.setenv("TEST_MODE", "true")
+    db = MediaDatabase(str(tmp_path / "mail.db"), client_id="42")
+    app = FastAPI()
+    app.include_router(email_endpoint.router, prefix=f"{API_V1_PREFIX}/email")
+    app.dependency_overrides[get_media_db_for_user] = lambda: db
+    app.dependency_overrides[get_auth_principal] = lambda: AuthPrincipal(
+        kind="user", user_id=42, roles=["user"], permissions=[], is_admin=False,
+    )
+    try:
+        with TestClient(app) as client:
+            yield db, client
+    finally:
+        db.close_connection()
+
+
+def _mail_graph(db, source_id, word, labels, *, media_id=None):
+    if media_id is None:
+        media_id, _, _ = db.add_media_with_keywords(
+            url=f"email://fixture/{source_id}", title="Message", media_type="email",
+            content="Mail fixture", keywords=[],
+        )
+    result = db.upsert_email_message_graph(
+        media_id=media_id, provider="gmail", source_key="inbox", source_message_id=source_id,
+        body_text=f"{word}body", labels=labels,
+        metadata={"email": {
+            "message_id": f"<{source_id}@example.test>", "date": "2025-01-01T09:00:00Z",
+            "subject": f"{word}subject", "from": f"{word}from@example.test",
+            "to": f"{word}to@example.test", "cc": f"{word}cc@example.test",
+            "bcc": f"{word}bcc@example.test",
+        }},
+    )
+    return media_id, result["email_message_id"]
+
+
+def _search_page(client, term, *, offset=0):
+    response = client.get(
+        "/api/v1/email/search", params={"q": term, "limit": 1, "offset": offset},
+    )
+    assert response.status_code == 200, response.text  # nosec B101
+    body = response.json()
+    return body["pagination"]["total"], [row["email_message_id"] for row in body["items"]]
+
+
+def _postings(conn, term):
+    return [row[0] for row in conn.execute(
+        "SELECT rowid FROM email_fts WHERE email_fts MATCH ? ORDER BY rowid", (term,),
+    )]
+
+
+def test_native_graph_replay_replaces_all_searchable_text_and_keeps_pagination(native_mailbox):
+    db, client = native_mailbox
+    media_id, first = _mail_graph(db, "one", "alder", ["evergreen", "copper"])
+    _, second = _mail_graph(db, "two", "elm", ["evergreen"])
+    fields = ("subject", "body", "from", "to", "cc", "bcc")
+    for field in fields:
+        assert _search_page(client, f"alder{field}") == (1, [first])  # nosec B101
+    for _ in range(2):
+        assert _mail_graph(db, "one", "hazel", ["evergreen", "indigo"], media_id=media_id) == (  # nosec B101
+            media_id, first,
+        )
+    for term in ["copper", *(f"alder{field}" for field in fields)]:
+        assert _search_page(client, term) == (0, []), term  # nosec B101
+    for term in ["indigo", *(f"hazel{field}" for field in fields)]:
+        assert _search_page(client, term) == (1, [first]), term  # nosec B101
+    assert _search_page(client, "evergreen") == (2, [second])  # nosec B101
+    assert _search_page(client, "evergreen", offset=1) == (2, [first])  # nosec B101
+    db.get_connection().execute("INSERT INTO email_fts(email_fts, rank) VALUES ('integrity-check', 1)")
+
+
+def test_native_label_delta_and_hard_delete_remove_postings(native_mailbox):
+    db, client = native_mailbox
+    _, first = _mail_graph(db, "one", "alder", ["copper", "evergreen"])
+    for _ in range(2):
+        db.apply_email_label_delta(
+            provider="gmail", source_key="inbox", source_message_id="one",
+            labels_removed=["copper"], labels_added=["indigo"],
+        )
+    assert _search_page(client, "label:copper") == (0, [])  # nosec B101
+    assert _search_page(client, "copper") == (0, [])  # nosec B101
+    assert _search_page(client, "indigo") == (1, [first])  # nosec B101
+    assert _search_page(client, "evergreen") == (1, [first])  # nosec B101
+    db.apply_email_label_delta(
+        provider="gmail", source_key="inbox", source_message_id="one",
+        labels_removed=["indigo", "evergreen"],
+    )
+    assert _postings(db.get_connection(), "indigo OR evergreen") == []  # nosec B101
+    assert _search_page(client, "aldersubject") == (1, [first])  # nosec B101
+    assert db.hard_delete_email_tenant_data()["deleted_media_count"] == 1  # nosec B101
+    assert _search_page(client, "aldersubject") == (0, [])  # nosec B101
+    assert _postings(db.get_connection(), "aldersubject OR indigo OR evergreen") == []  # nosec B101
+    db.get_connection().execute("INSERT INTO email_fts(email_fts, rank) VALUES ('integrity-check', 1)")
+
+
+def test_native_email_postings_follow_transaction_rollback(native_mailbox):
+    db, client = native_mailbox
+    _, message_id = _mail_graph(db, "one", "alder", [])
+    with pytest.raises(RuntimeError, match="cancel edit"), db.transaction() as conn:
+        conn.execute("UPDATE email_messages SET subject = ? WHERE id = ?", ("maple", message_id))
+        assert _postings(conn, "aldersubject") == []  # nosec B101
+        assert _postings(conn, "maple") == [message_id]  # nosec B101
+        raise RuntimeError("cancel edit")
+    assert _search_page(client, "aldersubject") == (1, [message_id])  # nosec B101
+    assert _search_page(client, "maple") == (0, [])  # nosec B101
+
+
+def _legacy_subject_edit(db, message_id):
+    conn = db.get_connection()
+    # Recreate the legacy external-content schema, which had no maintenance triggers.
+    for (drop_trigger,) in conn.execute(
+        "SELECT 'DROP TRIGGER ' || quote(name) FROM sqlite_master WHERE type='trigger' "
+        "AND tbl_name='email_messages' AND instr(lower(sql), 'email_fts') > 0"
+    ).fetchall():
+        conn.execute(drop_trigger)
+    conn.execute("UPDATE email_messages SET subject = 'revised' WHERE id = ?", (message_id,))
+    # The old writer indexed the new values without removing the old values.
+    conn.execute(
+        "INSERT OR REPLACE INTO email_fts(rowid, subject, body_text, from_text, to_text, cc_text, bcc_text, label_text) "
+        "SELECT id, subject, body_text, from_text, to_text, cc_text, bcc_text, label_text "
+        "FROM email_messages WHERE id = ?", (message_id,),
+    )
+    conn.commit()
+
+
+def test_legacy_email_postings_rebuild_once_after_interrupted_upgrade(native_mailbox, monkeypatch):
+    db, client = native_mailbox
+    _, message_id = _mail_graph(db, "one", "alder", [])
+    _legacy_subject_edit(db, message_id)
+    assert _search_page(client, "aldersubject") == (1, [message_id])  # nosec B101
+
+    def reject_rebuild(action, table, *_):
+        if action == sqlite3.SQLITE_INSERT and table == "email_fts":
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    db.close_connection()
+    statements = []
+    ensure = MediaDatabase._ensure_sqlite_email_schema
+    reject = True
+
+    def trace_upgrade(instance, connection):
+        connection.set_trace_callback(statements.append)
+        connection.set_authorizer(reject_rebuild if reject else None)
+        try:
+            ensure(instance, connection)
+        finally:
+            connection.set_authorizer(None)
+            connection.set_trace_callback(None)
+
+    monkeypatch.setattr(MediaDatabase, "_ensure_sqlite_email_schema", trace_upgrade)
+    with pytest.raises(DatabaseError, match="email search index"):
+        MediaDatabase(db.db_path_str, client_id="42")
+    conn = db.get_connection()
+    assert _postings(conn, "aldersubject") == [message_id]  # nosec B101
+    assert _postings(conn, "revised") == [message_id]  # nosec B101
+    reject = False
+    for _ in range(2):
+        reopened = MediaDatabase(db.db_path_str, client_id="42")
+        try:
+            assert _postings(reopened.get_connection(), "aldersubject") == []  # nosec B101
+            assert _postings(reopened.get_connection(), "revised") == [message_id]  # nosec B101
+        finally:
+            reopened.close_connection()
+    assert sum("insert into email_fts(email_fts) values ('rebuild')" in s.lower() for s in statements) == 1  # nosec B101
+    assert _search_page(client, "aldersubject") == (0, [])  # nosec B101
+    assert _search_page(client, "revised") == (1, [message_id])  # nosec B101
+
+
+def test_legacy_email_postings_retry_after_transient_index_ddl_lock(native_mailbox, monkeypatch):
+    db, client = native_mailbox
+    _, message_id = _mail_graph(db, "one", "alder", [])
+    _legacy_subject_edit(db, message_id)
+    db.close_connection()
+    sqlite_schema_helpers.reset_schema_verification_cache()
+
+    ensure = MediaDatabase._ensure_sqlite_email_schema
+    statements: list[str] = []
+    ensure_calls = 0
+    fail_index_ddl = True
+
+    class _LockedIndexConn:
+        def __init__(self, inner: sqlite3.Connection) -> None:
+            self._inner = inner
+
+        def executescript(self, sql: str):
+            return self._inner.executescript(sql)
+
+        def execute(self, sql: str, *args, **kwargs):
+            if fail_index_ddl and "idx_email_message_count_cover" in sql:
+                raise sqlite3.OperationalError("database is locked")
+            return self._inner.execute(sql, *args, **kwargs)
+
+    def intercept_email_schema(instance, connection):
+        nonlocal ensure_calls
+        ensure_calls += 1
+        if fail_index_ddl:
+            ensure(instance, _LockedIndexConn(connection))
+            return
+        connection.set_trace_callback(statements.append)
+        try:
+            ensure(instance, connection)
+        finally:
+            connection.set_trace_callback(None)
+
+    monkeypatch.setattr(MediaDatabase, "_ensure_sqlite_email_schema", intercept_email_schema)
+    with pytest.raises(DatabaseError, match="email search index"):
+        MediaDatabase(db.db_path_str, client_id="42")
+    assert db.db_path_str not in sqlite_schema_helpers._VERIFIED_SCHEMAS  # nosec B101
+    assert not sqlite_email_fts_current(db.get_connection())  # nosec B101
+    db.close_connection()
+
+    fail_index_ddl = False
+    for _ in range(2):
+        reopened = MediaDatabase(db.db_path_str, client_id="42")
+        try:
+            assert _postings(reopened.get_connection(), "aldersubject") == []  # nosec B101
+            assert _postings(reopened.get_connection(), "revised") == [message_id]  # nosec B101
+        finally:
+            reopened.close_connection()
+    assert db.db_path_str in sqlite_schema_helpers._VERIFIED_SCHEMAS  # nosec B101
+    assert ensure_calls == 2  # nosec B101
+    assert sum("insert into email_fts(email_fts) values ('rebuild')" in s.lower() for s in statements) == 1  # nosec B101
+    assert _search_page(client, "aldersubject") == (0, [])  # nosec B101
+    assert _search_page(client, "revised") == (1, [message_id])  # nosec B101
+
+
+def test_warm_database_rebuilds_email_index_after_in_place_legacy_restore(native_mailbox, tmp_path):
+    db, client = native_mailbox
+    backup_path = tmp_path / "old-mail.db"
+    old = MediaDatabase(str(backup_path), client_id="42")
+    try:
+        _, message_id = _mail_graph(old, "one", "alder", [])
+        _legacy_subject_edit(old, message_id)
+    finally:
+        old.close_connection()
+    for _ in range(3):
+        warm = MediaDatabase(db.db_path_str, client_id="42")
+        warm.close_connection()
+    restore_sqlite_database_file(source_db_path=str(backup_path), target_db_path=db.db_path_str)
+
+    reopened = MediaDatabase(db.db_path_str, client_id="42")
+    try:
+        assert _search_page(client, "aldersubject") == (0, [])  # nosec B101
+        assert _search_page(client, "revised") == (1, [message_id])  # nosec B101
+    finally:
+        reopened.close_connection()
 
 
 def test_email_search_endpoint_includes_canonical_offset_pagination(email_search_client) -> None:
@@ -260,7 +519,7 @@ def test_email_sources_endpoint_returns_sync_status_states(email_search_client, 
             },
         ]
 
-    monkeypatch.setattr(email_endpoint, "list_connector_sources", _fake_list_connector_sources)
+    monkeypatch.setattr("tldw_Server_API.app.core.External_Sources.connectors_service.list_sources", _fake_list_connector_sources)
     _FakeEmailDB.sync_state_by_source_key = {
         "11": {
             "cursor": "1001",
@@ -344,8 +603,8 @@ def test_email_source_sync_endpoint_queues_job(email_search_client, monkeypatch)
             "counts": {"processed": 0, "skipped": 0, "failed": 0},
         }
 
-    monkeypatch.setattr(email_endpoint, "get_source_by_id", _fake_get_source_by_id)
-    monkeypatch.setattr(email_endpoint, "create_import_job", _fake_create_import_job)
+    monkeypatch.setattr("tldw_Server_API.app.core.External_Sources.connectors_service.get_source_by_id", _fake_get_source_by_id)
+    monkeypatch.setattr("tldw_Server_API.app.core.External_Sources.connectors_service.create_import_job", _fake_create_import_job)
 
     response = email_search_client.post("/api/v1/email/sources/22/sync")
     assert response.status_code == 200, response.text
@@ -368,7 +627,7 @@ def test_email_source_sync_endpoint_returns_404_for_missing_source(
     async def _fake_get_source_by_id(_db, _user_id, _source_id):
         return None
 
-    monkeypatch.setattr(email_endpoint, "get_source_by_id", _fake_get_source_by_id)
+    monkeypatch.setattr("tldw_Server_API.app.core.External_Sources.connectors_service.get_source_by_id", _fake_get_source_by_id)
     response = email_search_client.post("/api/v1/email/sources/999/sync")
     assert response.status_code == 404
 
@@ -387,6 +646,6 @@ def test_email_source_sync_endpoint_returns_400_for_non_gmail_source(
             "enabled": True,
         }
 
-    monkeypatch.setattr(email_endpoint, "get_source_by_id", _fake_get_source_by_id)
+    monkeypatch.setattr("tldw_Server_API.app.core.External_Sources.connectors_service.get_source_by_id", _fake_get_source_by_id)
     response = email_search_client.post("/api/v1/email/sources/12/sync")
     assert response.status_code == 400

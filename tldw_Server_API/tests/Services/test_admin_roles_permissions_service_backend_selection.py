@@ -148,7 +148,7 @@ async def test_create_role_sqlite_backend_selection_uses_sqlite_queries() -> Non
     assert row["name"] == "new-role"
     assert any("lower(name) = lower(?)" in q.lower() for q, _ in db.execute_calls)
     assert any("insert into roles" in q.lower() and "?" in q for q, _ in db.execute_calls)
-    assert db.commit_calls >= 1
+    assert db.commit_calls == 0
 
 
 @pytest.mark.asyncio
@@ -235,3 +235,85 @@ async def test_grant_tool_permission_to_role_sanitizes_backend_failure_log(
         expected_log="Failed to grant tool permission to role",
         raw_marker="tool permission grant failed",
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_sqlite_rbac_service_mutations_roll_back_when_transaction_fails(
+    tmp_path: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify RBAC service mutations do not prematurely commit on SQLite when a request or transaction fails."""
+    from unittest.mock import AsyncMock
+
+    import httpx
+    from fastapi import FastAPI
+
+    from tldw_Server_API.app.api.v1.API_Deps import auth_deps
+    from tldw_Server_API.app.api.v1.endpoints.admin import admin_rbac
+    from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+    from tldw_Server_API.app.core.AuthNZ.exceptions import TransactionError
+    from tldw_Server_API.app.core.AuthNZ.settings import Settings
+
+    pool = DatabasePool(Settings(AUTH_MODE="multi_user", DATABASE_URL=f"sqlite:///{tmp_path / 'rbac.db'}"))
+    await pool.initialize()
+    try:
+        # 1. Direct transaction rollback across create_role, grant/revoke tool permission, delete_role.
+        with pytest.raises((TransactionError, RuntimeError)):
+            async with pool.transaction() as conn:
+                created = await svc.create_role(conn, "rollback-role", "transient", False)
+                await svc.grant_tool_permission_to_role(
+                    conn, created["id"], "tools.execute:rollback_tool", "Rollback tool"
+                )
+                raise RuntimeError("abort-after-create")
+
+        assert await pool.fetchval("SELECT COUNT(*) FROM roles WHERE name = ?", "rollback-role") == 0
+        assert (
+            await pool.fetchval("SELECT COUNT(*) FROM permissions WHERE name = ?", "tools.execute:rollback_tool") == 0
+        )
+
+        # Commit a baseline role + permission so we can verify delete/revoke rollbacks too.
+        async with pool.transaction() as conn:
+            baseline_role = await svc.create_role(conn, "baseline-role", "kept", False)
+            await svc.grant_tool_permission_to_role(
+                conn, baseline_role["id"], "tools.execute:baseline_tool", "Baseline tool"
+            )
+
+        with pytest.raises((TransactionError, RuntimeError)):
+            async with pool.transaction() as conn:
+                await svc.revoke_tool_permission_from_role(conn, baseline_role["id"], "tools.execute:baseline_tool")
+                await svc.delete_tool_permission(conn, "tools.execute:baseline_tool")
+                await svc.delete_role(conn, baseline_role["id"])
+                raise RuntimeError("abort-after-delete")
+
+        assert await pool.fetchval("SELECT COUNT(*) FROM roles WHERE id = ?", baseline_role["id"]) == 1
+        assert (
+            await pool.fetchval("SELECT COUNT(*) FROM permissions WHERE name = ?", "tools.execute:baseline_tool") == 1
+        )
+        assert (
+            await pool.fetchval("SELECT COUNT(*) FROM role_permissions WHERE role_id = ?", baseline_role["id"]) == 1
+        )
+
+        # 2. FastAPI endpoint using get_db_transaction rolls back when response construction fails.
+        app = FastAPI()
+        app.include_router(admin_rbac.router, prefix="/api/v1/admin")
+        monkeypatch.setattr(auth_deps, "get_db_pool", AsyncMock(return_value=pool))
+
+        def _failing_role_response(**_kwargs: Any) -> Any:
+            raise ValueError("injected response failure")
+
+        monkeypatch.setattr(admin_rbac, "RoleResponse", _failing_role_response)
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+            base_url="http://test",
+        ) as client:
+            response = await client.post(
+                "/api/v1/admin/roles",
+                json={"name": "http-rollback-role", "description": "must roll back"},
+            )
+
+        assert response.status_code == 500
+        assert await pool.fetchval("SELECT COUNT(*) FROM roles WHERE name = ?", "http-rollback-role") == 0
+    finally:
+        await pool.close()

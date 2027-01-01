@@ -1,5 +1,7 @@
 /** Owner selection is separate from workspace routing, view identity and inference connection. */
+import type { SavedChatFileInput } from "@/services/saved-chat-files"
 import { z } from "zod"
+import { EMOTE_EVENT_LIMIT, isValidCharacterEmoteEvent } from "@/utils/character-emotes"
 import type { NativeHistoryEditResend, NativeHistoryRegenerate } from "@/types/chat-modes"
 import type { ChatScope } from "@/types/chat-scope"
 import type {
@@ -17,6 +19,8 @@ import type {
 } from "@/types/history-selection"
 import type { HistoryBookmarkScope, Message, UploadedFile } from "@/db/dexie/types"
 import type { ServicePromptRequestScope } from "./tldw/domains/service-prompts"
+import type { DocumentChatTarget } from "./tldw/domains/media"
+import { DOCUMENT_CHAT_SOURCES, readDocumentChatCitations } from "@/utils/document-chat-citations"
 import { tldwClient, type ChatMessage } from "./tldw/TldwApiClient"
 import {
   acknowledgeHistoryConfirmation,
@@ -46,6 +50,7 @@ export type NativeHistoryOwnerV1 = {
   readonly owner_key?: string
   readonly request_scope: ServicePromptRequestScope
   readonly scope?: ChatScope
+  readonly documentTarget?: DocumentChatTarget
   readonly validate_lease: () => boolean
 }
 export type HistoryOwnerV1 =
@@ -170,6 +175,8 @@ const capturedSchema = z
       .object({
         policy: z.literal("selected_history_v1"),
         supported: z.boolean(),
+        reasoning_history_supported: z.literal(true).optional(),
+        existing_input_system_messages_supported: z.literal(true).optional(),
         storage_context_digest: str
       })
       .strict()
@@ -281,7 +288,8 @@ const localOptions = (
 const nativeOptions = (owner: NativeHistoryOwnerV1, signal?: AbortSignal) => ({
   requestScope: owner.request_scope,
   scope: owner.scope,
-  signal
+  signal,
+  ...(owner.documentTarget ? { documentTarget: owner.documentTarget } : {})
 })
 const assertNativeBinding = (
   owner: NativeHistoryOwnerV1,
@@ -348,8 +356,9 @@ export const captureHistorySnapshot = async (
     )
   } catch (error) {
     assertOwnerLease(owner, { signal })
-    if ([404, 405, 501].includes(Number((error as { status?: unknown } | null)?.status)) ||
-        (requiredCapability && Number((error as { status?: unknown } | null)?.status) === 422))
+    const status = Number((error as { status?: unknown } | null)?.status)
+    if (owner.documentTarget && [403, 404].includes(status)) fail("document_chat_unavailable")
+    if ([404, 405, 501].includes(status) || (requiredCapability && status === 422))
       fail("unsupported_history_capability")
     throw error
   }
@@ -551,6 +560,49 @@ const nativeEditPreservedState = (
   tool_calls: target.content.tool_calls ?? null
 })
 
+// Save trims only cues beyond the edited reply's UTF-16 length.
+// Recapture must match the surviving cues, their mood and all unrelated fields.
+// Older servers can save text alone. An unchanged metadata revision still requires
+// exact equality. Only an upgraded server can make that reply safe to fork.
+const expectedEditState = (
+  before: ReturnType<typeof nativeEditTarget>,
+  after: ReturnType<typeof nativeEditTarget>
+) => {
+  const state = nativeEditPreservedState(before)
+  const extra = state.extra_metadata
+  const events = extra?.emote_events
+  const [prior] = state.metadata
+  const [next] = after.node.metadata ?? []
+  if (
+    state.role !== "assistant" || !extra ||
+    (extra.sender_role !== undefined && extra.sender_role !== "assistant") ||
+    !Array.isArray(events) || !events.length || events.length > EMOTE_EVENT_LIMIT ||
+    !events.every((event, i) => isValidCharacterEmoteEvent(event) &&
+      Object.keys(event).length === 2 && event.at_char <= before.content.message.length &&
+      (!i || event.at_char >= events[i - 1].at_char)) ||
+    events.at(-1).state !== extra.mood_label ||
+    events.at(-1).at_char <= after.content.message.length ||
+    state.metadata.length !== 1 || prior.kind !== "message_metadata" ||
+    prior.id !== before.node.id || !prior.revision || !next?.revision ||
+    next.revision === prior.revision
+  ) return state
+
+  const remaining = { ...extra }
+  const retained = events.filter(event => event.at_char <= after.content.message.length)
+  if (retained.length) {
+    remaining.emote_events = retained
+    remaining.mood_label = retained.at(-1).state
+  } else {
+    delete remaining.emote_events
+    delete remaining.mood_label
+  }
+  return {
+    ...state,
+    metadata: [{ ...prior, revision: next.revision }],
+    extra_metadata: remaining
+  }
+}
+
 /** A content-only edit must be canonically recaptured before replacing its mounted source. */
 export const qualifyNativeMessageEditCapture = (
   original: HistorySelectionCaptureV1,
@@ -568,7 +620,7 @@ export const qualifyNativeMessageEditCapture = (
     receipt.version <= 1 ||
     after.node.revision === before.node.revision ||
     after.content.message !== receipt.message ||
-    canonicalHistoryJson(nativeEditPreservedState(before)) !==
+    canonicalHistoryJson(expectedEditState(before, after)) !==
       canonicalHistoryJson(nativeEditPreservedState(after))
   )
     fail("message_changed")
@@ -902,13 +954,17 @@ export const nativeEditResendView = (
   }
 }
 
-const nativeRegenerationTarget = (capture: HistorySelectionCaptureV1) => {
+/** The refusal code for a saved-reply action: Continue has its own (CM-01). */
+export const unsupportedSavedReplyActionCode = (intent?: Pick<NativeHistoryRegenerate, "action">) =>
+  intent?.action === "continue" ? "unsupported_history_continuation" : "unsupported_history_regeneration"
+
+const nativeRegenerationTarget = (capture: HistorySelectionCaptureV1, unsupported = "unsupported_history_regeneration") => {
   const user = capture.rows.at(-2)
   const reply = capture.rows.at(-1)
   if (!user || !reply || user.role !== "user" || reply.role !== "assistant" ||
       !user.settled || !reply.settled || reply.parent_id !== user.id ||
       user.comparison || reply.comparison)
-    return fail("unsupported_history_regeneration")
+    return fail(unsupported)
   for (const row of [user, reply]) {
     const nodes = capture.snapshot.nodes.filter(node => node.id === row.id)
     if (nodes.length !== 1 || canonicalHistoryJson(nodes[0]) !== canonicalHistoryJson(row))
@@ -934,8 +990,8 @@ export const nativeRegenerateView = (
       owner.conversation_id !== intent.conversation_id || (owner.owner_key && owner.owner_key !== intent.owner_key))
     fail("owner_conversation_mismatch")
   if (origin.interpretation.kind !== "parent_graph_v1" || capture.view.interpretation.kind !== "parent_graph_v1")
-    fail("unsupported_history_regeneration")
-  const { user, reply } = nativeRegenerationTarget(capture)
+    fail(unsupportedSavedReplyActionCode(intent))
+  const { user, reply } = nativeRegenerationTarget(capture, unsupportedSavedReplyActionCode(intent))
   if (reply.id !== intent.message_id || reply.revision !== intent.message_revision ||
       user.id !== intent.input_message_id || user.revision !== intent.input_message_revision)
     fail("message_changed")
@@ -952,7 +1008,7 @@ export const nativeRegenerationMessage = (
   intent: NativeHistoryRegenerate,
   inputVersion: number
 ): Extract<ChatMessage, { role: "user" }> => {
-  const { user, reply, content } = nativeRegenerationTarget(capture)
+  const { user, reply, content } = nativeRegenerationTarget(capture, unsupportedSavedReplyActionCode(intent))
   if (user.id !== intent.input_message_id || user.revision !== intent.input_message_revision ||
       reply.id !== intent.message_id || reply.revision !== intent.message_revision)
     fail("message_changed")
@@ -964,7 +1020,7 @@ export const nativeRegenerationMessage = (
       !Array.isArray(details) || details.length !== content.images.length ||
       details.some(detail => typeof detail !== "string" || !["auto", "high", "low"].includes(detail)) ||
       content.images.some(image => !/^data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/]*={0,2}$/.test(image)))
-    fail("unsupported_history_regeneration")
+    fail(unsupportedSavedReplyActionCode(intent))
   const text = inputVersion === 1 && extra.content_placeholder_reason === "image_attachment" &&
     content.images.length && content.message === `<Image attachment x${content.images.length}>`
     ? "" : content.message
@@ -1106,8 +1162,14 @@ export const confirmLegacyHistoryProjection = async (
 
 /** MessageCreate supports text and a single inline image; reject other lost state. */
 export const nativeHistoryMessagePayload = (
-  message: Message
+  message: Message,
+  documentTarget?: DocumentChatTarget,
+  originalFiles?: SavedChatFileInput[]
 ): Record<string, unknown> => {
+  const rawCitations = message.metadataExtra?.[DOCUMENT_CHAT_SOURCES]
+  const citations = documentTarget && message.role === "assistant" && rawCitations !== undefined
+    ? readDocumentChatCitations(rawCitations, documentTarget)
+    : null
   const images = (message.images ?? []).filter((image) => image !== "")
   if (!images.length && message.image) images.push(message.image)
   if (
@@ -1128,7 +1190,8 @@ export const nativeHistoryMessagePayload = (
     message.reasoning_time_taken != null ||
     (message.metadataExtra &&
       Object.entries(message.metadataExtra).some(
-        ([key, value]) => key !== "sender_role" || value !== message.role
+        ([key, value]) => !(key === "sender_role" && value === message.role) &&
+          !(key === DOCUMENT_CHAT_SOURCES && citations)
       ))
   )
     fail("unsupported_message_payload")
@@ -1163,7 +1226,8 @@ export const nativeHistoryMessagePayload = (
                     : null
     if (!detected || detected !== parsed[1]) fail("unsupported_message_payload")
   }
-  if (!message.content.trim() && !parsed) fail("unsupported_message_payload")
+  if (!message.content.trim() && !parsed && !originalFiles?.length) fail("unsupported_message_payload")
+  if (originalFiles?.length && (parsed || message.role !== "user" || documentTarget)) fail("unsupported_message_payload")
   return {
     id: message.id,
     role: message.role,
@@ -1171,7 +1235,9 @@ export const nativeHistoryMessagePayload = (
     ...(message.parent_message_id !== undefined
       ? { parent_message_id: message.parent_message_id }
       : {}),
-    ...(parsed ? { image_base64: image } : {})
+    ...(citations ? { [DOCUMENT_CHAT_SOURCES]: citations } : {}),
+    ...(parsed ? { image_base64: image } : {}),
+    ...(originalFiles?.length ? { attachments: originalFiles } : {})
   }
 }
 export const historyAdmissionReference = (
@@ -1228,7 +1294,7 @@ export const appendSelectedUser = async (
   owner: HistoryOwnerV1,
   selection: HistorySelectionV1,
   input: Message,
-  opts?: HistoryOperationOptions & { historyBranch?: boolean; historyEdit?: HistoryEditTargetV1; documentPresentation?: boolean }
+  opts?: HistoryOperationOptions & { historyBranch?: boolean; historyEdit?: HistoryEditTargetV1; documentPresentation?: boolean; originalFiles?: SavedChatFileInput[] }
 ): Promise<HistoryAdmissionV1> => {
   selection = structuredClone(selection)
   input = structuredClone(input)
@@ -1238,6 +1304,7 @@ export const appendSelectedUser = async (
   if (owner.kind === "unavailable") return fail(owner.code)
   if ((opts?.historyBranch !== undefined || historyEdit !== undefined) && owner.kind !== "native")
     fail("native_history_requires_server_owner")
+  if (opts?.originalFiles?.length && (owner.kind !== "native" || owner.scope?.type === "workspace" || owner.documentTarget)) fail("unsupported_message_payload")
   if (owner.kind === "local")
     return appendLocalSelectedUser(owner, selection, input, {
       ...localOptions(owner, opts), documentPresentation: opts?.documentPresentation
@@ -1253,7 +1320,7 @@ export const appendSelectedUser = async (
   if (historyEdit && (opts?.historyBranch !== true || selection.cursor.kind !== "before_message" ||
       selection.cursor.message_id !== historyEdit.message_id)) fail("invalid_history_edit")
   const body = {
-    ...nativeHistoryMessagePayload(input),
+    ...nativeHistoryMessagePayload(input, undefined, opts?.originalFiles),
     tldw_history_selection_v1: structuredClone(selection),
     ...(opts?.historyBranch !== undefined
       ? { tldw_history_branch: opts.historyBranch }
@@ -1308,7 +1375,7 @@ export const settleAcceptedAssistant = async (
   const response = await tldwClient.addChatMessage(
     owner.conversation_id,
     {
-      ...nativeHistoryMessagePayload(input),
+      ...nativeHistoryMessagePayload(input, owner.documentTarget),
       tldw_history_admission_v1: historyAdmissionReference(admission)
     },
     nativeOptions(owner, opts?.signal)
@@ -1492,10 +1559,16 @@ export const prepareNativeFork = async (
   })
   return prepared
 }
-/** Multi-request legacy copy: acknowledged completion is not an atomic receipt. Never replay. */
+/**
+ * Multi-request legacy copy: acknowledged completion is not an atomic receipt. Never replay.
+ *
+ * The child records its parent chat and the last copied message, so the
+ * branch keeps its lineage (CM-12); `lineage.title` names it.
+ */
 export const commitNativeFork = async (
   prepared: NativeForkPrepared,
-  onCandidate: (childId: string) => Promise<unknown> | unknown
+  onCandidate: (childId: string) => Promise<unknown> | unknown,
+  lineage?: { title?: string | null }
 ): Promise<ForkResult> => {
   const capability = nativeForkPreparations.get(prepared)
   if (!capability) return fail("fork_preparation_consumed")
@@ -1510,9 +1583,13 @@ export const commitNativeFork = async (
   try {
     assertOwnerLease(owner, options)
     dispatched = true
+    const { input } = prepared.request
+    const forkedFrom = input.kind === "normal" ? input.selection.messages.at(-1)?.id ?? null : null
     const child = await tldwClient.createChat(
       {
-        title: "Forked conversation",
+        title: lineage?.title?.trim() || "Forked conversation",
+        parent_conversation_id: owner.conversation_id,
+        forked_from_message_id: forkedFrom,
         character_id: null,
         assistant_kind: null,
         assistant_id: null,
@@ -1602,3 +1679,14 @@ export const updateNativeForkSettings = async (
   assertOwnerLease(owner, { signal })
   return normalizeChatSettingsRecord(response.settings)
 }
+
+export {
+  buildSignedNativeForkRequest,
+  captureAtomicNativeFork,
+  computeNativeForkRequestDigest,
+  executeAtomicNativeFork,
+  fetchNativeForkCapabilities,
+  promoteTemporaryForkToRoot,
+  resolveAtomicNativeFork,
+  updateNativeForkAssetContext
+} from "@/services/native-fork-client"

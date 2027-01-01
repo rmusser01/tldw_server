@@ -76,9 +76,9 @@ Stores column definitions for a table.
 - deleted BOOLEAN NOT NULL DEFAULT 0
 
 Indexes:
-- idx_data_table_columns_table on (table_id, position)
-- ux_data_table_columns_table_column on (table_id, column_id)
-- ux_data_table_columns_table_position on (table_id, position)
+- `idx_data_table_columns_table_position` orders the full column history by table and position.
+- `idx_data_table_columns_table_column` locates a column ID across generations for Jobs replay.
+- `ux_data_table_columns_table_column_live` and `ux_data_table_columns_table_position_live` enforce one active column per ID and position in each table.
 
 #### data_table_rows
 Stores rows as JSON blobs for paging and export.
@@ -96,9 +96,11 @@ Stores rows as JSON blobs for paging and export.
 - deleted BOOLEAN NOT NULL DEFAULT 0
 
 Indexes:
-- idx_data_table_rows_table on (table_id, row_index)
-- ux_data_table_rows_table_row on (table_id, row_id)
-- ux_data_table_rows_table_index on (table_id, row_index)
+- `idx_data_table_rows_table_index` orders the full row history by table and row index.
+- `idx_data_table_rows_table_row` locates a row ID across generations for Jobs replay.
+- `ux_data_table_rows_table_row_live` and `ux_data_table_rows_table_index_live` enforce one active row per ID and row index in each table.
+
+Content edits retain supplied column and row IDs. Replacing contents archives the previous records, allowing those IDs and positions to recur in later generations. Jobs replay can still locate identifiers from an archived generation.
 
 #### data_table_sources
 Stores source references and snapshots (especially for rag_query).

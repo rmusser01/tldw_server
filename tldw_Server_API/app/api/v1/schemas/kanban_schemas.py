@@ -237,7 +237,7 @@ class CardCreate(CardBase):
         ge=0,
         description="Position in the list (0-indexed, defaults to end)"
     )
-    due_date: Optional[datetime] = Field(None, description="Due date for the card")
+    due_date: Optional[datetime] = Field(None, description="Card due time. Dates and timestamps without a time zone use UTC.")
     start_date: Optional[datetime] = Field(None, description="Start date for the card")
     priority: Optional[PriorityType] = Field(
         None,
@@ -254,7 +254,7 @@ class CardUpdate(BaseModel):
     """Schema for updating a card."""
     title: Optional[str] = Field(None, min_length=1, max_length=500, description="New card title")
     description: Optional[str] = Field(None, max_length=50000, description="New card description")
-    due_date: Optional[datetime] = Field(None, description="New due date")
+    due_date: Optional[datetime] = Field(None, description="New card due time. Dates and timestamps without a time zone use UTC.")
     due_complete: Optional[bool] = Field(None, description="Whether due date is marked complete")
     start_date: Optional[datetime] = Field(None, description="New start date")
     priority: Optional[PriorityType] = Field(

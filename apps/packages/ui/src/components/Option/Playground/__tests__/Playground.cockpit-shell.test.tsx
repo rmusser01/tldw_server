@@ -14,6 +14,9 @@ import { historySelectionExpansionPath } from "@/hooks/chat/useHistorySelection"
 import type { HistoryBookmark } from "@/db/dexie/types";
 
 import { Playground } from "../Playground";
+import type { ApplyCharacterRoute } from "../PlaygroundForm";
+import type { HistorySelectionSnapshotV1 } from "@/types/history-selection";
+import type { tldwClient } from "@/services/tldw/TldwApiClient";
 import { PlaygroundCockpitShell } from "../PlaygroundCockpitShell";
 import { usePlaygroundSessionStore } from "@/store/playground-session";
 import { useStoreMessageOption } from "@/store/option";
@@ -104,18 +107,28 @@ const storageState = vi.hoisted(() => ({
   values: new Map<string, unknown>(),
 }));
 const connectionState = vi.hoisted(() => ({ isConnected: true, phase: "connected" }))
-vi.mock("@/hooks/useConnectionState", () => ({ useConnectionState: () => connectionState }))
+vi.mock("@/hooks/useConnectionState", () => ({
+  useIsConnected: () => connectionState.isConnected,
+  useConnectionState: (select?: (state: typeof connectionState) => unknown) =>
+    select ? select(connectionState) : connectionState
+}))
+vi.mock("../PlaygroundInspectorContextAddons", () => ({
+  PlaygroundInspectorContextAddons: () => null,
+}));
 const recentChatState = vi.hoisted(() => ({
   enabled: false,
   recent: vi.fn(),
   capture: vi.fn(),
   bookmark: vi.fn(),
 }));
-vi.mock("@/db/dexie/chat", () => ({
-  PageAssistDatabase: class {
+vi.mock("@/db/dexie/chat", () => {
+  class PageAssistDatabase {
+    setChatToolState = async () => {};
+    getChatToolState = async () => undefined;
     getHistoryInfo = async (id: string) => ({ id, local_owner_key: "local-owner" });
   }
-}));
+  return { PageAssistDatabase, pageAssistDatabase: new PageAssistDatabase() };
+});
 vi.mock("@/db/dexie/history-selection", () => ({
   ensureLocalProfileId: async () => "profile",
   bindUnboundLocalHistory: async () => { throw new Error("Unexpected local binding in owned cockpit fixture") },
@@ -142,7 +155,7 @@ const cockpitChatRenderState = vi.hoisted(() => ({
 }));
 
 const tldwClientState = vi.hoisted(() => ({
-  getCharacter: vi.fn(async (id: string | number) => ({
+  getCharacter: vi.fn(async (id: string | number, _options?: Parameters<typeof tldwClient.getCharacter>[1]) => ({
     id,
     name: "Route Character",
   })),
@@ -205,7 +218,7 @@ vi.mock("react-i18next", () => ({
 
 // The root fixture stubs the Form acceptance boundary; actual preflight/retention
 // behavior is exercised in PlaygroundForm.role-play-starter.integration.test.tsx.
-const routeApplyOutcome = vi.hoisted(() => ({ value: null as string | null }))
+const routeApplyOutcome = vi.hoisted(() => ({ value: null as Awaited<ReturnType<ApplyCharacterRoute>> | null }))
 vi.mock("@/components/Option/Playground/PlaygroundForm", () => ({
   PlaygroundForm: ({ onDraftPresenceChange, onCharacterRouteApplyReady, characterChatSendBlocker }: React.ComponentProps<typeof import("../PlaygroundForm").PlaygroundForm>) => {
     React.useEffect(() => {
@@ -451,13 +464,18 @@ describe("Playground cockpit shell", () => {
     recentChatState.bookmark.mockReset().mockResolvedValue(null);
     recentChatState.capture.mockReset().mockImplementation(async (owner, request) => {
       const view = { ...request, owner_key: "local-owner" };
-      const snapshot = { version: 1, owner_key: "local-owner", conversation_id: owner.conversation_id, source_digest: "source", storage_context_digest: "storage", fences: {}, interpretation_status: { kind: "parent_graph_v1" }, nodes: [] };
+      const snapshot: HistorySelectionSnapshotV1 = { version: 1, owner_key: "local-owner", conversation_id: owner.conversation_id, source_digest: "source", storage_context_digest: "storage", fences: { conversation: "", history: "", settings: "" }, interpretation_status: { kind: "parent_graph_v1" }, nodes: [] };
       const result = resolveHistorySelection(snapshot, view, "send", "");
       if (result.status !== "ready") return { ...result, view, snapshot };
       return { status: "captured", view, snapshot, rows: result.rows, selected_content: [], storage_context_digest: "storage", purpose: "send" };
     });
     window.history.replaceState({}, "", "/chat");
     storageState.values.clear();
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      writable: true,
+      value: 1440,
+    });
     storageState.values.set("playgroundChatContextRailVisible", true);
     storageState.values.set("playgroundChatRuntimeRailVisible", true);
     messageOptionState.value.messages = [];
@@ -562,6 +580,21 @@ describe("Playground cockpit shell", () => {
     });
   });
 
+  it("enforces mutual exclusion between Context and Runtime rails at 1024px compact desktop width", async () => {
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      writable: true,
+      value: 1024,
+    });
+    render(<Playground />);
+
+    const shell = await screen.findByTestId("playground-cockpit-shell");
+    await waitFor(() => {
+      expect(shell).toHaveAttribute("data-left-rail", "visible");
+      expect(shell).toHaveAttribute("data-right-rail", "hidden");
+    });
+  });
+
   it("renders Character Chat recent sessions only for the active character workflow", async () => {
     storageState.values.set("playgroundChatWorkflowMode", "character");
     messageOptionState.value.selectedCharacter = {
@@ -582,6 +615,21 @@ describe("Playground cockpit shell", () => {
       activeCharacterName: "Ariadne",
       activeServerChatId: "server-chat-1",
     });
+  });
+
+  it("opens Character Chat sessions through Inspect with both cockpit rails hidden", async () => {
+    storageState.values.set("playgroundChatWorkflowMode", "character");
+    storageState.values.set("playgroundChatContextRailVisible", false);
+    storageState.values.set("playgroundChatRuntimeRailVisible", false);
+    render(<Playground />);
+
+    expect(await screen.findByTestId("playground-cockpit-shell")).toHaveAttribute("data-left-rail", "hidden");
+    expect(screen.queryByTestId("character-chat-sessions-panel")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("playground-workbench-inspect-trigger"));
+    const inspector = await screen.findByTestId("playground-conversation-inspector");
+    expect(within(inspector).getByTestId("character-chat-sessions-panel")).toBeVisible();
+    fireEvent.click(screen.getByTestId("playground-workbench-close"));
+    await waitFor(() => expect(inspector).not.toBeInTheDocument());
   });
 
   it("uses a tracked assistant selection as the active character when legacy character state is empty", async () => {
@@ -975,6 +1023,7 @@ describe("Playground cockpit shell", () => {
     expect(runtimeRail).not.toHaveTextContent("Ready");
     expect(runtimeRail).not.toHaveTextContent("No chat models configured");
     finishModels([]);
+    // Catalog invocation precedes query settlement and the runtime render.
     await waitFor(() => {
       expect(runtimeRail).toHaveTextContent("Error");
       expect(runtimeRail).toHaveTextContent("No chat models configured");
@@ -999,7 +1048,7 @@ describe("Playground cockpit shell", () => {
     expect(messageOptionState.value.setMessages).not.toHaveBeenCalled();
     expect(messageOptionState.value.serverChatId).toBe('ordinary-source');
     routeApplyOutcome.value = null;
-    fireEvent.click(within(status).getByRole('button', { name: 'Retry', exact: true }));
+    fireEvent.click(within(status).getByRole('button', { name: 'Retry' }));
     await waitFor(() =>
       expect(routerNavigateState.navigate).toHaveBeenCalledWith(
         expect.objectContaining({ search: '?mode=character&keep=1' }),
@@ -2136,12 +2185,16 @@ describe("Playground cockpit shell", () => {
     });
     expect(screen.queryByTestId("playground-cockpit-left-rail")).toBeNull();
     expect(screen.queryByTestId("playground-cockpit-right-rail")).toBeNull();
-    expect(
-      screen.getByTestId("playground-cockpit-left-rail-restore"),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByTestId("playground-cockpit-right-rail-restore"),
-    ).toBeInTheDocument();
+    // ADR-151: with both rails hidden, Inspect replaces the edge tabs.
+    expect(screen.queryByTestId("playground-cockpit-left-rail-restore")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("playground-cockpit-right-rail-restore")).not.toBeInTheDocument();
+    expect(screen.getByTestId("playground-workbench-inspect-trigger")).toBeVisible();
+    // ADR-151 restores access through Inspect once both legacy rails are closed.
+    fireEvent.click(screen.getByTestId("playground-workbench-inspect-trigger"));
+    const inspector = within(await screen.findByTestId("playground-conversation-inspector"));
+    expect(inspector.getByTestId("playground-context-rail")).toBeInTheDocument();
+    fireEvent.click(inspector.getByTestId("inspector-view-tab-usage"));
+    expect(inspector.getByTestId("playground-runtime-inspector")).toBeInTheDocument();
     expect(storageState.values.get("playgroundChatContextRailVisible")).toBe(
       false,
     );
@@ -2185,6 +2238,10 @@ describe("Playground cockpit shell", () => {
     expect(
       screen.getByRole("button", { name: /show context/i }),
     ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /show context/i }));
+    await waitFor(() => expect(screen.getByTestId("playground-cockpit-left-rail")).toBeInTheDocument());
+    expect(storageState.values.get("playgroundChatContextRailVisible")).toBe(true);
+    expect(storageState.values.get("playgroundChatRuntimeRailVisible")).toBe(true);
 
     fireEvent.click(
       within(screen.getByTestId("playground-cockpit-right-rail")).getByRole(
@@ -2198,16 +2255,13 @@ describe("Playground cockpit shell", () => {
     });
     expect(
       screen.getByTestId("playground-cockpit-mode-summary"),
-    ).toHaveTextContent("Cockpit rails hidden. Chat and composer remain active.");
+    ).toHaveTextContent("Runtime hidden. Context visible.");
     expect(storageState.values.get("playgroundChatRuntimeRailVisible")).toBe(
       false,
     );
     expect(screen.getByTestId("playground-chat")).toBeInTheDocument();
     expect(screen.getByTestId("playground-form")).toBeInTheDocument();
 
-    fireEvent.click(
-      screen.getByRole("button", { name: /show context/i }),
-    );
     fireEvent.click(
       screen.getByRole("button", { name: /show runtime/i }),
     );

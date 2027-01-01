@@ -11,13 +11,20 @@ import {
   updateFlashcardsBulk,
   createDeck,
   updateDeck,
+  deleteDeck,
+  listDeckShares,
+  upsertDeckShare,
+  deleteDeckShare,
   createFlashcardTemplate,
   deleteFlashcardTemplate,
   getFlashcardTemplate,
   updateFlashcard,
   deleteFlashcard,
+  restoreFlashcard,
+  updateFlashcardState,
   resetFlashcardScheduling,
   reviewFlashcard,
+  undoLastFlashcardReview,
   getNextReviewCard,
   getFlashcardAssistant,
   listFlashcardTemplates,
@@ -34,11 +41,13 @@ import {
   exportFlashcardsFile,
   getFlashcardsImportLimits,
   type Deck,
+  type DeckShareRole,
   type FlashcardsRequestOptions,
   type DeckCreateInput,
   type DeckUpdate,
   type Flashcard,
   type FlashcardReviewContext,
+  type FlashcardStateAction,
   type FlashcardTemplateCreate,
   type FlashcardTemplateUpdate,
   type StudyAssistantContextResponse,
@@ -53,7 +62,7 @@ import { useServerOnline } from "@/hooks/useServerOnline"
 import { useServerCapabilities } from "@/hooks/useServerCapabilities"
 import { isTutorialResidueCard } from "../utils/review-card-hygiene"
 
-export type DueStatus = "new" | "learning" | "due" | "all"
+export type DueStatus = "new" | "learning" | "due" | "suspended" | "all"
 
 export interface DueCounts {
   due: number
@@ -205,6 +214,38 @@ export function useDecksQuery(options?: UseFlashcardQueriesOptions & { scope?: S
   })
   const data: Deck[] | undefined = current ? query.data : undefined
   return { ...query, data, isSuccess: current && query.isSuccess }
+}
+
+// GET /flashcards/decks returns up to 100 entries by default, without a total.
+const DECK_PAGE_SIZE = 100
+
+export function useReviewDeckCatalog(options: UseFlashcardQueriesOptions, deckId: number | null | undefined) {
+  const catalog = useDecksQuery(options)
+  const missingFromFirstPage = deckId != null && catalog.isFetchedAfterMount &&
+    catalog.isSuccess && catalog.fetchStatus === "idle" && !catalog.isPlaceholderData &&
+    catalog.data !== undefined && !catalog.data.some(deck => deck.id === deckId)
+  const checkLaterPages = missingFromFirstPage && (catalog.data?.length ?? 0) >= DECK_PAGE_SIZE
+  const visibility = buildWorkspaceVisibilityParams(options)
+  const laterPages = useQuery({
+    queryKey: ["flashcards:review-deck", visibility,
+      checkLaterPages ? deckId : null, checkLaterPages ? catalog.dataUpdatedAt : null],
+    enabled: checkLaterPages,
+    queryFn: async ({ signal }) => {
+      for (let offset = DECK_PAGE_SIZE; ; offset += DECK_PAGE_SIZE) {
+        const page = await listDecks({ ...visibility, offset, limit: DECK_PAGE_SIZE, signal })
+        signal.throwIfAborted()
+        if (page.some(deck => deck.id === deckId)) return true
+        if (page.length < DECK_PAGE_SIZE) return false
+      }
+    }
+  })
+  return {
+    data: catalog.data,
+    refetch: catalog.refetch,
+    selectedDeckMissing: missingFromFirstPage && (
+      !checkLaterPages || (laterPages.isSuccess && laterPages.fetchStatus === "idle" && laterPages.data === false)
+    )
+  }
 }
 
 /**
@@ -1131,6 +1172,8 @@ export function useGenerateFlashcardsMutation() {
       focusTopics?: string[]
       provider?: string
       model?: string
+      claimsVerificationProvider?: string
+      claimsVerificationModel?: string
       requestOptions?: FlashcardsRequestOptions
     }) => {
       const hasCardPlan =
@@ -1144,7 +1187,9 @@ export function useGenerateFlashcardsMutation() {
           difficulty: params.difficulty,
           focus_topics: params.focusTopics,
           provider: params.provider,
-          model: params.model
+          model: params.model,
+          claims_verification_provider: params.claimsVerificationProvider,
+          claims_verification_model: params.claimsVerificationModel
         },
         params.requestOptions
       )
@@ -1153,6 +1198,130 @@ export function useGenerateFlashcardsMutation() {
       if (params.requestOptions?.signal?.aborted) return
       reportFlashcardMutationError("Failed to generate flashcards:", error)
     }
+  })
+}
+
+export function useDeleteDeckMutation() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationKey: ["flashcards:decks:delete"],
+    mutationFn: (params: { deckId: number; expectedVersion: number }) =>
+      deleteDeck(params.deckId, params.expectedVersion),
+    onSuccess: () => {
+      invalidateFlashcardsQueries(qc)
+    },
+    onError: (error) => {
+      reportFlashcardMutationError("Failed to delete deck:", error)
+    }
+  })
+}
+
+export function useDeckSharesQuery(deckId: number | null | undefined, options?: { enabled?: boolean }) {
+  const { flashcardsEnabled } = useFlashcardsEnabled()
+  return useQuery({
+    queryKey: ["flashcards:decks:shares", deckId ?? null],
+    queryFn: () => (deckId != null ? listDeckShares(deckId) : Promise.resolve([])),
+    enabled: (options?.enabled ?? true) && flashcardsEnabled && deckId != null
+  })
+}
+
+export function useUpsertDeckShareMutation() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationKey: ["flashcards:decks:shares:upsert"],
+    mutationFn: (params: { deckId: number; userId: number; role: DeckShareRole }) =>
+      upsertDeckShare(params.deckId, params.userId, params.role),
+    onSuccess: (_data, params) => {
+      void qc.invalidateQueries({ queryKey: ["flashcards:decks:shares", params.deckId] })
+    },
+    onError: (error) => {
+      reportFlashcardMutationError("Failed to share deck:", error)
+    }
+  })
+}
+
+export function useDeleteDeckShareMutation() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationKey: ["flashcards:decks:shares:delete"],
+    mutationFn: (params: { deckId: number; userId: number }) =>
+      deleteDeckShare(params.deckId, params.userId),
+    onSuccess: (_data, params) => {
+      void qc.invalidateQueries({ queryKey: ["flashcards:decks:shares", params.deckId] })
+    },
+    onError: (error) => {
+      reportFlashcardMutationError("Failed to remove deck share:", error)
+    }
+  })
+}
+
+export function useUndoLastReviewMutation() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationKey: ["flashcards:review:undo"],
+    mutationFn: (cardUuid: string) => undoLastFlashcardReview(cardUuid),
+    onSuccess: () => {
+      invalidateFlashcardsQueries(qc)
+    },
+    onError: (error) => {
+      reportFlashcardMutationError("Failed to undo last review:", error)
+    }
+  })
+}
+
+export function useFlashcardStateMutation() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationKey: ["flashcards:state"],
+    mutationFn: (params: { uuid: string; action: FlashcardStateAction; expectedVersion?: number | null }) =>
+      updateFlashcardState(params.uuid, params.action, params.expectedVersion),
+    onSuccess: () => {
+      invalidateFlashcardsQueries(qc)
+    },
+    onError: (error) => {
+      reportFlashcardMutationError("Failed to update flashcard state:", error)
+    }
+  })
+}
+
+export function useRestoreFlashcardMutation() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationKey: ["flashcards:restore"],
+    mutationFn: (params: { uuid: string; expectedVersion?: number | null }) =>
+      restoreFlashcard(params.uuid, params.expectedVersion),
+    onSuccess: () => {
+      invalidateFlashcardsQueries(qc)
+    },
+    onError: (error) => {
+      reportFlashcardMutationError("Failed to restore flashcard:", error)
+    }
+  })
+}
+
+export function useTrashedFlashcardsQuery(
+  params?: { deckId?: number | null; includeWorkspaceItems?: boolean; limit?: number; offset?: number },
+  options?: { enabled?: boolean }
+) {
+  const { flashcardsEnabled } = useFlashcardsEnabled()
+  return useQuery({
+    queryKey: [
+      "flashcards:trash",
+      params?.deckId ?? null,
+      params?.includeWorkspaceItems ?? true,
+      params?.limit ?? 100,
+      params?.offset ?? 0
+    ],
+    queryFn: () =>
+      listFlashcards({
+        deck_id: params?.deckId ?? undefined,
+        include_workspace_items: params?.includeWorkspaceItems ?? true,
+        only_deleted: true,
+        limit: params?.limit ?? 100,
+        offset: params?.offset ?? 0,
+        order_by: "created_at"
+      }),
+    enabled: (options?.enabled ?? true) && flashcardsEnabled
   })
 }
 
@@ -1268,6 +1437,13 @@ export function useFlashcardsEnabled() {
 }
 
 /**
+ * Stale window for due-count reads (WP-46). Until the server ships an
+ * aggregate due-counts endpoint (tracked on TASK-13515), the per-deck N+1
+ * fan-out runs at most once per minute instead of per observer mount.
+ */
+const DUE_COUNTS_STALE_TIME_MS = 60_000
+
+/**
  * Hook for fetching due counts across statuses
  */
 export function useDueCountsQuery(deckId?: number | null, options?: UseFlashcardQueriesOptions) {
@@ -1277,7 +1453,8 @@ export function useDueCountsQuery(deckId?: number | null, options?: UseFlashcard
   return useQuery({
     queryKey: ["flashcards:due-counts", deckId, visibilityParams],
     queryFn: () => fetchDueCounts(deckId, options),
-    enabled: options?.enabled ?? flashcardsEnabled
+    enabled: options?.enabled ?? flashcardsEnabled,
+    staleTime: DUE_COUNTS_STALE_TIME_MS
   })
 }
 
@@ -1297,7 +1474,8 @@ export function useDeckDueCountsQuery(options?: UseFlashcardQueriesOptions) {
       )
       return Object.fromEntries(entries) as Record<number, DueCounts>
     },
-    enabled: options?.enabled ?? flashcardsEnabled
+    enabled: options?.enabled ?? flashcardsEnabled,
+    staleTime: DUE_COUNTS_STALE_TIME_MS
   })
 }
 

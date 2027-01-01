@@ -87,7 +87,7 @@ describe("FlashcardDocumentRow", () => {
     )
 
     expect(
-      screen.getByText("Reversible").closest('[data-ds-component="Badge"]')
+      screen.getByText("Basic + Reverse").closest('[data-ds-component="Badge"]')
     ).toBeInTheDocument()
     expect(
       screen.getByText("New").closest('[data-ds-component="Badge"]')

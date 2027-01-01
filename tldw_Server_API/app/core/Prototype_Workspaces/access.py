@@ -5,17 +5,18 @@ import base64
 import hashlib
 import hmac
 import json
-import os
 import secrets
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
+from tldw_Server_API.app.core.AuthNZ.blocked_owners import owner_blocked_async
 from tldw_Server_API.app.core.AuthNZ.repos.prototype_workspaces_repo import (
     PrototypeWorkspacesRepo,
 )
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+from tldw_Server_API.app.core.config_sections.auth import jwt_secret_key_env, single_user_api_key_env
 
 PROTOTYPE_SHARED_ACTOR_COOKIE = "prototype_shared_actor"
 DEFAULT_EXTERNAL_RUNTIME_POLICY_PROFILE = "locked_collab"
@@ -46,8 +47,8 @@ def _resolve_stable_signing_secret(signing_secret: str | None) -> str:
         signing_secret,
         getattr(settings, "JWT_SECRET_KEY", None),
         getattr(settings, "SINGLE_USER_API_KEY", None),
-        os.getenv("JWT_SECRET_KEY"),
-        os.getenv("SINGLE_USER_API_KEY"),
+        jwt_secret_key_env(),
+        single_user_api_key_env(),
     )
     for candidate in candidates:
         value = str(candidate or "").strip()
@@ -272,6 +273,16 @@ class PrototypeAccessService:
             "iat": iat,
             "exp": exp,
         }
+
+    async def decode_active_session_token(self, value: str | None) -> dict[str, Any] | None:
+        """``decode_session_token``, but None while the workspace's owner is locked or deactivated."""
+        payload = self.decode_session_token(value)
+        if payload is None:
+            return None
+        workspace = await self._repo.get_workspace(payload["prototype_workspace_id"])
+        if workspace is not None and await owner_blocked_async(workspace.get("owner_user_id")):
+            return None
+        return payload
 
     async def _resolve_resume_candidate(
         self,

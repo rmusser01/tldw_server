@@ -55,7 +55,21 @@ const methods = [
       auth.verifyMagicLink("synthetic-token", context),
     path: "/api/v1/auth/magic-link/verify",
   },
+  {
+    name: "reset request",
+    call: (auth: TldwAuthService, context: AuthConnectionAttempt) =>
+      auth.requestPasswordReset("alice@example.test", context),
+    path: "/api/v1/auth/forgot-password",
+  },
+  {
+    name: "reset",
+    call: (auth: TldwAuthService, context: AuthConnectionAttempt) =>
+      auth.resetPassword("synthetic-token", "synthetic-password", context),
+    path: "/api/v1/auth/reset-password",
+  },
 ]
+// The two requests that publish tokens.
+const signIns = methods.filter((method) => ["password", "verify"].includes(method.name))
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.hosted = false
@@ -70,6 +84,66 @@ beforeEach(() => {
   })
 })
 afterEach(() => vi.restoreAllMocks())
+
+const challenge = { mfa_required: true, session_token: "fixture-session", expires_in: 300 }
+const startChallenge = async (hosted = false) => {
+  mocks.hosted = hosted
+  mocks.bgRequest.mockResolvedValueOnce(challenge)
+  const result = await new TldwAuthService().login({ username: "enrolled", password: "fixture" }, { target })
+  expect(mocks.updateConfig).not.toHaveBeenCalled()
+  expect(mocks.splash).not.toHaveBeenCalled()
+  if (!("verify" in result)) throw new Error("Expected a pending sign-in")
+  return result
+}
+
+it.each([false, true])("only publishes completed second-factor login (hosted %s)", async hosted => {
+  const pending = await startChallenge(hosted)
+  const signal = new AbortController().signal
+  mocks.bgRequest.mockRejectedValueOnce(Object.assign(new Error("Invalid MFA token"), { status: 401 }))
+  await expect(pending.verify("incorrect-code", signal)).rejects.toMatchObject({ status: 401 })
+  expect(mocks.updateConfig).not.toHaveBeenCalled()
+  expect(mocks.splash).not.toHaveBeenCalled()
+  mocks.bgRequest.mockResolvedValueOnce(hosted ? { token_type: "bearer", expires_in: 1800 } : tokens)
+  if (hosted) mocks.bgRequest.mockResolvedValueOnce({ items: [{ id: 3 }] })
+  await pending.verify("fixture-backup-code", signal)
+  expect(mocks.bgRequest).toHaveBeenCalledWith(expect.objectContaining({
+    path: hosted ? "/api/auth/mfa/login" : target.serverUrl + "/api/v1/auth/mfa/login",
+    method: "POST", noAuth: true, body: { session_token: challenge.session_token, mfa_token: "fixture-backup-code" },
+    headers: expect.objectContaining({ "X-TLDW-Device-Id": expect.any(String) })
+  }))
+  expect(saved.accessToken).toBe(hosted ? undefined : tokens.access_token)
+  expect(mocks.splash).toHaveBeenCalledTimes(1)
+})
+
+it("discards a held verification after cancellation", async () => {
+  const pending = await startChallenge()
+  let release!: (value: typeof tokens) => void
+  mocks.bgRequest.mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
+  const controller = new AbortController()
+  const result = pending.verify("fixture-code", controller.signal)
+  await vi.waitFor(() => expect(release).toBeTypeOf("function"))
+  controller.abort()
+  release(tokens)
+  await expect(result).rejects.toMatchObject({ status: 412 })
+  expect(mocks.updateConfig).not.toHaveBeenCalled()
+  expect(mocks.splash).not.toHaveBeenCalled()
+})
+
+it("retires the pending second factor when the saved account changes away and back", async () => {
+  const pending = await startChallenge()
+  window.dispatchEvent(new CustomEvent("tldw:auth-principal-changed"))
+  window.dispatchEvent(new CustomEvent("tldw:auth-principal-changed"))
+  await expect(pending.verify("fixture-code", new AbortController().signal)).rejects.toMatchObject({ status: 412 })
+  expect(mocks.bgRequest).toHaveBeenCalledTimes(1)
+  expect(mocks.splash).not.toHaveBeenCalled()
+})
+
+it.each([{ mfa_required: true, expires_in: 300 }, { token_type: "bearer" }])("rejects an incomplete self-host login result", async body => {
+  mocks.bgRequest.mockResolvedValueOnce(body)
+  await expect(new TldwAuthService().login({ username: "enrolled", password: "fixture" })).rejects.toThrow()
+  expect(mocks.updateConfig).not.toHaveBeenCalled()
+  expect(mocks.splash).not.toHaveBeenCalled()
+})
 it.each(methods)(
   "rejects $name when the expected full target is not saved",
   async ({ call }) => {
@@ -132,6 +206,19 @@ it.each(methods)(
   },
 )
 it.each(methods)(
+  "rejects $name when the saved target changes while the request runs",
+  async ({ call }) => {
+    mocks.bgRequest.mockImplementation(async () => {
+      saved = { ...target, serverUrl: "https://other.example.test" }
+      return tokens
+    })
+    await expect(call(new TldwAuthService(), { target })).rejects.toMatchObject(
+      { status: 412 },
+    )
+    expect(mocks.updateConfig).not.toHaveBeenCalled()
+  },
+)
+it.each(methods)(
   "rejects late $name results after lifetime cancellation",
   async ({ call }) => {
     const controller = new AbortController()
@@ -146,7 +233,7 @@ it.each(methods)(
     expect(mocks.splash).not.toHaveBeenCalled()
   },
 )
-it.each(methods.filter((method) => method.name !== "request"))(
+it.each(signIns)(
   "rechecks $name inside the awaited token publication",
   async ({ call }) => {
     mocks.updateConfig.mockImplementation(async (_update, assertCurrent) => {
@@ -221,7 +308,7 @@ it.each(methods)(
         noAuth: true,
       }),
     )
-    if (path.endsWith("/request"))
+    if (!signIns.some((method) => method.path === path))
       expect(mocks.updateConfig).not.toHaveBeenCalled()
     else
       expect(saved).toMatchObject({

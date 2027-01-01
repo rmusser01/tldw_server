@@ -267,6 +267,14 @@ def register_user_with_code(username: str, email: str, password: str, reg_code: 
 
 ## Testing Both Backends
 
+For tests that use the AuthNZ `DatabasePool` directly, `sqlite:///:memory:`
+creates a private database for each pool. Acquisitions and transactions see the
+same rows until you call `await pool.close()`. To share rows between pools in
+one process, use the same explicit URI, for example
+`file:authnz-tests?mode=memory&cache=shared`. Closing the last connection
+discards that database. Use a file-backed SQLite URL to exercise startup's
+path-based schema migration and readiness checks.
+
 ### Running the Test Suite
 
 ```bash

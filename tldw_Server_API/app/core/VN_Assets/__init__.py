@@ -15,10 +15,7 @@ from tldw_Server_API.app.core.VN_Assets.prompts import (
     build_prompt_preview,
     estimate_prompt_tokens,
 )
-from tldw_Server_API.app.core.VN_Assets.state import (
-    derive_pack_readiness,
-    derive_slot_status,
-)
+from tldw_Server_API.app.core.VN_Assets.state import derive_pack_readiness
 
 __all__ = [
     "PackReadiness",
@@ -31,7 +28,6 @@ __all__ = [
     "build_manifest",
     "build_prompt_preview",
     "derive_pack_readiness",
-    "derive_slot_status",
     "estimate_prompt_tokens",
     "expand_starter_matrix",
 ]

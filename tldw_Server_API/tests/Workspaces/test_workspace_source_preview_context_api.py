@@ -3,16 +3,20 @@ from __future__ import annotations
 from collections.abc import AsyncGenerator
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import try_get_media_db_for_user
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user
 from tldw_Server_API.app.api.v1.endpoints import workspaces as workspaces_endpoint
-from tldw_Server_API.app.api.v1.endpoints.workspaces_rate_limit_policy import WORKSPACES_READ_RATE_LIMIT
+from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import (
+    WORKSPACES_READ_RATE_LIMIT,
+    WORKSPACES_WRITE_RATE_LIMIT,
+)
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
 
@@ -82,8 +86,8 @@ class _JobManagerDouble:
 @pytest.fixture
 def workspace_preview_db(tmp_path):
     db = CharactersRAGDB(db_path=str(tmp_path / "chacha.db"), client_id="user-1")
-    db.upsert_workspace("ws-preview", "Preview Workspace")
-    db.add_workspace_source(
+    db.workspace_store.upsert_workspace("ws-preview", "Preview Workspace")
+    db.workspace_store.add_workspace_source(
         "ws-preview",
         {
             "id": "src-ready",
@@ -95,7 +99,7 @@ def workspace_preview_db(tmp_path):
             "selected": True,
         },
     )
-    db.add_workspace_source(
+    db.workspace_store.add_workspace_source(
         "ws-preview",
         {
             "id": "src-pending",
@@ -106,7 +110,7 @@ def workspace_preview_db(tmp_path):
             "selected": True,
         },
     )
-    db.add_workspace_source(
+    db.workspace_store.add_workspace_source(
         "ws-preview",
         {
             "id": "src-missing",
@@ -166,6 +170,7 @@ def _install_overrides(
     app.dependency_overrides[try_get_media_db_for_user] = _media_db
     app.dependency_overrides[workspaces_endpoint.try_get_workspace_job_manager] = lambda: _JobManagerDouble(jobs)
     app.dependency_overrides[WORKSPACES_READ_RATE_LIMIT] = _allow_rate_limit
+    app.dependency_overrides[WORKSPACES_WRITE_RATE_LIMIT] = _allow_rate_limit
 
 
 def _clear_overrides(app: Any) -> None:
@@ -174,6 +179,7 @@ def _clear_overrides(app: Any) -> None:
     app.dependency_overrides.pop(try_get_media_db_for_user, None)
     app.dependency_overrides.pop(workspaces_endpoint.try_get_workspace_job_manager, None)
     app.dependency_overrides.pop(WORKSPACES_READ_RATE_LIMIT, None)
+    app.dependency_overrides.pop(WORKSPACES_WRITE_RATE_LIMIT, None)
 
 
 def _media_db() -> _MediaPreviewDB:
@@ -225,14 +231,136 @@ def _media_db() -> _MediaPreviewDB:
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize(
+    "suffix",
+    ["", "/sources", "/artifacts", "/notes", "/sources/src-ready/preview"],
+)
+@pytest.mark.parametrize("expected_user_id", ["2", " "])
+def test_workspace_content_reads_reject_stale_expected_user(
+    workspace_preview_app,
+    workspace_preview_db,
+    suffix: str,
+    expected_user_id: str,
+):
+    _install_overrides(workspace_preview_app, workspace_preview_db, _media_db())
+    try:
+        with (
+            patch.object(
+                workspace_preview_db.workspace_store,
+                "get_workspace",
+                wraps=workspace_preview_db.workspace_store.get_workspace,
+            ) as workspace_read,
+            TestClient(workspace_preview_app) as client,
+        ):
+            response = client.get(
+                f"/api/v1/workspaces/ws-preview{suffix}",
+                headers={"X-TLDW-Expected-User-ID": expected_user_id},
+            )
+        assert response.status_code == 412
+        assert response.headers["cache-control"] == "no-store"
+        assert response.json()["detail"]["code"] == "request_config_scope_changed"
+        workspace_read.assert_not_called()
+    finally:
+        _clear_overrides(workspace_preview_app)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "suffix",
+    ["", "/sources", "/artifacts", "/notes", "/sources/src-ready/preview"],
+)
+@pytest.mark.parametrize("expected_user_id", [None, "1"])
+def test_workspace_content_reads_accept_current_or_unasserted_user(
+    workspace_preview_app,
+    workspace_preview_db,
+    suffix: str,
+    expected_user_id: str | None,
+):
+    workspace_preview_db.workspace_store.add_workspace_artifact(
+        "ws-preview", {"id": "draft", "title": "Workspace draft", "artifact_type": "summary"},
+    )
+    workspace_preview_db.workspace_store.add_workspace_note(
+        "ws-preview", {"title": "Workspace note", "content": "Evidence to review"},
+    )
+    _install_overrides(workspace_preview_app, workspace_preview_db, _media_db())
+    try:
+        with TestClient(workspace_preview_app) as client:
+            response = client.get(
+                f"/api/v1/workspaces/ws-preview{suffix}",
+                headers={"X-TLDW-Expected-User-ID": expected_user_id}
+                if expected_user_id is not None else {},
+            )
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        if suffix == "":
+            assert (payload["id"], payload["name"]) == ("ws-preview", "Preview Workspace")
+        elif suffix == "/sources":
+            assert [source["id"] for source in payload] == ["src-ready", "src-pending", "src-missing"]
+        elif suffix == "/artifacts":
+            assert [artifact["title"] for artifact in payload] == ["Workspace draft"]
+        elif suffix == "/notes":
+            assert [note["content"] for note in payload] == ["Evidence to review"]
+        else:
+            assert (payload["workspace_id"], payload["source_id"], payload["media_id"]) == (
+                "ws-preview", "src-ready", 1,
+            )
+            assert payload["text_preview"].startswith("Research workspace captured content starts here.")
+            assert any(
+                snippet["kind"] == "chunk" and snippet["text"] == "First chunk with citeable evidence."
+                for snippet in payload["snippets"]
+            )
+    finally:
+        _clear_overrides(workspace_preview_app)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("method", ["POST", "PUT"])
+@pytest.mark.parametrize("expected_user_id", ["2", None, "1"])
+def test_workspace_artifact_writes_validate_expected_user(
+    workspace_preview_app,
+    workspace_preview_db,
+    method: str,
+    expected_user_id: str | None,
+):
+    store = workspace_preview_db.workspace_store
+    workspace_id = "ws-preview"
+    path = f"/api/v1/workspaces/{workspace_id}/artifacts"
+    create = {"id": "draft", "artifact_type": "summary", "title": "Original draft"}
+    if method == "PUT":
+        artifact = store.add_workspace_artifact(workspace_id, create)
+        path += "/draft"
+        body = {"title": "Updated draft", "version": artifact["version"]}
+    else:
+        body = create
+    before = store.list_workspace_artifacts(workspace_id)
+    headers = {"X-TLDW-Expected-User-ID": expected_user_id} if expected_user_id is not None else {}
+    _install_overrides(workspace_preview_app, workspace_preview_db, None)
+    try:
+        with patch.object(store, "get_workspace", wraps=store.get_workspace) as workspace_read:
+            with TestClient(workspace_preview_app) as client:
+                response = client.request(method, path, json=body, headers=headers)
+        if expected_user_id == "2":
+            assert response.status_code == 412, response.text
+            assert response.headers["cache-control"] == "no-store"
+            assert response.json()["detail"]["code"] == "request_config_scope_changed"
+            workspace_read.assert_not_called()
+            assert store.list_workspace_artifacts(workspace_id) == before
+        else:
+            assert response.status_code == (201 if method == "POST" else 200), response.text
+            [saved] = store.list_workspace_artifacts(workspace_id)
+            assert saved["title"] == body["title"]
+    finally:
+        _clear_overrides(workspace_preview_app)
+
+
+@pytest.mark.integration
 def test_workspace_context_combines_sources_readiness_capabilities_and_preview_refs(
     workspace_preview_app,
     workspace_preview_db,
     monkeypatch,
 ):
     monkeypatch.setattr(
-        workspaces_endpoint,
-        "collect_workspace_service_capabilities",
+        "tldw_Server_API.app.core.Workspaces.service_capabilities.collect_workspace_service_capabilities",
         _provider_ready_service_capabilities,
         raising=True,
     )
@@ -276,8 +404,8 @@ def test_workspace_context_includes_attached_primary_root(
     monkeypatch,
 ):
     db = CharactersRAGDB(db_path=str(tmp_path / "project-context-chacha.db"), client_id="user-1")
-    db.upsert_workspace("ws-project-context", "Project Workspace")
-    db.upsert_workspace_primary_root(
+    db.workspace_store.upsert_workspace("ws-project-context", "Project Workspace")
+    db.workspace_store.upsert_workspace_primary_root(
         "ws-project-context",
         {
             "root_id": "root-1",
@@ -299,8 +427,7 @@ def test_workspace_context_includes_attached_primary_root(
         }
 
     monkeypatch.setattr(
-        workspaces_endpoint,
-        "collect_workspace_service_capabilities",
+        "tldw_Server_API.app.core.Workspaces.service_capabilities.collect_workspace_service_capabilities",
         _service_capabilities,
         raising=True,
     )
@@ -548,7 +675,7 @@ def test_workspace_pinned_preview_checks_membership_before_version_read(
     expected,
 ):
     if workspace == "removed-workspace":
-        workspace_preview_db.delete_workspace("ws-preview", workspace_preview_db.get_workspace("ws-preview")["version"])
+        workspace_preview_db.workspace_store.delete_workspace("ws-preview", workspace_preview_db.workspace_store.get_workspace("ws-preview")["version"])
         workspace = "ws-preview"
     db = _media_db()
     calls = []
@@ -574,7 +701,7 @@ def test_workspace_pinned_preview_checks_membership_before_version_read(
         expected in {200, 404}
         and workspace == "ws-preview"
         and source == "src-ready"
-        and workspace_preview_db.get_workspace(workspace)
+        and workspace_preview_db.workspace_store.get_workspace(workspace)
     ):
         assert calls == [(1, version, True)]
     else:

@@ -1,0 +1,692 @@
+{
+  "controls_back": {
+    "message": "തിരികെ"
+  },
+  "controls_close": {
+    "message": "അടയ്ക്കുക"
+  },
+  "controls_finish": {
+    "message": "പൂർത്തിയാക്കുക"
+  },
+  "controls_next": {
+    "message": "അടുത്തത്"
+  },
+  "controls_skip": {
+    "message": "ടൂർ ഒഴിവാക്കുക"
+  },
+  "controls_open": {
+    "message": "ഡയലോഗ് തുറക്കുക"
+  },
+  "status_completed": {
+    "message": "പൂർത്തിയായി"
+  },
+  "status_inProgress": {
+    "message": "പുരോഗമിക്കുന്നു"
+  },
+  "status_notStarted": {
+    "message": "ആരംഭിച്ചിട്ടില്ല"
+  },
+  "actions_start": {
+    "message": "ആരംഭിക്കുക"
+  },
+  "actions_replay": {
+    "message": "വീണ്ടും കാണുക"
+  },
+  "actions_locked": {
+    "message": "ലോക്ക് ചെയ്തു"
+  },
+  "actions_resetProgress": {
+    "message": "പുരോഗതി റീസെറ്റ് ചെയ്യുക"
+  },
+  "actions_resetProgressConfirm": {
+    "message": "ഇത് എല്ലാ ട്യൂട്ടോറിയലുകളുടെയും പൂർത്തീകരണ നില മായ്ക്കും. ആദ്യ സന്ദർശനത്തിലെ നിർദ്ദേശങ്ങൾ നിങ്ങൾ വീണ്ടും കാണും."
+  },
+  "steps": {
+    "message": "{count, plural, one {# ഘട്ടം} other {# ഘട്ടങ്ങൾ}}"
+  },
+  "empty_noTutorials": {
+    "message": "ഈ പേജിന് ട്യൂട്ടോറിയലുകളൊന്നും ലഭ്യമല്ല."
+  },
+  "empty_noTutorialsDescription": {
+    "message": "ഗൈഡഡ് ടൂറുകളുള്ള പേജുകളിലേക്ക് നിങ്ങൾ പോകുമ്പോൾ ട്യൂട്ടോറിയലുകൾ ഇവിടെ ദൃശ്യമാകും."
+  },
+  "prompt_title": {
+    "message": "ഈ പേജിൽ പുതിയതാണോ?"
+  },
+  "prompt_description": {
+    "message": "പ്രധാന സവിശേഷതകൾ പഠിക്കാൻ ഒരു ചെറിയ ടൂർ നടത്തുക."
+  },
+  "prompt_dismiss": {
+    "message": "ഇപ്പോൾ വേണ്ട"
+  },
+  "prompt_startTour": {
+    "message": "ടൂർ ആരംഭിക്കുക"
+  },
+  "playground_basics_label": {
+    "message": "ചാറ്റ് അടിസ്ഥാനങ്ങൾ"
+  },
+  "playground_basics_description": {
+    "message": "മോഡലുകൾ തിരഞ്ഞെടുക്കാനും ആദ്യ സന്ദേശം അയയ്ക്കാനും പഠിക്കുക"
+  },
+  "playground_basics_modelTitle": {
+    "message": "ഒരു മോഡൽ തിരഞ്ഞെടുക്കുക"
+  },
+  "playground_basics_modelContent": {
+    "message": "ചാറ്റ് ചെയ്യാൻ ഒരു AI മോഡൽ തിരഞ്ഞെടുക്കുക. വ്യത്യസ്ത മോഡലുകൾക്ക് വ്യത്യസ്ത കഴിവുകളുണ്ട് - “വിഷൻ” അല്ലെങ്കിൽ “ഫാസ്റ്റ്” പോലുള്ള ടാഗുകൾ നോക്കുക. പെട്ടെന്ന് ആക്സസ് ചെയ്യാൻ പ്രിയപ്പെട്ടവയ്ക്ക് സ്റ്റാർ നൽകുക."
+  },
+  "playground_basics_inputTitle": {
+    "message": "ഒരു സംഭാഷണം ആരംഭിക്കുക"
+  },
+  "playground_basics_inputContent": {
+    "message": "നിങ്ങളുടെ സന്ദേശം ഇവിടെ ടൈപ്പ് ചെയ്ത് അയയ്ക്കാൻ Enter അമർത്തുക. നിങ്ങൾക്ക് ചോദ്യങ്ങൾ ചോദിക്കാം, ജോലികളിൽ സഹായം അഭ്യർത്ഥിക്കാം, അല്ലെങ്കിൽ ഒരു സംഭാഷണം നടത്താം."
+  },
+  "playground_basics_slashTitle": {
+    "message": "സ്ലാഷ് കമാൻഡുകൾ"
+  },
+  "playground_basics_slashContent": {
+    "message": "ലഭ്യമായ കമാൻഡുകൾ കാണാൻ / ടൈപ്പ് ചെയ്യുക. നിങ്ങളുടെ നോളജ് ബേസിൽ ഉള്ളടക്കം കണ്ടെത്താൻ /search, ഇന്റർനെറ്റിൽ തിരയാൻ /web എന്നിവ പരീക്ഷിക്കുക."
+  },
+  "playground_basics_promptTitle": {
+    "message": "സിസ്റ്റം പ്രോംപ്റ്റുകൾ"
+  },
+  "playground_basics_promptContent": {
+    "message": "AI എങ്ങനെ പ്രതികരിക്കണമെന്ന് നയിക്കാൻ ഒരു സിസ്റ്റം പ്രോംപ്റ്റ് തിരഞ്ഞെടുക്കുക. പ്രോംപ്റ്റുകൾ വർക്ക്സ്പേസിൽ നിങ്ങൾക്ക് ഇഷ്ടാനുസൃത പ്രോംപ്റ്റുകൾ സൃഷ്ടിക്കാം."
+  },
+  "playground_basics_newChatTitle": {
+    "message": "പുതുതായി ആരംഭിക്കുക"
+  },
+  "playground_basics_newChatContent": {
+    "message": "ഒരു പുതിയ സംഭാഷണം ആരംഭിക്കാൻ ഇവിടെ ക്ലിക്ക് ചെയ്യുക. നിങ്ങളുടെ മുൻ ചാറ്റുകൾ എളുപ്പത്തിൽ ആക്സസ് ചെയ്യാനായി സൈഡ്ബാറിൽ സംരക്ഷിച്ചിരിക്കുന്നു."
+  },
+  "playground_basics_customizeTitle": {
+    "message": "പ്രതികരണങ്ങൾ ഇഷ്ടാനുസൃതമാക്കുക"
+  },
+  "playground_basics_customizeContent": {
+    "message": "അസിസ്റ്റന്റ് എങ്ങനെ മറുപടി നൽകണമെന്ന് ഒരു സിസ്റ്റം പ്രോംപ്റ്റ് നയിക്കുന്നു. ഒന്ന് തിരഞ്ഞെടുക്കാനോ പ്രതികരണം ക്രമീകരിക്കാനോ ചാറ്റ് ഇഷ്ടാനുസൃതമാക്കൽ നിയന്ത്രണങ്ങൾ ഉപയോഗിക്കുക; വീണ്ടും ഉപയോഗിക്കാവുന്ന പ്രോംപ്റ്റുകൾ പ്രോംപ്റ്റുകൾ വർക്ക്സ്പേസിൽ സൃഷ്ടിക്കുക."
+  },
+  "playground_basics_newChatContentV2": {
+    "message": "സൈഡ്ബാറിൽ നിന്നോ കീബോർഡ് സഹായത്തിൽ കാണിച്ചിരിക്കുന്ന പുതിയ ചാറ്റ് ഷോർട്ട്കട്ട് ഉപയോഗിച്ചോ ഒരു പുതിയ സംഭാഷണം ആരംഭിക്കുക. സംരക്ഷിച്ച സംഭാഷണങ്ങൾ “സംഭാഷണങ്ങൾ കണ്ടെത്തുക” ഉപയോഗിച്ച് വീണ്ടും തുറക്കാം. ഒരു താൽക്കാലിക സംഭാഷണം ഉപേക്ഷിക്കുന്നതിന് മുമ്പ് സ്ഥിരീകരണം ചോദിക്കും."
+  },
+  "playground_tools_label": {
+    "message": "ടൂളുകളും അറ്റാച്ച്മെന്റുകളും"
+  },
+  "playground_tools_description": {
+    "message": "അറിവ് തിരയൽ, ഫയൽ അപ്‌ലോഡുകൾ, നൂതന ടൂളുകൾ എന്നിവ കണ്ടെത്തുക"
+  },
+  "playground_tools_toolsButtonTitle": {
+    "message": "ടൂളുകളും അറ്റാച്ച്മെന്റുകളും"
+  },
+  "playground_tools_toolsButtonContent": {
+    "message": "അറിവ് തിരയൽ തുറക്കൽ, ഫയലുകൾ അപ്‌ലോഡ് ചെയ്യൽ, MCP ടൂളുകൾ കോൺഫിഗർ ചെയ്യൽ തുടങ്ങിയ നൂതന സവിശേഷതകൾ ഇവിടെയുണ്ട്."
+  },
+  "playground_tools_knowledgeTitle": {
+    "message": "തിരയലും സന്ദർഭവും"
+  },
+  "playground_tools_knowledgeContent": {
+    "message": "നിങ്ങളുടെ ഡോക്യുമെന്റുകളും നോട്ടുകളും മീഡിയയും തിരഞ്ഞ്, കണ്ടെത്തുന്നവ സന്ദർഭമായി ചാറ്റിലേക്ക് ചേർക്കുക. ഗവേഷണത്തിനും വസ്തുതാ പരിശോധനയ്ക്കും മികച്ചത്."
+  },
+  "playground_tools_webSearchTitle": {
+    "message": "വെബ് തിരച്ചിൽ"
+  },
+  "playground_tools_webSearchContent": {
+    "message": "നിലവിലെ വിവരങ്ങൾക്കായി AI-യെ ഇന്റർനെറ്റിൽ തിരയാൻ അനുവദിക്കാൻ വെബ് തിരച്ചിൽ ടോഗിൾ ചെയ്യുക. സമീപകാല വാർത്തകൾക്കോ നിങ്ങളുടെ നോളജ് ബേസിൽ ഇല്ലാത്ത വിഷയങ്ങൾക്കോ അനുയോജ്യം."
+  },
+  "playground_tools_uploadTitle": {
+    "message": "ഫയലുകൾ അറ്റാച്ച് ചെയ്യുക"
+  },
+  "playground_tools_uploadContent": {
+    "message": "AI-യുമായി ചർച്ച ചെയ്യാൻ ചിത്രങ്ങളോ ഡോക്യുമെന്റുകളോ അപ്‌ലോഡ് ചെയ്യുക. വിഷൻ ശേഷിയുള്ള മോഡലുകൾക്ക് ചിത്രങ്ങൾ നേരിട്ട് വിശകലനം ചെയ്യാനാകും."
+  },
+  "playground_tools_ingestTitle": {
+    "message": "ക്വിക് ഇൻജെസ്റ്റ്"
+  },
+  "playground_tools_ingestContent": {
+    "message": "പിന്നീട് റഫർ ചെയ്യാനായി വെബ് പേജുകൾ, PDF-കൾ, അല്ലെങ്കിൽ മറ്റ് ഉള്ളടക്കം നിങ്ങളുടെ നോളജ് ബേസിലേക്ക് ചേർക്കാൻ ക്വിക് ഇൻജെസ്റ്റ് ഉപയോഗിക്കുക."
+  },
+  "playground_tools_mcpTitle": {
+    "message": "MCP ടൂളുകൾ"
+  },
+  "playground_tools_mcpContent": {
+    "message": "MCP (Model Context Protocol) ടൂളുകൾ AI-യെ ബാഹ്യ സേവനങ്ങളുമായി സംവദിക്കാനും നിങ്ങൾക്ക് വേണ്ടി പ്രവർത്തനങ്ങൾ നടപ്പിലാക്കാനും അനുവദിക്കുന്നു."
+  },
+  "playground_voice_label": {
+    "message": "വോയ്സ് ചാറ്റ്"
+  },
+  "playground_voice_description": {
+    "message": "വോയ്സ് ഇൻപുട്ട് ഉപയോഗിക്കാനും സംസാരിച്ചുള്ള സംഭാഷണങ്ങൾ നടത്താനും പഠിക്കുക"
+  },
+  "playground_voice_voiceChatTitle": {
+    "message": "വോയ്സ് ചാറ്റ്"
+  },
+  "playground_voice_voiceChatContent": {
+    "message": "കൈകൾ ഉപയോഗിക്കാതെ ഒരു വോയ്സ് സംഭാഷണം ആരംഭിക്കുക. സ്വാഭാവികമായി സംസാരിക്കുകയും AI പ്രതികരണങ്ങൾ ഉറക്കെ കേൾക്കുകയും ചെയ്യുക."
+  },
+  "playground_voice_dictationTitle": {
+    "message": "ഡിക്റ്റേഷൻ"
+  },
+  "playground_voice_dictationContent": {
+    "message": "ടൈപ്പ് ചെയ്യുന്നതിന് പകരം സന്ദേശങ്ങൾ പറഞ്ഞുകൊടുക്കാൻ ഡിക്റ്റേഷൻ ഉപയോഗിക്കുക. ദൈർഘ്യമേറിയ ഇൻപുട്ടുകൾക്കോ കൈകൾ തിരക്കിലായിരിക്കുമ്പോഴോ മികച്ചത്."
+  },
+  "playground_voice_ttsTitle": {
+    "message": "ടെക്സ്റ്റ് ടു സ്പീച്ച്"
+  },
+  "playground_voice_ttsContent": {
+    "message": "ഏതെങ്കിലും AI പ്രതികരണം ഉറക്കെ വായിപ്പിക്കാൻ അതിൽ ക്ലിക്ക് ചെയ്യുക. ക്രമീകരണങ്ങളിൽ ശബ്ദവും വേഗതയും ഇഷ്ടാനുസൃതമാക്കുക."
+  },
+  "playground_voice_settingsTitle": {
+    "message": "വോയ്സ് ക്രമീകരണങ്ങൾ"
+  },
+  "playground_voice_settingsContent": {
+    "message": "വോയ്സ് മോഡൽ, സ്വയമേവ അയയ്ക്കുന്നതിന്റെ സമയം, ട്രിഗർ വാക്യങ്ങൾ എന്നിവ ഉൾപ്പെടെ വോയ്സ് ചാറ്റ് ക്രമീകരണങ്ങൾ കോൺഫിഗർ ചെയ്യുക."
+  },
+  "researchWorkspace_basics_label": {
+    "message": "ഗവേഷണ വർക്ക്സ്പേസ് അടിസ്ഥാനങ്ങൾ"
+  },
+  "researchWorkspace_basics_description": {
+    "message": "മൂന്ന് പാനലുകളുള്ള വർക്ക്സ്പേസിന്റെ പ്രവാഹം പഠിക്കുക: ഉറവിടങ്ങൾ, ചാറ്റ്, സ്റ്റുഡിയോ ഔട്ട്പുട്ടുകൾ"
+  },
+  "researchWorkspace_basics_headerTitle": {
+    "message": "വർക്ക്സ്പേസ് ഹെഡർ"
+  },
+  "researchWorkspace_basics_headerContent": {
+    "message": "സിസ്റ്റം നില നിരീക്ഷിച്ചുകൊണ്ട് വർക്ക്സ്പേസുകൾ പുനർനാമകരണം ചെയ്യാനും മാറാനും ഇമ്പോർട്ട് ചെയ്യാനും കൈകാര്യം ചെയ്യാനും ഹെഡർ ഉപയോഗിക്കുക."
+  },
+  "researchWorkspace_basics_sourcesTitle": {
+    "message": "ഉറവിടങ്ങളുടെ പാനൽ"
+  },
+  "researchWorkspace_basics_sourcesContent": {
+    "message": "ഉറവിടങ്ങൾ ഇവിടെ ചേർക്കുകയും തിരഞ്ഞെടുക്കുകയും ചെയ്യുക. ചാറ്റും സ്റ്റുഡിയോയും എന്ത് ഉപയോഗിക്കണമെന്ന് നിങ്ങൾ തിരഞ്ഞെടുത്ത ഉറവിടങ്ങൾ നിയന്ത്രിക്കുന്നു."
+  },
+  "researchWorkspace_basics_chatTitle": {
+    "message": "ചാറ്റ് വർക്ക്സ്പേസ്"
+  },
+  "researchWorkspace_basics_chatContent": {
+    "message": "തിരഞ്ഞെടുത്ത ഉറവിടങ്ങളെ ആധാരമാക്കി ചോദ്യങ്ങൾ ചോദിക്കുക, ഔട്ട്പുട്ടുകൾ സൃഷ്ടിക്കുന്നതിന് മുമ്പ് ഉറവിടാധിഷ്ഠിത ഉത്തരങ്ങൾ അവലോകനം ചെയ്യുക."
+  },
+  "researchWorkspace_basics_studioTitle": {
+    "message": "സ്റ്റുഡിയോ ഔട്ട്പുട്ടുകൾ"
+  },
+  "researchWorkspace_basics_studioContent": {
+    "message": "ഉറവിട സന്ദർഭത്തെ സംഗ്രഹങ്ങൾ, റിപ്പോർട്ടുകൾ, ക്വിസുകൾ, ഫ്ലാഷ്‌കാർഡുകൾ, മറ്റ് ആർട്ടിഫാക്റ്റുകൾ എന്നിവയാക്കി മാറ്റുക."
+  },
+  "researchWorkspace_basics_switcherTitle": {
+    "message": "വർക്ക്സ്പേസ് സ്വിച്ചർ"
+  },
+  "researchWorkspace_basics_switcherContent": {
+    "message": "സംരക്ഷിച്ച വർക്ക്സ്പേസുകൾക്കിടയിൽ മാറാനും വ്യത്യസ്ത പ്രോജക്റ്റുകൾ തുടരാനും വർക്ക്സ്പേസ് സ്വിച്ചർ തുറക്കുക."
+  },
+  "media_basics_label": {
+    "message": "മീഡിയ അടിസ്ഥാനങ്ങൾ"
+  },
+  "media_basics_description": {
+    "message": "സംരക്ഷിച്ച ഒരു ഇനം തുറന്ന് അതിന്റെ ഉള്ളടക്കം പരിശോധിക്കുക."
+  },
+  "media_basics_searchTitle": {
+    "message": "മീഡിയ തിരയുക"
+  },
+  "media_basics_searchContent": {
+    "message": "തലക്കെട്ടോ ഉള്ളടക്കമോ ഉപയോഗിച്ച് ഇനങ്ങൾ കണ്ടെത്താൻ ഇവിടെ ഒരു തിരച്ചിൽ വാക്ക് നൽകി തുടങ്ങുക."
+  },
+  "media_basics_filtersTitle": {
+    "message": "ഫിൽട്ടറും പരിധിയും"
+  },
+  "media_basics_filtersContent": {
+    "message": "തിരച്ചിൽ നടത്തുന്നതിന് മുമ്പ് മീഡിയ തരങ്ങൾ, മെറ്റാഡാറ്റ, കീവേഡുകൾ, ശേഖര ഫിൽട്ടറുകൾ എന്നിവ ഉപയോഗിച്ച് ചുരുക്കുക."
+  },
+  "media_basics_submitTitle": {
+    "message": "തിരച്ചിൽ നടത്തുക"
+  },
+  "media_basics_submitContent": {
+    "message": "ഫലങ്ങൾ പുതുക്കാൻ ഫിൽട്ടറുകൾ ക്രമീകരിച്ച ശേഷം നിങ്ങളുടെ തിരച്ചിൽ സമർപ്പിക്കുക."
+  },
+  "media_basics_resultsTitle": {
+    "message": "ഫലങ്ങളുടെ പട്ടിക"
+  },
+  "media_basics_resultsContent": {
+    "message": "പരിശോധിക്കാൻ ഒരു ഇനം തിരഞ്ഞെടുക്കുക. ഈ പട്ടിക ശൂന്യമാണെങ്കിൽ, “മീഡിയ ചേർക്കുക” ഉപയോഗിച്ച് ഒരു ഫയലോ URL-ഓ ചേർക്കുക."
+  },
+  "media_basics_viewerTitle": {
+    "message": "ഉള്ളടക്ക വ്യൂവർ"
+  },
+  "media_basics_viewerContent": {
+    "message": "തിരഞ്ഞെടുത്ത ഉള്ളടക്കം, മെറ്റാഡാറ്റ, നാവിഗേഷൻ വിശദാംശങ്ങൾ എന്നിവ പ്രധാന വ്യൂവർ പാനലിൽ പരിശോധിക്കുക."
+  },
+  "media_basics_toolsTitle": {
+    "message": "ലൈബ്രറി ടൂളുകൾ"
+  },
+  "media_basics_toolsContent": {
+    "message": "ഇൻജെസ്റ്റ് ജോലികൾ നിരീക്ഷിക്കാനും സ്റ്റോറേജ്/ഉപയോഗ സ്ഥിതിവിവരക്കണക്കുകൾ കാണാനും ലൈബ്രറി ടൂളുകൾ തുറക്കുക."
+  },
+  "knowledge_basics_label": {
+    "message": "നോളജ് അടിസ്ഥാനങ്ങൾ"
+  },
+  "knowledge_basics_description": {
+    "message": "ഇൻഡെക്സ് ചെയ്ത ഉറവിടങ്ങൾ തിരഞ്ഞ് ഉദ്ധരണികളോടെയുള്ള ഉറവിടാധിഷ്ഠിത ഉത്തരങ്ങൾ അവലോകനം ചെയ്യുക"
+  },
+  "knowledge_basics_searchTitle": {
+    "message": "ഒരു ചോദ്യം ചോദിക്കുക"
+  },
+  "knowledge_basics_searchContent": {
+    "message": "നിങ്ങൾ സംരക്ഷിച്ച ഉറവിടങ്ങൾക്ക് ഉത്തരം നൽകാനാകുന്ന ഒരു ചോദ്യം ചോദിക്കുക, ഉദാഹരണത്തിന് “കഴിഞ്ഞ മീറ്റിംഗിൽ എന്തൊക്കെ തീരുമാനങ്ങളെടുത്തു?”"
+  },
+  "knowledge_basics_sourcesTitle": {
+    "message": "ഉറവിടങ്ങൾ തിരഞ്ഞെടുക്കുക"
+  },
+  "knowledge_basics_sourcesContent": {
+    "message": "ഉത്തരങ്ങൾ നിങ്ങൾക്ക് പ്രധാനപ്പെട്ടവയിൽ മാത്രം ഒതുങ്ങാൻ ഏതൊക്കെ ഉറവിട ഗ്രൂപ്പുകളിൽ തിരയണമെന്ന് തിരഞ്ഞെടുക്കുക."
+  },
+  "knowledge_basics_contextTitle": {
+    "message": "തിരച്ചിൽ സന്ദർഭ ബാർ"
+  },
+  "knowledge_basics_contextContent": {
+    "message": "തിരച്ചിൽ നടത്തുന്നതിന് മുമ്പ് വീണ്ടെടുക്കൽ പ്രീസെറ്റും സന്ദർഭ ഓപ്ഷനുകളും ക്രമീകരിക്കുക."
+  },
+  "knowledge_basics_historyTitle": {
+    "message": "ചരിത്രവും വീണ്ടെടുക്കലും"
+  },
+  "knowledge_basics_historyContent": {
+    "message": "അന്വേഷണങ്ങൾ വേഗത്തിൽ തുടരാൻ ചരിത്രത്തിൽ നിന്ന് മുൻ ത്രെഡുകളും ചോദ്യങ്ങളും വീണ്ടും ഉപയോഗിക്കുക."
+  },
+  "knowledge_basics_resultsTitle": {
+    "message": "ഫലങ്ങളുടെ വർക്ക്സ്പേസ്"
+  },
+  "knowledge_basics_resultsContent": {
+    "message": "ഒരു തിരച്ചിൽ പൂർത്തിയായാൽ ഉത്തരം, ഉദ്ധരിച്ച ഉറവിടങ്ങൾ, തെളിവുകൾ എന്നിവ അവലോകനം ചെയ്യുക."
+  },
+  "characters_basics_label": {
+    "message": "കഥാപാത്ര അടിസ്ഥാനങ്ങൾ"
+  },
+  "characters_basics_description": {
+    "message": "ചാറ്റ് വർക്ക്ഫ്ലോകൾക്കായി വീണ്ടും ഉപയോഗിക്കാവുന്ന കഥാപാത്ര അസിസ്റ്റന്റുകളെ സൃഷ്ടിക്കുക, ഫിൽട്ടർ ചെയ്യുക, കൈകാര്യം ചെയ്യുക"
+  },
+  "characters_basics_newTitle": {
+    "message": "കഥാപാത്രം സൃഷ്ടിക്കുക"
+  },
+  "characters_basics_newContent": {
+    "message": "പേഴ്സോണ, പ്രോംപ്റ്റ്, ആശംസ, മെറ്റാഡാറ്റ എന്നിവയുള്ള ഒരു പുതിയ കഥാപാത്രം സൃഷ്ടിക്കാൻ ഇവിടെ ആരംഭിക്കുക."
+  },
+  "characters_basics_searchTitle": {
+    "message": "കഥാപാത്രങ്ങളെ തിരയുക"
+  },
+  "characters_basics_searchContent": {
+    "message": "പേര്, വിവരണം, ടാഗുകൾ, അല്ലെങ്കിൽ പ്രോംപ്റ്റ് ഉള്ളടക്കം അനുസരിച്ച് നിങ്ങളുടെ കഥാപാത്ര ലൈബ്രറി ഫിൽട്ടർ ചെയ്യുക."
+  },
+  "characters_basics_scopeTitle": {
+    "message": "സജീവമായവയും ഇല്ലാതാക്കിയവയും"
+  },
+  "characters_basics_scopeContent": {
+    "message": "എൻട്രികൾ വീണ്ടെടുക്കാനോ ശാശ്വതമായി നീക്കം ചെയ്യാനോ സജീവവും ഇല്ലാതാക്കിയതുമായ കഥാപാത്രങ്ങൾക്കിടയിൽ മാറുക."
+  },
+  "characters_basics_viewTitle": {
+    "message": "പട്ടിക, ഗാലറി കാഴ്ചകൾ"
+  },
+  "characters_basics_viewContent": {
+    "message": "നിങ്ങൾക്ക് വിശദമായ നിയന്ത്രണങ്ങളാണോ ദൃശ്യപരമായ ബ്രൗസിംഗാണോ വേണ്ടതെന്നതനുസരിച്ച് പട്ടിക, ഗാലറി ലേഔട്ടുകൾക്കിടയിൽ മാറുക."
+  },
+  "characters_basics_libraryTitle": {
+    "message": "കഥാപാത്ര ലൈബ്രറി"
+  },
+  "characters_basics_libraryContent": {
+    "message": "ചാറ്റ് ചെയ്യാനും ക്വിക്ക് ചാറ്റ് ചെയ്യാനും എഡിറ്റ് ചെയ്യാനും ഡ്യൂപ്ലിക്കേറ്റ് ചെയ്യാനും എക്സ്പോർട്ട് ചെയ്യാനും പതിപ്പ് ചരിത്രം അവലോകനം ചെയ്യാനും കഥാപാത്ര പ്രവർത്തനങ്ങൾ തുറക്കുക."
+  },
+  "prompts_basics_label": {
+    "message": "പ്രോംപ്റ്റ് അടിസ്ഥാനങ്ങൾ"
+  },
+  "prompts_basics_description": {
+    "message": "ചാറ്റിൽ വീണ്ടും ഉപയോഗിക്കാവുന്ന നിർദ്ദേശങ്ങൾ സംരക്ഷിക്കുക."
+  },
+  "prompts_basics_segmentedTitle": {
+    "message": "പ്രോംപ്റ്റ് വർക്ക്സ്പേസുകൾ"
+  },
+  "prompts_basics_segmentedContent": {
+    "message": "വ്യത്യസ്ത പ്രോംപ്റ്റ് ഉറവിടങ്ങൾ കൈകാര്യം ചെയ്യാൻ ഇഷ്ടാനുസൃതം, കോപൈലറ്റ്, സ്റ്റുഡിയോ, ട്രാഷ് എന്നിവയ്ക്കിടയിൽ മാറുക."
+  },
+  "prompts_basics_createTitle": {
+    "message": "പ്രോംപ്റ്റ് സൃഷ്ടിക്കുക"
+  },
+  "prompts_basics_createContent": {
+    "message": "“പുതിയ പ്രോംപ്റ്റ്” തിരഞ്ഞെടുത്ത് നിങ്ങൾ പതിവായി ഉപയോഗിക്കുന്ന നിർദ്ദേശങ്ങൾ സംരക്ഷിക്കുക. ആവശ്യമുള്ളപ്പോൾ സംരക്ഷിച്ച പ്രോംപ്റ്റ് ചാറ്റിൽ ചേർക്കുക."
+  },
+  "prompts_basics_searchTitle": {
+    "message": "പ്രോംപ്റ്റുകൾ തിരയുക"
+  },
+  "prompts_basics_searchContent": {
+    "message": "ശരിയായ ടെംപ്ലേറ്റ് പെട്ടെന്ന് കണ്ടെത്താൻ പ്രോംപ്റ്റ് പേരുകൾ, ഉള്ളടക്കം, കീവേഡുകൾ എന്നിവ തിരയുക."
+  },
+  "prompts_basics_filtersTitle": {
+    "message": "ഫിൽട്ടറും പരിധിയും"
+  },
+  "prompts_basics_filtersContent": {
+    "message": "പ്രോംപ്റ്റുകൾ എഡിറ്റ് ചെയ്യുന്നതിനോ പ്രവർത്തിപ്പിക്കുന്നതിനോ മുമ്പ് പട്ടിക ചുരുക്കാൻ തരം, ടാഗ് ഫിൽട്ടറുകൾ ഉപയോഗിക്കുക."
+  },
+  "prompts_basics_transferTitle": {
+    "message": "ഇമ്പോർട്ടും എക്സ്പോർട്ടും"
+  },
+  "prompts_basics_transferContent": {
+    "message": "ബാക്കപ്പിനോ പങ്കിടലിനോ പ്രോംപ്റ്റുകൾ എക്സ്പോർട്ട് ചെയ്യുക, പുതിയ വർക്ക്ഫ്ലോകൾ വേഗത്തിൽ ആരംഭിക്കാൻ പ്രോംപ്റ്റ് സെറ്റുകൾ ഇമ്പോർട്ട് ചെയ്യുക."
+  },
+  "evaluations_basics_label": {
+    "message": "മൂല്യനിർണ്ണയ അടിസ്ഥാനങ്ങൾ"
+  },
+  "evaluations_basics_description": {
+    "message": "മൂല്യനിർണ്ണയങ്ങൾ സൃഷ്ടിക്കുക, സമീപകാല റണ്ണുകൾ പരിശോധിക്കുക, മൂല്യനിർണ്ണയ ടാബുകളിലൂടെ നാവിഗേറ്റ് ചെയ്യുക"
+  },
+  "evaluations_basics_headerTitle": {
+    "message": "മൂല്യനിർണ്ണയ വർക്ക്സ്പേസ്"
+  },
+  "evaluations_basics_headerContent": {
+    "message": "മൂല്യനിർണ്ണയ സ്പെസിഫിക്കേഷനുകൾ നിർവചിക്കാനും കാലക്രമേണ ഗുണനിലവാരം നിരീക്ഷിക്കാനും ഈ വർക്ക്സ്പേസ് ഉപയോഗിക്കുക."
+  },
+  "evaluations_basics_tabsTitle": {
+    "message": "ടാബ് നാവിഗേഷൻ"
+  },
+  "evaluations_basics_tabsContent": {
+    "message": "നിങ്ങളുടെ വർക്ക്ഫ്ലോ ഘട്ടം അനുസരിച്ച് മൂല്യനിർണ്ണയങ്ങൾ, റണ്ണുകൾ, ഡാറ്റാസെറ്റുകൾ, വെബ്‌ഹുക്കുകൾ, ചരിത്രം എന്നിവയ്ക്കിടയിൽ മാറുക."
+  },
+  "evaluations_basics_createTitle": {
+    "message": "മൂല്യനിർണ്ണയം സൃഷ്ടിക്കുക"
+  },
+  "evaluations_basics_createContent": {
+    "message": "ഒരു പുതിയ മൂല്യനിർണ്ണയം നിർവചിച്ച് ഒരു ഡാറ്റാസെറ്റോ ഇൻലൈൻ സാമ്പിളുകളോ ചേർക്കാൻ ഇവിടെ ആരംഭിക്കുക."
+  },
+  "evaluations_basics_listTitle": {
+    "message": "സമീപകാല മൂല്യനിർണ്ണയങ്ങൾ"
+  },
+  "evaluations_basics_listContent": {
+    "message": "വിശദാംശങ്ങൾ പരിശോധിക്കാനോ എഡിറ്റ് ചെയ്യാനോ പ്രവർത്തിപ്പിക്കാനോ ഈ പട്ടികയിൽ നിന്ന് ഒരു മൂല്യനിർണ്ണയം തിരഞ്ഞെടുക്കുക."
+  },
+  "evaluations_basics_detailTitle": {
+    "message": "മൂല്യനിർണ്ണയ വിശദാംശങ്ങൾ"
+  },
+  "evaluations_basics_detailContent": {
+    "message": "തിരഞ്ഞെടുത്ത മൂല്യനിർണ്ണയത്തിന്റെ മെറ്റാഡാറ്റ അവലോകനം ചെയ്ത്, ഓട്ടോമേഷനും ഡീബഗ്ഗിംഗിനും ആവശ്യമായ ID-കൾ പകർത്തുക."
+  },
+  "notes_basics_label": {
+    "message": "നോട്ട് അടിസ്ഥാനങ്ങൾ"
+  },
+  "notes_basics_quickStartDescription": {
+    "message": "ഒരു നോട്ട് സൃഷ്ടിക്കാനും എഡിറ്റ് ചെയ്യാനും സംരക്ഷിക്കാനും പഠിക്കുക."
+  },
+  "notes_basics_createTitle": {
+    "message": "ഒരു നോട്ട് സൃഷ്ടിക്കുക"
+  },
+  "notes_basics_quickStartCreate": {
+    "message": "+ അല്ലെങ്കിൽ “നോട്ട് സൃഷ്ടിക്കുക” തിരഞ്ഞെടുക്കുക. നോട്ടുകളുടെ പട്ടിക അടച്ചിരിക്കുകയാണെങ്കിൽ, ആദ്യം അത് തുറക്കുക. ഒരു തലക്കെട്ടും ടെക്സ്റ്റും ചേർത്ത ശേഷം “സേവ് ചെയ്യുക” തിരഞ്ഞെടുക്കുക."
+  },
+  "notes_basics_quickStartEditTitle": {
+    "message": "ഒരു തലക്കെട്ടും ടെക്സ്റ്റും ചേർക്കുക"
+  },
+  "notes_basics_quickStartEdit": {
+    "message": "പിന്നീട് തിരിച്ചറിയാൻ കഴിയുന്ന ഒരു തലക്കെട്ട് നോട്ടിന് നൽകുക, തുടർന്ന് താഴെയുള്ള എഡിറ്ററിൽ ടെക്സ്റ്റ് ചേർക്കുക."
+  },
+  "notes_basics_quickStartSaveTitle": {
+    "message": "നിങ്ങളുടെ നോട്ട് സംരക്ഷിക്കുക"
+  },
+  "notes_basics_quickStartSave": {
+    "message": "നോട്ട് സൂക്ഷിക്കാൻ “സേവ് ചെയ്യുക” തിരഞ്ഞെടുക്കുക. Ctrl+S അല്ലെങ്കിൽ ⌘S ഉപയോഗിക്കാനും കഴിയും."
+  },
+  "flashcards_basics_label": {
+    "message": "ഫ്ലാഷ്‌കാർഡ് അടിസ്ഥാനങ്ങൾ"
+  },
+  "flashcards_basics_description": {
+    "message": "ഇടവിട്ടുള്ള ആവർത്തന ഡെക്കുകൾ പരിപാലിക്കാൻ പഠനം, കൈകാര്യം ചെയ്യൽ, ട്രാൻസ്ഫർ എന്നിവ ഉപയോഗിക്കുക"
+  },
+  "flashcards_basics_tabsTitle": {
+    "message": "പഠനം, കൈകാര്യം ചെയ്യൽ, ട്രാൻസ്ഫർ"
+  },
+  "flashcards_basics_tabsContent": {
+    "message": "കാർഡുകൾ പഠിക്കാനും ഡെക്കിലെ ഉള്ളടക്കം കൈകാര്യം ചെയ്യാനും കാർഡ് ഡാറ്റ ഇമ്പോർട്ട് അല്ലെങ്കിൽ എക്സ്പോർട്ട് ചെയ്യാനും ടാബുകൾ മാറുക."
+  },
+  "flashcards_basics_reviewTitle": {
+    "message": "പഠന ടാബ്"
+  },
+  "flashcards_basics_reviewContent": {
+    "message": "ഇവിടെ റിവ്യൂ സെഷനുകൾ നടത്തുക; ഇടവിട്ടുള്ള ആവർത്തന ഷെഡ്യൂളുകൾ അപ്ഡേറ്റ് ചെയ്യാൻ ഓർമ്മയുടെ നിലവാരം സ്കോർ ചെയ്യുക."
+  },
+  "flashcards_basics_manageTitle": {
+    "message": "കൈകാര്യം ചെയ്യൽ ടാബ്"
+  },
+  "flashcards_basics_manageContent": {
+    "message": "കാർഡുകൾ തിരയാനും ഡെക്ക്/ടാഗുകൾ അനുസരിച്ച് ഫിൽട്ടർ ചെയ്യാനും കൂട്ടമായി അപ്ഡേറ്റുകൾ നടത്താനും കൈകാര്യം ചെയ്യൽ ടാബ് തുറക്കുക."
+  },
+  "flashcards_basics_transferTitle": {
+    "message": "ട്രാൻസ്ഫർ ടാബ്"
+  },
+  "flashcards_basics_transferContent": {
+    "message": "CSV/JSON/APKG ഇമ്പോർട്ട്, എക്സ്പോർട്ട് വർക്ക്ഫ്ലോകൾക്കായി ട്രാൻസ്ഫർ ഉപയോഗിക്കുക."
+  },
+  "flashcards_basics_quizTitle": {
+    "message": "ക്വിസിലേക്കുള്ള പാലം"
+  },
+  "flashcards_basics_quizContent": {
+    "message": "വിലയിരുത്തലുകളിലൂടെ ഓർമ്മ ഉറപ്പാക്കാൻ തിരഞ്ഞെടുത്ത ഡെക്കിൽ നിന്ന് ക്വിസ് മോഡിലേക്ക് പോകുക."
+  },
+  "moderation_basics_label": {
+    "message": "ഉള്ളടക്ക നിയമ അടിസ്ഥാനങ്ങൾ"
+  },
+  "moderation_basics_description": {
+    "message": "മോഡറേഷൻ നയങ്ങൾ, ബ്ലോക്ക്‌ലിസ്റ്റുകൾ, ഓവർറൈഡുകൾ, ടെസ്റ്റുകൾ എന്നിവ എങ്ങനെ സജ്ജീകരിക്കാമെന്ന് പഠിക്കുക."
+  },
+  "moderation_basics_heroTitle": {
+    "message": "ഉള്ളടക്ക നിയമങ്ങൾ"
+  },
+  "moderation_basics_heroContent": {
+    "message": "ഇതാണ് നിങ്ങളുടെ നിയമ കോൺഫിഗറേഷൻ കേന്ദ്രം. നിങ്ങളുടെ സെർവർ കണക്റ്റ് ചെയ്തിട്ടുണ്ടോ എന്ന് സ്റ്റാറ്റസ് ബാഡ്ജ് കാണിക്കുന്നു."
+  },
+  "moderation_basics_policyTitle": {
+    "message": "നയവും ക്രമീകരണങ്ങളും"
+  },
+  "moderation_basics_policyContent": {
+    "message": "ഇവിടെ ആരംഭിക്കുക. നിങ്ങളുടെ അടിസ്ഥാന ഉള്ളടക്ക സുരക്ഷാ നയം സജ്ജീകരിക്കുക — ഏതൊക്കെ വിഭാഗങ്ങൾ ഫിൽട്ടർ ചെയ്യണം, എത്ര കർശനമായി എന്നിവ."
+  },
+  "moderation_basics_blocklistTitle": {
+    "message": "ബ്ലോക്ക്‌ലിസ്റ്റ് സ്റ്റുഡിയോ"
+  },
+  "moderation_basics_blocklistContent": {
+    "message": "എപ്പോഴും ബ്ലോക്ക് ചെയ്യാനോ ഫ്ലാഗ് ചെയ്യാനോ ആഗ്രഹിക്കുന്ന പ്രത്യേക വാക്കുകൾ, വാക്യങ്ങൾ, അല്ലെങ്കിൽ പാറ്റേണുകൾ ചേർക്കുക."
+  },
+  "moderation_basics_testTitle": {
+    "message": "ടെസ്റ്റ് സാൻഡ്ബോക്സ്"
+  },
+  "moderation_basics_testContent": {
+    "message": "നിങ്ങളുടെ നിയമങ്ങൾ തത്സമയം പരീക്ഷിക്കുക. ഒരു സന്ദേശം ടൈപ്പ് ചെയ്ത് അത് അനുവദിക്കപ്പെടുമോ ബ്ലോക്ക് ചെയ്യപ്പെടുമോ എന്ന് കാണുക."
+  },
+  "worldBooks_basics_label": {
+    "message": "വേൾഡ് ബുക്ക് അടിസ്ഥാനങ്ങൾ"
+  },
+  "worldBooks_basics_description": {
+    "message": "വേൾഡ് ബുക്കുകൾ സൃഷ്ടിക്കുക, നില അനുസരിച്ച് ഫിൽട്ടർ ചെയ്യുക, വീണ്ടും ഉപയോഗിക്കാവുന്ന പശ്ചാത്തലകഥാ എൻട്രികൾ കൈകാര്യം ചെയ്യുക"
+  },
+  "worldBooks_basics_headerTitle": {
+    "message": "വേൾഡ് ബുക്ക് വർക്ക്സ്പേസ്"
+  },
+  "worldBooks_basics_headerContent": {
+    "message": "കഥാപാത്രങ്ങളിലേക്കും ചാറ്റ് സെഷനുകളിലേക്കും ചേർക്കാവുന്ന, വീണ്ടും ഉപയോഗിക്കാവുന്ന പശ്ചാത്തലകഥയും ഘടനാപരമായ സന്ദർഭവും വേൾഡ് ബുക്കുകൾ സൂക്ഷിക്കുന്നു."
+  },
+  "worldBooks_basics_searchTitle": {
+    "message": "വേൾഡ് ബുക്കുകൾ തിരയുക"
+  },
+  "worldBooks_basics_searchContent": {
+    "message": "ശരിയായ വേൾഡ് ബുക്ക് പെട്ടെന്ന് കണ്ടെത്താൻ തലക്കെട്ട്, മെറ്റാഡാറ്റ, ഉള്ളടക്കം എന്നിവ ഉപയോഗിച്ച് തിരയുക."
+  },
+  "worldBooks_basics_filtersTitle": {
+    "message": "നില ഫിൽട്ടറുകൾ"
+  },
+  "worldBooks_basics_filtersContent": {
+    "message": "എഡിറ്റ് ചെയ്യുന്നതിനോ എക്സ്പോർട്ട് ചെയ്യുന്നതിനോ മുമ്പ് നിലയും അറ്റാച്ച്മെന്റും അനുസരിച്ച് ഫിൽട്ടർ ചെയ്യുക. ചെറിയ സ്ക്രീനുകളിൽ, ഈ നിയന്ത്രണങ്ങൾ കാണിക്കാൻ “ഫിൽട്ടറുകൾ” തുറക്കുക."
+  },
+  "worldBooks_basics_tableTitle": {
+    "message": "വേൾഡ് ബുക്ക് ലൈബ്രറി"
+  },
+  "worldBooks_basics_tableContent": {
+    "message": "എൻട്രികളും അറ്റാച്ച്മെന്റുകളും കൈകാര്യം ചെയ്യാൻ സംരക്ഷിച്ച ഒരു വേൾഡ് ബുക്ക് തിരഞ്ഞെടുക്കുക. ലൈബ്രറി ശൂന്യമാണെങ്കിൽ, നിങ്ങളുടെ ആദ്യ വേൾഡ് ബുക്ക് സൃഷ്ടിക്കുകയോ ഇമ്പോർട്ട് ചെയ്യുകയോ ചെയ്യുക."
+  },
+  "worldBooks_basics_actionsTitle": {
+    "message": "സൃഷ്ടിക്കുക, ഇമ്പോർട്ട് ചെയ്യുക"
+  },
+  "worldBooks_basics_actionsContent": {
+    "message": "നിങ്ങളുടെ നോളജ് ബേസിന് തുടക്കമിടാൻ ഒരു പുതിയ വേൾഡ് ബുക്ക് സൃഷ്ടിക്കുകയോ നിലവിലുള്ള ഒരു JSON ബണ്ടിൽ ഇമ്പോർട്ട് ചെയ്യുകയോ ചെയ്യുക."
+  },
+  "mcpHub_basics_label": {
+    "message": "MCP ഹബ് അടിസ്ഥാനങ്ങൾ"
+  },
+  "mcpHub_basics_description": {
+    "message": "ടൂളുകൾ ബ്രൗസ് ചെയ്യാനും സെർവറുകൾ കണക്റ്റ് ചെയ്യാനും അനുമതികൾ കൈകാര്യം ചെയ്യാനും പഠിക്കുക."
+  },
+  "mcpHub_basics_welcomeTitle": {
+    "message": "MCP ഹബ്ബിലേക്ക് സ്വാഗതം"
+  },
+  "mcpHub_basics_welcomeContent": {
+    "message": "MCP ഹബ് ബാഹ്യ AI ടൂളുകൾ കൈകാര്യം ചെയ്യുന്നു. ലഭ്യമായ ടൂളുകൾ കാണാനും പുതിയ സെർവറുകൾ കണക്റ്റ് ചെയ്യാനും ഇവിടെ ആരംഭിക്കുക."
+  },
+  "mcpHub_basics_catalogTitle": {
+    "message": "ടൂൾ കാറ്റലോഗ്"
+  },
+  "mcpHub_basics_catalogContent": {
+    "message": "രജിസ്റ്റർ ചെയ്ത എല്ലാ ടൂളുകളും ഇവിടെ ബ്രൗസ് ചെയ്യുക. ഓരോ ടൂളും അതിന്റെ കഴിവുകളും അപകടസാധ്യതാ നിലയും കാണിക്കുന്നു."
+  },
+  "mcpHub_basics_credentialsTitle": {
+    "message": "സെർവറുകളും ക്രെഡൻഷ്യലുകളും"
+  },
+  "mcpHub_basics_credentialsContent": {
+    "message": "ബാഹ്യ MCP സെർവറുകൾ ഇവിടെ കണക്റ്റ് ചെയ്യുക. ഓരോ സെർവറും നിങ്ങളുടെ AI അസിസ്റ്റന്റിന് അധിക ടൂളുകൾ നൽകുന്നു."
+  },
+  "mcpHub_basics_profilesTitle": {
+    "message": "ആക്സസ് വർക്ക്ഫ്ലോ"
+  },
+  "mcpHub_basics_profilesContent": {
+    "message": "പ്രൊഫൈലുകൾ സൃഷ്ടിക്കാനും ഓരോ ഉപയോക്താവിനും പേഴ്സോണയ്ക്കും ഏതൊക്കെ ടൂളുകൾ ലഭ്യമാകണമെന്ന് നിശ്ചയിക്കാനും “ആക്സസ്” ഉപയോഗിക്കുക."
+  },
+  "mcpHub_basics_auditTitle": {
+    "message": "ഭരണ ഓഡിറ്റ്"
+  },
+  "mcpHub_basics_auditContent": {
+    "message": "നിങ്ങളുടെ എല്ലാ MCP ഹബ് ക്രമീകരണങ്ങളിലുമുള്ള നയ കണ്ടെത്തലുകളും കോൺഫിഗറേഷൻ പ്രശ്നങ്ങളും അവലോകനം ചെയ്യുക."
+  },
+  "quiz_basics_label": {
+    "message": "ക്വിസ് അടിസ്ഥാനങ്ങൾ"
+  },
+  "quiz_basics_description": {
+    "message": "നിങ്ങളുടെ മീഡിയ ഉള്ളടക്കത്തിൽ നിന്ന് ക്വിസുകൾ ജനറേറ്റ് ചെയ്യാനും അവയിൽ പങ്കെടുക്കാനും അവലോകനം ചെയ്യാനും പഠിക്കുക."
+  },
+  "quiz_basics_tabsTitle": {
+    "message": "ക്വിസ് പ്ലേഗ്രൗണ്ട്"
+  },
+  "quiz_basics_tabsContent": {
+    "message": "ക്വിസ് പ്ലേഗ്രൗണ്ടിൽ അഞ്ച് ടാബുകളുണ്ട്. മീഡിയയിൽ നിന്ന് ക്വിസുകൾ ജനറേറ്റ് ചെയ്യുക, അവ നേരിട്ട് സൃഷ്ടിക്കുക, ക്വിസുകളിൽ പങ്കെടുക്കുക, ലൈബ്രറി കൈകാര്യം ചെയ്യുക, ഫലങ്ങൾ അവലോകനം ചെയ്യുക."
+  },
+  "quiz_basics_generateTitle": {
+    "message": "മീഡിയയിൽ നിന്ന് ജനറേറ്റ് ചെയ്യുക"
+  },
+  "quiz_basics_generateContent": {
+    "message": "ഇവിടെ ആരംഭിക്കുക. നിങ്ങളുടെ മീഡിയ ലൈബ്രറിയിൽ നിന്ന് ഒരു വീഡിയോ, ലേഖനം, അല്ലെങ്കിൽ ഡോക്യുമെന്റ് തിരഞ്ഞെടുക്കുക; AI നിങ്ങൾക്കായി ക്വിസ് ചോദ്യങ്ങൾ സൃഷ്ടിക്കും."
+  },
+  "quiz_basics_createTitle": {
+    "message": "നേരിട്ട് സൃഷ്ടിക്കുക"
+  },
+  "quiz_basics_createContent": {
+    "message": "സ്വന്തമായി എഴുതാനാണോ ഇഷ്ടം? ബഹുവികല്പ, ശരി/തെറ്റ്, വിട്ടഭാഗം പൂരിപ്പിക്കൽ, ചേരുംപടി ചേർക്കൽ എന്നീ ചോദ്യങ്ങളുള്ള ക്വിസുകൾ സൃഷ്ടിക്കുക."
+  },
+  "quiz_basics_takeTitle": {
+    "message": "ക്വിസിൽ പങ്കെടുക്കുക"
+  },
+  "quiz_basics_takeContent": {
+    "message": "ക്വിസുകൾ തയ്യാറായാൽ, അവയിൽ പങ്കെടുക്കാൻ ഇവിടെ വരിക. നിങ്ങളുടെ ഉത്തരങ്ങൾ സ്വയമേവ സംരക്ഷിക്കുകയും സ്കോർ ചെയ്യുകയും ചെയ്യും."
+  },
+  "quiz_basics_resultsTitle": {
+    "message": "ഫലങ്ങൾ അവലോകനം ചെയ്യുക"
+  },
+  "quiz_basics_resultsContent": {
+    "message": "നിങ്ങളുടെ സ്കോറുകൾ കാണുക, തെറ്റായ ഉത്തരങ്ങൾ അവലോകനം ചെയ്യുക, കാലക്രമേണയുള്ള പുരോഗതി ട്രാക്ക് ചെയ്യുക."
+  },
+  "watchlists_basics_label": {
+    "message": "നിരീക്ഷണപ്പട്ടിക അടിസ്ഥാനങ്ങൾ"
+  },
+  "watchlists_basics_description": {
+    "message": "ഫീഡുകൾ ചേർക്കാനും മോണിറ്ററുകൾ സൃഷ്ടിക്കാനും ശേഖരിച്ച അപ്‌ഡേറ്റുകൾ അവലോകനം ചെയ്യാനും പഠിക്കുക"
+  },
+  "watchlists_basics_setupTitle": {
+    "message": "നിങ്ങളുടെ നിരീക്ഷണപ്പട്ടിക"
+  },
+  "watchlists_basics_setupContent": {
+    "message": "ഇവിടെ ഒരു നിരീക്ഷണപ്പട്ടിക തിരഞ്ഞെടുക്കുക. “നിരീക്ഷണപ്പട്ടിക സൃഷ്ടിക്കുക” ഉറവിടങ്ങൾ, ഷെഡ്യൂൾ, ഫോർമാറ്റ്, ഡെലിവറി എന്നിവയിലൂടെ നിങ്ങളെ നയിക്കും."
+  },
+  "watchlists_basics_feedsTitle": {
+    "message": "ഫീഡുകൾ ചേർക്കുക"
+  },
+  "watchlists_basics_feedsContent": {
+    "message": "നിങ്ങളുടെ മോണിറ്ററുകൾ പുതിയ ഉള്ളടക്കത്തിനായി പരിശോധിക്കുന്ന RSS ഫീഡുകളോ വെബ്സൈറ്റുകളോ പോലുള്ള ഉറവിടങ്ങളാണ് ഫീഡുകൾ."
+  },
+  "watchlists_basics_monitorsTitle": {
+    "message": "മോണിറ്ററുകൾ സൃഷ്ടിക്കുക"
+  },
+  "watchlists_basics_monitorsContent": {
+    "message": "നിങ്ങളുടെ ഫീഡുകളിൽ നിന്ന് ഉള്ളടക്കം ലഭ്യമാക്കാനും പ്രോസസ്സ് ചെയ്യാനും മോണിറ്ററുകൾ ഒരു ഷെഡ്യൂൾ അനുസരിച്ച് പ്രവർത്തിക്കുന്നു. അവ ഫീഡുകൾക്കരികിൽ കാണാം; ദിവസേനയോ മണിക്കൂർ തോറുമോ പോലുള്ള ഒരു പ്രീസെറ്റ് ഷെഡ്യൂൾ തിരഞ്ഞെടുക്കുക."
+  },
+  "watchlists_basics_articlesTitle": {
+    "message": "അപ്‌ഡേറ്റുകൾ അവലോകനം ചെയ്യുക"
+  },
+  "watchlists_basics_articlesContent": {
+    "message": "നിങ്ങളുടെ മോണിറ്ററുകൾ ശേഖരിച്ചവയാണ് അപ്‌ഡേറ്റുകൾ. അവ വായിക്കാനും തരംതിരിക്കാനും “അപ്‌ഡേറ്റുകൾ” തുറക്കുക."
+  },
+  "monitoring_basics_label": {
+    "message": "നിരീക്ഷണ അടിസ്ഥാനങ്ങൾ"
+  },
+  "monitoring_basics_description": {
+    "message": "സെർവറിന്റെ ആരോഗ്യം നിരീക്ഷിക്കാനും അലർട്ട് നിയമങ്ങൾ സജ്ജീകരിക്കാനും പഠിക്കുക"
+  },
+  "monitoring_basics_overviewTitle": {
+    "message": "സിസ്റ്റം അവലോകനം"
+  },
+  "monitoring_basics_overviewContent": {
+    "message": "ഈ വിഭാഗം നിങ്ങളുടെ സെർവറിന്റെ നിലവിലെ ആരോഗ്യ മെട്രിക്കുകളും സുരക്ഷാ നിലയും കാണിക്കുന്നു. ഇത് കാലികമായി നിലനിർത്താൻ പുതുക്കൽ ബട്ടൺ ഉപയോഗിക്കുകയോ സ്വയമേവയുള്ള പുതുക്കൽ പ്രവർത്തനക്ഷമമാക്കുകയോ ചെയ്യുക."
+  },
+  "monitoring_basics_createRuleTitle": {
+    "message": "അലർട്ട് നിയമങ്ങൾ സൃഷ്ടിക്കുക"
+  },
+  "monitoring_basics_createRuleContent": {
+    "message": "മെട്രിക്കുകൾ പരിധി കടക്കുമ്പോൾ അറിയിപ്പ് ലഭിക്കാൻ നിയമങ്ങൾ സജ്ജീകരിക്കുക. ഒരു മെട്രിക് നാമം തിരഞ്ഞെടുത്ത്, പരിധിയും ദൈർഘ്യവും സജ്ജീകരിച്ച ശേഷം ഒരു തീവ്രതാ നില തിരഞ്ഞെടുക്കുക."
+  },
+  "monitoring_basics_historyTitle": {
+    "message": "അലർട്ട് ചരിത്രം"
+  },
+  "monitoring_basics_historyContent": {
+    "message": "അലർട്ടുകൾ ട്രിഗർ ചെയ്യുമ്പോൾ അവ ഇവിടെ ദൃശ്യമാകും. നിങ്ങൾക്ക് അലർട്ടുകൾ സ്വയം ഏറ്റെടുക്കാനോ സ്നൂസ് ചെയ്യാനോ ഗുരുതരം എന്നതിലേക്ക് ഉയർത്താനോ കഴിയും."
+  },
+  "settings_basics_label": {
+    "message": "ക്രമീകരണ അടിസ്ഥാനങ്ങൾ"
+  },
+  "settings_basics_description": {
+    "message": "നിങ്ങൾക്ക് ആവശ്യമുള്ള ക്രമീകരണങ്ങൾ കണ്ടെത്തുകയും ഓരോ വിഭാഗവും എന്ത് നിയന്ത്രിക്കുന്നു എന്ന് കാണുകയും ചെയ്യുക."
+  },
+  "settings_basics_overviewTitle": {
+    "message": "വിഭാഗം തിരിച്ചുള്ള ക്രമീകരണങ്ങൾ"
+  },
+  "settings_basics_overviewContent": {
+    "message": "നിങ്ങളുടെ മാറ്റങ്ങൾ ഏത് ക്രമീകരണങ്ങളെ ബാധിക്കുമെന്ന് അറിയാൻ വിഭാഗങ്ങൾ മാറിയ ശേഷം തലക്കെട്ട് പരിശോധിക്കുക."
+  },
+  "settings_basics_navigationTitle": {
+    "message": "ഒരു ക്രമീകരണം കണ്ടെത്തുക"
+  },
+  "settings_basics_navigationContent": {
+    "message": "ഡെസ്ക്ടോപ്പിൽ ഒരു വിഭാഗം തിരയുക, അല്ലെങ്കിൽ മൊബൈലിൽ ക്രമീകരണ മെനുവിൽ നിന്ന് ഒരു വിഭാഗം തിരഞ്ഞെടുക്കുക."
+  },
+  "collections_basics_label": {
+    "message": "ശേഖര അടിസ്ഥാനങ്ങൾ"
+  },
+  "collections_basics_description": {
+    "message": "സംരക്ഷിച്ച ലേഖനങ്ങൾ, ഹൈലൈറ്റുകൾ, വായനാ ഡൈജസ്റ്റുകൾ എന്നിവ ക്രമീകരിക്കുക."
+  },
+  "collections_basics_overviewTitle": {
+    "message": "നിങ്ങൾ സംരക്ഷിച്ച വായന"
+  },
+  "collections_basics_overviewContent": {
+    "message": "ശേഖരങ്ങൾ നിങ്ങളുടെ വായനപ്പട്ടിക, ഹൈലൈറ്റുകൾ, ടെംപ്ലേറ്റുകൾ, ഡൈജസ്റ്റ് ഷെഡ്യൂളുകൾ എന്നിവ ഒരുമിച്ച് സൂക്ഷിക്കുന്നു."
+  },
+  "collections_basics_tabsTitle": {
+    "message": "ഒരു ടൂൾ തിരഞ്ഞെടുക്കുക"
+  },
+  "collections_basics_tabsContent": {
+    "message": "ലേഖനങ്ങൾ കൈകാര്യം ചെയ്യാൻ വായനപ്പട്ടിക, ഭാഗങ്ങൾ വീണ്ടും കാണാൻ ഹൈലൈറ്റുകൾ, വായനപ്പട്ടിക നീക്കാൻ ഇറക്കുമതി/കയറ്റുമതി എന്നിവ ഉപയോഗിക്കുക."
+  }
+}

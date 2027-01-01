@@ -16,6 +16,8 @@ export function DictionaryStatsModal({
   onClose
 }: DictionaryStatsModalProps) {
   const { t } = useTranslation(["option", "common"])
+  const activityHeading = React.useRef<HTMLHeadingElement>(null)
+  const retryButton = React.useRef<HTMLButtonElement>(null)
   const [activityPages, setActivityPages] = React.useState<Record<number, any[]>>({})
   const [activityPage, setActivityPage] = React.useState(1)
   const [activityTotal, setActivityTotal] = React.useState(0)
@@ -30,17 +32,18 @@ export function DictionaryStatsModal({
         ? Math.floor(totalRaw)
         : initialEvents.length
 
-    setActivityPages({ 1: initialEvents })
+    setActivityPages(stats?.recent_activity_failed ? {} : { 1: initialEvents })
     setActivityPage(1)
     setActivityTotal(Math.max(initialEvents.length, totalFromPayload))
     setActivityLoading(false)
     setActivityError(null)
-  }, [open, stats?.dictionary_id, stats?.recent_activity, stats?.recent_activity_total])
+  }, [open, stats?.dictionary_id, stats?.recent_activity, stats?.recent_activity_total, stats?.recent_activity_failed])
 
   const activityPageSize = 10
   const totalActivityPages = Math.max(1, Math.ceil(activityTotal / activityPageSize))
   const currentActivityPageEvents = activityPages[activityPage] || []
 
+  const firstPageFailed = stats?.recent_activity_failed && !activityPages[1]
   const loadActivityPage = React.useCallback(
     async (page: number) => {
       if (!open) return
@@ -78,7 +81,7 @@ export function DictionaryStatsModal({
         setActivityLoading(false)
       }
     },
-    [activityPages, open, stats?.dictionary_id]
+    [activityPages, open, stats?.dictionary_id, t]
   )
 
   const goToActivityPage = React.useCallback(
@@ -247,9 +250,9 @@ export function DictionaryStatsModal({
             </div>
           )}
           <div className="space-y-2">
-            <div className="text-xs font-medium text-text">
+            <h3 className="text-xs font-medium text-text" tabIndex={-1} ref={activityHeading}>
               {t("option:dictionaries.stats.recentActivity", "Recent activity")}
-            </div>
+            </h3>
             {currentActivityPageEvents.length > 0 ? (
               <div className="space-y-2 rounded border border-border bg-surface2/40 p-2">
                 {currentActivityPageEvents.map((event: any, index: number) => (
@@ -327,21 +330,39 @@ export function DictionaryStatsModal({
                   </div>
                 )}
               </div>
-            ) : (
+            ) : activityPages[activityPage] ? (
               <div className="text-xs text-text-muted">
                 {t(
                   "option:dictionaries.stats.noRecentActivity",
                   "No transformation activity recorded yet."
                 )}
               </div>
-            )}
+            ) : null}
             {activityLoading && (
-              <div className="text-xs text-text-muted">
+              <div role="status" className="text-xs text-text-muted">
                 {t("option:dictionaries.stats.loadingActivity", "Loading activity…")}
               </div>
             )}
-            {activityError && (
-              <div className="text-xs text-danger">{activityError}</div>
+            {(activityError || (firstPageFailed && !activityLoading)) && (
+              <div role="alert" className="text-xs text-danger">
+                {activityError || t("option:dictionaries.stats.initialActivityFailed", "Could not load activity.")}
+              </div>
+            )}
+            {firstPageFailed && (
+              <Button
+                ref={retryButton}
+                size="small"
+                aria-disabled={activityLoading}
+                onClick={async () => {
+                  if (activityLoading) return
+                  const button = retryButton.current
+                  if (await loadActivityPage(1) && document.activeElement === button) {
+                    activityHeading.current?.focus()
+                  }
+                }}
+              >
+                {t("common:retry", "Retry")}
+              </Button>
             )}
           </div>
           <div className="space-y-2">

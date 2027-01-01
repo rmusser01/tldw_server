@@ -5,21 +5,29 @@ import hashlib
 import json
 import sqlite3
 import threading
-from collections.abc import Mapping, Sequence
-from contextlib import nullcontext
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from tldw_Server_API.app.core.Chat.history_selection import (
+    REPLY_ACTION_REFUSED_QUESTION,
     HistoryBranchChangedError,
     HistoryEditTargetChangedError,
     HistoryFencesV1,
     HistorySelectionError,
     HistorySelectionSnapshotV1,
     history_branch_leaves,
+    reply_action_refusal,
     resolve_legacy_projection,
     resolve_parent_path,
     snapshot_to_wire,
+)
+from tldw_Server_API.app.core.Chat.history_selection_schemas import (
+    HistoryAdmissionReferenceV1,
+    HistoryAdmissionV1,
+    HistoryResultV1,
+    HistorySelectionV1,
 )
 from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseError as BackendDatabaseError,
@@ -31,12 +39,19 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     ConflictError,
     FTSQueryTranslator,
     InputError,
+    MalformedMessageExtraError,
+    OwnerScope,
     logger,
 )
 from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
+from tldw_Server_API.app.core.Utils.chat_sender import USER_SENDER_ALIASES
+from tldw_Server_API.app.core.Utils.generation_metadata import (
+    GENERATION_METADATA_KEYS,
+    validate_generation_metadata,
+)
 
 if TYPE_CHECKING:
-    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+    from tldw_Server_API.app.core.DB_Management.chacha.context import ChaChaContext
 
 
 MAX_CHAT_ATTACHMENT_READ_BYTES = 32 * 1024 * 1024
@@ -44,8 +59,8 @@ MAX_CHAT_ATTACHMENT_READ_BYTES = 32 * 1024 * 1024
 class MessageStore:
     """Focused persistence seam for message CRUD operations."""
 
-    def __init__(self, db: CharactersRAGDB) -> None:
-        self._db = db
+    def __init__(self, ctx: ChaChaContext) -> None:
+        self._ctx = ctx
         self._last_message_order_timestamp: str | None = None
         self._message_order_lock = threading.Lock()
 
@@ -70,6 +85,8 @@ class MessageStore:
         self, conn: Any, conversation_id: str, owner_client_id: str | None = None, *, include_deleted: bool = False
     ) -> None:
         """Serialize the conversation before locking message rows or metadata."""
+        if owner_client_id is None and self._ctx.backend_type == BackendType.POSTGRESQL:
+            owner_client_id = str(self._ctx.client_id)
         query = "SELECT id FROM conversations WHERE id = ?"
         if not include_deleted:
             query += " AND deleted = FALSE"
@@ -77,7 +94,7 @@ class MessageStore:
         if owner_client_id is not None:
             query += " AND client_id = ?"
             params += (owner_client_id,)
-        if self._db.backend_type == BackendType.POSTGRESQL:
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
             query += " FOR UPDATE"
         if conn.execute(query, params).fetchone() is None:
             raise NotFoundError("Conversation not found.")
@@ -122,7 +139,7 @@ class MessageStore:
         Window gating enforces a 32 MiB selected image budget before bytes cross the
         database boundary. No display loader, per-message query or row cap is used.
         """
-        postgres = self._db.backend_type == BackendType.POSTGRESQL
+        postgres = self._ctx.backend_type == BackendType.POSTGRESQL
         image_data_sql = "CASE WHEN mi.message_id IS NOT NULL THEN mi.image_data ELSE m.image_data END"
         if postgres:
             requested_sql = "SELECT jsonb_array_elements_text(CAST(? AS JSONB)) AS id"
@@ -419,7 +436,7 @@ class MessageStore:
         An explicit projection ID selects the view's immutable accepted legacy base.
         """
         namespace = self._history_owner_key(owner_client_id, owner_key)
-        transaction = nullcontext(conn) if conn is not None else self._db.transaction()
+        transaction = nullcontext(conn) if conn is not None else self._ctx.transaction()
         with transaction as active:
             if lock_for_update:
                 self._lock_history_owner(active, conversation_id, owner_client_id)
@@ -460,7 +477,7 @@ class MessageStore:
             raise HistorySelectionError("owner_conversation_mismatch")
         conversation_id = view["conversation_id"]
         projection_id = view["interpretation"].get("projection_id")
-        transaction = nullcontext(conn) if conn is not None else self._db.transaction()
+        transaction = nullcontext(conn) if conn is not None else self._ctx.transaction()
         with transaction as active:
             self._lock_history_owner(active, conversation_id, owner_client_id)
             snapshot, _ = self._read_history_snapshot(
@@ -470,7 +487,7 @@ class MessageStore:
                 projection_id=projection_id,
                 conn=active,
             )
-            state = self._db.conversation_resume_store.get_roleplay_resume_state(
+            state = self._ctx.db.conversation_resume_store.get_roleplay_resume_state(
                 conversation_id,
                 conn=active,
                 owner_client_id=owner_client_id,
@@ -533,7 +550,7 @@ class MessageStore:
         ):
             raise HistorySelectionError("selected_content_mismatch")
         projection_id = snapshot.interpretation_status.get("projection_id")
-        transaction = nullcontext(conn) if conn is not None else self._db.transaction()
+        transaction = nullcontext(conn) if conn is not None else self._ctx.transaction()
         with transaction as active:
             fresh, content = self._read_history_snapshot(
                 conversation_id,
@@ -609,7 +626,7 @@ class MessageStore:
         ):
             raise HistorySelectionError("invalid_projection")
         cid = body["conversation_id"]
-        transaction = nullcontext(conn) if conn is not None else self._db.transaction()
+        transaction = nullcontext(conn) if conn is not None else self._ctx.transaction()
         with transaction as active:
             self._lock_history_owner(active, cid, owner_client_id)
             existing = active.execute(
@@ -642,7 +659,7 @@ class MessageStore:
             except (HistorySelectionError, KeyError, TypeError) as exc:
                 raise HistorySelectionError("invalid_projection") from exc
             digest = self._history_digest(body)
-            created_at = self._db._get_current_utc_timestamp_iso()
+            created_at = self._ctx.utc_now_iso()
             active.execute(
                 "INSERT INTO conversation_history_projections (projection_id, conversation_id, client_id, owner_key, "
                 "interpretation_version, source_digest, history_fence, source_members_json, ordered_path_ids_json, "
@@ -814,6 +831,7 @@ class MessageStore:
         conn: Any | None = None,
         history_branch: bool | None = None,
         history_edit: Mapping[str, Any] | None = None,
+        document_media_uuid: str | None = None,
     ) -> dict[str, Any]:
         """Atomically validate selected history and append one accepted current input.
 
@@ -835,8 +853,12 @@ class MessageStore:
             raise HistorySelectionError("owner_conversation_mismatch")
         target = self._prepare_history_edit(body, [data], history_branch, history_edit)
         intent = self._history_intent_digest({"message": data, "history_edit": target} if target else data)
-        with nullcontext(conn) if conn is not None else self._db.transaction() as active:
+        with nullcontext(conn) if conn is not None else self._ctx.transaction() as active:
             self._lock_history_owner(active, conversation_id, owner_client_id)
+            if document_media_uuid and not self._ctx.db.conversation_store.get_document_chat_link(
+                conversation_id, owner_id=owner_client_id, media_uuid=document_media_uuid, conn=active,
+            ):
+                raise NotFoundError("Document chat unavailable")
             existing = active.execute("SELECT history_admission_json FROM messages WHERE id = ?", (data["id"],)).fetchone()
             if existing is not None:
                 authority = json.loads(existing["history_admission_json"] or "null")
@@ -844,6 +866,7 @@ class MessageStore:
                     not isinstance(authority, dict)
                     or authority.get("intent_digest") != intent
                     or authority.get("selection") != body
+                    or authority.get("document_media_uuid") != document_media_uuid
                 ):
                     raise HistorySelectionError("message_id_conflict")
                 self._validate_history_parent(
@@ -868,6 +891,8 @@ class MessageStore:
             self._require_history_tip(fresh, parent, history_branch)
             data.update(conversation_id=conversation_id, parent_message_id=parent, client_id=owner_client_id)
             mid = self.add_message(data, conn=active)
+            if mid is None:
+                raise HistorySelectionError("message_not_found")
             if data.get("tool_calls") is not None or data.get("extra_metadata") is not None:
                 self._add_message_metadata_with_conn(mid, data.get("tool_calls"), data.get("extra_metadata"), active)
             scope = dict(
@@ -894,6 +919,7 @@ class MessageStore:
                 "intent_digest": intent,
                 "storage_context_digest": fresh.storage_context_digest,
                 "scope": scope,
+                **({"document_media_uuid": document_media_uuid} if document_media_uuid else {}),
             }
             self._write_history_authority(active, mid, authority)
             authority["input_state_digest"] = self._history_message_state(
@@ -930,7 +956,7 @@ class MessageStore:
         ):
             raise HistorySelectionError("owner_conversation_mismatch")
         target = self._prepare_history_edit(body, messages, history_branch, history_edit)
-        with nullcontext(conn) if conn is not None else self._db.transaction() as active:
+        with nullcontext(conn) if conn is not None else self._ctx.transaction() as active:
             self._lock_history_owner(active, conversation_id, owner_client_id)
             consumed = active.execute(
                 "SELECT history_admission_json FROM messages "
@@ -960,18 +986,20 @@ class MessageStore:
             )
             parent = body["messages"][-1]["id"] if body["messages"] else None
             self._require_history_tip(fresh, parent, history_branch)
-            chain = []
+            chain: list[dict[str, str]] = []
             for message in messages:
                 data = dict(message)
                 if "parent_message_id" in data and data["parent_message_id"] != parent:
                     raise HistorySelectionError("parent_mismatch")
                 data.update(
-                    id=self._db._generate_uuid(),
+                    id=self._ctx.new_uuid(),
                     conversation_id=conversation_id,
                     parent_message_id=parent,
                     client_id=owner_client_id,
                 )
                 mid = self.add_message(data, conn=active)
+                if mid is None:
+                    raise HistorySelectionError("message_not_found")
                 if data.get("tool_calls") is not None or data.get("extra_metadata") is not None:
                     self._add_message_metadata_with_conn(mid, data.get("tool_calls"), data.get("extra_metadata"), active)
                 self._write_history_authority(
@@ -1022,7 +1050,13 @@ class MessageStore:
         owner_key: str,
         conn: Any | None = None,
     ) -> dict[str, Any]:
-        """Reuse a protected user behind the selected reply without rewriting its authority."""
+        """Reuse a protected user behind the selected reply without rewriting its authority.
+
+        Every ``unsupported_history_regeneration`` here is about the saved
+        question (no admission, or the reply does not answer it directly), so it
+        carries ``reason: "question"``: Continue reuses the same admission and
+        is refused for the same reasons.
+        """
         from pydantic import ValidationError
 
         from tldw_Server_API.app.core.Chat.history_selection_schemas import HistoryAdmissionV1
@@ -1035,8 +1069,8 @@ class MessageStore:
         ):
             raise HistorySelectionError("owner_conversation_mismatch")
         if body.get("interpretation", {}).get("kind") != "parent_graph_v1":
-            raise HistorySelectionError("unsupported_history_regeneration")
-        with nullcontext(conn) if conn is not None else self._db.transaction() as active:
+            raise reply_action_refusal("unsupported_history_regeneration", REPLY_ACTION_REFUSED_QUESTION)
+        with nullcontext(conn) if conn is not None else self._ctx.transaction() as active:
             self._lock_history_owner(active, conversation_id, owner_client_id)
             fresh, _ = self.validate_history_selection(
                 conversation_id, body, owner_client_id=owner_client_id, owner_key=owner_key, conn=active
@@ -1047,7 +1081,7 @@ class MessageStore:
             nodes = {node["id"]: node for node in fresh.nodes}
             target, user = nodes[reply_id], nodes[path[-2]["id"]]
             if target["role"] != "assistant" or user["role"] != "user" or target["parent_id"] != user["id"]:
-                raise HistorySelectionError("unsupported_history_regeneration")
+                raise reply_action_refusal("unsupported_history_regeneration", REPLY_ACTION_REFUSED_QUESTION)
             row = active.execute(
                 "SELECT history_admission_json FROM messages WHERE id = ? AND conversation_id = ? AND deleted = FALSE",
                 (user["id"], conversation_id),
@@ -1059,7 +1093,7 @@ class MessageStore:
             except (TypeError, ValueError) as exc:
                 raise HistorySelectionError("invalid_admission") from exc
             if not isinstance(authority, dict) or not isinstance(authority.get("admission"), dict):
-                raise HistorySelectionError("unsupported_history_regeneration")
+                raise reply_action_refusal("unsupported_history_regeneration", REPLY_ACTION_REFUSED_QUESTION)
             try:
                 admission = HistoryAdmissionV1.model_validate(authority["admission"]).model_dump(mode="json")
             except ValidationError as exc:
@@ -1156,13 +1190,11 @@ class MessageStore:
         conn: Any | None = None,
     ) -> dict[str, Any]:
         """Bind an unchanged accepted input to this full capture under its owner fence."""
-        from tldw_Server_API.app.core.Chat.history_selection_schemas import HistoryAdmissionReferenceV1
-
         binding = HistoryAdmissionReferenceV1.model_validate(reference).model_dump(mode="json")
         namespace = self._history_owner_key(owner_client_id, owner_key)
         if snapshot.owner_key != namespace or snapshot.conversation_id != conversation_id:
             raise HistorySelectionError("owner_conversation_mismatch")
-        transaction = nullcontext(conn) if conn is not None else self._db.transaction()
+        transaction = nullcontext(conn) if conn is not None else self._ctx.transaction()
         with transaction as active:
             self._lock_history_owner(active, conversation_id, owner_client_id)
             self._validate_history_parent(
@@ -1192,6 +1224,7 @@ class MessageStore:
         owner_client_id: str,
         owner_key: str,
         conn: Any | None = None,
+        document_media_uuid: str | None = None,
     ) -> str:
         """Settle an assistant/tool result against its immutable accepted input."""
         from tldw_Server_API.app.core.Chat.history_selection_schemas import HistoryAdmissionReferenceV1
@@ -1205,11 +1238,17 @@ class MessageStore:
         if "parent_message_id" in data and data["parent_message_id"] != binding["input_message_id"]:
             raise HistorySelectionError("parent_mismatch")
         intent = self._history_intent_digest(data)
-        with nullcontext(conn) if conn is not None else self._db.transaction() as active:
+        with nullcontext(conn) if conn is not None else self._ctx.transaction() as active:
             self._lock_history_owner(active, conversation_id, owner_client_id)
+            if document_media_uuid and not self._ctx.db.conversation_store.get_document_chat_link(
+                conversation_id, owner_id=owner_client_id, media_uuid=document_media_uuid, conn=active,
+            ):
+                raise NotFoundError("Document chat unavailable")
             authority = self._validate_history_parent(
                 conversation_id, binding, owner_client_id=owner_client_id, owner_key=owner_key, conn=active
             )
+            if authority.get("document_media_uuid") != document_media_uuid:
+                raise NotFoundError("Document chat unavailable")
             existing = active.execute(
                 "SELECT history_admission_json, deleted, version FROM messages WHERE id = ?", (data["id"],)
             ).fetchone()
@@ -1233,6 +1272,8 @@ class MessageStore:
                 conversation_id=conversation_id, parent_message_id=binding["input_message_id"], client_id=owner_client_id
             )
             mid = self.add_message(data, conn=active)
+            if mid is None:
+                raise HistorySelectionError("message_not_found")
             if data.get("tool_calls") is not None or data.get("extra_metadata") is not None:
                 self._add_message_metadata_with_conn(mid, data.get("tool_calls"), data.get("extra_metadata"), active)
             result_authority = {
@@ -1285,7 +1326,7 @@ class MessageStore:
         if "parent_message_id" in data and data["parent_message_id"] != question_id:
             raise HistorySelectionError("parent_mismatch")
         intent = self._history_intent_digest(data)
-        with nullcontext(conn) if conn is not None else self._db.transaction() as active:
+        with nullcontext(conn) if conn is not None else self._ctx.transaction() as active:
             self._lock_history_owner(active, conversation_id, owner_client_id)
             scope = dict(active.execute(
                 "SELECT scope_type, workspace_id FROM conversations WHERE id = ?", (conversation_id,)
@@ -1331,6 +1372,8 @@ class MessageStore:
             data.update(conversation_id=conversation_id, parent_message_id=question_id,
                         client_id=owner_client_id)
             mid = self.add_message(data, conn=active)
+            if mid is None:
+                raise HistorySelectionError("message_not_found")
             if data.get("tool_calls") is not None or data.get("extra_metadata") is not None:
                 self._add_message_metadata_with_conn(mid, data.get("tool_calls"), data.get("extra_metadata"), active)
             authority = {
@@ -1348,7 +1391,7 @@ class MessageStore:
     def _next_message_order_timestamp(self) -> str:
         """Return a millisecond ISO timestamp that is monotonic for message inserts."""
         with self._message_order_lock:
-            now = self._db._get_current_utc_timestamp_iso()
+            now = self._ctx.utc_now_iso()
             last = self._last_message_order_timestamp
             if last is not None and now <= last:
                 try:
@@ -1358,6 +1401,165 @@ class MessageStore:
                     logger.warning("Could not parse last message timestamp {}; using current timestamp.", last)
             self._last_message_order_timestamp = now
             return now
+
+    def _verified_history_input(
+        self, conversation_id: str, message_id: str, *, owner_client_id: str,
+        owner_key: str, conn: Any,
+    ) -> dict[str, Any]:
+        """Validate protected text-input authority without adopting public metadata."""
+        row = conn.execute(
+            "SELECT id, sender, content, version, history_admission_json FROM messages "
+            "WHERE id = ? AND conversation_id = ? AND deleted = FALSE",
+            (message_id, conversation_id),
+        ).fetchone()
+        if row is None or row["sender"] != "user" or row["version"] != 1:
+            raise HistorySelectionError("live_state_mismatch")
+        authority = json.loads(row["history_admission_json"] or "null")
+        if not isinstance(authority, dict) or type(authority.get("version")) is not int or authority["version"] != 1:
+            raise HistorySelectionError("no_protected_binding")
+        if authority.get("settled") is not True:
+            raise HistorySelectionError("live_state_mismatch")
+        admission: dict[str, Any] = HistoryAdmissionV1.model_validate(authority["admission"]).model_dump(mode="json")
+        selection = HistorySelectionV1.model_validate(authority["selection"]).model_dump(mode="json")
+        if (
+            admission["input_message_id"] != message_id
+            or admission["input_message_revision"] != "1"
+            or selection["purpose"] != "send"
+            or admission["messages"] != selection["messages"]
+            or admission["originating_selection_revision"] != selection["selection_revision"]
+            or any(admission[key] != selection[key] for key in ("owner_key", "conversation_id", "selection_digest"))
+        ):
+            raise HistorySelectionError("live_state_mismatch")
+        from uuid import UUID
+
+        UUID(message_id)
+        reference = {key: admission[key] for key in (
+            "version", "owner_key", "conversation_id", "input_message_id",
+            "input_message_revision", "selection_digest",
+        )}
+        self._validate_history_parent(conversation_id, reference, owner_client_id=owner_client_id,
+                                      owner_key=owner_key, conn=conn)
+        intent = {"id": message_id, "sender": "user", "content": row["content"]}
+        if authority.get("intent_digest") != self._history_intent_digest(intent):
+            raise HistorySelectionError("unsupported_projection")
+        return admission
+
+    def _history_recovery_projection(
+        self, row: Mapping[str, Any], *, scope: dict[str, Any], owner_client_id: str,
+        owner_key: str, conn: Any,
+    ) -> dict[str, Any]:
+        """Return a bounded receipt only after checking live protected input/result state."""
+        unverified = {"version": 1, "status": "unverified", "code": "no_protected_binding"}
+        try:
+            authority = json.loads(row.get("history_admission_json") or "null")
+            if not isinstance(authority, dict):
+                return unverified
+            if row["sender"] == "user" and "admission" in authority:
+                admission = self._verified_history_input(row["conversation_id"], row["id"],
+                    owner_client_id=owner_client_id, owner_key=owner_key, conn=conn)
+                return {"version": 1, "status": "input_verified", "scope": scope, "admission": admission}
+            binding = HistoryAdmissionReferenceV1.model_validate(authority["settlement"]).model_dump(mode="json")
+            admission = self._verified_history_input(
+                row["conversation_id"],
+                binding["input_message_id"],
+                owner_client_id=owner_client_id,
+                owner_key=owner_key,
+                conn=conn,
+            )
+            if any(binding[key] != admission[key] for key in binding):
+                raise HistorySelectionError("invalid_admission")
+            if (
+                type(authority.get("version")) is not int or authority["version"] != 1
+                or authority.get("settled") is not True or row["sender"] != "assistant"
+                or row["version"] != 1 or row["parent_message_id"] != binding["input_message_id"]
+                or row.get("image_data") is not None or row.get("image_mime_type") is not None
+                or conn.execute("SELECT 1 FROM message_images WHERE message_id = ? LIMIT 1", (row["id"],)).fetchone()
+                or self._history_message_state(row["conversation_id"], row["id"], owner_client_id=owner_client_id,
+                    owner_key=owner_key, conn=conn) != authority.get("result_state_digest")
+            ):
+                raise HistorySelectionError("live_state_mismatch")
+            metadata = conn.execute(
+                "SELECT tool_calls_json, extra_json FROM message_metadata WHERE message_id = ?", (row["id"],)
+            ).fetchone()
+            if metadata is None or json.loads(metadata["tool_calls_json"] or "null") is not None:
+                raise HistorySelectionError("unsupported_projection")
+            extra = json.loads(metadata["extra_json"] or "null")
+            required = {"sender_role", "history_result_v1"}
+            if (
+                not isinstance(extra, dict) or not required.issubset(extra)
+                or set(extra) - (required | GENERATION_METADATA_KEYS)
+                or extra["sender_role"] != "assistant"
+            ):
+                raise HistorySelectionError("unsupported_projection")
+            generation = {key: extra[key] for key in GENERATION_METADATA_KEYS if key in extra}
+            if validate_generation_metadata(generation) != generation:
+                raise HistorySelectionError("unsupported_projection")
+            payload = extra["history_result_v1"]
+            if not isinstance(payload, dict) or set(payload) != {"version", "request_context_digest", "sources"}:
+                raise HistorySelectionError("unsupported_projection")
+            result = HistoryResultV1.model_validate({**payload, "result_message_id": row["id"],
+                "result_message_revision": "1", "admission": binding}).model_dump(mode="json", exclude_none=True)
+            intent = {"id": row["id"], "sender": "assistant", "content": row["content"], "images": [],
+                "tool_calls": None, "extra_metadata": extra, "parent_message_id": binding["input_message_id"]}
+            if authority.get("intent_digest") != self._history_intent_digest(intent):
+                raise HistorySelectionError("unsupported_projection")
+            return {"version": 1, "status": "result_verified", "scope": scope, "result": result}
+        except HistorySelectionError as exc:
+            unverified["code"] = exc.code if exc.code in {
+                "no_protected_binding", "unsupported_projection",
+            } else "live_state_mismatch"
+        except (ValueError, TypeError, KeyError):
+            unverified["code"] = "unsupported_projection"
+        return unverified
+
+    def read_history_recovery_messages(
+        self, conversation_id: str, *, owner_client_id: str, owner_key: str,
+        scope: Mapping[str, Any], message_id: str | None = None, limit: int = 50, offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Read exact messages and protected projections in one coherent owner transaction.
+
+        Pagination observes rows, not result uniqueness or inference completion.
+        """
+        if not 1 <= limit <= 200 or offset < 0:
+            raise InputError("Invalid history recovery pagination.")
+        with self._ctx.transaction() as conn:
+            if self._ctx.backend_type == BackendType.POSTGRESQL:
+                conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            conversation = conn.execute(
+                "SELECT scope_type, workspace_id FROM conversations "
+                "WHERE id = ? AND client_id = ? AND deleted = FALSE", (conversation_id, owner_client_id),
+            ).fetchone()
+            if conversation is None or dict(conversation) != dict(scope):
+                raise NotFoundError("Conversation not found.")
+            if conversation["scope_type"] == "workspace":
+                workspace = self._ctx.db.workspace_store.get_workspace(
+                    conversation["workspace_id"], conn=conn
+                )
+                if not workspace or workspace.get("client_id") != owner_client_id:
+                    raise NotFoundError("Conversation not found.")
+            if message_id is not None:
+                rows = conn.execute("SELECT * FROM messages WHERE id = ? AND conversation_id = ? AND deleted = FALSE",
+                    (message_id, conversation_id)).fetchall()
+                if not rows:
+                    raise NotFoundError("Message not found.")
+                total = 1
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM messages WHERE conversation_id = ? AND deleted = FALSE "
+                    "ORDER BY timestamp, last_modified, id LIMIT ? OFFSET ?", (conversation_id, limit, offset),
+                ).fetchall()
+                total = conn.execute("SELECT COUNT(*) AS n FROM messages WHERE conversation_id = ? AND deleted = FALSE",
+                                     (conversation_id,)).fetchone()["n"]
+            output = []
+            # ponytail: at most 200 rows reuse existing live-state proofs; batch only if read latency warrants it.
+            for raw in rows:
+                row = dict(raw)
+                row["images"] = self.get_message_images(row["id"], strict=True)
+                row["tldw_history_recovery_v1"] = self._history_recovery_projection(row, scope=dict(conversation),
+                    owner_client_id=owner_client_id, owner_key=owner_key, conn=conn)
+                row.pop("history_admission_json", None)
+                output.append(row)
+            return output, total
 
     # ------------------------------------------------------------------
     # Message creation
@@ -1381,16 +1583,44 @@ class MessageStore:
             "UPDATE conversations "
             "SET history_version = history_version + 1, last_modified = ? "
             "WHERE id = ? AND deleted = FALSE",
-            (self._db._get_current_utc_timestamp_iso(), conversation_id),
+            (self._ctx.utc_now_iso(), conversation_id),
         )
         if cursor.rowcount != 1:
             raise InputError(  # noqa: TRY003
                 f"Cannot mutate message history: Conversation ID '{conversation_id}' not found or deleted."
             )
 
+    @contextmanager
+    def attachment_metadata_edit(self, message_id: str) -> Iterator[tuple[Any, dict[str, Any]]]:
+        """Keep attachment lookup, slot allocation and metadata publication on the same history fence."""
+        with ExitStack() as edit:
+            try:
+                state = edit.enter_context(self._locked_attachment_metadata(message_id))
+            except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
+                # The failed read has rolled back. Preserve metadata's existing create-on-access contract.
+                if not self._heal_message_metadata_table_if_missing(exc):
+                    raise
+                state = edit.enter_context(self._locked_attachment_metadata(message_id))
+            yield state
+
+    @contextmanager
+    def _locked_attachment_metadata(self, message_id: str) -> Iterator[tuple[Any, dict[str, Any]]]:
+        with self._ctx.transaction(preserve_existing=True) as conn:
+            conn.execute("SAVEPOINT attachment_metadata_edit")
+            try:
+                if self._lock_message_conversation(conn, message_id) is None:
+                    raise InputError("Attachment message does not exist")
+                current = self._get_message_metadata_for_merge(message_id, conn) or {}
+                yield conn, current
+            except BaseException:
+                conn.execute("ROLLBACK TO SAVEPOINT attachment_metadata_edit")
+                raise
+            finally:
+                conn.execute("RELEASE SAVEPOINT attachment_metadata_edit")
+
     def lock_message_for_edit(self, message_id: str, *, conn: Any) -> None:
         """Lock a live PostgreSQL message after its conversation fence."""
-        if self._db.backend_type != BackendType.POSTGRESQL:
+        if self._ctx.backend_type != BackendType.POSTGRESQL:
             return
         row = conn.execute(
             "SELECT id FROM messages "
@@ -1407,7 +1637,7 @@ class MessageStore:
 
     def lock_message_metadata_for_edit(self, message_id: str, *, conn: Any) -> None:
         """Ensure and lock metadata after its conversation and message."""
-        if self._db.backend_type != BackendType.POSTGRESQL:
+        if self._ctx.backend_type != BackendType.POSTGRESQL:
             return
         conn.execute(
             "INSERT INTO message_metadata(message_id, last_modified) "
@@ -1460,7 +1690,9 @@ class MessageStore:
             ConflictError: If a message with the provided 'id' (if any) already exists.
             CharactersRAGDBError: For other database errors (e.g., FK violation for conversation_id).
         """
-        images_payload_raw = msg_data.pop('images', None)
+        files = msg_data.get("original_files") or []
+        images_payload_raw = ([(item["data"], item["mime_type"]) for item in files if item["mime_type"].startswith("image/")]
+                              if files else msg_data.pop("images", None))
         normalized_images: list[tuple[bytes, str]] = []
         if images_payload_raw:
             for entry in images_payload_raw:
@@ -1505,13 +1737,13 @@ class MessageStore:
                         f"Message image attachment exceeds maximum size of {_max_img_bytes} bytes"
                     )
 
-        msg_id = msg_data.get('id') or self._db._generate_uuid()
+        msg_id = msg_data.get('id') or self._ctx.new_uuid()
 
         required_fields = ['conversation_id', 'sender']
         for field in required_fields:
             if field not in msg_data:
                 raise InputError(f"Required field '{field}' is missing for message.")  # noqa: TRY003
-        if not msg_data.get('content') and not msg_data.get('image_data') and not normalized_images:
+        if not msg_data.get('content') and not msg_data.get('image_data') and not normalized_images and not files:
             raise InputError("Message must have text content or image data.")  # noqa: TRY003
         if msg_data.get('image_data') and not msg_data.get('image_mime_type'):
             raise InputError("image_mime_type is required if image_data is provided.")  # noqa: TRY003
@@ -1521,7 +1753,7 @@ class MessageStore:
             msg_data['image_data'] = first_bytes
             msg_data['image_mime_type'] = first_mime
 
-        client_id = msg_data.get('client_id') or self._db.client_id
+        client_id = msg_data.get('client_id') or self._ctx.client_id
         if not client_id:
             raise InputError("Client ID is required for message.")  # noqa: TRY003
 
@@ -1534,7 +1766,9 @@ class MessageStore:
                                       timestamp, ranking, last_modified, client_id, version, deleted)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """
-        if self._db.backend_type == BackendType.POSTGRESQL:
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            # Backend errors are redacted; retain duplicate-ID conflicts via rowcount.
+            query += " ON CONFLICT (id) DO NOTHING"
             params = (
                 msg_id, msg_data['conversation_id'], msg_data.get('parent_message_id'),
                 msg_data['sender'], msg_data.get('content', ''),
@@ -1549,7 +1783,7 @@ class MessageStore:
                 timestamp, msg_data.get('ranking'), now, client_id, 1, 0
             )
         try:
-            transaction = nullcontext(conn) if conn is not None else self._db.transaction()
+            transaction = nullcontext(conn) if conn is not None else self._ctx.transaction()
             with transaction as transaction_conn:
                 try:
                     self._lock_history_owner(transaction_conn, msg_data["conversation_id"])
@@ -1560,9 +1794,16 @@ class MessageStore:
                 self._validate_live_message_parent(
                     transaction_conn, msg_data["conversation_id"], msg_data.get("parent_message_id")
                 )
-                transaction_conn.execute(query, params)
+                inserted = transaction_conn.execute(query, params)
+                if inserted.rowcount == 0:
+                    raise ConflictError(
+                        f"Message with ID '{msg_id}' already exists.", entity="messages", entity_id=msg_id
+                    )
                 if normalized_images:
                     self._insert_message_images(msg_id, normalized_images, conn=transaction_conn)
+                if files:
+                    from .chat_files import save_files
+                    save_files(transaction_conn, msg_id, files)
                 self._advance_history_version(transaction_conn, msg_data['conversation_id'])
             logger.info(
                 'Added message ID: {} to conversation {} (Images stored: {}).',
@@ -1598,6 +1839,126 @@ class MessageStore:
     # Image helpers
     # ------------------------------------------------------------------
 
+    def insert_or_validate_user_turn(
+        self,
+        conversation_id: str,
+        user_message_id: str,
+        content: str,
+        *,
+        owner_client_id: str,
+        conversation_context: dict[str, Any],
+        history_limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        """Commit one identified text user and return insertion-ordered anchored history.
+
+        The caller authorizes assistant context first. Recheck ownership and its
+        scope snapshot under the conversation lock before looking up the ID.
+        SQLite's immediate transaction and PostgreSQL's row lock serialize
+        competing turns; generic message insertion retains its duplicate errors.
+        No transaction or lock survives this call into provider inference.
+        history_limit counts previous messages, excluding the mandatory anchor.
+        """
+        if not content or not owner_client_id or not user_message_id:
+            raise InputError("A durable user turn requires an owner, ID, and text.")
+        with self._ctx.transaction() as conn:
+
+            def is_user_message(message_id: str, sender: str) -> bool:
+                metadata = self.get_message_metadata(message_id, conn=conn) or {}
+                extra = metadata.get("extra")
+                role: str | None = extra.get("sender_role") if isinstance(extra, dict) else None
+                if role not in {"user", "assistant", "system", "tool"}:
+                    return (sender or "").strip().lower() in USER_SENDER_ALIASES
+                return role == "user"
+
+            state = self._ctx.db.conversation_resume_store.get_roleplay_resume_state(
+                conversation_id,
+                conn=conn,
+                lock_for_update=True,
+                owner_client_id=owner_client_id,
+            )
+            conversation = state["conversation"]
+            for key in ("scope_type", "workspace_id", "character_id", "assistant_kind", "assistant_id"):
+                if conversation.get(key) != conversation_context.get(key):
+                    raise ConflictError(
+                        "Conversation scope changed.", entity="conversations", entity_id=conversation_id
+                    )
+            if conversation.get("scope_type") == "workspace":
+                workspace = self._ctx.db.workspace_store.get_workspace(
+                    conversation.get("workspace_id"), conn=conn
+                )
+                if not workspace or str(workspace.get("client_id")) != str(owner_client_id):
+                    raise NotFoundError("Conversation not found.")
+
+            cursor = conn.execute("SELECT * FROM messages WHERE id = ?", (user_message_id,))
+            row = cursor.fetchone()
+            columns = [column[0] for column in cursor.description]
+            anchor = {key: self._row_value(row, key, index) for index, key in enumerate(columns)} if row else None
+            if anchor is not None:
+                if (
+                    anchor["conversation_id"] != conversation_id
+                    or anchor["deleted"]
+                    or not is_user_message(user_message_id, anchor["sender"])
+                    or anchor["content"] != content
+                    or anchor.get("image_data")
+                    or conn.execute(
+                        "SELECT 1 FROM message_images WHERE message_id = ? LIMIT 1", (user_message_id,)
+                    ).fetchone() is not None
+                ):
+                    raise ConflictError(
+                        "User-turn identity conflicts with stored history.",
+                        entity="messages",
+                        entity_id=user_message_id,
+                    )
+            else:
+                self.add_message(
+                    {
+                        "id": user_message_id,
+                        "conversation_id": conversation_id,
+                        "sender": "user",
+                        "content": content,
+                    },
+                    conn=conn,
+                )
+
+            order_row = conn.execute(
+                "SELECT sequence FROM message_insertion_order WHERE message_id = ?", (user_message_id,)
+            ).fetchone()
+            if order_row is None:
+                raise ConflictError(
+                    "User-turn insertion order is unknown for legacy history.",
+                    entity="messages",
+                    entity_id=user_message_id,
+                )
+            anchor_sequence = self._row_value(order_row, "sequence")
+
+            later_messages = conn.execute(
+                "SELECT m.id, m.sender FROM messages m "
+                "JOIN message_insertion_order o ON o.message_id = m.id "
+                "WHERE m.conversation_id = ? AND m.deleted = FALSE AND o.sequence > ?",
+                (conversation_id, anchor_sequence),
+            ).fetchall()
+            if any(
+                is_user_message(self._row_value(row, "id"), self._row_value(row, "sender", 1)) for row in later_messages
+            ):
+                raise ConflictError("A later user turn already exists.", entity="messages", entity_id=user_message_id)
+            cursor = conn.execute(
+                "SELECT m.* FROM messages m LEFT JOIN message_insertion_order o ON o.message_id = m.id "
+                "WHERE m.conversation_id = ? AND m.deleted = FALSE "
+                "AND (o.sequence IS NULL OR o.sequence <= ?) "
+                "ORDER BY CASE WHEN o.sequence IS NULL THEN 0 ELSE 1 END DESC, "
+                "o.sequence DESC, m.timestamp DESC, m.id DESC LIMIT ?",
+                (conversation_id, anchor_sequence, max(0, history_limit) + 1),
+            )
+            columns = [column[0] for column in cursor.description]
+            history = [
+                {key: self._row_value(row, key, index) for index, key in enumerate(columns)}
+                for row in cursor.fetchall()
+            ]
+            for message in history:
+                message.pop("history_admission_json", None)
+                message["images"] = self.get_message_images(message["id"])
+            return list(reversed(history))
+
     def _insert_message_images(
         self,
         message_id: str,
@@ -1627,7 +1988,7 @@ class MessageStore:
         if conn is not None:
             conn.executemany(query, params)
         else:
-            self._db.execute_many(query, params, commit=False)
+            self._ctx.execute_many(query, params, commit=False)
 
     def append_message_image(
         self,
@@ -1660,7 +2021,7 @@ class MessageStore:
         def _append_once(transaction_conn: Any, *, use_db_executor: bool = False) -> int:
             def _execute(query: str, params: tuple[Any, ...]) -> Any:
                 if use_db_executor:
-                    return self._db.execute_query(query, params)
+                    return self._ctx.execute_query(query, params)
                 return transaction_conn.execute(query, params)
 
             self._lock_message_conversation(transaction_conn, message_id)
@@ -1698,7 +2059,7 @@ class MessageStore:
                 try:
                     if existing_conn is not None:
                         return _append_once(existing_conn, use_db_executor=True)
-                    with self._db.transaction() as owned_conn:
+                    with self._ctx.transaction() as owned_conn:
                         return _append_once(owned_conn, use_db_executor=True)
                 except sqlite3.IntegrityError as exc:
                     last_error = exc
@@ -1710,16 +2071,17 @@ class MessageStore:
         if conn is not None:
             return _append_once(conn)
         if not commit:
-            return _append_with_retries(self._db.get_connection())
+            return _append_with_retries(self._ctx.get_connection())
         return _append_with_retries()
 
     def get_message_images(self, message_id: str, *, strict: bool = False) -> list[dict[str, Any]]:
         """Fetch ordered images; strict reads propagate errors and reject gaps."""
         try:
-            cursor = self._db.execute_query(
+            cursor = self._ctx.execute_query(
                 "SELECT message_id, position, image_data, image_mime_type FROM message_images "
                 "WHERE message_id = ? ORDER BY position ASC",
                 (message_id,),
+                read_only=True,
             )
             rows = cursor.fetchall()
             columns = [col[0] for col in cursor.description] if cursor.description else []
@@ -1738,6 +2100,38 @@ class MessageStore:
                 raise
             logger.error(f"Failed to fetch images for message {message_id}: {e}")
             return []
+
+    def get_message_images_map(self, message_ids: list[str]) -> dict[str, list[dict[str, Any]]]:
+        """Fetch ordered images for many messages in batched queries (non-strict).
+
+        Non-strict per-message semantics: a failed read contributes an empty
+        list rather than raising. Mirrors ``get_message_images`` row shape.
+        """
+        unique_ids = list(dict.fromkeys(message_ids))
+        images_by_message: dict[str, list[dict[str, Any]]] = {message_id: [] for message_id in unique_ids}
+        if not unique_ids:
+            return images_by_message
+        try:
+            for chunk_start in range(0, len(unique_ids), 500):
+                chunk = unique_ids[chunk_start:chunk_start + 500]
+                placeholders = ",".join("?" * len(chunk))
+                cursor = self._ctx.execute_query(
+                    "SELECT message_id, position, image_data, image_mime_type FROM message_images "
+                    f"WHERE message_id IN ({placeholders}) ORDER BY message_id, position ASC",  # nosec B608 - placeholders only; values bound
+                    tuple(chunk),
+                )
+                rows = cursor.fetchall()
+                columns = [col[0] for col in cursor.description] if cursor.description else []
+                for row in rows:
+                    record = dict(row) if isinstance(row, dict) else {columns[idx]: row[idx] for idx in range(len(columns))}
+                    img_bytes = record.get("image_data")
+                    if isinstance(img_bytes, memoryview):
+                        record["image_data"] = img_bytes.tobytes()
+                    images_by_message.setdefault(str(record.get("message_id")), []).append(record)
+            return images_by_message
+        except CharactersRAGDBError as e:
+            logger.error(f"Failed to fetch images for message batch: {e}")
+            return images_by_message
 
     # ------------------------------------------------------------------
     # Message retrieval
@@ -1758,7 +2152,7 @@ class MessageStore:
         if owner_user_id is not None and (not isinstance(owner_user_id, str) or not owner_user_id.strip()):
             raise InputError("owner_user_id must be a non-empty string.")  # noqa: TRY003
 
-        is_postgres = self._db.backend_type == BackendType.POSTGRESQL
+        is_postgres = self._ctx.backend_type == BackendType.POSTGRESQL
         if is_postgres and owner_user_id is None:
             raise InputError("owner_user_id is required for PostgreSQL source projections.")  # noqa: TRY003
         owner_clause = " AND c.client_id = ?" if is_postgres and owner_user_id else ""
@@ -1779,7 +2173,7 @@ class MessageStore:
         failure_type = "UnknownDatabaseError"
 
         try:
-            cursor = self._db.execute_query(
+            cursor = self._ctx.execute_query(
                 f"""
                     WITH settings AS (
                         SELECT CAST(? AS INTEGER) AS char_budget
@@ -1964,7 +2358,7 @@ class MessageStore:
         """Return the conversation_id for a message if it exists and is not deleted."""
         query = "SELECT conversation_id FROM messages WHERE id = ? AND deleted = FALSE"
         try:
-            cursor = self._db.execute_query(query, (message_id,))
+            cursor = self._ctx.execute_query(query, (message_id,))
             row = cursor.fetchone()
             if not row:
                 return None
@@ -2004,7 +2398,7 @@ class MessageStore:
             f"WHERE m.id = ? {deleted_clause}"  # nosec B608
         )
         try:
-            cursor = self._db.execute_query(query, (message_id,))
+            cursor = self._ctx.execute_query(query, (message_id,), read_only=True)
             row = cursor.fetchone()
             if not row:
                 return None
@@ -2036,6 +2430,7 @@ class MessageStore:
         parent_message_id: str | None = None,
         ranking: int | None = None,
         projection_message_id: str | None = None,
+        original_files: list[dict] | None = None,
     ) -> dict[str, Any]:
         """Append a chat message from Sync v2 with stable-ID dedupe and divergence preservation."""
 
@@ -2107,10 +2502,11 @@ class MessageStore:
                 existing_versions,
             )
 
-        with self._db.transaction() as conn:
+        with self._ctx.transaction() as conn:
             message_id = self.add_message(
                 {
                     "id": projection_id,
+                    "original_files": original_files,
                     "conversation_id": conversation_id,
                     "parent_message_id": parent_message_id,
                     "sender": sender,
@@ -2191,13 +2587,13 @@ class MessageStore:
             )
 
         matched_ids = {str(version["id"]) for version in matched_versions}
-        now = self._db._get_current_utc_timestamp_iso()
+        now = self._ctx.utc_now_iso()
         affected_conversation_ids = {
             str(version["conversation_id"])
             for version in existing_versions
             if not bool(version["deleted"])
         }
-        with self._db.transaction() as conn:
+        with self._ctx.transaction() as conn:
             for conversation_id in sorted({str(version["conversation_id"]) for version in existing_versions}):
                 self._lock_history_owner(conn, conversation_id, include_deleted=True)
             for version in existing_versions:
@@ -2341,11 +2737,13 @@ class MessageStore:
         """Fetch message projections associated with a Sync v2 stable message ID.
 
         With ``owner_client_id``, only messages in chats that owner holds are
-        returned. A caller that has no Sync state tying the id to an owner must
-        pass it: the match is by id, across every chat the connection can read.
+        returned. On PostgreSQL a None owner is the instance owner (``client_id``).
+        On SQLite a None owner matches by id across every chat the connection can read.
         """
 
-        self._db._ensure_message_metadata_table()
+        self._ctx.db.ensure_message_metadata_table()
+        if owner_client_id is None and self._ctx.backend_type == BackendType.POSTGRESQL:
+            owner_client_id = str(self._ctx.client_id)
         deleted_clause = "" if include_deleted else "AND m.deleted = FALSE AND c.deleted = FALSE"
         owner_clause = "" if owner_client_id is None else "AND c.client_id = ?"
         query = (
@@ -2359,9 +2757,9 @@ class MessageStore:
             "ORDER BY m.timestamp ASC, m.last_modified ASC, m.id ASC"
         )
         cursor = (
-            self._db.execute_query(query)
+            self._ctx.execute_query(query)
             if owner_client_id is None
-            else self._db.execute_query(query, (str(owner_client_id),))
+            else self._ctx.execute_query(query, (str(owner_client_id),))
         )
         rows = cursor.fetchall()
         columns = [col[0] for col in cursor.description] if cursor.description else []
@@ -2466,6 +2864,67 @@ class MessageStore:
     # Message listing / querying
     # ------------------------------------------------------------------
 
+    def is_unattached_user_text(self, conversation_id: str, message_id: str, text: str) -> bool:
+        """Confirm a live, owned text turn without loading native file or image bytes."""
+        owner_filter, owner_params = self._ctx.owner_filter(self._ctx.owner_user_id, "c", table="conversations")
+        query = """
+            SELECT 1 FROM messages m JOIN conversations c ON c.id = m.conversation_id
+            WHERE c.id = ? AND m.id = ? AND m.sender = 'user' AND m.content = ?
+              AND c.deleted = FALSE AND m.deleted = FALSE
+              AND m.image_data IS NULL AND m.image_mime_type IS NULL
+              AND NOT EXISTS (SELECT 1 FROM message_images mi WHERE mi.message_id = m.id)
+              AND NOT EXISTS (SELECT 1 FROM message_files mf WHERE mf.message_id = m.id)
+        """
+        return self._ctx.execute_query(
+            query + owner_filter, (conversation_id, message_id, text, *owner_params),
+            read_only=True, log_params=False,
+        ).fetchone() is not None
+
+    def get_recent_conversation_text(self, conversation_id: str, limit: int) -> list[dict[str, Any]]:
+        """Read recent active messages for a text prompt without fetching attachment bytes."""
+        if limit <= 0:
+            return []
+        query = """
+            SELECT m.sender, m.content, m.timestamp,
+                   (m.image_mime_type IS NOT NULL OR EXISTS (
+                       SELECT 1 FROM message_images mi WHERE mi.message_id = m.id
+                   )) AS has_image
+            FROM messages m JOIN conversations c ON c.id = m.conversation_id
+            WHERE m.conversation_id = ? AND m.deleted = FALSE AND c.deleted = FALSE
+        """
+        owner_filter, owner_params = self._ctx.owner_filter(self._ctx.owner_user_id, "c", table="conversations")
+        query += owner_filter + " ORDER BY m.timestamp DESC, m.last_modified DESC, m.id DESC LIMIT ?"
+        cursor = self._ctx.execute_query(query, (conversation_id, *owner_params, limit), read_only=True)
+        columns = [column[0] for column in cursor.description]
+        return [dict(row) if isinstance(row, dict) else dict(zip(columns, row)) for row in cursor.fetchall()]
+
+    def iter_live_message_id_pages(self, conversation_id: str) -> Iterator[list[str]]:
+        """Page through live message IDs in conversation order without loading content or images."""
+        page_size = 500
+        owner_filter, owner_params = self._ctx.owner_filter(self._ctx.owner_user_id, "c", table="conversations")
+        select = """
+            SELECT m.id, m.timestamp, m.last_modified
+            FROM messages m JOIN conversations c ON c.id = m.conversation_id
+            WHERE m.conversation_id = ? AND m.deleted = FALSE AND c.deleted = FALSE
+        """
+        select += owner_filter
+        after: tuple[Any, ...] = ()
+        while True:
+            query = select
+            if after:
+                query += " AND (m.timestamp, m.last_modified, m.id) > (?, ?, ?)"
+            query += " ORDER BY m.timestamp, m.last_modified, m.id LIMIT ?"
+            rows = self._ctx.execute_query(
+                query, (conversation_id, *owner_params, *after, page_size), read_only=True,
+            ).fetchall()
+            if not rows:
+                return
+            yield [str(row["id"]) for row in rows]
+            if len(rows) < page_size:
+                return
+            last = rows[-1]
+            after = (last["timestamp"], last["last_modified"], last["id"])
+
     def get_messages_for_conversation(self, conversation_id: str, limit: int = 100, offset: int = 0,
                                       order_by_timestamp: str = "ASC", include_deleted: bool = False, *,
                                       strict_images: bool = False,
@@ -2528,7 +2987,7 @@ class MessageStore:
                     ORDER BY page.timestamp {order_direction}, page.last_modified {order_direction},
                              page.id {order_direction}, mi.position ASC
                 """.format_map(locals())  # nosec B608
-                cursor = self._db.execute_query(strict_query, (conversation_id, limit, offset, image_byte_limit))
+                cursor = self._ctx.execute_query(strict_query, (conversation_id, limit, offset, image_byte_limit))
                 columns = [column[0] for column in cursor.description] if cursor.description else []
                 by_id: dict[str, dict[str, Any]] = {}
                 for row in cursor.fetchall():
@@ -2553,7 +3012,7 @@ class MessageStore:
                             message["image_data"] = image_data
                             message["image_mime_type"] = image_mime
                 return list(by_id.values())
-            cursor = self._db.execute_query(query, (conversation_id, limit, offset))
+            cursor = self._ctx.execute_query(query, (conversation_id, limit, offset))
             raw_rows = cursor.fetchall()
             columns = [col[0] for col in cursor.description] if cursor.description else []
             results: list[dict[str, Any]] = []
@@ -2562,12 +3021,27 @@ class MessageStore:
                 image_blob = record.get("image_data")
                 if isinstance(image_blob, memoryview):
                     record["image_data"] = image_blob.tobytes()
-                record["images"] = self.get_message_images(record["id"])
                 results.append(record)
+            page_images = self.get_message_images_map([str(record["id"]) for record in results])
+            for record in results:
+                record["images"] = page_images.get(str(record["id"]), [])
             return results  # noqa: TRY300
         except CharactersRAGDBError as e:
             logger.error(f"Database error fetching messages for conversation ID {conversation_id}: {e}")
             raise
+
+    def get_recent_memory_messages(
+        self, conversation_id: str, limit: int, *, conversation_client_id: str,
+    ) -> list[dict[str, Any]]:
+        """Read only the text of the latest live turns and return them in transcript order."""
+        query = """
+            SELECT m.sender, m.content FROM messages m
+            JOIN conversations c ON m.conversation_id = c.id
+            WHERE m.conversation_id = ? AND c.client_id = ? AND m.deleted = FALSE AND c.deleted = FALSE
+            ORDER BY m.timestamp DESC, m.last_modified DESC, m.id DESC LIMIT ?
+        """
+        rows = self._ctx.execute_query(query, (conversation_id, conversation_client_id, limit), read_only=True).fetchall()
+        return [dict(row) for row in reversed(rows)]
 
     def count_root_messages_for_conversation(self, conversation_id: str) -> int:
         """Count root (parentless) messages for a conversation."""
@@ -2578,7 +3052,7 @@ class MessageStore:
             "AND m.deleted = FALSE AND c.deleted = FALSE"
         )
         try:
-            cursor = self._db.execute_query(query, (conversation_id,))
+            cursor = self._ctx.execute_query(query, (conversation_id,))
             row = cursor.fetchone()
             if row is None:
                 return 0
@@ -2614,7 +3088,7 @@ class MessageStore:
             LIMIT ? OFFSET ?
         """.format_map(locals())  # nosec B608
         try:
-            cursor = self._db.execute_query(query, (conversation_id, limit, offset))
+            cursor = self._ctx.execute_query(query, (conversation_id, limit, offset))
             rows = cursor.fetchall()
             columns = [col[0] for col in cursor.description] if cursor.description else []
             results: list[dict[str, Any]] = []
@@ -2652,7 +3126,7 @@ class MessageStore:
         """.format_map(locals())  # nosec B608
         params = [conversation_id, *parent_ids]
         try:
-            cursor = self._db.execute_query(query, tuple(params))
+            cursor = self._ctx.execute_query(query, tuple(params))
             rows = cursor.fetchall()
             columns = [col[0] for col in cursor.description] if cursor.description else []
             results: list[dict[str, Any]] = []
@@ -2694,12 +3168,12 @@ class MessageStore:
                 rolls back every member, preserving the previous instruction block.
         """
         try:
-            self._db._ensure_message_metadata_table()
+            self._ctx.db.ensure_message_metadata_table()
             message_ids: list[str] = []
-            with self._db.transaction() as conn:
+            with self._ctx.transaction() as conn:
                 owned = conn.execute(
                     "SELECT 1 FROM conversations WHERE id = ? AND client_id = ? AND deleted = FALSE",
-                    (conversation_id, self._db.client_id),
+                    (conversation_id, self._ctx.client_id),
                 ).fetchone()
                 if not owned:
                     raise InputError("Retry conversation is unavailable.")  # noqa: TRY003
@@ -2708,18 +3182,18 @@ class MessageStore:
                         raise InputError("Retry instructions require system messages with text content.")  # noqa: TRY003
                     if not message["content"].strip():
                         continue
-                    message_id = self._db.add_message({
+                    message_id = self._ctx.db.add_message({
                         "conversation_id": conversation_id,
                         "sender": "system",
                         "content": message["content"],
-                        "client_id": self._db.client_id,
+                        "client_id": self._ctx.client_id,
                     }, conn=conn)
                     if not message_id:
                         raise CharactersRAGDBError("Failed to persist retry instruction.")  # noqa: TRY003
                     extra = {"sender_role": "system", "system_instruction_block_id": block_id}
                     if message.get("name"):
                         extra["sender_name"] = message["name"]
-                    if not self._db.add_message_metadata(message_id, extra=extra, conn=conn):
+                    if not self._ctx.db.add_message_metadata(message_id, extra=extra, conn=conn):
                         raise CharactersRAGDBError("Failed to persist retry instruction metadata.")  # noqa: TRY003
                     message_ids.append(message_id)
             return message_ids
@@ -2734,7 +3208,7 @@ class MessageStore:
         of the caller's LLM history limit. Block IDs separate consecutive updates;
         legacy unmarked rows retain their contiguous-block interpretation.
         """
-        cursor = self._db.execute_query(
+        cursor = self._ctx.execute_query(
             """
             WITH ordered AS (
                 SELECT m.id, m.sender, m.content, mm.extra_json,
@@ -2755,7 +3229,7 @@ class MessageStore:
                ))
             ORDER BY timestamp DESC, last_modified DESC, id DESC
             """,
-            (conversation_id, self._db.client_id),
+            (conversation_id, self._ctx.client_id),
         )
         tail_ids: list[str] = []
         system_messages: list[dict[str, Any]] = []
@@ -2807,7 +3281,7 @@ class MessageStore:
             """
             params = (conversation_id, False, False)
         try:
-            cursor = self._db.execute_query(query, params)
+            cursor = self._ctx.execute_query(query, params)
             return cursor.fetchone() is not None
         except CharactersRAGDBError as e:
             logger.error(
@@ -2820,6 +3294,43 @@ class MessageStore:
     # ------------------------------------------------------------------
     # Message update
     # ------------------------------------------------------------------
+
+    def _metadata_after_shortening_reply(self, conn: Any, message_id: str, content: str) -> dict[str, Any] | None:
+        """Trim a previously valid track only when the edit cuts off a cue."""
+        row = conn.execute(
+            "SELECT m.content, mm.extra_json FROM messages m "
+            "JOIN message_metadata mm ON mm.message_id = m.id "
+            "WHERE m.id = ? AND m.sender = 'assistant' AND mm.extra_json IS NOT NULL",
+            (message_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        previous = self._row_value(row, "content")
+        if not isinstance(previous, str) or previous == content:
+            return None
+
+        from tldw_Server_API.app.core.Character_Chat.emote_directives import validate_emote_events_for_text
+
+        try:
+            extra = self._metadata_json_value(self._row_value(row, "extra_json", 1))
+            if not isinstance(extra, dict) or extra.get("sender_role", "assistant") != "assistant":
+                return None
+            if "emote_events" not in extra:
+                return None
+            events = validate_emote_events_for_text(extra["emote_events"], previous)
+        except ValueError:
+            # A content edit cannot legitimize malformed metadata for a strict fork.
+            return None
+        if not events or events[-1].state != extra.get("mood_label"):
+            return None
+        end = len(content.encode("utf-16-le", errors="surrogatepass")) // 2
+        if events[-1].at_char <= end:
+            return None
+
+        retained = [event.model_dump() for event in events if event.at_char <= end]
+        if retained:
+            return {**extra, "emote_events": retained, "mood_label": retained[-1]["state"]}
+        return {key: value for key, value in extra.items() if key not in {"emote_events", "mood_label"}}
 
     def update_message(
         self,
@@ -2835,6 +3346,8 @@ class MessageStore:
         Succeeds if `expected_version` matches the current database version.
         `version` is incremented, `last_modified` updated, and `client_id` set.
         Updatable fields from `update_data`: 'content', 'ranking', 'parent_message_id'.
+        Shortening an assistant reply trims out-of-range emotes and updates
+        the mood to the last surviving cue, or clears it when none remain.
         Image data can also be updated: 'image_data' and 'image_mime_type'.
         If 'image_data' is set to `None` in `update_data`, both 'image_data' and
         'image_mime_type' columns will be set to NULL in the database.
@@ -2863,7 +3376,7 @@ class MessageStore:
         if not update_data:
             raise InputError("No data provided for message update.")  # noqa: TRY003
 
-        now = self._db._get_current_utc_timestamp_iso()
+        now = self._ctx.utc_now_iso()
         fields_to_update_sql = []
         params_for_set_clause = []
 
@@ -2897,7 +3410,7 @@ class MessageStore:
         current_params_for_set_clause = list(params_for_set_clause)
 
         current_fields_to_update_sql.extend(["last_modified = ?", "version = ?", "client_id = ?"])
-        current_params_for_set_clause.extend([now, next_version_val, self._db.client_id])
+        current_params_for_set_clause.extend([now, next_version_val, self._ctx.client_id])
 
         where_values = [message_id, expected_version]
         final_params_for_execute = tuple(current_params_for_set_clause + where_values)
@@ -2905,18 +3418,20 @@ class MessageStore:
         query = f"UPDATE messages SET {', '.join(current_fields_to_update_sql)} WHERE id = ? AND version = ? AND deleted = FALSE"  # nosec B608
 
         try:
-            transaction = nullcontext(conn) if conn is not None else self._db.transaction()
+            transaction = nullcontext(conn) if conn is not None else self._ctx.transaction()
             with transaction as transaction_conn:
                 conversation_id = self._lock_message_conversation(transaction_conn, message_id)
                 if conversation_id is not None and "parent_message_id" in update_data:
                     self._validate_live_message_parent(
                         transaction_conn, conversation_id, update_data["parent_message_id"]
                     )
-                current_db_version = self._db._get_current_db_version(
+                # OwnerScope.NOT_APPLICABLE: _lock_message_conversation locked the conversation with the owner above
+                current_db_version = self._ctx.current_db_version(
                     transaction_conn,
                     "messages",
                     "id",
                     message_id,
+                    owner_client_id=OwnerScope.NOT_APPLICABLE,
                 )
 
                 if current_db_version != expected_version:
@@ -2925,6 +3440,12 @@ class MessageStore:
                         entity="messages", entity_id=message_id
                     )
 
+                content = update_data.get("content")
+                remaining = (
+                    self._metadata_after_shortening_reply(transaction_conn, message_id, content)
+                    if isinstance(content, str)
+                    else None
+                )
                 cursor = transaction_conn.execute(query, final_params_for_execute)
 
                 if cursor.rowcount == 0:
@@ -2941,6 +3462,16 @@ class MessageStore:
                     elif final_state['version'] != expected_version:
                         msg = f"Message ID {message_id} version changed to {final_state['version']} concurrently."
                     raise ConflictError(msg, entity="messages", entity_id=message_id)  # noqa: TRY301
+
+                if remaining is not None:
+                    # Under the same owner lock and CAS, with one history advance.
+                    updated = transaction_conn.execute(
+                        "UPDATE message_metadata SET extra_json = ?, last_modified = CURRENT_TIMESTAMP "
+                        "WHERE message_id = ?",
+                        (json.dumps(remaining), message_id),
+                    )
+                    if updated.rowcount != 1:
+                        raise CharactersRAGDBError("Failed to retire stale message emotes")
 
                 self._advance_history_version(
                     transaction_conn,
@@ -2997,22 +3528,24 @@ class MessageStore:
             ConflictError: If not found (and not already deleted), or if active with a version mismatch.
             CharactersRAGDBError: For other database errors.
         """
-        now = self._db._get_current_utc_timestamp_iso()
+        now = self._ctx.utc_now_iso()
         next_version_val = expected_version + 1
 
         query = "UPDATE messages SET deleted = TRUE, last_modified = ?, version = ?, client_id = ? WHERE id = ? AND version = ? AND deleted = FALSE"
-        params = (now, next_version_val, self._db.client_id, message_id, expected_version)
+        params = (now, next_version_val, self._ctx.client_id, message_id, expected_version)
 
         try:
-            transaction = nullcontext(conn) if conn is not None else self._db.transaction()
+            transaction = nullcontext(conn) if conn is not None else self._ctx.transaction()
             with transaction as transaction_conn:
                 conversation_id = self._lock_message_conversation(transaction_conn, message_id)
                 try:
-                    current_db_version = self._db._get_current_db_version(
+                    # OwnerScope.NOT_APPLICABLE: _lock_message_conversation locked the conversation with the owner above
+                    current_db_version = self._ctx.current_db_version(
                         transaction_conn,
                         "messages",
                         "id",
                         message_id,
+                        owner_client_id=OwnerScope.NOT_APPLICABLE,
                     )
                 except ConflictError:
                     check_status_cursor = transaction_conn.execute(
@@ -3118,7 +3651,7 @@ class MessageStore:
         Raises:
             CharactersRAGDBError: For database search errors.
         """
-        if self._db.backend_type == BackendType.POSTGRESQL:
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
             tsquery = FTSQueryTranslator.normalize_query(content_query, 'postgresql')
             if not tsquery:
                 logger.debug("Message content query normalized to empty tsquery for input '{}'", content_query)
@@ -3132,7 +3665,7 @@ class MessageStore:
                 "AND c.deleted = FALSE AND c.client_id = ?",
                 "AND m.messages_fts_tsv @@ to_tsquery('english', ?)",
             ]
-            params_list: list[Any] = [tsquery, self._db.client_id, tsquery]
+            params_list: list[Any] = [tsquery, self._ctx.client_id, tsquery]
 
             if conversation_id:
                 base_query.append("AND m.conversation_id = ?")
@@ -3143,7 +3676,7 @@ class MessageStore:
             params_list.extend([limit, offset])
 
             try:
-                cursor = self._db.execute_query("\n".join(base_query), tuple(params_list))
+                cursor = self._ctx.execute_query("\n".join(base_query), tuple(params_list))
                 return [dict(row) for row in cursor.fetchall()]
             except CharactersRAGDBError as exc:
                 logger.error("PostgreSQL FTS search failed for messages term '{}': {}", content_query, exc)
@@ -3173,7 +3706,7 @@ class MessageStore:
         try:
             try:
                 # Retain valid FTS syntax; normalize only prose parse failures.
-                rows = self._db.get_connection().execute(base_query, tuple(params_list)).fetchall()
+                rows = self._ctx.get_connection().execute(base_query, tuple(params_list)).fetchall()
             except sqlite3.OperationalError as exc:
                 if not any(marker in str(exc).lower() for marker in ("fts5: syntax error", "no such column:")):
                     raise
@@ -3181,7 +3714,7 @@ class MessageStore:
                 if normalized == safe_search_term:
                     raise
                 params_list[0] = normalized
-                rows = self._db.get_connection().execute(base_query, tuple(params_list)).fetchall()
+                rows = self._ctx.get_connection().execute(base_query, tuple(params_list)).fetchall()
             return [dict(row) for row in rows]
         except sqlite3.Error as exc:
             raise CharactersRAGDBError(f"Message search failed: {exc}") from exc  # noqa: TRY003
@@ -3258,105 +3791,147 @@ class MessageStore:
         The table is created on-demand if missing.
         """
         try:
-            self._db._ensure_message_metadata_table()
-            transaction = nullcontext(conn) if conn is not None else self._db.transaction()
-            with transaction as transaction_conn:
-                if self._lock_message_conversation(transaction_conn, message_id) is None:
-                    return False
-                return self._add_message_metadata_with_conn(
-                    message_id,
-                    tool_calls,
-                    extra,
-                    transaction_conn,
-                )
+            self._ctx.db.ensure_message_metadata_table()
+            transaction = nullcontext(conn) if conn is not None else self._ctx.transaction()
+            try:
+                with transaction as transaction_conn:
+                    if self._lock_message_conversation(transaction_conn, message_id) is None:
+                        return False
+                    return self._add_message_metadata_with_conn(
+                        message_id,
+                        tool_calls,
+                        extra,
+                        transaction_conn,
+                    )
+            except _CHACHA_NONCRITICAL_EXCEPTIONS as write_exc:
+                if conn is not None or not self._heal_message_metadata_table_if_missing(write_exc):
+                    raise
+                with self._ctx.transaction() as transaction_conn:
+                    if self._lock_message_conversation(transaction_conn, message_id) is None:
+                        return False
+                    return self._add_message_metadata_with_conn(
+                        message_id,
+                        tool_calls,
+                        extra,
+                        transaction_conn,
+                    )
         except _CHACHA_NONCRITICAL_EXCEPTIONS as e:
             if conn is not None:
                 raise
             logger.warning(f"add_message_metadata failed for message {message_id}: {e}")
             return False
 
+    def _heal_message_metadata_table_if_missing(self, exc: Exception) -> bool:
+        """Recreate message_metadata once when a read or write finds it dropped post-init.
+
+        The once-per-instance guard in ``_ensure_message_metadata_table`` keeps
+        the hot path free of per-call CREATE TABLE statements; this heal
+        preserves the documented auto-create-on-access contract when the table
+        disappears later in the instance's lifetime.
+        """
+        message = str(exc).lower()
+        if "message_metadata" not in message:
+            return False
+        if not any(marker in message for marker in ("no such table", "does not exist", "undefined table", "doesn't exist")):
+            return False
+        self._ctx.db.ensure_message_metadata_table(force=True)
+        return True
+
+    def _message_metadata_from_row(self, row: Any, message_id: str) -> dict[str, Any]:
+        """Decode strictly, distinguishing malformed extras from tool or storage errors."""
+        raw_tools = self._row_value(row, "tool_calls_json")
+        tools = self._metadata_json_value(raw_tools)
+        raw_extra = self._row_value(row, "extra_json", 1)
+        try:
+            extra = self._metadata_json_value(raw_extra)
+        except json.JSONDecodeError as exc:
+            if raw_tools is not None:
+                raise
+            raise MalformedMessageExtraError(message_id) from exc
+        return {
+            "tool_calls": tools,
+            "extra": extra,
+            "last_modified": self._row_value(row, "last_modified", 2),
+        }
+
     def get_message_metadata(
         self,
         message_id: str,
         *,
         conn: Any | None = None,
-        strict: bool = False,
+        strict: bool = True,
     ) -> dict[str, Any] | None:
-        """Fetch metadata; strict reads distinguish unavailable data from legacy rows."""
+        """Return stored metadata or None for a missing row. Best-effort readers can opt out of errors."""
+        query = (
+            "SELECT tool_calls_json, extra_json, last_modified "
+            "FROM message_metadata WHERE message_id = ?"
+        )
         try:
-            self._db._ensure_message_metadata_table()
-            if conn is not None:
-                cursor = conn.execute(
-                    "SELECT tool_calls_json, extra_json, last_modified "
-                    "FROM message_metadata WHERE message_id = ?",
-                    (message_id,),
-                )
-            else:
-                cursor = self._db.execute_query(
-                    "SELECT tool_calls_json, extra_json, last_modified "
-                    "FROM message_metadata WHERE message_id = ?",
-                    (message_id,),
-                )
+            self._ctx.db.ensure_message_metadata_table()
+
+            def _fetch() -> Any:
+                if conn is not None:
+                    return conn.execute(query, (message_id,))
+                return self._ctx.execute_query(query, (message_id,), read_only=True)
+
+            try:
+                cursor = _fetch()
+            except _CHACHA_NONCRITICAL_EXCEPTIONS as fetch_exc:
+                if conn is not None or not self._heal_message_metadata_table_if_missing(fetch_exc):
+                    raise
+                cursor = _fetch()
             row = cursor.fetchone()
-            if not row:
-                return None
-            tc = self._row_value(row, "tool_calls_json")
-            ex = self._row_value(row, "extra_json", 1)
-            lm = self._row_value(row, "last_modified", 2)
-            return {
-                "tool_calls": self._metadata_json_value(tc) if tc is not None else None,
-                "extra": self._metadata_json_value(ex) if ex is not None else None,
-                "last_modified": lm,
-            }
+            return self._message_metadata_from_row(row, message_id) if row is not None else None
+        except MalformedMessageExtraError:
+            if strict:
+                raise
+            return None
         except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
             if strict:
                 raise CharactersRAGDBError("Message metadata could not be read completely.") from exc
             return None
 
     def get_message_metadata_map(self, message_ids: list[str]) -> dict[str, dict[str, Any]]:
-        """Fetch metadata for multiple messages in a single query."""
-        if not message_ids:
+        """Read an arbitrary-size selection through the connection-owning facade."""
+        unique_ids = list(dict.fromkeys(message_ids))
+        if not unique_ids:
             return {}
-
         try:
-            self._db._ensure_message_metadata_table()
-            if self._db.backend_type == BackendType.SQLITE:
-                placeholders = ",".join(["?"] * len(message_ids))
-                query = (
-                    "SELECT message_id, tool_calls_json, extra_json, last_modified "
-                    f"FROM message_metadata WHERE message_id IN ({placeholders})"  # nosec B608
-                )
-                cursor = self._db.execute_query(query, tuple(message_ids))
-                rows = cursor.fetchall()
+            self._ctx.db.ensure_message_metadata_table()
+            # One bound JSON array avoids a placeholder for every message in a chat export.
+            if self._ctx.backend_type == BackendType.POSTGRESQL:
+                selection = "SELECT jsonb_array_elements_text(CAST(? AS JSONB))"
             else:
-                placeholders = ",".join(["%s"] * len(message_ids))
-                query = (
-                    "SELECT message_id, tool_calls_json, extra_json, last_modified "
-                    f"FROM message_metadata WHERE message_id IN ({placeholders})"  # nosec B608
-                )
-                result = self._db.backend.execute(query, tuple(message_ids))
-                rows = result.fetchall()
+                selection = "SELECT value FROM json_each(?)"
+            query = (
+                "SELECT tool_calls_json, extra_json, last_modified, message_id "
+                f"FROM message_metadata WHERE message_id IN ({selection})"  # nosec B608
+            )
+            params = (json.dumps(unique_ids),)
 
-            metadata_by_message_id: dict[str, dict[str, Any]] = {}
-            for row in rows:
-                try:
-                    message_id = str(row["message_id"])
-                    tc = row["tool_calls_json"]
-                    ex = row["extra_json"]
-                    lm = row["last_modified"]
-                except _CHACHA_NONCRITICAL_EXCEPTIONS:
-                    message_id = str(row[0])
-                    tc = row[1]
-                    ex = row[2]
-                    lm = row[3]
-                metadata_by_message_id[message_id] = {
-                    "tool_calls": json.loads(tc) if tc else None,
-                    "extra": json.loads(ex) if ex else None,
-                    "last_modified": lm,
-                }
-            return metadata_by_message_id
-        except _CHACHA_NONCRITICAL_EXCEPTIONS:
-            return {}
+            def _fetch() -> Any:
+                return self._ctx.execute_query(
+                    query,
+                    params,
+                    read_only=True,
+                    log_params=False,
+                )
+
+            try:
+                cursor = _fetch()
+            except _CHACHA_NONCRITICAL_EXCEPTIONS as fetch_exc:
+                if not self._heal_message_metadata_table_if_missing(fetch_exc):
+                    raise
+                cursor = _fetch()
+            metadata = {}
+            for row in cursor.fetchall():
+                message_id = str(self._row_value(row, "message_id", 3))
+                metadata[message_id] = self._message_metadata_from_row(row, message_id)
+            return metadata
+        except MalformedMessageExtraError:
+            raise
+        except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
+            raise CharactersRAGDBError("Message metadata could not be read completely.") from exc
 
     def _get_message_metadata_for_merge(
         self,
@@ -3364,7 +3939,7 @@ class MessageStore:
         conn: Any,
     ) -> dict[str, Any] | None:
         """Read metadata under the row lock used by PostgreSQL merge writers."""
-        if self._db.backend_type == BackendType.POSTGRESQL:
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
             query = (
                 "SELECT tool_calls_json, extra_json, last_modified "
                 "FROM message_metadata WHERE message_id = ? FOR UPDATE"
@@ -3379,13 +3954,7 @@ class MessageStore:
         if row is None:
             # The conversation lock serializes first writes on both backends.
             return {}
-        tool_calls = self._row_value(row, "tool_calls_json")
-        extra = self._row_value(row, "extra_json", 1)
-        return {
-            "tool_calls": self._metadata_json_value(tool_calls) if tool_calls is not None else None,
-            "extra": self._metadata_json_value(extra) if extra is not None else None,
-            "last_modified": self._row_value(row, "last_modified", 2),
-        }
+        return self._message_metadata_from_row(row, message_id)
 
     def set_message_metadata_extra(
         self,
@@ -3409,48 +3978,73 @@ class MessageStore:
         tool_results are merged key-wise.
         """
         try:
-            self._db._ensure_message_metadata_table()
-            transaction = nullcontext(conn) if conn is not None else self._db.transaction()
-            with transaction as transaction_conn:
-                if self._lock_message_conversation(transaction_conn, message_id) is None:
-                    return False
-                current = self._get_message_metadata_for_merge(message_id, transaction_conn)
-                if current is None:
-                    return False
-                current_extra = current.get('extra') or {}
-                if merge and isinstance(current_extra, dict) and isinstance(extra, dict):
-                    merged = dict(current_extra)
-                    # Merge tool_results specially
-                    tr_existing = merged.get('tool_results') if isinstance(merged.get('tool_results'), dict) else {}
-                    tr_incoming = extra.get('tool_results') if isinstance(extra.get('tool_results'), dict) else {}
-                    if tr_existing or tr_incoming:
-                        merged['tool_results'] = {**tr_existing, **tr_incoming}
-                    # Merge top-level keys (favor incoming)
-                    for k, v in extra.items():
-                        if k == 'tool_results':
-                            continue
-                        merged[k] = v
-                    new_extra = merged
-                else:
-                    new_extra = extra
-                return self._add_message_metadata_with_conn(
-                    message_id,
-                    current.get('tool_calls'),
-                    new_extra,
-                    transaction_conn,
-                    advance_history=_advance_history,
-                )
+            self._ctx.db.ensure_message_metadata_table()
+            transaction = nullcontext(conn) if conn is not None else self._ctx.transaction()
+            try:
+                with transaction as transaction_conn:
+                    if self._lock_message_conversation(transaction_conn, message_id) is None:
+                        return False
+                    return self._set_message_metadata_extra_with_conn(
+                        message_id, extra, merge, transaction_conn, _advance_history
+                    )
+            except _CHACHA_NONCRITICAL_EXCEPTIONS as write_exc:
+                if conn is not None or not self._heal_message_metadata_table_if_missing(write_exc):
+                    raise
+                with self._ctx.transaction() as transaction_conn:
+                    if self._lock_message_conversation(transaction_conn, message_id) is None:
+                        return False
+                    return self._set_message_metadata_extra_with_conn(
+                        message_id, extra, merge, transaction_conn, _advance_history
+                    )
         except _CHACHA_NONCRITICAL_EXCEPTIONS as e:
             if conn is not None:
                 raise
             logger.warning(f"set_message_metadata_extra failed for {message_id}: {e}")
             return False
 
+    def _set_message_metadata_extra_with_conn(
+        self,
+        message_id: str,
+        extra: dict[str, Any],
+        merge: bool,
+        transaction_conn: Any,
+        _advance_history: bool,
+    ) -> bool:
+        with nullcontext(transaction_conn):
+            current = self._get_message_metadata_for_merge(message_id, transaction_conn)
+            if current is None:
+                return False
+            current_extra = current.get('extra') or {}
+            if merge and isinstance(current_extra, dict) and isinstance(extra, dict):
+                merged = dict(current_extra)
+                # Merge tool_results specially
+                tr_existing = merged.get('tool_results') if isinstance(merged.get('tool_results'), dict) else {}
+                tr_incoming = extra.get('tool_results') if isinstance(extra.get('tool_results'), dict) else {}
+                if tr_existing or tr_incoming:
+                    merged['tool_results'] = {**tr_existing, **tr_incoming}
+                # Merge top-level keys (favor incoming)
+                for k, v in extra.items():
+                    if k == 'tool_results':
+                        continue
+                    merged[k] = v
+                new_extra = merged
+            else:
+                new_extra = extra
+            return self._add_message_metadata_with_conn(
+                message_id,
+                current.get('tool_calls'),
+                new_extra,
+                transaction_conn,
+                advance_history=_advance_history,
+            )
+
     def set_message_rag_context(
         self,
         message_id: str,
         rag_context: dict[str, Any],
-        merge: bool = True
+        merge: bool = True,
+        *,
+        conn: Any | None = None,
     ) -> bool:
         """
         Store RAG context (citations, retrieved documents, search settings) with a message.
@@ -3471,6 +4065,7 @@ class MessageStore:
                 - timestamp: ISO timestamp
                 - feedback_id: Analytics ID
             merge: If True, merge with existing extra data; if False, replace entire extra
+            conn: Optional active transaction connection to reuse
 
         Returns:
             bool: True if successful, False otherwise
@@ -3479,6 +4074,7 @@ class MessageStore:
             message_id,
             {"rag_context": rag_context},
             merge=merge,
+            conn=conn,
         )
 
     def get_message_rag_context(self, message_id: str) -> dict[str, Any] | None:
@@ -3499,6 +4095,57 @@ class MessageStore:
         except _CHACHA_NONCRITICAL_EXCEPTIONS as e:
             logger.warning(f"get_message_rag_context failed for {message_id}: {e}")
             return None
+
+    def get_conversation_citations(self, conversation_id: str) -> list[dict[str, Any]]:
+        """Read the active conversation's bibliography in message order in one snapshot."""
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            query = """
+                SELECT m.id, m.timestamp,
+                       CAST(CAST(mm.extra_json AS JSON) -> 'rag_context' -> 'retrieved_documents' AS TEXT) AS documents
+            """
+        else:
+            query = """
+                SELECT m.id, m.timestamp,
+                       json_extract(mm.extra_json, '$.rag_context.retrieved_documents') AS documents
+            """
+        query += """
+            FROM messages m
+            JOIN conversations c ON c.id = m.conversation_id
+            JOIN message_metadata mm ON mm.message_id = m.id
+            WHERE m.conversation_id = ? AND m.deleted = FALSE AND c.deleted = FALSE
+              AND mm.extra_json IS NOT NULL
+        """
+        owner_filter, owner_params = self._ctx.owner_filter(self._ctx.owner_user_id, "c", table="conversations")
+        query += owner_filter + " ORDER BY m.timestamp, m.last_modified, m.id"
+        citations: dict[Any, dict[str, Any]] = {}
+        try:
+            self._ctx.db.ensure_message_metadata_table()
+            cursor = self._ctx.execute_query(
+                query, (conversation_id, *owner_params), read_only=True, log_params=False, log_errors=False
+            )
+            while rows := cursor.fetchmany(256):
+                for row in rows:
+                    documents = self._metadata_json_value(self._row_value(row, "documents", 2))
+                    if not isinstance(documents, list):
+                        continue
+                    message_id = self._row_value(row, "id")
+                    for doc in documents:
+                        if not isinstance(doc, dict):
+                            continue
+                        # Unidentified documents are independent, even alongside a real "anon_0" ID.
+                        key = doc.get("id") or doc.get("chunk_id") or object()
+                        if key not in citations:
+                            citations[key] = {
+                                **doc,
+                                "message_ids": [message_id],
+                                "first_cited_at": self._row_value(row, "timestamp", 1),
+                            }
+                        elif citations[key]["message_ids"][-1] != message_id:
+                            # Every message contributes exactly one row, so repeats are contiguous.
+                            citations[key]["message_ids"].append(message_id)
+        except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
+            raise CharactersRAGDBError("Conversation citations could not be read completely.") from exc
+        return list(citations.values())
 
     def get_messages_with_rag_context(
         self,
@@ -3532,11 +4179,22 @@ class MessageStore:
             if not include_rag_context:
                 return messages
 
-            # Attach RAG context to each message
-            for msg in messages:
-                msg_id = msg.get('id')
-                if msg_id:
-                    rag_context = self.get_message_rag_context(msg_id)
+            # Attach RAG context via one batched metadata query (was one
+            # round-trip per message).
+            message_ids = [msg.get('id') for msg in messages if msg.get('id')]
+            if message_ids:
+                metadata_map = self.get_message_metadata_map(message_ids)
+                for msg in messages:
+                    msg_id = msg.get('id')
+                    if not msg_id:
+                        continue
+                    metadata = metadata_map.get(msg_id)
+                    if not metadata:
+                        continue
+                    extra = metadata.get('extra')
+                    if not isinstance(extra, dict):
+                        continue
+                    rag_context = extra.get('rag_context')
                     if rag_context:
                         msg['rag_context'] = rag_context
 
@@ -3572,7 +4230,7 @@ class MessageStore:
         if not include_deleted:
             base_query += " AND m.deleted = FALSE"
         try:
-            cursor = self._db.execute_query(base_query, tuple(params))
+            cursor = self._ctx.execute_query(base_query, tuple(params))
             row = cursor.fetchone()
             # row may be tuple or dict depending on connection row factory
             if row is None:
@@ -3613,7 +4271,7 @@ class MessageStore:
             base_query += " AND m.deleted = FALSE"
         base_query += " GROUP BY m.conversation_id"
         try:
-            cursor = self._db.execute_query(base_query, tuple(conversation_ids))
+            cursor = self._ctx.execute_query(base_query, tuple(conversation_ids))
             rows = cursor.fetchall()
             result: dict[str, int] = dict.fromkeys(conversation_ids, 0)
             for row in rows:
@@ -3630,6 +4288,16 @@ class MessageStore:
             logger.error("Database error counting messages for conversations: {}", e)
             raise
 
+    def get_recent_tagging_messages(self, conversation_id: str, limit: int) -> list[dict[str, str]]:
+        """Read the newest live message IDs and text in deterministic newest-first order."""
+        rows = self._ctx.execute_query(
+            "SELECT m.id, m.content FROM messages m JOIN conversations c ON c.id = m.conversation_id "
+            "WHERE m.conversation_id = ? AND m.deleted = FALSE AND c.deleted = FALSE "
+            "ORDER BY m.timestamp DESC, m.last_modified DESC, m.id DESC LIMIT ?",
+            (conversation_id, limit),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
     def get_latest_message_for_conversation(self, conversation_id: str) -> dict[str, Any] | None:
         """Fetch the most recent non-deleted message for a conversation."""
         query = (
@@ -3639,7 +4307,7 @@ class MessageStore:
             "ORDER BY m.timestamp DESC, m.last_modified DESC, m.id DESC LIMIT 1"
         )
         try:
-            cursor = self._db.execute_query(query, (conversation_id,))
+            cursor = self._ctx.execute_query(query, (conversation_id,))
             row = cursor.fetchone()
             if not row:
                 return None
@@ -3681,7 +4349,7 @@ class MessageStore:
             "AND m.timestamp > ?"
         )
         try:
-            cursor = self._db.execute_query(query, (conversation_id, since_timestamp))
+            cursor = self._ctx.execute_query(query, (conversation_id, since_timestamp))
             row = cursor.fetchone()
             if row is None:
                 return 0

@@ -42,11 +42,34 @@ export type DeckSchedulerSettings = {
 
 export type DeckSchedulerType = "sm2_plus" | "fsrs"
 export type DeckReviewPromptSide = "front" | "back"
+export type DeckVisibility = "private" | "team" | "org" | "public"
+export type DeckShareRole = "owner" | "editor" | "viewer"
+export type FlashcardStateAction = "suspend" | "unsuspend" | "bury" | "unbury"
 
 export type FsrsSchedulerSettings = {
   target_retention: number
   maximum_interval_days: number
   enable_fuzz: boolean
+  leech_threshold?: number
+}
+
+export type FlashcardFsrsState = {
+  stability: number
+  difficulty: number
+  retrievability: number
+  last_reviewed_at?: string | null
+  fsrs_version?: string | null
+}
+
+export type DeckShare = {
+  deck_id: number
+  user_id: number
+  role: DeckShareRole
+  shared_by: number
+  shared_at?: string | null
+  last_modified?: string | null
+  client_id: string
+  version: number
 }
 
 export type DeckSchedulerSettingsEnvelope = {
@@ -150,6 +173,18 @@ export type StudyPackSourceSelection = {
   locator?: Record<string, unknown> | null
 }
 
+export type StudyPackMediaSectionsResponse = {
+  revision: string
+  max_generation_passes?: number
+  pass_chars?: number
+  sections: Array<{
+    index: number
+    title: string
+    character_count: number
+    generation_passes?: number
+  }>
+}
+
 export type StudyPackCreateJobRequest = {
   title: string
   workspace_id?: string | null
@@ -198,6 +233,21 @@ export type StudyPackJobStatusResponse = {
   job: StudyPackJobSummaryResponse
   study_pack?: StudyPackSummaryResponse | null
   error?: string | null
+}
+
+export type StudyPackJobListResponse = {
+  jobs: StudyPackJobSummaryResponse[]
+  total: number
+}
+
+export type StudyPackListResponse = {
+  items: StudyPackSummaryResponse[]
+  count: number
+  total: number
+}
+
+export type StudyPackDeleteResponse = {
+  deleted: boolean
 }
 
 export type SourceReviewActivity =
@@ -310,6 +360,7 @@ export type Deck = {
   description?: string | null
   workspace_id?: string | null
   parent_deck_id?: number | null
+  visibility?: DeckVisibility
   review_prompt_side: DeckReviewPromptSide
   deleted: boolean
   client_id: string
@@ -324,6 +375,7 @@ export type Deck = {
 export type Flashcard = {
   uuid: string
   deck_id?: number | null
+  deck_name?: string | null
   front: string
   back: string
   notes?: string | null
@@ -352,6 +404,10 @@ export type Flashcard = {
   conversation_id?: string | null
   message_id?: string | null
   next_intervals?: FlashcardIntervalPreviews | null
+  fsrs_state?: FlashcardFsrsState | null
+  stability?: number | null
+  difficulty?: number | null
+  retrievability?: number | null
 }
 
 export type FlashcardTemplateFieldTarget =
@@ -419,6 +475,7 @@ export type DeckUpdate = {
   description?: string | null
   workspace_id?: string | null
   parent_deck_id?: number | null
+  visibility?: DeckVisibility
   review_prompt_side?: DeckReviewPromptSide
   scheduler_type?: DeckSchedulerType | null
   scheduler_settings?: DeckSchedulerSettingsEnvelopeUpdate | null
@@ -430,6 +487,7 @@ export type DeckCreateInput = {
   description?: string | null
   workspace_id?: string | null
   parent_deck_id?: number | null
+  visibility?: DeckVisibility
   review_prompt_side?: DeckReviewPromptSide
   scheduler_type?: DeckSchedulerType | null
   scheduler_settings?: DeckSchedulerSettingsEnvelope | null
@@ -492,6 +550,17 @@ export type FlashcardListResponse = {
   items: Flashcard[]
   count: number
   total?: number | null
+}
+
+export type StudyPackDeckCardsResponse = FlashcardListResponse & {
+  chapters: Array<{
+    id: string
+    title: string
+    source_id: string
+    source_title?: string | null
+    card_count: number
+  }>
+  all_cards_count: number
 }
 
 export type FlashcardReviewRequest = {
@@ -560,6 +629,15 @@ export type FlashcardReviewResponse = {
   suspended_reason?: Flashcard["suspended_reason"]
   next_intervals: FlashcardIntervalPreviews
   review_session_id?: number | null
+  fsrs_state?: FlashcardFsrsState | null
+  stability?: number | null
+  difficulty?: number | null
+  retrievability?: number | null
+}
+
+export type FlashcardUndoReviewResponse = Flashcard & {
+  undone_review_id: number
+  review_session_id?: number | null
 }
 
 export type FlashcardNextReviewResponse = {
@@ -611,6 +689,9 @@ export type FlashcardsImportApkgRequest = {
 export type DeckListParams = {
   workspace_id?: string | null
   include_workspace_items?: boolean | null
+  shared_with_me?: boolean | null
+  offset?: number
+  limit?: number
   signal?: AbortSignal
 }
 
@@ -652,6 +733,8 @@ export type StructuredQaImportPreviewResponse = {
 
 export type FlashcardsExportParams = {
   deck_id?: number | null
+  workspace_id?: string | null
+  include_workspace_items?: boolean | null
   tag?: string | null
   q?: string | null
   format?: "csv" | "apkg" | "json" | null
@@ -669,6 +752,8 @@ export type FlashcardDeckProgress = {
   learning: number
   due: number
   mature: number
+  suspended?: number
+  leeches?: number
 }
 
 export type FlashcardAnalyticsSummary = {
@@ -683,18 +768,22 @@ export type FlashcardAnalyticsSummary = {
 
 // Decks
 export async function listDecks(options?: DeckListParams, requestOptions?: FlashcardsRequestOptions): Promise<Deck[]> {
+  const params = {
+    workspace_id: options?.workspace_id,
+    include_workspace_items: options?.include_workspace_items ?? false,
+    ...(options?.shared_with_me ? { shared_with_me: true } : {}),
+    limit: options?.limit,
+    offset: options?.offset
+  }
   if (requestOptions?.requestScope) {
     return bgRequest<Deck[], AllowedPath, "GET">({
-      path: `/api/v1/flashcards/decks${buildQuery({ workspace_id: options?.workspace_id, include_workspace_items: options?.include_workspace_items ?? false })}` as AllowedPath,
+      path: `/api/v1/flashcards/decks${buildQuery(params)}` as AllowedPath,
       method: "GET",
       ...requestScopeFields(requestOptions.requestScope),
       abortSignal: requestOptions.signal ?? options?.signal
     })
   }
-  return await decksClient.list<Deck[]>({
-    workspace_id: options?.workspace_id,
-    include_workspace_items: options?.include_workspace_items ?? false
-  }, {
+  return await decksClient.list<Deck[]>(params, {
     abortSignal: options?.signal
   })
 }
@@ -732,6 +821,61 @@ export async function updateDeck(
     })
   }
   return await decksClient.update<Deck>(String(deck_id), input, {
+    abortSignal: options?.signal
+  })
+}
+
+export async function deleteDeck(
+  deck_id: number,
+  expected_version: number,
+  options?: FlashcardsRequestOptions
+): Promise<{ deleted: boolean }> {
+  const query = buildQuery({ expected_version })
+  return await bgRequest<{ deleted: boolean }, AllowedPath, "DELETE">({
+    path: `/api/v1/flashcards/decks/${deck_id}${query}` as AllowedPath,
+    method: "DELETE",
+    ...requestScopeFields(options?.requestScope),
+    abortSignal: options?.signal
+  })
+}
+
+export async function listDeckShares(
+  deck_id: number,
+  options?: FlashcardsRequestOptions
+): Promise<DeckShare[]> {
+  return await bgRequest<DeckShare[], AllowedPath, "GET">({
+    path: `/api/v1/flashcards/decks/${deck_id}/shares` as AllowedPath,
+    method: "GET",
+    ...requestScopeFields(options?.requestScope),
+    abortSignal: options?.signal
+  })
+}
+
+export async function upsertDeckShare(
+  deck_id: number,
+  user_id: number,
+  role: DeckShareRole = "viewer",
+  options?: FlashcardsRequestOptions
+): Promise<DeckShare> {
+  return await bgRequest<DeckShare, AllowedPath, "PUT">({
+    path: `/api/v1/flashcards/decks/${deck_id}/shares/${user_id}` as AllowedPath,
+    method: "PUT",
+    ...requestScopeFields(options?.requestScope),
+    headers: { "Content-Type": "application/json" },
+    body: { role },
+    abortSignal: options?.signal
+  })
+}
+
+export async function deleteDeckShare(
+  deck_id: number,
+  user_id: number,
+  options?: FlashcardsRequestOptions
+): Promise<{ removed: boolean }> {
+  return await bgRequest<{ removed: boolean }, AllowedPath, "DELETE">({
+    path: `/api/v1/flashcards/decks/${deck_id}/shares/${user_id}` as AllowedPath,
+    method: "DELETE",
+    ...requestScopeFields(options?.requestScope),
     abortSignal: options?.signal
   })
 }
@@ -800,7 +944,10 @@ export async function deleteFlashcardTemplate(
 export async function listFlashcards(params: {
   deck_id?: number | null
   tag?: string | null
-  due_status?: "new" | "learning" | "due" | "all" | null
+  due_status?: "new" | "learning" | "due" | "suspended" | "all" | null
+  suspended_reason?: "manual" | "leech" | null
+  include_deleted?: boolean
+  only_deleted?: boolean
   q?: string | null
   workspace_id?: string | null
   include_workspace_items?: boolean | null
@@ -813,6 +960,9 @@ export async function listFlashcards(params: {
     deck_id: params.deck_id,
     tag: params.tag,
     due_status: params.due_status,
+    suspended_reason: params.suspended_reason,
+    ...(params.include_deleted ? { include_deleted: true } : {}),
+    ...(params.only_deleted ? { only_deleted: true } : {}),
     q: params.q,
     workspace_id: params.workspace_id,
     include_workspace_items: params.include_workspace_items ?? false,
@@ -946,6 +1096,47 @@ export async function resetFlashcardScheduling(
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: input
+  })
+}
+
+export async function updateFlashcardState(
+  card_uuid: string,
+  action: FlashcardStateAction,
+  expected_version?: number | null
+): Promise<Flashcard> {
+  return await bgRequest<Flashcard, AllowedPath, "POST">({
+    path: `/api/v1/flashcards/${encodeURIComponent(card_uuid)}/state` as AllowedPath,
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: {
+      action,
+      ...(expected_version != null ? { expected_version } : {})
+    }
+  })
+}
+
+export async function restoreFlashcard(
+  card_uuid: string,
+  expected_version?: number | null
+): Promise<Flashcard> {
+  return await bgRequest<Flashcard, AllowedPath, "POST">({
+    path: `/api/v1/flashcards/${encodeURIComponent(card_uuid)}/restore` as AllowedPath,
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: expected_version != null ? { expected_version } : {}
+  })
+}
+
+export async function undoLastFlashcardReview(
+  card_uuid: string,
+  options?: FlashcardsRequestOptions
+): Promise<FlashcardUndoReviewResponse> {
+  const scope = requestScopeFields(options?.requestScope)
+  return await bgRequest<FlashcardUndoReviewResponse, AllowedPath, "POST">({
+    path: `/api/v1/flashcards/${encodeURIComponent(card_uuid)}/undo-last-review` as AllowedPath,
+    method: "POST",
+    ...scope,
+    abortSignal: options?.signal
   })
 }
 
@@ -1180,6 +1371,28 @@ export async function createStudyPackJob(
   })
 }
 
+export async function getStudyPackMediaSections(
+  mediaId: string,
+  options?: { signal?: AbortSignal }
+): Promise<StudyPackMediaSectionsResponse> {
+  return await bgRequest<StudyPackMediaSectionsResponse, AllowedPath, "GET">({
+    path: `/api/v1/flashcards/study-packs/media/${encodeURIComponent(mediaId)}/sections`,
+    method: "GET",
+    abortSignal: options?.signal
+  })
+}
+
+export async function getStudyPackDeckCards(
+  deckId: number,
+  { chapter_id, limit, offset, signal }: { chapter_id?: string; limit: number; offset: number; signal?: AbortSignal }
+): Promise<StudyPackDeckCardsResponse> {
+  return await bgRequest<StudyPackDeckCardsResponse, AllowedPath, "GET">({
+    path: `/api/v1/flashcards/study-packs/decks/${deckId}/cards${buildQuery({ chapter_id, limit, offset })}`,
+    method: "GET",
+    abortSignal: signal
+  })
+}
+
 export async function getStudyPackJob(
   jobId: number,
   options?: { signal?: AbortSignal }
@@ -1198,6 +1411,57 @@ export async function getStudyPack(
   return await bgRequest<StudyPackSummaryResponse, AllowedPath, "GET">({
     path: `/api/v1/flashcards/study-packs/${packId}` as AllowedPath,
     method: "GET",
+    abortSignal: options?.signal
+  })
+}
+
+export async function listStudyPacks(params?: {
+  workspace_id?: string | null
+  include_workspace_items?: boolean | null
+  limit?: number
+  offset?: number
+  signal?: AbortSignal
+}): Promise<StudyPackListResponse> {
+  const query = buildQuery({
+    workspace_id: params?.workspace_id,
+    include_workspace_items: params?.include_workspace_items ?? true,
+    limit: params?.limit,
+    offset: params?.offset
+  })
+  return await bgRequest<StudyPackListResponse, AllowedPath, "GET">({
+    path: `/api/v1/flashcards/study-packs${query}` as AllowedPath,
+    method: "GET",
+    abortSignal: params?.signal
+  })
+}
+
+export async function listStudyPackJobs(params?: {
+  status?: string | null
+  limit?: number
+  offset?: number
+  signal?: AbortSignal
+}): Promise<StudyPackJobListResponse> {
+  const query = buildQuery({
+    status: params?.status,
+    limit: params?.limit,
+    offset: params?.offset
+  })
+  return await bgRequest<StudyPackJobListResponse, AllowedPath, "GET">({
+    path: `/api/v1/flashcards/study-packs/jobs${query}` as AllowedPath,
+    method: "GET",
+    abortSignal: params?.signal
+  })
+}
+
+export async function deleteStudyPack(
+  packId: number,
+  expected_version?: number | null,
+  options?: { signal?: AbortSignal }
+): Promise<StudyPackDeleteResponse> {
+  const query = buildQuery({ expected_version })
+  return await bgRequest<StudyPackDeleteResponse, AllowedPath, "DELETE">({
+    path: `/api/v1/flashcards/study-packs/${packId}${query}` as AllowedPath,
+    method: "DELETE",
     abortSignal: options?.signal
   })
 }
@@ -1355,6 +1619,8 @@ export async function getFlashcardsAnalyticsSummary(params?: {
 export async function exportFlashcards(params: FlashcardsExportParams = {}): Promise<string> {
   const query = buildQuery({
     deck_id: params.deck_id,
+    workspace_id: params.workspace_id,
+    include_workspace_items: params.include_workspace_items,
     tag: params.tag,
     q: params.q,
     format: params.format,
@@ -1377,6 +1643,8 @@ export async function exportFlashcards(params: FlashcardsExportParams = {}): Pro
 export async function exportFlashcardsFile(params: FlashcardsExportParams & { format: 'apkg' }): Promise<Blob> {
   const query = buildQuery({
     deck_id: params.deck_id,
+    workspace_id: params.workspace_id,
+    include_workspace_items: params.include_workspace_items,
     tag: params.tag,
     q: params.q,
     format: "apkg",

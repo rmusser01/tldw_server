@@ -51,8 +51,8 @@ def test_limiter_methods_take_no_cost_parameter() -> None:
     ("name", "keyword_only"),
     [
         ("_reserve_request_usage", {"max_evaluations_per_day", "max_tokens_per_day", "evaluations_requested"}),
-        ("_record_request", {"reserved_tokens"}),
-        ("record_actual_usage", {"reserved_tokens"}),
+        ("_record_request", {"reserved_tokens", "reservation_id"}),
+        ("record_actual_usage", {"reserved_tokens", "reservation_id"}),
     ],
 )
 def test_parameters_after_the_removed_cost_are_keyword_only(name: str, keyword_only: set[str]) -> None:

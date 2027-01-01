@@ -215,6 +215,8 @@ Merged provenance entry shape:
 
 When dedupe merges multiple provider records into one normalized result, `primary_source_id` and `primary_provider` identify the record selected for display/ranking, while `merged_provenance[]` preserves every contributing provider/source record. Provider-specific scores remain scoped to provenance entries and are not promoted into a universal relevance score.
 
+The catalog’s `priority` determines cross-source preference. The optional `source_rank` preserves the provider’s own nonnegative position, including zero for a zero-based provider. If the provider supplies no usable rank, the value is null.
+
 OA/full-text candidate shape:
 
 - `candidate_id`
@@ -235,6 +237,7 @@ Candidate identity rules:
 - `candidate_id` is stable within a persisted discovery snapshot or Deep Research source artifact.
 - `candidate_id` is derived from result fingerprint, candidate type, resolver/provider provenance, and either a normalized safe candidate URL or an opaque resolver reference. It must not be derived from raw secret-bearing URL material.
 - Signed, expiring, token-bearing, or otherwise secret-bearing candidate URLs must be sanitized before API response, persistence, and logs. Responses and snapshots should expose a safe display URL or opaque resolver reference, not the raw sensitive URL. The stored candidate should keep enough resolver/provider provenance to re-resolve the URL at ingest time.
+- Each result numbers its distinct candidate IDs consecutively from one in response order. Provider candidates precede additional resolver candidates. A warning-only candidate occupies a position, and the recommendation identifies the first eligible PDF.
 - Media handoff selections must identify both `result_id` and `candidate_id`; the system should not silently choose among multiple full-text candidates.
 - A result may expose `recommended_candidate_id` for UI convenience, but the Media ingest request/checkpoint approval still records the explicit candidate selected.
 - Phase 2A ingest eligibility is limited to `pdf` candidates with a safe URL where `url_redacted=false` and `requires_reresolution=false`.

@@ -1,11 +1,25 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from contextlib import suppress
+from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 from typing import Any
 
 CLAIMS_CONTEXT_WINDOW_CHARS_MAX = 20000
 CLAIMS_EXTRACTION_PASSES_MAX = 10
+
+
+_REQUEST_CLAIMS_LLM = ContextVar[tuple[str, str | None, float] | None]("request_claims_llm", default=None)
+
+
+@contextmanager
+def claims_llm_scope(config: tuple[str, str | None, float]):
+    """Keep the engine's routing, pricing and parser on the provider selected for this request."""
+    token = _REQUEST_CLAIMS_LLM.set(config)
+    try:
+        yield
+    finally:
+        _REQUEST_CLAIMS_LLM.reset(token)
 
 
 def _resolve_settings(settings_obj: Mapping[str, Any] | None = None) -> Mapping[str, Any]:
@@ -118,6 +132,9 @@ def resolve_claims_llm_config(
     default_provider: str = "openai",
     default_temperature: float = 0.1,
 ) -> tuple[str, str | None, float]:
+    scoped = _REQUEST_CLAIMS_LLM.get()
+    if scoped is not None and settings_obj is None:
+        return scoped
     settings_map = _resolve_settings(settings_obj)
 
     provider = _get_str(settings_map, "CLAIMS_LLM_PROVIDER", default=None)

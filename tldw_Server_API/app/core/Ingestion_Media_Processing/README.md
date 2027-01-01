@@ -28,6 +28,11 @@ The ingestion and media processing hub for video, audio, PDF, EPUB, documents (t
   - `tldw_Server_API/app/api/v1/endpoints/audio/audio_transcriptions.py` - POST `/api/v1/audio/transcriptions` (file STT)
   - `tldw_Server_API/app/api/v1/endpoints/audio/audio_streaming.py` - WS `/api/v1/audio/stream/transcribe` (real-time STT)
 
+### Reprocessing stored media
+
+`POST /api/v1/media/{media_id}/reprocess` publishes replacement chunks and processing state together. If the media changes while chunking, the request returns HTTP 409. Retry to process the current revision. A storage failure preserves the previous chunks and processing state.
+
+Blank source content returns HTTP 422. If a chunker produces zero usable chunks from nonblank content, the request succeeds with `chunks_created: 0` and clears the previous chunks. An embeddings-only request keeps existing chunks. Requested embedding deletion and regeneration begin after the database commit.
 
 ## 2. Technical Details of Features
 
@@ -35,6 +40,7 @@ The ingestion and media processing hub for video, audio, PDF, EPUB, documents (t
   - Processors are pure functions where feasible; DB write boundaries are at the API layer. Media is validated → normalized → parsed → chunked (optional) → analyzed (optional) → result dict.
   - Chunking integrates with `app/core/Chunking` for consistent strategies and metadata.
   - OCR/VLM are pluggable via registries; backends are optional and auto‑detected.
+  - For Docling VLM, `vlm_max_pages` limits conversion to the first requested pages during PDF ingestion and retrieval. Older converters receive a temporary PDF containing only those pages. The VLM summary counts converted pages even when they contain no detections. A truncated or partially converted document remains incomplete. Markdown-only images retain an unknown page.
 - Key Classes/Functions (entry points):
   - `tldw_Server_API/app/core/Ingestion_Media_Processing/PDF/PDF_Processing_Lib.py:202` — `process_pdf(...)`
   - `tldw_Server_API/app/core/Ingestion_Media_Processing/Plaintext/Plaintext_Files.py:264` — `process_document_content(...)`
@@ -49,6 +55,7 @@ The ingestion and media processing hub for video, audio, PDF, EPUB, documents (t
   - Upload gate: `tldw_Server_API/app/core/Ingestion_Media_Processing/Upload_Sink.py:1` via `FileValidator` (puremagic/python‑magic fallback), MIME/extension allowlists, size caps, optional YARA scanning, safe ZIP/TAR extraction with nesting/size limits.
   - API dependency: `tldw_Server_API/app/api/v1/API_Deps/validations_deps.py:1` provides a singleton validator.
   - Hardened parsers for XML/HTML; executables/scripts blocked by default.
+  - PDF, ebook, document, and code URL batches reserve their output names before writing. For example, if `report.pdf` exists, the next download uses `report_1.pdf`. Failed or cancelled writes remove their own incomplete file.
   - SSRF guard: outbound media URLs are checked against egress policy before download (audio/video + document-like URLs).
     In tests, hostname-based DNS checks are relaxed to avoid flaky resolution; literal IP checks remain enforced.
 - Configuration:
@@ -63,6 +70,8 @@ The ingestion and media processing hub for video, audio, PDF, EPUB, documents (t
     `NEMOTRON_SKIP_SPECIAL_TOKENS` defaults to false to preserve layout tags for structured output.
   - Request-level OCR params (per job): `ocr_output_format` and `ocr_prompt_preset` influence structured OCR output and prompt selection when supported by the backend; env defaults are used if these are omitted.
   - `loaded_config_data['media_processing']` keys honored by validator, e.g.: `max_audio_file_size_mb`, `max_video_file_size_mb`, `max_document_file_size_mb`, `max_archive_file_size_mb`, `max_archive_internal_files`, `max_archive_uncompressed_size_mb`, `max_archive_member_uncompressed_size_mb`, `max_archive_nesting_depth`, `yara_fail_open`.
+  - In `[Media-Processing]`, a missing or malformed PDF, audio or video timeout uses its own default (300, 600 or 1200 seconds). A blank or malformed value emits a warning identifying the option without its contents. Other settings, including the chat provider and Redis connection, keep their configured values.
+  - Missing upload, archive and kept-video limits retain their existing defaults. An explicitly blank or non-integer limit stops settings assembly with the section and option name. Correct the setting and reload configuration before retrying.
   - Chunking defaults via `chunking_config` in config; see `app/core/Chunking/__init__.py:1`.
 - Concurrency & Performance:
   - Batch processing for audio/video lists; temp directories for large artifacts; ffmpeg pipelines.

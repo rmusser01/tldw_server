@@ -226,8 +226,52 @@ const toIsoDate = (date: Date): string => {
   return `${year}-${month}-${day}`
 }
 
-const toBibtexValue = (value: string): string => {
-  return value.replace(/[{}]/g, "").replace(/\s+/g, " ").trim()
+const escapeBibtexText = (value: string): string => {
+  return value
+    .replace(/\\/g, "\\textbackslash{}")
+    .replace(/[{}]/g, "")
+    .replace(/([%&#$_])/g, "\\$1")
+    .replace(/\s+/g, " ")
+    .trim()
+}
+
+const escapeBibtexUrl = (value: string): string => {
+  return value
+    .replace(/[{}]/g, "")
+    .replace(/%/g, "\\%")
+    .replace(/\s+/g, "")
+    .trim()
+}
+
+const parseSourceDate = (value: unknown): Date | null => {
+  if (value instanceof Date && !Number.isNaN(value.getTime())) return value
+  if (typeof value === "string" || typeof value === "number") {
+    const parsed = new Date(value)
+    if (!Number.isNaN(parsed.getTime())) return parsed
+  }
+  return null
+}
+
+const resolveBibtexEntryType = (source: WorkspaceSource): string => {
+  const url = (source.url || "").toLowerCase()
+  const title = (source.title || "").toLowerCase()
+  if (
+    url.includes("arxiv.org") ||
+    url.includes("doi.org") ||
+    url.includes("pubmed") ||
+    url.includes("biorxiv") ||
+    url.includes("medrxiv") ||
+    source.type === "pdf"
+  ) {
+    return "article"
+  }
+  if (source.type === "website" || Boolean(source.webCapture) || url.startsWith("http")) {
+    return "online"
+  }
+  if (title.includes("book") || source.type === "document") {
+    return "misc"
+  }
+  return "misc"
 }
 
 const toSlug = (value: string): string => {
@@ -239,7 +283,7 @@ const toSlug = (value: string): string => {
 }
 
 const toBibtexKeyChunk = (value: string): string => {
-  return value.toLowerCase().replace(/[^a-z0-9]+/g, "").slice(0, 24) || "source"
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, "").slice(0, 20) || "source"
 }
 
 export const createWorkspaceBibtexFilename = (
@@ -258,24 +302,71 @@ export const buildWorkspaceBibtex = (
 ): string => {
   const now = options?.now || new Date()
   const workspaceTagChunk = toBibtexKeyChunk(options?.workspaceTag || "workspace")
+  const usedKeys = new Set<string>()
 
-  const entries = sources.map((source, index) => {
-    const entryDate = source.addedAt instanceof Date ? source.addedAt : now
-    const year = entryDate.getUTCFullYear()
-    const key = `${workspaceTagChunk}${year}${String(index + 1).padStart(2, "0")}`
-    const fields: string[] = [
-      `  title = {${toBibtexValue(source.title)}}`,
-      `  year = {${year}}`,
-      `  note = {media_id=${source.mediaId}; type=${source.type}}`
-    ]
+  const entries = sources.map((source) => {
+    const sourceRecord = source as WorkspaceSource & {
+      authors?: string[] | string
+      author?: string
+      doi?: string
+      journal?: string
+      venue?: string
+      publisher?: string
+    }
+    const pubDate = parseSourceDate(source.sourceCreatedAt)
+    const accessDate = parseSourceDate(source.addedAt) || now
+    const yearDate = pubDate || accessDate
+    const year = yearDate.getUTCFullYear()
+    const titleSlug = toBibtexKeyChunk(source.title.split(/\s+/).slice(0, 2).join(""))
+    const baseKey = `${titleSlug || workspaceTagChunk}${year}m${source.mediaId}`
+    let key = baseKey
+    let suffix = 2
+    while (usedKeys.has(key)) {
+      key = `${baseKey}_${suffix}`
+      suffix += 1
+    }
+    usedKeys.add(key)
 
-    if (source.url && source.url.trim().length > 0) {
-      const safeUrl = toBibtexValue(source.url)
-      fields.push(`  url = {${safeUrl}}`)
-      fields.push(`  urldate = {${toIsoDate(entryDate)}}`)
+    const entryType = resolveBibtexEntryType(source)
+    const fields: string[] = [`  title = {${escapeBibtexText(source.title)}}`]
+
+    const rawAuthor = Array.isArray(sourceRecord.authors)
+      ? sourceRecord.authors.filter(Boolean).join(" and ")
+      : typeof sourceRecord.authors === "string"
+        ? sourceRecord.authors
+        : typeof sourceRecord.author === "string"
+          ? sourceRecord.author
+          : ""
+    if (rawAuthor.trim()) {
+      fields.push(`  author = {${escapeBibtexText(rawAuthor)}}`)
     }
 
-    return `@misc{${key},\n${fields.join(",\n")}\n}`
+    fields.push(`  year = {${year}}`)
+
+    const venue = sourceRecord.journal || sourceRecord.venue || ""
+    if (venue.trim()) {
+      fields.push(`  journal = {${escapeBibtexText(venue)}}`)
+    }
+    if (sourceRecord.publisher && sourceRecord.publisher.trim()) {
+      fields.push(`  publisher = {${escapeBibtexText(sourceRecord.publisher)}}`)
+    }
+    const doiMatch =
+      sourceRecord.doi?.trim() ||
+      (source.url?.match(/10\.\d{4,9}\/[-._;()/:A-Za-z0-9]+/)?.[0] ?? "")
+    if (doiMatch) {
+      fields.push(`  doi = {${escapeBibtexUrl(doiMatch)}}`)
+    }
+
+    fields.push(
+      `  note = {${escapeBibtexText(`media_id=${source.mediaId}; type=${source.type}`)}}`
+    )
+
+    if (source.url && source.url.trim().length > 0) {
+      fields.push(`  url = {${escapeBibtexUrl(source.url)}}`)
+      fields.push(`  urldate = {${toIsoDate(accessDate)}}`)
+    }
+
+    return `@${entryType}{${key},\n${fields.join(",\n")}\n}`
   })
 
   return entries.join("\n\n")

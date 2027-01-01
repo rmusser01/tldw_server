@@ -373,3 +373,17 @@ def pgvector_dsn():  # pragma: no cover - test helper for environments without P
 @pytest.fixture
 def pgvector_temp_table(pgvector_dsn):  # pragma: no cover - test helper for environments without PG
     pytest.skip("pgvector temporary table not available in this test run")
+
+
+@pytest.fixture
+def authnz_users_db(tmp_path, monkeypatch):
+    """Point AuthNZ at a users.db path under ``tmp_path`` (the file is not created) and return that path."""
+    from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
+
+    path = tmp_path / "users.db"
+    monkeypatch.setenv("AUTH_MODE", "single_user")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{path}")
+    reset_settings()
+    yield path
+    monkeypatch.undo()
+    reset_settings()

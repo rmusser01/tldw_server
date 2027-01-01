@@ -46,8 +46,9 @@ Each returned note includes `membership_source`:
 
 - `query`: text search against note content/title
 - `keyword_tokens`: keyword token filters
+- `notebook_collection_ids`: match notes with an active keyword in any selected notebook collection. The collection and keyword token filters can match different keywords on the same note. All configured filters must match.
 - `sources`: source filters
-- `updated`, `updated_after`, `updated_before`: updated-time filters
+- `updated.after` and `updated.before`: inclusive bounds on the note’s last modification time. Explicit offsets are converted to UTC. A timestamp without an offset is interpreted as UTC. Older stored `updated_after` and `updated_before` rules use the same policy.
 
 If both manual and smart membership include the same note, the note is returned once with `membership_source="both"`.
 

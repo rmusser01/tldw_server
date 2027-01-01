@@ -60,7 +60,7 @@ async def _issue_access_token(
     )
 
 
-async def _setup_byok_sqlite(tmp_path, monkeypatch):
+async def _setup_byok_sqlite(tmp_path, monkeypatch, *, admin_password: str | None = None):
     db_path = tmp_path / "users.db"
     monkeypatch.setenv("AUTH_MODE", "multi_user")
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_path}")
@@ -119,10 +119,12 @@ async def _setup_byok_sqlite(tmp_path, monkeypatch):
     users_db = UsersDB(pool)
     await users_db.initialize()
 
+    from tldw_Server_API.app.core.AuthNZ.password_service import hash_password
+
     admin = await users_db.create_user(
         username="byok-admin",
         email="byok-admin@example.com",
-        password_hash="hashed-admin",
+        password_hash=hash_password(admin_password) if admin_password else "hashed-admin",
         role="admin",
         is_active=True,
         is_verified=True,
@@ -230,7 +232,10 @@ async def _insert_raw_shared_key(
 
 @pytest.mark.asyncio
 async def test_byok_endpoints_sqlite(tmp_path, monkeypatch):
-    state = await _setup_byok_sqlite(tmp_path, monkeypatch)
+    from tldw_Server_API.app.core.AuthNZ.password_service import generate_secure_password
+
+    admin_password = generate_secure_password()
+    state = await _setup_byok_sqlite(tmp_path, monkeypatch, admin_password=admin_password)
     user_id = int(state["user"]["id"])
     org_id = int(state["org"]["id"])
     team_id = int(state["team"]["id"])
@@ -438,8 +443,22 @@ async def test_byok_endpoints_sqlite(tmp_path, monkeypatch):
         shared_items = {item["provider"]: item for item in r.json()["items"]}
         assert "groq" in shared_items
 
-        r = client.delete(f"/api/v1/admin/keys/shared/org/{org_id}/groq", headers=admin_headers)
+        shared_url = f"/api/v1/admin/keys/shared/org/{org_id}/groq"
+        reason = "Retire disposable organization credential"
+        denied = client.request("DELETE", shared_url, headers=admin_headers, json={
+            "reason": reason, "admin_password": uuid.uuid4().hex,
+        })
+        assert denied.status_code == 403
+        r = client.request("DELETE", shared_url, headers=admin_headers, json={
+            "reason": reason, "admin_password": admin_password,
+        })
         assert r.status_code == 204
+        audit = await state["pool"].fetchone(
+            "SELECT user_id, resource_id, details FROM audit_logs WHERE action = ?",
+            "admin_byok_shared_key_revoked",
+        )
+        assert audit and audit["user_id"] == state["admin"]["id"] and audit["resource_id"] == org_id
+        assert json.loads(audit["details"]) == {"scope_type": "org", "provider": "groq", "reason": reason}
 
         r = client.delete(f"/api/v1/admin/keys/users/{user_id}/openai", headers=admin_headers)
         assert r.status_code == 204
@@ -602,8 +621,7 @@ async def test_gateway_byok_endpoints_sqlite(tmp_path, monkeypatch):
     }
     monkeypatch.setattr(byok_helpers, "get_byok_gateway_specs", lambda: specs)
     monkeypatch.setattr(
-        user_keys_endpoints,
-        "get_byok_gateway_spec",
+        "tldw_Server_API.app.core.Provider_Credentials.byok_helpers.get_byok_gateway_spec",
         lambda provider: specs.get(provider),
         raising=False,
     )
@@ -620,8 +638,7 @@ async def test_gateway_byok_endpoints_sqlite(tmp_path, monkeypatch):
         return "verified"
 
     monkeypatch.setattr(
-        user_keys_endpoints,
-        "probe_gateway_credentials",
+        "tldw_Server_API.app.core.Provider_Credentials.byok_testing.probe_gateway_credentials",
         _fake_probe,
         raising=False,
     )
@@ -650,8 +667,7 @@ async def test_gateway_byok_endpoints_sqlite(tmp_path, monkeypatch):
         return model or "openrouter/default-model"
 
     monkeypatch.setattr(
-        user_keys_endpoints,
-        "test_provider_credentials",
+        "tldw_Server_API.app.core.Provider_Credentials.byok_testing.test_provider_credentials",
         _fake_generic_test,
     )
 
@@ -1119,12 +1135,11 @@ async def test_openai_oauth_endpoints_sqlite(tmp_path, monkeypatch):
             payload={"error": "unsupported_grant_type"},
         )
 
-    monkeypatch.setattr(user_keys_endpoints, "_http_afetch", _fake_http_afetch)
-    monkeypatch.setattr(user_keys_endpoints, "increment_counter", _fake_increment_counter)
-    monkeypatch.setattr(user_keys_endpoints, "observe_histogram", _fake_observe_histogram)
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.afetch", _fake_http_afetch)
+    monkeypatch.setattr("tldw_Server_API.app.core.Metrics.increment_counter", _fake_increment_counter)
+    monkeypatch.setattr("tldw_Server_API.app.core.Metrics.observe_histogram", _fake_observe_histogram)
     monkeypatch.setattr(
-        user_keys_endpoints,
-        "get_or_create_audit_service_for_user_id_optional",
+        "tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps.get_or_create_audit_service_for_user_id_optional",
         _fake_get_audit_service_for_user_id_optional,
     )
 
@@ -1615,11 +1630,10 @@ async def test_runtime_openai_refresh_serializes_user_row_mutations_sqlite(
 
     monkeypatch.setattr(byok_runtime, "_openai_oauth_token_refresh", runtime_token_refresh)
     monkeypatch.setattr(user_keys_endpoints, "_get_user_repo", get_user_repo)
-    monkeypatch.setattr(user_keys_endpoints, "test_provider_credentials", accept_provider_credentials)
+    monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.byok_testing.test_provider_credentials", accept_provider_credentials)
     monkeypatch.setattr(user_keys_endpoints, "_emit_openai_oauth_audit_event", ignore_audit_event)
     monkeypatch.setattr(
-        user_keys_endpoints,
-        "openai_credential_mutation_lock",
+        "tldw_Server_API.app.core.Provider_Credentials.byok_runtime.openai_credential_mutation_lock",
         tracked_mutation_lock,
     )
 
@@ -1816,11 +1830,10 @@ async def test_openai_callback_final_merge_serializes_with_api_key_edit_sqlite(
     monkeypatch.setattr(user_keys_endpoints, "_get_user_repo", get_user_repo)
     monkeypatch.setattr(user_keys_endpoints, "_get_oauth_state_repo", get_state_repo)
     monkeypatch.setattr(user_keys_endpoints, "_openai_oauth_token_exchange", exchange_token)
-    monkeypatch.setattr(user_keys_endpoints, "test_provider_credentials", accept_provider_credentials)
+    monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.byok_testing.test_provider_credentials", accept_provider_credentials)
     monkeypatch.setattr(user_keys_endpoints, "_emit_openai_oauth_audit_event", ignore_audit_event)
     monkeypatch.setattr(
-        user_keys_endpoints,
-        "openai_credential_mutation_lock",
+        "tldw_Server_API.app.core.Provider_Credentials.byok_runtime.openai_credential_mutation_lock",
         tracked_mutation_lock,
     )
 

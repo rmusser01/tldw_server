@@ -12,6 +12,12 @@ import {
 } from "../run-notifications"
 
 describe("run notification helpers", () => {
+  it("notifies a partial run as partial, not as a success", () => {
+    expect(
+      resolveRunTransitionNotification("running", { status: "partial", error_msg: "2 of 8 sources had problems" })
+    ).toEqual({ kind: "partial", hint: "2 of 8 sources had problems" })
+  })
+
   const translatedHints: Record<string, string> = {
     "watchlists:notifications.failureHints.timeout": "Localized timeout hint",
     "watchlists:notifications.failureHints.auth": "Localized auth hint"

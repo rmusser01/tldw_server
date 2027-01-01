@@ -321,15 +321,49 @@ class SemanticCache:
         with self._lock:
             best_key = None
             best_similarity = 0.0
+            vectorized_ok = False
 
-            for key, cached_embedding in self._embeddings.items():
-                similarity = self._compute_similarity(embedding, cached_embedding)
+            if len(self._embeddings) >= 8:
+                # Vectorized scan: embeddings are unit-normalized at insert
+                # (see get_embedding/_normalize), so a stacked matrix-vector
+                # product is the cosine similarity — one BLAS call instead of
+                # per-entry norm computations.
+                try:
+                    keys = list(self._embeddings.keys())
+                    matrix = np.stack([self._embeddings[k] for k in keys])
+                    query_norm = np.linalg.norm(embedding)
+                    if query_norm > 0:
+                        denom = query_norm * np.linalg.norm(matrix, axis=1)
+                        sims = np.divide(
+                            matrix @ embedding,
+                            denom,
+                            out=np.zeros(len(keys), dtype=float),
+                            where=denom > 0,
+                        )
+                    else:
+                        sims = np.zeros(len(keys), dtype=float)
+                    valid_order = np.argsort(sims)[::-1]  # best first
+                    for idx in valid_order:
+                        sim = float(sims[idx])
+                        if sim < self.similarity_threshold:
+                            break
+                        key = keys[idx]
+                        if sim > best_similarity and key in self._cache and not self._cache[key].is_expired():
+                            best_similarity = sim
+                            best_key = key
+                            break  # best-first order: first valid >= threshold wins
+                    vectorized_ok = True
+                except (ValueError, TypeError):
+                    best_key = None  # fall through to the loop below
+            if not vectorized_ok:
+                for key, cached_embedding in self._embeddings.items():
+                    similarity = self._compute_similarity(embedding, cached_embedding)
 
-                if similarity > best_similarity and similarity >= self.similarity_threshold:
-                    # Check if entry is still valid
-                    if key in self._cache and not self._cache[key].is_expired():
-                        best_similarity = similarity
-                        best_key = key
+                    if similarity > best_similarity and similarity >= self.similarity_threshold:
+                        # Check if entry is still valid
+                        if key in self._cache and not self._cache[key].is_expired():
+                            best_similarity = similarity
+                            best_key = key
 
             if best_key:
                 entry = self._cache.get(best_key)

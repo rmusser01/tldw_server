@@ -1,0 +1,692 @@
+{
+  "controls_back": {
+    "message": "뒤로"
+  },
+  "controls_close": {
+    "message": "닫기"
+  },
+  "controls_finish": {
+    "message": "완료"
+  },
+  "controls_next": {
+    "message": "다음"
+  },
+  "controls_skip": {
+    "message": "둘러보기 건너뛰기"
+  },
+  "controls_open": {
+    "message": "대화 상자 열기"
+  },
+  "status_completed": {
+    "message": "완료됨"
+  },
+  "status_inProgress": {
+    "message": "진행 중"
+  },
+  "status_notStarted": {
+    "message": "시작 안 함"
+  },
+  "actions_start": {
+    "message": "시작"
+  },
+  "actions_replay": {
+    "message": "다시 보기"
+  },
+  "actions_locked": {
+    "message": "잠김"
+  },
+  "actions_resetProgress": {
+    "message": "진행 상황 초기화"
+  },
+  "actions_resetProgressConfirm": {
+    "message": "모든 튜토리얼 완료 상태가 지워집니다. 처음 방문할 때 표시되는 안내가 다시 나타납니다."
+  },
+  "steps": {
+    "message": "{count, plural, other {#단계}}"
+  },
+  "empty_noTutorials": {
+    "message": "이 페이지에서 사용할 수 있는 튜토리얼이 없습니다."
+  },
+  "empty_noTutorialsDescription": {
+    "message": "둘러보기가 있는 페이지로 이동하면 여기에 튜토리얼이 표시됩니다."
+  },
+  "prompt_title": {
+    "message": "이 페이지가 처음이신가요?"
+  },
+  "prompt_description": {
+    "message": "간단한 둘러보기로 주요 기능을 알아보세요."
+  },
+  "prompt_dismiss": {
+    "message": "나중에"
+  },
+  "prompt_startTour": {
+    "message": "둘러보기 시작"
+  },
+  "playground_basics_label": {
+    "message": "채팅 기본"
+  },
+  "playground_basics_description": {
+    "message": "모델을 선택하고 첫 메시지를 보내는 방법을 알아보세요"
+  },
+  "playground_basics_modelTitle": {
+    "message": "모델 선택"
+  },
+  "playground_basics_modelContent": {
+    "message": "채팅할 AI 모델을 선택하세요. 모델마다 기능이 다르므로 '비전'이나 '빠름' 같은 태그를 참고하세요. 즐겨 쓰는 모델에 별표를 표시하면 빠르게 사용할 수 있습니다."
+  },
+  "playground_basics_inputTitle": {
+    "message": "대화 시작"
+  },
+  "playground_basics_inputContent": {
+    "message": "여기에 메시지를 입력하고 Enter 키를 눌러 보내세요. 질문하거나 작업 도움을 요청하거나 대화를 나눌 수 있습니다."
+  },
+  "playground_basics_slashTitle": {
+    "message": "슬래시 명령"
+  },
+  "playground_basics_slashContent": {
+    "message": "/를 입력하면 사용 가능한 명령이 표시됩니다. /search로 지식 베이스의 콘텐츠를 찾거나 /web으로 인터넷을 검색해 보세요."
+  },
+  "playground_basics_promptTitle": {
+    "message": "시스템 프롬프트"
+  },
+  "playground_basics_promptContent": {
+    "message": "시스템 프롬프트를 선택하여 AI의 응답 방식을 지정하세요. 사용자 정의 프롬프트는 프롬프트 작업 공간에서 만들 수 있습니다."
+  },
+  "playground_basics_newChatTitle": {
+    "message": "새로 시작"
+  },
+  "playground_basics_newChatContent": {
+    "message": "여기를 클릭하면 새 대화를 시작합니다. 이전 채팅은 사이드바에 저장되어 쉽게 다시 열 수 있습니다."
+  },
+  "playground_basics_customizeTitle": {
+    "message": "응답 사용자 지정"
+  },
+  "playground_basics_customizeContent": {
+    "message": "시스템 프롬프트는 어시스턴트의 답변 방식을 결정합니다. 채팅 사용자 지정 컨트롤로 프롬프트를 선택하거나 응답을 조정하고, 재사용할 프롬프트는 프롬프트 작업 공간에서 만드세요."
+  },
+  "playground_basics_newChatContentV2": {
+    "message": "사이드바에서 또는 키보드 도움말에 나와 있는 '새 채팅' 단축키로 새 대화를 시작하세요. 저장된 대화는 '대화 찾기'로 다시 열 수 있습니다. 임시 대화는 삭제하기 전에 확인을 요청합니다."
+  },
+  "playground_tools_label": {
+    "message": "도구 및 첨부 파일"
+  },
+  "playground_tools_description": {
+    "message": "검색 및 컨텍스트, 파일 업로드, 고급 도구를 알아보세요"
+  },
+  "playground_tools_toolsButtonTitle": {
+    "message": "도구 및 첨부 파일"
+  },
+  "playground_tools_toolsButtonContent": {
+    "message": "여기에서 검색 및 컨텍스트를 열고, 파일을 업로드하고, MCP 도구를 구성하는 등 다양한 고급 기능을 사용할 수 있습니다."
+  },
+  "playground_tools_knowledgeTitle": {
+    "message": "검색 및 컨텍스트"
+  },
+  "playground_tools_knowledgeContent": {
+    "message": "문서, 노트, 미디어를 검색하고 찾은 내용을 컨텍스트로 채팅에 추가하세요. 리서치와 사실 확인에 유용합니다."
+  },
+  "playground_tools_webSearchTitle": {
+    "message": "웹 검색"
+  },
+  "playground_tools_webSearchContent": {
+    "message": "웹 검색을 켜면 AI가 인터넷에서 최신 정보를 검색할 수 있습니다. 최근 뉴스나 지식 베이스에 없는 주제에 적합합니다."
+  },
+  "playground_tools_uploadTitle": {
+    "message": "파일 첨부"
+  },
+  "playground_tools_uploadContent": {
+    "message": "이미지나 문서를 업로드하여 AI와 함께 살펴보세요. 비전 지원 모델은 이미지를 직접 분석할 수 있습니다."
+  },
+  "playground_tools_ingestTitle": {
+    "message": "퀵 인제스트"
+  },
+  "playground_tools_ingestContent": {
+    "message": "퀵 인제스트를 사용해 웹 페이지, PDF 등 다양한 콘텐츠를 지식 베이스에 추가하고 나중에 참고하세요."
+  },
+  "playground_tools_mcpTitle": {
+    "message": "MCP 도구"
+  },
+  "playground_tools_mcpContent": {
+    "message": "MCP(Model Context Protocol) 도구를 사용하면 AI가 외부 서비스와 상호 작용하고 사용자를 대신해 작업을 실행할 수 있습니다."
+  },
+  "playground_voice_label": {
+    "message": "음성 채팅"
+  },
+  "playground_voice_description": {
+    "message": "음성 입력을 사용하고 음성으로 대화하는 방법을 알아보세요"
+  },
+  "playground_voice_voiceChatTitle": {
+    "message": "음성 채팅"
+  },
+  "playground_voice_voiceChatContent": {
+    "message": "핸즈프리 음성 대화를 시작하세요. 자연스럽게 말하면 AI 응답을 소리로 들을 수 있습니다."
+  },
+  "playground_voice_dictationTitle": {
+    "message": "받아쓰기"
+  },
+  "playground_voice_dictationContent": {
+    "message": "받아쓰기를 사용하면 입력하는 대신 말로 메시지를 작성할 수 있습니다. 긴 내용을 입력하거나 손을 쓰기 어려울 때 유용합니다."
+  },
+  "playground_voice_ttsTitle": {
+    "message": "텍스트 음성 변환"
+  },
+  "playground_voice_ttsContent": {
+    "message": "AI 응답을 클릭하면 소리 내어 읽어 줍니다. 음성과 속도는 설정에서 변경할 수 있습니다."
+  },
+  "playground_voice_settingsTitle": {
+    "message": "음성 설정"
+  },
+  "playground_voice_settingsContent": {
+    "message": "음성 모델, 자동 전송 타이밍, 트리거 문구 등 음성 채팅 설정을 구성하세요."
+  },
+  "researchWorkspace_basics_label": {
+    "message": "리서치 워크스페이스 기본"
+  },
+  "researchWorkspace_basics_description": {
+    "message": "소스, 채팅, 스튜디오 출력으로 구성된 3단 작업 공간의 흐름을 알아보세요"
+  },
+  "researchWorkspace_basics_headerTitle": {
+    "message": "작업 공간 헤더"
+  },
+  "researchWorkspace_basics_headerContent": {
+    "message": "헤더에서 시스템 상태를 확인하면서 작업 공간의 이름 변경, 전환, 가져오기, 관리를 할 수 있습니다."
+  },
+  "researchWorkspace_basics_sourcesTitle": {
+    "message": "소스 창"
+  },
+  "researchWorkspace_basics_sourcesContent": {
+    "message": "여기에서 소스를 추가하고 선택하세요. 선택한 소스 세트에 따라 채팅과 스튜디오에서 사용하는 내용이 결정됩니다."
+  },
+  "researchWorkspace_basics_chatTitle": {
+    "message": "채팅 작업 공간"
+  },
+  "researchWorkspace_basics_chatContent": {
+    "message": "선택한 소스를 기반으로 질문하고, 출력을 생성하기 전에 근거가 있는 답변을 검토하세요."
+  },
+  "researchWorkspace_basics_studioTitle": {
+    "message": "스튜디오 출력"
+  },
+  "researchWorkspace_basics_studioContent": {
+    "message": "소스 컨텍스트를 요약, 보고서, 퀴즈, 플래시카드 및 기타 결과물로 변환하세요."
+  },
+  "researchWorkspace_basics_switcherTitle": {
+    "message": "작업 공간 전환기"
+  },
+  "researchWorkspace_basics_switcherContent": {
+    "message": "작업 공간 전환기를 열어 저장된 작업 공간 사이를 이동하고 다른 프로젝트를 이어서 진행하세요."
+  },
+  "media_basics_label": {
+    "message": "미디어 기본"
+  },
+  "media_basics_description": {
+    "message": "저장된 항목을 열고 내용을 살펴보세요."
+  },
+  "media_basics_searchTitle": {
+    "message": "미디어 검색"
+  },
+  "media_basics_searchContent": {
+    "message": "여기에 검색어를 입력하여 제목이나 내용으로 항목을 찾으세요."
+  },
+  "media_basics_filtersTitle": {
+    "message": "필터 및 범위"
+  },
+  "media_basics_filtersContent": {
+    "message": "검색을 실행하기 전에 미디어 유형, 메타데이터, 키워드, 컬렉션 필터로 범위를 좁히세요."
+  },
+  "media_basics_submitTitle": {
+    "message": "검색 실행"
+  },
+  "media_basics_submitContent": {
+    "message": "필터를 조정한 뒤 검색어를 제출하여 결과를 새로고침하세요."
+  },
+  "media_basics_resultsTitle": {
+    "message": "결과 목록"
+  },
+  "media_basics_resultsContent": {
+    "message": "항목을 선택하여 살펴보세요. 목록이 비어 있으면 '미디어 추가'로 파일이나 URL을 추가하세요."
+  },
+  "media_basics_viewerTitle": {
+    "message": "콘텐츠 뷰어"
+  },
+  "media_basics_viewerContent": {
+    "message": "기본 뷰어 창에서 선택한 콘텐츠, 메타데이터, 탐색 세부 정보를 살펴보세요."
+  },
+  "media_basics_toolsTitle": {
+    "message": "라이브러리 도구"
+  },
+  "media_basics_toolsContent": {
+    "message": "라이브러리 도구를 열어 인제스트 작업을 모니터링하고 저장소 및 사용량 통계를 확인하세요."
+  },
+  "knowledge_basics_label": {
+    "message": "지식 기본"
+  },
+  "knowledge_basics_description": {
+    "message": "색인된 소스를 검색하고 인용이 포함된 근거 기반 답변을 검토하세요"
+  },
+  "knowledge_basics_searchTitle": {
+    "message": "질문하기"
+  },
+  "knowledge_basics_searchContent": {
+    "message": "“지난 회의에서 어떤 결정이 내려졌나요?”처럼 저장된 소스로 답할 수 있는 질문을 해 보세요."
+  },
+  "knowledge_basics_sourcesTitle": {
+    "message": "소스 선택"
+  },
+  "knowledge_basics_sourcesContent": {
+    "message": "조회할 소스 그룹을 선택하여 관심 있는 범위 안에서 답변을 받으세요."
+  },
+  "knowledge_basics_contextTitle": {
+    "message": "검색 컨텍스트 바"
+  },
+  "knowledge_basics_contextContent": {
+    "message": "검색을 실행하기 전에 검색 프리셋과 컨텍스트 옵션을 조정하세요."
+  },
+  "knowledge_basics_historyTitle": {
+    "message": "기록 및 복구"
+  },
+  "knowledge_basics_historyContent": {
+    "message": "기록에서 이전 스레드와 검색어를 다시 사용하여 조사를 빠르게 이어 가세요."
+  },
+  "knowledge_basics_resultsTitle": {
+    "message": "결과 작업 공간"
+  },
+  "knowledge_basics_resultsContent": {
+    "message": "검색이 완료되면 답변, 인용된 소스, 근거를 검토하세요."
+  },
+  "characters_basics_label": {
+    "message": "캐릭터 기본"
+  },
+  "characters_basics_description": {
+    "message": "채팅에서 재사용할 캐릭터 어시스턴트를 만들고, 필터링하고, 관리하세요"
+  },
+  "characters_basics_newTitle": {
+    "message": "캐릭터 만들기"
+  },
+  "characters_basics_newContent": {
+    "message": "여기에서 페르소나, 프롬프트, 인사말, 메타데이터를 갖춘 새 캐릭터를 만드세요."
+  },
+  "characters_basics_searchTitle": {
+    "message": "캐릭터 검색"
+  },
+  "characters_basics_searchContent": {
+    "message": "이름, 설명, 태그, 프롬프트 내용으로 캐릭터 라이브러리를 필터링하세요."
+  },
+  "characters_basics_scopeTitle": {
+    "message": "활성 및 삭제됨"
+  },
+  "characters_basics_scopeContent": {
+    "message": "활성 캐릭터와 삭제된 캐릭터를 전환하여 항목을 복구하거나 영구적으로 삭제하세요."
+  },
+  "characters_basics_viewTitle": {
+    "message": "표 및 갤러리 보기"
+  },
+  "characters_basics_viewContent": {
+    "message": "세밀한 컨트롤이 필요한지, 시각적으로 둘러보고 싶은지에 따라 표와 갤러리 레이아웃을 전환하세요."
+  },
+  "characters_basics_libraryTitle": {
+    "message": "캐릭터 라이브러리"
+  },
+  "characters_basics_libraryContent": {
+    "message": "캐릭터 작업 메뉴를 열어 채팅, 빠른 채팅, 편집, 복제, 내보내기를 하거나 버전 기록을 검토하세요."
+  },
+  "prompts_basics_label": {
+    "message": "프롬프트 기본"
+  },
+  "prompts_basics_description": {
+    "message": "채팅에서 재사용할 수 있는 지침을 저장하세요."
+  },
+  "prompts_basics_segmentedTitle": {
+    "message": "프롬프트 작업 공간"
+  },
+  "prompts_basics_segmentedContent": {
+    "message": "사용자 정의, Copilot, 스튜디오, 휴지통 사이를 전환하며 다양한 프롬프트 소스를 관리하세요."
+  },
+  "prompts_basics_createTitle": {
+    "message": "프롬프트 만들기"
+  },
+  "prompts_basics_createContent": {
+    "message": "'새 프롬프트'를 선택하고 자주 사용하는 지침을 저장하세요. 필요할 때 저장된 프롬프트를 채팅에 삽입할 수 있습니다."
+  },
+  "prompts_basics_searchTitle": {
+    "message": "프롬프트 검색"
+  },
+  "prompts_basics_searchContent": {
+    "message": "프롬프트 이름, 내용, 키워드를 검색하여 적합한 템플릿을 빠르게 찾으세요."
+  },
+  "prompts_basics_filtersTitle": {
+    "message": "필터 및 범위"
+  },
+  "prompts_basics_filtersContent": {
+    "message": "유형 및 태그 필터로 프롬프트 목록을 좁힌 뒤 프롬프트를 편집하거나 실행하세요."
+  },
+  "prompts_basics_transferTitle": {
+    "message": "가져오기 및 내보내기"
+  },
+  "prompts_basics_transferContent": {
+    "message": "백업이나 공유를 위해 프롬프트를 내보내고, 프롬프트 세트를 가져와 새 워크플로를 빠르게 시작하세요."
+  },
+  "evaluations_basics_label": {
+    "message": "평가 기본"
+  },
+  "evaluations_basics_description": {
+    "message": "평가를 만들고, 최근 실행을 살펴보고, 평가 탭을 탐색하세요"
+  },
+  "evaluations_basics_headerTitle": {
+    "message": "평가 작업 공간"
+  },
+  "evaluations_basics_headerContent": {
+    "message": "이 작업 공간에서 평가 사양을 정의하고 시간에 따른 품질을 모니터링하세요."
+  },
+  "evaluations_basics_tabsTitle": {
+    "message": "탭 탐색"
+  },
+  "evaluations_basics_tabsContent": {
+    "message": "워크플로 단계에 따라 평가, 실행, 데이터셋, 웹훅, 기록 탭을 전환하세요."
+  },
+  "evaluations_basics_createTitle": {
+    "message": "평가 만들기"
+  },
+  "evaluations_basics_createContent": {
+    "message": "여기에서 새 평가를 정의하고 데이터셋이나 인라인 샘플을 연결하세요."
+  },
+  "evaluations_basics_listTitle": {
+    "message": "최근 평가"
+  },
+  "evaluations_basics_listContent": {
+    "message": "이 목록에서 평가를 선택하여 세부 정보를 살펴보거나, 편집하거나, 실행하세요."
+  },
+  "evaluations_basics_detailTitle": {
+    "message": "평가 세부 정보"
+  },
+  "evaluations_basics_detailContent": {
+    "message": "선택한 평가의 메타데이터를 검토하고 자동화와 디버깅에 필요한 ID를 복사하세요."
+  },
+  "notes_basics_label": {
+    "message": "노트 기본"
+  },
+  "notes_basics_quickStartDescription": {
+    "message": "노트를 만들고, 편집하고, 저장하는 방법을 알아보세요."
+  },
+  "notes_basics_createTitle": {
+    "message": "노트 만들기"
+  },
+  "notes_basics_quickStartCreate": {
+    "message": "+ 또는 '노트 만들기'를 선택하세요. 노트 목록이 닫혀 있으면 먼저 여세요. 제목과 내용을 입력한 뒤 '저장'을 선택하세요."
+  },
+  "notes_basics_quickStartEditTitle": {
+    "message": "제목과 내용 추가"
+  },
+  "notes_basics_quickStartEdit": {
+    "message": "나중에 알아볼 수 있는 제목을 붙인 다음, 아래 편집기에 내용을 입력하세요."
+  },
+  "notes_basics_quickStartSaveTitle": {
+    "message": "노트 저장"
+  },
+  "notes_basics_quickStartSave": {
+    "message": "'저장'을 선택하여 노트를 보관하세요. Ctrl+S 또는 ⌘S를 사용할 수도 있습니다."
+  },
+  "flashcards_basics_label": {
+    "message": "플래시카드 기본"
+  },
+  "flashcards_basics_description": {
+    "message": "학습, 관리, 전송 흐름으로 간격 반복 덱을 관리하세요"
+  },
+  "flashcards_basics_tabsTitle": {
+    "message": "학습, 관리, 전송"
+  },
+  "flashcards_basics_tabsContent": {
+    "message": "탭을 전환하여 카드를 학습하고, 덱 내용을 관리하고, 카드 데이터를 가져오거나 내보내세요."
+  },
+  "flashcards_basics_reviewTitle": {
+    "message": "학습 탭"
+  },
+  "flashcards_basics_reviewContent": {
+    "message": "여기에서 복습 세션을 진행하고 기억 정도를 평가하여 간격 반복 일정을 업데이트하세요."
+  },
+  "flashcards_basics_manageTitle": {
+    "message": "관리 탭"
+  },
+  "flashcards_basics_manageContent": {
+    "message": "관리 탭을 열어 카드를 검색하고, 덱이나 태그로 필터링하고, 일괄 업데이트를 수행하세요."
+  },
+  "flashcards_basics_transferTitle": {
+    "message": "전송 탭"
+  },
+  "flashcards_basics_transferContent": {
+    "message": "전송 탭에서 CSV/JSON/APKG 가져오기 및 내보내기 작업을 하세요."
+  },
+  "flashcards_basics_quizTitle": {
+    "message": "퀴즈로 연결"
+  },
+  "flashcards_basics_quizContent": {
+    "message": "선택한 덱에서 퀴즈 모드로 바로 이동하여 평가로 학습 내용을 확인하세요."
+  },
+  "moderation_basics_label": {
+    "message": "콘텐츠 규칙 기본"
+  },
+  "moderation_basics_description": {
+    "message": "모더레이션 정책, 차단 목록, 재정의, 테스트를 설정하는 방법을 알아보세요."
+  },
+  "moderation_basics_heroTitle": {
+    "message": "콘텐츠 규칙"
+  },
+  "moderation_basics_heroContent": {
+    "message": "이곳은 규칙 구성의 중심입니다. 상태 배지에 서버 연결 여부가 표시됩니다."
+  },
+  "moderation_basics_policyTitle": {
+    "message": "정책 및 설정"
+  },
+  "moderation_basics_policyContent": {
+    "message": "여기에서 시작하세요. 기본 콘텐츠 안전 정책, 즉 어떤 카테고리를 얼마나 엄격하게 필터링할지 설정합니다."
+  },
+  "moderation_basics_blocklistTitle": {
+    "message": "차단 목록 스튜디오"
+  },
+  "moderation_basics_blocklistContent": {
+    "message": "항상 차단하거나 플래그를 지정할 특정 단어, 문구, 패턴을 추가하세요."
+  },
+  "moderation_basics_testTitle": {
+    "message": "테스트 샌드박스"
+  },
+  "moderation_basics_testContent": {
+    "message": "규칙을 실시간으로 시험해 보세요. 메시지를 입력하면 허용될지 차단될지 확인할 수 있습니다."
+  },
+  "worldBooks_basics_label": {
+    "message": "월드 북 기본"
+  },
+  "worldBooks_basics_description": {
+    "message": "월드 북을 만들고, 상태별로 필터링하고, 재사용 가능한 설정 항목을 관리하세요"
+  },
+  "worldBooks_basics_headerTitle": {
+    "message": "월드 북 작업 공간"
+  },
+  "worldBooks_basics_headerContent": {
+    "message": "월드 북에는 캐릭터와 채팅 세션에 연결할 수 있는 재사용 가능한 세계관 설정과 구조화된 컨텍스트가 담겨 있습니다."
+  },
+  "worldBooks_basics_searchTitle": {
+    "message": "월드 북 검색"
+  },
+  "worldBooks_basics_searchContent": {
+    "message": "제목, 메타데이터, 내용으로 검색하여 원하는 월드 북을 빠르게 찾으세요."
+  },
+  "worldBooks_basics_filtersTitle": {
+    "message": "상태 필터"
+  },
+  "worldBooks_basics_filtersContent": {
+    "message": "편집하거나 내보내기 전에 상태와 연결 여부로 필터링하세요. 작은 화면에서는 '필터'를 열면 이 컨트롤이 표시됩니다."
+  },
+  "worldBooks_basics_tableTitle": {
+    "message": "월드 북 라이브러리"
+  },
+  "worldBooks_basics_tableContent": {
+    "message": "저장된 월드 북을 선택하여 항목과 연결을 관리하세요. 라이브러리가 비어 있으면 첫 월드 북을 만들거나 가져오세요."
+  },
+  "worldBooks_basics_actionsTitle": {
+    "message": "만들기 및 가져오기"
+  },
+  "worldBooks_basics_actionsContent": {
+    "message": "새 월드 북을 만들거나 기존 JSON 번들을 가져와 지식 베이스의 기반을 마련하세요."
+  },
+  "mcpHub_basics_label": {
+    "message": "MCP 허브 기본"
+  },
+  "mcpHub_basics_description": {
+    "message": "도구를 둘러보고, 서버를 연결하고, 권한을 관리하는 방법을 알아보세요."
+  },
+  "mcpHub_basics_welcomeTitle": {
+    "message": "MCP 허브에 오신 것을 환영합니다"
+  },
+  "mcpHub_basics_welcomeContent": {
+    "message": "MCP 허브는 외부 AI 도구를 관리합니다. 여기에서 사용 가능한 도구를 확인하고 새 서버를 연결해 보세요."
+  },
+  "mcpHub_basics_catalogTitle": {
+    "message": "도구 카탈로그"
+  },
+  "mcpHub_basics_catalogContent": {
+    "message": "등록된 모든 도구를 여기에서 둘러보세요. 각 도구에 기능과 위험 수준이 표시됩니다."
+  },
+  "mcpHub_basics_credentialsTitle": {
+    "message": "서버 및 자격 증명"
+  },
+  "mcpHub_basics_credentialsContent": {
+    "message": "여기에서 외부 MCP 서버를 연결하세요. 각 서버는 AI 어시스턴트에 추가 도구를 제공합니다."
+  },
+  "mcpHub_basics_profilesTitle": {
+    "message": "접근 워크플로"
+  },
+  "mcpHub_basics_profilesContent": {
+    "message": "'접근'에서 프로필을 만들고 각 사용자나 페르소나가 사용할 수 있는 도구를 지정하세요."
+  },
+  "mcpHub_basics_auditTitle": {
+    "message": "거버넌스 감사"
+  },
+  "mcpHub_basics_auditContent": {
+    "message": "모든 MCP 허브 설정에서 정책 검토 결과와 구성 문제를 확인하세요."
+  },
+  "quiz_basics_label": {
+    "message": "퀴즈 기본"
+  },
+  "quiz_basics_description": {
+    "message": "미디어 콘텐츠로 퀴즈를 생성하고, 풀고, 검토하는 방법을 알아보세요."
+  },
+  "quiz_basics_tabsTitle": {
+    "message": "퀴즈 플레이그라운드"
+  },
+  "quiz_basics_tabsContent": {
+    "message": "퀴즈 플레이그라운드에는 다섯 개의 탭이 있습니다. 미디어로 퀴즈를 생성하고, 직접 만들고, 퀴즈를 풀고, 라이브러리를 관리하고, 결과를 검토할 수 있습니다."
+  },
+  "quiz_basics_generateTitle": {
+    "message": "미디어로 생성"
+  },
+  "quiz_basics_generateContent": {
+    "message": "여기에서 시작하세요. 미디어 라이브러리에서 동영상, 기사, 문서를 선택하면 AI가 퀴즈 문제를 생성합니다."
+  },
+  "quiz_basics_createTitle": {
+    "message": "직접 만들기"
+  },
+  "quiz_basics_createContent": {
+    "message": "직접 작성하고 싶다면 객관식, 참/거짓, 빈칸 채우기, 짝 맞추기 문제로 퀴즈를 만들 수 있습니다."
+  },
+  "quiz_basics_takeTitle": {
+    "message": "퀴즈 풀기"
+  },
+  "quiz_basics_takeContent": {
+    "message": "퀴즈가 준비되면 여기에서 풀어 보세요. 답변은 자동으로 저장되고 채점됩니다."
+  },
+  "quiz_basics_resultsTitle": {
+    "message": "결과 검토"
+  },
+  "quiz_basics_resultsContent": {
+    "message": "점수를 확인하고, 틀린 답을 검토하고, 시간에 따른 진행 상황을 추적하세요."
+  },
+  "watchlists_basics_label": {
+    "message": "관심 목록 기본"
+  },
+  "watchlists_basics_description": {
+    "message": "피드를 추가하고, 모니터를 만들고, 수집된 업데이트를 검토하는 방법을 알아보세요"
+  },
+  "watchlists_basics_setupTitle": {
+    "message": "내 관심 목록"
+  },
+  "watchlists_basics_setupContent": {
+    "message": "여기에서 관심 목록을 선택하세요. '관심 목록 만들기'에서 소스, 일정, 형식, 전달 방식을 차례로 설정할 수 있습니다."
+  },
+  "watchlists_basics_feedsTitle": {
+    "message": "피드 추가"
+  },
+  "watchlists_basics_feedsContent": {
+    "message": "피드는 모니터가 새 콘텐츠를 확인하는 RSS 피드나 웹사이트 같은 소스입니다."
+  },
+  "watchlists_basics_monitorsTitle": {
+    "message": "모니터 만들기"
+  },
+  "watchlists_basics_monitorsContent": {
+    "message": "모니터는 일정에 따라 실행되어 피드에서 콘텐츠를 가져와 처리합니다. 피드 옆에서 찾을 수 있으며, 매일이나 매시간 같은 프리셋 일정을 선택할 수 있습니다."
+  },
+  "watchlists_basics_articlesTitle": {
+    "message": "업데이트 검토"
+  },
+  "watchlists_basics_articlesContent": {
+    "message": "업데이트는 모니터가 수집한 내용입니다. '업데이트'를 열어 읽고 분류하세요."
+  },
+  "monitoring_basics_label": {
+    "message": "모니터링 기본"
+  },
+  "monitoring_basics_description": {
+    "message": "서버 상태를 모니터링하고 알림 규칙을 설정하는 방법을 알아보세요"
+  },
+  "monitoring_basics_overviewTitle": {
+    "message": "시스템 개요"
+  },
+  "monitoring_basics_overviewContent": {
+    "message": "이 섹션에는 서버의 현재 상태 지표와 보안 상태가 표시됩니다. 새로고침 버튼을 사용하거나 자동 새로고침을 켜서 최신 상태로 유지하세요."
+  },
+  "monitoring_basics_createRuleTitle": {
+    "message": "알림 규칙 만들기"
+  },
+  "monitoring_basics_createRuleContent": {
+    "message": "지표가 임곗값을 넘으면 알림을 받도록 규칙을 설정하세요. 지표 이름을 고르고 임곗값과 지속 시간을 설정한 다음 심각도를 선택하세요."
+  },
+  "monitoring_basics_historyTitle": {
+    "message": "알림 기록"
+  },
+  "monitoring_basics_historyContent": {
+    "message": "알림이 발생하면 여기에 표시됩니다. 알림을 자신에게 할당하거나, 일시 중지하거나, 심각 단계로 에스컬레이션할 수 있습니다."
+  },
+  "settings_basics_label": {
+    "message": "설정 기본"
+  },
+  "settings_basics_description": {
+    "message": "필요한 설정을 찾고 각 섹션에서 무엇을 제어하는지 확인하세요."
+  },
+  "settings_basics_overviewTitle": {
+    "message": "섹션별 설정"
+  },
+  "settings_basics_overviewContent": {
+    "message": "섹션을 전환한 뒤 제목을 확인하여 변경 사항이 어떤 설정에 적용되는지 파악하세요."
+  },
+  "settings_basics_navigationTitle": {
+    "message": "설정 찾기"
+  },
+  "settings_basics_navigationContent": {
+    "message": "데스크톱에서는 섹션을 검색하고, 모바일에서는 설정 메뉴에서 섹션을 선택하세요."
+  },
+  "collections_basics_label": {
+    "message": "컬렉션 기본"
+  },
+  "collections_basics_description": {
+    "message": "저장한 기사, 하이라이트, 읽기 다이제스트를 정리하세요."
+  },
+  "collections_basics_overviewTitle": {
+    "message": "저장한 읽을거리"
+  },
+  "collections_basics_overviewContent": {
+    "message": "컬렉션에서는 읽기 목록, 하이라이트, 템플릿, 다이제스트 일정을 한곳에서 관리합니다."
+  },
+  "collections_basics_tabsTitle": {
+    "message": "도구 선택"
+  },
+  "collections_basics_tabsContent": {
+    "message": "'읽기 목록'에서 기사를 관리하고, '하이라이트'에서 구절을 다시 보고, '가져오기/내보내기'로 읽기 목록을 옮기세요."
+  }
+}

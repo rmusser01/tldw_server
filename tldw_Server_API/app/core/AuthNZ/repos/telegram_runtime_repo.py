@@ -2,16 +2,18 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import lru_cache
 from typing import Any
 
-from loguru import logger
+import asyncpg
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.AuthNZ.crypto_utils import derive_hmac_key
-from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import row_dict
+from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import affected_rows, is_missing_table, row_dict
+from tldw_Server_API.app.core.DB_Management.telegram_retention import TelegramRetention
 
 
 def _normalize_scope_type(scope_type: str) -> str:
@@ -54,126 +56,8 @@ class TelegramRuntimeRepo:
     db_pool: DatabasePool
 
     async def ensure_tables(self) -> None:
-        try:
-            if getattr(self.db_pool, "pool", None) is not None:
-                await self.db_pool.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS telegram_webhook_receipts (
-                        id BIGSERIAL PRIMARY KEY,
-                        dedupe_key TEXT NOT NULL UNIQUE,
-                        scope_type TEXT NOT NULL,
-                        scope_id BIGINT NOT NULL,
-                        update_id BIGINT NOT NULL,
-                        expires_at TIMESTAMP WITHOUT TIME ZONE NOT NULL,
-                        created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL
-                    )
-                    """,
-                )
-                await self.db_pool.execute(
-                    """
-                    CREATE INDEX IF NOT EXISTS idx_telegram_webhook_receipts_expiry
-                    ON telegram_webhook_receipts (expires_at)
-                    """,
-                )
-                await self.db_pool.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS telegram_pairing_codes (
-                        id BIGSERIAL PRIMARY KEY,
-                        pairing_code TEXT NOT NULL UNIQUE,
-                        scope_type TEXT NOT NULL,
-                        scope_id BIGINT NOT NULL,
-                        auth_user_id BIGINT NOT NULL,
-                        created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL,
-                        expires_at TIMESTAMP WITHOUT TIME ZONE NOT NULL,
-                        consumed_at TIMESTAMP WITHOUT TIME ZONE NULL
-                    )
-                    """,
-                )
-                await self.db_pool.execute(
-                    """
-                    CREATE INDEX IF NOT EXISTS idx_telegram_pairing_codes_active
-                    ON telegram_pairing_codes (pairing_code, consumed_at, expires_at)
-                    """,
-                )
-                await self.db_pool.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS telegram_actor_links (
-                        id BIGSERIAL PRIMARY KEY,
-                        scope_type TEXT NOT NULL,
-                        scope_id BIGINT NOT NULL,
-                        telegram_user_id BIGINT NOT NULL,
-                        auth_user_id BIGINT NOT NULL,
-                        telegram_username TEXT NULL,
-                        created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL,
-                        updated_at TIMESTAMP WITHOUT TIME ZONE NOT NULL,
-                        UNIQUE (scope_type, scope_id, telegram_user_id)
-                    )
-                    """,
-                )
-                return
-
-            await self.db_pool.execute(
-                """
-                CREATE TABLE IF NOT EXISTS telegram_webhook_receipts (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    dedupe_key TEXT NOT NULL UNIQUE,
-                    scope_type TEXT NOT NULL,
-                    scope_id INTEGER NOT NULL,
-                    update_id INTEGER NOT NULL,
-                    expires_at TEXT NOT NULL,
-                    created_at TEXT NOT NULL
-                )
-                """,
-                (),
-            )
-            await self.db_pool.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_telegram_webhook_receipts_expiry
-                ON telegram_webhook_receipts (expires_at)
-                """,
-                (),
-            )
-            await self.db_pool.execute(
-                """
-                CREATE TABLE IF NOT EXISTS telegram_pairing_codes (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    pairing_code TEXT NOT NULL UNIQUE,
-                    scope_type TEXT NOT NULL,
-                    scope_id INTEGER NOT NULL,
-                    auth_user_id INTEGER NOT NULL,
-                    created_at TEXT NOT NULL,
-                    expires_at TEXT NOT NULL,
-                    consumed_at TEXT NULL
-                )
-                """,
-                (),
-            )
-            await self.db_pool.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_telegram_pairing_codes_active
-                ON telegram_pairing_codes (pairing_code, consumed_at, expires_at)
-                """,
-                (),
-            )
-            await self.db_pool.execute(
-                """
-                CREATE TABLE IF NOT EXISTS telegram_actor_links (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    scope_type TEXT NOT NULL,
-                    scope_id INTEGER NOT NULL,
-                    telegram_user_id INTEGER NOT NULL,
-                    auth_user_id INTEGER NOT NULL,
-                    telegram_username TEXT NULL,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    UNIQUE (scope_type, scope_id, telegram_user_id)
-                )
-                """,
-                (),
-            )
-        except Exception as exc:
-            logger.error("TelegramRuntimeRepo.ensure_tables failed: {}", exc)
-            raise
+        """Initialize the owning pool for callers constructing this repository directly."""
+        await self.db_pool.initialize()
 
     @staticmethod
     def _normalize_datetime_for_postgres(value: datetime) -> datetime:
@@ -195,6 +79,7 @@ class TelegramRuntimeRepo:
     ) -> bool:
         current = now or datetime.now(timezone.utc)
         scope_type_value = _normalize_scope_type(scope_type)
+        await TelegramRetention.RECEIPTS.prune_expired(self.db_pool, current)
         if getattr(self.db_pool, "pool", None) is not None:
             async with self.db_pool.transaction() as conn:
                 await conn.execute(
@@ -268,6 +153,7 @@ class TelegramRuntimeRepo:
         code = _normalize_pairing_code(pairing_code)
         code_hash = _hash_pairing_code(code)
         scope_type_value = _normalize_scope_type(scope_type)
+        await TelegramRetention.PAIRING_CODES.prune_expired(self.db_pool, created_at)
         if getattr(self.db_pool, "pool", None) is not None:
             row = await self.db_pool.fetchone(
                 """
@@ -631,6 +517,42 @@ class TelegramRuntimeRepo:
         )
         return getattr(cursor, "rowcount", 0) > 0
 
+    async def delete_actor_links_for_user_since(self, *, auth_user_id: int, since: datetime) -> int:
+        """Delete the user's actor links bound after ``since`` and every unconsumed pairing code of the user.
+
+        An upsert that re-binds a Telegram user changes ``auth_user_id`` and ``updated_at``, not ``created_at``,
+        so the window reads ``updated_at``; a link whose ``updated_at`` cannot be read counts as inside it. A
+        missing table counts as no rows (the account-lock take-back never creates the tables), each delete on its
+        own. Returns the number of links deleted.
+        """
+        user_id = int(auth_user_id)
+        is_postgres = getattr(self.db_pool, "pool", None) is not None
+        links_sql = (
+            "DELETE FROM telegram_actor_links WHERE auth_user_id = $1 AND updated_at > $2"
+            if is_postgres
+            else "DELETE FROM telegram_actor_links WHERE auth_user_id = ? "
+            "AND (datetime(updated_at) IS NULL OR datetime(updated_at) > datetime(?))"
+        )
+        codes_sql = (
+            "DELETE FROM telegram_pairing_codes WHERE auth_user_id = $1 AND consumed_at IS NULL"
+            if is_postgres
+            else "DELETE FROM telegram_pairing_codes WHERE auth_user_id = ? AND consumed_at IS NULL"
+        )
+        bound = self._normalize_datetime_for_postgres(since) if is_postgres else since.isoformat()
+
+        async def _delete(sql: str, *args: Any) -> int:
+            try:
+                result = await (self.db_pool.execute(sql, *args) if is_postgres else self.db_pool.execute(sql, args))
+            except (asyncpg.UndefinedTableError, sqlite3.OperationalError) as exc:
+                if not is_missing_table(exc):
+                    raise
+                return 0
+            return max(affected_rows(result), 0)
+
+        links = await _delete(links_sql, user_id, bound)
+        await _delete(codes_sql, user_id)
+        return links
+
     async def clear_all_for_tests(self) -> None:
         await self.db_pool.execute("DELETE FROM telegram_webhook_receipts")
         await self.db_pool.execute("DELETE FROM telegram_pairing_codes")
@@ -638,7 +560,5 @@ class TelegramRuntimeRepo:
 
 
 async def get_telegram_runtime_repo() -> TelegramRuntimeRepo:
-    pool = await get_db_pool()
-    repo = TelegramRuntimeRepo(pool)
-    await repo.ensure_tables()
-    return repo
+    """Use the installation schema provisioned by AuthNZ pool startup."""
+    return TelegramRuntimeRepo(await get_db_pool())

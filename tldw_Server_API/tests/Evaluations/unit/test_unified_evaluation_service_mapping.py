@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 from loguru import logger
 
+from tldw_Server_API.tests.helpers.gateway_routing import route_gateway_adapters
 from tldw_Server_API.app.core.AuthNZ.byok_runtime import (
     ByokResolutionStatus,
     ResolvedByokCredentials,
@@ -101,7 +102,7 @@ async def test_specialized_evaluation_keeps_one_snapshot_at_llm_boundary(
             captured_requests.append({"boundary": "adapter", **request})
             return {"choices": [{"message": {"content": "4"}}]}
 
-    monkeypatch.setattr(ms_g_eval, "get_adapter_or_raise", lambda _provider: RecordingAdapter())
+    route_gateway_adapters(monkeypatch, lambda _provider: RecordingAdapter())
 
     async def call_with_breaker(_provider: str, function, *args: Any, **kwargs: Any):
         result = function(*args, **kwargs)
@@ -239,7 +240,14 @@ async def test_rag_evaluation_never_sends_resolved_llm_key_to_embeddings(
         embedding_calls.append((args, kwargs))
         raise AssertionError("resolved LLM key reached the embedding path")
 
-    monkeypatch.setattr(rag_evaluator, "create_embedding", forbidden_embedding)
+    async def forbidden_runtime_embedding(*args: Any, **kwargs: Any):
+        return forbidden_embedding(*args, **kwargs)
+
+    from tldw_Server_API.app.core.Embeddings import provider_runtime
+
+    # The evaluator embeds through the runtime: its async batch function and, for the probe, the blocking one.
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_async", forbidden_runtime_embedding)
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_blocking", forbidden_embedding)
 
     llm_calls: list[dict[str, Any]] = []
 
@@ -402,6 +410,7 @@ def test_rag_analyze_drops_unsupported_claims_response_format_at_sgl_boundary(
         app_config: dict[str, Any] | None = None,
         credentials_resolved: bool = False,
         raise_on_error: bool = False,
+        llm_surface: str | None = None,
     ) -> str:
         captured.update(
             {

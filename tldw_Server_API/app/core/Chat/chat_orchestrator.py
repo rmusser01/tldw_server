@@ -43,6 +43,7 @@ from tldw_Server_API.app.core.Chat.orchestrator.stream_execution import (
     execute_stream,
 )
 from tldw_Server_API.app.core.exceptions import (
+    LLMPolicyRefusal,
     NetworkError,
     RetryExhaustedError,
 )
@@ -270,6 +271,7 @@ def chat_api_call(
     # Testing hooks
     http_client_factory: Optional[Callable[[int], Any]] = None,
     http_fetcher: Optional[Callable[..., Any]] = None,
+    llm_surface: Optional[str] = None,
     ):
     """
     Acts as a unified dispatcher to call various LLM API providers.
@@ -365,6 +367,8 @@ def chat_api_call(
         "http_client_factory": http_client_factory,
         "http_fetcher": http_fetcher,
     }
+    if llm_surface is not None:
+        call_kwargs["llm_surface"] = llm_surface
 
     # Never log secrets by default; allow opt-in masked key logging via env
     try:
@@ -406,6 +410,8 @@ def chat_api_call(
         return response
 
     # --- Exception Mapping (copied from your original, ensure it's still relevant) ---
+    except LLMPolicyRefusal:
+        raise  # a moderation refusal is a 400 for the caller, never a rebuilt provider error
     except (
         ChatAuthenticationError,
         ChatRateLimitError,
@@ -515,6 +521,7 @@ async def chat_api_call_async(
     app_config: Optional[dict[str, Any]] = None,
     http_client_factory: Optional[Callable[[int], Any]] = None,
     http_fetcher: Optional[Callable[..., Any]] = None,
+    llm_surface: Optional[str] = None,
 ):
     """Async dispatcher that forwards to the adapter registry.
 
@@ -559,12 +566,16 @@ async def chat_api_call_async(
         "http_client_factory": http_client_factory,
         "http_fetcher": http_fetcher,
     }
+    if llm_surface is not None:
+        call_kwargs["llm_surface"] = llm_surface
 
     try:
         response = await perform_chat_api_call_async(**call_kwargs)
         if streaming:
             return execute_stream(response)
         return response
+    except LLMPolicyRefusal:
+        raise  # a moderation refusal is a 400 for the caller, never a rebuilt provider error
     except Exception as e:
         mapped_error = map_stream_error(e)
         if _is_network_exception(e):

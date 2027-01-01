@@ -3,22 +3,34 @@ import { usePageAssist } from "@/context"
 import { useStoreMessageOption } from "@/store/option"
 import { captureChatDraftSource } from "@/hooks/chat/chat-draft-transition"
 import { focusComposer } from "@/hooks/useComposerFocus"
+import { useShowAfterDelay } from "@/hooks/useShowAfterDelay"
 import { classifyCharacterChatFailureRecovery } from "@/hooks/chat/useCharacterChatMode"
 import { isHiddenBySelfOrAncestor } from "@/utils/focus-return"
 import { Button } from "@/components/Common/Button"
-import { openModelSelector } from "@/components/Option/Playground/playground-cockpit-actions"
+import { ChatProviderEndpoint } from "@/components/Common/Playground/ChatProviderEndpoint"
+import { ContinuedReplyRecovery } from "@/components/Common/Playground/ContinuedReplyRecovery"
+import { openModelSelector, openModelSettings } from "@/components/Option/Playground/playground-cockpit-actions"
 import { RecoveryCallout, StatePanel } from "@/components/ui/state"
 import type { HistorySelectionController } from "@/hooks/chat/useHistorySelection"
 import { keepHistoryTurnRecovery } from "@/services/history-turn-keep"
 import { canRetryHistoryTurnRecovery, type HistoryRecoveryRetryContext } from "@/services/history-turn-retry"
+import {
+  INSTRUCTIONS_UNSUPPORTED,
+  plainSavedQuestionRefusalMessage,
+  savedQuestionChatKindOf,
+  savedQuestionReviewOffered,
+  type SavedQuestionSurface
+} from "@/utils/saved-question-retry"
 import type { ChatSubmitResult } from "@/hooks/chat/chat-action-utils"
 import type { HistoryCursorV1 } from "@/types/history-selection"
+import type { HistoryTurnRecovery } from "@/db/dexie/types"
 import {
   chronologicalHistoryNodes,
   hasReviewableHistory,
   partialHistoryCoverage,
   plainHistoryPreview
 } from "./history-review-presentation"
+import { newestLeafPath } from "@/utils/newest-leaf-path"
 import { useVirtualizer } from "@tanstack/react-virtual"
 import React from "react"
 import { useTranslation } from "react-i18next"
@@ -63,27 +75,36 @@ const forkCopy = {
 /** A hidden list longer than this shows only its latest messages (CC-04). */
 const HIDDEN_PREVIEW_LIMIT = 4
 const HIDDEN_PREVIEW_SHOWN = 3
+/** A load shorter than this shows no loading panel (CM-14). */
+const LOADING_PANEL_DELAY_MS = 300
 
 export function HistorySelectionReview({
   selection,
   onExpand,
   onBind,
+  onReprepareRecovery,
   hideRecovery,
   getRetryContext,
   onRetryRecovery,
   getSavedQuestionReview,
   onRetrySavedQuestion,
-  onSwitchModel = () => openModelSelector()
+  onSwitchModel = () => openModelSelector(),
+  onOpenModelSettings = () => openModelSettings(),
+  surface = "playground"
 }: {
   selection: HistorySelectionController
+  /** The page showing the review; refusal copy names only the settings that page uses. */
+  surface?: SavedQuestionSurface
   /**
    * Open the model picker, offered when a send failed because of its model
    * (CC-02). Defaults to the shared model-selector event, which the full page
    * and the side panel both answer.
    */
   onSwitchModel?: () => void
+  onOpenModelSettings?: () => void
   onExpand?: () => void
   onBind?: () => void
+  onReprepareRecovery?: (turn: HistoryTurnRecovery) => void
   /** Leave out retained turns the transcript already shows or still handles (CS-04). */
   hideRecovery?: (
     entry: NonNullable<HistorySelectionController["recoveries"]>[number]
@@ -416,7 +437,24 @@ export function HistorySelectionReview({
   })
   const [savedQuestionReview, setSavedQuestionReview] = React.useState<import("@/services/history-turn-retry").SavedQuestionReview | null>(null)
   const [savedQuestionBusy, setSavedQuestionBusy] = React.useState(false)
-  const [savedQuestionError, setSavedQuestionError] = React.useState(false)
+  // Why the last saved-question review or Retry failed ("" when unknown), or null.
+  const [savedQuestionError, setSavedQuestionError] = React.useState<string | null>(null)
+  const savedQuestionIds = React.useId()
+  // The open chat's kind decides whether the server can answer its saved question (8B).
+  const savedQuestionKind = useStoreMessageOption((state) => selection.owner?.kind === "native"
+    ? savedQuestionChatKindOf(state, selection.owner.conversation_id) : null)
+  // Offered only where it can work: a character chat, or a plain chat whose turns the
+  // server settles (not Sync v2 or an older server) and whose history needs no client context.
+  const savedQuestionOffered = Boolean(getSavedQuestionReview && onRetrySavedQuestion) &&
+    selection.status === "ready" && selection.owner?.kind === "native" && Boolean(selection.settingsQualified) &&
+    selection.capture?.status === "captured" && selection.capture.rows.at(-1)?.role === "user" &&
+    savedQuestionReviewOffered(savedQuestionKind, selection.capture)
+  // An older server can't carry a plain Retry's instructions (decision 22): refuse before sending.
+  const savedQuestionInstructionsRefused =
+    Boolean(savedQuestionReview?.instructions?.length) && savedQuestionReview?.instructionsSupported !== true
+  const savedQuestionFailure = (code: string) =>
+    (savedQuestionKind === "plain" ? plainSavedQuestionRefusalMessage(code, t, surface) : null) ??
+    text("savedQuestionRefused", "Could not retry. Review the saved question again after checking the model, connection and conversation.")
   const [expanded, setExpanded] = React.useState(false)
   const [included, setIncluded] = React.useState<string[]>([])
   const [cursor, setCursor] = React.useState<HistoryCursorV1>({ kind: "empty" })
@@ -490,6 +528,13 @@ export function HistorySelectionReview({
     () => chronologicalHistoryNodes(sourceNodes || []),
     [sourceNodes]
   )
+  // CM-N2: a legacy chat's review starts from its newest path; alternatives stay listed.
+  const legacyPath = React.useMemo(
+    () => selection.status === "legacy_review_required"
+      ? newestLeafPath(nodes, (node) => ({ id: node.id, parentId: node.parent_id }))
+      : null,
+    [selection.status, nodes]
+  )
   const rowId = (id: string) => `${identity}-${encodeURIComponent(id)}`
   const virtualizer = useVirtualizer({
     count: nodes.length,
@@ -545,7 +590,7 @@ export function HistorySelectionReview({
   React.useEffect(() => {
     setRetryReview(null)
     setSavedQuestionReview(null)
-    setSavedQuestionError(false)
+    setSavedQuestionError(null)
     setFailedRetry(null)
     setRetryRefusal(null)
   }, [reviewOwner, selection.view?.view_session_id, selection.view?.selection_revision])
@@ -553,6 +598,11 @@ export function HistorySelectionReview({
     if (stale && expanded && !selection.freshnessConflict)
       errorRegion.current?.focus()
   }, [stale, expanded, selection.freshnessConflict])
+  // A new chat's first load is quiet; any other load shows only when slow (CM-14).
+  const showLoading = useShowAfterDelay(
+    selection.status === "loading" && !selection.quietLoad,
+    LOADING_PANEL_DELAY_MS
+  )
 
   const focusRow = (index: number) => {
     const node = nodes[Math.max(0, Math.min(index, nodes.length - 1))]
@@ -564,9 +614,9 @@ export function HistorySelectionReview({
     )
   }
   const beginReview = () => {
-    // Start from the complete owner manifest, including offscreen alternatives.
+    // Start from the newest path of a legacy chat, or the complete owner manifest.
     if (!expanded && included.length === 0) {
-      const ids = nodes.map((node) => node.id)
+      const ids = (legacyPath?.path ?? nodes).map((node) => node.id)
       setIncluded(ids)
       setCursor(
         ids.length
@@ -669,6 +719,13 @@ export function HistorySelectionReview({
       }
     }
   }
+  // A Retry (or a reload) shows a reply to this turn's question, so its card stops
+  // asking for a reload. The earlier attempt stays for inspection (W8-5).
+  const questionAnswered = (turn: HistorySelectionController["recoveries"][number]["turn"]) => {
+    const question = turn.admission?.input_message_id ?? turn.input_id
+    return selection.capture?.status === "captured" &&
+      Boolean(selection.capture.rows?.some((row) => row.role === "assistant" && row.parent_id === question))
+  }
   const renderRecovery = (
     entry: HistorySelectionController["recoveries"][number]
   ) => (
@@ -692,6 +749,8 @@ export function HistorySelectionReview({
               ? text("roleplayReplyUnconfirmedMessage", "Your message is saved. Any reply that arrived is retained here. Explicit Retry may generate another reply if none is already saved, including while an earlier request is still running. It does not add another user message.")
               : text("roleplayInputUnconfirmedMessage", "The server may have received this message. Explicit Retry may generate a reply if none is already saved. It keeps the original message identity and your retained input.")}</p>
         </>
+      ) : entry.turn.action === "continue" ? (
+        <ContinuedReplyRecovery turn={entry.turn} text={text} />
       ) : (entry.turn.action === "edit_resend" ||
         entry.turn.action === "regenerate") &&
       entry.turn.outcome === "complete" &&
@@ -779,13 +838,18 @@ export function HistorySelectionReview({
           <p className="font-medium">
             {entry.turn.stopped_before_reply
               ? text("stoppedBeforeReplyTitle", "Stopped before a reply")
-              : entry.turn.state === "generated_unsaved"
-              ? text("recoveryUnsavedReplyTitle", "Reply not saved")
               : entry.turn.persistence === "server" && entry.turn.admission
-                ? text("recoveryUnconfirmedTitle", "Reply not confirmed")
-                : text("recoveryTitle", "No reply to this message")}
+                ? questionAnswered(entry.turn)
+                  ? text("recoveryAnsweredTitle", "Earlier reply not confirmed")
+                  : text("recoveryUnconfirmedTitle", "Reply not confirmed")
+                : entry.turn.state === "generated_unsaved"
+                  ? text("recoveryUnsavedReplyTitle", "Reply not saved")
+                  : text("recoveryTitle", "No reply to this message")}
           </p>
           {entry.turn.failure_reason && <p role="alert">{entry.turn.failure_reason}</p>}
+          {entry.turn.failure_provider && (
+            <ChatProviderEndpoint provider={entry.turn.failure_provider} />
+          )}
           <p>
             {entry.turn.persistence === "server" && entry.turn.admission
               ? text(
@@ -795,12 +859,24 @@ export function HistorySelectionReview({
               : text(`recoveryState.${entry.turn.state}`, entry.turn.state)}
           </p>
           <p>
-            {text(
-              entry.turn.persistence === 'server' ? 'nativeRecoveryMessage' : 'recoveryMessage',
-              entry.turn.persistence === 'server'
-                ? 'The server may have saved a reply. Any text that arrived is kept here. Reload this chat to check, and choose where to continue in Review conversation history before trying again. Nothing is sent again automatically.'
-                : 'Your message is kept. Nothing is sent again unless you choose to retry.'
-            )}
+            {/* Its saved question is shown with "Review saved question" (8B): point there. */}
+            {entry.turn.persistence === "server" && savedQuestionOffered && selection.capture?.status === "captured" &&
+              selection.capture.rows.at(-1)?.id === (entry.turn.admission?.input_message_id ?? entry.turn.input_id)
+              ? text(
+                  "nativeSavedQuestionRecoveryMessage",
+                  "Your question is saved, and no reply is shown for it. To answer it, choose Review saved question; your question is not saved again. Any text that arrived is kept here. Nothing is sent again automatically."
+                )
+              : entry.turn.persistence === "server" && entry.turn.admission && questionAnswered(entry.turn)
+              ? text(
+                  "nativeAnsweredRecoveryMessage",
+                  "Your question now has a reply. This earlier attempt may also have saved one on the server. Any text it received is kept here. Nothing is sent again automatically."
+                )
+              : text(
+                  entry.turn.persistence === 'server' ? 'nativeRecoveryMessage' : 'recoveryMessage',
+                  entry.turn.persistence === 'server'
+                    ? 'The server may have saved a reply. Any text that arrived is kept here. Reload this chat to check, and choose where to continue in Review conversation history before trying again. Nothing is sent again automatically.'
+                    : 'Your message is kept. Nothing is sent again unless you choose to retry.'
+                )}
           </p>
           {entry.turn.failure_action === "open-model-selector" && (
             <Button
@@ -811,6 +887,17 @@ export function HistorySelectionReview({
                   onSwitchModel()
               }}>
               {text("switchModel", "Switch model")}
+            </Button>
+          )}
+          {entry.turn.failure_action === "open-model-settings" && (
+            <Button
+              variant="text"
+              disabled={sendInProgress}
+              onClick={() => {
+                if (mounted.current && renderedSource.isCurrent() && renderedSelectionIsCurrent())
+                  onOpenModelSettings()
+              }}>
+              {text("openModelSettings", "Open model settings")}
             </Button>
           )}
         </>
@@ -861,7 +948,7 @@ export function HistorySelectionReview({
             setFailedKeep(null)
             try {
               const result = await keepHistoryTurnRecovery(selection, entry)
-              if (current() && result.status === "skipped") setFailedKeep(entry.turn.operation_id)
+              if (current() && result.status !== "kept") setFailedKeep(entry.turn.operation_id)
             } catch {
               if (current()) setFailedKeep(entry.turn.operation_id)
             } finally {
@@ -943,8 +1030,33 @@ export function HistorySelectionReview({
         onClick={(event) => void acknowledgeRecovery("copy", entry, event.currentTarget)}>
         {text("copyRecovery", "Copy recovered text")}
       </Button>
+      {entry.turn.persistence === "server" && entry.turn.logical_user_message_id && (
+        <Button
+          disabled={!selection.settingsQualified || sendInProgress || retrying !== null || openingRecovery !== null || recoveryAction?.pending}
+          onClick={() => {
+            if (mounted.current && renderedSource.isCurrent() && renderedSelectionIsCurrent())
+              void selection.inspectRecovery(entry)
+          }}>
+          {text("verifyRecovery", "Verify saved outcome")}
+        </Button>
+      )}
+      {onReprepareRecovery && entry.turn.persistence === "server" && entry.turn.admission &&
+        entry.turn.finalized_selection && entry.turn.logical_user_message_id && !entry.turn.observed_result && (
+          <>
+            <p>{text("reprepareWarning", "A new send can produce another answer. The earlier outcome remains unresolved.")}</p>
+            <Button
+              disabled={!selection.settingsQualified || sendInProgress || retrying !== null || openingRecovery !== null || recoveryAction?.pending}
+              onClick={() => {
+                if (mounted.current && renderedSource.isCurrent() && renderedSelectionIsCurrent())
+                  onReprepareRecovery(entry.turn)
+              }}>
+              {text("reprepareRecovery", "Reprepare input")}
+            </Button>
+          </>
+        )}
       {(((entry.turn.action === 'edit_resend' ||
         entry.turn.action === 'regenerate' ||
+        entry.turn.action === 'continue' ||
         entry.turn.roleplay_resume?.completion?.saved) &&
         entry.turn.outcome === 'complete') ||
         (entry.turn.persistence === 'server' &&
@@ -986,34 +1098,45 @@ export function HistorySelectionReview({
           {savedSetup.provider && savedSetup.model ? ` · ${savedSetup.provider} / ${savedSetup.model}` : ""}.
           {" "}{text("savedRoleplaySetupHelp", "This conversation keeps its saved character and settings.")}</p>
       )}
-      {getSavedQuestionReview && onRetrySavedQuestion && selection.status === "ready" &&
-        selection.owner?.kind === "native" && selection.settingsQualified &&
-        selection.capture?.status === "captured" && selection.capture.rows.at(-1)?.role === "user" && (
+      {savedQuestionOffered && getSavedQuestionReview && onRetrySavedQuestion && (
         <div className="mb-3 rounded border p-3">
           <Button disabled={savedQuestionBusy} onClick={async () => {
             setSavedQuestionBusy(true)
-            setSavedQuestionError(false)
+            setSavedQuestionError(null)
             try { setSavedQuestionReview(await getSavedQuestionReview()) }
-            catch { setSavedQuestionError(true) }
+            catch (error) { setSavedQuestionError(error instanceof Error ? error.message : "") }
             finally { setSavedQuestionBusy(false) }
           }}>{text("reviewSavedQuestion", "Review saved question")}</Button>
           {savedQuestionReview && <div role="group" aria-label={text("savedQuestionReview", "Saved question review")}>
-            <p>{text("savedQuestionExplanation", "Answer this saved question using the selected model and saved character context. This does not send another copy of your question. Earlier uncertain attempts remain available for inspection.")}</p>
+            <p>{savedQuestionReview.instructions
+              ? text("savedQuestionPlainExplanation", "Answer this saved question using the selected model and the System/Prompt instructions shown below. This does not send another copy of your question. Earlier uncertain attempts remain available for inspection.")
+              : text("savedQuestionExplanation", "Answer this saved question using the selected model and saved character context. This does not send another copy of your question. Earlier uncertain attempts remain available for inspection.")}</p>
             <pre className="whitespace-pre-wrap break-words">{savedQuestionReview.text}</pre>
             <p>{savedQuestionReview.model}</p>
-            <Button disabled={savedQuestionBusy} onClick={async () => {
-              if (!savedQuestionReview.isCurrent()) { setSavedQuestionError(true); return }
+            {/* A plain chat's Retry carries its current instructions (decision 22). */}
+            {savedQuestionReview.instructions && <>
+              <h3 id={`${savedQuestionIds}-instructions`} className="text-sm font-medium">{text("retryCurrentPrompt", "Current System/Prompt instructions")}</h3>
+              {savedQuestionReview.instructions.length
+                ? <ul aria-labelledby={`${savedQuestionIds}-instructions`}>{savedQuestionReview.instructions.map((prompt, index) =>
+                    <li key={index}><pre className="whitespace-pre-wrap break-words">{prompt}</pre></li>)}</ul>
+                : <p>{text("retryNoPrompt", "No System/Prompt instruction is currently applied.")}</p>}
+            </>}
+            {/* A standing reason (it describes the disabled Retry), so the error below keeps the only alert. */}
+            {savedQuestionInstructionsRefused && <p id={`${savedQuestionIds}-refused`}>{savedQuestionFailure(INSTRUCTIONS_UNSUPPORTED)}</p>}
+            <Button disabled={savedQuestionBusy || savedQuestionInstructionsRefused}
+              aria-describedby={savedQuestionInstructionsRefused ? `${savedQuestionIds}-refused` : undefined} onClick={async () => {
+              if (!savedQuestionReview.isCurrent()) { setSavedQuestionError("history_selection_changed"); return }
               setSavedQuestionBusy(true)
-              setSavedQuestionError(false)
+              setSavedQuestionError(null)
               try {
                 const result = await onRetrySavedQuestion(savedQuestionReview)
-                if (result.status !== "submitted") setSavedQuestionError(true)
+                if (result.status !== "submitted") setSavedQuestionError(result.status === "failed" ? result.errorMessage : "")
                 else setSavedQuestionReview(null)
-              } catch { setSavedQuestionError(true) }
+              } catch (error) { setSavedQuestionError(error instanceof Error ? error.message : "") }
               finally { setSavedQuestionBusy(false) }
             }}>{text("retrySavedQuestion", "Retry saved question")}</Button>
           </div>}
-          {savedQuestionError && <p role="alert">{text("savedQuestionRefused", "Could not retry. Review the saved question again after checking the model, connection and conversation.")}</p>}
+          {savedQuestionError !== null && <p role="alert">{savedQuestionFailure(savedQuestionError)}</p>}
         </div>
       )}
       {selection.forkOperationsError && (
@@ -1077,7 +1200,7 @@ export function HistorySelectionReview({
       )}
       {openRecoveryError && <p role="alert">{openRecoveryError}</p>}
       {recoveryAction?.feedback && <p role={recoveryAction.failed ? "alert" : "status"}>{recoveryAction.feedback}</p>}
-      {selection.status === "loading" && (
+      {showLoading && (
         <StatePanel
           state="loading"
           title={text("loading", "Loading selected history")}
@@ -1304,6 +1427,14 @@ export function HistorySelectionReview({
             {text("refresh", "Refresh history")}
           </Button>
         )}
+        {reviewAvailable && legacyPath?.hasAlternatives && (
+          <p className="w-full text-xs text-text-muted">
+            {text(
+              "alternativeReplies",
+              "This chat has alternative replies. Only the newest is shown; review the history to choose which ones the AI sees."
+            )}
+          </p>
+        )}
         {reviewAvailable && (
           <Button
             ref={trigger}
@@ -1315,7 +1446,7 @@ export function HistorySelectionReview({
         )}
         {onExpand && (
           <Button variant="ghost" size="sm" onClick={onExpand}>
-            {text("expand", "Expand in full page")}
+            {text("expand", "Open in full page")}
           </Button>
         )}
       </div>

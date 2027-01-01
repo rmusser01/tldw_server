@@ -342,6 +342,22 @@ describe('Notes editor conflict reload (NS-N1)', () => {
       expect(mocks.currentUser).toHaveBeenCalledTimes(1)
     })
 
+    it('allows the inline status to announce a clean reload after a manual save', async () => {
+      const view = await prepare(false)
+      act(() => view.result.current.setContentDirty('Manually saved body'))
+      notes.one = { ...notes.one, content: 'Manually saved body', version: 4 }
+      await act(async () => { await view.result.current.saveNote() })
+      expect(mocks.messages.success).toHaveBeenCalledWith('Note updated')
+      expect(view.result.current.announceSavedStatus).toBe(false)
+
+      notes.one = { ...notes.one, content: 'New server copy', version: 5 }
+      await act(async () => { await view.result.current.loadLatestVersion() })
+
+      expect(view.result.current.content).toBe('New server copy')
+      expect(view.result.current.announceSavedStatus).toBe(true)
+      expect(mocks.messages.info).not.toHaveBeenCalled()
+    })
+
     it('cancels clean Reload before reading when auth outlives an account away-and-return', async () => {
       const view = await prepare(false)
       const auth = deferred<{ id: number; is_active: boolean }>()

@@ -225,7 +225,7 @@ class HiggsAdapter(TTSAdapter):
 
 The IndexTTS2 adapter accepts the following keys in `TTSRequest.extra_params`:
 
-- `emo_audio_reference` (base64-encoded bytes) or `emo_audio_path` (filesystem path) for secondary emotion guidance.
+- Send `emo_audio_reference` as base64-encoded audio to the speech API for secondary emotion guidance. Trusted in-process adapter callers can also pass a borrowed `emo_audio_path`. The caller owns that file throughout inference.
 - `emo_alpha` (float) to scale the strength of the emotion embedding.
 - `emo_vector` (list/ndarray) to provide a pre-computed embedding.
 - `use_emo_text` + `emo_text` for QwenEmotion-driven conditioning.
@@ -322,6 +322,20 @@ def prepare_voice_sample(input_path, output_path, target_sr=24000):
 
     return len(audio) / target_sr  # Return duration
 ```
+
+### Reference conversion
+
+The shared reference processor accepts base64 text or decoded audio bytes. It
+validates duration and optional quality on the decoded waveform before
+resampling. A compatible mono 16-bit PCM WAV can pass through unchanged.
+When conversion is enabled, a missing converter, a failed command or an
+invalid output WAV is a preparation error. The adapter stops before synthesis.
+Only disable conversion when the caller supplies compatible input.
+
+VibeVoice checks the full reference against the 3–30 second input range
+before keeping up to 10 seconds at 24 kHz. Async callers perform validation
+and conversion on a worker thread. Restart the worker after changing codecs
+so it discovers the new tools.
 
 ### Quality Validation
 

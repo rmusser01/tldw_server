@@ -2,7 +2,7 @@
 
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class NormalizationOptions(BaseModel):
@@ -145,3 +145,11 @@ class OpenAISpeechRequest(BaseModel):
             "reference audio."
         ),
     )
+
+    @field_validator("extra_params")
+    @classmethod
+    def validate_emotion_reference(cls, extras: dict[str, Any] | None) -> dict[str, Any] | None:
+        """Accept emotion reference audio from the caller at the speech API boundary."""
+        if extras and extras.get("emo_audio_path"):
+            raise ValueError("Supply emo_audio_reference as base64 audio for an emotion reference")
+        return extras

@@ -1,24 +1,37 @@
 # llm_providers.py
 import asyncio
+import configparser
 import hashlib
 import json
 import os
 import time
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
 from functools import partial
 from time import monotonic as _vision_cache_time
 from typing import Any, Optional
 from urllib.parse import urljoin, urlparse
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from loguru import logger
 
+import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
+import tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps as _usage_quota_deps
+import tldw_Server_API.app.core.config as _config
+import tldw_Server_API.app.core.config_llm_providers as _config_llm_providers
+import tldw_Server_API.app.core.Image_Generation.listing as _listing
 import tldw_Server_API.app.core.LLM_Calls.adapter_registry as llm_adapter_registry
+import tldw_Server_API.app.core.LLM_Calls.provider_model_inventory as _provider_model_inventory
+import tldw_Server_API.app.core.LLM_Calls.provider_readiness as __provider_readiness
+import tldw_Server_API.app.core.LLM_Calls.tokenizer_resolver as _tokenizer_resolver
+import tldw_Server_API.app.core.Provider_Credentials.byok_runtime as _byok_runtime
+import tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides as _llm_provider_overrides
+import tldw_Server_API.app.core.Usage.pricing_catalog as _pricing_catalog
+import tldw_Server_API.app.core.Utils.egress as _egress
 from tldw_Server_API.app.core.Chat.provider_manager import get_provider_manager
-from tldw_Server_API.app.core.config import load_comprehensive_config
 from tldw_Server_API.app.core.config_llm_providers import (
-    ALL_SUPPORTED_PROVIDER_NAMES_LIST,
-    get_api_keys,
+    ALL_SUPPORTED_PROVIDER_NAMES_LIST as ALL_SUPPORTED_PROVIDER_NAMES_LIST,
 )
 from tldw_Server_API.app.core.custom_openai_providers import (
     custom_openai_config_option_names,
@@ -33,14 +46,13 @@ from tldw_Server_API.app.core.exceptions import (
 )
 from tldw_Server_API.app.core.http_client import RetryPolicy as _RetryPolicy
 from tldw_Server_API.app.core.http_client import fetch as _http_fetch
-from tldw_Server_API.app.core.Image_Generation.listing import list_image_models_for_catalog
-from tldw_Server_API.app.core.LLM_Calls.anthropic_model_ids import canonical_anthropic_model_id
 from tldw_Server_API.app.core.LLM_Calls.capability_registry import get_allowed_fields
 from tldw_Server_API.app.core.LLM_Calls.extra_body_compat_catalog import (
     get_model_extra_body_compat,
     get_provider_extra_body_compat,
 )
 from tldw_Server_API.app.core.LLM_Calls.llamacpp_request_extensions import resolve_llamacpp_runtime_caps
+from tldw_Server_API.app.core.LLM_Calls.model_metadata import get_model_metadata
 from tldw_Server_API.app.core.LLM_Calls.openrouter_model_inventory import (
     discover_openrouter_models as _discover_openrouter_models_shared,
 )
@@ -57,26 +69,15 @@ from tldw_Server_API.app.core.LLM_Calls.provider_metadata import (
     provider_requires_api_key,
 )
 from tldw_Server_API.app.core.LLM_Calls.provider_model_inventory import (
-    discover_provider_models,
+    CLOUD_MODEL_PROVIDERS,
     has_model_listing,
     inventory_endpoint_scope,
-    resolve_provider_models_base_url,
 )
 from tldw_Server_API.app.core.LLM_Calls.provider_readiness import (
     ModelDiscoveryResult,
 )
 from tldw_Server_API.app.core.LLM_Calls.provider_readiness import (
-    configured_endpoint_probe_enabled as _configured_endpoint_probe_enabled,
-)
-from tldw_Server_API.app.core.LLM_Calls.provider_readiness import (
     normalize_catalog_provider_for_chat as _normalize_catalog_provider_for_chat,
-)
-from tldw_Server_API.app.core.LLM_Calls.provider_readiness import (
-    provider_readiness as _provider_readiness,
-)
-from tldw_Server_API.app.core.LLM_Calls.routing.metadata import merge_routing_metadata
-from tldw_Server_API.app.core.LLM_Calls.tokenizer_resolver import (
-    resolve_tokenizer_metadata,
 )
 from tldw_Server_API.app.core.LLM_Calls.tokenizer_resolver import (
     strict_token_counting_enabled as _strict_token_counting_enabled_shared,
@@ -89,25 +90,22 @@ from tldw_Server_API.app.core.Local_LLM.LLM_Inference_Exceptions import LLMInfer
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
     ByokResolutionError,
     ServerFallbackCredentials,
-    resolve_static_server_fallback,
 )
 from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
     ProviderOverrideCallSnapshot,
-    apply_llm_provider_overrides_to_listing,
-    get_llm_provider_overrides_snapshot,
 )
 from tldw_Server_API.app.core.Security.egress import (
     ConfiguredEndpointScope,
     URLPolicyResult,
-    evaluate_url_policy,
 )
-from tldw_Server_API.app.core.Usage.pricing_catalog import list_provider_models
 
 #######################################################################################################################
 #
 # Functions:
 
 router = APIRouter()
+
+_CATALOG_CREDENTIAL_STORE_UNAVAILABLE = "credential_store_unavailable"
 
 _LLM_PROVIDERS_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -134,830 +132,6 @@ _LLAMACPP_METADATA_EXCEPTIONS = _LLM_PROVIDERS_NONCRITICAL_EXCEPTIONS + (
     LLMInferenceLibError,
 )
 
-# ----------------------------------------------------------------------------------
-# Model metadata registry
-# ----------------------------------------------------------------------------------
-# Note: These are conservative, best-effort defaults to enrich the providers API.
-# They can be overridden later via config if needed.
-
-MODEL_METADATA: dict[str, dict[str, dict[str, Any]]] = {
-    "openai": {
-        "gpt-4o": {
-            "context_window": 128_000,
-            "max_output_tokens": 4096,
-            "capabilities": {
-                "vision": True,
-                "audio_input": False,
-                "audio_output": False,
-                "tool_use": True,
-                "json_mode": True,
-                "function_calling": True,
-                "streaming": True,
-                "thinking": False,
-            },
-            "modalities": {"input": ["text", "image"], "output": ["text"]},
-            "notes": "Vision multimodal; tool use supported.",
-        },
-        "gpt-4o-mini": {
-            "context_window": 128_000,
-            "max_output_tokens": 4096,
-            "capabilities": {
-                "vision": True,
-                "audio_input": False,
-                "audio_output": False,
-                "tool_use": True,
-                "json_mode": True,
-                "function_calling": True,
-                "streaming": True,
-                "thinking": False,
-            },
-            "modalities": {"input": ["text", "image"], "output": ["text"]},
-            "notes": "Smaller 4o variant with vision.",
-        },
-        "gpt-3.5-turbo": {
-            "context_window": 16_384,
-            "max_output_tokens": 4096,
-            "capabilities": {
-                "vision": False,
-                "audio_input": False,
-                "audio_output": False,
-                "tool_use": True,
-                "json_mode": True,
-                "function_calling": True,
-                "streaming": True,
-                "thinking": False,
-            },
-            "modalities": {"input": ["text"], "output": ["text"]},
-            "notes": "Legacy model; function calling supported.",
-        },
-    },
-    "anthropic": {
-        "claude-sonnet-4-5": {
-            "context_window": 200_000,
-            "max_output_tokens": 64_000,
-            "capabilities": {
-                "vision": True,
-                "audio_input": False,
-                "audio_output": False,
-                "tool_use": True,
-                "json_mode": False,
-                "function_calling": True,
-                "streaming": True,
-                "thinking": False
-            },
-            "modalities": {"input": ["text", "image", "file"], "output": ["text"]},
-            "notes": "Claude Sonnet 4.5; fast near-frontier model with tools and vision.",
-            "source_url": "https://docs.anthropic.com/en/docs/about-claude/models/overview",
-            "last_verified": None
-        },
-        "claude-haiku-4-5": {
-            "context_window": 200_000,
-            "max_output_tokens": 64_000,
-            "capabilities": {
-                "vision": True,
-                "audio_input": False,
-                "audio_output": False,
-                "tool_use": True,
-                "json_mode": False,
-                "function_calling": True,
-                "streaming": True,
-                "thinking": False
-            },
-            "modalities": {"input": ["text", "image", "file"], "output": ["text"]},
-            "notes": "Claude Haiku 4.5; fastest model with near-frontier intelligence.",
-            "source_url": "https://docs.anthropic.com/en/docs/about-claude/models/overview",
-            "last_verified": None
-        },
-        "claude-opus-4-1": {
-            "context_window": 200_000,
-            "max_output_tokens": 32_000,
-            "capabilities": {
-                "vision": True,
-                "audio_input": False,
-                "audio_output": False,
-                "tool_use": True,
-                "json_mode": False,
-                "function_calling": True,
-                "streaming": True,
-                "thinking": False
-            },
-            "modalities": {"input": ["text", "image", "file"], "output": ["text"]},
-            "notes": "Claude Opus 4.1 with tools and vision.",
-            "source_url": "https://docs.anthropic.com/en/docs/about-claude/models/overview",
-            "last_verified": None
-        },
-        "claude-sonnet-4": {
-            "context_window": 200_000,
-            "max_output_tokens": 8192,
-            "capabilities": {
-                "vision": True,
-                "audio_input": False,
-                "audio_output": False,
-                "tool_use": True,
-                "json_mode": False,
-                "function_calling": True,
-                "streaming": True,
-                "thinking": False
-            },
-            "modalities": {"input": ["text", "image", "file"], "output": ["text"]},
-            "notes": "Claude Sonnet 4 with tools and vision.",
-            "source_url": "https://docs.anthropic.com/en/docs/about-claude/models/overview",
-            "last_verified": None
-        }
-    },
-    "google": {
-        "gemini-3-pro-preview": {
-            "context_window": None,
-            "max_output_tokens": None,
-            "capabilities": {
-                "vision": True,
-                "audio_input": True,
-                "audio_output": False,
-                "tool_use": True,
-                "json_mode": False,
-                "function_calling": True,
-                "streaming": True,
-                "thinking": False,
-            },
-            "modalities": {"input": ["text", "image", "audio", "video", "file"], "output": ["text"]},
-            "notes": "Gemini 3 Pro Preview (Gemini API).",
-            "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
-            "last_verified": None,
-        },
-        "gemini-3-flash-preview": {
-            "context_window": None,
-            "max_output_tokens": None,
-            "capabilities": {
-                "vision": True,
-                "audio_input": True,
-                "audio_output": False,
-                "tool_use": True,
-                "json_mode": False,
-                "function_calling": True,
-                "streaming": True,
-                "thinking": False,
-            },
-            "modalities": {"input": ["text", "image", "audio", "video", "file"], "output": ["text"]},
-            "notes": "Gemini 3 Flash Preview (Gemini API).",
-            "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
-            "last_verified": None,
-        },
-        "gemini-3-pro-image-preview": {
-            "type": "image",
-            "context_window": None,
-            "max_output_tokens": None,
-            "capabilities": {
-                "vision": True,
-                "audio_input": False,
-                "audio_output": False,
-                "tool_use": False,
-                "json_mode": False,
-                "function_calling": False,
-                "streaming": False,
-                "thinking": False,
-            },
-            "modalities": {"input": ["text", "image"], "output": ["image"]},
-            "notes": "Gemini 3 Pro Image Preview (image generation).",
-            "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
-            "last_verified": None,
-        },
-        "gemini-2.5-pro": {
-            "context_window": 1_048_576,
-            "max_output_tokens": None,
-            "capabilities": {
-                "vision": True,
-                "audio_input": True,
-                "audio_output": False,
-                "tool_use": True,
-                "json_mode": False,
-                "function_calling": True,
-                "streaming": True,
-                "thinking": False,
-            },
-            "modalities": {"input": ["text", "image", "audio", "video", "file"], "output": ["text"]},
-            "notes": "Gemini 2.5 Pro on Vertex AI; 1,048,576 max input tokens per docs.",
-            "source_url": "https://cloud.google.com/vertex-ai/generative-ai/docs/models/gemini/2-5-pro",
-            "last_verified": None,
-        },
-        "gemini-2.5-flash": {
-            "context_window": None,
-            "max_output_tokens": None,
-            "capabilities": {
-                "vision": True,
-                "audio_input": True,
-                "audio_output": False,
-                "tool_use": True,
-                "json_mode": False,
-                "function_calling": True,
-                "streaming": True,
-                "thinking": False,
-            },
-            "modalities": {"input": ["text", "image", "audio", "video", "file"], "output": ["text"]},
-            "notes": "Gemini 2.5 Flash (Gemini API).",
-            "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
-            "last_verified": None,
-        },
-        "gemini-2.5-flash-lite": {
-            "context_window": 1_048_576,
-            "max_output_tokens": None,
-            "capabilities": {
-                "vision": True,
-                "audio_input": True,
-                "audio_output": False,
-                "tool_use": True,
-                "json_mode": False,
-                "function_calling": True,
-                "streaming": True,
-                "thinking": False,
-            },
-            "modalities": {"input": ["text", "image", "audio", "video", "file"], "output": ["text"]},
-            "notes": "Gemini 2.5 Flash Lite on Vertex AI; large context window per docs.",
-            "source_url": "https://cloud.google.com/vertex-ai/generative-ai/docs/models/gemini/2-5-flash-lite",
-            "last_verified": None,
-        },
-        "gemini-2.5-flash-lite-preview-09-2025": {
-            "context_window": None,
-            "max_output_tokens": None,
-            "capabilities": {
-                "vision": True,
-                "audio_input": True,
-                "audio_output": False,
-                "tool_use": True,
-                "json_mode": False,
-                "function_calling": True,
-                "streaming": True,
-                "thinking": False,
-            },
-            "modalities": {"input": ["text", "image", "audio", "video", "file"], "output": ["text"]},
-            "notes": "Gemini 2.5 Flash-Lite Preview (09-2025).",
-            "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
-            "last_verified": None,
-        },
-        "gemini-2.5-flash-native-audio-preview-12-2025": {
-            "type": "audio",
-            "context_window": None,
-            "max_output_tokens": None,
-            "capabilities": {
-                "vision": False,
-                "audio_input": True,
-                "audio_output": True,
-                "tool_use": False,
-                "json_mode": False,
-                "function_calling": False,
-                "streaming": True,
-                "thinking": False,
-            },
-            "modalities": {"input": ["text", "audio", "video"], "output": ["audio", "text"]},
-            "notes": "Gemini 2.5 Flash Native Audio (Live API).",
-            "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
-            "last_verified": None,
-        },
-        "gemini-2.5-flash-image": {
-            "type": "image",
-            "context_window": None,
-            "max_output_tokens": None,
-            "capabilities": {
-                "vision": True,
-                "audio_input": False,
-                "audio_output": False,
-                "tool_use": False,
-                "json_mode": False,
-                "function_calling": False,
-                "streaming": False,
-                "thinking": False,
-            },
-            "modalities": {"input": ["text", "image"], "output": ["image"]},
-            "notes": "Gemini 2.5 Flash Image (image generation).",
-            "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
-            "last_verified": None,
-        },
-        "gemini-2.5-flash-preview-tts": {
-            "type": "audio",
-            "context_window": None,
-            "max_output_tokens": None,
-            "capabilities": {
-                "vision": False,
-                "audio_input": False,
-                "audio_output": True,
-                "tool_use": False,
-                "json_mode": False,
-                "function_calling": False,
-                "streaming": False,
-                "thinking": False,
-            },
-            "modalities": {"input": ["text"], "output": ["audio"]},
-            "notes": "Gemini 2.5 Flash Preview TTS.",
-            "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
-            "last_verified": None,
-        },
-        "gemini-2.5-pro-preview-tts": {
-            "type": "audio",
-            "context_window": None,
-            "max_output_tokens": None,
-            "capabilities": {
-                "vision": False,
-                "audio_input": False,
-                "audio_output": True,
-                "tool_use": False,
-                "json_mode": False,
-                "function_calling": False,
-                "streaming": False,
-                "thinking": False,
-            },
-            "modalities": {"input": ["text"], "output": ["audio"]},
-            "notes": "Gemini 2.5 Pro Preview TTS.",
-            "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
-            "last_verified": None,
-        },
-        "gemini-2.5-computer-use-preview-10-2025": {
-            "context_window": None,
-            "max_output_tokens": None,
-            "capabilities": {
-                "vision": True,
-                "audio_input": False,
-                "audio_output": False,
-                "tool_use": True,
-                "json_mode": False,
-                "function_calling": True,
-                "streaming": True,
-                "thinking": True,
-            },
-            "modalities": {"input": ["text", "image"], "output": ["text"]},
-            "notes": "Gemini 2.5 Computer Use Preview (Gemini API).",
-            "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
-            "last_verified": None,
-        },
-        "gemini-2.0-flash": {
-            "context_window": None,
-            "max_output_tokens": None,
-            "capabilities": {
-                "vision": True,
-                "audio_input": True,
-                "audio_output": False,
-                "tool_use": True,
-                "json_mode": False,
-                "function_calling": True,
-                "streaming": True,
-                "thinking": False,
-            },
-            "modalities": {"input": ["text", "image", "audio"], "output": ["text"]},
-            "notes": "Gemini 2.0 Flash (Gemini API).",
-            "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
-            "last_verified": None,
-        },
-        "gemini-2.0-flash-lite": {
-            "context_window": None,
-            "max_output_tokens": None,
-            "capabilities": {
-                "vision": True,
-                "audio_input": True,
-                "audio_output": False,
-                "tool_use": True,
-                "json_mode": False,
-                "function_calling": True,
-                "streaming": True,
-                "thinking": False,
-            },
-            "modalities": {"input": ["text", "image", "audio"], "output": ["text"]},
-            "notes": "Gemini 2.0 Flash-Lite (Gemini API).",
-            "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
-            "last_verified": None,
-        },
-        "imagen-4.0-generate-001": {
-            "type": "image",
-            "context_window": None,
-            "max_output_tokens": None,
-            "capabilities": {
-                "vision": False,
-                "audio_input": False,
-                "audio_output": False,
-                "tool_use": False,
-                "json_mode": False,
-                "function_calling": False,
-                "streaming": False,
-                "thinking": False,
-            },
-            "modalities": {"input": ["text"], "output": ["image"]},
-            "notes": "Imagen 4 (standard) image generation; priced per image.",
-            "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
-            "last_verified": None,
-        },
-        "imagen-4.0-ultra-generate-001": {
-            "type": "image",
-            "context_window": None,
-            "max_output_tokens": None,
-            "capabilities": {
-                "vision": False,
-                "audio_input": False,
-                "audio_output": False,
-                "tool_use": False,
-                "json_mode": False,
-                "function_calling": False,
-                "streaming": False,
-                "thinking": False,
-            },
-            "modalities": {"input": ["text"], "output": ["image"]},
-            "notes": "Imagen 4 Ultra image generation; priced per image.",
-            "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
-            "last_verified": None,
-        },
-        "imagen-4.0-fast-generate-001": {
-            "type": "image",
-            "context_window": None,
-            "max_output_tokens": None,
-            "capabilities": {
-                "vision": False,
-                "audio_input": False,
-                "audio_output": False,
-                "tool_use": False,
-                "json_mode": False,
-                "function_calling": False,
-                "streaming": False,
-                "thinking": False,
-            },
-            "modalities": {"input": ["text"], "output": ["image"]},
-            "notes": "Imagen 4 Fast image generation; priced per image.",
-            "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
-            "last_verified": None,
-        },
-        "veo-3.1-generate-preview": {
-            "type": "video",
-            "context_window": None,
-            "max_output_tokens": None,
-            "capabilities": {
-                "vision": False,
-                "audio_input": False,
-                "audio_output": False,
-                "tool_use": False,
-                "json_mode": False,
-                "function_calling": False,
-                "streaming": False,
-                "thinking": False,
-            },
-            "modalities": {"input": ["text", "image"], "output": ["video"]},
-            "notes": "Veo 3.1 preview video generation; priced per second.",
-            "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
-            "last_verified": None,
-        },
-        "veo-3.1-fast-generate-preview": {
-            "type": "video",
-            "context_window": None,
-            "max_output_tokens": None,
-            "capabilities": {
-                "vision": False,
-                "audio_input": False,
-                "audio_output": False,
-                "tool_use": False,
-                "json_mode": False,
-                "function_calling": False,
-                "streaming": False,
-                "thinking": False,
-            },
-            "modalities": {"input": ["text", "image"], "output": ["video"]},
-            "notes": "Veo 3.1 Fast preview video generation; priced per second.",
-            "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
-            "last_verified": None,
-        },
-        "veo-3.0-generate-001": {
-            "type": "video",
-            "context_window": None,
-            "max_output_tokens": None,
-            "capabilities": {
-                "vision": False,
-                "audio_input": False,
-                "audio_output": False,
-                "tool_use": False,
-                "json_mode": False,
-                "function_calling": False,
-                "streaming": False,
-                "thinking": False,
-            },
-            "modalities": {"input": ["text", "image"], "output": ["video"]},
-            "notes": "Veo 3 video generation; priced per second.",
-            "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
-            "last_verified": None,
-        },
-        "veo-3.0-fast-generate-001": {
-            "type": "video",
-            "context_window": None,
-            "max_output_tokens": None,
-            "capabilities": {
-                "vision": False,
-                "audio_input": False,
-                "audio_output": False,
-                "tool_use": False,
-                "json_mode": False,
-                "function_calling": False,
-                "streaming": False,
-                "thinking": False,
-            },
-            "modalities": {"input": ["text", "image"], "output": ["video"]},
-            "notes": "Veo 3 Fast video generation; priced per second.",
-            "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
-            "last_verified": None,
-        },
-        "veo-2.0-generate-001": {
-            "type": "video",
-            "context_window": None,
-            "max_output_tokens": None,
-            "capabilities": {
-                "vision": False,
-                "audio_input": False,
-                "audio_output": False,
-                "tool_use": False,
-                "json_mode": False,
-                "function_calling": False,
-                "streaming": False,
-                "thinking": False,
-            },
-            "modalities": {"input": ["text", "image"], "output": ["video"]},
-            "notes": "Veo 2 video generation; priced per second.",
-            "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
-            "last_verified": None,
-        },
-        "gemini-embedding-001": {
-            "type": "embedding",
-            "context_window": None,
-            "max_output_tokens": None,
-            "capabilities": {
-                "embedding": True,
-                "vision": False,
-                "audio_input": False,
-                "audio_output": False,
-                "tool_use": False,
-                "json_mode": False,
-                "function_calling": False,
-                "streaming": False,
-                "thinking": False,
-            },
-            "modalities": {"input": ["text"], "output": ["embedding"]},
-            "notes": "Gemini Embedding model.",
-            "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
-            "last_verified": None,
-        },
-        "gemini-robotics-er-1.5-preview": {
-            "type": "other",
-            "context_window": None,
-            "max_output_tokens": None,
-            "capabilities": {
-                "vision": True,
-                "audio_input": False,
-                "audio_output": False,
-                "tool_use": False,
-                "json_mode": False,
-                "function_calling": False,
-                "streaming": False,
-                "thinking": False,
-            },
-            "modalities": {"input": ["text", "image", "video"], "output": ["text"]},
-            "notes": "Gemini Robotics-ER 1.5 Preview; pricing follows token-based tiers.",
-            "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
-            "last_verified": None,
-        },
-    },
-    "mistral": {
-        "mistral-large-2411": {
-            "context_window": 131_072,
-            "max_output_tokens": None,
-            "capabilities": {
-                "vision": False,
-                "audio_input": False,
-                "audio_output": False,
-                "tool_use": True,
-                "json_mode": False,
-                "function_calling": True,
-                "streaming": True,
-                "thinking": False,
-            },
-            "modalities": {"input": ["text"], "output": ["text"]},
-            "notes": "Mistral Large 2411; ~131k context window.",
-            "source_url": "https://docs.mistral.ai/getting-started/models/models_overview/",
-            "last_verified": None,
-        },
-        "mistral-medium-3.1": {
-            "context_window": 131_072,
-            "max_output_tokens": None,
-            "capabilities": {
-                "vision": False,
-                "audio_input": False,
-                "audio_output": False,
-                "tool_use": True,
-                "json_mode": False,
-                "function_calling": True,
-                "streaming": True,
-                "thinking": False,
-            },
-            "modalities": {"input": ["text"], "output": ["text"]},
-            "notes": "Mistral Medium 3.1; text-only.",
-            "source_url": "https://docs.mistral.ai/getting-started/models/models_overview/",
-            "last_verified": None,
-        },
-        "mistral-small-3.2-24b-instruct": {
-            "context_window": 128_000,
-            "max_output_tokens": None,
-            "capabilities": {
-                "vision": True,
-                "audio_input": False,
-                "audio_output": False,
-                "tool_use": True,
-                "json_mode": False,
-                "function_calling": True,
-                "streaming": True,
-                "thinking": False,
-            },
-            "modalities": {"input": ["text", "image"], "output": ["text"]},
-            "notes": "Mistral Small 3.2 Instruct with image understanding.",
-            "source_url": "https://docs.mistral.ai/getting-started/models/models_overview/",
-            "last_verified": None,
-        },
-        "pixtral-large-2411": {
-            "context_window": 131_072,
-            "max_output_tokens": None,
-            "capabilities": {
-                "vision": True,
-                "audio_input": False,
-                "audio_output": False,
-                "tool_use": True,
-                "json_mode": False,
-                "function_calling": True,
-                "streaming": True,
-                "thinking": False,
-            },
-            "modalities": {"input": ["text", "image"], "output": ["text"]},
-            "notes": "Pixtral Large 2411 vision model.",
-            "source_url": "https://docs.mistral.ai/getting-started/models/models_overview/",
-            "last_verified": None,
-        },
-        "mistral-large-latest": {
-            "context_window": None,
-            "max_output_tokens": None,
-            "capabilities": {
-                "vision": False,
-                "audio_input": False,
-                "audio_output": False,
-                "tool_use": True,
-                "json_mode": False,
-                "function_calling": True,
-                "streaming": True,
-                "thinking": False,
-            },
-            "modalities": {"input": ["text"], "output": ["text"]},
-            "notes": "Tool use supported.",
-        },
-        "mistral-medium-latest": {
-            "context_window": None,
-            "max_output_tokens": None,
-            "capabilities": {
-                "vision": False,
-                "audio_input": False,
-                "audio_output": False,
-                "tool_use": True,
-                "json_mode": False,
-                "function_calling": True,
-                "streaming": True,
-                "thinking": False,
-            },
-            "modalities": {"input": ["text"], "output": ["text"]},
-            "notes": None,
-        },
-        "mistral-small-latest": {
-            "context_window": None,
-            "max_output_tokens": None,
-            "capabilities": {
-                "vision": False,
-                "audio_input": False,
-                "audio_output": False,
-                "tool_use": True,
-                "json_mode": False,
-                "function_calling": True,
-                "streaming": True,
-                "thinking": False,
-            },
-            "modalities": {"input": ["text"], "output": ["text"]},
-            "notes": None,
-        },
-    },
-    "groq": {
-        "llama-3.3-70b-versatile": {
-            "context_window": None,
-            "max_output_tokens": None,
-            "capabilities": {
-                "vision": False,
-                "audio_input": False,
-                "audio_output": False,
-                "tool_use": True,
-                "json_mode": False,
-                "function_calling": True,
-                "streaming": True,
-                "thinking": False,
-            },
-            "modalities": {"input": ["text"], "output": ["text"]},
-            "notes": "Groq-hosted Llama; fast inference.",
-        },
-    },
-    "ollama": {
-        "llama3.2": {
-            "context_window": None,
-            "max_output_tokens": None,
-            "capabilities": {
-                "vision": False,
-                "audio_input": False,
-                "audio_output": False,
-                "tool_use": False,
-                "json_mode": False,
-                "function_calling": False,
-                "streaming": True,
-                "thinking": False,
-            },
-            "modalities": {"input": ["text"], "output": ["text"]},
-            "notes": "Defaults vary by local model build.",
-        },
-        "mistral": {
-            "context_window": None,
-            "max_output_tokens": None,
-            "capabilities": {
-                "vision": False,
-                "audio_input": False,
-                "audio_output": False,
-                "tool_use": False,
-                "json_mode": False,
-                "function_calling": False,
-                "streaming": True,
-                "thinking": False,
-            },
-            "modalities": {"input": ["text"], "output": ["text"]},
-            "notes": None,
-        },
-        "codellama": {
-            "context_window": None,
-            "max_output_tokens": None,
-            "capabilities": {
-                "vision": False,
-                "audio_input": False,
-                "audio_output": False,
-                "tool_use": False,
-                "json_mode": False,
-                "function_calling": False,
-                "streaming": True,
-                "thinking": False,
-            },
-            "modalities": {"input": ["text"], "output": ["text"]},
-            "notes": "Code-focused local model.",
-        },
-    },
-}
-
-def _default_model_metadata(provider: str, model: str) -> dict[str, Any]:
-    """Return a conservative default metadata object for unknown models."""
-    return {
-        "name": model,
-        "context_window": None,
-        "max_output_tokens": 4096,
-        "capabilities": {
-            "vision": False,
-            "audio_input": False,
-            "audio_output": False,
-            "tool_use": False,
-            "json_mode": False,
-            "function_calling": False,
-            "streaming": provider in {
-                "openai",
-                "anthropic",
-                "google",
-                "mistral",
-                "groq",
-                "openrouter",
-                "novita",
-                "poe",
-                "together",
-            },
-            "thinking": False,
-        },
-        "modalities": {"input": ["text"], "output": ["text"]},
-        "tool_support": False,
-        "vision_support": False,
-        "json_mode_support": False,
-        "reasoning_support": False,
-        "quality_rank": None,
-        "latency_rank": None,
-        "notes": None,
-    }
-
-
-def get_model_metadata(provider: str, model: str) -> dict[str, Any]:
-    """Get metadata for a given provider/model with safe fallbacks."""
-    provider = (provider or "").lower()
-    model = model or ""
-    # The table is keyed by API IDs; a saved dotted Anthropic name (claude-sonnet-4.5) finds its dashed entry.
-    lookup = canonical_anthropic_model_id(model) if provider == "anthropic" else model
-    md = MODEL_METADATA.get(provider, {}).get(lookup)
-    base = _default_model_metadata(provider, model)
-    if md is None:
-        return merge_routing_metadata(base, provider=provider, model=model)
-    # Merge on top of defaults to ensure stable schema
-    merged = {**base, **{k: v for k, v in md.items() if k != "name"}}
-    merged["name"] = model
-    return merge_routing_metadata(merged, provider=provider, model=model)
 
 @router.get("/llm/health", summary="LLM inference health", response_model=dict[str, Any])
 async def llm_health():
@@ -967,6 +141,7 @@ async def llm_health():
     from tldw_Server_API.app.core.Chat.provider_manager import get_provider_manager
     from tldw_Server_API.app.core.Chat.rate_limiter import get_rate_limiter
     from tldw_Server_API.app.core.Chat.request_queue import get_request_queue
+    from tldw_Server_API.app.core.config import chat_queued_execution_enabled
 
     health: dict[str, Any] = {
         "service": "llm_inference",
@@ -996,7 +171,8 @@ async def llm_health():
         rq = get_request_queue()
         if rq is None:
             health["components"]["queue"] = {"initialized": False}
-            health["status"] = "degraded"
+            if chat_queued_execution_enabled():
+                health["status"] = "degraded"
         else:
             q_status = rq.get_queue_status()
             health["components"]["queue"] = {"initialized": True, **q_status}
@@ -1146,7 +322,7 @@ def _discover_llamacpp_vision(
     return confirmed
 
 
-def _dedupe_preserve_order(values: list[str]) -> list[str]:
+def _dedupe_preserve_order(values: Sequence[str]) -> list[str]:
     seen = set()
     ordered: list[str] = []
     for v in values:
@@ -1409,7 +585,7 @@ def _resolve_model_tokenizer_support(
             strict_mode_effective=strict_mode_effective,
         )
     try:
-        return resolve_tokenizer_metadata(
+        return _tokenizer_resolver.resolve_tokenizer_metadata(
             provider_name,
             model_name,
             strict_mode_effective=strict_mode_effective,
@@ -1563,6 +739,37 @@ _LISTING_DISCOVERY_WORKERS = 4
 _CommercialListing = tuple[Optional[str], bool, Optional[ModelDiscoveryResult]]
 
 
+def _listing_on_key(
+    provider_name: str,
+    api_key: str | None,
+    app_config: dict[str, Any] | None,
+    refresh_openrouter: bool,
+    *,
+    endpoint_provenance: str | None = None,
+) -> _CommercialListing:
+    """(API key, configured, live inventory) for a commercial provider listed on ``api_key``.
+
+    The key is the server's, or the requesting user's own (TASK-15583); discovery runs as chat's does on it (the
+    gateway's ``_provider_inventory_endpoint``). Its cache is keyed by the key's SHA-256 digest, so a listing only
+    ever shows a model list fetched with the key it is listed on.
+    """
+    if not api_key:
+        return None, False, None
+    if not has_model_listing(provider_name):
+        return api_key, True, None  # no listing: the configured models are shown, as before
+    base_url = _provider_model_inventory.resolve_provider_models_base_url(
+        provider_name, app_config, credentials_resolved=True,
+    )
+    if base_url is None:
+        return api_key, True, ModelDiscoveryResult("unsupported")
+    scope = inventory_endpoint_scope(provider_name, base_url, endpoint_provenance=endpoint_provenance)
+    scope_option: dict[str, Any] = {"configured_endpoint": scope} if scope is not None else {}
+    return api_key, True, _provider_model_inventory.discover_provider_models(
+        provider_name, api_key, base_url=base_url,
+        force_refresh=refresh_openrouter and provider_name == "openrouter", **scope_option,
+    )
+
+
 def _resolve_commercial_listing(
     provider_name: str,
     provider_info: dict[str, Any],
@@ -1570,11 +777,20 @@ def _resolve_commercial_listing(
     api_keys_by_provider: dict[str, Any],
     override: Any,
     refresh_openrouter: bool,
+    own_key: Any = None,
 ) -> _CommercialListing:
     """(API key, configured, live inventory) for one commercial listing entry.
 
+    With ``own_key`` (the requesting user's own-key handle, TASK-15583) the provider is listed on that key, unless
+    the admin disabled it.
+
     Raises ByokResolutionError when the credential store itself is unavailable.
     """
+    if own_key is not None and not (override is not None and override.is_enabled is False):
+        return _listing_on_key(
+            provider_name, valid_provider_api_key(own_key.api_key), own_key.app_config, refresh_openrouter,
+            endpoint_provenance=own_key.endpoint_provenance,
+        )
     section_name = provider_info.get('section')
     api_key_field = provider_info.get('api_key_field')
     config_key = None
@@ -1591,7 +807,7 @@ def _resolve_commercial_listing(
             return None, False, ModelDiscoveryResult("auth_failed")
         return api_key_value, bool(api_key_value), ModelDiscoveryResult("auth_failed")
     try:
-        static = resolve_static_server_fallback(provider_name)
+        static = _byok_runtime.resolve_static_server_fallback(provider_name)
         fallback = ProviderOverrideCallSnapshot(provider_name, override).server_fallback(
             ServerFallbackCredentials(api_key=api_key_value, credential_fields={}, app_config=static.app_config)
         )
@@ -1603,26 +819,17 @@ def _resolve_commercial_listing(
         api_key_value = valid_provider_api_key(fallback.api_key)
     if not api_key_value:
         return None, False, None
-    if not has_model_listing(provider_name):
-        return api_key_value, True, None  # no listing: the configured models are shown, as before
     fallback_config = fallback.app_config if fallback is not None else static.app_config
-    base_url = resolve_provider_models_base_url(
-        provider_name, dict(fallback_config) if fallback_config is not None else None, credentials_resolved=True,
-    )
-    if base_url is None:
-        return api_key_value, True, ModelDiscoveryResult("unsupported")
-    scope = inventory_endpoint_scope(provider_name, base_url)
-    scope_option: dict[str, Any] = {"configured_endpoint": scope} if scope is not None else {}
-    return api_key_value, True, discover_provider_models(
-        provider_name, api_key_value, base_url=base_url,
-        force_refresh=refresh_openrouter and provider_name == "openrouter", **scope_option,
+    return _listing_on_key(
+        provider_name, api_key_value, dict(fallback_config) if fallback_config is not None else None,
+        refresh_openrouter,
     )
 
 
 def _with_pricing_models(provider_name: str, models: list[str]) -> list[str]:
     """Configured models, then the pricing catalog's chat models: dev's listing for a provider with no model list."""
     try:
-        pricing_models = [m for m in list_provider_models(provider_name) if 'embed' not in m.lower()]
+        pricing_models = [m for m in _pricing_catalog.list_provider_models(provider_name) if 'embed' not in m.lower()]
     except _LLM_PROVIDERS_NONCRITICAL_EXCEPTIONS:
         pricing_models = []
     seen = {m.strip() for m in models}
@@ -1635,6 +842,7 @@ def _resolve_commercial_listings(
     api_keys_by_provider: dict[str, Any],
     provider_overrides: Any,
     refresh_openrouter: bool,
+    own_keys: Mapping[str, Any] | None = None,
 ) -> dict[str, _CommercialListing] | None:
     """Resolve every listed commercial provider, discovering concurrently (review I5).
 
@@ -1662,6 +870,7 @@ def _resolve_commercial_listings(
         provider_name, provider_info, override = job
         return _resolve_commercial_listing(
             provider_name, provider_info, config_parser, api_keys_by_provider, override, refresh_openrouter,
+            (own_keys or {}).get(provider_name),
         )
 
     try:
@@ -1671,25 +880,129 @@ def _resolve_commercial_listings(
         return None
 
 
+def _evaluate_catalog_endpoint(
+    provider_name: str,
+    endpoint_url: str | None,
+    api_key_value: str | None,
+) -> tuple[ConfiguredEndpointScope | None, URLPolicyResult | None]:
+    """Check a configured endpoint's egress policy when it can be used."""
+    # Skip DNS when the catalog already knows the endpoint needs credentials.
+    if not endpoint_url or __provider_readiness.custom_openai_endpoint_requires_credentials(
+        _normalize_catalog_provider_for_chat(provider_name), endpoint_url, api_key_value,
+    ):
+        return None, None
+
+    endpoint_scope = None
+    try:
+        endpoint_scope = ConfiguredEndpointScope.from_url(endpoint_url)
+        endpoint_policy = _egress.evaluate_url_policy(endpoint_url, configured_endpoint=endpoint_scope)
+    except (TypeError, ValueError):
+        endpoint_policy = URLPolicyResult(False, "Invalid configured endpoint", reason_code="invalid_url")
+    return endpoint_scope, endpoint_policy
+
+
+def _unavailable_provider_listing() -> dict[str, Any]:
+    """Report a credential store failure without exposing unverified providers."""
+    return {
+        'providers': [], 'default_provider': None, 'total_configured': 0,
+        'error': 'Provider credential store is unavailable.',
+    }
+
+
+def _configured_provider_count(providers: list[dict[str, Any]]) -> int:
+    """Exclude disabled and catalog-only entries, including during local fallback."""
+    return sum(
+        1 for provider in providers
+        if provider.get("is_configured") and provider.get("readiness_reason_code") != "provider_disabled"
+    )
+
+
+def _finalize_provider_listing(
+    config_parser: configparser.ConfigParser,
+    providers: list[dict[str, Any]],
+    warnings: list[str],
+    invalid_configured_providers: set[str],
+    *,
+    commercial_listings_available: bool,
+) -> dict[str, Any]:
+    """Assemble the final provider catalog payload from collected provider entries."""
+    default_api = 'openai'
+    if config_parser.has_section('API') and config_parser.has_option('API', 'default_api'):
+        default_api = config_parser.get('API', 'default_api', fallback='openai')
+
+    listing: dict[str, Any] = {
+        'providers': providers,
+        'default_provider': (
+            None if _normalize_catalog_provider_for_chat(default_api) in invalid_configured_providers else default_api
+        ),
+        'total_configured': _configured_provider_count(providers),
+    }
+    if warnings:
+        listing['warnings'] = warnings
+        if invalid_configured_providers and not any(
+            provider['is_configured'] or provider['readiness_reason_code'] == 'provider_disabled'
+            for provider in providers
+        ):
+            # Retain the existing sanitized error when there is no usable configured provider.
+            listing['providers'] = []
+            listing['error'] = 'No configured provider has valid generation settings.'
+    if not commercial_listings_available:
+        return _local_only_provider_listing(listing)
+    return listing
+
+
+def _local_only_provider_listing(listing: dict[str, Any]) -> dict[str, Any]:
+    """Keep local discovery available when cloud credential policy cannot be verified."""
+    providers = [
+        entry
+        for entry in listing.get("providers", [])
+        if isinstance(entry, dict) and entry.get("type") == "local"
+    ]
+    return {
+        **listing,
+        "providers": providers,
+        "total_configured": _configured_provider_count(providers),
+        "default_provider": next(
+            (entry["name"] for entry in providers if entry.get("name") == listing.get("default_provider")),
+            None,
+        ),
+        "error": "Provider credential store is unavailable.",
+        "error_code": _CATALOG_CREDENTIAL_STORE_UNAVAILABLE,
+    }
+
+
+@dataclass(frozen=True, repr=False)
+class _ProviderListingCredentials:
+    """Credential state for one provider discovery call."""
+
+    own_keys: Mapping[str, Any] | None = None
+    local_only: bool = False
+
+
 def get_configured_providers(
     include_deprecated: bool = False,
     refresh_openrouter: bool = False,
+    credentials: _ProviderListingCredentials = _ProviderListingCredentials(),
 ) -> dict[str, Any]:
     """
     Get list of configured LLM providers with their models from the config file.
 
-    Returns:
-        Dictionary containing provider information
+    List commercial providers on the requesting user's own key where available.
+    Use local-only discovery when the caller already knows the credential store is unavailable.
     """
     try:
-        config_parser = load_comprehensive_config()
-        try:
-            provider_overrides = get_llm_provider_overrides_snapshot()
-            credential_store_available = True
-        except ByokResolutionError:
-            provider_overrides, credential_store_available = {}, False
+        config_parser = _config.load_comprehensive_config()
+        provider_overrides = {}
+        local_only = credentials.local_only
+        if not local_only:
+            try:
+                provider_overrides = _llm_provider_overrides.get_llm_provider_overrides_snapshot()
+            except ByokResolutionError:
+                local_only = True
         runtime_context = _build_runtime_context(config_parser)
         providers = []
+        warnings: list[str] = []
+        invalid_configured_providers: set[str] = set()
 
         # Check if we have the required sections or env-only custom OpenAI config
         has_env_custom_openai = any(
@@ -1703,15 +1016,16 @@ def get_configured_providers(
             and not provider_overrides
         ):
             logger.warning("No API or Local-API sections found in config")
-            return {
+            empty_listing: dict[str, Any] = {
                 'providers': [],
                 'default_provider': None,
                 'total_configured': 0,
                 'message': 'No API configuration sections found in config.txt'
             }
+            return _local_only_provider_listing(empty_listing) if local_only else empty_listing
 
         try:
-            api_keys_by_provider = get_api_keys()
+            api_keys_by_provider = _config_llm_providers.get_api_keys()
         except _LLM_PROVIDERS_NONCRITICAL_EXCEPTIONS:
             api_keys_by_provider = {}
 
@@ -1974,14 +1288,15 @@ def get_configured_providers(
         except _LLM_PROVIDERS_NONCRITICAL_EXCEPTIONS:
             health_report = {}
         registry_capability_envelopes = _llm_registry_capability_envelopes()
-        supported_chat_providers = set(ALL_SUPPORTED_PROVIDER_NAMES_LIST)
-        endpoint_probe_enabled = _configured_endpoint_probe_enabled()
+        supported_chat_providers = set(_config_llm_providers.ALL_SUPPORTED_PROVIDER_NAMES_LIST)
+        endpoint_probe_enabled = __provider_readiness.configured_endpoint_probe_enabled()
 
         commercial_listings = (
             _resolve_commercial_listings(
                 provider_mappings, config_parser, api_keys_by_provider, provider_overrides, refresh_openrouter,
+                credentials.own_keys,
             )
-            if credential_store_available else None
+            if not local_only else None
         )
         if commercial_listings is None:
             logger.error("Provider credential store is unavailable; listing local providers only")
@@ -2062,21 +1377,9 @@ def get_configured_providers(
             configured_model_names = {str(m).strip() for m in models if str(m).strip()}
             provider_envelope = registry_capability_envelopes.get(provider_name)
 
-            endpoint_scope: ConfiguredEndpointScope | None = None
-            endpoint_policy: URLPolicyResult | None = None
-            if endpoint_url:
-                try:
-                    endpoint_scope = ConfiguredEndpointScope.from_url(endpoint_url)
-                    endpoint_policy = evaluate_url_policy(
-                        endpoint_url,
-                        configured_endpoint=endpoint_scope,
-                    )
-                except (TypeError, ValueError):
-                    endpoint_policy = URLPolicyResult(
-                        False,
-                        "Invalid configured endpoint",
-                        reason_code="invalid_url",
-                    )
+            endpoint_scope, endpoint_policy = _evaluate_catalog_endpoint(
+                provider_name, endpoint_url, api_key_value,
+            )
 
             discovery_result: ModelDiscoveryResult | None = commercial_discovery
             listed_inventory = provider_info['type'] == 'commercial' and has_model_listing(provider_name)
@@ -2087,6 +1390,8 @@ def get_configured_providers(
                 )
             elif provider_info['type'] == 'commercial':
                 models = _with_pricing_models(provider_name, models)
+            # Ollama can only run installed models. A configured name does not prove installation.
+            probe_endpoint = endpoint_probe_enabled or provider_name == "ollama"
             should_discover = (
                 provider_info['type'] == 'local'
                 and is_configured
@@ -2095,7 +1400,7 @@ def get_configured_providers(
                 and endpoint_policy is not None
                 and endpoint_policy.allowed
                 and bool(provider_info.get('model_discovery'))
-                and (not models or endpoint_probe_enabled)
+                and (not models or probe_endpoint)
             )
             if should_discover:
                 discovery_result = _coerce_model_discovery_result(
@@ -2109,10 +1414,11 @@ def get_configured_providers(
                 )
                 if discovery_result.status == "ready":
                     models = _dedupe_preserve_order(
-                        [*models, *discovery_result.models]
+                        discovery_result.models if provider_name == "ollama"
+                        else [*models, *discovery_result.models]
                     )
 
-            provider_readiness = _provider_readiness(
+            provider_readiness = __provider_readiness.provider_readiness(
                 provider_name=provider_name,
                 provider_info=provider_info,
                 is_configured=is_configured,
@@ -2132,7 +1438,7 @@ def get_configured_providers(
                 endpoint_policy=endpoint_policy,
                 discovery_result=discovery_result,
                 has_explicit_models=bool(configured_model_names),
-                endpoint_probe_enabled=endpoint_probe_enabled,
+                endpoint_probe_enabled=probe_endpoint,
             )
 
             # Build models and metadata
@@ -2265,7 +1571,13 @@ def get_configured_providers(
                     ):
                         provider_data['endpoint'] = config_parser.get(section_name, endpoint_field, fallback='')
 
-            provider_data.update(configured_provider_generation_metadata(config_parser, section_name, provider_name))
+            try:
+                provider_data.update(configured_provider_generation_metadata(config_parser, section_name, provider_name))
+            except (ValueError, configparser.Error):
+                warnings.append(f"Invalid generation settings for {provider_name}.")
+                if provider_data['is_configured'] and provider_data['readiness_reason_code'] != 'provider_disabled':
+                    invalid_configured_providers.add(_normalize_catalog_provider_for_chat(provider_name))
+                    continue
 
             # Centralized capability diagnostics
             try:
@@ -2301,30 +1613,18 @@ def get_configured_providers(
 
             providers.append(provider_data)
 
-        # Get the default provider from config
-        default_api = 'openai'
-        if config_parser.has_section('API') and config_parser.has_option('API', 'default_api'):
-            default_api = config_parser.get('API', 'default_api', fallback='openai')
-
         # Strict policy: do not pull models from other sections.
-
-        listing: dict[str, Any] = {
-            'providers': providers,
-            'default_provider': default_api,
-            'total_configured': len(providers)
-        }
-        if commercial_listings is None:
-            listing['error'] = 'Provider credential store is unavailable.'
-        return listing
+        return _finalize_provider_listing(
+            config_parser,
+            providers,
+            warnings,
+            invalid_configured_providers,
+            commercial_listings_available=commercial_listings is not None,
+        )
 
     except ByokResolutionError:
         logger.error("Provider credential store is unavailable")
-        return {
-            'providers': [],
-            'default_provider': 'openai',
-            'total_configured': 0,
-            'error': 'Provider credential store is unavailable.',
-        }
+        return _unavailable_provider_listing()
     except _LLM_PROVIDERS_NONCRITICAL_EXCEPTIONS:
         logger.error("Error getting configured providers")
         return {
@@ -2338,6 +1638,7 @@ def get_configured_providers(
 async def get_configured_providers_async(
     include_deprecated: bool = False,
     refresh_openrouter: bool = False,
+    credentials: _ProviderListingCredentials = _ProviderListingCredentials(),
 ) -> dict[str, Any]:
     """Run provider discovery in a worker thread to avoid blocking the event loop."""
     loop = asyncio.get_running_loop()
@@ -2347,6 +1648,7 @@ async def get_configured_providers_async(
             get_configured_providers,
             include_deprecated=include_deprecated,
             refresh_openrouter=refresh_openrouter,
+            credentials=credentials,
         ),
     )
 
@@ -2358,7 +1660,7 @@ def get_all_available_models() -> list[str]:
     Returns:
         List of all available model names
     """
-    result = apply_llm_provider_overrides_to_listing(get_configured_providers())
+    result = _llm_provider_overrides.apply_llm_provider_overrides_to_listing(get_configured_providers())
     models = []
 
     for provider in result.get('providers', []):
@@ -2561,16 +1863,14 @@ def _managed_llamacpp_profile_metadata_entries(supervisor: Any | None) -> list[d
         return []
 
     asset_scan_warnings: list[str] = []
+    assets = llamacpp_inventory_service.AssetResolutionContext()
     try:
-        asset_scan = llamacpp_inventory_service.scan_assets()
-        assets = asset_scan.assets
-        if asset_scan.scan_limited:
+        if assets.scan():
             asset_scan_warnings.append(
                 "Managed llama.cpp asset inventory scan was truncated; capability metadata may be incomplete."
             )
     except _LLAMACPP_METADATA_EXCEPTIONS:
         logger.debug("Failed to scan llama.cpp assets for model metadata", exc_info=True)
-        assets = []
         asset_scan_warnings.append("Managed llama.cpp asset scan failed; capability metadata may be incomplete.")
 
     entries: list[dict[str, Any]] = []
@@ -2597,6 +1897,106 @@ def _llamacpp_supervisor_from_request(request: Request | None) -> Any | None:
     manager = getattr(request.app.state, "llm_manager", None)
     return getattr(manager, "llamacpp_supervisor", None)
 
+
+async def listing_user_id(request: Request, response: Response) -> int | None:
+    """The requesting user's id for a provider listing (TASK-15583), or None.
+
+    The listings stay public: a request with no credentials, or one the auth layer refuses (any HTTPException),
+    gets the server's listing, never an error. A principal with no user (a service) is no user. Every listing
+    varies by credential, and a user's is private, so a shared cache neither stores a user's listing nor serves one
+    caller's to another.
+    """
+    response.headers["Vary"] = "Authorization, X-API-KEY, Cookie"
+    try:
+        principal = await _auth_deps.get_auth_principal(request)
+    except HTTPException:
+        return None
+    user_id = getattr(principal, "user_id", None)
+    if not isinstance(user_id, int):
+        return None
+    response.headers["Cache-Control"] = "private, no-store"
+    return user_id
+
+
+def _own_key_entry(entry: dict[str, Any]) -> dict[str, Any]:
+    """A provider entry listed on the requesting user's own key, held only to what every key refuses (TASK-15583).
+
+    The owner's 2026-11-21 decision (TASK-15582): a disabled provider and a model on ``denied_models`` are refused
+    on every key, a model off ``allowed_models`` only on the server's, so it stays. The override's ``config`` (its
+    model list, default and ranking) shapes the server key's offer and is not applied.
+    """
+    snapshot = _llm_provider_overrides.capture_provider_override_call_snapshot(str(entry.get("name") or ""))
+    models = [m for m in entry.get("models") or [] if snapshot.policy_error(m, allowlist=False) is None]
+    default_model = entry.get("default_model")
+    return {
+        **entry,
+        "enabled": snapshot.policy_error(None, allowlist=False) is None,
+        "models": models,
+        "models_info": [
+            info for info in entry.get("models_info") or [] if isinstance(info, dict) and info.get("name") in models
+        ],
+        "default_model": default_model if default_model in models else (models[0] if models else None),
+    }
+
+
+async def _users_listing(user_id: Any, **options: Any) -> dict[str, Any]:
+    """Return only providers whose current credential policy could be resolved."""
+    try:
+        return await _build_users_listing(user_id, **options)
+    except ByokResolutionError as exc:
+        if exc.code != _CATALOG_CREDENTIAL_STORE_UNAVAILABLE:
+            raise
+        return await get_configured_providers_async(
+            **options, credentials=_ProviderListingCredentials(local_only=True),
+        )
+
+
+async def _build_users_listing(user_id: Any, **options: Any) -> dict[str, Any]:
+    """The provider listing for one requester, with the admin provider override applied (TASK-15583).
+
+    Each commercial provider the user's own stored key serves (``users_own_key_credentials``: BYOK on, the provider
+    allowlisted, an active key, the vendor's host) is listed on that key: its readiness and models come from that
+    key's own model list. The handle is asked for without the override check (``policy=False``): this listing applies
+    the override itself (``_resolve_commercial_listing`` skips a disabled provider; ``_own_key_entry`` refuses what
+    every key refuses), so a denied default model cannot hide the provider. Every other entry, and the whole listing
+    for a request with no user (anonymous, or a direct call), is the server's, exactly as before.
+    """
+    own_keys: dict[str, Any] = {}
+    if isinstance(user_id, int):
+        # ponytail: one own-key lookup per cloud provider (a store read each when BYOK is on); list the user's
+        # stored providers once if listings show up in profiles.
+        for provider in sorted(CLOUD_MODEL_PROVIDERS):
+            try:
+                snapshot = _llm_provider_overrides.capture_provider_override_call_snapshot(provider)
+                disabled = snapshot.policy_error(None, allowlist=False) is not None
+            except _LLM_PROVIDERS_NONCRITICAL_EXCEPTIONS:
+                disabled = True
+            if disabled:
+                continue  # a disabled provider's stored key is never touched (a lookup can refresh an OAuth token)
+            handle = await _usage_quota_deps.users_own_key_credentials(user_id, provider, policy=False)
+            if handle is not None:
+                own_keys[provider] = handle
+    listing = await get_configured_providers_async(
+        **options, credentials=_ProviderListingCredentials(own_keys=own_keys),
+    )
+    try:
+        if not own_keys:
+            return _llm_provider_overrides.apply_llm_provider_overrides_to_listing(listing)
+        providers: list[Any] = []
+        for entry in listing.get("providers", []):
+            if isinstance(entry, dict) and entry.get("name") in own_keys:
+                providers.append(_own_key_entry(entry))
+            else:
+                applied = _llm_provider_overrides.apply_llm_provider_overrides_to_listing({"providers": [entry]})
+                providers += applied["providers"]
+        return {**listing, "providers": providers}
+    except ByokResolutionError as error:
+        if error.code != _CATALOG_CREDENTIAL_STORE_UNAVAILABLE:
+            raise
+        logger.warning("Provider credential store became unavailable while publishing model discovery")
+        return _local_only_provider_listing(listing)
+
+
 #######################################################################################################################
 #
 # Endpoints:
@@ -2605,22 +2005,28 @@ def _llamacpp_supervisor_from_request(request: Request | None) -> Any | None:
     summary="Get configured LLM providers",
     description="Returns a list of all configured LLM providers with their models from config",
     response_model=dict[str, Any])
-async def get_llm_providers(include_deprecated: bool = False):
+async def get_llm_providers(
+    include_deprecated: bool = False,
+    user_id: int | None = Depends(listing_user_id),
+):
     """
     Get all configured LLM providers and their models.
 
     Returns:
         Dictionary containing:
-        - providers: List of provider configurations
+        - providers: Catalog entries, including providers that still need credentials or an endpoint
         - default_provider: The default provider name
-        - total_configured: Number of configured providers
+        - total_configured: Number of configured providers that the administrator has not disabled
+        - warnings: Provider-specific problems with optional generation settings, when applicable
+
+    A signed-in user's listing puts each provider the user's own key serves on that key (TASK-15583).
     """
     try:
-        result = await get_configured_providers_async(include_deprecated=include_deprecated)
+        result = await _users_listing(user_id, include_deprecated=include_deprecated)
 
         # Inject Diagnostics UI interval bounds from server config if available
         try:
-            cfg = load_comprehensive_config()
+            cfg = _config.load_comprehensive_config()
             section = 'LLM_Diagnostics'
             def _getint(key: str, fallback: int) -> int:
                 try:
@@ -2645,18 +2051,13 @@ async def get_llm_providers(include_deprecated: bool = False):
             # Best-effort; omit diagnostics_ui on failure
             pass
 
-        result = apply_llm_provider_overrides_to_listing(result)
-
         if result['total_configured'] == 0:
-            logger.warning("No LLM providers are configured")
-            return {
-                'providers': [],
-                'default_provider': None,
-                'total_configured': 0,
-                'message': 'No LLM providers are configured. Please check your config.txt file.'
-            }
-
-        logger.info(f"Found {result['total_configured']} configured LLM providers")
+            result['default_provider'] = None
+            if 'error' not in result:
+                logger.warning("No LLM providers are configured")
+                result.setdefault('message', 'No LLM providers are configured. Please check your config.txt file.')
+        else:
+            logger.info(f"Found {result['total_configured']} configured LLM providers")
         return result
 
     except _LLM_PROVIDERS_NONCRITICAL_EXCEPTIONS as e:
@@ -2721,16 +2122,17 @@ async def get_models_metadata(
         None,
         description="Optional output modality filter (repeatable).",
     ),
+    user_id: int | None = Depends(listing_user_id),
 ):
     try:
         type_filters = _normalize_filter_values(model_type)
         input_filters = _normalize_filter_values(input_modality)
         output_filters = _normalize_filter_values(output_modality)
-        result = await get_configured_providers_async(
+        result = await _users_listing(
+            user_id,
             include_deprecated=include_deprecated,
             refresh_openrouter=refresh_openrouter,
         )
-        result = apply_llm_provider_overrides_to_listing(result)
         flattened: list[dict[str, Any]] = []
         for provider in result.get('providers', []):
             provider_is_configured = bool(provider.get('is_configured'))
@@ -2778,7 +2180,7 @@ async def get_models_metadata(
             flattened.append(entry)
         # Append image generation backends to the catalog
         try:
-            image_models = list_image_models_for_catalog()
+            image_models = _listing.list_image_models_for_catalog()
         except _LLM_PROVIDERS_NONCRITICAL_EXCEPTIONS:
             logger.warning("Failed to list image generation models")
             image_models = []
@@ -2793,7 +2195,8 @@ async def get_models_metadata(
             flattened.append(entry)
         return {
             'models': flattened,
-            'total': len(flattened)
+            'total': len(flattened),
+            **{key: result[key] for key in ('error', 'error_code', 'warnings') if key in result},
         }
     except _LLM_PROVIDERS_NONCRITICAL_EXCEPTIONS as e:
         logger.error("Error getting models metadata")
@@ -2806,7 +2209,11 @@ async def get_models_metadata(
     summary="Get specific provider details",
     description="Returns details for a specific LLM provider",
     response_model=dict[str, Any])
-async def get_provider_details(provider_name: str, include_deprecated: bool = False):
+async def get_provider_details(
+    provider_name: str,
+    include_deprecated: bool = False,
+    user_id: int | None = Depends(listing_user_id),
+):
     """
     Get details for a specific LLM provider.
 
@@ -2817,8 +2224,7 @@ async def get_provider_details(provider_name: str, include_deprecated: bool = Fa
         Provider details including models and configuration
     """
     try:
-        result = await get_configured_providers_async(include_deprecated=include_deprecated)
-        result = apply_llm_provider_overrides_to_listing(result)
+        result = await _users_listing(user_id, include_deprecated=include_deprecated)
 
         # Find the specific provider
         for provider in result['providers']:
@@ -2863,6 +2269,7 @@ async def get_all_models(
         None,
         description="Optional output modality filter (repeatable).",
     ),
+    user_id: int | None = Depends(listing_user_id),
 ):
     """
     Get all available models from all configured providers.
@@ -2874,8 +2281,7 @@ async def get_all_models(
         type_filters = _normalize_filter_values(model_type)
         input_filters = _normalize_filter_values(input_modality)
         output_filters = _normalize_filter_values(output_modality)
-        result = await get_configured_providers_async(include_deprecated=include_deprecated)
-        result = apply_llm_provider_overrides_to_listing(result)
+        result = await _users_listing(user_id, include_deprecated=include_deprecated)
         models: list[str] = []
         for provider in result.get('providers', []):
             provider_name = provider.get('name') or "unknown"
@@ -2894,7 +2300,7 @@ async def get_all_models(
                 models.append(f"{provider_name}/{model}")
         # Append image generation backends to the flat list
         try:
-            image_models = list_image_models_for_catalog()
+            image_models = _listing.list_image_models_for_catalog()
         except _LLM_PROVIDERS_NONCRITICAL_EXCEPTIONS:
             logger.warning("Failed to list image generation models")
             image_models = []

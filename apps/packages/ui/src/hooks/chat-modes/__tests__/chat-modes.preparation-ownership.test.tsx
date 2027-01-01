@@ -36,6 +36,7 @@ const storage = vi.hoisted(() => {
     "userSettings",
     "sessionFiles",
     "compareStates",
+    "chatToolStates",
     "historySelections",
     "historyProjections",
     "forkOperations",

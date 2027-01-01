@@ -234,11 +234,13 @@ def test_primary_jobs_worker_spec_predicates_use_route_enabled(
         ({}, {}, True),
         ({"CHATBOOKS_JOBS_BACKEND": "core"}, {}, True),
         ({"TLDW_JOBS_BACKEND": "core"}, {}, True),
-        ({"CHATBOOKS_JOBS_BACKEND": "jobs"}, {}, False),
+        ({"CHATBOOKS_JOBS_BACKEND": "jobs"}, {}, True),
+        ({"TLDW_JOBS_BACKEND": "redis"}, {}, True),
+        ({"CHATBOOKS_JOBS_BACKEND": "jobs", "CHATBOOKS_CORE_WORKER_ENABLED": "false"}, {}, False),
         ({"CHATBOOKS_CORE_WORKER_ENABLED": "false"}, {}, False),
     ],
 )
-def test_core_jobs_worker_spec_preserves_backend_flag_predicate(
+def test_core_jobs_worker_spec_respects_the_worker_flag_with_legacy_backend_settings(
     monkeypatch: pytest.MonkeyPatch,
     env: dict[str, str],
     settings: dict[str, object],
@@ -436,11 +438,16 @@ async def test_start_primary_jobs_pollers_passes_inventory_to_workers(
 
 
 @pytest.mark.asyncio
-async def test_start_core_jobs_worker_skips_in_sidecar_mode(
+@pytest.mark.parametrize(("sidecar_mode", "enabled"), [(True, "true"), (False, "false")])
+async def test_start_core_jobs_worker_respects_worker_and_sidecar_flags(
     monkeypatch: pytest.MonkeyPatch,
+    sidecar_mode: bool,
+    enabled: str,
 ) -> None:
     startup_pollers = _import_startup_primary_jobs_pollers()
 
+    monkeypatch.setenv("CHATBOOKS_CORE_WORKER_ENABLED", enabled)
+    monkeypatch.setenv("CHATBOOKS_JOBS_BACKEND", "jobs")
     monkeypatch.setattr(startup_pollers, "_make_event", lambda: (_ for _ in ()).throw(AssertionError("no event")))
     monkeypatch.setattr(startup_pollers, "_create_task", lambda coro: (_ for _ in ()).throw(AssertionError("no task")))
 
@@ -448,7 +455,7 @@ async def test_start_core_jobs_worker_skips_in_sidecar_mode(
         app="app",
         owned_job_pollers=[],
         register_owned_job_poller=lambda *args, **kwargs: None,
-        sidecar_mode=True,
+        sidecar_mode=sidecar_mode,
     )
 
     assert stop_event is None
@@ -456,8 +463,10 @@ async def test_start_core_jobs_worker_skips_in_sidecar_mode(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["core", "jobs"])
 async def test_start_core_jobs_worker_registers_with_worker_inventory_when_enabled(
     monkeypatch: pytest.MonkeyPatch,
+    backend: str,
 ) -> None:
     startup_pollers = _import_startup_primary_jobs_pollers()
     registrations: list[dict[str, object]] = []
@@ -467,7 +476,7 @@ async def test_start_core_jobs_worker_registers_with_worker_inventory_when_enabl
             registrations.append(kwargs)
             return "core-task", "core-stop"
 
-    monkeypatch.setenv("CHATBOOKS_JOBS_BACKEND", "core")
+    monkeypatch.setenv("CHATBOOKS_JOBS_BACKEND", backend)
     monkeypatch.setenv("CHATBOOKS_CORE_WORKER_ENABLED", "true")
     monkeypatch.setattr(
         startup_pollers,

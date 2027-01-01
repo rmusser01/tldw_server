@@ -1,5 +1,5 @@
 #!/bin/sh
-# Drive a pull request's seven required gates to green, then merge it.
+# Drive a pull request's required check to green, then merge it.
 #
 # Workaround for TASK-13355: required gates are cancelled before they report, so a PR
 # stays BLOCKED indefinitely unless someone re-runs them in the right window. See
@@ -27,11 +27,11 @@ PR="${2:?usage: land_required_gates.sh <branch> <pr-number> [--no-merge]}"
 NO_MERGE="${3:-}"
 
 REPO="${LAND_GATES_REPO:-rmusser01/tldw_server}"
-GATES="backend-required security-required coverage-required frontend-required e2e-required container-build-check frontend-e2e-tiers.yml"
-# frontend-e2e-tiers.yml reports the required check `E2E Critical (Tier 1 + Journeys)`, but its
-# run also holds the advisory ux-regression job, so that gate is judged by its check run.
-E2E_WORKFLOW="frontend-e2e-tiers.yml"
-E2E_CHECK="E2E Critical (Tier 1 + Journeys)"
+# Since TASK-15788 one workflow reports the one required check. Its run also holds advisory jobs
+# (frontend's shared-UI coverage shards, E2E's ux-regression), so it is judged by that check run.
+GATES="required-checks.yml"
+GATE_WORKFLOW="required-checks.yml"
+GATE_CHECK="All required checks pass (v1)"
 AUDIT="Frontend License Gate Audit"
 PACE="${LAND_GATES_PACE:-40}"
 
@@ -51,28 +51,29 @@ latest_run() {
     --template '{{range .}}{{printf "%.0f" .databaseId}} {{.status}} {{if .conclusion}}{{.conclusion}}{{else}}pending{{end}} {{.headSha}}{{end}}'
 }
 
-e2e_check_conclusion() {
-  # The required check's conclusion on this head; skipped passes, as GitHub's ruleset counts it.
-  conclusion="$(gh api -X GET "repos/$REPO/commits/$HEAD_SHA/check-runs" -f check_name="$E2E_CHECK" \
+gate_check_conclusion() {
+  # The required check's conclusion on this head. It never skips by design (`if: always()`), so
+  # skipped is not a pass here, whatever GitHub's ruleset would count.
+  conclusion="$(gh api -X GET "repos/$REPO/commits/$HEAD_SHA/check-runs" -f check_name="$GATE_CHECK" \
     -f filter=latest --jq '.check_runs[0].conclusion // ""' || true)"
   case "$conclusion" in
-    success|skipped) echo success;;
+    success) echo success;;
     '') echo missing;;
     *) echo "$conclusion";;
   esac
 }
 
 gate_run() {
-  # $1 = gate workflow; latest_run's fields, except that a completed E2E run reports its
-  # required check's conclusion instead of the run's. The other gates are passed through.
+  # $1 = gate workflow; latest_run's fields, except that a completed gate run reports its
+  # required check's conclusion instead of the run's.
   gate_line="$(latest_run "$1" || true)"
-  if [ "$1" != "$E2E_WORKFLOW" ]; then
+  if [ "$1" != "$GATE_WORKFLOW" ]; then
     printf '%s\n' "$gate_line"
     return
   fi
   set -- $gate_line
   if [ "${2:-}" = completed ]; then
-    printf '%s completed %s %s\n' "$1" "$(e2e_check_conclusion)" "${4:-}"
+    printf '%s completed %s %s\n' "$1" "$(gate_check_conclusion)" "${4:-}"
   else
     printf '%s\n' "$*"
   fi
@@ -101,7 +102,10 @@ done
 
 [ "$audit_passed" = true ] || { echo "Timed out waiting for the current-head audit" >&2; exit 1; }
 
-printf '=== PR #%s: ensuring the seven gates run ===\n' "$PR"
+gate_count=0
+for wf in $GATES; do gate_count=$((gate_count + 1)); done
+
+printf '=== PR #%s: ensuring the required gate runs ===\n' "$PR"
 for wf in $GATES; do
   set -- $(gate_run "$wf")
   id="${1:-}"
@@ -125,7 +129,7 @@ for wf in $GATES; do
   esac
 done
 
-printf '=== PR #%s: waiting for the seven gates ===\n' "$PR"
+printf '=== PR #%s: waiting for the required gate ===\n' "$PR"
 gates_passed=false
 i=0
 while [ "$i" -lt 150 ]; do
@@ -139,23 +143,24 @@ while [ "$i" -lt 150 ]; do
     fi
     case "${2:-}:${3:-}" in
       completed:success)                  ok=$((ok + 1));;
-      completed:failure|completed:timed_out|completed:cancelled|completed:missing) bad="$bad $wf:${3}";;
+      # A skipped aggregate is a broken run: it never skips by design.
+      completed:failure|completed:timed_out|completed:cancelled|completed:missing|completed:skipped) bad="$bad $wf:${3}";;
     esac
   done
   if [ -n "$bad" ]; then
     printf 'PR #%s GATE PROBLEM:%s\n' "$PR" "$bad"
     exit 1
   fi
-  if [ "$ok" -eq 7 ]; then
+  if [ "$ok" -eq "$gate_count" ]; then
     gates_passed=true
-    printf 'PR #%s: all seven gates green\n' "$PR"
+    printf 'PR #%s: the required gate is green\n' "$PR"
     break
   fi
   i=$((i + 1))
   sleep 30
 done
 
-[ "$gates_passed" = true ] || { echo "Timed out waiting for seven current-head gates" >&2; exit 1; }
+[ "$gates_passed" = true ] || { echo "Timed out waiting for the current-head gate" >&2; exit 1; }
 
 CURRENT_HEAD="$(gh pr view --repo "$REPO" "$PR" --json headRefOid --template '{{.headRefOid}}')"
 [ "$CURRENT_HEAD" = "$HEAD_SHA" ] || { echo "PR head changed during validation" >&2; exit 1; }

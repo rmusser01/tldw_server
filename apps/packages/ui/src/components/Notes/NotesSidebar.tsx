@@ -1,17 +1,21 @@
 import React from 'react'
 import type { InputRef } from 'antd'
-import { Input, Typography, Select, Button, Tooltip, Popover, Spin } from 'antd'
+import { Input, Pagination, Typography, Select, Button, Tooltip, Popover, Spin } from 'antd'
 import {
-  Network as NetworkIcon,
   Plus as PlusIcon,
   Search as SearchIcon,
   X as CloseIcon,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import NotesBulkActionsBar, { type NotesBulkRunControls } from './NotesBulkActionsBar'
+import NotesTrashSearch from './NotesTrashSearch'
+import type { NotesBulkSelectionControls } from './hooks/useNotesMatchingSelection'
 import NotesListPanel from '@/components/Notes/NotesListPanel'
 import CollapsibleSection from '@/components/Notes/CollapsibleSection'
 import NotesCollectionControls from '@/components/Notes/NotesCollectionControls'
 import NotesTagFilterSelect from '@/components/Notes/NotesTagFilterSelect'
+import NotesTagLimitNotice from '@/components/Notes/NotesTagLimitNotice'
+import NotesViewControls, { buildNotesViewOptions } from '@/components/Notes/NotesViewControls'
 import type { NotesTagMatch } from '@/components/Notes/hooks/useNotesListManagement'
 import NotesListErrorMessage from '@/components/Notes/NotesListErrorMessage'
 import NotesSectionHelpButton from '@/components/Notes/NotesSectionHelpButton'
@@ -25,15 +29,17 @@ import type {
   ExportProgressState,
 } from './notes-manager-types'
 import { NOTES_LIST_REGION_ID } from './notes-manager-utils'
+import { buildNotesSortOptions } from './notes-sort-options'
 import { useHasContentBelow } from './hooks/useHasContentBelow'
 import type { ServerCapabilities } from '@/services/tldw/server-capabilities'
 import type { NotesRecentOpenedEntry } from '@/services/settings/ui-settings'
-import { CAPTURED_NOTE_KEYWORD } from '@/services/notes-capture'
 import {
   NOTES_SEARCH_INPUT_ATTR,
   useNotesOffCanvasList,
 } from './hooks/useNotesOffCanvasList'
-import { focusActiveNotesListRow } from './notes-list-keyboard'
+import { focusActiveNotesListRow, isImeComposing } from './notes-list-keyboard'
+import { CAPTURED_NOTE_KEYWORD } from '@/services/note-capture'
+import { NOTES_MAX_FILTER_TOKENS, limitNotesFilterTokens } from '@/services/notes-filter-tokens'
 
 // ---------------------------------------------------------------------------
 // Types
@@ -53,10 +59,14 @@ export interface NotesSidebarProps {
   // List state
   listMode: 'active' | 'trash'
   listViewMode: NotesListViewMode
+  /** Inbox is a scope beside Notes and Trash; it persists across views (R2-ORG-01). */
+  inboxScope?: boolean
   page: number
   pageSize: number
   total: number
   sortOption: NotesSortOption
+  /** A text search is active, so the sort menu offers Best match (NL-07). */
+  sortBestMatchAvailable?: boolean
   selectedId: string | number | null
 
   // Data
@@ -93,6 +103,8 @@ export interface NotesSidebarProps {
   selectedMoodboardId: number | null
   selectedMoodboard: MoodboardSummary | null
   isMoodboardsFetching: boolean
+  moodboardListError: string | null
+  retryMoodboards: () => void
   moodboardTotalPages: number
   moodboardCanGoPrev: boolean
   moodboardCanGoNext: boolean
@@ -112,6 +124,8 @@ export interface NotesSidebarProps {
   isFetching: boolean
   /** The rows belong to the previous page or search while this one loads. */
   isPlaceholderData?: boolean
+  /** The list's query has returned at least once (see NotesListPanel). */
+  listLoaded?: boolean
   hasListError?: boolean
   listErrorMessage?: string | null
   isStaleResults?: boolean
@@ -135,6 +149,7 @@ export interface NotesSidebarProps {
   // Callbacks - sidebar controls
   setMobileSidebarOpen: (open: boolean) => void
   setListViewMode: (mode: NotesListViewMode) => void
+  setInboxScope?: (inbox: boolean) => void
   setPage: React.Dispatch<React.SetStateAction<number>>
   setPageSize: React.Dispatch<React.SetStateAction<number>>
   setSortOption: (option: NotesSortOption) => void
@@ -160,16 +175,37 @@ export interface NotesSidebarProps {
   openKeywordPicker: () => void
   createNotebookFromCurrentKeywords: () => void
   removeSelectedNotebook: () => Promise<void>
+  migrateSelectedNotebookToMoodboard?: () => Promise<void>
   createMoodboard: () => Promise<void>
   renameMoodboard: () => Promise<void>
   deleteMoodboard: () => Promise<void>
   addNoteToMoodboard: (noteId: string | number) => Promise<void>
+  removeNoteFromMoodboard?: (noteId: string | number) => Promise<void>
+  updateMoodboardRules?: (updates: {
+    description?: string | null
+    smartRule?: Record<string, unknown> | null
+  }) => Promise<boolean>
   clearBulkSelection: () => void
   exportSelectedBulk: () => void
   addTagsToSelectedBulk: () => Promise<void>
   deleteSelectedBulk: () => Promise<void>
+  /** Trash: restore the selected notes (NL-05). */
+  restoreSelectedBulk?: () => Promise<unknown>
+  /** The Move to Trash Undo offer, shown above the list while the list is visible (XP-17). */
+  undoBanner?: React.ReactNode
+  /** Trash search (NL-05). */
+  trashQuery?: string
+  setTrashQuery?: (query: string) => void
+  /** Opens the chat a list row came from (NL-04). */
+  openLinkedChat?: (conversationId: string) => void
+  /** The running bulk action and its failures (NL-05). */
+  bulkRun?: NotesBulkRunControls
+  /** Select all on the page, or every matching note (NL-05). */
+  bulkSelection?: NotesBulkSelectionControls
   toggleNotePinned: (id: string | number) => Promise<void>
   restoreNote: (id: string | number, version?: number) => Promise<void>
+  purgeNote?: (id: string | number, version?: number) => Promise<void>
+  emptyTrash?: () => Promise<void>
   exportAll: () => Promise<void>
   exportAllCSV: () => Promise<void>
   exportAllJSON: () => Promise<void>
@@ -191,6 +227,7 @@ export interface NotesSidebarProps {
 // ---------------------------------------------------------------------------
 
 const NotesSidebar: React.FC<NotesSidebarProps> = ({
+  undoBanner,
   // Layout
   isMobileViewport,
   mobileSidebarOpen,
@@ -199,10 +236,12 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
   // List state
   listMode,
   listViewMode,
+  inboxScope = false,
   page,
   pageSize,
   total,
   sortOption,
+  sortBestMatchAvailable,
   selectedId,
 
   // Data
@@ -234,6 +273,8 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
   selectedMoodboardId,
   selectedMoodboard,
   isMoodboardsFetching,
+  moodboardListError,
+  retryMoodboards,
   moodboardTotalPages,
   moodboardCanGoPrev,
   moodboardCanGoNext,
@@ -252,6 +293,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
   // Fetching / online
   isFetching,
   isPlaceholderData = false,
+  listLoaded = false,
   hasListError = false,
   listErrorMessage = null,
   isStaleResults = false,
@@ -275,6 +317,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
   // Callbacks - sidebar controls
   setMobileSidebarOpen,
   setListViewMode,
+  setInboxScope,
   setPage,
   setPageSize,
   setSortOption,
@@ -299,16 +342,27 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
   openKeywordPicker,
   createNotebookFromCurrentKeywords,
   removeSelectedNotebook,
+  migrateSelectedNotebookToMoodboard,
   createMoodboard,
   renameMoodboard,
   deleteMoodboard,
   addNoteToMoodboard,
+  removeNoteFromMoodboard,
+  updateMoodboardRules,
   clearBulkSelection,
   exportSelectedBulk,
   addTagsToSelectedBulk,
   deleteSelectedBulk,
+  openLinkedChat,
+  restoreSelectedBulk,
+  trashQuery = '',
+  setTrashQuery,
+  bulkRun,
+  bulkSelection,
   toggleNotePinned,
   restoreNote,
+  purgeNote,
+  emptyTrash,
   exportAll,
   exportAllCSV,
   exportAllJSON,
@@ -323,7 +377,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
 }) => {
   const { t } = useTranslation(['option', 'common'])
   const controlsRef = React.useRef<HTMLDivElement>(null)
-  const controlsHaveMoreBelow = useHasContentBelow(controlsRef)
+  const { overflows: controlsOverflow, moreBelow: controlsHaveMoreBelow } = useHasContentBelow(controlsRef)
   const showMoreControls = React.useCallback(() => {
     const controls = controlsRef.current
     if (!controls) return
@@ -344,12 +398,23 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
 
   // Compute active filter count for badge
   const activeFilterCount =
-    (listViewMode === 'inbox' ? 1 : 0) +
+    (inboxScope ? 1 : 0) +
     keywordTokens.length +
     (selectedNotebookId != null ? 1 : 0) +
     (queryInput.trim() ? 1 : 0)
+  // The search takes at most 20 tags, counting Inbox and the saved filter (W7-4).
+  const tagLimit = limitNotesFilterTokens({
+    required: [
+      ...(inboxScope && listMode === 'active' ? [CAPTURED_NOTE_KEYWORD] : []),
+      ...(selectedNotebook?.keywords ?? [])
+    ],
+    picked: keywordTokens
+  })
   // With no rows yet, "0 total" would be wrong while the first page loads (NL-16).
-  const isLoadingFirstRows = isFetching && filteredCount === 0
+  // A refetch of a loaded empty list keeps its count.
+  const isLoadingFirstRows = isFetching && filteredCount === 0 && (isPlaceholderData || !listLoaded)
+  const rangeStart = filteredCount > 0 ? (page - 1) * pageSize + 1 : 0
+  const rangeEnd = filteredCount > 0 ? Math.min(total, rangeStart + filteredCount - 1) : 0
   const headerCountLabel = hasListError
     ? t('option:notesSearch.headerRefreshFailed', {
         defaultValue: 'Refresh failed'
@@ -359,38 +424,58 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
           defaultValue: 'Loading…'
         })
     : hasActiveFilters
-      ? t('option:notesSearch.headerCount', {
-          defaultValue: '{{visible}} of {{total}}',
-          visible: filteredCount,
-          total
-        })
+      ? total > filteredCount && filteredCount > 0
+        ? t('option:notesSearch.headerCountRange', {
+            defaultValue: '{{start}}–{{end}} of {{total}}',
+            start: rangeStart,
+            end: rangeEnd,
+            total
+          })
+        : t('option:notesSearch.headerCount', {
+            defaultValue: '{{visible}} of {{total}}',
+            visible: filteredCount,
+            total
+          })
       : t('option:notesSearch.headerCountFallback', {
           defaultValue: '{{total}} total',
           total
         })
-  const capturedFilterActive = keywordTokens.some(
-    (keyword) => keyword.trim().toLocaleLowerCase() === CAPTURED_NOTE_KEYWORD
-  )
 
+  const currentViewLabel =
+    buildNotesViewOptions(t).find((option) => option.value === listViewMode)?.label ?? ''
   const switchViewMode = React.useCallback(
     (mode: NotesListViewMode) => {
       setListViewMode(mode)
       setPage(1)
+      if (isMobileViewport && (mode === 'graph' || mode === 'tasks')) {
+        setMobileSidebarOpen(false)
+      }
     },
-    [setListViewMode, setPage]
+    [isMobileViewport, setListViewMode, setMobileSidebarOpen, setPage]
   )
+  // Notes and Inbox are scopes for List, Timeline and Graph; from Collection or Tasks they return to List.
+  const switchScope = (scope: 'notes' | 'inbox') => {
+    const inbox = scope === 'inbox'
+    if (listMode !== 'active') void switchListMode('active')
+    if (listViewMode === 'moodboard' || listViewMode === 'tasks') switchViewMode('list')
+    if (inbox === inboxScope && listMode === 'active') return
+    setInboxScope?.(inbox)
+    setPage(1)
+  }
 
   const listErrorState = hasListError ? (
     <div
-      className="rounded-md border border-error/30 bg-error/5 px-3 py-4 text-sm text-text"
+      className="rounded-md border border-danger/30 bg-danger/5 px-3 py-4 text-sm text-text"
       data-testid="notes-list-error-state"
       role="alert"
     >
-      <div className="font-medium">
-        {t('option:notesSearch.listErrorTitle', {
-          defaultValue: 'Could not load notes'
-        })}
-      </div>
+      {(listMode !== 'active' || listViewMode !== 'moodboard') && (
+        <div className="font-medium">
+          {t('option:notesSearch.listErrorTitle', {
+            defaultValue: 'Could not load notes'
+          })}
+        </div>
+      )}
       <div className="mt-1 text-text-muted">
         <NotesListErrorMessage
           message={listErrorMessage}
@@ -451,7 +536,16 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                 >
                   {listMode === 'trash'
                     ? t('option:notesSearch.trashHeaderLabel', { defaultValue: 'Trash' })
-                    : t('option:notesSearch.headerLabel', { defaultValue: 'Notes' })}
+                    : inboxScope
+                      ? t('option:notesSearch.inboxHeaderLabelWithView', {
+                          defaultValue: 'Inbox · {{view}}',
+                          view: currentViewLabel
+                        })
+                      : t('option:notesSearch.headerLabelWithView', {
+                          // The header names the view (NL-12).
+                          defaultValue: 'Notes · {{view}}',
+                          view: currentViewLabel
+                        })}
                 </div>
                 <span
                   className="ml-2 text-xs uppercase tracking-[0.16em] text-text-muted"
@@ -462,15 +556,22 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
               </div>
               <div className="flex items-center gap-1">
                 <Tooltip
+                  placement="bottom"
+                  mouseEnterDelay={0.4}
+                  styles={{ root: { pointerEvents: 'none' } }}
                   title={t('option:notesSearch.newTooltip', {
                     defaultValue: 'Create a new note'
                   })}
                 >
                   <Button
                     type="text"
+                    htmlType="button"
                     shape="circle"
-                    onClick={() => void handleNewNote()}
-                    className="flex items-center justify-center"
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      void handleNewNote()
+                    }}
+                    className={`flex items-center justify-center ${isMobileViewport ? 'min-h-[44px] min-w-[44px]' : ''}`}
                     icon={(<PlusIcon className="w-4 h-4" />)}
                     aria-label={t('option:notesSearch.new', {
                       defaultValue: 'New note'
@@ -482,8 +583,11 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                   <Button
                     type="text"
                     shape="circle"
-                    onClick={() => setMobileSidebarOpen(false)}
-                    className="flex items-center justify-center"
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      setMobileSidebarOpen(false)
+                    }}
+                    className="flex min-h-[44px] min-w-[44px] items-center justify-center"
                     icon={(<CloseIcon className="w-4 h-4" aria-hidden="true" />)}
                     aria-label={t('option:notesSearch.closeMobileSidebar', {
                       defaultValue: 'Close notes list'
@@ -495,6 +599,101 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
             </div>
 
             <div className="space-y-2">
+              {/* ---- Search first: above Views, so it is the first control after the header (NL-04, NL-12) ---- */}
+              {listMode === 'active' ? (
+                <div className="space-y-2">
+                  <div className="w-full min-w-0">
+                    <Input
+                      allowClear
+                      placeholder={t('option:notesSearch.placeholder', {
+                        defaultValue: 'Search notes... (use quotes for exact match)'
+                      })}
+                      prefix={(<SearchIcon className="w-4 h-4 text-text-subtle" aria-hidden="true" />)}
+                      value={queryInput}
+                      aria-label={t('option:notesSearch.searchInputAriaLabel', {
+                        defaultValue: 'Search notes'
+                      })}
+                      onChange={(e) => {
+                        setQueryInput(e.target.value)
+                      }}
+                      onPressEnter={() => {
+                        clearSearchQueryTimeout()
+                        setQuery(queryInput)
+                        setPage(1)
+                      }}
+                      onKeyDown={(event) => {
+                        // ArrowDown moves to the results, as the list hint says (R2-ORG-05). An IME keeps its arrows.
+                        if (event.key === 'ArrowDown' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && !isImeComposing(event.nativeEvent)) {
+                          if (focusActiveNotesListRow(offCanvas.asideRef.current)) event.preventDefault()
+                          return
+                        }
+                        if (event.key !== 'Escape' || event.altKey || event.ctrlKey || event.metaKey) return
+                        // First Escape clears the search; the next one moves to the results (AX-03).
+                        if (queryInput.length > 0) {
+                          event.preventDefault()
+                          event.stopPropagation()
+                          clearSearchQueryTimeout()
+                          setQueryInput('')
+                          setQuery('')
+                          setPage(1)
+                          return
+                        }
+                        // In the mobile dialog an empty-search Escape closes the list instead.
+                        if (offCanvas.isModal) return
+                        const aside = offCanvas.asideRef.current
+                        if (focusActiveNotesListRow(aside)) event.preventDefault()
+                      }}
+                      ref={searchInputRef}
+                      {...{ [NOTES_SEARCH_INPUT_ATTR]: '' }}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-caption text-text-muted">
+                      {t('option:notesSearch.sortLabel', { defaultValue: 'Sort' })}
+                    </span>
+                    <Select
+                      value={sortOption}
+                      onChange={(value) => {
+                        setSortOption(value as NotesSortOption)
+                        setPage(1)
+                      }}
+                      className="min-w-0 flex-1"
+                      size="small"
+                      data-testid="notes-sort-select"
+                      aria-label={t('option:notesSearch.sortAriaLabel', {
+                        defaultValue: 'Sort notes'
+                      })}
+                      options={buildNotesSortOptions(t, {
+                        bestMatchAvailable: Boolean(sortBestMatchAvailable)
+                      })}
+                    />
+                  </div>
+                </div>
+              ) : setTrashQuery ? (
+                <div className="space-y-2">
+                  <NotesTrashSearch value={trashQuery} onSearch={setTrashQuery} />
+                  {emptyTrash && total > 0 && (
+                    <div className="flex justify-end">
+                      <Button
+                        size="small"
+                        danger
+                        disabled={!isOnline || bulkRun?.progress != null}
+                        onClick={() => {
+                          void emptyTrash()
+                        }}
+                        data-testid="notes-trash-empty-button"
+                      >
+                        {trashQuery
+                          ? t('option:notesSearch.emptyTrashAction', { defaultValue: 'Empty Trash' })
+                          : t('option:notesSearch.emptyTrashActionCount', {
+                              defaultValue: 'Empty Trash ({{count}})',
+                              count: total
+                            })}
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              ) : null}
               {/* ---- Collapsible: Views (always visible) ---- */}
               <CollapsibleSection
                 title={t('option:notesSearch.viewOrganizeSectionTitle', {
@@ -515,103 +714,25 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                     })}
                   </MetaText>
                 )}
-                <div className="grid grid-cols-2 gap-2">
-                  <Button
-                    size="small"
-                    type={listMode === 'active' ? 'primary' : 'default'}
-                    aria-pressed={listMode === 'active'}
-                    onClick={() => {
-                      void switchListMode('active')
-                    }}
-                    data-testid="notes-mode-active"
-                  >
-                    {t('option:notesSearch.modeActive', {
-                      defaultValue: 'Notes'
-                    })}
-                  </Button>
-                  <Button
-                    size="small"
-                    type={listMode === 'trash' ? 'primary' : 'default'}
-                    aria-pressed={listMode === 'trash'}
-                    onClick={() => {
-                      void switchListMode('trash')
-                    }}
-                    data-testid="notes-mode-trash"
-                  >
-                    {t('option:notesSearch.modeTrash', {
-                      defaultValue: 'Trash'
-                    })}
-                  </Button>
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <Button
-                    size="small"
-                    type={listViewMode === 'list' ? 'primary' : 'default'}
-                    aria-pressed={listViewMode === 'list'}
-                    onClick={() => switchViewMode('list')}
-                    disabled={listMode !== 'active'}
-                    data-testid="notes-view-mode-list"
-                  >
-                    {t('option:notesSearch.viewModeList', {
-                      defaultValue: 'List'
-                    })}
-                  </Button>
-                  <Button
-                    size="small"
-                    type={listViewMode === 'timeline' ? 'primary' : 'default'}
-                    aria-pressed={listViewMode === 'timeline'}
-                    onClick={() => switchViewMode('timeline')}
-                    disabled={listMode !== 'active'}
-                    data-testid="notes-view-mode-timeline"
-                  >
-                    {t('option:notesSearch.viewModeTimeline', {
-                      defaultValue: 'Timeline'
-                    })}
-                  </Button>
-                  <Button
-                    size="small"
-                    type={listViewMode === 'inbox' ? 'primary' : 'default'}
-                    aria-pressed={listViewMode === 'inbox'}
-                    onClick={() => switchViewMode('inbox')}
-                    disabled={listMode !== 'active'}
-                    data-testid="notes-view-mode-inbox"
-                  >
-                    {t('option:notesSearch.viewModeInbox', {
-                      defaultValue: 'Inbox'
-                    })}
-                  </Button>
-                  <Button
-                    size="small"
-                    type={listViewMode === 'moodboard' ? 'primary' : 'default'}
-                    aria-pressed={listViewMode === 'moodboard'}
-                    onClick={() => {
-                      switchViewMode('moodboard')
-                    }}
-                    disabled={listMode !== 'active'}
-                    data-testid="notes-view-mode-moodboard"
-                  >
-                    {t('option:notesSearch.viewModeMoodboard', {
-                      defaultValue: 'Collection'
-                    })}
-                  </Button>
-                  <Button
-                    size="small"
-                    type={listViewMode === 'graph' ? 'primary' : 'default'}
-                    aria-pressed={listViewMode === 'graph'}
-                    onClick={() => switchViewMode('graph')}
-                    disabled={listMode !== 'active'}
-                    icon={<NetworkIcon size={14} aria-hidden="true" />}
-                    className="col-span-2"
-                    data-testid="notes-view-mode-graph"
-                  >
-                    {t('option:notesSearch.viewModeGraph', {
-                      defaultValue: 'Graph'
-                    })}
-                  </Button>
-                </div>
+                {/* Notes or Trash, then the view: two choices, kept apart (NL-12). */}
+                <NotesViewControls
+                  scope={listMode === 'trash' ? 'trash' : inboxScope ? 'inbox' : 'notes'}
+                  listViewMode={listViewMode}
+                  isMobileViewport={isMobileViewport}
+                  onScopeChange={(scope) => {
+                    if (scope === 'trash') void switchListMode('trash')
+                    else switchScope(scope)
+                  }}
+                  onViewModeChange={(mode) => {
+                    // The Inbox filters List, Timeline and Graph only (R2-ORG-01).
+                    if (inboxScope && (mode === 'moodboard' || mode === 'tasks')) setInboxScope?.(false)
+                    switchViewMode(mode)
+                  }}
+                />
                 <CollapsibleSection
+                  headingLevel={3}
                   title={t('option:notesSearch.organizeSectionTitle', {
-                    defaultValue: 'Organize'
+                    defaultValue: 'Saved filters'
                   })}
                   titleAccessory={
                     <Tooltip
@@ -621,7 +742,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                     >
                       {renderHelpButton(
                         t('option:notesSearch.organizeHelpLabel', {
-                          defaultValue: 'Organize help'
+                          defaultValue: 'Saved filters help'
                         })
                       )}
                     </Tooltip>
@@ -632,14 +753,6 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                 >
                 {listMode === 'active' && (
                   <div className="space-y-1">
-                    <Typography.Text
-                      type="secondary"
-                      className="block text-[11px] text-text-muted"
-                    >
-                      {t('option:notesSearch.notebookLabel', {
-                        defaultValue: 'Saved filter'
-                      })}
-                    </Typography.Text>
                     <div className="flex items-center gap-2">
                       <Select
                         className="min-w-0 flex-1"
@@ -696,21 +809,57 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                         })}
                       </Button>
                     </div>
+                    {selectedNotebook && migrateSelectedNotebookToMoodboard ? (
+                      <Button
+                        size="small"
+                        type="link"
+                        className="!h-auto !px-0 text-xs"
+                        onClick={() => {
+                          void migrateSelectedNotebookToMoodboard()
+                        }}
+                        data-testid="notes-notebook-migrate-collection"
+                      >
+                        {t('option:notesSearch.notebookMigrateToCollection', {
+                          defaultValue: 'Convert to smart collection'
+                        })}
+                      </Button>
+                    ) : null}
                     <Typography.Text
                       type="secondary"
-                      className="block text-[11px] text-text-muted"
+                      className="block text-caption text-text-muted"
                       data-testid="notes-notebook-helper-text"
                     >
                       {selectedNotebook
-                        ? t('option:notesSearch.notebookHelperSelected', {
-                            defaultValue: 'Saved filter applies {{count}} tag filters.',
-                            count: selectedNotebook.keywords.length
-                          })
-                        : t('option:notesSearch.notebookHelperDefault', {
+                        ? selectedNotebook.keywords.length === 0
+                          ? t('option:notesSearch.notebookHelperSelectedNoTags', {
+                              defaultValue: 'This saved filter has no tags, so it does not narrow the list.'
+                            })
+                          : t('option:notesSearch.notebookHelperSelectedAllTags', {
+                              // A saved filter always matches all of its tags (decision 19).
+                              defaultValue: 'Shows notes that have all of its tags: {{tags}}.',
+                              tags: selectedNotebook.keywords.join(', ')
+                            })
+                        : t('option:notesSearch.notebookHelperDefaultAllTags', {
                             defaultValue:
-                              'Save current tag filters as saved filters.'
+                              'Save the picked tags as a saved filter. A saved filter shows notes that have all of its tags.'
                           })}
                     </Typography.Text>
+                    {selectedNotebook?.droppedKeywords?.length ? (
+                      // An older filter trimmed to the search's 20 tags on load (W7-4).
+                      <Typography.Text
+                        type="secondary"
+                        className="block text-caption text-text-muted"
+                        data-testid="notes-notebook-trimmed-notice"
+                      >
+                        {t('option:notesSearch.notebookTrimmedNotice', {
+                          defaultValue:
+                            'This saved filter had {{total}} tags. Notes search takes at most {{max}}, so it uses the first {{max}}. Left out: {{tags}}.',
+                          total: selectedNotebook.keywords.length + selectedNotebook.droppedKeywords.length,
+                          max: NOTES_MAX_FILTER_TOKENS,
+                          tags: selectedNotebook.droppedKeywords.join(', ')
+                        })}
+                      </Typography.Text>
+                    ) : null}
                   </div>
                 )}
                 </CollapsibleSection>
@@ -718,89 +867,6 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
 
               {listMode === 'active' ? (
                 <>
-                  {/* ---- Always visible: Search + Sort row ---- */}
-                  <div className="flex items-center gap-2">
-                    <div className="min-w-0 flex-1">
-                      <Input
-                        allowClear
-                        placeholder={t('option:notesSearch.placeholder', {
-                          defaultValue: 'Search notes... (use quotes for exact match)'
-                        })}
-                        prefix={(<SearchIcon className="w-4 h-4 text-text-subtle" />)}
-                        value={queryInput}
-                        aria-label={t('option:notesSearch.searchInputAriaLabel', {
-                          defaultValue: 'Search notes'
-                        })}
-                        onChange={(e) => {
-                          setQueryInput(e.target.value)
-                        }}
-                        onPressEnter={() => {
-                          clearSearchQueryTimeout()
-                          setQuery(queryInput)
-                          setPage(1)
-                        }}
-                        onKeyDown={(event) => {
-                          if (event.key !== 'Escape' || event.altKey || event.ctrlKey || event.metaKey) return
-                          // First Escape clears the search; the next one moves to the results (AX-03).
-                          if (queryInput.length > 0) {
-                            event.preventDefault()
-                            event.stopPropagation()
-                            clearSearchQueryTimeout()
-                            setQueryInput('')
-                            setQuery('')
-                            setPage(1)
-                            return
-                          }
-                          // In the mobile dialog an empty-search Escape closes the list instead.
-                          if (offCanvas.isModal) return
-                          const aside = offCanvas.asideRef.current
-                          if (focusActiveNotesListRow(aside)) event.preventDefault()
-                        }}
-                        ref={searchInputRef}
-                        {...{ [NOTES_SEARCH_INPUT_ATTR]: '' }}
-                      />
-                    </div>
-                    <Select
-                      value={sortOption}
-                      onChange={(value) => {
-                        setSortOption(value as NotesSortOption)
-                        setPage(1)
-                      }}
-                      className="w-[160px] flex-shrink-0"
-                      size="small"
-                      data-testid="notes-sort-select"
-                      aria-label={t('option:notesSearch.sortAriaLabel', {
-                        defaultValue: 'Sort notes'
-                      })}
-                      options={[
-                        {
-                          value: 'modified_desc',
-                          label: t('option:notesSearch.sortModifiedDesc', {
-                            defaultValue: 'Date modified (newest first)'
-                          })
-                        },
-                        {
-                          value: 'created_desc',
-                          label: t('option:notesSearch.sortCreatedDesc', {
-                            defaultValue: 'Date created (newest first)'
-                          })
-                        },
-                        {
-                          value: 'title_asc',
-                          label: t('option:notesSearch.sortTitleAsc', {
-                            defaultValue: 'Title (A-Z)'
-                          })
-                        },
-                        {
-                          value: 'title_desc',
-                          label: t('option:notesSearch.sortTitleDesc', {
-                            defaultValue: 'Title (Z-A)'
-                          })
-                        }
-                      ]}
-                    />
-                  </div>
-
                   {/* ---- Collapsible: Filters ---- */}
                   <CollapsibleSection
                     title={t('option:notesSearch.filtersSectionTitle', {
@@ -811,27 +877,8 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                     storageKey="filters"
                     testId="notes-section-filters"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <Tooltip
-                        title={t('option:notesSearch.capturedFilterTooltip', {
-                          defaultValue: 'Show notes saved from browser capture.'
-                        })}
-                      >
-                        <Button
-                          size="small"
-                          type={capturedFilterActive ? 'primary' : 'default'}
-                          aria-pressed={capturedFilterActive}
-                          onClick={() => {
-                            handleKeywordFilterChange([CAPTURED_NOTE_KEYWORD])
-                            setPage(1)
-                          }}
-                          data-testid="notes-captured-filter"
-                        >
-                          {t('option:notesSearch.capturedFilterAction', {
-                            defaultValue: 'Captured'
-                          })}
-                        </Button>
-                      </Tooltip>
+                    {/* Inbox is the one way to list captured notes (NL-12). */}
+                    <div className="flex items-center justify-end gap-2">
                       <Popover
                         trigger="click"
                         content={searchTipsContent}
@@ -855,18 +902,22 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                         </Button>
                       </Popover>
                     </div>
-                    <NotesTagFilterSelect
-                      value={keywordTokens}
-                      options={keywordOptions}
-                      renderOptionLabel={(keyword) =>
-                        renderKeywordLabelWithFrequency(keyword, {
-                          includeCount: true,
-                          testIdPrefix: 'notes-keyword-filter-option-label'
-                        })
-                      }
-                      onSearch={handleKeywordFilterSearch}
-                      onChange={handleKeywordFilterChange}
-                    />
+                    <div>
+                      <NotesTagFilterSelect
+                        value={keywordTokens}
+                        options={keywordOptions}
+                        renderOptionLabel={(keyword) =>
+                          renderKeywordLabelWithFrequency(keyword, {
+                            includeCount: true,
+                            testIdPrefix: 'notes-keyword-filter-option-label'
+                          })
+                        }
+                        onSearch={handleKeywordFilterSearch}
+                        onChange={handleKeywordFilterChange}
+                        maxCount={keywordTokens.length + tagLimit.room}
+                      />
+                      <NotesTagLimitNotice limit={tagLimit} />
+                    </div>
                     {tagMatchApplies && onTagMatchChange ? (
                       <div
                         role="group"
@@ -922,7 +973,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                       {availableKeywords.length > 0 && (
                         <Typography.Text
                           type="secondary"
-                          className="text-[11px] text-text-muted"
+                          className="text-caption text-text-muted"
                         >
                           {t('option:notesSearch.keywordsBrowseCount', {
                             defaultValue: '{{count}} available',
@@ -941,7 +992,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                         })}
                         data-testid="notes-active-filter-summary"
                       >
-                        <div className="text-[11px] font-medium text-text">
+                        <div className="text-caption font-medium text-text">
                           {hasListError
                             ? t('option:notesSearch.headerRefreshFailed', {
                                 defaultValue: 'Refresh failed'
@@ -950,7 +1001,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                         </div>
                         {activeFilterSummary.detailsText ? (
                           <div
-                            className="mt-1 text-[11px] text-text-muted"
+                            className="mt-1 text-caption text-text-muted"
                             data-testid="notes-active-filter-summary-details"
                           >
                             {activeFilterSummary.detailsText}
@@ -960,7 +1011,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                     )}
                     <Typography.Text
                       type="secondary"
-                      className="block text-[11px] text-text-muted"
+                      className="block text-caption text-text-muted"
                       data-testid="notes-in-note-search-guidance"
                     >
                       {t('option:notesSearch.inNoteSearchGuidance', {
@@ -989,7 +1040,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                       className="rounded border border-border bg-surface2 p-2"
                       data-testid="notes-recent-section"
                     >
-                      <div className="text-[11px] uppercase tracking-[0.08em] text-text-muted">
+                      <div className="text-label uppercase text-text-muted">
                         {t('option:notesSearch.recentNotesHeading', {
                           defaultValue: 'Recent notes'
                         })}
@@ -999,7 +1050,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                           <button
                             key={recent.id}
                             type="button"
-                            className="block w-full truncate rounded px-2 py-1 text-left text-xs text-text hover:bg-surface3"
+                            className="block w-full truncate rounded px-2 py-1 text-left text-xs text-text hover:bg-elevated"
                             onClick={() => {
                               void handleSelectNote(recent.id)
                             }}
@@ -1013,47 +1064,53 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                   )}
                 </>
               ) : (
-                <Typography.Text
-                  type="secondary"
-                  className="text-[11px] text-text-muted block"
-                >
-                  {t('option:notesSearch.trashHelpText', {
-                    defaultValue: 'Restore notes from trash to edit them again.'
-                  })}
-                </Typography.Text>
+                <>
+                  <Typography.Text
+                    type="secondary"
+                    className="text-caption text-text-muted block"
+                  >
+                    {t('option:notesSearch.trashHelpText', {
+                      defaultValue: 'Restore notes from trash to edit them again.'
+                    })}
+                  </Typography.Text>
+                </>
               )}
             </div>
-            {controlsHaveMoreBelow && (
-              // Zero-height sticky anchor: the cue overlays the bottom of the
-              // controls instead of adding height to them (NO-01).
-              <div
-                className="pointer-events-none sticky bottom-0 -mx-4 h-0"
-                data-testid="notes-sidebar-controls-more"
-              >
-                <div className="absolute inset-x-0 bottom-0 flex justify-center bg-gradient-to-t from-surface via-surface/90 to-transparent pb-1 pt-6">
-                  {/* A pointer affordance: keyboard focus already scrolls the
-                      controls, and this cue unmounts once they are shown. */}
-                  <Button
-                    size="small"
-                    type="link"
-                    className="pointer-events-auto text-xs"
-                    onClick={showMoreControls}
-                    tabIndex={-1}
-                    aria-hidden="true"
-                  >
-                    {t('option:notesSearch.controlsMoreBelow', {
-                      defaultValue: 'More filters below'
-                    })}
-                  </Button>
-                </div>
-              </div>
-            )}
           </div>
+          {/* Below the controls, not over them, so it never covers one (NO-01, R2-ORG-02).
+              The strip stays while the controls overflow, so the list does not jump when the cue goes. */}
+          {controlsOverflow && (
+            <div className="flex h-6 shrink-0 justify-center border-b border-border" data-testid="notes-sidebar-controls-more-slot">
+              {controlsHaveMoreBelow && (
+                // A pointer affordance: keyboard focus already scrolls the
+                // controls, and this cue unmounts once they are shown.
+                <Button
+                  size="small"
+                  type="link"
+                  className="text-xs"
+                  onClick={showMoreControls}
+                  tabIndex={-1}
+                  aria-hidden="true"
+                  data-testid="notes-sidebar-controls-more"
+                >
+                  {t('option:notesSearch.controlsMoreBelow', {
+                    defaultValue: 'More filters below'
+                  })}
+                </Button>
+              )}
+            </div>
+          )}
+
+          {undoBanner}
 
           {/* Notes List Section */}
           <div className="min-h-[240px] flex-1 overflow-y-auto" data-testid="notes-sidebar-results">
             {listMode === 'active' && listViewMode === 'timeline' ? (
               <div className="h-full overflow-y-auto px-3 py-3" data-testid="notes-timeline-view">
+                {/* Heads the date groups' h3s in the outline (AX-14). */}
+                <h2 className="sr-only">
+                  {t('option:notesSearch.resultsLabel', { defaultValue: 'Results' })}
+                </h2>
                 {listErrorState || (isFetching && (
                   <div className="mb-3 inline-flex items-center gap-2 text-xs text-text-muted">
                     <Spin size="small" />
@@ -1077,7 +1134,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                   <div className="space-y-4">
                     {timelineSections.map((section) => (
                       <section key={section.key} data-testid={`notes-timeline-group-${section.key}`}>
-                        <h3 className="mb-2 text-[11px] uppercase tracking-[0.08em] text-text-muted">
+                        <h3 className="mb-2 text-label uppercase text-text-muted">
                           {section.label}
                         </h3>
                         <div className="space-y-2">
@@ -1108,14 +1165,14 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                                     {String(note.title || `Note ${noteId}`)}
                                   </span>
                                   {pinnedNoteIdSet.has(noteId) && (
-                                    <span className="text-[10px] uppercase tracking-[0.08em] text-primary">
+                                    <span className="text-caption uppercase tracking-[0.08em] text-primary">
                                       {t('option:notesSearch.timelinePinned', {
                                         defaultValue: 'Pinned'
                                       })}
                                     </span>
                                   )}
                                 </div>
-                                <div className="mt-1 text-[11px] text-text-muted">{updatedLabel}</div>
+                                <div className="mt-1 text-caption text-text-muted">{updatedLabel}</div>
                               </button>
                             )
                           })}
@@ -1124,6 +1181,19 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                     ))}
                   </div>
                 ) : null}
+                {total > pageSize && (
+                  <div className="mt-3 flex items-center justify-center border-t border-border pt-2" data-testid="notes-timeline-pagination">
+                    <Pagination
+                      size="small"
+                      current={page}
+                      pageSize={pageSize}
+                      total={total}
+                      showSizeChanger={false}
+                      showLessItems
+                      onChange={(nextPage) => setPage(nextPage)}
+                    />
+                  </div>
+                )}
               </div>
             ) : listMode === 'active' && listViewMode === 'moodboard' ? (
               <div className="h-full overflow-y-auto px-3 py-3" data-testid="notes-moodboard-view">
@@ -1132,21 +1202,26 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                   selectedMoodboardId={selectedMoodboardId}
                   selectedMoodboard={selectedMoodboard}
                   isMoodboardsFetching={isMoodboardsFetching}
+                  moodboardListError={moodboardListError}
+                  retryMoodboards={retryMoodboards}
                   openNoteId={selectedId}
                   openNoteInCollection={
                     selectedId != null &&
                     visibleNotes.some((note) => String(note.id) === String(selectedId))
                   }
+                  availableKeywords={availableKeywords}
                   setSelectedMoodboardId={setSelectedMoodboardId}
                   setPage={setPage}
                   createMoodboard={createMoodboard}
                   renameMoodboard={renameMoodboard}
                   deleteMoodboard={deleteMoodboard}
                   addNoteToMoodboard={addNoteToMoodboard}
+                  removeNoteFromMoodboard={removeNoteFromMoodboard}
+                  updateMoodboardRules={updateMoodboardRules}
                 />
                 {listErrorState ? (
                   listErrorState
-                ) : selectedMoodboard == null ? (
+                ) : selectedMoodboard == null && (isMoodboardsFetching || moodboardListError) ? null : selectedMoodboard == null ? (
                   <div
                     className="space-y-3 rounded-md border border-dashed border-border bg-surface2 px-3 py-4 text-sm text-text-muted"
                     data-testid="notes-moodboard-empty-selection"
@@ -1180,7 +1255,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                       </>
                     )}
                   </div>
-                ) : isFetching && (visibleNotes.length === 0 || isPlaceholderData) ? (
+                ) : isFetching && (isPlaceholderData || (visibleNotes.length === 0 && !listLoaded)) ? (
                   <div className="mb-3 inline-flex items-center gap-2 text-xs text-text-muted">
                     <Spin size="small" />
                     <span>
@@ -1207,7 +1282,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                   </div>
                 ) : (
                   <>
-                    <div className="columns-1 gap-3 sm:columns-2 xl:columns-3">
+                    <div className="space-y-3">
                       {visibleNotes.map((note) => {
                         const noteId = String(note.id)
                         const isSelected = selectedId != null && String(selectedId) === noteId
@@ -1215,57 +1290,79 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                         const membership = String(note.membership_source || 'manual')
                         const membershipLabel =
                           membership === 'both'
-                            ? t('option:notesSearch.moodboardMembershipBoth', { defaultValue: 'Pinned + Rule-matched' })
+                            ? t('option:notesSearch.moodboardMembershipBoth', { defaultValue: 'Added + matches automatically' })
                             : membership === 'smart'
-                              ? t('option:notesSearch.moodboardMembershipSmart', { defaultValue: 'Rule-matched' })
-                              : t('option:notesSearch.moodboardMembershipManual', { defaultValue: 'Pinned' })
+                              ? t('option:notesSearch.moodboardMembershipSmart', { defaultValue: 'Matches automatically' })
+                              : t('option:notesSearch.moodboardMembershipManual', { defaultValue: 'Added' })
                         return (
-                          <button
+                          <div
                             key={noteId}
-                            type="button"
-                            data-testid={`notes-moodboard-card-${noteId.replace(/[^a-z0-9_-]/gi, '_')}`}
-                            onClick={() => {
-                              void handleSelectNote(note.id)
-                            }}
                             className={`mb-3 w-full break-inside-avoid overflow-hidden rounded-lg border text-left transition-colors ${
                               isSelected
                                 ? 'border-primary bg-primary/10'
                                 : 'border-border bg-surface hover:bg-surface2'
                             }`}
                           >
-                            {note.cover_image_url ? (
-                              <img
-                                src={note.cover_image_url}
-                                alt={String(note.title || `Note ${noteId}`)}
-                                className="h-32 w-full object-cover"
-                              />
-                            ) : (
-                              <div className="flex h-24 w-full items-center justify-center bg-surface3 text-xl font-semibold text-text-muted">
-                                {String(note.title || '').trim().slice(0, 1).toUpperCase() || '#'}
+                            <button
+                              type="button"
+                              data-testid={`notes-moodboard-card-${noteId.replace(/[^a-z0-9_-]/gi, '_')}`}
+                              onClick={() => {
+                                void handleSelectNote(note.id)
+                              }}
+                              className="block w-full text-left"
+                            >
+                              {note.cover_image_url ? (
+                                <img
+                                  src={note.cover_image_url}
+                                  alt={String(note.title || `Note ${noteId}`)}
+                                  className="h-32 w-full object-cover"
+                                />
+                              ) : (
+                                <div className="flex h-20 w-full items-center justify-center bg-elevated text-xl font-semibold text-text-muted">
+                                  {String(note.title || '').trim().slice(0, 1).toUpperCase() || '#'}
+                                </div>
+                              )}
+                              <div className="space-y-2 p-3 pb-2">
+                                <div className="line-clamp-2 text-sm font-medium text-text">
+                                  {String(note.title || `Note ${noteId}`)}
+                                </div>
+                                {preview ? (
+                                  <div className="line-clamp-4 text-xs text-text-muted">{preview}</div>
+                                ) : null}
                               </div>
-                            )}
-                            <div className="space-y-2 p-3">
-                              <div className="line-clamp-2 text-sm font-medium text-text">
-                                {String(note.title || `Note ${noteId}`)}
-                              </div>
-                              {preview ? (
-                                <div className="line-clamp-4 text-xs text-text-muted">{preview}</div>
-                              ) : null}
+                            </button>
+                            <div className="flex flex-wrap items-center justify-between gap-1.5 px-3 pb-3">
                               <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="rounded-full bg-surface3 px-2 py-0.5 text-[10px] uppercase tracking-[0.08em] text-text-muted">
+                                <span className="rounded-full bg-elevated px-2 py-0.5 text-caption uppercase tracking-[0.04em] text-text-muted">
                                   {membershipLabel}
                                 </span>
                                 {(note.keywords || []).slice(0, 2).map((keyword) => (
                                   <span
                                     key={`${noteId}-${keyword}`}
-                                    className="rounded-full border border-border px-2 py-0.5 text-[10px] text-text-muted"
+                                    className="rounded-full border border-border px-2 py-0.5 text-caption text-text-muted"
                                   >
                                     {keyword}
                                   </span>
                                 ))}
                               </div>
+                              {removeNoteFromMoodboard && membership !== 'smart' ? (
+                                <button
+                                  type="button"
+                                  className="min-h-6 rounded px-1.5 py-0.5 text-caption text-danger hover:bg-danger/10"
+                                  data-testid={`notes-moodboard-remove-${noteId.replace(/[^a-z0-9_-]/gi, '_')}`}
+                                  aria-label={t('option:notesSearch.moodboardRemoveNoteAria', {
+                                    defaultValue: 'Remove {{title}} from collection',
+                                    title: String(note.title || `Note ${noteId}`)
+                                  })}
+                                  onClick={() => {
+                                    void removeNoteFromMoodboard(note.id)
+                                  }}
+                                >
+                                  {t('option:notesSearch.moodboardRemoveAction', { defaultValue: 'Remove' })}
+                                </button>
+                              ) : null}
                             </div>
-                          </button>
+                          </div>
                         )
                       })}
                     </div>
@@ -1345,12 +1442,13 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
             ) : (
               <NotesListPanel
                 listMode={listMode}
-                searchQuery={query}
+                searchQuery={listMode === 'trash' ? trashQuery : query}
                 conversationLabelById={conversationLabelById}
                 bulkSelectedIds={bulkSelectedIds}
                 isOnline={isOnline}
                 isFetching={isFetching}
                 isPlaceholderData={isPlaceholderData}
+                listLoaded={listLoaded}
                 hasError={hasListError}
                 errorMessage={listErrorMessage}
                 isStaleResults={isStaleResults}
@@ -1361,7 +1459,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                 total={total}
                 page={page}
                 pageSize={pageSize}
-                hasActiveFilters={hasActiveFilters}
+                hasActiveFilters={listMode === 'trash' ? trashQuery.length > 0 : hasActiveFilters}
                 selectedId={selectedId}
                 pinnedNoteIds={pinnedNoteIds}
                 onSelectNote={(id) => {
@@ -1371,9 +1469,11 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                   void (handleOpenNoteFromKeyboard ?? handleSelectNote)(id)
                 }}
                 onToggleBulkSelection={handleToggleBulkSelection}
+                onToggleSelectAllOnPage={bulkSelection?.onSelectAllOnPage}
                 onTogglePinned={(id) => {
                   void toggleNotePinned(id)
                 }}
+                onOpenLinkedChat={openLinkedChat}
                 onChangePage={(nextPage, nextPageSize) => {
                   const normalizedPageSize = Number(nextPageSize || pageSize)
                   const sizeChanged = normalizedPageSize !== pageSize
@@ -1381,7 +1481,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                   setPage(sizeChanged ? 1 : nextPage)
                 }}
                 onRetry={retryList}
-                onClearFilters={handleClearFilters}
+                onClearFilters={listMode === 'trash' && setTrashQuery ? () => setTrashQuery('') : handleClearFilters}
                 onCreateNote={() => {
                   void handleNewNote()
                 }}
@@ -1394,9 +1494,13 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                 }}
                 onOpenSettings={onOpenSettings}
                 onOpenHealth={onOpenHealth}
+                restoreDisabled={bulkRun?.progress != null}
                 onRestoreNote={(id, version) => {
                   void restoreNote(id, version)
                 }}
+                onPurgeNote={purgeNote ? (id, version) => {
+                  void purgeNote(id, version)
+                } : undefined}
                 onExportAllMd={() => {
                   void exportAll()
                 }}
@@ -1421,7 +1525,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
               className="flex-shrink-0 border-t border-border px-4 py-1.5"
               data-testid="notes-sidebar-offline-status"
             >
-              <Typography.Text className="text-[11px] text-text-muted">
+              <Typography.Text className="text-caption text-text-muted">
                 {t('option:notesSearch.sidebarOfflineDrafts', {
                   defaultValue: '{{count}} draft(s) pending sync',
                   count: queuedOfflineDraftCount
@@ -1431,74 +1535,22 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
           )}
 
           {/* Sticky bulk actions bar at bottom */}
-          {listMode === 'active' && bulkSelectedIds.length > 0 && (
-            <div
-              className="flex-shrink-0 border-t border-border bg-surface2 px-4 py-2"
-              role="status"
-              aria-live="polite"
-              data-testid="notes-bulk-actions-bar"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <Typography.Text
-                  className="text-xs font-medium text-text"
-                  data-testid="notes-bulk-selected-count"
-                >
-                  {t('option:notesSearch.bulkSelectedCount', {
-                    defaultValue: '{{count}} selected',
-                    count: bulkSelectedIds.length
-                  })}
-                </Typography.Text>
-                <Button
-                  size="small"
-                  type="link"
-                  className="!px-0 text-xs"
-                  onClick={clearBulkSelection}
-                  data-testid="notes-bulk-clear-selection"
-                >
-                  {t('option:notesSearch.bulkClearSelection', {
-                    defaultValue: 'Clear selection'
-                  })}
-                </Button>
-              </div>
-              <div className="mt-2 grid grid-cols-3 gap-2">
-                <Button
-                  size="small"
-                  className={isMobileViewport ? 'min-h-[44px]' : undefined}
-                  onClick={exportSelectedBulk}
-                  data-testid="notes-bulk-export"
-                >
-                  {t('option:notesSearch.bulkExport', {
-                    defaultValue: 'Export selected'
-                  })}
-                </Button>
-                <Button
-                  size="small"
-                  className={isMobileViewport ? 'min-h-[44px]' : undefined}
-                  onClick={() => {
-                    void addTagsToSelectedBulk()
-                  }}
-                  data-testid="notes-bulk-assign-keywords"
-                >
-                  {t('option:notesSearch.bulkAddTags', {
-                    defaultValue: 'Add tags'
-                  })}
-                </Button>
-                <Button
-                  size="small"
-                  className={isMobileViewport ? 'min-h-[44px]' : undefined}
-                  danger
-                  onClick={() => {
-                    void deleteSelectedBulk()
-                  }}
-                  data-testid="notes-bulk-delete"
-                >
-                  {t('option:notesSearch.bulkDelete', {
-                    defaultValue: 'Delete selected'
-                  })}
-                </Button>
-              </div>
-            </div>
-          )}
+          <NotesBulkActionsBar
+            listMode={listMode}
+            selectedCount={bulkSelectedIds.length}
+            isMobileViewport={isMobileViewport}
+            run={bulkRun}
+            selection={bulkSelection}
+            onClearSelection={clearBulkSelection}
+            onExport={exportSelectedBulk}
+            onAddTags={() => {
+              void addTagsToSelectedBulk()
+            }}
+            onDelete={() => {
+              void deleteSelectedBulk()
+            }}
+            onRestore={restoreSelectedBulk ? () => { void restoreSelectedBulk() } : undefined}
+          />
         </div>
       </aside>
   )

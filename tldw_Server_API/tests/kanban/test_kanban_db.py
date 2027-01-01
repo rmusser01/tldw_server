@@ -14,6 +14,7 @@ Tests cover:
 """
 from typing import Dict, Any
 from datetime import datetime, timezone, timedelta
+from types import SimpleNamespace
 import sqlite3
 
 import pytest
@@ -89,7 +90,7 @@ class TestDbPathValidation:
             captured["embedding_config"] = dict(embedding_config)
             return None
 
-        monkeypatch.setattr(kanban_db_module.settings, "get", _fake_settings_get)
+        monkeypatch.setattr(kanban_db_module, "settings", SimpleNamespace(get=_fake_settings_get))
         db = KanbanDB(db_path=str(db_path), user_id="1", vector_search_factory=_fake_create_vector_search)
         try:
             db.get_vector_search()

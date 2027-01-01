@@ -84,7 +84,7 @@ describe("useAudioPresets", () => {
       expect(result.current.loading).toBe(false)
     })
 
-    expect(listAudioPresetsMock).toHaveBeenCalledWith({ kind: "tts" })
+    expect(listAudioPresetsMock).toHaveBeenCalledWith({ kind: "tts", signal: expect.any(AbortSignal) })
     expect(result.current.presets).toEqual([preset])
     expect(result.current.total).toBe(1)
   })
@@ -127,11 +127,11 @@ describe("useAudioPresets", () => {
       kind: "stt",
       name: "Whisper English",
       config: { model: "whisper-small", language: "en" }
-    })
+    }, { signal: expect.any(AbortSignal) })
     expect(updateAudioPresetMock).toHaveBeenCalledWith("preset-1", {
       name: "Updated"
-    })
-    expect(deleteAudioPresetMock).toHaveBeenCalledWith("preset-1")
+    }, { signal: expect.any(AbortSignal) })
+    expect(deleteAudioPresetMock).toHaveBeenCalledWith("preset-1", { signal: expect.any(AbortSignal) })
   })
 
   it("validates presets without invalidating the list", async () => {
@@ -149,7 +149,21 @@ describe("useAudioPresets", () => {
       expect(validation.warnings).toEqual([])
     })
 
-    expect(validateAudioPresetMock).toHaveBeenCalledWith("preset-1")
+    expect(validateAudioPresetMock).toHaveBeenCalledWith("preset-1", { signal: expect.any(AbortSignal) })
     expect(listAudioPresetsMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("masks old presets and rejects pending validation when the account changes", async () => {
+    const { result } = renderHook(() => useAudioPresets({ kind: "tts" }), { wrapper: buildWrapper() })
+    await waitFor(() => expect(result.current.presets).toEqual([preset]))
+    let finish!: (response: unknown) => void
+    validateAudioPresetMock.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+    const pending = result.current.validatePreset(preset.id).catch((error) => error)
+    await waitFor(() => expect(validateAudioPresetMock).toHaveBeenCalled())
+    listAudioPresetsMock.mockResolvedValue({ items: [], total: 0, limit: 100, offset: 0 })
+    act(() => window.dispatchEvent(new Event("tldw:auth-principal-changed")))
+    expect(result.current.presets).toEqual([])
+    await act(async () => finish({ preset, valid: true, warnings: [] }))
+    expect(await pending).toBeInstanceOf(Error)
   })
 })

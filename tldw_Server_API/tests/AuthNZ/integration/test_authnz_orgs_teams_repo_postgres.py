@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 
+from tldw_Server_API.app.core.AuthNZ.exceptions import TransactionError
 from tldw_Server_API.app.core.AuthNZ.membership_writer import (
     ActorMembershipWriteContext,
     MembershipAuthority,
@@ -252,3 +253,32 @@ async def test_authnz_orgs_teams_repo_list_organizations_for_user_variants_postg
     )
     assert empty_orgs == []
     assert empty_total == 0
+
+
+@pytest.mark.asyncio
+async def test_personal_bootstrap_serializes_and_rolls_back_owner_publication_postgres(test_db_pool, monkeypatch):
+    import asyncio
+
+    pool = test_db_pool
+    owner = await ensure_test_user(pool, "personal_pg", "personal_pg@example.com", is_verified=True)
+    repo = AuthnzOrgsTeamsRepo(pool)
+    original = repo.provision_org_membership_on_connection
+
+    async def fail_after_memberships(**kwargs):
+        await original(**kwargs)
+        raise RuntimeError("controlled failure after owner provisioning")
+
+    kwargs = {"name": "Personal PG", "owner_user_id": owner, "context": _BOOTSTRAP_MEMBERSHIP_CONTEXT}
+    with monkeypatch.context() as fault:
+        fault.setattr(repo, "provision_org_membership_on_connection", fail_after_memberships)
+        with pytest.raises((RuntimeError, TransactionError), match="controlled failure|transaction"):
+            await repo.create_organization_with_owner_membership(**kwargs, slug="personal-pg")
+        with pytest.raises((RuntimeError, TransactionError), match="controlled failure|transaction"):
+            await repo.create_personal_organization_if_needed(**kwargs)
+    assert await pool.fetchval("SELECT COUNT(*) FROM organizations WHERE name=$1 OR slug=$2", "Personal PG", "personal-pg") == 0
+    assert await pool.fetchval("SELECT COUNT(*) FROM org_members WHERE user_id=$1", owner) == 0
+    await asyncio.gather(*(AuthnzOrgsTeamsRepo(pool).create_personal_organization_if_needed(**kwargs) for _ in range(2)))
+    owned = await pool.fetchall("SELECT id FROM organizations WHERE owner_user_id=$1", owner)
+    assert len(owned) == 1
+    detail = await repo.get_organization_detail(owned[0]["id"])
+    assert (detail["member_count"], detail["team_count"]) == (1, 1)

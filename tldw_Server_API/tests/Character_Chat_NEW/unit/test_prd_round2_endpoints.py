@@ -7,8 +7,12 @@ Unit + integration tests for PRD Round 2 endpoints:
 """
 
 import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from uuid import uuid4
+
 import pytest
+from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.endpoints.character_chat_sessions import (
     _collect_character_greeting_texts,
@@ -571,8 +575,83 @@ class TestLorebookDiagnosticExport:
 # Integration tests for preset editor CRUD
 # ========================================================================
 
+@pytest.fixture(params=["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
+def preset_store(request, character_db, test_client, monkeypatch):
+    """Run preset conflict checks through the mounted route on both supported stores."""
+    if request.param == "sqlite":
+        yield character_db
+        return
+
+    from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+
+    db = CharactersRAGDB(
+        ":memory:", client_id="1", owner_user_id="1", backend=request.getfixturevalue("pg_restricted_backend")
+    )
+    monkeypatch.setitem(test_client.app.dependency_overrides, get_chacha_db_for_user, lambda: db)
+    try:
+        yield db
+    finally:
+        db.close_all_connections()
+
+
 class TestPresetEditorEndpoints:
     """Integration tests for preset CRUD endpoints."""
+
+    @pytest.mark.integration
+    def test_duplicate_create_preserves_active_and_deleted_preset(self, test_client, auth_headers, preset_store):
+        url = "/api/v1/chats/presets"
+        original = {
+            "preset_id": "retained",
+            "name": "Original",
+            "section_order": ["identity"],
+            "section_templates": {"identity": "first"},
+        }
+        replacement = {**original, "name": "Replacement", "section_order": [], "section_templates": {}}
+        assert test_client.post(url, json=original, headers=auth_headers).status_code == 201
+        stored = preset_store.get_prompt_preset("retained")
+        assert stored["version"] == 1
+        assert test_client.post(url, json=replacement, headers=auth_headers).status_code == 409
+        assert preset_store.get_prompt_preset("retained") == stored
+
+        assert test_client.delete(f"{url}/retained", headers=auth_headers).status_code == 204
+
+        def stored_row():
+            row = preset_store.execute_query("SELECT * FROM prompt_presets WHERE preset_id = ?", ("retained",))
+            return dict(row.fetchone())
+
+        tombstone = stored_row()
+        assert tombstone["deleted"] and tombstone["version"] == stored["version"] + 1
+        assert test_client.post(url, json=replacement, headers=auth_headers).status_code == 409
+        assert stored_row() == tombstone
+        assert test_client.put(f"{url}/retained", json={"name": "Edited"}, headers=auth_headers).status_code == 404
+
+    @pytest.mark.integration
+    def test_concurrent_creates_keep_the_winning_payload(self, test_client, auth_headers, preset_store):
+        url = "/api/v1/chats/presets"
+        barrier = Barrier(2)
+
+        def post(name):
+            # Separate ASGI portals allow both synchronous DB writes to contend.
+            client = TestClient(test_client.app)
+            try:
+                barrier.wait(timeout=10)
+                payload = {
+                    "preset_id": "contended", "name": name,
+                    "section_order": ["identity"], "section_templates": {"identity": name},
+                }
+                return client.post(url, json=payload, headers=auth_headers)
+            finally:
+                client.close()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(executor.map(post, ["First", "Second"]))
+        assert sorted(response.status_code for response in results) == [201, 409]
+        winner = next(response.json() for response in results if response.status_code == 201)
+        stored = preset_store.get_prompt_preset("contended")
+        assert (stored["name"], stored["section_templates"], stored["version"]) == (
+            winner["name"], winner["section_templates"], 1
+        )
 
     @pytest.mark.integration
     def test_list_presets_returns_builtins(self, test_client, auth_headers):
@@ -595,7 +674,7 @@ class TestPresetEditorEndpoints:
         assert "{{user}}" in tokens
 
     @pytest.mark.integration
-    def test_crud_lifecycle(self, test_client, auth_headers):
+    def test_crud_lifecycle(self, test_client, auth_headers, character_db):
         """Create → list → update → delete preset lifecycle."""
         # Create
         create_resp = test_client.post(
@@ -629,6 +708,9 @@ class TestPresetEditorEndpoints:
         )
         assert update_resp.status_code == 200
         assert update_resp.json()["name"] == "Updated Preset Name"
+        assert update_resp.json()["section_order"] == data["section_order"]
+        assert update_resp.json()["section_templates"] == data["section_templates"]
+        assert character_db.get_prompt_preset("my_custom")["version"] == 2
 
         # Delete
         del_resp = test_client.delete("/api/v1/chats/presets/my_custom", headers=auth_headers)

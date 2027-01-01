@@ -86,6 +86,12 @@ vi.mock("@/components/Common/confirm-danger", () => ({
 }))
 
 vi.mock("../../hooks", () => ({
+  useCreateDeckMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useDeleteDeckMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useFlashcardStateMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useRestoreFlashcardMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useTrashedFlashcardsQuery: () => ({ data: { items: [], total: 0, count: 0 }, isLoading: false, isFetching: false }),
+
   DOCUMENT_VIEW_SUPPORTED_SORTS: ["due", "created"],
   getFlashcardDocumentQueryKey: vi.fn(() => ["flashcards:document", 1]),
   useDecksQuery: vi.fn(),

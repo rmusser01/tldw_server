@@ -49,6 +49,7 @@ vi.mock("zustand/traditional", () => ({
 }))
 
 import {
+  bulkCreateSources,
   createWatchlist,
   deleteWatchlist,
   fetchScrapedItems,
@@ -59,6 +60,7 @@ import {
   fetchWatchlists,
   fetchWatchlistSources,
   getWatchlist,
+  importOpml,
   restoreWatchlist,
   updateWatchlist
 } from "../watchlists"
@@ -83,6 +85,17 @@ const container: WatchlistContainer = {
 }
 
 describe("first-class watchlists client contract", () => {
+  it("allows enough time to check a batch of feed URLs for both JSON and OPML imports", async () => {
+    const sources = Array.from({ length: 40 }, (_, i) => ({
+      name: String(i), url: `https://example.org/${i}`, source_type: "rss" as const
+    }))
+    await bulkCreateSources(sources)
+    const file = new File(["<opml/>"], "feeds.opml", { type: "application/xml" })
+    await importOpml(file, { feedCount: sources.length })
+    expect(mocks.bgRequest.mock.lastCall?.[0].timeoutMs).toBeGreaterThan(40_000)
+    expect(mocks.bgUpload.mock.lastCall?.[0].timeoutMs).toBeGreaterThan(40_000)
+  })
+
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.bgRequest.mockResolvedValue(container)
@@ -177,25 +190,39 @@ describe("first-class watchlists client contract", () => {
     )
   })
 
-  it("stores and updates selected Watchlist container state", () => {
+  it("carries React Query cancellation to the Watchlists transport", async () => {
+    const controller = new AbortController()
+    await fetchWatchlists({ page: 1, size: 100 }, controller.signal)
+
+    expect(mocks.bgRequest).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      abortSignal: controller.signal
+    }))
+  })
+
+  it("resets scoped pagination and the run monitor filter when the Watchlist changes", () => {
     const store = useWatchlistsStore.getState()
-    expect(store.watchlists).toEqual([])
-    expect(store.selectedWatchlistId).toBeNull()
-
-    store.setWatchlists([container])
     store.setSelectedWatchlistId(42)
-    expect(useWatchlistsStore.getState().watchlists).toEqual([container])
-    expect(useWatchlistsStore.getState().selectedWatchlistId).toBe(42)
-
-    store.updateWatchlistInList(42, { status: "paused", priority: "critical" })
-    expect(useWatchlistsStore.getState().watchlists[0]).toMatchObject({
-      id: 42,
-      status: "paused",
-      priority: "critical"
+    store.setRunsJobFilter(12)
+    store.setSourcesPage(3)
+    store.setJobsPage(3)
+    store.setRunsPage(3)
+    store.setOutputsPage(3)
+    store.setSelectedWatchlistId(21)
+    expect(useWatchlistsStore.getState()).toMatchObject({
+      selectedWatchlistId: 21,
+      sourcesPage: 1,
+      jobsPage: 1,
+      runsPage: 1,
+      outputsPage: 1,
+      runsJobFilter: null
     })
+  })
 
-    store.removeWatchlist(42)
-    expect(useWatchlistsStore.getState().watchlists).toEqual([])
-    expect(useWatchlistsStore.getState().selectedWatchlistId).toBeNull()
+  it("preserves a deep-linked run filter when the initial Watchlist loads", () => {
+    const store = useWatchlistsStore.getState()
+    store.setRunsJobFilter(44)
+    store.setSelectedWatchlistId(42)
+    expect(useWatchlistsStore.getState().runsJobFilter).toBe(44)
   })
 })

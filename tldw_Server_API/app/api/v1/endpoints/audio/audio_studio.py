@@ -10,18 +10,22 @@ import hashlib
 import json
 import mimetypes
 import re
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Generator
+from contextlib import ExitStack
 from datetime import datetime, timedelta
 from pathlib import Path as FileSystemPath
-from typing import Annotated, Any
+from typing import Annotated, Any, TypeVar
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
 from starlette import status
+from starlette.concurrency import run_in_threadpool
+from starlette.types import Receive, Scope, Send
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
+from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import get_job_manager
 from tldw_Server_API.app.api.v1.schemas.audio_studio_schemas import (
     AudioStudioArtifactListResponse,
     AudioStudioArtifactResponse,
@@ -55,13 +59,35 @@ from tldw_Server_API.app.api.v1.schemas.audio_studio_schemas import (
     AudioStudioTrackResponse,
     AudioStudioTrackUpsert,
     AudioStudioWorkflow,
+    ChangeSectionReady,
+    PublishSectionMix,
+    ReadyExportCreate,
+    ReadyExportReview,
+    ReadyExportReviewRequest,
+    SavedSectionEdit,
+    SaveSectionEdit,
+    SectionAudioReceiptOperation,
+    SectionAudioStage,
+    SectionEditorRead,
+    SectionReady,
+    StageAudioRequest,
+    WavInfo,
+)
+from tldw_Server_API.app.core.Audio_Studio import artifact_storage
+from tldw_Server_API.app.core.Audio_Studio.artifact_read_guard import audio_studio_artifact_read_lock
+from tldw_Server_API.app.core.Audio_Studio.artifact_storage import (
+    AudioStudioArtifactPathError,
+    resolve_audio_studio_artifact_allocation,
+    resolve_owned_audio_studio_artifact_path,
 )
 from tldw_Server_API.app.core.Audio_Studio.export import create_audio_studio_export_manifest
 from tldw_Server_API.app.core.Audio_Studio.jobs import (
     AUDIO_STUDIO_DOMAIN,
     JOB_TYPE_EXPORT,
     JOB_TYPE_GENERATE,
+    JOB_TYPE_READY_EXPORT,
     JOB_TYPE_RENDER,
+    AudioStudioJobAccepted,
     enqueue_audio_studio_export_job,
     enqueue_audio_studio_generation_job,
     enqueue_audio_studio_render_job,
@@ -77,29 +103,62 @@ from tldw_Server_API.app.core.Audio_Studio.migration import (
     preview_audio_studio_audiobook_migration,
 )
 from tldw_Server_API.app.core.Audio_Studio.providers.registry import build_audio_studio_provider_registry
+from tldw_Server_API.app.core.Audio_Studio.ready_export import (
+    build_ready_export_review,
+    change_section_ready,
+    enqueue_ready_export,
+    get_ready_export_job,
+)
 from tldw_Server_API.app.core.Audio_Studio.render import build_render_plan
+from tldw_Server_API.app.core.Audio_Studio.section_audio_storage import (
+    SECTION_AUDIO_ARTIFACT_TYPES,
+    SECTION_AUDIO_WAV_MIMES,
+    SectionAudioScope,
+    finish_audio_studio_stream_io,
+    reserve_section_stage,
+    section_editor_enabled,
+    write_section_stage,
+)
+from tldw_Server_API.app.core.Audio_Studio.section_edit_service import (
+    publish_section_mix,
+    read_section_editor,
+    save_section_edit,
+)
+from tldw_Server_API.app.core.Audio_Studio.section_wav import (
+    SectionAudioTooLarge,
+    UnsupportedSectionWav,
+    inspect_section_wav,
+)
 from tldw_Server_API.app.core.AuthNZ.db_config import AuthDatabaseConfig
+from tldw_Server_API.app.core.AuthNZ.exceptions import QuotaExceededError
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import (
     AudioStudioArtifactRow,
     AudioStudioClipRow,
     AudioStudioGenerationJobRow,
     AudioStudioProjectRow,
+    AudioStudioSectionAudioPurged,
     AudioStudioSectionRow,
+    AudioStudioSectionStageRow,
     AudioStudioTrackRow,
     CollectionsDatabase,
 )
-from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.exceptions import (
-    InvalidStoragePathError,
-    InvalidStorageUserIdError,
-    StorageUnavailableError,
-)
+from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import NativeQuotaConflictError
+from tldw_Server_API.app.core.exceptions import StoragePathValidationError
 from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.app.core.Utils.jobs_operation_contracts import (
+    IdempotentOperationConflict,
+    IdempotentOperationConflictReason,
+    IdempotentOperationPayloadRejectedError,
+    IdempotentOperationUnavailableError,
+)
+from tldw_Server_API.app.services.storage_quota_service import StorageQuotaService, get_storage_service
 
 router = APIRouter(prefix="/audio-studio", tags=["audio-studio"])
 _AUDIO_STUDIO_ID_PATTERN = r"^[A-Za-z0-9_-]+$"
 AudioStudioIdPath = Annotated[str, Path(min_length=1, max_length=120, pattern=_AUDIO_STUDIO_ID_PATTERN)]
+_PROJECT_JOB_TYPES = {JOB_TYPE_GENERATE, JOB_TYPE_RENDER, JOB_TYPE_EXPORT, JOB_TYPE_READY_EXPORT}
 _PLAYABLE_AUDIO_MIME_TYPES = {
     "audio/aac",
     "audio/flac",
@@ -381,20 +440,43 @@ def _provider_options(payload: dict[str, Any]) -> dict[str, Any]:
     return options if isinstance(options, dict) else {}
 
 
+async def _scope_audio_studio_jobs(current_user: User = Depends(get_request_user)) -> AsyncIterator[None]:
+    """Bind project-facing Jobs operations to the authenticated owner."""
+    with JobManager.scoped_rls_context(
+        is_admin=False, domain_allowlist=AUDIO_STUDIO_DOMAIN, owner_user_id=str(current_user.id),
+    ):
+        yield
+
+
+_OWNED_JOB_DEPENDENCIES = [Depends(_scope_audio_studio_jobs)]
+_JobProvider = Callable[[], JobManager]
+_QuotaProvider = Callable[[], Awaitable[StorageQuotaService]]
+_JobResult = TypeVar("_JobResult")
+
+
+async def _run_ready_job(
+    jobs: _JobProvider, operation: Callable[[JobManager], _JobResult]
+) -> _JobResult:
+    """Resolve Jobs in the worker thread that executes the ready-export operation."""
+    result: _JobResult = await run_in_threadpool(lambda: operation(jobs()))
+    return result
+
+
 def _load_audio_studio_job_or_404(
+    jobs: _JobProvider,
     *,
     job_id: str,
     project: AudioStudioProjectRow,
     current_user: User,
     job_type: str | None = None,
 ) -> dict[str, Any]:
-    job = JobManager().get_job_by_uuid(job_id)
+    job = jobs().get_job_by_uuid(job_id)
     if not job:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="audio_studio_job_not_found")
     payload = _job_payload(job)
     if (
         job.get("domain") != AUDIO_STUDIO_DOMAIN
-        or job.get("job_type") not in {JOB_TYPE_GENERATE, JOB_TYPE_RENDER, JOB_TYPE_EXPORT}
+        or job.get("job_type") not in _PROJECT_JOB_TYPES
         or (job_type is not None and job.get("job_type") != job_type)
         or str(job.get("owner_user_id") or "") != str(current_user.id)
         or str(payload.get("project_id") or "") != project.project_id
@@ -427,11 +509,63 @@ def _parse_json_object(raw: str | None) -> dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
-def _load_project_or_404(collections_db: CollectionsDatabase, project_id: str) -> AudioStudioProjectRow:
+def _load_project_or_404(
+    collections_db: CollectionsDatabase, project_id: str, *, include_archived: bool = False,
+) -> AudioStudioProjectRow:
     try:
-        return collections_db.get_audio_studio_project_by_project_id(project_id)
+        return collections_db.get_audio_studio_project_by_project_id(project_id, include_archived=include_archived)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="audio_studio_project_not_found") from exc
+
+
+def _load_section_scope(db: CollectionsDatabase, project_id: str, section_id: str) -> SectionAudioScope:
+    project = db.get_audio_studio_project_by_project_id(project_id, include_archived=True)
+    return SectionAudioScope(db, project.id, section_id)
+
+
+def _require_section_editor() -> None:
+    if not section_editor_enabled():
+        raise HTTPException(status_code=404, detail="section_audio_editor_disabled")
+
+
+def _section_audio_http_error(exc: Exception) -> HTTPException:
+    detail = str(exc.args[0]) if exc.args else "section_audio_request_failed"
+    if isinstance(exc, QuotaExceededError):
+        return HTTPException(status_code=507, detail=str(exc))
+    if isinstance(exc, TimeoutError):
+        return HTTPException(status_code=408, detail="section_audio_upload_timeout")
+    if isinstance(exc, KeyError):
+        return HTTPException(status_code=404, detail=detail)
+    if isinstance(exc, SectionAudioTooLarge) or detail in {"section_audio_source_byte_limit", "section_audio_decoded_byte_limit"}:
+        return HTTPException(status_code=413, detail=detail)
+    if isinstance(exc, UnsupportedSectionWav):
+        return HTTPException(status_code=415, detail="section_audio_unsupported_wav")
+    if isinstance(exc, AudioStudioSectionAudioPurged) or detail == "section_audio_stage_expired":
+        return HTTPException(status_code=410, detail=detail)
+    if isinstance(exc, NativeQuotaConflictError) or detail in {
+        "audio_studio_idempotency_conflict", "section_audio_stage_busy", "section_audio_stage_changed",
+        "section_audio_stage_unreserved", "section_audio_stale_version", "section_audio_stale_edit",
+        "section_audio_artifact_changed", "section_audio_stage_not_uploaded",
+    }:
+        return HTTPException(status_code=409, detail=detail)
+    if detail == "section_audio_staging_budget":
+        return HTTPException(status_code=507, detail=detail)
+    if isinstance(exc, (OSError, StoragePathValidationError)):
+        return HTTPException(status_code=503, detail="section_audio_storage_unavailable")
+    return HTTPException(status_code=422, detail=detail if detail.startswith("section_audio_") else "section_audio_invalid_data")
+
+
+_SECTION_AUDIO_ERRORS = (KeyError, ValueError, QuotaExceededError, NativeQuotaConflictError, OSError, StoragePathValidationError)
+_SECTION_EDITOR_PATH = "/projects/{project_id}/sections/{section_id}/editor"
+
+
+def _section_stage_response(stage: AudioStudioSectionStageRow) -> SectionAudioStage:
+    return SectionAudioStage(
+        stage_id=stage.stage_id,
+        expires_at=stage.expires_at,
+        status=stage.state,
+        wav_info=WavInfo.model_validate_json(stage.wav_info_json) if stage.wav_info_json else None,
+    )
 
 
 def _load_audio_studio_artifact_or_404(
@@ -446,7 +580,13 @@ def _load_audio_studio_artifact_or_404(
     )
     if not rows:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="audio_studio_artifact_not_found")
-    return rows[0]
+    artifact = rows[0]
+    if project.archived_at is not None and artifact.artifact_type not in SECTION_AUDIO_ARTIFACT_TYPES:
+        if artifact.artifact_type != "generated_audio" or not collections_db.is_audio_studio_section_source_pinned(
+            project.id, artifact_id,
+        ):
+            raise HTTPException(status_code=404, detail="audio_studio_project_not_found")
+    return artifact
 
 
 _DANGEROUS_DOWNLOAD_SUFFIXES = {
@@ -489,61 +629,8 @@ _DANGEROUS_DOWNLOAD_MIME_TYPES = {
 }
 
 
-def _audio_studio_artifact_roots(user_id: int | str) -> list[FileSystemPath]:
-    return [
-        DatabasePaths.get_user_base_directory(user_id) / "outputs",
-        DatabasePaths.get_user_temp_outputs_dir(user_id),
-    ]
-
-
-def _resolve_contained_artifact_file(
-    candidate: FileSystemPath,
-    roots: list[FileSystemPath],
-) -> FileSystemPath:
-    try:
-        resolved_file = candidate.resolve(strict=True)
-    except FileNotFoundError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="audio_studio_artifact_file_not_found",
-        ) from exc
-    except OSError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="invalid_audio_studio_artifact_path",
-        ) from exc
-    if not resolved_file.is_file():
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="invalid_audio_studio_artifact_path",
-        )
-
-    for root in roots:
-        try:
-            resolved_root = root.resolve(strict=True)
-        except OSError:
-            continue
-        try:
-            resolved_file.relative_to(resolved_root)
-        except ValueError:
-            continue
-        return resolved_file
-    raise HTTPException(
-        status_code=status.HTTP_400_BAD_REQUEST,
-        detail="invalid_audio_studio_artifact_path",
-    )
-
-
 def _is_sha256_hex(value: str | None) -> bool:
     return bool(value and len(value) == 64 and all(char in _HASH_HEX_CHARS for char in value))
-
-
-def _sha256_file(path: FileSystemPath) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as file_obj:
-        for chunk in iter(lambda: file_obj.read(64 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _file_hash_cache_identity(path: FileSystemPath) -> _MediaTicketHashCacheIdentity:
@@ -584,7 +671,7 @@ def _validate_artifact_content_hash(
     if cache_key is not None and _MEDIA_TICKET_HASH_VERIFICATION_CACHE.get(cache_key) == identity:
         return
 
-    if _sha256_file(media_path) != expected_hash:
+    if artifact_storage._hash_file(media_path) != expected_hash:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="audio_studio_artifact_hash_mismatch",
@@ -595,61 +682,65 @@ def _validate_artifact_content_hash(
 
 
 def _resolve_audio_studio_artifact_path(
+    *, collections_db: CollectionsDatabase, user_id: int | str, artifact: AudioStudioArtifactRow,
+) -> FileSystemPath:
+    try:
+        return resolve_owned_audio_studio_artifact_path(
+            collections_db=collections_db, user_id=user_id, artifact=artifact,
+        )
+    except AudioStudioArtifactPathError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+async def _audio_studio_media_resources() -> AsyncIterator[ExitStack]:
+    """Keep artifact guards and file iterators alive through response delivery."""
+    with ExitStack() as resources:
+        yield resources
+
+
+def _prepare_audio_studio_artifact_media(
+    resources: ExitStack,
     *,
     collections_db: CollectionsDatabase,
     user_id: int | str,
-    artifact: AudioStudioArtifactRow,
-) -> FileSystemPath:
-    raw_storage_path = str(artifact.storage_path or "").strip()
-    if not raw_storage_path or "://" in raw_storage_path:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="invalid_audio_studio_artifact_path",
-        )
+    project: AudioStudioProjectRow,
+    artifact_id: str,
+) -> tuple[AudioStudioArtifactRow, FileSystemPath]:
+    """Resolve an authorized media file after locking and rechecking pilot allocations."""
+    artifact = _load_audio_studio_artifact_or_404(collections_db, project, artifact_id)
+    if artifact.artifact_type in SECTION_AUDIO_ARTIFACT_TYPES:
+        try:
+            root, allocation_id = resolve_audio_studio_artifact_allocation(user_id, artifact.storage_path)
+            resources.enter_context(audio_studio_artifact_read_lock(root, allocation_id))
+        except AudioStudioArtifactPathError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        except BlockingIOError as exc:
+            raise HTTPException(status_code=404, detail="audio_studio_artifact_not_found") from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="audio_studio_artifact_file_not_found") from exc
+        except OSError as exc:
+            raise HTTPException(status_code=503, detail="section_audio_storage_unavailable") from exc
+        fresh = _load_audio_studio_artifact_or_404(collections_db, project, artifact_id)
+        if (fresh.id, fresh.artifact_type, fresh.storage_path) != (artifact.id, artifact.artifact_type, artifact.storage_path):
+            raise HTTPException(status_code=404, detail="audio_studio_artifact_not_found")
+        artifact = fresh
+    return artifact, _resolve_audio_studio_artifact_path(
+        collections_db=collections_db, user_id=user_id, artifact=artifact,
+    )
 
-    roots = _audio_studio_artifact_roots(user_id)
-    raw_path = FileSystemPath(raw_storage_path)
-    if raw_path.is_absolute():
-        return _resolve_contained_artifact_file(raw_path, roots)
 
-    try:
-        relative_filename = collections_db.resolve_output_storage_path(raw_storage_path)
-    except (InvalidStoragePathError, InvalidStorageUserIdError, StorageUnavailableError) as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="invalid_audio_studio_artifact_path",
-        ) from exc
-
-    candidates = [
-        _resolve_contained_artifact_file(root / relative_filename, roots)
-        for root in roots
-        if (root / relative_filename).exists()
-    ]
-    unique_candidates: list[FileSystemPath] = []
-    for candidate in candidates:
-        if candidate not in unique_candidates:
-            unique_candidates.append(candidate)
-
-    if not unique_candidates:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="audio_studio_artifact_file_not_found",
-        )
-    if len(unique_candidates) == 1:
-        return unique_candidates[0]
-
-    if not _is_sha256_hex(artifact.content_hash):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="audio_studio_artifact_path_ambiguous",
-        )
-    matches = [candidate for candidate in unique_candidates if _sha256_file(candidate) == artifact.content_hash.lower()]
-    if len(matches) != 1:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="audio_studio_artifact_path_ambiguous",
-        )
-    return matches[0]
+def _section_source_wav_info(scope: SectionAudioScope, artifact: AudioStudioArtifactRow) -> WavInfo:
+    """Read durable metadata or inspect older generated WAVs under their existing storage rules."""
+    path = _resolve_audio_studio_artifact_path(collections_db=scope.db, user_id=scope.db.user_id, artifact=artifact)
+    if artifact.artifact_type == "section_audio_source":
+        info = WavInfo.model_validate(_parse_json_object(artifact.metadata_json).get("wav_info"))
+        if path.stat().st_size != info.byte_length:
+            raise ValueError("section_audio_artifact_changed")
+    else:
+        info = inspect_section_wav(path)
+    if info.sha256 != artifact.content_hash:
+        raise ValueError("section_audio_artifact_changed")
+    return info
 
 
 def _normalize_audio_mime(mime_type: str | None, path: FileSystemPath) -> str:
@@ -783,7 +874,7 @@ def _parse_single_byte_range(range_header: str, total_size: int) -> tuple[int, i
     return start, end
 
 
-def _iter_file_range(path: FileSystemPath, *, start: int, length: int) -> Iterator[bytes]:
+def _iter_file_range(path: FileSystemPath, *, start: int, length: int) -> Generator[bytes, None, None]:
     with path.open("rb") as file_obj:
         file_obj.seek(start)
         remaining = length
@@ -793,6 +884,71 @@ def _iter_file_range(path: FileSystemPath, *, start: int, length: int) -> Iterat
                 break
             remaining -= len(chunk)
             yield chunk
+
+
+def _stream_audio_studio_artifact(
+    resources: ExitStack,
+    path: FileSystemPath,
+    *,
+    start: int,
+    length: int,
+    headers: dict[str, str],
+    status_code: int = status.HTTP_200_OK,
+    media_type: str | None = None,
+) -> StreamingResponse:
+    """Close the backing iterator before releasing its guard on early disconnect."""
+    chunks = _iter_file_range(path, start=start, length=length)
+    resources.callback(chunks.close)
+    return _ArtifactStreamingResponse(chunks, status_code=status_code, headers=headers, media_type=media_type)
+
+
+class _ArtifactStreamingResponse(StreamingResponse):
+    """End streaming file operations before the request closes the backing iterator."""
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        await finish_audio_studio_stream_io(super().__call__(scope, receive, send))
+
+
+class _GuardedArtifactFileResponse(FileResponse):
+    """Keep file I/O inside the guarded response lifetime."""
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        extensions = scope.get("extensions", {})
+        if "http.response.pathsend" in extensions:
+            scope = {**scope, "extensions": {k: v for k, v in extensions.items() if k != "http.response.pathsend"}}
+        await finish_audio_studio_stream_io(super().__call__(scope, receive, send))
+
+
+def _audio_studio_playback_response(
+    resources: ExitStack,
+    request: Request,
+    *,
+    artifact: AudioStudioArtifactRow,
+    path: FileSystemPath,
+    mime_type: str,
+    size: int,
+    headers: dict[str, str],
+) -> Response:
+    """Serve the validated playback range or full file."""
+    range_header = request.headers.get("range")
+    if range_header is not None:
+        start, end = _parse_single_byte_range(range_header, size)
+        length = end - start + 1
+        return _stream_audio_studio_artifact(
+            resources,
+            path,
+            start=start,
+            length=length,
+            status_code=status.HTTP_206_PARTIAL_CONTENT,
+            headers={
+                **headers,
+                "Content-Range": f"bytes {start}-{end}/{size}",
+                "Content-Length": str(length),
+                "Content-Type": mime_type,
+            },
+        )
+    response_type = _GuardedArtifactFileResponse if artifact.artifact_type in SECTION_AUDIO_ARTIFACT_TYPES else FileResponse
+    return response_type(str(path), media_type=mime_type, headers=headers)
 
 
 def get_audio_studio_media_ticket_store() -> AudioStudioMediaTicketStore:
@@ -1029,12 +1185,141 @@ async def get_audio_studio_project(
         row, sections, tracks, clips = collections_db.get_audio_studio_project_snapshot(owned.id)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="audio_studio_project_not_found") from exc
+    can_edit_sections = section_editor_enabled() and row.workflow in {"narration", "podcast", "briefing"}
+    has_section_audio = collections_db.has_audio_studio_section_audio(row.id)
     return AudioStudioProjectDetailResponse(
         **_project_response(row).model_dump(),
         sections=[_section_response(section) for section in sections],
         tracks=[_track_response(track) for track in tracks],
         clips=[_clip_response(clip) for clip in clips],
+        section_editing_enabled=can_edit_sections,
+        has_section_audio=has_section_audio,
+        ready_export_enabled=can_edit_sections or has_section_audio,
     )
+
+
+@router.post(_SECTION_EDITOR_PATH + "/stages", response_model=SectionAudioStage)
+async def reserve_audio_studio_section_stage(
+    project_id: AudioStudioIdPath,
+    section_id: AudioStudioIdPath,
+    stage_request: StageAudioRequest,
+    collections_db: CollectionsDatabase = Depends(get_collections_db_for_user),
+) -> SectionAudioStage:
+    """Reserve the owner's bytes before the browser uploads them."""
+    _require_section_editor()
+    return await _reserve_stage(get_storage_service, collections_db, project_id, section_id, stage_request)
+
+
+async def _reserve_stage(
+    quota: _QuotaProvider, collections_db: CollectionsDatabase, project_id: str, section_id: str,
+    stage_request: StageAudioRequest,
+) -> SectionAudioStage:
+    """Resolve the quota owner after checking the target section."""
+    try:
+        scope = _load_section_scope(collections_db, project_id, section_id)
+        stage = await reserve_section_stage(scope, stage_request, await quota())
+        return _section_stage_response(stage)
+    except _SECTION_AUDIO_ERRORS as exc:
+        raise _section_audio_http_error(exc) from exc
+
+
+@router.get(_SECTION_EDITOR_PATH, response_model=SectionEditorRead)
+async def read_audio_studio_section_editor(
+    project_id: AudioStudioIdPath,
+    section_id: AudioStudioIdPath,
+    receipt_operation: SectionAudioReceiptOperation | None = None,
+    request_key: str | None = Query(default=None, min_length=16, max_length=200),
+    collections_db: CollectionsDatabase = Depends(get_collections_db_for_user),
+) -> SectionEditorRead:
+    """Read the current section and optionally recover one original mutation result."""
+    if (receipt_operation is None) != (request_key is None):
+        raise HTTPException(status_code=422, detail="section_audio_receipt_pair_required")
+    try:
+        scope = _load_section_scope(collections_db, project_id, section_id)
+        return await run_in_threadpool(read_section_editor, scope, receipt_operation, request_key)
+    except _SECTION_AUDIO_ERRORS as exc:
+        raise _section_audio_http_error(exc) from exc
+
+
+@router.put(_SECTION_EDITOR_PATH + "/edit", response_model=SavedSectionEdit)
+async def save_audio_studio_section_edit(
+    project_id: AudioStudioIdPath,
+    section_id: AudioStudioIdPath,
+    edit_request: SaveSectionEdit,
+    collections_db: CollectionsDatabase = Depends(get_collections_db_for_user),
+) -> SavedSectionEdit:
+    """Commit the section arrangement with immutable source references."""
+    _require_section_editor()
+    try:
+        scope = _load_section_scope(collections_db, project_id, section_id)
+        return await run_in_threadpool(save_section_edit, scope, edit_request, lambda row: _section_source_wav_info(scope, row))
+    except _SECTION_AUDIO_ERRORS as exc:
+        raise _section_audio_http_error(exc) from exc
+
+
+@router.post(_SECTION_EDITOR_PATH + "/mixes", response_model=AudioStudioArtifactResponse)
+async def publish_audio_studio_section_mix(
+    project_id: AudioStudioIdPath,
+    section_id: AudioStudioIdPath,
+    mix_request: PublishSectionMix,
+    collections_db: CollectionsDatabase = Depends(get_collections_db_for_user),
+) -> AudioStudioArtifactResponse:
+    """Publish a rendered mix bound to the current saved edit."""
+    _require_section_editor()
+    try:
+        scope = _load_section_scope(collections_db, project_id, section_id)
+        return await run_in_threadpool(publish_section_mix, scope, mix_request, _artifact_response)
+    except _SECTION_AUDIO_ERRORS as exc:
+        raise _section_audio_http_error(exc) from exc
+
+
+@router.put(_SECTION_EDITOR_PATH + "/ready", response_model=SectionReady)
+async def set_audio_studio_section_ready(
+    project_id: AudioStudioIdPath,
+    section_id: AudioStudioIdPath,
+    selection: ChangeSectionReady,
+    collections_db: CollectionsDatabase = Depends(get_collections_db_for_user),
+) -> SectionReady:
+    """Choose or clear the exact artifact for a section's future Ready exports."""
+    try:
+        scope = _load_section_scope(collections_db, project_id, section_id)
+        return await run_in_threadpool(change_section_ready, scope, selection)
+    except _SECTION_AUDIO_ERRORS as exc:
+        raise _section_audio_http_error(exc) from exc
+
+
+@router.put(
+    _SECTION_EDITOR_PATH + "/stages/{stage_id}/content",
+    response_model=SectionAudioStage,
+    openapi_extra={
+        "requestBody": {"required": True, "content": {"audio/wav": {"schema": {"type": "string", "format": "binary"}}}},
+    },
+)
+async def upload_audio_studio_section_stage(
+    project_id: AudioStudioIdPath,
+    section_id: AudioStudioIdPath,
+    stage_id: AudioStudioIdPath,
+    request: Request,
+    collections_db: CollectionsDatabase = Depends(get_collections_db_for_user),
+) -> SectionAudioStage:
+    """Stream a full WAV into its scoped allocation."""
+    _require_section_editor()
+    if request.headers.get("content-type", "").partition(";")[0].strip().lower() not in SECTION_AUDIO_WAV_MIMES:
+        raise HTTPException(status_code=415, detail="section_audio_wav_required")
+    return await _upload_stage(get_storage_service, collections_db, project_id, section_id, stage_id, request)
+
+
+async def _upload_stage(
+    quota: _QuotaProvider, collections_db: CollectionsDatabase, project_id: str, section_id: str,
+    stage_id: str, request: Request,
+) -> SectionAudioStage:
+    """Write the upload with the quota service for this request."""
+    try:
+        scope = _load_section_scope(collections_db, project_id, section_id)
+        stage = await write_section_stage(scope, stage_id, request.stream(), await quota())
+        return _section_stage_response(stage)
+    except _SECTION_AUDIO_ERRORS as exc:
+        raise _section_audio_http_error(exc) from exc
 
 
 @router.patch("/projects/{project_id}", response_model=AudioStudioProjectResponse)
@@ -1217,6 +1502,7 @@ async def upsert_audio_studio_clip(
     "/projects/{project_id}/generations",
     response_model=AudioStudioGenerationJobResponse,
     status_code=status.HTTP_202_ACCEPTED,
+    dependencies=_OWNED_JOB_DEPENDENCIES,
 )
 async def create_audio_studio_generation(
     request: AudioStudioGenerationCreate,
@@ -1227,6 +1513,14 @@ async def create_audio_studio_generation(
     """Create an idempotent Audio Studio generation job."""
 
     project = _load_project_or_404(collections_db, project_id)
+    return _generate_audio(get_job_manager, collections_db, current_user, project, request)
+
+
+def _generate_audio(
+    jobs: _JobProvider, collections_db: CollectionsDatabase, current_user: User, project: AudioStudioProjectRow,
+    request: AudioStudioGenerationCreate,
+) -> AudioStudioGenerationJobResponse:
+    """Check the request and source text before admitting the generation job."""
     provider = request.provider
     if not isinstance(provider, str):
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="provider must be a string")
@@ -1239,7 +1533,7 @@ async def create_audio_studio_generation(
     prompt = request.options.get("prompt") if isinstance(request.options.get("prompt"), str) else None
     try:
         accepted = enqueue_audio_studio_generation_job(
-            jm=JobManager(),
+            jm=jobs(),
             collections_db=collections_db,
             user_id=str(current_user.id),
             project_id=project.project_id,
@@ -1270,6 +1564,7 @@ async def create_audio_studio_generation(
 @router.get(
     "/projects/{project_id}/generations/{job_id}",
     response_model=AudioStudioGenerationJobResponse,
+    dependencies=_OWNED_JOB_DEPENDENCIES,
 )
 async def get_audio_studio_generation(
     project_id: AudioStudioIdPath,
@@ -1285,9 +1580,32 @@ async def get_audio_studio_generation(
         row = collections_db.get_audio_studio_generation_job(project_row_id=project.id, job_id=job_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="audio_studio_generation_job_not_found") from exc
-    actual = _load_audio_studio_job_or_404(job_id=job_id, project=project, current_user=current_user, job_type=JOB_TYPE_GENERATE)
+    actual = _load_audio_studio_job_or_404(get_job_manager, job_id=job_id, project=project, current_user=current_user, job_type=JOB_TYPE_GENERATE)
     state = _audio_studio_job_state(actual, project.project_id)
     return _generation_job_response(row, project_id=project.project_id).model_copy(update={"status": state.status, "result": state.result})
+
+
+_READY_FAILURE_REASONS = {
+    "project_unavailable", "invalid_payload", "source_missing", "source_changed", "invalid_wav",
+    "conversion_failed", "conversion_limit", "riff_limit", "quota_exceeded", "artifact_unavailable", "storage_error",
+}
+
+
+def _ready_export_failure(job: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any] | None:
+    if job.get("error_code") != "audio_studio_ready_export_failed":
+        return None
+    failure = _parse_json_object(job.get("error_message") or job.get("last_error"))
+    reason = failure.get("reason")
+    if not isinstance(reason, str) or reason not in _READY_FAILURE_REASONS:
+        return None
+    result = {"status": "failed", "reason": reason}
+    section_id = failure.get("section_id")
+    sections = payload.get("sections")
+    if isinstance(section_id, str) and isinstance(sections, list) and any(
+        isinstance(row, dict) and row.get("section_id") == section_id for row in sections
+    ):
+        result["section_id"] = section_id
+    return result
 
 
 def _audio_studio_job_state(job: dict[str, Any], project_id: str) -> AudioStudioJobStateResponse:
@@ -1296,6 +1614,16 @@ def _audio_studio_job_state(job: dict[str, Any], project_id: str) -> AudioStudio
     result = job.get("result") if isinstance(job.get("result"), dict) else None
     if status_value == "completed" and result and result.get("status") == "skipped":
         status_value = "skipped"
+    error = None
+    if status_value in {"failed", "quarantined"}:
+        if job.get("job_type") == JOB_TYPE_READY_EXPORT:
+            result = _ready_export_failure(job, payload)
+            error = "The Ready export failed. Review the selected audio and try again."
+        else:
+            result = None
+            error = "Audio Studio job failed. Check the selected provider, model and voice before retrying."
+    elif status_value not in {"completed", "skipped"}:
+        result = None
     return AudioStudioJobStateResponse(
         job_id=str(job.get("uuid") or ""), job_type=str(job.get("job_type") or ""),
         status=status_value, project_id=project_id,
@@ -1303,13 +1631,26 @@ def _audio_studio_job_state(job: dict[str, Any], project_id: str) -> AudioStudio
         target_resource_id=str(payload.get("target_resource_id") or ""),
         target_revision_id=str(payload.get("target_revision_id") or ""),
         retry_count=int(job.get("retry_count") or 0), max_retries=int(job.get("max_retries") or 0),
-        result=result if status_value in {"completed", "skipped"} else None,
-        error="Audio Studio job failed. Check the selected provider, model and voice before retrying." if status_value in {"failed", "quarantined"} else None,
+        result=result, error=error,
         created_at=_string_or_none(job.get("created_at")),
     )
 
 
-@router.get("/projects/{project_id}/jobs", response_model=AudioStudioJobListResponse)
+def _ready_export_job_state(
+    collections_db: CollectionsDatabase, project: AudioStudioProjectRow, job: dict[str, Any],
+) -> AudioStudioJobStateResponse:
+    if (
+        project.archived_at is not None
+        and job.get("status") == "completed"
+        and collections_db.is_audio_studio_section_audio_purged(project.id)
+    ):
+        job = {**job, "result": {"status": "purged", "reason": "artifact_unavailable"}}
+    return _audio_studio_job_state(job, project.project_id)
+
+
+@router.get(
+    "/projects/{project_id}/jobs", response_model=AudioStudioJobListResponse, dependencies=_OWNED_JOB_DEPENDENCIES,
+)
 async def list_audio_studio_jobs(
     project_id: AudioStudioIdPath,
     limit: int = Query(100, ge=1, le=100),
@@ -1322,18 +1663,29 @@ async def list_audio_studio_jobs(
     project = _load_project_or_404(collections_db, project_id)
     if before_id is not None and created_before is None:
         raise HTTPException(status_code=422, detail="created_before_required_with_before_id")
-    rows = JobManager().list_jobs(domain=AUDIO_STUDIO_DOMAIN, owner_user_id=str(current_user.id),
+    return _list_project_jobs(get_job_manager, project, current_user, limit, before_id, created_before)
+
+
+def _list_project_jobs(
+    manager: _JobProvider, project: AudioStudioProjectRow, current_user: User,
+    limit: int, before_id: int | None, created_before: datetime | None,
+) -> AudioStudioJobListResponse:
+    """Filter the owner-scoped page to jobs belonging to the requested project."""
+    rows = manager().list_jobs(domain=AUDIO_STUDIO_DOMAIN, owner_user_id=str(current_user.id),
         batch_group=f"audio-studio:{project.project_id}", limit=limit, before_id=before_id, created_before=created_before)
     jobs = [_audio_studio_job_state(job, project.project_id) for job in rows
             if _job_payload(job).get("project_id") == project.project_id
-            and job.get("job_type") in {JOB_TYPE_GENERATE, JOB_TYPE_RENDER, JOB_TYPE_EXPORT}]
+            and job.get("job_type") in _PROJECT_JOB_TYPES]
     last = rows[-1] if len(rows) == limit else None
     return AudioStudioJobListResponse(jobs=jobs,
         next_before_id=int(last["id"]) if last else None,
         next_created_before=str(last["created_at"]) if last else None)
 
 
-@router.post("/projects/{project_id}/jobs/{job_id}/cancel", response_model=AudioStudioJobStateResponse)
+@router.post(
+    "/projects/{project_id}/jobs/{job_id}/cancel", response_model=AudioStudioJobStateResponse,
+    dependencies=_OWNED_JOB_DEPENDENCIES,
+)
 async def cancel_audio_studio_job(
     project_id: AudioStudioIdPath,
     job_id: AudioStudioIdPath,
@@ -1342,22 +1694,128 @@ async def cancel_audio_studio_job(
 ) -> AudioStudioJobStateResponse:
     """Cancel owned queued work only while its queued status is locked."""
     project = _load_project_or_404(collections_db, project_id)
-    job = _load_audio_studio_job_or_404(job_id=job_id, project=project, current_user=current_user)
+    return _cancel_project_job(get_job_manager, project, current_user, job_id)
+
+
+def _cancel_project_job(
+    jobs: _JobProvider, project: AudioStudioProjectRow, current_user: User, job_id: str,
+) -> AudioStudioJobStateResponse:
+    """Verify the owner before cancellation and when reading back the resulting state."""
+    job = _load_audio_studio_job_or_404(jobs, job_id=job_id, project=project, current_user=current_user)
     if job.get("status") not in {"queued", "pending", "scheduled", "cancelled"}:
         raise HTTPException(status_code=409, detail="audio_studio_job_already_started_or_terminal")
     if job.get("status") != "cancelled":
-        cancelled = JobManager().cancel_job(int(job["id"]), reason="requested_by_owner", expected_uuid=job_id,
+        cancelled = jobs().cancel_job(int(job["id"]), reason="requested_by_owner", expected_uuid=job_id,
             expected_domain=AUDIO_STUDIO_DOMAIN, expected_job_type=str(job["job_type"]), queued_only=True)
         if not cancelled:
             raise HTTPException(status_code=409, detail="audio_studio_job_already_started_or_terminal")
-    current = _load_audio_studio_job_or_404(job_id=job_id, project=project, current_user=current_user)
+    current = _load_audio_studio_job_or_404(jobs, job_id=job_id, project=project, current_user=current_user)
     return _audio_studio_job_state(current, project.project_id)
+
+
+_READY_EXPORT_PATH = "/projects/{project_id}/ready-export"
+
+
+@router.post(_READY_EXPORT_PATH + "/review", response_model=ReadyExportReview)
+async def review_audio_studio_ready_export(
+    project_id: AudioStudioIdPath,
+    request: ReadyExportReviewRequest,
+    collections_db: CollectionsDatabase = Depends(get_collections_db_for_user),
+) -> ReadyExportReview:
+    """Review explicit Ready choices in saved playback order."""
+    project = _load_project_or_404(collections_db, project_id)
+    try:
+        return await run_in_threadpool(build_ready_export_review, collections_db, project.id, request.omitted_section_ids)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=exc.args[0]) from exc
+    except ValueError as exc:
+        detail = str(exc)
+        if detail not in {"ready_export_unknown_omission", "ready_export_project_revision_missing"}:
+            detail = "ready_export_review_unavailable"
+        raise HTTPException(status_code=422, detail=detail) from exc
+
+
+@router.post(
+    _READY_EXPORT_PATH, response_model=AudioStudioJobStateResponse, status_code=202,
+    dependencies=_OWNED_JOB_DEPENDENCIES,
+)
+async def create_audio_studio_ready_export(
+    project_id: AudioStudioIdPath,
+    request: ReadyExportCreate,
+    collections_db: CollectionsDatabase = Depends(get_collections_db_for_user),
+) -> AudioStudioJobStateResponse:
+    """Queue only the ordered inputs in the confirmed review."""
+    project = _load_project_or_404(collections_db, project_id, include_archived=True)
+    try:
+        job = await _run_ready_job(
+            get_job_manager, lambda manager: enqueue_ready_export(manager, collections_db, project, request)
+        )
+    except IdempotentOperationConflict as exc:
+        if exc.reason is IdempotentOperationConflictReason.KEY_REUSED:
+            raise HTTPException(status_code=409, detail="ready_export_idempotency_conflict") from exc
+        raise HTTPException(status_code=409, detail={
+            "code": "ready_export_active_conflict", "active_job_id": exc.job_uuid,
+        }) from exc
+    except IdempotentOperationPayloadRejectedError as exc:
+        raise HTTPException(status_code=422, detail="ready_export_payload_rejected") from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=exc.args[0]) from exc
+    except ValueError as exc:
+        if str(exc) == "ready_export_stale_review":
+            raise HTTPException(status_code=409, detail="ready_export_stale_review") from exc
+        if str(exc) in {"ready_export_incomplete", "ready_export_unknown_omission", "ready_export_project_revision_missing"}:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=503, detail="ready_export_jobs_unavailable") from exc
+    except (IdempotentOperationUnavailableError, DatabaseError, OSError) as exc:
+        raise HTTPException(status_code=503, detail="ready_export_jobs_unavailable") from exc
+    return _ready_export_job_state(collections_db, project, job)
+
+
+@router.get(
+    _READY_EXPORT_PATH + "/jobs/{job_id}", response_model=AudioStudioJobStateResponse,
+    dependencies=_OWNED_JOB_DEPENDENCIES,
+)
+async def get_audio_studio_ready_export_job(
+    project_id: AudioStudioIdPath,
+    job_id: AudioStudioIdPath,
+    collections_db: CollectionsDatabase = Depends(get_collections_db_for_user),
+) -> AudioStudioJobStateResponse:
+    """Read this project's exact Ready Job even after either archive move."""
+    project = _load_project_or_404(collections_db, project_id, include_archived=True)
+    try:
+        job = await _run_ready_job(get_job_manager, lambda manager: get_ready_export_job(manager, project, job_id))
+    except ValueError:
+        job = None
+    if job is None:
+        raise HTTPException(status_code=404, detail="audio_studio_job_not_found")
+    return _ready_export_job_state(collections_db, project, job)
+
+
+def _enqueue_manifest_job(
+    jobs: _JobProvider, collections_db: CollectionsDatabase, current_user: User,
+    project: AudioStudioProjectRow, request: AudioStudioRenderCreate | AudioStudioExportCreate,
+    options: dict[str, Any],
+) -> AudioStudioJobAccepted:
+    """Submit the validated manifest and its target revision as one idempotent job."""
+    enqueue = enqueue_audio_studio_render_job if isinstance(request, AudioStudioRenderCreate) else enqueue_audio_studio_export_job
+    return enqueue(
+        jm=jobs(),
+        collections_db=collections_db,
+        user_id=str(current_user.id),
+        project_id=project.project_id,
+        target_resource_kind=request.target_resource_kind.value,
+        target_resource_id=request.target_resource_id,
+        target_revision_id=request.target_revision_id,
+        idempotency_key=request.idempotency_key,
+        options=options,
+    )
 
 
 @router.post(
     "/projects/{project_id}/renders",
     response_model=AudioStudioRenderJobResponse,
     status_code=status.HTTP_202_ACCEPTED,
+    dependencies=_OWNED_JOB_DEPENDENCIES,
 )
 async def create_audio_studio_render(
     request: AudioStudioRenderCreate,
@@ -1389,16 +1847,8 @@ async def create_audio_studio_render(
             "artifact_refs": request.options.get("artifact_refs") or request.settings.get("artifact_refs") or [],
             "manifest": plan.manifest,
         }
-        accepted = enqueue_audio_studio_render_job(
-            jm=JobManager(),
-            collections_db=collections_db,
-            user_id=str(current_user.id),
-            project_id=project.project_id,
-            target_resource_kind=request.target_resource_kind.value,
-            target_resource_id=request.target_resource_id,
-            target_revision_id=request.target_revision_id,
-            idempotency_key=request.idempotency_key,
-            options=job_options,
+        accepted = _enqueue_manifest_job(
+            get_job_manager, collections_db, current_user, project, request, job_options,
         )
         return _render_job_response(
             accepted_or_job=accepted,
@@ -1421,6 +1871,7 @@ async def create_audio_studio_render(
 @router.get(
     "/projects/{project_id}/renders/{job_id}",
     response_model=AudioStudioRenderJobResponse,
+    dependencies=_OWNED_JOB_DEPENDENCIES,
 )
 async def get_audio_studio_render(
     project_id: AudioStudioIdPath,
@@ -1432,13 +1883,14 @@ async def get_audio_studio_render(
 
     project = _load_project_or_404(collections_db, project_id)
     job = _load_audio_studio_job_or_404(
-        job_id=job_id,
+        get_job_manager, job_id=job_id,
         project=project,
         current_user=current_user,
         job_type=JOB_TYPE_RENDER,
     )
     payload = _job_payload(job)
     options = _provider_options(payload)
+    manifest = options.get("manifest")
     return _render_job_response(
         accepted_or_job=job,
         project_id=project.project_id,
@@ -1447,7 +1899,7 @@ async def get_audio_studio_render(
         target_resource_kind=str(payload.get("target_resource_kind") or "render"),
         target_resource_id=str(payload.get("target_resource_id") or ""),
         target_revision_id=str(payload.get("target_revision_id") or ""),
-        manifest=options.get("manifest") if isinstance(options.get("manifest"), dict) else {},
+        manifest=manifest if isinstance(manifest, dict) else {},
     )
 
 
@@ -1455,6 +1907,7 @@ async def get_audio_studio_render(
     "/projects/{project_id}/exports",
     response_model=AudioStudioExportJobResponse,
     status_code=status.HTTP_202_ACCEPTED,
+    dependencies=_OWNED_JOB_DEPENDENCIES,
 )
 async def create_audio_studio_export(
     request: AudioStudioExportCreate,
@@ -1484,16 +1937,8 @@ async def create_audio_studio_export(
             "artifact_refs": request.options.get("artifact_refs") or request.settings.get("artifact_refs") or [],
             "manifest": manifest,
         }
-        accepted = enqueue_audio_studio_export_job(
-            jm=JobManager(),
-            collections_db=collections_db,
-            user_id=str(current_user.id),
-            project_id=project.project_id,
-            target_resource_kind=request.target_resource_kind.value,
-            target_resource_id=request.target_resource_id,
-            target_revision_id=request.target_revision_id,
-            idempotency_key=request.idempotency_key,
-            options=job_options,
+        accepted = _enqueue_manifest_job(
+            get_job_manager, collections_db, current_user, project, request, job_options,
         )
         return _export_job_response(
             accepted_or_job=accepted,
@@ -1517,6 +1962,7 @@ async def create_audio_studio_export(
 @router.get(
     "/projects/{project_id}/exports/{job_id}",
     response_model=AudioStudioExportJobResponse,
+    dependencies=_OWNED_JOB_DEPENDENCIES,
 )
 async def get_audio_studio_export(
     project_id: AudioStudioIdPath,
@@ -1528,13 +1974,14 @@ async def get_audio_studio_export(
 
     project = _load_project_or_404(collections_db, project_id)
     job = _load_audio_studio_job_or_404(
-        job_id=job_id,
+        get_job_manager, job_id=job_id,
         project=project,
         current_user=current_user,
         job_type=JOB_TYPE_EXPORT,
     )
     payload = _job_payload(job)
     options = _provider_options(payload)
+    manifest = options.get("manifest")
     return _export_job_response(
         accepted_or_job=job,
         project_id=project.project_id,
@@ -1544,7 +1991,7 @@ async def get_audio_studio_export(
         target_resource_id=str(payload.get("target_resource_id") or ""),
         target_revision_id=str(payload.get("target_revision_id") or ""),
         source_render_id=options.get("source_render_id") if isinstance(options.get("source_render_id"), str) else None,
-        manifest=options.get("manifest") if isinstance(options.get("manifest"), dict) else {},
+        manifest=manifest if isinstance(manifest, dict) else {},
     )
 
 
@@ -1559,8 +2006,17 @@ async def list_audio_studio_artifacts(
     """List Audio Studio artifacts for a project owned by the current user."""
 
     _ = current_user
-    project = _load_project_or_404(collections_db, project_id)
-    rows = collections_db.list_audio_studio_artifacts(project_row_id=project.id, limit=limit, offset=offset)
+    project = _load_project_or_404(collections_db, project_id, include_archived=True)
+    archived = project.archived_at is not None
+    if (
+        archived
+        and not collections_db.has_audio_studio_section_audio(project.id)
+        and not collections_db.is_audio_studio_section_audio_purged(project.id)
+    ):
+        raise HTTPException(status_code=404, detail="audio_studio_project_not_found")
+    rows = collections_db.list_audio_studio_artifacts(
+        project_row_id=project.id, limit=limit, offset=offset, archived_section_only=archived,
+    )
     return AudioStudioArtifactListResponse(
         artifacts=[_artifact_response(row) for row in rows],
         limit=limit,
@@ -1580,15 +2036,13 @@ async def create_audio_studio_artifact_media_ticket(
     current_user: User = Depends(get_request_user),
     collections_db: CollectionsDatabase = Depends(get_collections_db_for_user),
     ticket_store: AudioStudioMediaTicketStore = Depends(get_audio_studio_media_ticket_store),
+    resources: ExitStack = Depends(_audio_studio_media_resources, scope="request"),
 ) -> AudioStudioMediaTicketResponse:
     """Create a scoped short-lived ticket for artifact playback or download."""
 
-    project = _load_project_or_404(collections_db, project_id)
-    artifact = _load_audio_studio_artifact_or_404(collections_db, project, artifact_id)
-    media_path = _resolve_audio_studio_artifact_path(
-        collections_db=collections_db,
-        user_id=current_user.id,
-        artifact=artifact,
+    project = _load_project_or_404(collections_db, project_id, include_archived=True)
+    artifact, media_path = _prepare_audio_studio_artifact_media(
+        resources, collections_db=collections_db, user_id=current_user.id, project=project, artifact_id=artifact_id,
     )
     actual_size = media_path.stat().st_size
     if artifact.size_bytes is not None and artifact.size_bytes != actual_size:
@@ -1602,8 +2056,9 @@ async def create_audio_studio_artifact_media_ticket(
         _normalize_download_mime(artifact.mime_type, media_path)
         ttl = _DOWNLOAD_TICKET_TTL
 
-    ticket_store.cleanup(retention=timedelta(hours=1))
-    raw_token, ticket = ticket_store.create_ticket(
+    await run_in_threadpool(ticket_store.cleanup, retention=timedelta(hours=1))
+    raw_token, ticket = await run_in_threadpool(
+        ticket_store.create_ticket,
         user_id=int(current_user.id),
         project_id=project.project_id,
         artifact_id=artifact.artifact_id,
@@ -1624,14 +2079,15 @@ async def redeem_audio_studio_media_ticket(
     request: Request,
     token: str,
     ticket_store: AudioStudioMediaTicketStore = Depends(get_audio_studio_media_ticket_store),
+    resources: ExitStack = Depends(_audio_studio_media_resources, scope="request"),
 ) -> Response:
     """Redeem a scoped Audio Studio artifact media ticket."""
 
-    ticket = _validate_ticket_for_redemption(token, ticket_store)
+    ticket = await run_in_threadpool(_validate_ticket_for_redemption, token, ticket_store)
     if ticket.purpose == AudioStudioMediaTicketPurpose.DOWNLOAD.value:
-        consumed = ticket_store.consume_download_ticket(ticket.token_hash)
+        consumed = await run_in_threadpool(ticket_store.consume_download_ticket, ticket.token_hash)
         if consumed is None:
-            refreshed = ticket_store.get_by_hash(ticket.token_hash)
+            refreshed = await run_in_threadpool(ticket_store.get_by_hash, ticket.token_hash)
             if refreshed and refreshed.consumed_at:
                 raise HTTPException(status_code=status.HTTP_410_GONE, detail="audio_studio_media_ticket_consumed")
             if refreshed and refreshed.revoked_at:
@@ -1641,23 +2097,27 @@ async def redeem_audio_studio_media_ticket(
             _raise_invalid_media_ticket()
         ticket = consumed
     else:
-        ticket_store.touch_redeemed(ticket.token_hash)
+        await run_in_threadpool(ticket_store.touch_redeemed, ticket.token_hash)
 
-    collections_db = CollectionsDatabase.for_user(user_id=ticket.user_id)
-    project = _load_project_or_404(collections_db, ticket.project_id)
-    artifact = _load_audio_studio_artifact_or_404(collections_db, project, ticket.artifact_id)
-    media_path = _resolve_audio_studio_artifact_path(
-        collections_db=collections_db,
-        user_id=ticket.user_id,
-        artifact=artifact,
-    )
+    # The verified token supplies the owner because redemption does not carry
+    # an authenticated request principal.
+    with scoped_context(user_id=ticket.user_id):
+        collections_db = CollectionsDatabase.for_user(user_id=ticket.user_id)
+        project = _load_project_or_404(collections_db, ticket.project_id, include_archived=True)
+        artifact, media_path = _prepare_audio_studio_artifact_media(
+            resources, collections_db=collections_db, user_id=ticket.user_id, project=project,
+            artifact_id=ticket.artifact_id,
+        )
     actual_size = media_path.stat().st_size
     if artifact.size_bytes is not None and artifact.size_bytes != actual_size:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="audio_studio_artifact_size_mismatch")
-    _validate_artifact_content_hash(
-        artifact,
-        media_path,
-        ticket_token_hash=ticket.token_hash if ticket.purpose == AudioStudioMediaTicketPurpose.PLAYBACK.value else None,
+    await finish_audio_studio_stream_io(
+        run_in_threadpool(
+            _validate_artifact_content_hash,
+            artifact,
+            media_path,
+            ticket_token_hash=ticket.token_hash if ticket.purpose == AudioStudioMediaTicketPurpose.PLAYBACK.value else None,
+        ),
     )
 
     if ticket.purpose == AudioStudioMediaTicketPurpose.PLAYBACK.value:
@@ -1674,25 +2134,13 @@ async def redeem_audio_studio_media_ticket(
             "Referrer-Policy": "no-referrer",
             "X-Content-Type-Options": "nosniff",
         }
-        range_header = request.headers.get("range")
-        if range_header is not None:
-            start, end = _parse_single_byte_range(range_header, actual_size)
-            content_length = end - start + 1
-            return StreamingResponse(
-                _iter_file_range(media_path, start=start, length=content_length),
-                status_code=status.HTTP_206_PARTIAL_CONTENT,
-                headers={
-                    **headers,
-                    "Content-Range": f"bytes {start}-{end}/{actual_size}",
-                    "Content-Length": str(content_length),
-                    "Content-Type": mime_type,
-                },
-            )
-        return FileResponse(str(media_path), media_type=mime_type, headers=headers)
+        return _audio_studio_playback_response(
+            resources, request, artifact=artifact, path=media_path, mime_type=mime_type, size=actual_size, headers=headers,
+        )
 
     mime_type = _normalize_download_mime(artifact.mime_type, media_path)
-    return StreamingResponse(
-        _iter_file_range(media_path, start=0, length=actual_size),
+    return _stream_audio_studio_artifact(
+        resources, media_path, start=0, length=actual_size,
         media_type=mime_type,
         headers={
             "Cache-Control": "private, no-store",
@@ -1717,15 +2165,13 @@ async def get_audio_studio_artifact_media(
     download: bool = Query(False),
     current_user: User = Depends(get_request_user),
     collections_db: CollectionsDatabase = Depends(get_collections_db_for_user),
+    resources: ExitStack = Depends(_audio_studio_media_resources, scope="request"),
 ) -> Response:
     """Serve an Audio Studio audio artifact for playback or download."""
 
-    project = _load_project_or_404(collections_db, project_id)
-    artifact = _load_audio_studio_artifact_or_404(collections_db, project, artifact_id)
-    media_path = _resolve_audio_studio_artifact_path(
-        collections_db=collections_db,
-        user_id=current_user.id,
-        artifact=artifact,
+    project = _load_project_or_404(collections_db, project_id, include_archived=True)
+    artifact, media_path = _prepare_audio_studio_artifact_media(
+        resources, collections_db=collections_db, user_id=current_user.id, project=project, artifact_id=artifact_id,
     )
     mime_type = _normalize_audio_mime(artifact.mime_type, media_path)
     actual_size = media_path.stat().st_size
@@ -1734,6 +2180,11 @@ async def get_audio_studio_artifact_media(
             status_code=status.HTTP_409_CONFLICT,
             detail="audio_studio_artifact_size_mismatch",
         )
+    if artifact.artifact_type in SECTION_AUDIO_ARTIFACT_TYPES or (
+        artifact.artifact_type == "generated_audio"
+        and collections_db.is_audio_studio_section_source_pinned(project.id, artifact_id)
+    ):
+        await finish_audio_studio_stream_io(run_in_threadpool(_validate_artifact_content_hash, artifact, media_path))
 
     headers = {
         "Accept-Ranges": "bytes",
@@ -1746,24 +2197,6 @@ async def get_audio_studio_artifact_media(
         ),
         "X-Content-Type-Options": "nosniff",
     }
-    range_header = request.headers.get("range")
-    if range_header is not None:
-        start, end = _parse_single_byte_range(range_header, actual_size)
-        content_length = end - start + 1
-        range_headers = {
-            **headers,
-            "Content-Range": f"bytes {start}-{end}/{actual_size}",
-            "Content-Length": str(content_length),
-            "Content-Type": mime_type,
-        }
-        return StreamingResponse(
-            _iter_file_range(media_path, start=start, length=content_length),
-            status_code=status.HTTP_206_PARTIAL_CONTENT,
-            headers=range_headers,
-        )
-
-    return FileResponse(
-        str(media_path),
-        media_type=mime_type,
-        headers=headers,
+    return _audio_studio_playback_response(
+        resources, request, artifact=artifact, path=media_path, mime_type=mime_type, size=actual_size, headers=headers,
     )

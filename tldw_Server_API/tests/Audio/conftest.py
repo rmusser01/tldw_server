@@ -32,3 +32,11 @@ def _isolate_provider_override_cache():
             healthy=original_healthy,
             ttl_enabled=original_ttl_enabled,
         )
+
+
+@pytest.fixture
+def offline_silero_vad(monkeypatch):
+    """Exercise the local VAD fallback without fetching optional Torch Hub weights."""
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import VAD_Lib
+
+    monkeypatch.setattr(VAD_Lib, "_lazy_import_silero_vad", lambda: (None, None))

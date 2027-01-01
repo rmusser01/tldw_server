@@ -33,6 +33,141 @@ interface AvatarFieldProps {
   characterDescription?: string
 }
 
+function AvatarUpload({ onChange }: Pick<AvatarFieldProps, "onChange">) {
+  const { t } = useTranslation(["settings", "common"])
+  const [loading, setLoading] = React.useState(false)
+  const activeReader = React.useRef<FileReader | null>(null)
+
+  React.useLayoutEffect(() => {
+    return () => {
+      const reader = activeReader.current
+      activeReader.current = null
+      reader?.abort()
+    }
+  }, [])
+
+  const handleUpload = async (file: File) => {
+    if (!file.type.startsWith("image/")) {
+      message.error(
+        t("settings:manageCharacters.avatar.selectImageError", {
+          defaultValue: "Please select an image file"
+        })
+      )
+      return false
+    }
+
+    if (file.size > MAX_AVATAR_IMAGE_BYTES) {
+      message.error(
+        t("settings:manageCharacters.avatar.tooLargeError", {
+          defaultValue:
+            "Image is too large. Please choose an image around 5 MB or less."
+        })
+      )
+      return false
+    }
+
+    const reader = new FileReader()
+    const previous = activeReader.current
+    activeReader.current = reader
+    previous?.abort()
+    setLoading(true)
+    try {
+      const result = await new Promise<string>((resolve, reject) => {
+        reader.onload = () => {
+          if (typeof reader.result === "string") {
+            resolve(reader.result)
+            return
+          }
+          reject(new Error("Invalid image data"))
+        }
+        reader.onerror = () => {
+          reject(reader.error || new Error("Failed to process image"))
+        }
+        reader.onabort = () => reject(new DOMException("Upload cancelled", "AbortError"))
+        reader.readAsDataURL(file)
+      })
+
+      if (activeReader.current !== reader) return false
+
+      const base64Match = result.match(/^data:image\/[^;]+;base64,(.+)$/)
+      if (!base64Match) {
+        message.error(
+          t("settings:manageCharacters.avatar.processError", {
+            defaultValue: "Failed to process image"
+          })
+        )
+        return false
+      }
+
+      const rawBase64 = base64Match[1]
+      const headerBytes = decodeBase64Header(rawBase64)
+      if (!headerBytes) {
+        message.error(
+          t("settings:manageCharacters.avatar.invalidError", {
+            defaultValue: "Invalid image file"
+          })
+        )
+        return false
+      }
+
+      const mime = detectImageMime(headerBytes)
+      if (mime && ALLOWED_IMAGE_MIME_TYPES.has(mime)) {
+        onChange?.({
+          mode: "upload",
+          url: "",
+          base64: rawBase64
+        })
+      } else {
+        message.error(
+          t("settings:manageCharacters.avatar.formatError", {
+            defaultValue: "Only PNG, JPEG, GIF, and WebP images are supported"
+          })
+        )
+      }
+    } catch {
+      if (activeReader.current !== reader) return false
+      message.error(
+        t("settings:manageCharacters.avatar.processError", {
+          defaultValue: "Failed to process image"
+        })
+      )
+    } finally {
+      if (activeReader.current === reader) {
+        activeReader.current = null
+        setLoading(false)
+      }
+    }
+    return false // Prevent default upload behavior
+  }
+
+  return (
+    <Upload.Dragger
+      accept="image/png,image/jpeg,image/gif"
+      showUploadList={false}
+      beforeUpload={handleUpload}
+      disabled={loading}
+      className="!border-dashed !border-border hover:!border-primary">
+      <div className="flex flex-col items-center gap-2 py-4">
+        <ImageIcon className="w-8 h-8 text-text-subtle" />
+        <p className="text-sm text-text-muted">
+          {loading
+            ? t("common:loading.title", {
+                defaultValue: "Loading..."
+              })
+            : t("settings:manageCharacters.avatar.dropzone", {
+                defaultValue: "Click or drag image to upload"
+              })}
+        </p>
+        <p className="text-xs text-text-subtle">
+          {t("settings:manageCharacters.avatar.formats", {
+            defaultValue: "PNG, JPEG, or GIF"
+          })}
+        </p>
+      </div>
+    </Upload.Dragger>
+  )
+}
+
 /**
  * Unified avatar field that allows choosing between URL input, file upload, or AI generation.
  * Stores both mode and the corresponding value.
@@ -44,7 +179,6 @@ export function AvatarField({
   characterDescription
 }: AvatarFieldProps) {
   const { t } = useTranslation(["settings", "common"])
-  const [loading, setLoading] = React.useState(false)
   const [urlImgError, setUrlImgError] = React.useState(false)
 
   // Generate mode state
@@ -120,90 +254,6 @@ export function AvatarField({
       url: newUrl,
       base64: ""
     })
-  }
-
-  const handleUpload = async (file: File) => {
-    if (!file.type.startsWith("image/")) {
-      message.error(
-        t("settings:manageCharacters.avatar.selectImageError", {
-          defaultValue: "Please select an image file"
-        })
-      )
-      return false
-    }
-
-    if (file.size > MAX_AVATAR_IMAGE_BYTES) {
-      message.error(
-        t("settings:manageCharacters.avatar.tooLargeError", {
-          defaultValue:
-            "Image is too large. Please choose an image around 5 MB or less."
-        })
-      )
-      return false
-    }
-
-    setLoading(true)
-    try {
-      const result = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader()
-        reader.onload = () => {
-          if (typeof reader.result === "string") {
-            resolve(reader.result)
-            return
-          }
-          reject(new Error("Invalid image data"))
-        }
-        reader.onerror = () => {
-          reject(reader.error || new Error("Failed to process image"))
-        }
-        reader.readAsDataURL(file)
-      })
-
-      const base64Match = result.match(/^data:image\/[^;]+;base64,(.+)$/)
-      if (!base64Match) {
-        message.error(
-          t("settings:manageCharacters.avatar.processError", {
-            defaultValue: "Failed to process image"
-          })
-        )
-        return false
-      }
-
-      const rawBase64 = base64Match[1]
-      const headerBytes = decodeBase64Header(rawBase64)
-      if (!headerBytes) {
-        message.error(
-          t("settings:manageCharacters.avatar.invalidError", {
-            defaultValue: "Invalid image file"
-          })
-        )
-        return false
-      }
-
-      const mime = detectImageMime(headerBytes)
-      if (mime && ALLOWED_IMAGE_MIME_TYPES.has(mime)) {
-        onChange?.({
-          mode: "upload",
-          url: "",
-          base64: rawBase64
-        })
-      } else {
-        message.error(
-          t("settings:manageCharacters.avatar.formatError", {
-            defaultValue: "Only PNG, JPEG, GIF, and WebP images are supported"
-          })
-        )
-      }
-    } catch {
-      message.error(
-        t("settings:manageCharacters.avatar.processError", {
-          defaultValue: "Failed to process image"
-        })
-      )
-    } finally {
-      setLoading(false)
-    }
-    return false // Prevent default upload behavior
   }
 
   const handleClearUpload = () => {
@@ -372,30 +422,7 @@ export function AvatarField({
               </button>
             </div>
           ) : (
-            <Upload.Dragger
-              accept="image/png,image/jpeg,image/gif"
-              showUploadList={false}
-              beforeUpload={handleUpload}
-              disabled={loading}
-              className="!border-dashed !border-border hover:!border-primary">
-              <div className="flex flex-col items-center gap-2 py-4">
-                <ImageIcon className="w-8 h-8 text-text-subtle" />
-                <p className="text-sm text-text-muted">
-                  {loading
-                    ? t("common:loading.title", {
-                        defaultValue: "Loading..."
-                      })
-                    : t("settings:manageCharacters.avatar.dropzone", {
-                        defaultValue: "Click or drag image to upload"
-                      })}
-                </p>
-                <p className="text-xs text-text-subtle">
-                  {t("settings:manageCharacters.avatar.formats", {
-                    defaultValue: "PNG, JPEG, or GIF"
-                  })}
-                </p>
-              </div>
-            </Upload.Dragger>
+            <AvatarUpload onChange={onChange} />
           )}
         </div>
       )}

@@ -85,6 +85,32 @@ async def test_find_module_for_tool_handles_registry_mutation_during_iteration()
 
 
 @pytest.mark.asyncio
+async def test_registered_tool_name_snapshot_is_read_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _NamedModule(_GateLookupModule):
+        async def get_tools(self) -> list[dict[str, Any]]:
+            return [{"name": f"{self.config.name}.search"}]
+
+    registry = ModuleRegistry()
+    for name in ("notes", "media", "removed"):
+        await registry.register_module(name, _NamedModule, ModuleConfig(name=name))
+    await registry.unregister_module("removed")
+    monkeypatch.setitem(registry._tool_registry, "removed.search", "removed")
+
+    async def unexpected_module_call(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("Taking a registered-name snapshot must not call a module")
+
+    monkeypatch.setattr(_NamedModule, "get_tools", unexpected_module_call)
+    monkeypatch.setattr(_NamedModule, "has_tool", unexpected_module_call)
+    snapshot = await registry.snapshot_registered_tool_names()
+    assert sorted(snapshot) == [
+        ("media", "media.search"),
+        ("notes", "notes.search"),
+    ]
+    assert snapshot[("media", "media.search")] is await registry.get_module("media")
+    assert registry._tool_registry["removed.search"] == "removed"
+
+
+@pytest.mark.asyncio
 async def test_find_module_for_resource_handles_registry_mutation_during_iteration():
     await _run_lookup_race("resource", "missing://resource")
 

@@ -468,16 +468,21 @@ def _getaddrinfo_with_timeout(
         )).warning("DNS resolver timed out before waiting for worker; failing closed")
         return []
     thread.join(remaining_s)
-    if thread.is_alive():
-        logger.bind(**_dns_log_fields(
-            host,
-            sensitive_observability=sensitive_observability,
-            endpoint_id=endpoint_id,
-            elapsed_s=time.monotonic() - start_time,
-            timeout_s=timeout_s,
-            event="dns_resolver_timeout",
-        )).warning("DNS resolver timed out; failing closed")
-        return []
+    while thread.is_alive():
+        remaining_s = _remaining_dns_budget(start_time, timeout_s)
+        if remaining_s <= 0:
+            logger.bind(
+                **_dns_log_fields(
+                    host,
+                    sensitive_observability=sensitive_observability,
+                    endpoint_id=endpoint_id,
+                    elapsed_s=time.monotonic() - start_time,
+                    timeout_s=timeout_s,
+                    event="dns_resolver_timeout",
+                )
+            ).warning("DNS resolver timed out; failing closed")
+            return []
+        thread.join(remaining_s)
     if error_types:
         logger.bind(**_dns_log_fields(
             host,
@@ -949,6 +954,37 @@ def evaluate_platform_webhook_url_policy(url: str) -> URLPolicyResult:
         allowlist=allowlist,
         denylist=denylist,
         block_private_override=True,
+        sensitive_observability=True,
+    )
+
+
+def evaluate_admin_webhook_e2e_loopback_policy(url: str) -> URLPolicyResult:
+    """Allow only the exact IPv4 loopback target used by isolated admin E2E."""
+    try:
+        parsed = urlparse(url)
+        host = _normalize_hostname(parsed.hostname or "")
+    except (TypeError, ValueError):
+        parsed = None
+        host = ""
+    if (
+        parsed is None
+        or parsed.scheme.lower() != "http"
+        or host != "127.0.0.1"
+        or parsed.username is not None
+        or parsed.password is not None
+        or bool(parsed.fragment)
+    ):
+        return URLPolicyResult(
+            False,
+            "Admin webhook E2E loopback target denied",
+            reason_code="address_forbidden",
+        )
+    return evaluate_url_policy(
+        url,
+        allowlist=[],
+        denylist=[],
+        block_private_override=False,
+        resolved_ips_override=("127.0.0.1",),
         sensitive_observability=True,
     )
 

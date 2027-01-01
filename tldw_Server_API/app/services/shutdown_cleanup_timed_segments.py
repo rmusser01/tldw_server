@@ -20,10 +20,8 @@ class CleanupTimedShutdownHandles:
 async def shutdown_cleanup_timed_segments(
     *,
     app: Any,
-    db_pool: Any | None,
     session_manager: Any | None,
     heavy_startup_handles: Any | None,
-    in_pytest_for_db_pool_shutdown: bool,
     in_pytest_for_tts_shutdown: bool,
     import_exceptions: tuple[type[BaseException], ...],
     startup_guard_exceptions: tuple[type[BaseException], ...],
@@ -33,11 +31,6 @@ async def shutdown_cleanup_timed_segments(
     logger.info("App Shutdown: Cleaning up resources...")
     logger.info("App Shutdown: Audit services cleanup handled by dependency injection")
 
-    await _shutdown_auth_db_pool(
-        db_pool=db_pool,
-        in_pytest_for_db_pool_shutdown=in_pytest_for_db_pool_shutdown,
-        guard_exceptions=startup_guard_exceptions,
-    )
     await _shutdown_resource_cleanup(
         app=app,
         session_manager=session_manager,
@@ -61,6 +54,10 @@ async def shutdown_cleanup_timed_segments(
             startup_guard_exceptions=startup_guard_exceptions,
             import_exceptions=import_exceptions,
         )
+        # After the worker threads: one still waiting for a provider's reply would lose its connection.
+        await _shutdown_http_client(
+            guard_exceptions=startup_guard_exceptions,
+        )
         await _shutdown_cpu_pools(
             guard_exceptions=startup_guard_exceptions,
         )
@@ -71,12 +68,6 @@ async def shutdown_cleanup_timed_segments(
         )
 
     return CleanupTimedShutdownHandles()
-
-
-async def _shutdown_auth_db_pool(**kwargs) -> None:
-    from tldw_Server_API.app.services.shutdown_auth_db_pool import shutdown_auth_db_pool
-
-    await shutdown_auth_db_pool(**kwargs)
 
 
 async def _shutdown_resource_cleanup(**kwargs) -> None:
@@ -107,6 +98,19 @@ async def _shutdown_executor_resources(**kwargs) -> None:
     )
 
     await shutdown_executor_resources(**kwargs)
+
+
+async def _shutdown_http_client(
+    *,
+    guard_exceptions: tuple[type[BaseException], ...],
+) -> None:
+    try:
+        from tldw_Server_API.app.core.http_client import shutdown_http_client
+
+        await shutdown_http_client()
+        logger.info("App Shutdown: HTTP client sessions shutdown complete")
+    except guard_exceptions as exc:
+        logger.exception(f"App Shutdown: Error shutting down HTTP client sessions: {exc}")
 
 
 async def _shutdown_cpu_pools(**kwargs) -> None:

@@ -1,4 +1,5 @@
 import React from "react"
+import { speakBrowserUtterance } from "@/services/browser-speech"
 import { useAudioSourceCatalog } from "@/hooks/useAudioSourceCatalog"
 import { useAudioSourcePreferences } from "@/hooks/useAudioSourcePreferences"
 import { useMicStream } from "@/hooks/useMicStream"
@@ -1240,7 +1241,7 @@ export const usePersonaLiveVoiceController = ({
         }
         utterance.onerror = () => handleSpeechFailure()
         setState("speaking")
-        synthesis.speak(utterance)
+        speakBrowserUtterance(synthesis, utterance)
       } catch {
         handleSpeechFailure()
       }

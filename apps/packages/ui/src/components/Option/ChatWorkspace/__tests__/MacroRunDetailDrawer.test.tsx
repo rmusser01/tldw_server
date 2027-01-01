@@ -42,6 +42,8 @@ describe("MacroRunDetailDrawer", () => {
     render(<MacroRunDetailDrawer runId="run-1" open onClose={vi.fn()} />)
 
     await waitFor(() => expect(mocks.getChatMacroRun).toHaveBeenCalledWith("run-1"))
+    expect(screen.getByRole("dialog", { name: "Macro run detail" })).toHaveClass("bg-surface")
+    expect(screen.getByRole("button", { name: "Close macro run detail" })).toHaveClass("hover:bg-surface2")
     expect(await screen.findByText("Macro run detail")).toBeInTheDocument()
     expect(screen.getByText("completed")).toBeInTheDocument()
     expect(screen.getByText("Summary")).toBeInTheDocument()

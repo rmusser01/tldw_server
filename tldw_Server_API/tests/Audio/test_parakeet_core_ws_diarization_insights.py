@@ -289,6 +289,44 @@ async def test_core_ws_with_diarization_and_insights(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_core_websocket_sends_each_final_and_commits_only_new_tail():
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Parakeet_Core_Streaming import ws_server
+
+    samples = np.ones(36000, dtype=np.float32)
+    messages = [
+        {"type": "config", "chunk_duration": 1.0, "overlap_duration": 0.5, "enable_partial": False},
+        {"type": "audio", "data": base64.b64encode(samples.tobytes()).decode("ascii")},
+        {"type": "commit"}, {"type": "commit"}, {"type": "stop"},
+    ]
+    ws = DummyWebSocket([json.dumps(message) for message in messages])
+    await ws_server.websocket_parakeet_core(ws, decode_fn=lambda audio, rate: f"samples-{len(audio)}")
+
+    finals = [frame for frame in ws.outputs if frame.get("type") == "final"]
+    assert [frame["text"] for frame in finals] == ["samples-16000"] * 3 + ["samples-12000"]
+    assert [frame["chunk_end"] for frame in finals] == pytest.approx([1, 1.5, 2, 2.25])
+    assert all("_audio_chunk" not in frame for frame in finals)
+
+
+@pytest.mark.asyncio
+async def test_core_websocket_honors_sample_rate_and_finishes_old_rate_before_switch():
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Parakeet_Core_Streaming import ws_server
+
+    def packet(count):
+        samples = np.ones(count, dtype=np.float32)
+        return {"type": "audio", "data": base64.b64encode(samples.tobytes()).decode("ascii")}
+
+    messages = [
+        {"type": "config", "sample_rate": 8000, "chunk_duration": 1.0, "enable_partial": False},
+        packet(10000), {"type": "config", "sample_rate": 16000}, packet(16000), {"type": "stop"},
+    ]
+    ws = DummyWebSocket([json.dumps(message) for message in messages])
+    await ws_server.websocket_parakeet_core(ws, decode_fn=lambda audio, rate: f"{len(audio)}@{rate}")
+    finals = [frame for frame in ws.outputs if frame.get("type") == "final"]
+    assert [frame["text"] for frame in finals] == ["8000@8000", "6000@8000", "16000@16000"]
+    assert [frame["chunk_end"] for frame in finals] == pytest.approx([1.0, 1.25, 2.25])
+
+
+@pytest.mark.asyncio
 async def test_core_ws_finally_flushes_and_closes_transcriber(monkeypatch):
     import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Parakeet_Core_Streaming.ws_server as wsmod
 

@@ -3,6 +3,17 @@ import { Modal } from "antd"
 import { useTranslation } from "react-i18next"
 import { isMac } from "@/hooks/useKeyboardShortcuts"
 
+/**
+ * Single source of truth for Research Workspace keyboard shortcuts (ADR-145).
+ * Pane-focus chords use Alt+Shift+1/2/3 so they never collide with browser
+ * tab-switching (Cmd/Ctrl+1..3) or global layout mode navigation (Alt+1..3).
+ */
+export const WORKSPACE_PANE_SHORTCUTS = {
+  sources: "Alt+Shift+1",
+  chat: "Alt+Shift+2",
+  studio: "Alt+Shift+3"
+} as const
+
 type WorkspaceShortcutsModalProps = {
   open: boolean
   onClose: () => void
@@ -12,7 +23,7 @@ type WorkspaceShortcutsModalProps = {
 export const WorkspaceShortcutsModal: React.FC<WorkspaceShortcutsModalProps> = ({
   open,
   onClose,
-  includeShowShortcutsShortcut = false,
+  includeShowShortcutsShortcut = true
 }) => {
   const { t } = useTranslation(["playground"])
 
@@ -21,38 +32,42 @@ export const WorkspaceShortcutsModal: React.FC<WorkspaceShortcutsModalProps> = (
     const rows = [
       {
         action: t("playground:workspace.shortcutSearch", "Search workspace"),
-        combo: `${modifierLabel}+K`,
+        combo: `${modifierLabel}+K`
       },
       {
         action: t("playground:workspace.shortcutFocusSources", "Focus sources pane"),
-        combo: "Alt+1",
+        combo: WORKSPACE_PANE_SHORTCUTS.sources
       },
       {
         action: t("playground:workspace.shortcutFocusChat", "Focus chat pane"),
-        combo: "Alt+2",
+        combo: WORKSPACE_PANE_SHORTCUTS.chat
       },
       {
         action: t("playground:workspace.shortcutFocusStudio", "Focus studio pane"),
-        combo: "Alt+3",
+        combo: WORKSPACE_PANE_SHORTCUTS.studio
       },
       {
         action: t("playground:workspace.shortcutNewNote", "New note"),
-        combo: "Alt+N",
+        combo: "Alt+N"
       },
       {
         action: t("playground:workspace.shortcutNewWorkspace", "New workspace"),
-        combo: "Alt+Shift+N",
+        combo: "Alt+Shift+N"
       },
       {
         action: t("playground:workspace.shortcutUndo", "Undo"),
-        combo: `${modifierLabel}+Z`,
+        combo: `${modifierLabel}+Z`
       },
+      {
+        action: t("playground:workspace.shortcutCloseOverlay", "Close search or overlay"),
+        combo: "Esc"
+      }
     ]
 
     if (includeShowShortcutsShortcut) {
       rows.push({
         action: t("playground:workspace.shortcutShowShortcuts", "Show shortcuts"),
-        combo: "?",
+        combo: "?"
       })
     }
 

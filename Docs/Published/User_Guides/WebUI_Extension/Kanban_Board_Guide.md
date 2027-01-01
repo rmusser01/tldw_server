@@ -78,6 +78,12 @@ curl "http://localhost:8000/api/v1/kanban/boards" \
 - Soft delete: `DELETE /api/v1/kanban/boards/{id}`
 - Restore deleted: `POST /api/v1/kanban/boards/{id}/restore`
 
+#### Export and import a native board snapshot
+
+Use `GET /api/v1/kanban/boards/{id}/export` to download a `tldw_kanban_v1` snapshot of your board. The default includes active lists, cards and comments. An archived board still exports its board details and labels. Add `include_archived=true` to include archived lists and cards. Add `include_deleted=true` to include soft-deleted records and their `deleted` flags. Set both options to include records in either state. The POST export endpoint accepts the same options in its JSON body.
+
+Submit the snapshot as the `data` field to `POST /api/v1/kanban/boards/import` to create a new board in your account. Native import preserves archive state, soft-deletion state and card due completion. Older snapshots that omit these fields import as active and incomplete. All matching comments are exported. Import uses the configured board, list, card and comment limits, including the default of 500 active comments per card (`KANBAN_MAX_COMMENTS_PER_CARD`). Check `import_stats` for the number of records accepted.
+
 ### Lists
 
 Lists represent columns/stages in your workflow (e.g., "To Do", "In Progress", "Done").
@@ -698,6 +704,12 @@ Databases/user_databases/{user_id}/Kanban.db
 Developer note: when constructing `KanbanDB`, use
 `DatabasePaths.get_kanban_db_path(user_id)` (or `:memory:` in tests). Arbitrary
 filesystem paths are rejected.
+
+#### Optional retention workers
+
+Set `KANBAN_ACTIVITY_CLEANUP_ENABLED=true` to prune old activity according to each board's retention setting. Set `KANBAN_PURGE_ENABLED=true` to permanently remove soft-deleted items after `KANBAN_PURGE_GRACE_DAYS` (default 30 days). Both workers run daily by default. Configure their intervals in seconds with `KANBAN_ACTIVITY_CLEANUP_INTERVAL_SEC` and `KANBAN_PURGE_INTERVAL_SEC`.
+
+Each pass visits existing per-user Kanban databases in order. An unreadable store is retried on the next pass while other stores continue. A retention period longer than the stored history preserves those records. Shutdown immediately cancels a queued pass and waits for active discovery or SQLite work to finish.
 
 #### Backup
 

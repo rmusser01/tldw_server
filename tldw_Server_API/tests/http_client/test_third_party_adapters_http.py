@@ -348,8 +348,9 @@ def test_figshare_search_and_oai_raw(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(http_client, "create_client", fake_create_client)
 
-    items, total, err = figshare.search_articles("q", page=1, page_size=1)
-    assert err is None and items and total >= 1
+    # A partial first page is the whole result; a full page leaves the total unknown.
+    items, total, err = figshare.search_articles("q", page=1, page_size=10)
+    assert err is None and items and total == 1
     content, media_type, err2 = figshare.oai_raw({"verb": "Identify"})
     assert err2 is None and content == b"<oai/>" and media_type == "application/xml"
 

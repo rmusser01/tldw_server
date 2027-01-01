@@ -11,14 +11,6 @@ import numpy as np
 import pytest
 
 # Stub heavyweight audio deps before importing transcription library modules.
-if "torch" not in sys.modules:
-    _fake_torch = types.ModuleType("torch")
-    _fake_torch.__spec__ = importlib.machinery.ModuleSpec("torch", loader=None)
-    _fake_torch.Tensor = object
-    _fake_torch.nn = types.SimpleNamespace(Module=object)
-    _fake_torch.cuda = types.SimpleNamespace(is_available=lambda: False)
-    sys.modules["torch"] = _fake_torch
-
 if "faster_whisper" not in sys.modules:
     _fake_fw = types.ModuleType("faster_whisper")
     _fake_fw.__spec__ = importlib.machinery.ModuleSpec("faster_whisper", loader=None)

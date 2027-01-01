@@ -342,7 +342,7 @@ def test_postgres_forward_migration_adds_archive_terminal_projection_before_audi
 
 def test_postgres_audit_locks_before_scans_and_normalizes_compressed_rows():
     source = inspect.getsource(jobs_pg_migrations._audit_slides_generation_pg)
-    ensure_source = inspect.getsource(jobs_pg_migrations.ensure_jobs_tables_pg)
+    ensure_source = inspect.getsource(jobs_pg_migrations._install_jobs_schema_pg)
     forward_block = ensure_source.split("# Forward-migrate older installs:", 1)[1].split(
         "# Audit before creating the standalone archive indexes.",
         1,

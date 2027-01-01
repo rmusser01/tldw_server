@@ -68,7 +68,9 @@ vi.mock("@/services/model-settings", () => ({
 vi.mock("antd", async importOriginal => ({ ...await importOriginal<typeof import("antd")>(), message: { error: (value: unknown) => io.notifyError(value) } }))
 vi.mock("@/hooks/chat/useSelectedModel", () => ({ useSelectedModel: () => ({ setSelectedModel: io.deps?.setSelectedModel }) }))
 vi.mock("@/hooks/chat/useClearChat", () => ({ useClearChat: () => vi.fn() }))
-vi.mock("@/store/model", () => ({ useStoreChatModelSettings: () => ({ setSystemPrompt: io.deps?.setSystemPrompt }) }))
+vi.mock("@/store/model", () => ({
+  useStoreChatModelSettings: Object.assign(() => ({ setSystemPrompt: io.deps?.setSystemPrompt }), { getState: () => ({ chatLevelKeys: [] }) })
+}))
 vi.mock("@/hooks/useConnectionState", () => ({ useIsConnected: () => false }))
 vi.mock("@/hooks/useUndoNotification", () => ({ useUndoNotification: () => ({ showUndoNotification: vi.fn() }) }))
 vi.mock("@/components/Common/confirm-danger", () => ({ useConfirmDanger: () => vi.fn() }))

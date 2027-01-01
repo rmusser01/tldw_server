@@ -1,5 +1,6 @@
 import React from "react"
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { ManageTab } from "../ManageTab"
@@ -13,6 +14,7 @@ import {
 } from "../../hooks"
 import { importQuizzesJson } from "@/services/quizzes"
 import { getOsceStation, listAllOsceStations } from "@/services/osce"
+import { expectInsideDesignSystemAlert } from "@/test-utils/designSystemAlert"
 
 vi.mock("react-i18next", () => ({ useTranslation: () => ({
   t: (_key: string, value?: string | { defaultValue?: string }) => typeof value === "string" ? value : value?.defaultValue ?? _key
@@ -476,21 +478,56 @@ describe("ManageTab OSCE authoring", () => {
     expect(screen.getByRole("button", { name: "Add station" })).toBeDisabled()
   })
 
+  it("offers a Retry in the design-system alert when stations fail to load", () => {
+    vi.mocked(useAllOsceStationsQuery).mockReturnValue({
+      error: new Error("offline"),
+      isLoading: false,
+      refetch: stationListRefetch
+    } as never)
+    render(<ManageTab onNavigateToCreate={() => {}} onNavigateToGenerate={() => {}} onStartQuiz={() => {}} />)
+    fireEvent.click(screen.getByRole("button", { name: "Manage stations" }))
+
+    const alert = expectInsideDesignSystemAlert("Failed to load stations.")
+    expect(alert).toHaveAttribute("role", "alert")
+    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }))
+    expect(stationListRefetch).toHaveBeenCalledTimes(1)
+  })
+
   it("keeps create blocked after failed reconciliation and clears it after a fresh list succeeds", async () => {
+    const user = userEvent.setup()
+    let rejectReload: ((error: Error) => void) | undefined
     stationListRefetch
-      .mockRejectedValueOnce(Object.assign(new Error("offline"), { status: 0 }))
+      .mockImplementationOnce(() => new Promise<never>((_resolve, reject) => {
+        rejectReload = reject
+      }))
       .mockResolvedValueOnce({ data: [] })
     render(<ManageTab onNavigateToCreate={() => {}} onNavigateToGenerate={() => {}} onStartQuiz={() => {}} />)
     fireEvent.click(screen.getByRole("button", { name: "Manage stations" }))
     fireEvent.click(screen.getByRole("button", { name: "Add station" }))
     fireEvent.click(await screen.findByRole("button", { name: "Simulate ambiguous station create" }))
 
-    fireEvent.click(await screen.findByRole("button", { name: "Reload station list" }))
+    const alert = expectInsideDesignSystemAlert("Station creation status is unknown.")
+    expect(alert).toHaveAttribute("role", "alert")
+    expect(alert).toHaveTextContent("Refresh the station list before creating another station to avoid a duplicate.")
+    const reload = within(alert).getByRole("button", { name: "Reload station list" })
+    reload.focus()
+    await user.keyboard("{Enter}")
+    expect(reload).toHaveFocus()
+    expect(reload).not.toBeDisabled()
+    expect(reload).toHaveAttribute("aria-busy", "true")
+    await user.keyboard("{Enter}")
+    expect(stationListRefetch).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      rejectReload?.(Object.assign(new Error("offline"), { status: 0 }))
+    })
 
     expect(await screen.findByText("Could not refresh stations. Creation remains blocked.")).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Add station" })).toBeDisabled()
+    expect(reload).toHaveFocus()
+    expect(reload).toHaveAttribute("aria-busy", "false")
 
-    fireEvent.click(screen.getByRole("button", { name: "Reload station list" }))
+    await user.keyboard("{Enter}")
 
     await waitFor(() => expect(screen.queryByText("Station creation status is unknown.")).not.toBeInTheDocument())
     expect(screen.getByRole("button", { name: "Add station" })).toBeEnabled()

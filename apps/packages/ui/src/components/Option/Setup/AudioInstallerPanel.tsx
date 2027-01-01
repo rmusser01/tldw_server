@@ -1,6 +1,5 @@
 import React from "react"
 import {
-  Alert,
   Button,
   Card,
   Descriptions,
@@ -12,6 +11,8 @@ import {
   Typography
 } from "antd"
 import { useTranslation } from "react-i18next"
+
+import { Alert } from "@/components/ui/primitives/Alert"
 
 import { useAudioInstaller } from "./hooks/useAudioInstaller"
 
@@ -64,34 +65,35 @@ export const AudioInstallerPanel: React.FC = () => {
   if (adminGuard === "forbidden") {
     return (
       <Alert
-        type="warning"
-        showIcon
+        variant="warning"
         title={t(
           "settings:audioInstaller.forbiddenTitle",
           "Admin access required"
         )}
-        description={t(
+      >
+        {t(
           "settings:audioInstaller.forbiddenBody",
           "Audio model installation requires server admin access."
         )}
-      />
+      </Alert>
     )
   }
 
   if (adminGuard === "notFound") {
     return (
       <Alert
-        type="info"
-        showIcon
+        variant="info"
+        role="alert"
         title={t(
           "settings:audioInstaller.unavailableTitle",
           "Audio installer unavailable"
         )}
-        description={t(
+      >
+        {t(
           "settings:audioInstaller.unavailableBody",
           "This server does not expose the admin audio installer yet."
         )}
-      />
+      </Alert>
     )
   }
 
@@ -110,16 +112,15 @@ export const AudioInstallerPanel: React.FC = () => {
 
         {error && (
           <Alert
-            type="error"
-            showIcon
+            variant="error"
             title={t("settings:audioInstaller.errorTitle", "Installer request failed")}
-            description={error}
-            action={
-              <Button size="small" onClick={() => void refresh()}>
-                {t("common:retry", "Retry")}
-              </Button>
-            }
-          />
+            action={{
+              label: t("common:retry", "Retry"),
+              onClick: () => void refresh()
+            }}
+          >
+            {error}
+          </Alert>
         )}
 
         {/* One column on phones: two squeezed columns wrapped values one
@@ -256,19 +257,17 @@ export const AudioInstallerPanel: React.FC = () => {
               )}
               {(installStatus.errors || []).length > 0 && (
                 <Alert
-                  type="warning"
-                  showIcon
+                  variant="warning"
                   title={t("settings:audioInstaller.installErrors", "Installer issues")}
-                  description={
-                    <ul className="mb-0 pl-5">
-                      {(installStatus.errors || []).map((entry, index) => (
-                        <li key={`${renderInstallerError(entry)}:${index}`}>
-                          {renderInstallerError(entry)}
-                        </li>
-                      ))}
-                    </ul>
-                  }
-                />
+                >
+                  <ul className="mb-0 pl-5">
+                    {(installStatus.errors || []).map((entry, index) => (
+                      <li key={`${renderInstallerError(entry)}:${index}`}>
+                        {renderInstallerError(entry)}
+                      </li>
+                    ))}
+                  </ul>
+                </Alert>
               )}
             </Space>
           </Card>
@@ -290,19 +289,18 @@ export const AudioInstallerPanel: React.FC = () => {
               )}
               {(verification.remediation_items || []).length > 0 && (
                 <Alert
-                  type="info"
-                  showIcon
+                  variant="info"
+                  role="alert"
                   title={t("settings:audioInstaller.remediationTitle", "Remediation")}
-                  description={
-                    <ul className="mb-0 pl-5">
-                      {(verification.remediation_items || []).map((entry, index) => (
-                        <li key={`${renderRemediation(entry)}:${index}`}>
-                          {renderRemediation(entry)}
-                        </li>
-                      ))}
-                    </ul>
-                  }
-                />
+                >
+                  <ul className="mb-0 pl-5">
+                    {(verification.remediation_items || []).map((entry, index) => (
+                      <li key={`${renderRemediation(entry)}:${index}`}>
+                        {renderRemediation(entry)}
+                      </li>
+                    ))}
+                  </ul>
+                </Alert>
               )}
             </Space>
           </Card>

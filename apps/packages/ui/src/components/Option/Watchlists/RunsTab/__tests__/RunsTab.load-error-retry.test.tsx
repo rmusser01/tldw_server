@@ -1,5 +1,6 @@
 import React from "react"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, screen, waitFor } from "@testing-library/react"
+import { render } from "../../shared/__tests__/render-with-watchlists-query"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { RunsTab } from "../RunsTab"
 
@@ -69,6 +70,9 @@ vi.mock("antd", () => {
     Select,
     Button,
     Dropdown,
+    Popconfirm: ({ onConfirm, children }: any) => (
+      <span onClick={() => onConfirm?.()}>{children}</span>
+    ),
     Table,
     Progress,
     Tooltip,
@@ -103,18 +107,12 @@ vi.mock("../RunDetailDrawer", () => ({
 }))
 
 const baseState = (overrides: Record<string, unknown> = {}) => ({
-  runs: [],
-  runsLoading: false,
-  runsTotal: 0,
   runsPage: 1,
   runsPageSize: 20,
   runsJobFilter: null,
   runsStatusFilter: null,
-  pollingActive: false,
   runDetailOpen: false,
   selectedRunId: null,
-  setRuns: vi.fn(),
-  setRunsLoading: vi.fn(),
   setRunsPage: vi.fn(),
   setRunsPageSize: vi.fn(),
   setRunsJobFilter: vi.fn(),
@@ -122,7 +120,6 @@ const baseState = (overrides: Record<string, unknown> = {}) => ({
   setPollingActive: vi.fn(),
   openRunDetail: vi.fn(),
   closeRunDetail: vi.fn(),
-  updateRunInList: vi.fn(),
   ...overrides
 })
 
@@ -161,8 +158,10 @@ describe("RunsTab load-error retry", () => {
     const setRunsStatusFilter = vi.fn()
     mocks.storeStateRef.current = baseState({
       openRunDetail,
-      setRunsStatusFilter,
-      runs: [
+      setRunsStatusFilter
+    })
+    mocks.fetchWatchlistRunsMock.mockResolvedValue({
+      items: [
         {
           id: 71,
           job_id: 3,
@@ -181,31 +180,28 @@ describe("RunsTab load-error retry", () => {
           error_msg: null,
           stats: {}
         }
-      ]
-    })
-    mocks.fetchWatchlistRunsMock.mockResolvedValue({
-      items: [],
-      total: 0,
+      ],
+      total: 2,
       has_more: false
     })
 
     render(<RunsTab />)
 
     await waitFor(() => {
-      const attentionTitle = screen.getByText("Reliability attention required")
+      const attentionTitle = screen.getByText("Some runs need attention")
       expect(attentionTitle).toBeInTheDocument()
       expect(attentionTitle.closest('[data-ds-component="Alert"]')).toBeInTheDocument()
       expect(
         screen.getByText(
-          "1 failed run and 1 stalled run need review. The source request timed out. Retry, or lower concurrency for this source."
+          "1 failed. 1 stalled. The source request timed out. Retry, or lower concurrency for this source."
         )
       ).toBeInTheDocument()
     })
 
-    fireEvent.click(screen.getByRole("button", { name: "View newest failed run" }))
+    fireEvent.click(screen.getByRole("button", { name: "View newest problem run" }))
     expect(openRunDetail).toHaveBeenCalledWith(71)
 
-    fireEvent.click(screen.getByRole("button", { name: "Show failed runs" }))
-    expect(setRunsStatusFilter).toHaveBeenCalledWith("failed")
+    fireEvent.click(screen.getByRole("button", { name: "Show failed & partial" }))
+    expect(setRunsStatusFilter).toHaveBeenCalledWith("failed,partial")
   })
 })

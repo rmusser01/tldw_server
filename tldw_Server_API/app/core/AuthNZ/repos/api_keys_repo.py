@@ -15,20 +15,9 @@ from tldw_Server_API.app.core.AuthNZ.database import (
     should_enforce_sqlite_schema_strictness,
     validate_required_sqlite_api_key_schema,
 )
+from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import affected_rows as _affected_row_count
+from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import fetch_value
 from tldw_Server_API.app.core.exceptions import APIKeyRotationRejected
-
-
-def _affected_row_count(result: Any) -> int:
-    """Normalize SQLite cursor/asyncpg status values to an affected-row count."""
-    rowcount = getattr(result, "rowcount", None)
-    if isinstance(rowcount, int):
-        return rowcount
-    if isinstance(result, str):
-        parts = result.strip().split()
-        if parts and parts[-1].isdigit():
-            return int(parts[-1])
-    return 0
-
 
 _SQLITE_API_KEY_LOOKUP_COLUMNS = (
     ("id", "id", None),
@@ -42,6 +31,7 @@ _SQLITE_API_KEY_LOOKUP_COLUMNS = (
     ("usage_count", "usage_count", "0"),
     ("key_hash", "key_hash", None),
     ("is_virtual", "COALESCE(is_virtual, 0)", "0"),
+    ("rotated_from", "rotated_from", "NULL"),
     ("parent_key_id", "parent_key_id", "NULL"),
     ("org_id", "org_id", "NULL"),
     ("team_id", "team_id", "NULL"),
@@ -53,11 +43,15 @@ _SQLITE_API_KEY_LOOKUP_COLUMNS = (
     ("llm_allowed_providers", "llm_allowed_providers", "NULL"),
     ("llm_allowed_models", "llm_allowed_models", "NULL"),
     ("metadata", "metadata", "NULL"),
+    ("suspended_at", "suspended_at", "NULL"),
+    ("owner_security_locked_at", "(SELECT security_locked_at FROM users WHERE users.id = api_keys.user_id)", None),
+    ("owner_is_active", "(SELECT is_active FROM users WHERE users.id = api_keys.user_id)", None),
 )
 
 _SQLITE_API_KEY_LIMIT_COLUMNS = (
     ("id", "id", None),
     ("is_virtual", "COALESCE(is_virtual, 0)", "0"),
+    ("rotated_from", "rotated_from", "NULL"),
     ("org_id", "org_id", "NULL"),
     ("team_id", "team_id", "NULL"),
     ("llm_budget_day_tokens", "llm_budget_day_tokens", "NULL"),
@@ -201,12 +195,14 @@ class AuthnzApiKeysRepo:
                     """
                     SELECT id, user_id, name, scope, status, expires_at,
                            rate_limit, allowed_ips, usage_count, key_hash,
-                           COALESCE(is_virtual, FALSE) AS is_virtual,
+                           COALESCE(is_virtual, FALSE) AS is_virtual, rotated_from,
                            parent_key_id, org_id, team_id,
                            llm_budget_day_tokens, llm_budget_month_tokens,
                            llm_budget_day_usd, llm_budget_month_usd,
                            llm_allowed_endpoints, llm_allowed_providers, llm_allowed_models,
-                           metadata
+                           metadata, suspended_at,
+                           (SELECT security_locked_at FROM users WHERE users.id = api_keys.user_id) AS owner_security_locked_at,
+                           (SELECT is_active FROM users WHERE users.id = api_keys.user_id) AS owner_is_active
                     FROM api_keys
                     WHERE key_hash = ANY($1::text[]) AND status = $2
                     ORDER BY created_at DESC
@@ -255,12 +251,14 @@ class AuthnzApiKeysRepo:
                     """
                     SELECT id, user_id, name, scope, status, expires_at,
                            rate_limit, allowed_ips, usage_count, key_hash,
-                           COALESCE(is_virtual, FALSE) AS is_virtual,
+                           COALESCE(is_virtual, FALSE) AS is_virtual, rotated_from,
                            parent_key_id, org_id, team_id,
                            llm_budget_day_tokens, llm_budget_month_tokens,
                            llm_budget_day_usd, llm_budget_month_usd,
                            llm_allowed_endpoints, llm_allowed_providers, llm_allowed_models,
-                           metadata
+                           metadata, suspended_at,
+                           (SELECT security_locked_at FROM users WHERE users.id = api_keys.user_id) AS owner_security_locked_at,
+                           (SELECT is_active FROM users WHERE users.id = api_keys.user_id) AS owner_is_active
                     FROM api_keys
                     WHERE key_id = $1 AND status = $2
                     ORDER BY created_at DESC
@@ -295,11 +293,11 @@ class AuthnzApiKeysRepo:
         *,
         conn: Any | None = None,
     ) -> dict[str, Any] | None:
-        """Fetch a specific key row for a user (id + user_id match)."""
+        """Fetch an owned key, locking it when called on the rotation transaction."""
         try:
             if conn is not None and self._is_postgres_backend():
                 row = await conn.fetchrow(
-                    "SELECT * FROM api_keys WHERE id = $1 AND user_id = $2",
+                    "SELECT * FROM api_keys WHERE id = $1 AND user_id = $2 FOR UPDATE",
                     key_id,
                     user_id,
                 )
@@ -363,7 +361,7 @@ class AuthnzApiKeysRepo:
                 row = await self.db_pool.fetchone(
                     """
                     SELECT id,
-                           COALESCE(is_virtual, FALSE) AS is_virtual,
+                           COALESCE(is_virtual, FALSE) AS is_virtual, rotated_from,
                            org_id, team_id,
                            llm_budget_day_tokens, llm_budget_month_tokens,
                            llm_budget_day_usd, llm_budget_month_usd,
@@ -1181,111 +1179,64 @@ class AuthnzApiKeysRepo:
                         conn=txn,
                     )
 
-            if self._is_postgres_backend():
-                expires_at_param = new_expires_at
-                if (
-                    isinstance(expires_at_param, datetime)
-                    and expires_at_param.tzinfo is not None
-                ):
-                    expires_at_param = expires_at_param.astimezone(timezone.utc).replace(tzinfo=None)
-
-                new_key_id = await conn.fetchval(
-                    """
-                    INSERT INTO api_keys (
-                        user_id, key_hash, key_id, key_prefix, name, description,
-                        scope, expires_at, rate_limit, allowed_ips, metadata
-                    )
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-                    RETURNING id
-                    """,
-                    user_id,
-                    new_key_hash,
-                    new_key_identifier,
-                    new_key_prefix,
-                    new_name,
-                    new_description,
-                    new_scope,
-                    expires_at_param,
-                    new_rate_limit,
-                    json.dumps(new_allowed_ips) if new_allowed_ips else None,
+            postgres = self._is_postgres_backend()
+            expires = new_expires_at
+            if expires is not None and expires.tzinfo is not None:
+                expires = expires.astimezone(timezone.utc).replace(tzinfo=None)
+            # Copy typed policy columns in the database, including TEXT/JSONB
+            # allowlists and the original metadata containing call and run limits.
+            new_key_id = await fetch_value(
+                conn,
+                postgres,
+                """
+                INSERT INTO api_keys (
+                    user_id, key_hash, key_id, key_prefix, name, description,
+                    scope, expires_at, rate_limit, allowed_ips, metadata, rotated_from,
+                    is_virtual, parent_key_id, org_id, team_id, usage_count,
+                    llm_budget_day_tokens, llm_budget_month_tokens, llm_budget_day_usd, llm_budget_month_usd,
+                    llm_allowed_endpoints, llm_allowed_providers, llm_allowed_models
+                )
+                SELECT user_id, ?, ?, ?, ?, ?,
+                       CASE WHEN is_virtual THEN scope ELSE ? END, ?,
+                       CASE WHEN is_virtual THEN rate_limit ELSE ? END,
+                       CASE WHEN is_virtual THEN allowed_ips ELSE ? END,
+                       CASE WHEN is_virtual THEN metadata ELSE ? END, id,
+                       is_virtual, parent_key_id, org_id, team_id,
+                       CASE WHEN is_virtual THEN COALESCE(usage_count, 0) ELSE 0 END,
+                       llm_budget_day_tokens, llm_budget_month_tokens, llm_budget_day_usd, llm_budget_month_usd,
+                       llm_allowed_endpoints, llm_allowed_providers, llm_allowed_models
+                FROM api_keys
+                WHERE id = ? AND user_id = ? AND status = ? AND suspended_at IS NULL
+                RETURNING id
+                """,
+                (
+                    new_key_hash, new_key_identifier, new_key_prefix, new_name, new_description,
+                    new_scope, expires if postgres else (new_expires_at.isoformat() if new_expires_at else None),
+                    new_rate_limit, json.dumps(new_allowed_ips) if new_allowed_ips else None,
                     json.dumps(new_metadata) if new_metadata else None,
-                )
+                    old_key_id, user_id, active_status,
+                ),
+            )
+            if new_key_id is None:
+                raise APIKeyRotationRejected()
 
-                norm_revoked_at = revoked_at
-                if isinstance(norm_revoked_at, datetime) and norm_revoked_at.tzinfo is not None:
-                    norm_revoked_at = norm_revoked_at.astimezone(timezone.utc).replace(tzinfo=None)
-
-                old_update_result = await conn.execute(
-                    """
-                    UPDATE api_keys
-                    SET status = $1, rotated_to = $2, revoked_at = $3,
-                        revoke_reason = $4
-                    WHERE id = $5 AND user_id = $6 AND status = $7
-                    """,
-                    rotated_status,
-                    new_key_id,
-                    norm_revoked_at,
-                    reason,
-                    old_key_id,
-                    user_id,
-                    active_status,
-                )
-                if _affected_row_count(old_update_result) == 0:
-                    raise APIKeyRotationRejected()
-                await conn.execute(
-                    "UPDATE api_keys SET rotated_from = $1 WHERE id = $2",
-                    old_key_id,
-                    new_key_id,
-                )
-            else:
-                cursor = await conn.execute(
-                    """
-                    INSERT INTO api_keys (
-                        user_id, key_hash, key_id, key_prefix, name, description,
-                        scope, expires_at, rate_limit, allowed_ips, metadata
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        user_id,
-                        new_key_hash,
-                        new_key_identifier,
-                        new_key_prefix,
-                        new_name,
-                        new_description,
-                        new_scope,
-                        new_expires_at.isoformat() if new_expires_at else None,
-                        new_rate_limit,
-                        json.dumps(new_allowed_ips) if new_allowed_ips else None,
-                        json.dumps(new_metadata) if new_metadata else None,
-                    ),
-                )
-                new_key_id = getattr(cursor, "lastrowid", None)
-
-                old_update_cursor = await conn.execute(
-                    """
-                    UPDATE api_keys
-                    SET status = ?, rotated_to = ?, revoked_at = ?,
-                        revoke_reason = ?
-                    WHERE id = ? AND user_id = ? AND status = ?
-                    """,
-                    (
-                        rotated_status,
-                        new_key_id,
-                        revoked_at.isoformat(),
-                        reason,
-                        old_key_id,
-                        user_id,
-                        active_status,
-                    ),
-                )
-                if _affected_row_count(old_update_cursor) == 0:
-                    raise APIKeyRotationRejected()
-                await conn.execute(
-                    "UPDATE api_keys SET rotated_from = ? WHERE id = ?",
-                    (old_key_id, new_key_id),
-                )
-
+            revoked = revoked_at
+            if revoked.tzinfo is not None:
+                revoked = revoked.astimezone(timezone.utc).replace(tzinfo=None)
+            previous = await fetch_value(
+                conn,
+                postgres,
+                """
+                UPDATE api_keys
+                SET status = ?, rotated_to = ?, revoked_at = ?, revoke_reason = ?
+                WHERE id = ? AND user_id = ? AND status = ? AND suspended_at IS NULL
+                RETURNING id
+                """,
+                (rotated_status, new_key_id, revoked if postgres else revoked_at.isoformat(), reason,
+                 old_key_id, user_id, active_status),
+            )
+            if previous is None:
+                raise APIKeyRotationRejected()
             return int(new_key_id)
         except Exception as exc:
             logger.error(f"AuthnzApiKeysRepo.rotate_key_atomic failed: {exc}")
@@ -1496,6 +1447,51 @@ class AuthnzApiKeysRepo:
         except Exception as exc:  # pragma: no cover - surfaced via higher layers
             logger.error(f"AuthnzApiKeysRepo.mark_key_expired failed: {exc}")
             raise
+
+    async def suspend_keys_created_since(self, *, user_id: int, since: datetime, now: datetime) -> int:
+        """Suspend the user's active, unsuspended keys created after ``since``; return how many (TASK-15679).
+
+        ``created_at`` is written by the database default (UTC text on SQLite, a naive session-time-zone
+        TIMESTAMP on PostgreSQL), so the comparison happens in SQL on each backend.
+        """
+        if self._is_postgres_backend():
+            result = await self.db_pool.execute(
+                "UPDATE api_keys SET suspended_at = $1 WHERE user_id = $2 AND status = 'active' "
+                "AND suspended_at IS NULL AND created_at > $3::timestamptz",
+                now,
+                int(user_id),
+                since,
+            )
+        else:
+            result = await self.db_pool.execute(
+                "UPDATE api_keys SET suspended_at = ? WHERE user_id = ? AND status = 'active' "
+                "AND suspended_at IS NULL AND datetime(created_at) > datetime(?)",
+                now.isoformat(),
+                int(user_id),
+                since.isoformat(),
+            )
+        return _affected_row_count(result)
+
+    async def unsuspend_key_for_user(self, *, key_id: int, user_id: int, conn: Any | None = None) -> bool:
+        """Lift the suspension of one of the user's keys; True when it was suspended (TASK-15679).
+
+        With ``conn`` the update joins the caller's transaction; without it, it runs in its own.
+        """
+        if conn is None:
+            async with self.db_pool.transaction() as txn:
+                return await self.unsuspend_key_for_user(key_id=key_id, user_id=user_id, conn=txn)
+        if self._is_postgres_backend():
+            result = await conn.execute(
+                "UPDATE api_keys SET suspended_at = NULL WHERE id = $1 AND user_id = $2 AND suspended_at IS NOT NULL",
+                int(key_id),
+                int(user_id),
+            )
+            return _affected_row_count(result) > 0
+        cursor = await conn.execute(
+            "UPDATE api_keys SET suspended_at = NULL WHERE id = ? AND user_id = ? AND suspended_at IS NOT NULL",
+            (int(key_id), int(user_id)),
+        )
+        return getattr(cursor, "rowcount", 0) > 0
 
     async def insert_audit_log(
         self,

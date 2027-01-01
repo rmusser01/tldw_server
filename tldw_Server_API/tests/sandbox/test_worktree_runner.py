@@ -343,6 +343,7 @@ def test_start_run_failure_after_worktree_create_destroys_worktree(
         pytest.fail("created worktree should have been removed")
 
 
+@pytest.mark.usefixtures("fake_host_process_groups")
 def test_start_run_timeout_cleans_worktree_run_dir_and_active_tracking(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -355,6 +356,16 @@ def test_start_run_timeout_cleans_worktree_run_dir_and_active_tracking(
     run_id = "run-worktree-timeout-cleanup"
     destroy_calls: list[tuple[str, str]] = []
     killpg_calls: list[tuple[int, int]] = []
+    group_running = True
+
+    def _killpg(pid: int, sig: int) -> None:
+        nonlocal group_running
+        if sig == 0:
+            if not group_running:
+                raise ProcessLookupError()
+            return
+        killpg_calls.append((pid, sig))
+        group_running = False
 
     def _mkdtemp(prefix: str) -> str:
         if prefix != "tldw_wt_run_":
@@ -418,7 +429,7 @@ def test_start_run_timeout_cleans_worktree_run_dir_and_active_tracking(
     monkeypatch.setattr(
         worktree_module.os,
         "killpg",
-        lambda pid, sig: killpg_calls.append((pid, sig)),
+        _killpg,
         raising=False,
     )
 
@@ -453,6 +464,7 @@ def test_start_run_timeout_cleans_worktree_run_dir_and_active_tracking(
             WorktreeRunner._cancelled_runs.discard(run_id)  # type: ignore[attr-defined]
 
 
+@pytest.mark.usefixtures("fake_host_process_groups")
 def test_start_run_applies_artifact_and_log_caps(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -556,6 +568,7 @@ def test_start_run_applies_artifact_and_log_caps(
     assert destroy_calls == [(str(created_worktree), str(repo))]
 
 
+@pytest.mark.usefixtures("fake_host_process_groups")
 def test_cancelled_run_drops_artifact_counters(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -672,6 +685,7 @@ def test_cancel_run_returns_false_when_no_proc() -> None:
     assert WorktreeRunner.cancel_run("nonexistent-run") is False
 
 
+@pytest.mark.usefixtures("fake_host_process_groups")
 def test_cancel_run_kills_active_process_group_and_removes_run_dir(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -693,13 +707,18 @@ def test_cancel_run_kills_active_process_group_and_removes_run_dir(
         WorktreeRunner._active_run_dir[rid] = str(run_dir)  # type: ignore[attr-defined]
 
     killpg_calls: list[tuple[int, int]] = []
-    has_killpg = hasattr(worktree_module.os, "killpg")
-    if has_killpg:
-        monkeypatch.setattr(
-            worktree_module.os,
-            "killpg",
-            lambda pid, sig: killpg_calls.append((pid, sig)),
-        )
+    group_running = True
+
+    def _killpg(pid: int, sig: int) -> None:
+        nonlocal group_running
+        if sig == 0:
+            if not group_running:
+                raise ProcessLookupError()
+            return
+        killpg_calls.append((pid, sig))
+        group_running = False
+
+    monkeypatch.setattr(worktree_module.os, "killpg", _killpg)
     monkeypatch.setattr(WorktreeRunner, "_cancel_grace_seconds", classmethod(lambda cls: 0))
 
     try:
@@ -711,8 +730,7 @@ def test_cancel_run_kills_active_process_group_and_removes_run_dir(
             WorktreeRunner._cancelled_runs.discard(rid)  # type: ignore[attr-defined]
 
     assert ok is True
-    expected_killpg_calls = [(4321, signal.SIGTERM)] if has_killpg else []
-    assert killpg_calls == expected_killpg_calls
+    assert killpg_calls == [(4321, signal.SIGTERM)]
     assert not run_dir.exists()
     with WorktreeRunner._active_lock:  # type: ignore[attr-defined]
         assert rid not in WorktreeRunner._active_proc  # type: ignore[attr-defined]

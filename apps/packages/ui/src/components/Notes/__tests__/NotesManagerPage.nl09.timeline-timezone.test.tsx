@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import NotesManagerPage from "../NotesManagerPage"
+import { openNotesViewSelect } from "./notes-view-select-test-utils"
 
 // NL-09: the Timeline groups notes by the reader's local month.
 
@@ -204,6 +205,7 @@ describe("NotesManagerPage NL-09 timeline time zone", { timeout: 60_000 }, () =>
   it("shows an Oct 2 note under October for a reader in Los Angeles", async () => {
     renderPage()
 
+    await openNotesViewSelect()
     fireEvent.click(await screen.findByTestId("notes-view-mode-timeline"))
 
     const group = await screen.findByTestId("notes-timeline-group-2026-10")

@@ -92,13 +92,13 @@ def create_tts_history_entry(
             params_str,
             status,
             segments_str,
-            1 if favorite else 0,
+            bool(favorite),
             int(job_id) if job_id is not None else None,
             int(output_id) if output_id is not None else None,
             artifacts_str,
             artifact_deleted_at,
             error_message,
-            1 if deleted else 0,
+            bool(deleted),
             deleted_at,
         ),
         commit=True,
@@ -135,7 +135,7 @@ def _build_tts_history_filters(
         conditions.append("deleted = 0")
     if favorite is not None:
         conditions.append("favorite = ?")
-        params.append(1 if favorite else 0)
+        params.append(bool(favorite))
     if provider:
         conditions.append("provider = ?")
         params.append(str(provider))
@@ -299,7 +299,7 @@ def update_tts_history_favorite(
     """Set or clear the favorite bit for a TTS history row."""
     cursor = self.execute_query(
         "UPDATE tts_history SET favorite = ? WHERE id = ? AND user_id = ? AND deleted = 0",
-        (1 if favorite else 0, int(history_id), str(user_id)),
+        (bool(favorite), int(history_id), str(user_id)),
         commit=True,
     )
     try:
@@ -328,12 +328,32 @@ def soft_delete_tts_history_entry(
         return False
 
 
+def has_tts_history_table(self) -> bool:
+    """Check native catalog presence without creating history or suppressing database errors."""
+    query = (
+        "SELECT to_regclass('public.tts_history') IS NOT NULL AS present"
+        if self.backend_type == BackendType.POSTGRESQL
+        else "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='tts_history') AS present"
+    )
+    return bool(self.execute_query(query).fetchone()["present"])
+
+
+def get_tts_history_output_watermark(self, *, user_id: str, output_id: int) -> int:
+    """Bound delivery to the monotonically allocated history IDs linked to this output."""
+    row = self.execute_query(
+        "SELECT MAX(id) AS last_id FROM tts_history WHERE user_id=? AND output_id=? AND deleted=0",
+        (str(user_id), int(output_id)),
+    ).fetchone()
+    return int(row["last_id"] or 0)
+
+
 def mark_tts_history_artifacts_deleted_for_output(
     self,
     *,
     user_id: str,
     output_id: int,
     deleted_at: str | None = None,
+    max_history_id: int | None = None,
 ) -> int:
     """Clear artifact linkage for rows attached to the given output artifact."""
     ts = deleted_at or self._get_current_utc_timestamp_str()
@@ -341,9 +361,9 @@ def mark_tts_history_artifacts_deleted_for_output(
         (
             "UPDATE tts_history "
             "SET artifact_deleted_at = ?, output_id = NULL, artifact_ids = NULL "
-            "WHERE user_id = ? AND output_id = ? AND deleted = 0"
+            "WHERE user_id = ? AND output_id = ? AND deleted = 0 AND id <= COALESCE(?, id)"
         ),
-        (ts, str(user_id), int(output_id)),
+        (ts, str(user_id), int(output_id), max_history_id),
         commit=True,
     )
     try:
@@ -479,6 +499,8 @@ __all__ = [
     "get_tts_history_entry",
     "update_tts_history_favorite",
     "soft_delete_tts_history_entry",
+    "get_tts_history_output_watermark",
+    "has_tts_history_table",
     "mark_tts_history_artifacts_deleted_for_output",
     "mark_tts_history_artifacts_deleted_for_file_id",
     "purge_tts_history_for_user",

@@ -24,6 +24,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { api } from '@/lib/api-client';
 import { buildRecentUtcDayKeys, buildSparklinePoints } from '@/lib/provider-token-trends';
 import type { DependencyUptimeStats, SystemDependencyItem, SystemDependencyStatus } from '@/types';
+import { normalizeDashboardHealthStatus } from '@/lib/dashboard-health';
 
 type ProviderHealthStatus = 'reachable' | 'unreachable' | 'unknown';
 
@@ -531,7 +532,7 @@ export default function DependenciesPage() {
       const result = await api.getSystemDependencies();
       if (seq !== systemDepsSeqRef.current) return; // stale response
       const items = Array.isArray(result.items) ? result.items : [];
-      setSystemDeps(items);
+      setSystemDeps(items.map((dep) => ({ ...dep, status: normalizeDashboardHealthStatus(dep.status) })));
       setSystemDepsCheckedAt(result.checked_at ?? new Date().toISOString());
 
       // Fetch 7-day uptime stats for each dependency (best-effort)
@@ -618,7 +619,8 @@ export default function DependenciesPage() {
     const healthy = systemDeps.filter((d) => d.status === 'healthy').length;
     const degraded = systemDeps.filter((d) => d.status === 'degraded').length;
     const down = systemDeps.filter((d) => d.status === 'down').length;
-    return { total: systemDeps.length, healthy, degraded, down };
+    const unknown = systemDeps.length - healthy - degraded - down;
+    return { total: systemDeps.length, healthy, degraded, down, unknown };
   }, [systemDeps]);
 
   const hasLoadedData = providers.length > 0 || Object.keys(providerChecks).length > 0;
@@ -677,6 +679,9 @@ export default function DependenciesPage() {
               </CardHeader>
               <CardContent>
                 <p className="text-2xl font-bold">{systemDepsSummary.total}</p>
+                <p className="text-xs text-muted-foreground">
+                  {systemDepsSummary.degraded} degraded · {systemDepsSummary.down} down · {systemDepsSummary.unknown} unknown
+                </p>
               </CardContent>
             </Card>
             <Card>

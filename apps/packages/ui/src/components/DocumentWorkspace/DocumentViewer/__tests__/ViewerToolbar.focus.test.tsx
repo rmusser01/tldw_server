@@ -66,6 +66,10 @@ vi.mock("../EpubViewer/EpubSettingsPanel", () => ({
   EpubSettingsPanel: () => <div data-testid="epub-settings" />,
 }))
 
+vi.mock("../PageNoteButton", () => ({
+  PageNoteButton: () => <div data-testid="page-note-button" />,
+}))
+
 describe("ViewerToolbar focus-visible contract", () => {
   it("applies focus-visible classes to non-shell toolbar controls", () => {
     render(

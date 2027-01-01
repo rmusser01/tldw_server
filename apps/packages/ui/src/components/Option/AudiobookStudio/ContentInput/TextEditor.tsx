@@ -1,9 +1,10 @@
 import React from "react"
-import { Input, Button, Card, Space, Radio, Typography, Alert, Segmented } from "antd"
+import { Input, Button, Card, Space, Radio, Typography, Segmented } from "antd"
 import { useTranslation } from "react-i18next"
 import { Scissors, FileText, Hash, Type, Eye, Edit2, Columns, Database } from "lucide-react"
 import { useAudiobookStudioStore, type SplitMode } from "@/store/audiobook-studio"
 import Markdown from "@/components/Common/Markdown"
+import { Alert } from "@/components/ui/primitives/Alert"
 import { ImportFromKnowledgeBase } from "./ImportFromKnowledgeBase"
 
 const { TextArea } = Input
@@ -280,13 +281,12 @@ export const TextEditor: React.FC<TextEditorProps> = ({ onSplitComplete }) => {
 
           {chapters.length > 0 && (
             <Alert
-              type="info"
+              variant="info"
               title={t(
                 "audiobook:split.existingChapters",
                 "You have {{count}} chapters. Splitting again will replace them.",
                 { count: chapters.length }
               )}
-              showIcon
             />
           )}
 

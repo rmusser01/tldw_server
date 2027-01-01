@@ -372,10 +372,10 @@ describe("NotesManagerPage stage 13 navigation filter summary", () => {
     expect(screen.getByLabelText("Clear active note filters")).toBeInTheDocument()
   }, 12000)
 
-  it("opens an Inbox view backed by the durable captured tag", async () => {
+  it("opens the Inbox, backed by the durable captured tag", async () => {
     renderPage()
 
-    fireEvent.click(screen.getByRole("button", { name: "Inbox" }))
+    fireEvent.click(await screen.findByRole("radio", { name: "Inbox" }))
 
     await waitFor(() => {
       expect(screen.getByTestId("notes-active-filter-summary")).toHaveTextContent(
@@ -384,7 +384,7 @@ describe("NotesManagerPage stage 13 navigation filter summary", () => {
     })
 
     expect(screen.getByTestId("notes-active-filter-summary-details")).toHaveTextContent(
-      "View: Inbox"
+      "Scope: Inbox"
     )
     const searchCall = mockBgRequest.mock.calls.find(([request]) => {
       const path = String((request as { path?: string }).path || "")

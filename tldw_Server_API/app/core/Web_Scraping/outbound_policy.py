@@ -20,6 +20,8 @@ from tldw_Server_API.app.core.Metrics import increment_counter
 from tldw_Server_API.app.core.Security import egress as egress_policy
 from tldw_Server_API.app.core.Web_Scraping.filters import RobotsFilter
 
+from .runtime.controls import ParentStop
+
 _Mode = Literal["compat", "strict"]
 
 
@@ -189,8 +191,9 @@ async def decide_web_outbound_policy(
     if not respect_robots:
         return _decision(True, mode=mode, reason="robots_skipped", stage=stage, source=source)
 
-    robots_filter = robots_filter or RobotsFilter(
-        user_agent=user_agent or "*", **({"credential_free": True} if credential_free else {})
+    robots_filter = robots_filter or (
+        RobotsFilter(user_agent=user_agent or "*", credential_free=True)
+        if credential_free else RobotsFilter(user_agent=user_agent or "*")
     )
     try:
         robots_result = await robots_filter.check(
@@ -215,6 +218,8 @@ async def decide_web_outbound_policy(
             stage=stage,
             source=source,
         )
+    except ParentStop:
+        raise
     except Exception as exc:  # pragma: no cover - explicit behavior covered by monkeypatched tests
         logger.bind(
             source=source,

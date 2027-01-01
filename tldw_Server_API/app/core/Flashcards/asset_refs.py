@@ -26,20 +26,13 @@ def build_flashcard_asset_markdown(asset_uuid: str, alt_text: str = "") -> str:
     return f"![{normalized_alt}]({build_flashcard_asset_reference(asset_uuid)})"
 
 
-def extract_flashcard_asset_uuids(text: str | None) -> list[str]:
-    """Extract unique asset UUIDs in encounter order from flashcard markdown."""
-    if not text:
-        return []
-
-    seen: set[str] = set()
-    ordered: list[str] = []
-    for match in _MARKDOWN_ASSET_IMAGE_RE.finditer(text):
-        asset_uuid = match.group("asset_uuid")
-        if asset_uuid in seen:
-            continue
-        seen.add(asset_uuid)
-        ordered.append(asset_uuid)
-    return ordered
+def extract_flashcard_asset_uuids(text: str | None, *other_fields: str | None) -> list[str]:
+    """Extract unique managed asset UUIDs in field and encounter order."""
+    ordered: dict[str, None] = {}
+    for field in (text, *other_fields):
+        for match in _MARKDOWN_ASSET_IMAGE_RE.finditer(field or ""):
+            ordered[match.group("asset_uuid")] = None
+    return list(ordered)
 
 
 def sanitize_flashcard_text_for_search(text: str | None) -> str:

@@ -10,6 +10,7 @@ import pytest
 
 from tldw_Server_API.app.core.DB_Management.backends.base import ConstraintViolationError
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.chacha.migrations import postgres_steps, sqlite_steps
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.tests.DB_Management.test_native_chat_asset_io import _reserve
 
@@ -148,7 +149,8 @@ def test_previous_schema_upgrade_preserves_all_records_and_leaves_roles_unknown(
         assert all("role" not in row for row in before["native_chat_asset_references"])
         old.close_connection()
     expected = before | {
-        "native_chat_asset_references": [row | {"role": None} for row in before["native_chat_asset_references"]]
+        "conversations": [row | {"pinned_at": None, "scope_epoch": 0} for row in before["conversations"]],
+        "native_chat_asset_references": [row | {"role": None} for row in before["native_chat_asset_references"]],
     }
     incarnations = None
     try:
@@ -162,7 +164,9 @@ def test_previous_schema_upgrade_preserves_all_records_and_leaves_roles_unknown(
                     assert observed == incarnations
                 incarnations = observed
                 assert current == expected
-                assert upgraded.execute_query("SELECT version FROM db_schema_version").fetchone()["version"] == (
+                assert upgraded.execute_query(
+                    "SELECT version FROM db_schema_version WHERE schema_name = ?", (CharactersRAGDB._SCHEMA_NAME,)
+                ).fetchone()["version"] == (
                     CharactersRAGDB._POSTGRES_SCHEMA_VERSION
                     if backend_name == "postgres"
                     else CharactersRAGDB._CURRENT_SCHEMA_VERSION
@@ -189,20 +193,21 @@ def test_interrupted_role_upgrade_rolls_back_ddl_version_and_records(
         before = snapshot(old)
         old.close_connection()
     name = "_migrate_from_v83_to_v84_postgres" if backend_name == "postgres" else "_migrate_from_v79_to_v80"
-    migrate = getattr(CharactersRAGDB, name)
+    steps_module = postgres_steps if name.endswith("_postgres") else sqlite_steps
+    migrate = getattr(steps_module, name)
 
-    def interrupted(self: CharactersRAGDB, conn: Any) -> None:
-        migrate(self, conn)
+    def interrupted(ctx, conn) -> None:
+        migrate(ctx, conn)
         raise RuntimeError("role migration interrupted")
 
     try:
         with monkeypatch.context() as patch:
-            patch.setattr(CharactersRAGDB, name, interrupted)
+            patch.setattr(steps_module, name, interrupted)
             with pytest.raises(Exception, match="role migration interrupted"):
                 CharactersRAGDB(**kwargs)
-        assert old.execute_query("SELECT version FROM db_schema_version").fetchone()["version"] == (
-            83 if backend_name == "postgres" else 79
-        )
+        assert old.execute_query(
+            "SELECT version FROM db_schema_version WHERE schema_name = ?", (CharactersRAGDB._SCHEMA_NAME,)
+        ).fetchone()["version"] == (83 if backend_name == "postgres" else 79)
         assert snapshot(old) == before
     finally:
         old.close_connection()

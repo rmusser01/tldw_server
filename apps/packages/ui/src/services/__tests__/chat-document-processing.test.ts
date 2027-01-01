@@ -1,4 +1,3 @@
-import { File as NodeFile } from "node:buffer"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { UploadedFile } from "@/db/dexie/types"
@@ -373,8 +372,6 @@ describe("chat document processing service", () => {
   })
 
   it("reconstructs upload files and builds chat-scoped retrieval snippets", async () => {
-    // Native fetch returns Node blobs, which must use the matching File constructor.
-    vi.stubGlobal("File", NodeFile)
     const uploadFile = await dataUrlToUploadFile(makeUploadedFile())
 
     expect(uploadFile.name).toBe("notes.md")

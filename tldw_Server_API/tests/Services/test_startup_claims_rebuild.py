@@ -100,19 +100,20 @@ def test_run_claims_rebuild_iteration_submits_selected_media_ids(
     submissions: list[tuple[int, str, object]] = []
 
     class _FakeService:
-        def submit(self, *, media_id: int, db_path: str, owner_user_id: object = None) -> None:
-            submissions.append((media_id, db_path, owner_user_id))
+        def submit_scheduled_batch(self, media_ids, *, db_path, owner_user_id) -> None:
+            submissions.extend((media_id, db_path, owner_user_id) for media_id in media_ids)
 
     @contextmanager
     def _fake_db_session(app_settings):
         assert app_settings["CLAIMS_STALE_DAYS"] == 11
         yield 1, "/tmp/media.db", object()
 
-    def _fake_list_media_ids(db, *, policy, stale_days, compare_media_last_modified, limit):
+    def _fake_list_media_ids(db, *, policy, stale_days, compare_media_last_modified, limit, after_media_id):
         assert policy == "stale"
         assert stale_days == 11
         assert compare_media_last_modified is False
-        assert limit == 25
+        assert limit == 26
+        assert after_media_id is None
         return [101, 202]
 
     monkeypatch.setattr(startup_claims, "_claims_rebuild_db_session", _fake_db_session)

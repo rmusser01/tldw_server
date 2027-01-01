@@ -32,7 +32,10 @@ export interface UsePlaygroundSettingsDeps {
   openContextWindowModal: () => void
   openModelApiSelector: () => void
   setOpenModelSettings: (value: boolean) => void
-  setModeLauncherOpen: (value: boolean) => void
+  /** Opens Character & scene, where the character and its prompt are chosen. */
+  onReviewCharacterPrompt: () => void
+  /** Opens the model picker, where Compare starts. */
+  onAdjustCompare: () => void
   setOpenActorSettings: (value: boolean) => void
   trimLargestContextContributor: () => void
   insertSummaryCheckpointPrompt: () => void
@@ -66,7 +69,8 @@ export function usePlaygroundSettings(deps: UsePlaygroundSettingsDeps) {
     openContextWindowModal,
     openModelApiSelector,
     setOpenModelSettings,
-    setModeLauncherOpen,
+    onReviewCharacterPrompt,
+    onAdjustCompare,
     setOpenActorSettings,
     trimLargestContextContributor,
     insertSummaryCheckpointPrompt,
@@ -192,9 +196,9 @@ export function usePlaygroundSettings(deps: UsePlaygroundSettingsDeps) {
         ),
         actionLabel: t(
           "playground:composer.conflict.reviewModes",
-          "Review modes"
+          "Review character"
         ),
-        onAction: () => setModeLauncherOpen(true)
+        onAction: onReviewCharacterPrompt
       })
     }
 
@@ -207,9 +211,9 @@ export function usePlaygroundSettings(deps: UsePlaygroundSettingsDeps) {
         ),
         actionLabel: t(
           "playground:composer.conflict.adjustModes",
-          "Adjust modes"
+          "Adjust Compare"
         ),
-        onAction: () => setModeLauncherOpen(true)
+        onAction: onAdjustCompare
       })
     }
 
@@ -316,7 +320,8 @@ export function usePlaygroundSettings(deps: UsePlaygroundSettingsDeps) {
     selectedSystemPrompt,
     openModelApiSelector,
     setOpenModelSettings,
-    setModeLauncherOpen,
+    onReviewCharacterPrompt,
+    onAdjustCompare,
     showNonMessageContextWarning,
     summaryCheckpointSuggestion.reason,
     summaryCheckpointSuggestion.shouldSuggest,

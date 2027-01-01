@@ -27,10 +27,12 @@ from .identity import (
 from .models import (
     DiscoveryExecutionPolicy,
     DiscoveryMetrics,
+    DiscoveryOACandidate,
     DiscoveryResult,
     DiscoverySearchResponse,
     ResearchSourceCatalogEntry,
     SourceStatus,
+    rank_oa_candidates,
     recommended_phase2a_media_candidate,
 )
 from .router import ResearchSourceRouter
@@ -277,7 +279,7 @@ class ResearchDiscoveryService:
 
         snapshot = await asyncio.to_thread(
             _persist_discovery_snapshot,
-            self._snapshot_db_for_user(owner_user_id),
+            self._snapshot_db_for_user,
             owner_user_id=owner_user_id,
             query=query_text,
             request_json=_request_snapshot(
@@ -329,13 +331,12 @@ class ResearchDiscoveryService:
         from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import (
             ResearchSessionsDB,
         )
-        from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 
         if self._snapshot_db is not None:
             return self._snapshot_db
         if self._db_factory is not None:
             return self._db_factory(owner_user_id)
-        return ResearchSessionsDB(DatabasePaths.get_research_sessions_db_path(owner_user_id))
+        return ResearchSessionsDB.for_user(owner_user_id)
 
 
 def _execution_policy(
@@ -559,11 +560,11 @@ def _resolve_oa_candidates_for_result(
 
 
 def _merge_oa_candidates(
-    current_candidates: Sequence[Any],
-    resolver_candidates: Sequence[Any],
-) -> tuple[Any, ...]:
+    current_candidates: Sequence[DiscoveryOACandidate],
+    resolver_candidates: Sequence[DiscoveryOACandidate],
+) -> tuple[DiscoveryOACandidate, ...]:
     """Merge existing and resolver candidates by stable candidate id."""
-    merged: list[Any] = []
+    merged: list[DiscoveryOACandidate] = []
     seen_candidate_ids: set[str] = set()
     for candidate in (*current_candidates, *resolver_candidates):
         candidate_id = str(getattr(candidate, "candidate_id", ""))
@@ -571,7 +572,7 @@ def _merge_oa_candidates(
             continue
         seen_candidate_ids.add(candidate_id)
         merged.append(candidate)
-    return tuple(merged)
+    return rank_oa_candidates(merged)
 
 
 def _sanitize_source_statuses(statuses: Sequence[SourceStatus]) -> tuple[SourceStatus, ...]:
@@ -776,7 +777,7 @@ def _response_snapshot(response: DiscoverySearchResponse) -> dict[str, Any]:
 
 
 def _persist_discovery_snapshot(
-    snapshot_db: ResearchSessionsDB,
+    db_for_user: Callable[[str], ResearchSessionsDB],
     *,
     owner_user_id: str,
     query: str,
@@ -787,6 +788,7 @@ def _persist_discovery_snapshot(
     retention_hours: int,
 ) -> Any:
     """Delete expired rows and persist one discovery snapshot synchronously."""
+    snapshot_db = db_for_user(owner_user_id)
     snapshot_db.delete_expired_discovery_snapshots()
     return snapshot_db.create_discovery_snapshot(
         owner_user_id=owner_user_id,

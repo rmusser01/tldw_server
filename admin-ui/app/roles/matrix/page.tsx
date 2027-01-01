@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { PermissionGuard } from '@/components/PermissionGuard';
 import { ResponsiveLayout } from '@/components/ResponsiveLayout';
@@ -14,74 +14,31 @@ import { ArrowLeft, ChevronDown, ChevronRight, RefreshCw, Search, Shield, Save, 
 import { api } from '@/lib/api-client';
 import { TableSkeleton } from '@/components/ui/skeleton';
 import { Role, Permission } from '@/types';
-import { CardSkeleton } from '@/components/ui/skeleton';
-import { logger } from '@/lib/logger';
+import { Pagination } from '@/components/ui/pagination';
+import { MATRIX_PAGE_SIZE, useRoleMatrix } from '../use-role-matrix';
 
-type RolePermissionMap = Record<number, Set<number>>;
+const noRoles: Role[] = [];
+const noPermissions: Permission[] = [];
+const noGrants: Record<number, Set<number>> = {};
 
 export default function PermissionMatrixPage() {
+  return <PermissionGuard variant="route" requireAuth role="admin"><PermissionMatrix /></PermissionGuard>;
+}
+
+function PermissionMatrix() {
   const router = useRouter();
-  const [roles, setRoles] = useState<Role[]>([]);
-  const [permissions, setPermissions] = useState<Permission[]>([]);
-  const [rolePermissions, setRolePermissions] = useState<RolePermissionMap>({});
+  const { page, setPage, data, error: readError, loading, refresh, recordGrant } = useRoleMatrix();
+  const roles = data?.roles ?? noRoles;
+  const permissions = data?.permissions ?? noPermissions;
+  const rolePermissions = data?.byRole ?? noGrants;
   const [pendingChanges, setPendingChanges] = useState<Record<string, boolean>>({});
-  const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
+  const savingNow = useRef(false);
+  const [saveReport, setSaveReport] = useState<string[]>([]);
   const [success, setSuccess] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
   const [showDifferencesOnly, setShowDifferencesOnly] = useState(false);
-  const [permSearch, setPermSearch] = useState('');
-  const [differencesOnly, setDifferencesOnly] = useState(false);
-
-  const loadData = useCallback(async () => {
-    try {
-      setLoading(true);
-      setError('');
-
-      // Load roles and permissions
-      const [rolesData, permsData] = await Promise.all([
-        api.getRoles(),
-        api.getPermissions(),
-      ]);
-
-      const rolesArray = Array.isArray(rolesData) ? rolesData : [];
-      const permsArray = Array.isArray(permsData) ? permsData : [];
-
-      setRoles(rolesArray);
-      setPermissions(permsArray);
-
-      // Load permissions for each role
-      const permMap: RolePermissionMap = {};
-      await Promise.all(
-        rolesArray.map(async (role) => {
-          try {
-            const rolePerms = await api.getRolePermissions(role.id.toString());
-            permMap[role.id] = new Set(
-              (Array.isArray(rolePerms) ? rolePerms : []).map((p: Permission) => p.id)
-            );
-          } catch (err: unknown) {
-            logger.warn(`Failed to load permissions for role ${role.id}`, { component: 'PermissionMatrixPage', error: err instanceof Error ? err.message : String(err) });
-            permMap[role.id] = new Set();
-          }
-        })
-      );
-
-      setRolePermissions(permMap);
-      setPendingChanges({});
-    } catch (err: unknown) {
-      logger.error('Failed to load data', { component: 'PermissionMatrixPage', error: err instanceof Error ? err.message : String(err) });
-      setError(err instanceof Error ? err.message : 'Failed to load roles and permissions');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    loadData();
-  }, [loadData]);
-
   useEffect(() => {
     if (!success) return;
     const timer = setTimeout(() => setSuccess(''), 2500);
@@ -106,8 +63,8 @@ export default function PermissionMatrixPage() {
 
   /** Extract namespace prefix from permission name (e.g. "read:" from "read:users") */
   const getNamespace = (permName: string): string => {
-    const colonIndex = permName.indexOf(':');
-    return colonIndex > 0 ? permName.substring(0, colonIndex + 1) : 'other';
+    const separator = permName.search(/[.:]/);
+    return separator > 0 ? permName.substring(0, separator + 1) : 'other';
   };
 
   /** Check whether all roles have the same value for a given permission (considering pending changes) */
@@ -182,7 +139,9 @@ export default function PermissionMatrixPage() {
   };
 
   const togglePermission = (role: Role, permissionId: number) => {
-    if (role.is_system || saving) return;
+    if (role.is_system || savingNow.current) return;
+    setSaveReport([]);
+    setSuccess('');
 
     const roleId = role.id;
     const key = getCellKey(roleId, permissionId);
@@ -204,81 +163,59 @@ export default function PermissionMatrixPage() {
   };
 
   const handleDiscardChanges = () => {
-    if (pendingChangeCount === 0) return;
+    if (pendingChangeCount === 0 || savingNow.current) return;
+    setSaveReport([]);
     setPendingChanges({});
     setSuccess('Unsaved changes discarded.');
   };
 
   const handleSaveChanges = async () => {
-    const entries = Object.entries(pendingChanges);
-    if (entries.length === 0) return;
-
+    if (savingNow.current || !data) return;
+    const changes = Object.entries(pendingChanges).map(([key, granted]) => {
+      const [roleId, permissionId] = key.split(':').map(Number);
+      const label = `${roles.find(role => role.id === roleId)?.name} / ${permissions.find(permission => permission.id === permissionId)?.name}`;
+      return { key, granted, roleId, permissionId, label };
+    });
+    if (!changes.length) return;
+    savingNow.current = true;
+    setSaving(true);
+    setSaveReport([]);
+    setSuccess('');
+    let completed = 0;
     try {
-      setSaving(true);
-      setError('');
-
-      for (const [cellKey, shouldHavePermission] of entries) {
-        const [roleIdPart, permissionIdPart] = cellKey.split(':');
-        const roleId = Number(roleIdPart);
-        const permissionId = Number(permissionIdPart);
-        if (!Number.isFinite(roleId) || !Number.isFinite(permissionId)) {
-          continue;
-        }
-        const currentlyHasPermission = baseHasPermission(roleId, permissionId);
-        if (shouldHavePermission === currentlyHasPermission) {
-          continue;
-        }
-        if (shouldHavePermission) {
-          await api.assignPermissionToRole(String(roleId), String(permissionId));
-        } else {
-          await api.removePermissionFromRole(String(roleId), String(permissionId));
-        }
+      for (const { key, granted, roleId, permissionId } of changes) {
+        if (granted) await api.assignPermissionToRole(String(roleId), String(permissionId));
+        else await api.removePermissionFromRole(String(roleId), String(permissionId));
+        recordGrant(roleId, permissionId, granted);
+        setPendingChanges(previous => {
+          const remaining = { ...previous };
+          delete remaining[key];
+          return remaining;
+        });
+        completed++;
       }
-
-      setRolePermissions((prev) => {
-        const next: RolePermissionMap = {};
-        Object.entries(prev).forEach(([roleId, permissionSet]) => {
-          next[Number(roleId)] = new Set(permissionSet);
-        });
-
-        entries.forEach(([cellKey, shouldHavePermission]) => {
-          const [roleIdPart, permissionIdPart] = cellKey.split(':');
-          const roleId = Number(roleIdPart);
-          const permissionId = Number(permissionIdPart);
-          if (!Number.isFinite(roleId) || !Number.isFinite(permissionId)) {
-            return;
-          }
-          if (!next[roleId]) {
-            next[roleId] = new Set();
-          }
-          if (shouldHavePermission) {
-            next[roleId].add(permissionId);
-          } else {
-            next[roleId].delete(permissionId);
-          }
-        });
-
-        return next;
-      });
-
-      setPendingChanges({});
-      setSuccess(`Saved ${entries.length} permission change${entries.length === 1 ? '' : 's'}.`);
-    } catch (err: unknown) {
-      logger.error('Failed to save matrix changes', { component: 'PermissionMatrixPage', error: err instanceof Error ? err.message : String(err) });
-      setError(err instanceof Error ? err.message : 'Failed to save matrix changes');
+      setSuccess(`Saved ${completed} permission change${completed === 1 ? '' : 's'}.`);
+    } catch (error) {
+      const saved = changes.slice(0, completed).map(change => change.label);
+      const unattempted = changes.slice(completed + 1).map(change => change.label);
+      setSaveReport([
+        ...(saved.length ? [`Saved: ${saved.join(', ')}`] : []),
+        `Failed: ${changes[completed].label}. ${error instanceof Error ? error.message : 'Request failed'}`,
+        ...(unattempted.length ? [`Unattempted: ${unattempted.join(', ')}`] : []),
+      ]);
     } finally {
+      savingNow.current = false;
       setSaving(false);
     }
   };
 
   return (
-    <PermissionGuard variant="route" requireAuth role="admin">
       <ResponsiveLayout>
           <div className="p-4 lg:p-8">
             {/* Header */}
-            <div className="mb-8 flex items-center justify-between">
+            <div className="mb-8 flex flex-wrap items-center justify-between gap-4">
               <div className="flex items-center gap-4">
-                <Button variant="ghost" onClick={() => router.push('/roles')}>
+                <Button variant="ghost" aria-label="Back to roles" onClick={() => router.push('/roles')}>
                   <ArrowLeft className="h-4 w-4" />
                 </Button>
                 <div>
@@ -288,7 +225,7 @@ export default function PermissionMatrixPage() {
                   </p>
                 </div>
               </div>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 <Button
                   variant="outline"
                   onClick={() => router.push('/roles/compare')}
@@ -318,8 +255,8 @@ export default function PermissionMatrixPage() {
                 )}
                 <Button
                   variant="outline"
-                  onClick={loadData}
-                  disabled={loading || saving}
+                  onClick={refresh}
+                  disabled={loading || saving || pendingChangeCount > 0}
                   loading={loading}
                   loadingText="Refreshing..."
                 >
@@ -329,9 +266,16 @@ export default function PermissionMatrixPage() {
               </div>
             </div>
 
-            {error && (
+            {readError && (
               <Alert variant="destructive" className="mb-6">
-                <AlertDescription>{error}</AlertDescription>
+                <AlertDescription>{readError}</AlertDescription>
+                <Button variant="outline" onClick={refresh}>Retry</Button>
+              </Alert>
+            )}
+
+            {saveReport.length > 0 && (
+              <Alert variant="destructive" className="mb-6">
+                <AlertDescription>{saveReport.map(line => <p key={line}>{line}</p>)}</AlertDescription>
               </Alert>
             )}
 
@@ -420,7 +364,7 @@ export default function PermissionMatrixPage() {
               <CardContent>
                 {loading ? (
                   <TableSkeleton rows={5} columns={5} />
-                ) : roles.length === 0 || permissions.length === 0 ? (
+                ) : readError ? null : roles.length === 0 || permissions.length === 0 ? (
                   <div className="text-center text-muted-foreground py-8">
                     {roles.length === 0 ? 'No roles found. ' : ''}
                     {permissions.length === 0 ? 'No permissions found. ' : ''}
@@ -433,26 +377,6 @@ export default function PermissionMatrixPage() {
                   </div>
                 ) : (
                   <>
-                  <div className="flex items-center gap-3 mb-4">
-                    <div className="relative flex-1 max-w-xs">
-                      <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-                      <Input
-                        placeholder="Filter permissions..."
-                        value={permSearch}
-                        onChange={(e) => setPermSearch(e.target.value)}
-                        className="pl-9"
-                        aria-label="Filter permissions"
-                      />
-                    </div>
-                    <Button
-                      variant={differencesOnly ? 'default' : 'outline'}
-                      size="sm"
-                      onClick={() => setDifferencesOnly(!differencesOnly)}
-                      aria-pressed={differencesOnly}
-                    >
-                      Differences only
-                    </Button>
-                  </div>
                   <div className="overflow-x-auto">
                     <table className="w-full border-collapse">
                       <thead>
@@ -472,23 +396,16 @@ export default function PermissionMatrixPage() {
                           ))}
                         </tr>
                       </thead>
-                      <tbody>
                         {groupedPermissions.map((group) => {
                           const isCollapsed = collapsedGroups.has(group.namespace);
                           return (
-                            <React.Fragment key={group.namespace}>
+                            <tbody key={group.namespace}>
                               {/* Namespace group header */}
-                              {groupedPermissions.length > 1 && (
                                 <tr className="bg-muted/50">
-                                  <td
-                                    colSpan={1 + roles.length}
-                                    className="p-2 border-b cursor-pointer select-none sticky left-0"
-                                    onClick={() => toggleGroupCollapse(group.namespace)}
-                                    role="button"
-                                    aria-expanded={!isCollapsed}
-                                    aria-label={`Toggle ${group.namespace} group`}
-                                  >
-                                    <div className="flex items-center gap-2">
+                                  <th colSpan={1 + roles.length} scope="rowgroup" className="border-b text-left">
+                                    <button type="button" className="sticky left-0 flex items-center gap-2 p-2 focus-visible:outline"
+                                      onClick={() => toggleGroupCollapse(group.namespace)}
+                                      aria-expanded={!isCollapsed} aria-label={`Toggle ${group.namespace} group`}>
                                       {isCollapsed ? (
                                         <ChevronRight className="h-4 w-4 text-muted-foreground" />
                                       ) : (
@@ -500,10 +417,9 @@ export default function PermissionMatrixPage() {
                                       <Badge variant="secondary" className="text-xs">
                                         {group.permissions.length}
                                       </Badge>
-                                    </div>
-                                  </td>
+                                    </button>
+                                  </th>
                                 </tr>
-                              )}
                               {/* Permission rows (hidden when collapsed) */}
                               {!isCollapsed && group.permissions.map((perm, index) => (
                                 <tr key={perm.id} className={index % 2 === 0 ? 'bg-background' : 'bg-muted/30'}>
@@ -535,16 +451,21 @@ export default function PermissionMatrixPage() {
                                   ))}
                                 </tr>
                               ))}
-                            </React.Fragment>
+                            </tbody>
                           );
                         })}
-                      </tbody>
                     </table>
                   </div>
                   </>
                 )}
               </CardContent>
             </Card>
+
+            {data && data.total_roles > MATRIX_PAGE_SIZE && (
+              pendingChangeCount || saving ? <p>Save or discard changes before changing pages.</p> :
+                <Pagination currentPage={page} totalPages={Math.ceil(data.total_roles / MATRIX_PAGE_SIZE)}
+                  pageSize={MATRIX_PAGE_SIZE} totalItems={data.total_roles} onPageChange={setPage} />
+            )}
 
             {/* Legend */}
             <Card className="mt-6">
@@ -571,6 +492,5 @@ export default function PermissionMatrixPage() {
             </Card>
           </div>
       </ResponsiveLayout>
-    </PermissionGuard>
   );
 }

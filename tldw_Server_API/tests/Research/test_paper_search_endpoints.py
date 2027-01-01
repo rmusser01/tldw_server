@@ -1,5 +1,11 @@
+import json
+
 import pytest
-from httpx import AsyncClient, ASGITransport
+from httpx import ASGITransport, AsyncClient, Client, MockTransport, Response
+from loguru import logger
+
+from tldw_Server_API.app.core import http_client
+from tldw_Server_API.app.core.Third_Party import Crossref, Figshare, OpenAlex, Zenodo
 
 
 @pytest.mark.asyncio
@@ -53,7 +59,7 @@ async def test_paper_search_arxiv_success(monkeypatch, paper_search_app):
 @pytest.mark.asyncio
 async def test_paper_search_biorxiv_success(monkeypatch, paper_search_app):
 
-    def _fake_bio(q, server, f, t, category, offset, limit, recent_days=None, recent_count=None):
+    def _fake_bio(q, server, f, t, category, offset, limit, recent_days=None, recent_count=None, lookahead=False):
 
         items = [
             {
@@ -900,7 +906,7 @@ async def test_pubmed_by_id_not_found(monkeypatch, paper_search_app):
 
 @pytest.mark.asyncio
 async def test_biorxiv_pubs_search_success(monkeypatch, paper_search_app):
-    def _fake_pubs(server, f, t, offset, limit, recent_days, recent_count, q):
+    def _fake_pubs(server, f, t, offset, limit, recent_days, recent_count, q, lookahead=False):
 
         items = [{
             "biorxiv_doi": "10.1101/2021.11.09.467936",
@@ -989,7 +995,7 @@ async def test_biorxiv_pubs_by_doi_success(monkeypatch, paper_search_app):
 
 @pytest.mark.asyncio
 async def test_biorxiv_funder_search_success(monkeypatch, paper_search_app):
-    def _fake_funder(server, ror_id, from_date, to_date, offset, limit, recent_days, recent_count, category):
+    def _fake_funder(server, ror_id, from_date, to_date, offset, limit, recent_days, recent_count, category, lookahead=False):
 
         items = [{
             "doi": "10.1101/2024.01.01.123456",
@@ -1030,7 +1036,7 @@ async def test_biorxiv_funder_search_success(monkeypatch, paper_search_app):
 
 @pytest.mark.asyncio
 async def test_biorxiv_publisher_search_success(monkeypatch, paper_search_app):
-    def _fake_publisher(publisher_prefix, from_date, to_date, offset, limit, recent_days, recent_count):
+    def _fake_publisher(publisher_prefix, from_date, to_date, offset, limit, recent_days, recent_count, lookahead=False):
 
         items = [{
             "biorxiv_doi": "10.1101/2024.02.02.234567",
@@ -1070,7 +1076,7 @@ async def test_biorxiv_publisher_search_success(monkeypatch, paper_search_app):
 
 @pytest.mark.asyncio
 async def test_biorxiv_pub_search_success(monkeypatch, paper_search_app):
-    def _fake_pub(from_date, to_date, offset, limit, recent_days, recent_count):
+    def _fake_pub(from_date, to_date, offset, limit, recent_days, recent_count, lookahead=False):
 
         items = [{
             "biorxiv_doi": "10.1101/2024.04.04.456789",
@@ -1106,3 +1112,232 @@ async def test_biorxiv_pub_search_success(monkeypatch, paper_search_app):
             "total_pages": 1,
             "has_more": False,
         }
+
+
+@pytest.fixture
+def paper_http(monkeypatch):
+    """Serve provider HTTP requests offline while exercising the real adapter and JSON reader."""
+
+    def install(handler):
+        def request(_adapter, *, client=None, **kwargs):
+            with Client(transport=MockTransport(handler)) as offline:
+                return offline.request(**kwargs)
+
+        monkeypatch.setattr(http_client.HttpxAdapter, "request", request)
+
+    return install
+
+
+@pytest.fixture
+async def paper_client(paper_search_app):
+    async with AsyncClient(
+        transport=ASGITransport(app=paper_search_app), base_url="http://test/api/v1/paper-search/"
+    ) as client:
+        yield client
+
+
+@pytest.mark.parametrize("status", [401, 429, 503])
+@pytest.mark.asyncio
+async def test_normalized_paper_http_failures(paper_http, paper_client, monkeypatch, status):
+    paper_http(lambda _: Response(status, json={"message": "private upstream diagnostics"}))
+    monkeypatch.setenv("ELSEVIER_API_KEY", "test-key")
+
+    for route, params in [
+        ("acm/by-doi", {"doi": "10.1000/test"}),
+        ("wiley/by-doi", {"doi": "10.1000/test"}),
+        ("scopus", {"q": "climate"}),
+        ("scopus/by-doi", {"doi": "10.1000/test"}),
+        ("figshare", {"q": "climate"}),
+        ("figshare/by-id", {"article_id": "42"}),
+        ("zenodo", {"q": "climate"}),
+        ("zenodo/by-id", {"record_id": "42"}),
+        ("zenodo/by-doi", {"doi": "10.1000/test"}),
+    ]:
+        response = await paper_client.get(route, params=params)
+        assert (response.status_code, response.json()) == (status, {"detail": "Upstream provider request failed"}), (
+            route
+        )
+
+    for search in (Crossref.search_crossref, OpenAlex.search_openalex):
+        items, total, error = search("climate", 0, 2)
+        assert (items, total) == (None, 0)
+        assert str(status) in error
+        assert "private" not in error
+    item, error = OpenAlex.get_openalex_by_doi("10.1000/test")
+    assert item is None and str(status) in error
+
+    messages = []
+    sink = logger.add(messages.append, level="WARNING", format="{message}")
+    try:
+        for venue in ("acm", "wiley"):
+            response = await paper_client.get(venue, params={"q": "climate"})
+            assert response.status_code == 200
+            assert response.json()["items"] == []
+            assert any(
+                f"{venue.lower()} search upstream error" in message.lower() and str(status) in message
+                for message in messages
+            )
+    finally:
+        logger.remove(sink)
+    assert all("private upstream diagnostics" not in message for message in messages)
+
+
+@pytest.mark.asyncio
+async def test_paper_details_empty_and_identified_results(paper_http, paper_client, monkeypatch):
+    monkeypatch.setenv("ELSEVIER_API_KEY", "test-key")
+    for route, params, body in [
+        ("acm/by-doi", {"doi": "10.1000/test"}, {"message": {"DOI": "10.1000/test", "title": ["A paper"]}}),
+        (
+            "scopus/by-doi",
+            {"doi": "10.1000/test"},
+            {"search-results": {"entry": [{"eid": "S1", "dc:title": "A paper"}]}},
+        ),
+        ("figshare/by-id", {"article_id": "42"}, {"id": 42, "title": "A paper"}),
+        ("zenodo/by-id", {"record_id": "42"}, {"id": 42, "metadata": {"title": "A paper"}}),
+    ]:
+        paper_http(lambda _, body=body: Response(200, json=body))
+        response = await paper_client.get(route, params=params)
+        assert response.status_code == 200
+        assert response.json()["title"] == "A paper"
+        paper_http(lambda _: Response(404, json={"message": "missing"}))
+        assert (await paper_client.get(route, params=params)).status_code == 404
+
+    assert OpenAlex.get_openalex_by_doi("10.1000/test") == (None, None)
+    paper_http(lambda _: Response(200, json={"id": "W1", "title": "A paper"}))
+    item, error = OpenAlex.get_openalex_by_doi("10.1000/test")
+    assert error is None and item["id"] == "W1"
+    for search, payload in (
+        (Crossref.search_crossref, {"message": {"items": [], "total-results": 0}}),
+        (OpenAlex.search_openalex, {"results": [], "meta": {"count": 0}}),
+    ):
+        paper_http(lambda _, body=payload: Response(200, json=body))
+        assert search("climate", 0, 2) == ([], 0, None)
+
+
+@pytest.mark.parametrize("count", [0, 4, 5, 9])
+@pytest.mark.asyncio
+async def test_figshare_array_pages_reach_every_id(paper_http, paper_client, count):
+    rows = [{"id": n, "title": f"Paper {n}"} for n in range(1, count + 1)]
+    calls = []
+
+    def serve(request):
+        page = int(request.url.params["page"])
+        size = int(request.url.params["page_size"])
+        calls.append((page, size))
+        return Response(200, json=rows[(page - 1) * size : page * size])
+
+    paper_http(serve)
+    seen = []
+    for page in range(1, max(1, (count + 1) // 2) + 1):
+        calls.clear()
+        response = await paper_client.get("figshare", params={"q": "paper", "page": page, "results_per_page": 2})
+        assert response.status_code == 200
+        data = response.json()
+        seen.extend(int(item["id"]) for item in data["items"])
+        assert data["pagination"]["has_more"] is (page * 2 < count)
+        assert data["total_results"] == data["pagination"]["total"]
+        assert data["total_pages"] == data["pagination"]["total_pages"]
+        assert data["total_results"] in (None, count)
+        if not data["pagination"]["has_more"]:
+            assert data["total_results"] == count
+        assert calls[0] == (page, 2)
+        assert len(calls) <= 2
+    assert seen == list(range(1, count + 1))
+
+
+@pytest.mark.parametrize("field", ["items", "results"])
+@pytest.mark.asyncio
+async def test_figshare_wrapped_total_and_doi_lookup(paper_http, paper_client, field):
+    row = {"id": 7, "doi": "10.1000/test", "title": "A paper"}
+    calls = []
+
+    def serve(request):
+        body = json.loads(request.content)
+        calls.append(body)
+        if body.get("search_for") == ":doi: 10.1000/test":
+            return Response(200, json=[row])
+        return Response(200, json={field: [row], "total": 100})
+
+    paper_http(serve)
+    response = await paper_client.get("figshare", params={"page": 2, "results_per_page": 1})
+    assert response.status_code == 200
+    assert response.json()["pagination"] == {
+        "mode": "page",
+        "page": 2,
+        "per_page": 1,
+        "total": 100,
+        "total_pages": 100,
+        "has_more": True,
+    }
+    assert len(calls) == 1
+    found = await paper_client.get("figshare/by-doi", params={"doi": row["doi"]})
+    assert found.status_code == 200
+    assert found.json()["id"] == "7"
+    assert calls[-1] == {"search_for": ":doi: 10.1000/test"}
+
+
+@pytest.mark.parametrize("total", [7, {"value": 7}, 0, {"value": 0}])
+@pytest.mark.asyncio
+async def test_zenodo_scalar_and_structured_totals(paper_http, paper_client, total):
+    expected = total if isinstance(total, int) else total["value"]
+    hits = [{"id": 1, "metadata": {"title": "A paper"}}] if expected else []
+    paper_http(lambda _: Response(200, json={"hits": {"hits": hits, "total": total}}))
+    response = await paper_client.get("zenodo", params={"results_per_page": 2})
+    assert response.status_code == 200
+    assert response.json()["total_results"] == expected
+    assert response.json()["pagination"]["has_more"] is (expected > 2)
+
+
+@pytest.mark.parametrize(
+    "wrap", [lambda rows: rows, lambda rows: {"hits": rows}, lambda rows: {"hits": {"hits": rows}}]
+)
+def test_zenodo_compatibility_without_total(paper_http, wrap):
+    row = {"id": 42, "metadata": {"title": "A paper"}}
+    paper_http(lambda _: Response(200, json=wrap([row])))
+    items, total, error = Zenodo.search_records("paper", 1, 10)
+    assert error is None and total == 1
+    assert [item["id"] for item in items] == ["42"]
+
+
+@pytest.mark.parametrize("payload", [{}, {"hits": {}}, {"hits": {"hits": "bad"}}, {"hits": {"hits": [], "total": {}}}])
+@pytest.mark.asyncio
+async def test_zenodo_malformed_envelope_is_provider_error(paper_http, paper_client, payload):
+    paper_http(lambda _: Response(200, json=payload))
+    response = await paper_client.get("zenodo")
+    assert response.status_code == 502
+    assert response.json() == {"detail": "Upstream provider request failed"}
+
+
+def test_paper_raw_json_keeps_upstream_envelopes(paper_http):
+    body = {"error": "fixture error"}
+    paper_http(lambda _: Response(429, json=body))
+    assert Figshare.get_article_raw("42") == (body, None)
+    assert Zenodo.get_record_raw("42") == (body, None)
+
+
+@pytest.mark.parametrize("payload, expected_total", [([], None), ({"items": [], "total": 0}, 0)])
+@pytest.mark.asyncio
+async def test_figshare_empty_later_page_preserves_total_uncertainty(paper_http, paper_client, payload, expected_total):
+    paper_http(lambda _: Response(200, json=payload))
+    response = await paper_client.get("figshare", params={"page": 11, "results_per_page": 2})
+    assert response.status_code == 200
+    assert response.json()["pagination"] == {
+        "mode": "page",
+        "page": 11,
+        "per_page": 2,
+        "total": expected_total,
+        "total_pages": expected_total,
+        "has_more": False,
+    }
+
+
+@pytest.mark.asyncio
+async def test_figshare_failed_lookahead_is_reported(paper_http, paper_client):
+    def serve(request):
+        if request.url.params["page"] == "1":
+            return Response(200, json=[{"id": 1}])
+        return Response(429, json={"diagnostics": "fixture detail"})
+
+    paper_http(serve)
+    response = await paper_client.get("figshare", params={"results_per_page": 1})
+    assert (response.status_code, response.json()) == (429, {"detail": "Upstream provider request failed"})

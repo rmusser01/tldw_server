@@ -15,6 +15,7 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import resolve_user_id_value
 from tldw_Server_API.app.core.DB_Management.DB_Manager import (
     create_workflows_database,
@@ -23,7 +24,11 @@ from tldw_Server_API.app.core.DB_Management.DB_Manager import (
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
 from tldw_Server_API.app.core.Scheduler.base.registry import task
 from tldw_Server_API.app.core.Workflows.engine import RunMode, WorkflowEngine
-from tldw_Server_API.app.core.Watchlists.briefing_delivery import record_audio_workflow_terminal
+from tldw_Server_API.app.core.Watchlists.briefing_delivery import (
+    BriefingArtifactsNotReadyError,
+    record_audio_workflow_skipped,
+    record_audio_workflow_terminal,
+)
 
 
 def _get_wf_db() -> WorkflowsDatabase:
@@ -51,6 +56,7 @@ async def workflow_run(payload: dict[str, Any]) -> dict[str, Any]:
       - validation_mode: 'block'|'non-block' (default 'block')
       - definition_snapshot: dict (optional; ad-hoc run definition)
       - metadata: dict (optional; persisted on the run and exposed to adapters)
+      - virtual_key_schedule_id: live recurring schedule to verify at engine admission
       - secrets: dict[str,str] (optional; injected ephemerally into engine context)
 
     Returns:
@@ -90,6 +96,26 @@ async def workflow_run(payload: dict[str, Any]) -> dict[str, Any]:
     if raw_metadata is not None and not isinstance(raw_metadata, dict):
         raise ValueError("workflow_run: metadata must be a dict when provided")
     metadata = raw_metadata or {}
+    schedule_id = payload.get("virtual_key_schedule_id")
+    if schedule_id is not None and (
+        not isinstance(schedule_id, str) or not schedule_id.strip()
+        or workflow_id is None or resume_run_id or metadata
+        or "secrets" in payload or "definition_snapshot" in payload
+        or str(payload.get("user_id")) != user_id
+    ):
+        raise ValueError("workflow_run: invalid recurring credential request")
+    if await blocked_owners.owner_blocked_async(user_id):
+        if metadata.get("source") == "watchlist_audio_briefing":
+            try:
+                record_audio_workflow_skipped(
+                    user_id=int(user_id), metadata=metadata, reason=blocked_owners.OWNER_BLOCKED_REASON
+                )
+            except (BriefingArtifactsNotReadyError, KeyError) as exc:
+                # Still skip normally so the dependent delivery task runs and closes its own records.
+                logger.warning(
+                    f"workflow_run: could not close the audio attempt of blocked user {user_id}: {type(exc).__name__}"
+                )
+        return {"status": "skipped", "reason": blocked_owners.OWNER_BLOCKED_REASON}
     if isinstance(definition_snapshot, dict):
         definition_snapshot = dict(definition_snapshot)
         existing_definition_metadata = definition_snapshot.get("metadata")
@@ -153,6 +179,8 @@ async def workflow_run(payload: dict[str, Any]) -> dict[str, Any]:
 
     # Submit to engine (respect internal concurrency scheduler)
     engine = WorkflowEngine(db=db)
+    if schedule_id is not None:
+        engine.bind_schedule(run_id, schedule_id)
     if resume_run_id:
         await engine.continue_run(
             run_id,

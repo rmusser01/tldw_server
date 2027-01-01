@@ -68,6 +68,8 @@ async def test_hf_cache_key_includes_quantization(monkeypatch, tmp_path: Path):
     model_dir = tmp_path / "toy"
     model_dir.mkdir(parents=True, exist_ok=True)
     (model_dir / "config.json").write_text("{}")
+    (model_dir / "tokenizer.json").write_text("{}")
+    (model_dir / "model.safetensors").write_bytes(b"fixture weights")
 
     tok_calls = []
     model_calls = []

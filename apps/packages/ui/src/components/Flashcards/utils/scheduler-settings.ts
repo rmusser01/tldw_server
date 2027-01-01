@@ -34,6 +34,7 @@ export type FsrsSchedulerSettingsDraft = {
   target_retention: string
   maximum_interval_days: string
   enable_fuzz: boolean
+  leech_threshold: string
 }
 
 export type SchedulerSettingsDraft = {
@@ -62,7 +63,8 @@ export const DEFAULT_SCHEDULER_SETTINGS: DeckSchedulerSettings = {
 export const DEFAULT_FSRS_SCHEDULER_SETTINGS: FsrsSchedulerSettings = {
   target_retention: 0.9,
   maximum_interval_days: 36500,
-  enable_fuzz: false
+  enable_fuzz: false,
+  leech_threshold: 8
 }
 
 export const DEFAULT_SCHEDULER_SETTINGS_ENVELOPE: DeckSchedulerSettingsEnvelope = {
@@ -193,7 +195,8 @@ const cloneSm2Settings = (settings: DeckSchedulerSettings): DeckSchedulerSetting
 const cloneFsrsSettings = (settings: FsrsSchedulerSettings): FsrsSchedulerSettings => ({
   target_retention: settings.target_retention,
   maximum_interval_days: settings.maximum_interval_days,
-  enable_fuzz: settings.enable_fuzz
+  enable_fuzz: settings.enable_fuzz,
+  leech_threshold: settings.leech_threshold ?? 8
 })
 
 export const copySchedulerSettings = (settings: DeckSchedulerSettings): DeckSchedulerSettings =>
@@ -238,7 +241,8 @@ export const createSm2SchedulerDraft = (settings: DeckSchedulerSettings): Sm2Sch
 export const createFsrsSchedulerDraft = (settings: FsrsSchedulerSettings): FsrsSchedulerSettingsDraft => ({
   target_retention: String(settings.target_retention),
   maximum_interval_days: String(settings.maximum_interval_days),
-  enable_fuzz: settings.enable_fuzz
+  enable_fuzz: settings.enable_fuzz,
+  leech_threshold: String(settings.leech_threshold ?? 8)
 })
 
 export const createSchedulerDraft = ({
@@ -424,11 +428,17 @@ const validateFsrsDraft = (
   const maxInterval = parseIntegerField(draft.maximum_interval_days, "Maximum interval")
   if (maxInterval.error) errors.maximum_interval_days = maxInterval.error
 
+  const leechThreshold = parseIntegerField(draft.leech_threshold ?? "8", "Leech threshold")
+  if (leechThreshold.error) errors.leech_threshold = leechThreshold.error
+
   if ((targetRetention.value ?? 0) <= 0 || (targetRetention.value ?? 0) >= 1) {
     errors.target_retention = "Target retention must be between 0 and 1"
   }
   if ((maxInterval.value ?? 0) < 1) {
     errors.maximum_interval_days = "Maximum interval must be >= 1"
+  }
+  if ((leechThreshold.value ?? 0) < 1) {
+    errors.leech_threshold = "Leech threshold must be >= 1"
   }
 
   if (Object.keys(errors).length > 0) {
@@ -439,7 +449,8 @@ const validateFsrsDraft = (
     settings: {
       target_retention: targetRetention.value!,
       maximum_interval_days: maxInterval.value!,
-      enable_fuzz: draft.enable_fuzz
+      enable_fuzz: draft.enable_fuzz,
+      leech_threshold: leechThreshold.value!
     },
     errors
   }

@@ -1,10 +1,11 @@
 import asyncio
 import threading
-from typing import Any, Dict
+import time
 
 import pytest
 
 from tldw_Server_API.app.core.Chat import command_router
+from tldw_Server_API.app.core.Moderation import async_execution
 
 
 @pytest.fixture(autouse=True)
@@ -34,8 +35,6 @@ async def test_chat_command_concurrency_respects_rate_limit(
     command_router._buckets.clear()
     command_router._global_buckets.clear()
 
-    from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
-
     lock = threading.Lock()
     results = {"ok": 0, "rate_limited": 0}
 
@@ -58,6 +57,20 @@ async def test_chat_command_concurrency_respects_rate_limit(
 
     monkeypatch.setattr(command_router, "async_dispatch_command", wrapped_async_dispatch)
 
+    # Moderation admits four offloads and refuses the rest with 503 by design.
+    # Queue for those slots so a slow runner still exercises the command limit.
+    slots = asyncio.Semaphore(4)
+    run_offload = async_execution._run_moderation_offload
+
+    async def queued_offload(call, *, scope):
+        queued_at = time.monotonic()
+        async with slots:
+            # Each call keeps its full moderation deadline once it holds a slot.
+            scope.deadline += time.monotonic() - queued_at
+            return await run_offload(call, scope=scope)
+
+    monkeypatch.setattr(async_execution, "_run_moderation_offload", queued_offload)
+
     def fake_call(**kwargs):
         return {
             "id": "mock",
@@ -74,7 +87,7 @@ async def test_chat_command_concurrency_respects_rate_limit(
             "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
         }
 
-    monkeypatch.setattr(chat_endpoint, "perform_chat_api_call", fake_call)
+    monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', fake_call)
 
     payload = {
         "model": "openai/gpt-4o-mini",
@@ -90,7 +103,13 @@ async def test_chat_command_concurrency_respects_rate_limit(
         )
 
     responses = await asyncio.gather(*[call() for _ in range(10)])
-    assert all(resp.status_code == 200 for resp in responses)
+    failures = []
+    for response in responses:
+        if response.status_code != 200:
+            detail = response.json().get("detail") if "application/json" in response.headers.get("content-type", "") else None
+            code = detail.get("error_code") if isinstance(detail, dict) else None
+            failures.append((response.status_code, response.headers.get("x-request-id"), code))
+    assert not failures, "Unexpected status, request ID, and error code"
     assert results["ok"] + results["rate_limited"] == 10
     assert results["ok"] <= 1
     assert results["rate_limited"] >= 1

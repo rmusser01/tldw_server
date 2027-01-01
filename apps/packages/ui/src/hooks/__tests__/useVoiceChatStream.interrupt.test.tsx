@@ -261,7 +261,8 @@ describe("useVoiceChatStream interrupt handling", () => {
 
     expect(MockWebSocket.instances).toHaveLength(0)
     expect(onError).toHaveBeenCalledWith(
-      "Not authenticated. Configure tldw credentials in Settings."
+      "Not authenticated. Configure tldw credentials in Settings.",
+      expect.any(Error)
     )
   })
 
@@ -320,14 +321,15 @@ describe("useVoiceChatStream interrupt handling", () => {
 
     expect(MockWebSocket.instances).toHaveLength(0)
     expect(onError).toHaveBeenCalledWith(
-      'Unable to resolve provider for model "bad-model".'
+      'Unable to resolve provider for model "bad-model".',
+      expect.any(Error)
     )
   })
 
-  it("fails fast when browser TTS has no server-backed fallback model", async () => {
+  it("uses safe server defaults for browser voice chat instead of unowned values", async () => {
     storageValues.set("ttsProvider", "browser")
-    storageValues.set("tldwTtsModel", "")
-    storageValues.set("tldwTtsVoice", "")
+    storageValues.set("tldwTtsModel", "RetiredProfile/Model")
+    storageValues.set("tldwTtsVoice", "Retired Voice")
 
     const onError = vi.fn()
     const { result } = renderHook(() =>
@@ -341,10 +343,65 @@ describe("useVoiceChatStream interrupt handling", () => {
       await result.current.start()
     })
 
-    expect(MockWebSocket.instances).toHaveLength(0)
-    expect(onError).toHaveBeenCalledWith(
-      "Voice conversation needs a server TTS model and voice."
-    )
+    expect(MockWebSocket.instances).toHaveLength(1)
+    act(() => MockWebSocket.instances[0].triggerOpen())
+    const frames = MockWebSocket.instances[0].sent.map((frame) => JSON.parse(frame))
+    expect(frames.find((frame) => frame.type === "config").tts).toMatchObject({
+      model: "KittenML/kitten-tts-nano-0.8", voice: "Bella"
+    })
+    expect(onError).not.toHaveBeenCalled()
+  })
+
+  it("preserves the browser error type when microphone setup fails", async () => {
+    const error = new DOMException("Private device message", "NotAllowedError")
+    micState.start.mockRejectedValueOnce(error)
+    const onError = vi.fn()
+    const { result } = renderHook(() => useVoiceChatStream({ active: false, onError }))
+
+    await act(async () => { await result.current.start() })
+    await act(async () => { MockWebSocket.instances[0].triggerOpen() })
+
+    expect(onError).toHaveBeenCalledWith(expect.any(String), error)
+  })
+
+  it("keeps a canceled voice session quiet if microphone setup fails later", async () => {
+    let rejectMicrophone!: (error: unknown) => void
+    micState.start.mockReturnValueOnce(new Promise<void>((_resolve, reject) => {
+      rejectMicrophone = reject
+    }))
+    const onError = vi.fn()
+    const { result } = renderHook(() => useVoiceChatStream({ active: false, onError }))
+    await act(async () => { await result.current.start() })
+    await act(async () => { MockWebSocket.instances[0].triggerOpen() })
+    expect(micState.start).toHaveBeenCalledOnce()
+
+    act(() => result.current.stop())
+    await act(async () => {
+      rejectMicrophone(new DOMException("Private device message", "NotAllowedError"))
+    })
+
+    expect(onError).not.toHaveBeenCalled()
+  })
+
+  it("uses the warning type and preserves the server error code for recovery", async () => {
+    const onError = vi.fn()
+    const onWarning = vi.fn()
+    const { result } = renderHook(() => useVoiceChatStream({ active: false, onError, onWarning }))
+    await act(async () => { await result.current.start() })
+    const ws = MockWebSocket.instances[0]
+    await act(async () => { ws.triggerOpen() })
+
+    await act(async () => {
+      ws.triggerJson({ type: "warning", warning_type: "vad_unavailable", message: "Provider detail" })
+    })
+    expect(onWarning).toHaveBeenCalledWith("vad_unavailable")
+    expect(ws.readyState).toBe(MockWebSocket.OPEN)
+
+    await act(async () => {
+      ws.triggerJson({ type: "error", code: "rate_limited", message: "Provider error" })
+    })
+    expect(onError).toHaveBeenCalledWith("Provider error", expect.objectContaining({ code: "rate_limited" }))
+    expect(ws.readyState).toBe(MockWebSocket.CLOSED)
   })
 
   it("does not open a websocket or restart the mic when startup is canceled before preflight resolves", async () => {
@@ -802,7 +859,7 @@ describe("useVoiceChatStream interrupt handling", () => {
         await vi.advanceTimersByTimeAsync(10000)
       })
 
-      expect(onError).toHaveBeenCalledWith("Voice chat connection timed out")
+      expect(onError).toHaveBeenCalledWith("Voice chat connection timed out", undefined)
     } finally {
       vi.useRealTimers()
     }

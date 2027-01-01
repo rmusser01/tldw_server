@@ -2,18 +2,22 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+from threading import Barrier
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from httpx import ASGITransport, AsyncClient
 
 from tldw_Server_API.app.core.Agent_Orchestration.models import TaskStatus
 from tldw_Server_API.app.core.Agent_Orchestration.orchestration_service import (
     OrchestrationService,
 )
+from tldw_Server_API.app.core.DB_Management import Orchestration_DB
 from tldw_Server_API.app.core.DB_Management.Orchestration_DB import OrchestrationDB
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
@@ -162,7 +166,7 @@ async def test_get_task_run_history_includes_acp_session_drillthrough(monkeypatc
         with acp_mod._ACP_AUDIT_LOCK:
             return [dict(event) for event in acp_mod._ACP_AUDIT_EVENTS if event.get("session_id") == session_id]
 
-    monkeypatch.setattr(orch_mod, "get_orchestration_db", lambda _user_id: db)
+    monkeypatch.setattr("tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db", lambda _user_id: db)
     monkeypatch.setattr(acp_mod, "_acp_list_audit_events", fake_audit_events)
     monkeypatch.setattr(
         "tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store",
@@ -265,7 +269,7 @@ async def test_get_task_run_history_redacted_mode_omits_support_unsafe_text(monk
         with acp_mod._ACP_AUDIT_LOCK:
             return [dict(event) for event in acp_mod._ACP_AUDIT_EVENTS if event.get("session_id") == session_id]
 
-    monkeypatch.setattr(orch_mod, "get_orchestration_db", lambda _user_id: db)
+    monkeypatch.setattr("tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db", lambda _user_id: db)
     monkeypatch.setattr(acp_mod, "_acp_list_audit_events", fake_audit_events)
     monkeypatch.setattr(
         "tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store",
@@ -402,7 +406,7 @@ async def test_get_task_run_history_includes_failed_session_diagnostics(monkeypa
     async def fake_store():
         return _RunHistorySessionStore({"session-failed": session})
 
-    monkeypatch.setattr(orch_mod, "get_orchestration_db", lambda _user_id: db)
+    monkeypatch.setattr("tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db", lambda _user_id: db)
     monkeypatch.setattr(
         "tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store",
         fake_store,
@@ -432,6 +436,7 @@ class _TestUser:
 
 
 class _CanonicalWorkspaceDB:
+    workspace_store = property(lambda self: self)  # PR I1: the fake serves its own workspace methods
     def __init__(self, workspaces: dict[str, dict[str, Any]] | None = None) -> None:
         self.workspaces = dict(workspaces or {})
 
@@ -620,7 +625,7 @@ async def test_canonical_workspace_bridge_creates_linked_execution_workspace(mon
     workspace_root.mkdir()
     canonical_db = _CanonicalWorkspaceDB({"workspace-alpha": {"id": "workspace-alpha", "name": "Alpha Workspace"}})
 
-    monkeypatch.setattr(orch_mod, "get_orchestration_db", lambda _user_id: db)
+    monkeypatch.setattr("tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db", lambda _user_id: db)
     monkeypatch.setattr(orch_mod, "_allowed_workspace_roots", lambda: (tmp_path.resolve(),))
 
     try:
@@ -663,7 +668,7 @@ async def test_canonical_workspace_bridge_reuses_existing_link(monkeypatch, tmp_
     )
     canonical_db = _CanonicalWorkspaceDB({"workspace-alpha": {"id": "workspace-alpha", "name": "Alpha Workspace"}})
 
-    monkeypatch.setattr(orch_mod, "get_orchestration_db", lambda _user_id: db)
+    monkeypatch.setattr("tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db", lambda _user_id: db)
     monkeypatch.setattr(orch_mod, "_allowed_workspace_roots", lambda: (tmp_path.resolve(),))
 
     try:
@@ -695,7 +700,7 @@ async def test_canonical_workspace_bridge_links_existing_unlinked_root(monkeypat
     )
     canonical_db = _CanonicalWorkspaceDB({"workspace-alpha": {"id": "workspace-alpha", "name": "Alpha Workspace"}})
 
-    monkeypatch.setattr(orch_mod, "get_orchestration_db", lambda _user_id: db)
+    monkeypatch.setattr("tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db", lambda _user_id: db)
     monkeypatch.setattr(orch_mod, "_allowed_workspace_roots", lambda: (tmp_path.resolve(),))
 
     try:
@@ -723,7 +728,7 @@ async def test_canonical_workspace_bridge_rejects_missing_canonical_workspace(mo
     workspace_root = tmp_path / "workspace"
     workspace_root.mkdir()
 
-    monkeypatch.setattr(orch_mod, "get_orchestration_db", lambda _user_id: db)
+    monkeypatch.setattr("tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db", lambda _user_id: db)
     monkeypatch.setattr(orch_mod, "_allowed_workspace_roots", lambda: (tmp_path.resolve(),))
 
     try:
@@ -751,7 +756,7 @@ async def test_canonical_workspace_bridge_requires_allowed_root(monkeypatch, tmp
     workspace_root.mkdir()
     canonical_db = _CanonicalWorkspaceDB({"workspace-alpha": {"id": "workspace-alpha", "name": "Alpha Workspace"}})
 
-    monkeypatch.setattr(orch_mod, "get_orchestration_db", lambda _user_id: db)
+    monkeypatch.setattr("tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db", lambda _user_id: db)
     monkeypatch.setattr(orch_mod, "_allowed_workspace_roots", lambda: ())
 
     try:
@@ -791,7 +796,7 @@ async def test_canonical_workspace_bridge_rejects_root_linked_to_other_workspace
     )
     canonical_db = _CanonicalWorkspaceDB({"workspace-alpha": {"id": "workspace-alpha", "name": "Alpha Workspace"}})
 
-    monkeypatch.setattr(orch_mod, "get_orchestration_db", lambda _user_id: db)
+    monkeypatch.setattr("tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db", lambda _user_id: db)
     monkeypatch.setattr(orch_mod, "_allowed_workspace_roots", lambda: (tmp_path.resolve(),))
 
     try:
@@ -827,7 +832,7 @@ async def test_project_and_task_detail_include_canonical_workspace(monkeypatch, 
     project = db.create_project(name="P1", workspace_id=workspace.id)
     task = db.create_task(project.id, title="T1", description="Dispatch me", agent_type="codex")
 
-    monkeypatch.setattr(orch_mod, "get_orchestration_db", lambda _user_id: db)
+    monkeypatch.setattr("tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db", lambda _user_id: db)
 
     try:
         project_detail = await orch_mod.get_project(project.id, user=_TestUser())
@@ -878,7 +883,7 @@ async def test_list_projects_filters_by_canonical_workspace(monkeypatch, tmp_pat
     )
     db.create_project(name="Unrelated unbound work")
 
-    monkeypatch.setattr(orch_mod, "get_orchestration_db", lambda _user_id: db)
+    monkeypatch.setattr("tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db", lambda _user_id: db)
 
     try:
         results = await orch_mod.list_projects(
@@ -931,7 +936,7 @@ async def test_list_projects_canonical_filter_normalizes_legacy_source(
         },
     )
 
-    monkeypatch.setattr(orch_mod, "get_orchestration_db", lambda _user_id: db)
+    monkeypatch.setattr("tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db", lambda _user_id: db)
 
     try:
         results = await orch_mod.list_projects(
@@ -973,7 +978,7 @@ async def test_dispatch_run_inherits_trusted_root_from_canonical_bridge(monkeypa
     async def fake_client():
         return client
 
-    monkeypatch.setattr(orch_mod, "get_orchestration_db", lambda _user_id: db)
+    monkeypatch.setattr("tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db", lambda _user_id: db)
     monkeypatch.setattr(orch_mod, "_allowed_workspace_roots", lambda: (tmp_path.resolve(),))
     monkeypatch.setattr(
         "tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store",
@@ -1032,6 +1037,205 @@ async def _build_dispatch_task(tmp_path):
     project = db.create_project(name="P1")
     task = db.create_task(project.id, title="T1", description="Dispatch me", agent_type="codex")
     return db, task
+
+
+@pytest.fixture
+async def mounted_orchestration(monkeypatch, tmp_path):
+    from tldw_Server_API.app.api.v1.endpoints import agent_orchestration as orch_mod
+
+    db = OrchestrationDB(user_id=1, db_dir=tmp_path)
+    app = FastAPI()
+    app.include_router(orch_mod.router)
+    app.dependency_overrides[orch_mod.get_request_user] = _TestUser
+    app.dependency_overrides[orch_mod.get_chacha_db_for_user] = lambda: None
+    monkeypatch.setattr(orch_mod._db_factory, "get_orchestration_db", lambda _owner: db)
+
+    async def session_store():
+        return _NoopSessionStore()
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store", session_store
+    )
+    _clear_acp_audit_events()
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
+            yield db, http
+    finally:
+        db.close()
+        _clear_acp_audit_events()
+
+
+def _finished_producer_for_manual_review(db, task_id):
+    """Store a completed production run in the review gate."""
+    task = db.get_task(task_id)
+    if task.status != TaskStatus.IN_PROGRESS:
+        db.transition_task(task_id, TaskStatus.IN_PROGRESS)
+    run = db.create_run(task_id, session_id="existing-producer")
+    db.complete_run(run.id, result_summary="Ready for manual review")
+    db.transition_task(task_id, TaskStatus.REVIEW)
+
+
+async def test_mounted_concurrent_review_returns_one_conflict_and_one_audit_row(
+    mounted_orchestration, monkeypatch,
+):
+    db, http = mounted_orchestration
+    project = db.create_project("Project")
+    task = db.create_task(project.id, "Task")
+    _finished_producer_for_manual_review(db, task.id)
+    ready = Barrier(2, timeout=5)
+    now_iso = Orchestration_DB._now_iso
+
+    def before_write():
+        ready.wait()
+        return now_iso()
+
+    url = f"/agent-orchestration/tasks/{task.id}/review"
+    with monkeypatch.context() as staged:
+        staged.setattr(Orchestration_DB, "_now_iso", before_write)
+        responses = await asyncio.gather(
+            http.post(url, json={"approved": True, "feedback": "Ready"}),
+            http.post(url, json={"approved": False, "feedback": "Revise"}),
+        )
+    assert sorted(response.status_code for response in responses) == [200, 409]  # nosec B101
+    winner = next(response.json() for response in responses if response.status_code == 200)
+    assert winner["review_count"] == 1  # nosec B101
+    history = db.list_reviews(task.id)
+    assert len(history) == 1 and history[0] == winner["reviews"][0]  # nosec B101
+    decisions = [
+        event for event in _acp_audit_events_for_task(task.id)
+        if event["action"] == "orchestration_review_decision"
+    ]
+    assert len(decisions) == 1 and decisions[0]["metadata"]["approved"] == history[0]["approved"]  # nosec B101
+
+    other = db.create_task(project.id, "Independent task")
+    _finished_producer_for_manual_review(db, other.id)
+    assert db.submit_review(other.id, True).status == TaskStatus.COMPLETE  # nosec B101
+
+
+async def test_mounted_dispatch_fences_competitor_while_opening_session(mounted_orchestration, monkeypatch):
+    db, http = mounted_orchestration
+    project = db.create_project("Project")
+    task = db.create_task(project.id, "Task", agent_type="codex")
+    entered, resume = asyncio.Event(), asyncio.Event()
+
+    class StagedClient(_WorkspaceSessionCaptureClient):
+        async def create_session(self, *args, **kwargs):
+            result = await super().create_session(*args, **kwargs)
+            if len(self.create_session_calls) == 1:
+                entered.set()
+                await resume.wait()
+            return result
+
+    client = StagedClient()
+
+    async def get_client():
+        return client
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Agent_Client_Protocol.runner_client.get_runner_client", get_client
+    )
+    url = f"/agent-orchestration/tasks/{task.id}/run"
+    first = asyncio.create_task(http.post(url, json={}))
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        second = await asyncio.wait_for(http.post(url, json={}), 5)
+    finally:
+        resume.set()
+        accepted = await first
+
+    assert (accepted.status_code, second.status_code) == (200, 409)  # nosec B101
+    assert len(client.create_session_calls) == len(db.list_runs(task.id)) == 1  # nosec B101
+
+
+async def test_mounted_manual_vote_cannot_overtake_an_opening_review_session(mounted_orchestration, monkeypatch):
+    db, http = mounted_orchestration
+    project = db.create_project("Project")
+    task = db.create_task(project.id, "Task", agent_type="codex", reviewer_agent_type="reviewer")
+    entered, resume = asyncio.Event(), asyncio.Event()
+
+    class StagedReviewer(_ReviewerDecisionClient):
+        async def create_session(self, *args, **kwargs):
+            session_id = await super().create_session(*args, **kwargs)
+            if len(self.create_session_calls) == 2:
+                entered.set()
+                await resume.wait()
+            return session_id
+
+    client = StagedReviewer({"approved": True, "feedback": "Ready"})
+
+    async def get_client():
+        return client
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Agent_Client_Protocol.runner_client.get_runner_client", get_client
+    )
+    url = f"/agent-orchestration/tasks/{task.id}"
+    dispatch = asyncio.create_task(http.post(url + "/run", json={}))
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        manual = await http.post(url + "/review", json={"approved": False, "feedback": "Revise"})
+    finally:
+        resume.set()
+        automatic = await dispatch
+
+    assert (manual.status_code, automatic.status_code) == (409, 200)  # nosec B101
+    assert [r["feedback"] for r in db.list_reviews(task.id)] == ["Ready"]  # nosec B101
+
+
+async def test_cancelled_session_open_releases_the_claim(mounted_orchestration, monkeypatch):
+    db, http = mounted_orchestration
+    project = db.create_project("Project")
+    task = db.create_task(project.id, "Task", agent_type="codex")
+    entered = asyncio.Event()
+
+    class OpeningClient(_WorkspaceSessionCaptureClient):
+        async def create_session(self, *args, **kwargs):
+            entered.set()
+            await asyncio.Future()
+
+    async def get_client():
+        return OpeningClient()
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Agent_Client_Protocol.runner_client.get_runner_client", get_client
+    )
+    url = f"/agent-orchestration/tasks/{task.id}/run"
+    request = asyncio.create_task(http.post(url, json={}))
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        assert db.has_running_run(task.id)  # nosec B101
+    finally:
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+
+    assert db.get_task(task.id).status == TaskStatus.TRIAGE  # nosec B101
+    assert db.list_runs(task.id) == []  # nosec B101
+
+
+async def test_mounted_manual_rejection_requeues_the_completed_attempt(mounted_orchestration, monkeypatch):
+    db, http = mounted_orchestration
+    project = db.create_project("Project")
+    task = db.create_task(project.id, "Task", agent_type="codex", reviewer_agent_type="reviewer")
+    _finished_producer_for_manual_review(db, task.id)
+    url = f"/agent-orchestration/tasks/{task.id}"
+    rejected = await http.post(url + "/review", json={"approved": False, "feedback": "Try again"})
+    assert rejected.status_code == 200 and rejected.json()["status"] == TaskStatus.IN_PROGRESS  # nosec B101
+
+    async def get_client():
+        return _ReviewerDecisionClient({"approved": True, "feedback": "Ready now"})
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Agent_Client_Protocol.runner_client.get_runner_client", get_client
+    )
+    accepted = await http.post(url + "/run", json={})
+
+    assert accepted.status_code == 200 and accepted.json()["status"] == TaskStatus.COMPLETE  # nosec B101
+    assert [row["feedback"] for row in db.list_reviews(task.id)] == ["Try again", "Ready now"]  # nosec B101
+    assert [run.status.value for run in db.list_runs(task.id)] == ["completed"] * 3  # nosec B101
+    assert sum(  # nosec B101
+        e["action"] == "orchestration_task_requeued" for e in _acp_audit_events_for_task(task.id)
+    ) == 1
 
 
 async def test_task_completion_signal_rejects_multiple_markers():
@@ -1158,11 +1362,19 @@ async def test_review_decision_signal_rejects_oversized_feedback():
     assert exc_info.value.reason == "feedback_too_large"
 
 
+def _capture_endpoint_log(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    """Collect endpoint log calls in an isolated recorder for this test."""
+    from tldw_Server_API.app.api.v1.endpoints import agent_orchestration as orch_mod
+
+    captured = MagicMock()
+    monkeypatch.setattr(orch_mod, "logger", captured)
+    return captured
+
+
 async def test_dispatch_run_sanitizes_create_session_failure(monkeypatch, tmp_path):
     from tldw_Server_API.app.api.v1.endpoints import agent_orchestration as orch_mod
 
     db, task = await _build_dispatch_task(tmp_path)
-    fake_logger = MagicMock()
 
     async def fake_store():
         return _NoopSessionStore()
@@ -1170,8 +1382,8 @@ async def test_dispatch_run_sanitizes_create_session_failure(monkeypatch, tmp_pa
     async def fake_client():
         return _CreateSessionFailingClient()
 
-    monkeypatch.setattr(orch_mod, "get_orchestration_db", lambda _user_id: db)
-    monkeypatch.setattr(orch_mod, "logger", fake_logger)
+    monkeypatch.setattr("tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db", lambda _user_id: db)
+    fake_logger = _capture_endpoint_log(monkeypatch)
     monkeypatch.setattr(
         "tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store",
         fake_store,
@@ -1209,7 +1421,6 @@ async def test_dispatch_run_sanitizes_register_session_warning(monkeypatch, tmp_
         description="Dispatch me",
         agent_type="codex",
     )
-    fake_logger = MagicMock()
 
     async def fake_store():
         return _RegisterFailingSessionStore()
@@ -1217,8 +1428,8 @@ async def test_dispatch_run_sanitizes_register_session_warning(monkeypatch, tmp_
     async def fake_client():
         return _SuccessfulClient()
 
-    monkeypatch.setattr(orch_mod, "get_orchestration_db", lambda _user_id: db)
-    monkeypatch.setattr(orch_mod, "logger", fake_logger)
+    monkeypatch.setattr("tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db", lambda _user_id: db)
+    fake_logger = _capture_endpoint_log(monkeypatch)
     monkeypatch.setattr(
         "tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store",
         fake_store,
@@ -1266,7 +1477,7 @@ async def test_dispatch_run_reviewer_agent_approval_completes_and_records_review
     async def fake_client():
         return client
 
-    monkeypatch.setattr(orch_mod, "get_orchestration_db", lambda _user_id: db)
+    monkeypatch.setattr("tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db", lambda _user_id: db)
     monkeypatch.setattr(
         "tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store",
         fake_store,
@@ -1336,7 +1547,7 @@ async def test_dispatch_run_reviewer_agent_rejection_retries_with_history(monkey
     async def fake_client():
         return client
 
-    monkeypatch.setattr(orch_mod, "get_orchestration_db", lambda _user_id: db)
+    monkeypatch.setattr("tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db", lambda _user_id: db)
     monkeypatch.setattr(
         "tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store",
         fake_store,
@@ -1394,7 +1605,7 @@ async def test_dispatch_run_allows_retry_after_rejected_review(monkeypatch, tmp_
         """Return the mutable fake client for each dispatch attempt."""
         return client_holder["client"]
 
-    monkeypatch.setattr(orch_mod, "get_orchestration_db", lambda _user_id: db)
+    monkeypatch.setattr("tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db", lambda _user_id: db)
     monkeypatch.setattr(
         "tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store",
         fake_store,
@@ -1435,7 +1646,7 @@ async def test_dispatch_run_rejects_duplicate_active_run(monkeypatch, tmp_path):
     db, task = await _build_dispatch_task(tmp_path)
     db.transition_task(task.id, TaskStatus.IN_PROGRESS)
     db.create_run(task.id, agent_type="codex", session_id="active-session")
-    monkeypatch.setattr(orch_mod, "get_orchestration_db", lambda _user_id: db)
+    monkeypatch.setattr("tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db", lambda _user_id: db)
 
     try:
         with pytest.raises(HTTPException) as exc_info:
@@ -1473,7 +1684,7 @@ async def test_dispatch_run_reviewer_agent_rejection_max_attempts_triages(monkey
     async def fake_client():
         return client
 
-    monkeypatch.setattr(orch_mod, "get_orchestration_db", lambda _user_id: db)
+    monkeypatch.setattr("tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db", lambda _user_id: db)
     monkeypatch.setattr(
         "tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store",
         fake_store,
@@ -1516,7 +1727,7 @@ async def test_dispatch_run_valid_completion_without_reviewer_completes_task(mon
     async def fake_client():
         return _SuccessfulClient()
 
-    monkeypatch.setattr(orch_mod, "get_orchestration_db", lambda _user_id: db)
+    monkeypatch.setattr("tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db", lambda _user_id: db)
     monkeypatch.setattr(
         "tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store",
         fake_store,
@@ -1549,7 +1760,7 @@ async def test_dispatch_run_promotes_completion_artifact_to_canonical_workspace(
 
     db = OrchestrationDB(user_id=1, db_dir=tmp_path)
     note_db = CharactersRAGDB(db_path=str(tmp_path / "chacha.db"), client_id="user-1")
-    note_db.upsert_workspace("workspace-alpha", "Alpha Workspace")
+    note_db.workspace_store.upsert_workspace("workspace-alpha", "Alpha Workspace")
     workspace_root = tmp_path / "workspace"
     workspace_root.mkdir()
     workspace = db.create_workspace(
@@ -1571,7 +1782,7 @@ async def test_dispatch_run_promotes_completion_artifact_to_canonical_workspace(
     async def fake_client():
         return client
 
-    monkeypatch.setattr(orch_mod, "get_orchestration_db", lambda _user_id: db)
+    monkeypatch.setattr("tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db", lambda _user_id: db)
     monkeypatch.setattr(
         "tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store",
         fake_store,
@@ -1597,7 +1808,7 @@ async def test_dispatch_run_promotes_completion_artifact_to_canonical_workspace(
             "skipped": [],
             "errors": [],
         }
-        [artifact] = note_db.list_workspace_artifacts("workspace-alpha")
+        [artifact] = note_db.workspace_store.list_workspace_artifacts("workspace-alpha")
         assert artifact["id"] == "brief-1"
         assert artifact["review_state"] == "accepted"
         assert artifact["producer_metadata"]["producer_type"] == "acp"
@@ -1618,7 +1829,7 @@ async def test_dispatch_run_reports_artifact_promotion_failure_without_rolling_b
 
     db = OrchestrationDB(user_id=1, db_dir=tmp_path)
     note_db = CharactersRAGDB(db_path=str(tmp_path / "chacha.db"), client_id="user-1")
-    note_db.upsert_workspace("workspace-alpha", "Alpha Workspace")
+    note_db.workspace_store.upsert_workspace("workspace-alpha", "Alpha Workspace")
     workspace_root = tmp_path / "workspace"
     workspace_root.mkdir()
     workspace = db.create_workspace(
@@ -1643,7 +1854,7 @@ async def test_dispatch_run_reports_artifact_promotion_failure_without_rolling_b
     def failing_promotion(*_args, **_kwargs):
         raise RuntimeError("promotion backend unavailable")
 
-    monkeypatch.setattr(orch_mod, "get_orchestration_db", lambda _user_id: db)
+    monkeypatch.setattr("tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db", lambda _user_id: db)
     monkeypatch.setattr(
         "tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store",
         fake_store,
@@ -1653,7 +1864,7 @@ async def test_dispatch_run_reports_artifact_promotion_failure_without_rolling_b
         fake_client,
     )
     monkeypatch.setattr(orch_mod, "_allowed_workspace_roots", lambda: (tmp_path.resolve(),))
-    monkeypatch.setattr(orch_mod, "promote_acp_completion_artifacts", failing_promotion)
+    monkeypatch.setattr("tldw_Server_API.app.core.Agent_Orchestration.artifact_promotion.promote_acp_completion_artifacts", failing_promotion)
 
     try:
         result = await orch_mod.dispatch_run(
@@ -1672,7 +1883,7 @@ async def test_dispatch_run_reports_artifact_promotion_failure_without_rolling_b
         }
         updated_task = db.get_task(task.id)
         assert updated_task.status == TaskStatus.COMPLETE
-        assert note_db.list_workspace_artifacts("workspace-alpha") == []
+        assert note_db.workspace_store.list_workspace_artifacts("workspace-alpha") == []
     finally:
         note_db.close_all_connections()
         db.close()
@@ -1707,7 +1918,7 @@ async def test_dispatch_run_injects_workspace_env_and_mcp_servers(monkeypatch, t
     async def fake_client():
         return client
 
-    monkeypatch.setattr(orch_mod, "get_orchestration_db", lambda _user_id: db)
+    monkeypatch.setattr("tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db", lambda _user_id: db)
     monkeypatch.setattr(
         "tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store",
         fake_store,
@@ -1755,7 +1966,7 @@ async def test_dispatch_run_requires_completion_signal(monkeypatch, tmp_path):
     async def fake_client():
         return _MissingCompletionClient()
 
-    monkeypatch.setattr(orch_mod, "get_orchestration_db", lambda _user_id: db)
+    monkeypatch.setattr("tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db", lambda _user_id: db)
     monkeypatch.setattr(
         "tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store",
         fake_store,
@@ -1795,7 +2006,7 @@ async def test_dispatch_run_rejects_malformed_completion_signal(monkeypatch, tmp
     async def fake_client():
         return _MalformedCompletionClient()
 
-    monkeypatch.setattr(orch_mod, "get_orchestration_db", lambda _user_id: db)
+    monkeypatch.setattr("tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db", lambda _user_id: db)
     monkeypatch.setattr(
         "tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store",
         fake_store,
@@ -1834,7 +2045,7 @@ async def test_dispatch_run_rejects_rejected_completion_signal(monkeypatch, tmp_
     async def fake_client():
         return _RejectedCompletionClient()
 
-    monkeypatch.setattr(orch_mod, "get_orchestration_db", lambda _user_id: db)
+    monkeypatch.setattr("tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db", lambda _user_id: db)
     monkeypatch.setattr(
         "tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store",
         fake_store,
@@ -1866,7 +2077,6 @@ async def test_dispatch_run_sanitizes_prompt_failure(monkeypatch, tmp_path):
     from tldw_Server_API.app.api.v1.endpoints import agent_orchestration as orch_mod
 
     db, task = await _build_dispatch_task(tmp_path)
-    fake_logger = MagicMock()
     client = _PromptFailingClient()
 
     async def fake_store():
@@ -1875,8 +2085,8 @@ async def test_dispatch_run_sanitizes_prompt_failure(monkeypatch, tmp_path):
     async def fake_client():
         return client
 
-    monkeypatch.setattr(orch_mod, "get_orchestration_db", lambda _user_id: db)
-    monkeypatch.setattr(orch_mod, "logger", fake_logger)
+    monkeypatch.setattr("tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db", lambda _user_id: db)
+    fake_logger = _capture_endpoint_log(monkeypatch)
     monkeypatch.setattr(
         "tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store",
         fake_store,
@@ -2036,7 +2246,7 @@ async def test_native_dispatch_records_and_validates_streamed_answer(monkeypatch
     async def get_client():
         return client
 
-    monkeypatch.setattr(orch_mod, "get_orchestration_db", lambda _uid: db)
+    monkeypatch.setattr("tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db", lambda _uid: db)
     monkeypatch.setattr(acp_mod, "get_acp_session_store", get_store)
     monkeypatch.setattr("tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store", get_store)
     monkeypatch.setattr("tldw_Server_API.app.core.Agent_Client_Protocol.runner_client.get_runner_client", get_client)
@@ -2087,7 +2297,7 @@ async def test_native_dispatch_invalid_answer_is_retained_without_success(monkey
     async def get_client():
         return NativeClient()
 
-    monkeypatch.setattr(orch_mod, "get_orchestration_db", lambda _uid: db)
+    monkeypatch.setattr("tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db", lambda _uid: db)
     monkeypatch.setattr(acp_mod, "get_acp_session_store", get_store)
     monkeypatch.setattr("tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store", get_store)
     monkeypatch.setattr("tldw_Server_API.app.core.Agent_Client_Protocol.runner_client.get_runner_client", get_client)
@@ -2210,7 +2420,7 @@ async def test_cancelled_dispatch_never_completes_task(monkeypatch, tmp_path):
     async def fake_client():
         return CancelledClient()
 
-    monkeypatch.setattr(orch_mod, "get_orchestration_db", lambda _user_id: db)
+    monkeypatch.setattr("tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db", lambda _user_id: db)
     monkeypatch.setattr("tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store", fake_store)
     monkeypatch.setattr("tldw_Server_API.app.core.Agent_Client_Protocol.runner_client.get_runner_client", fake_client)
     try:

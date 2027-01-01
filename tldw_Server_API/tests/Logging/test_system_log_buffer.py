@@ -1,15 +1,20 @@
 from __future__ import annotations
 
 import configparser
+import errno
 import importlib
 import importlib.util
+import json
+import os
 import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext, suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from queue import Queue
 from types import ModuleType, SimpleNamespace
+from unittest.mock import DEFAULT, Mock
 
 import pytest
 
@@ -24,6 +29,11 @@ def _reload_log_buffer() -> ModuleType:
             logger.remove(sink_id)
         with suppress(Exception):
             delattr(logger, sink_attr)
+
+    # Finish writes before reload resets globals shared with the daemon writer.
+    file_queue = getattr(logger, "_tldw_system_log_buffer_file_queue", None)
+    if isinstance(file_queue, Queue):
+        file_queue.join()
 
     import tldw_Server_API.app.core.Logging.system_log_buffer as log_buffer
 
@@ -59,6 +69,46 @@ class _CapturingLogger:
         if args:
             message = message.format(*args)
         self.messages.append(message)
+
+
+@pytest.mark.unit
+def test_reload_drains_file_writes_before_resetting_module(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from loguru import logger
+
+    log_buffer = _reload_log_buffer()
+    pending: Queue[object] = Queue()
+    pending.put(object())
+    release = threading.Event()
+    join = pending.join
+
+    def finish_write() -> None:
+        pending.get()
+        try:
+            release.wait()
+        finally:
+            pending.task_done()
+
+    def drain() -> None:
+        release.set()
+        join()
+
+    def reset_module(module: ModuleType) -> ModuleType:
+        assert pending.unfinished_tasks == 0
+        return module
+
+    worker = threading.Thread(target=finish_write)
+    worker.start()
+    monkeypatch.setattr(logger, log_buffer._LOG_FILE_QUEUE_ATTR, pending)
+    monkeypatch.setattr(pending, "join", drain)
+    monkeypatch.setattr(importlib, "reload", reset_module)
+    try:
+        assert _reload_log_buffer() is log_buffer
+    finally:
+        release.set()
+        worker.join(timeout=2)
+    assert not worker.is_alive()
 
 
 @pytest.mark.unit
@@ -299,6 +349,7 @@ def test_reload_reuses_log_file_queue_and_worker(
             return True
 
     worker = _Worker()
+    monkeypatch.setattr(log_buffer, "_LOG_FILE_WORKER", worker)
     monkeypatch.setattr(logger, log_buffer._LOG_FILE_QUEUE_ATTR, queue, raising=False)
     monkeypatch.setattr(logger, log_buffer._LOG_FILE_WORKER_ATTR, worker, raising=False)
 
@@ -453,7 +504,7 @@ def test_read_log_file_failure_log_is_sanitized(monkeypatch: pytest.MonkeyPatch)
         def exists(self) -> bool:
             return True
 
-        def read_text(self, encoding: str) -> str:
+        def open(self, mode: str):
             raise OSError("system log read failed at /private/system_logs.jsonl")
 
     @contextmanager
@@ -467,7 +518,11 @@ def test_read_log_file_failure_log_is_sanitized(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(log_buffer, "_LOG_FILE_PATH", FailingLogPath())
     monkeypatch.setattr(log_buffer, "_log_file_lock", _noop_lock)
 
-    entries = log_buffer._read_log_file_entries()
+    monkeypatch.setattr(log_buffer, "ensure_system_log_buffer", lambda: None)
+    with log_buffer._BUFFER_LOCK:
+        log_buffer._BUFFER.clear()
+    entries, total = log_buffer.query_system_logs()
+    assert total == 0
 
     joined = "\n".join(capture.messages)
     assert entries == []
@@ -614,14 +669,58 @@ def test_query_system_logs_keeps_entries_with_different_events(
 
 
 @pytest.mark.unit
+def test_fallback_log_lock_preserves_live_lock_settings(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    request: pytest.FixtureRequest,
+) -> None:
+    """Creating a test lock must not reconfigure an existing module's held lock."""
+    import tldw_Server_API.app.core.Logging.system_log_buffer as live_log_buffer
+
+    monkeypatch.setattr(live_log_buffer, "_LOG_FILE_SETTINGS_INITIALIZED", True)
+    monkeypatch.setattr(live_log_buffer, "_LOG_FILE_ENABLED", False)
+    monkeypatch.setattr(live_log_buffer, "_LOG_FILE_PATH", tmp_path / "live.jsonl")
+    monkeypatch.setattr(live_log_buffer, "_LOG_FILE_LOCK_TIMEOUT", 0.0)
+    monkeypatch.setattr(live_log_buffer, "_HAS_FCNTL", False)
+
+    with live_log_buffer._log_file_lock():
+        request.getfixturevalue("fallback_log_lock")
+        with pytest.raises(RuntimeError, match="within 0.0s"):
+            with live_log_buffer._log_file_lock():
+                pytest.fail("The live module's held lock was bypassed")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("age_lock_during_settings_init", [False, True])
 def test_log_file_lock_uses_runtime_timeout_from_env(
     monkeypatch: pytest.MonkeyPatch,
     request: pytest.FixtureRequest,
+    age_lock_during_settings_init: bool,
 ) -> None:
     monkeypatch.setenv("SYSTEM_LOG_FILE_LOCK_TIMEOUT", "0.2")
-    log_buffer, _lock_path = request.getfixturevalue("fallback_log_lock")
+    log_buffer, lock_path = request.getfixturevalue("fallback_log_lock")
+    initialize = log_buffer._init_log_file_settings
+    first_initialization = True
+    aged_locks: list[float] = []
 
+    def initialize_settings() -> None:
+        nonlocal first_initialization
+        initialize()
+        if first_initialization and age_lock_during_settings_init and lock_path.exists():
+            aged = time.time() - 2
+            os.utime(lock_path, (aged, aged))
+            aged_locks.append(aged)
+        first_initialization = False
+
+    monkeypatch.setattr(log_buffer, "_init_log_file_settings", initialize_settings)
+
+    if age_lock_during_settings_init:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path.write_text("stale", encoding="utf-8")
     with log_buffer._log_file_lock():
+        assert bool(aged_locks) == age_lock_during_settings_init
+        if aged_locks:
+            assert lock_path.stat().st_mtime > aged_locks[0]
         started = time.monotonic()
         with pytest.raises(RuntimeError, match="Failed to acquire system log lock"):
             with log_buffer._log_file_lock():
@@ -650,6 +749,61 @@ def fallback_log_lock(
     spec.loader.exec_module(log_buffer)
     monkeypatch.setattr(log_buffer, "_HAS_FCNTL", False)
     return log_buffer, log_path.with_suffix(log_path.suffix + ".lock")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("configured", ["nan", "inf", "-inf", "1e309"])
+def test_nonfinite_lock_timeout_uses_finite_default(fallback_log_lock, monkeypatch, configured) -> None:
+    buffer, _ = fallback_log_lock
+    monkeypatch.setenv("SYSTEM_LOG_FILE_LOCK_TIMEOUT", configured)
+    buffer._init_log_file_settings()
+    assert buffer._LOG_FILE_LOCK_TIMEOUT == 5.0
+
+
+@pytest.mark.unit
+def test_windows_lock_delete_pending_retries_before_appending(fallback_log_lock, monkeypatch) -> None:
+    log_buffer, lock_path = fallback_log_lock
+    monkeypatch.setenv("SYSTEM_LOG_FILE_ENABLED", "true")
+    monkeypatch.setenv("SYSTEM_LOG_FILE_LOCK_TIMEOUT", "1")
+    local_os = SimpleNamespace(**vars(os))
+    local_os.name = "nt"
+    local_os.open = Mock(wraps=os.open, side_effect=[PermissionError(errno.EACCES, "delete pending"), DEFAULT])
+    monkeypatch.setattr(log_buffer, "os", local_os)
+
+    row = {"message": "first record"}
+    log_buffer._append_log_file(row)
+
+    assert local_os.open.call_count == 2
+    assert [json.loads(line) for line in log_buffer._LOG_FILE_PATH.read_text().splitlines()] == [row]
+    assert not lock_path.exists()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("platform", "error_code", "waits"),
+    [("nt", errno.EACCES, [0.05, 0.025]), ("posix", errno.EACCES, []), ("nt", errno.EPERM, [])],
+)
+def test_denied_lock_open_preserves_sidecar_and_deadline(
+    fallback_log_lock, monkeypatch, platform, error_code, waits
+) -> None:
+    log_buffer, lock_path = fallback_log_lock
+    lock_path.write_text("other writer", encoding="utf-8")
+    aged = time.time() - 60
+    os.utime(lock_path, (aged, aged))
+    local_os = SimpleNamespace(**vars(os))
+    local_os.name = platform
+    local_os.open = Mock(side_effect=PermissionError(error_code, "denied"))
+    monkeypatch.setattr(log_buffer, "os", local_os)
+    sleeps: list[float] = []
+    clock = SimpleNamespace(monotonic=Mock(side_effect=[0.0, 0.0, 0.05, 0.075]), sleep=sleeps.append, time=time.time)
+    monkeypatch.setattr(log_buffer, "time", clock)
+
+    with pytest.raises(PermissionError, match="denied"), log_buffer._log_file_lock(timeout=0.075):
+        pytest.fail("A denied contender acquired the lock")
+
+    assert sleeps == pytest.approx(waits)
+    assert local_os.open.call_count == len(waits) + 1
+    assert lock_path.read_text(encoding="utf-8") == "other writer"
 
 
 @pytest.mark.unit

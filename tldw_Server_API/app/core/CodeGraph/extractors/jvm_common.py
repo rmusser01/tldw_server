@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -77,6 +78,7 @@ def qualified_name(*parts: str) -> str:
 
 def make_jvm_node(
     *,
+    seen_identities: set[str],
     workspace_key: str,
     language_id: str,
     file_path: str,
@@ -93,11 +95,26 @@ def make_jvm_node(
 ) -> CodeGraphNode:
     """Create a stable CodeGraph node for a JVM Tree-sitter node."""
     resolved_start = start_line or line(node)
-    identity_key = (
-        f"{workspace_key}:{language_id}:{file_path}:{kind}:{qualified_name_value}:{resolved_start}"
-    )
+    start_column = column(node)
+    identity_key = f"{workspace_key}:{language_id}:{file_path}:{kind}:{qualified_name_value}:{resolved_start}"
+    # Builders visit declarations in source order. Disambiguate before callers
+    # record this ID on edges or deferred references, keeping the first ID intact.
+    collision_column = None
+    if identity_key in seen_identities:
+        collision_column = start_column
+        identity_key = f"{identity_key}:{start_column}"
+    else:
+        seen_identities.add(identity_key)
     return CodeGraphNode(
-        id=make_node_id(workspace_key, language_id, file_path, kind, qualified_name_value, resolved_start),
+        id=make_node_id(
+            workspace_key,
+            language_id,
+            file_path,
+            kind,
+            qualified_name_value,
+            resolved_start,
+            collision_column=collision_column,
+        ),
         identity_key=identity_key,
         kind=kind,
         name=name,
@@ -106,7 +123,7 @@ def make_jvm_node(
         language=language_id,
         start_line=resolved_start,
         end_line=end_line or end_line_number(node),
-        start_column=column(node),
+        start_column=start_column,
         end_column=end_column(node),
         signature=signature,
         visibility=visibility,
@@ -134,13 +151,14 @@ def resolve_call_sites(
     file_path: str,
     language_id: str,
     provenance: str,
+    target_visible: Callable[[JvmCallSite, CodeGraphNode], bool] | None = None,
 ) -> tuple[tuple[CodeGraphEdge, ...], tuple[CodeGraphUnresolvedRef, ...]]:
     """Resolve deferred same-file calls into edges or unresolved references."""
     edges: list[CodeGraphEdge] = []
     unresolved_refs: list[CodeGraphUnresolvedRef] = []
     for call in call_sites:
         target = callable_by_name.get(call.reference_name)
-        if target is None:
+        if target is None or (target_visible is not None and not target_visible(call, target)):
             unresolved_refs.append(
                 CodeGraphUnresolvedRef(
                     from_node_id=call.source_node_id,

@@ -9,14 +9,6 @@ import numpy as np
 import pytest
 
 # Stub heavyweight audio deps before importing unified streaming modules.
-if "torch" not in sys.modules:
-    _fake_torch = types.ModuleType("torch")
-    _fake_torch.__spec__ = importlib.machinery.ModuleSpec("torch", loader=None)
-    _fake_torch.Tensor = object
-    _fake_torch.nn = types.SimpleNamespace(Module=object)
-    _fake_torch.cuda = types.SimpleNamespace(is_available=lambda: False)
-    sys.modules["torch"] = _fake_torch
-
 if "faster_whisper" not in sys.modules:
     _fake_fw = types.ModuleType("faster_whisper")
     _fake_fw.__spec__ = importlib.machinery.ModuleSpec("faster_whisper", loader=None)
@@ -373,6 +365,7 @@ async def test_model_fallback_failure_sanitizes_internal_errors(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_silero_vad")
 async def test_stt_error_sentinel_sanitizes_raw_error_payload(monkeypatch):
     """STT error sentinels should not expose backend text in error frame data."""
     import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified as unified
@@ -417,6 +410,7 @@ async def test_stt_error_sentinel_sanitizes_raw_error_payload(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_silero_vad")
 async def test_audio_processing_error_sanitizes_internal_error(monkeypatch):
     """Audio-frame processing failures should not expose backend exception text."""
     import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified as unified
@@ -485,6 +479,7 @@ async def test_outer_websocket_handler_error_sanitizes_internal_error(monkeypatc
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_silero_vad")
 async def test_diarization_initialization_warning_sanitizes_details(monkeypatch):
     """Diarization init failures should not expose backend exception details."""
     import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified as unified
@@ -535,6 +530,7 @@ async def test_diarization_initialization_warning_sanitizes_details(monkeypatch)
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_silero_vad")
 async def test_live_insights_initialization_warning_sanitizes_details(monkeypatch):
     """Live-insights init failures should not expose backend exception details."""
     import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified as unified

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ShieldAlert } from 'lucide-react';
 
 import { Field } from '@/components/data-ops/Field';
@@ -179,7 +179,8 @@ export const DataSubjectRequestsSection = ({ refreshSignal }: DataSubjectRequest
   const [requestLogError, setRequestLogError] = useState('');
 
   const [accessSummary, setAccessSummary] = useState<DataCategoryCount[] | null>(null);
-  const [erasurePreview, setErasurePreview] = useState<DataCategoryCount[] | null>(null);
+  const [erasurePreview, setErasurePreview] = useState<{ subject: string; summary: DataCategoryCount[] } | null>(null);
+  const previewVersion = useRef(0);
   const [selectedErasureCategories, setSelectedErasureCategories] = useState<Record<string, boolean>>({});
   const [erasureConfirmed, setErasureConfirmed] = useState(false);
   const [requestLog, setRequestLog] = useState<DataSubjectRequestLogItem[]>([]);
@@ -263,6 +264,18 @@ export const DataSubjectRequestsSection = ({ refreshSignal }: DataSubjectRequest
     return parsed;
   };
 
+  const clearReview = () => {
+    previewVersion.current += 1;
+    setPreviewLoading(false);
+    setErasurePreview(null);
+    setSelectedErasureCategories({});
+    setErasureConfirmed(false);
+    setFormError('');
+    setAccessSummary(null);
+  };
+
+  useEffect(() => () => { previewVersion.current += 1; }, []);
+
   const handlePreviewErasure = async () => {
     const normalizedRequester = requesterIdentifier.trim();
     if (!normalizedRequester) {
@@ -270,21 +283,20 @@ export const DataSubjectRequestsSection = ({ refreshSignal }: DataSubjectRequest
       return;
     }
 
+    clearReview();
+    const version = previewVersion.current;
     setPreviewLoading(true);
-    setFormError('');
     try {
       const summary = await resolveCategorySummary(normalizedRequester, {
         requestType: 'erasure',
         categories: CATEGORY_DEFS.map((entry) => entry.key),
       });
-      setErasurePreview(summary);
-      setSelectedErasureCategories({});
-      setErasureConfirmed(false);
+      if (version === previewVersion.current) setErasurePreview({ subject: normalizedRequester, summary });
     } catch (error: unknown) {
       const message = error instanceof Error && error.message ? error.message : 'Failed to preview user data';
-      showError('Preview failed', message);
+      if (version === previewVersion.current) showError('Preview failed', message);
     } finally {
-      setPreviewLoading(false);
+      if (version === previewVersion.current) setPreviewLoading(false);
     }
   };
 
@@ -295,7 +307,7 @@ export const DataSubjectRequestsSection = ({ refreshSignal }: DataSubjectRequest
       return;
     }
 
-    if (requestType === 'erasure' && !erasurePreview) {
+    if (requestType === 'erasure' && erasurePreview?.subject !== normalizedRequester) {
       setFormError('Preview user data before submitting an erasure request.');
       return;
     }
@@ -372,7 +384,11 @@ export const DataSubjectRequestsSection = ({ refreshSignal }: DataSubjectRequest
             <Input
               id="dsr-requester"
               value={requesterIdentifier}
-              onChange={(event) => setRequesterIdentifier(event.target.value)}
+              onChange={(event) => {
+                if (event.target.value.trim() !== requesterIdentifier.trim()) clearReview();
+                setRequesterIdentifier(event.target.value);
+              }}
+              disabled={submitting}
               placeholder="user@example.com or 42"
             />
           </Field>
@@ -380,16 +396,11 @@ export const DataSubjectRequestsSection = ({ refreshSignal }: DataSubjectRequest
             <Select
               id="dsr-request-type"
               value={requestType}
+              disabled={submitting}
               onChange={(event) => {
                 const nextValue = event.target.value as DataSubjectRequestType;
                 setRequestType(nextValue);
-                setFormError('');
-                setAccessSummary(null);
-                if (nextValue !== 'erasure') {
-                  setErasurePreview(null);
-                  setSelectedErasureCategories({});
-                  setErasureConfirmed(false);
-                }
+                clearReview();
               }}
             >
               {REQUEST_TYPE_OPTIONS.map((option) => (
@@ -436,19 +447,20 @@ export const DataSubjectRequestsSection = ({ refreshSignal }: DataSubjectRequest
 
         {requestType === 'erasure' && erasurePreview && (
           <div className="space-y-3 rounded-lg border p-4" data-testid="dsr-erasure-preview">
-            <p className="text-sm font-medium">Select categories to erase</p>
+            <p className="text-sm font-medium">Select categories to erase for {erasurePreview.subject}</p>
             <div className="grid gap-2 md:grid-cols-2">
-              {erasurePreview.map((entry) => (
+              {erasurePreview.summary.map((entry) => (
                 <label key={entry.key} className="flex items-center justify-between gap-2 rounded border p-2 text-sm">
                   <span className="flex items-center gap-2">
                     <Checkbox
                       checked={Boolean(selectedErasureCategories[entry.key])}
-                      onCheckedChange={(checked) =>
+                      onCheckedChange={(checked) => {
+                        setErasureConfirmed(false);
                         setSelectedErasureCategories((prev) => ({
                           ...prev,
                           [entry.key]: checked,
-                        }))
-                      }
+                        }));
+                      }}
                     />
                     <span>{entry.label}</span>
                   </span>

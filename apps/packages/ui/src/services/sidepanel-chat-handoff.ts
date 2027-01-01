@@ -1,3 +1,4 @@
+import { CHAT_PATH } from "@/routes/route-paths"
 import { createSafeStorage } from "@/utils/safe-storage"
 
 export const SIDEPANEL_CHAT_HANDOFF_TTL_MS = 10 * 60 * 1000
@@ -477,6 +478,24 @@ export const consumeSidepanelChatHandoff = async (
   return pkg
 }
 
+/**
+ * The route a copy carries for a new Character or Persona chat (W7-9a), from
+ * that chat's full-page path (`/chat?mode=character[&characterId=<id>]`).
+ */
+export const characterRouteIntent = (
+  characterChatPath: string
+): NonNullable<SidepanelChatHandoffPackage["routeIntent"]> => {
+  const queryIndex = characterChatPath.indexOf("?")
+  const characterId = new URLSearchParams(
+    queryIndex >= 0 ? characterChatPath.slice(queryIndex + 1) : ""
+  ).get("characterId")?.trim()
+  return {
+    path: CHAT_PATH,
+    mode: "character",
+    ...(characterId ? { characterId } : {})
+  }
+}
+
 export const buildSidepanelChatHandoffRoute = (
   baseChatPath: string,
   handoffId: string
@@ -495,6 +514,26 @@ export const buildSidepanelChatHandoffRoute = (
   params.set("handoff", handoffId)
   const query = params.toString()
   return query ? `${path}?${query}${hash}` : `${path}${hash}`
+}
+
+/**
+ * True when a page address carries a side-panel copy (`?handoff=<id>`), in
+ * its query or in a hash route's query (`/options.html#/chat?handoff=<id>`).
+ * The chat page then opens a new chat for it instead of the last session
+ * (XP-09).
+ */
+export const hasSidepanelChatHandoffInHref = (href: string): boolean => {
+  try {
+    const url = new URL(href)
+    const hashQueryStart = url.hash.indexOf("?")
+    const hashQuery =
+      hashQueryStart < 0 ? "" : url.hash.slice(hashQueryStart + 1).split("#")[0]
+    return [url.searchParams, new URLSearchParams(hashQuery)].some(
+      (params) => (params.get("handoff") ?? "").trim().length > 0
+    )
+  } catch {
+    return false
+  }
 }
 
 export const buildSidepanelHandoffMessageForModel = (

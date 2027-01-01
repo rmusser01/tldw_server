@@ -11,9 +11,9 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.Explainer_DB import ExplainerDatabase
 from tldw_Server_API.app.core.DB_Management.Explainer_Repository import ExplainerRepository
-from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
 from tldw_Server_API.app.core.Jobs.worker_utils import coerce_int as _coerce_int
 from tldw_Server_API.app.core.Jobs.worker_utils import jobs_manager_from_env as _jobs_manager
@@ -116,5 +116,15 @@ def _explainer_db_path_for_owner(owner_user_id: str) -> Path:
     return DatabasePaths.get_explainer_db_path(int(owner_user_id))
 
 
+async def main() -> None:
+    """Load the provider-override store, then take jobs: every LLM call refuses until it is loaded (TASK-15581)."""
+    from tldw_Server_API.app.core.Moderation.gateway_hooks import register_moderation_gateway_hooks
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import standalone_llm_provider_overrides
+
+    await asyncio.to_thread(register_moderation_gateway_hooks, worker=True)
+    async with standalone_llm_provider_overrides():
+        await run_explainer_jobs_worker()
+
+
 if __name__ == "__main__":
-    asyncio.run(run_explainer_jobs_worker())
+    asyncio.run(main())

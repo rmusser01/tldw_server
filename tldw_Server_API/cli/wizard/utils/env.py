@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -199,7 +200,7 @@ def generate_single_user_api_key() -> str:
 def ensure_env(
     path: Path,
     *,
-    updates: dict[str, str | None] | None = None,
+    updates: Mapping[str, str | None] | None = None,
     defaults: dict[str, str | None] | None = None,
     remove_keys: set[str] | frozenset[str] | tuple[str, ...] | list[str] | None = None,
     dry_run: bool = False,

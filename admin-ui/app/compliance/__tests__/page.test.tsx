@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 import type { ReactNode } from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor, cleanup } from '@testing-library/react';
+import { render, screen, waitFor, cleanup, fireEvent } from '@testing-library/react';
 import CompliancePage from '../page';
 import { api } from '@/lib/api-client';
 
@@ -128,6 +128,20 @@ describe('CompliancePage', () => {
     });
   });
 
+  it('keeps the genuine zero component visible when another source fails', async () => {
+    apiMock.getCompliancePosture.mockResolvedValue({ ...GOOD_POSTURE, overall_score: null,
+      mfa_adoption_pct: null, mfa_enabled_count: null, total_users: null,
+      key_rotation_compliance_pct: 0, keys_total: 2, keys_needing_rotation: 2,
+      audit_logging_enabled: null, audit_basis: 'assumed_baseline',
+    });
+    render(<CompliancePage />);
+    expect(await screen.findByText('Incomplete')).toBeInTheDocument();
+    expect(screen.getByText('MFA data unavailable')).toBeInTheDocument();
+    expect(screen.getByText('0%')).toBeInTheDocument();
+    expect(screen.getByText(/0 of 2 keys compliant/)).toBeInTheDocument();
+    expect(screen.getAllByText(/assumed/i).length).toBeGreaterThan(0);
+  });
+
   it('shows audit logging as enabled', async () => {
     apiMock.getCompliancePosture.mockResolvedValue(GOOD_POSTURE);
     render(<CompliancePage />);
@@ -136,7 +150,7 @@ describe('CompliancePage', () => {
       expect(screen.getByText('Enabled')).toBeInTheDocument();
     });
 
-    expect(screen.getByText('All admin actions are being recorded')).toBeInTheDocument();
+    expect(screen.getByText('The server reports audit logging enabled.')).toBeInTheDocument();
   });
 
   it('renders error state when API fails', async () => {
@@ -201,6 +215,22 @@ describe('CompliancePage', () => {
     expect(screen.getByText('2 recipients')).toBeInTheDocument();
     expect(screen.getByText('html')).toBeInTheDocument();
     expect(screen.getByText('Active')).toBeInTheDocument();
+  });
+
+  it('shows the saved outcome and retries only failed recipients', async () => {
+    apiMock.getCompliancePosture.mockResolvedValue(GOOD_POSTURE);
+    apiMock.getReportSchedules.mockResolvedValue({ items: [{
+      id: 'partial', frequency: 'daily', recipients: ['ok@example.test', 'fail@example.test'],
+      format: 'json', enabled: true, last_sent_at: '2028-02-01T09:00:00Z',
+      next_run_at: '2028-02-02T09:00:00Z', last_delivery: { attempted_at: '2028-02-01T09:00:00Z',
+        recipients: { 'ok@example.test': 'sent', 'fail@example.test': 'failed' } },
+    }], total: 1 });
+    apiMock.sendReportNow.mockResolvedValue({ sent_count: 1, total_recipients: 1, errors: [] });
+    render(<CompliancePage />);
+    expect(await screen.findByText(/ok@example.test.*sent/i)).toBeInTheDocument();
+    expect(screen.getByText(/fail@example.test.*failed/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry failed recipients' }));
+    await waitFor(() => expect(apiMock.sendReportNow).toHaveBeenCalledWith('partial', true));
   });
 
   it('shows schedule error gracefully', async () => {

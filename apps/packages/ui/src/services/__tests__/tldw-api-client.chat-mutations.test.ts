@@ -325,7 +325,7 @@ describe("qualified metadata reads for an unresolved proposal", () => {
 describe("saved Roleplay transport authority", () => {
   const digest = "sha256:" + "a".repeat(64)
   const fence = {
-    version: 1,
+    version: 1 as const,
     snapshot_digest: digest,
     settings_version: 3,
     history_version: 7,
@@ -502,6 +502,19 @@ describe("saved Roleplay transport authority", () => {
       )
     ).rejects.toThrow()
     expect(mocks.bgRequest).not.toHaveBeenCalled()
+  })
+
+  it.each(["true", "false", undefined])("recognizes a fresh Roleplay write only from explicit replay headers (%s)", async (header) => {
+    const onFreshCompletion = vi.fn()
+    mocks.bgRequest.mockImplementationOnce(async (options) => {
+      options.onResponseHeaders?.(header ? { "idempotency-replayed": header } : {})
+      return savedReply
+    })
+    const result = await new TldwApiClient().completeCharacterChatTurn(
+      "saved-roleplay", completion, { requestScope, onFreshCompletion }
+    )
+    expect(result).toEqual(savedReply)
+    expect(onFreshCompletion).toHaveBeenCalledTimes(header === "false" ? 1 : 0)
   })
 
   it("validates a saved completion before returning its receipt", async () => {

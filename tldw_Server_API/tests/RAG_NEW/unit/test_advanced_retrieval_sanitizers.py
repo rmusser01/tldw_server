@@ -1,20 +1,16 @@
 """Sanitizer coverage for advanced retrieval fallback logs."""
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from tldw_Server_API.app.core.AuthNZ.provider_credential_runtime import (
-    PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
-)
-from tldw_Server_API.app.core.LLM_Calls.openai_credentials import (
-    OPENAI_EMBEDDING_RUNTIME_BOUNDARY_FLAG,
-)
 from tldw_Server_API.app.core.RAG.rag_service import advanced_retrieval as ar
 from tldw_Server_API.app.core.RAG.rag_service import database_retrievers as dr
 from tldw_Server_API.app.core.RAG.rag_service.types import Document
+from tldw_Server_API.tests.provider_credential_test_helpers import issue_provider_call_credentials
 
 pytestmark = pytest.mark.unit
 
@@ -27,28 +23,21 @@ class _LoggerStub:
         self.warnings.append(str(message))
 
 
-class _QueryEmbeddingFailureService:
-    async def create_embedding(self, *, text, user_id=None):
-        raise RuntimeError("query embedding failed for /private/rag-query.db?token=secret")
-
-
-class _SpanEmbeddingFailureService:
-    async def create_embedding(self, *, text, user_id=None):
-        return [1.0, 0.0]
-
-    async def create_embeddings_batch(self, batch, *, user_id=None):
-        raise RuntimeError("span embedding failed for /private/rag-span.db?token=secret")
+def _issued_handle(provider: str) -> Any:
+    """A runtime-issued handle (the embeddings runtime refuses any other), issued off the running event loop."""
+    section = "openai_api" if provider == "openai" else "huggingface_api"
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(
+            issue_provider_call_credentials,
+            provider,
+            api_key="runtime-embedding-key",
+            app_config={section: {"api_url": "https://user-embeddings.example/v1"}},
+        ).result()
 
 
 class _CredentialRuntime:
     def __init__(self, provider: str):
-        section = "openai_api" if provider == "openai" else "huggingface_api"
-        self.handle = SimpleNamespace(
-            provider=provider,
-            api_key="runtime-embedding-key",
-            app_config={section: {"api_url": "https://user-embeddings.example/v1"}},
-            credentials_resolved=True,
-        )
+        self.handle = _issued_handle(provider)
         self.resolved: list[str] = []
         self.resolved_models: list[str | None] = []
         self.marked: list[Any] = []
@@ -61,6 +50,44 @@ class _CredentialRuntime:
     async def mark_used(self, handle: Any) -> None:
         if handle not in self.marked:
             self.marked.append(handle)
+
+
+def _config(model_id: str, **spec: Any) -> dict[str, Any]:
+    provider = model_id.split(":", 1)[0]
+    return {"embedding_config": {"default_model_id": model_id, "models": {model_id: SimpleNamespace(provider=provider, **spec)}}}
+
+
+def _embedding_config(monkeypatch, model_id: str, **spec: Any) -> None:
+    """Pin ``get_embedding_config()`` to one model, the source every RAG embedding stage reads."""
+    from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
+
+    config = _config(model_id, **spec)
+    monkeypatch.setattr(Embeddings_Create, "get_embedding_config", lambda: config)
+
+
+def _record_runtime_embeddings(monkeypatch, *replies: Any) -> list[dict[str, Any]]:
+    """Replace the embeddings runtime's batch function and record each call.
+
+    Call ``i`` raises ``replies[i]`` when it is an exception, else returns it as every text's vector; calls past the
+    replies return ``[1.0, 0.0]`` per text.
+    """
+    from tldw_Server_API.app.core.Embeddings import provider_runtime
+
+    calls: list[dict[str, Any]] = []
+
+    async def fake(texts, provider, model_id=None, dimensions=None, api_key=None, api_url=None, metadata=None,
+                   cache_scope_sensitive=False, *, credentials=None):
+        calls.append({
+            "texts": list(texts), "provider": provider, "model_id": model_id, "api_key": api_key,
+            "api_url": api_url, "cache_scope_sensitive": cache_scope_sensitive, "credentials": credentials,
+        })
+        reply = replies[len(calls) - 1] if len(calls) <= len(replies) else [1.0, 0.0]
+        if isinstance(reply, BaseException):
+            raise reply
+        return [list(reply) for _ in texts]
+
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_async", fake)
+    return calls
 
 
 def _docs() -> list[Document]:
@@ -85,7 +112,9 @@ async def test_query_embedding_fallback_warning_omits_backend_exception(monkeypa
     documents = _docs()
 
     monkeypatch.setattr(ar, "logger", logger_stub)
-    monkeypatch.setattr(ar, "get_async_embedding_service", lambda: _QueryEmbeddingFailureService())
+    _record_runtime_embeddings(
+        monkeypatch, RuntimeError("query embedding failed for /private/rag-query.db?token=secret")
+    )
 
     result = await ar.apply_multi_vector_passages("private query", documents)
 
@@ -100,12 +129,8 @@ async def test_query_embedding_fallback_warning_omits_backend_exception(monkeypa
 async def test_optional_embedding_auth_failure_reports_bounded_credential_code(monkeypatch):
     from tldw_Server_API.app.core.Embeddings.async_embeddings import EmbeddingProviderError
 
-    class _AuthFailureService:
-        async def create_embedding(self, **kwargs):
-            raise EmbeddingProviderError("openai", code="authentication", status_code=401)
-
     metadata: dict[str, Any] = {}
-    monkeypatch.setattr(ar, "get_async_embedding_service", lambda: _AuthFailureService())
+    _record_runtime_embeddings(monkeypatch, EmbeddingProviderError("openai", code="authentication", status_code=401))
 
     documents = _docs()
     result = await ar.apply_multi_vector_passages(
@@ -127,7 +152,9 @@ async def test_span_embedding_fallback_warning_omits_backend_exception(monkeypat
     documents = _docs()
 
     monkeypatch.setattr(ar, "logger", logger_stub)
-    monkeypatch.setattr(ar, "get_async_embedding_service", lambda: _SpanEmbeddingFailureService())
+    _record_runtime_embeddings(
+        monkeypatch, [1.0, 0.0], RuntimeError("span embedding failed for /private/rag-span.db?token=secret")
+    )
 
     result = await ar.apply_multi_vector_passages("alpha", documents)
 
@@ -140,35 +167,9 @@ async def test_span_embedding_fallback_warning_omits_backend_exception(monkeypat
 
 @pytest.mark.asyncio
 async def test_multi_vector_uses_runtime_credentials_for_hosted_huggingface(monkeypatch):
-    captured: list[dict[str, Any]] = []
     runtime = _CredentialRuntime("huggingface")
-
-    class _HostedService:
-        config = SimpleNamespace(
-            default_provider="huggingface",
-            default_model="sentence-transformers/runtime-model",
-        )
-
-        def _resolve_provider_alias(self, provider: str) -> str:
-            return provider
-
-        async def create_embedding(self, **kwargs):
-            callback = kwargs.pop("on_provider_success", None)
-            captured.append(kwargs)
-            embedding = [1.0, 0.0]
-            if callback is not None:
-                await callback()
-            return embedding
-
-        async def create_embeddings_batch(self, texts, **kwargs):
-            callback = kwargs.pop("on_provider_success", None)
-            captured.append({"texts": texts, **kwargs})
-            embeddings = [[1.0, 0.0] for _ in texts]
-            if callback is not None:
-                await callback()
-            return embeddings
-
-    monkeypatch.setattr(ar, "get_async_embedding_service", lambda: _HostedService())
+    _embedding_config(monkeypatch, "huggingface:sentence-transformers/runtime-model", api_url="https://hf.example/models")
+    calls = _record_runtime_embeddings(monkeypatch, [1.0, 0.0], [1.0, 0.0])
 
     result = await ar.apply_multi_vector_passages(
         "alpha",
@@ -177,25 +178,24 @@ async def test_multi_vector_uses_runtime_credentials_for_hosted_huggingface(monk
     )
 
     assert result
-    assert runtime.resolved == ["huggingface"]
-    assert runtime.resolved_models == ["sentence-transformers/runtime-model"]
+    # One resolution per runtime call (query, then the span batch); the runtime caches the handle.
+    assert set(runtime.resolved) == {"huggingface"}
+    assert set(runtime.resolved_models) == {"sentence-transformers/runtime-model"}
     assert runtime.marked == [runtime.handle]
-    expected = {
-        "provider": "huggingface",
-        "model": "sentence-transformers/runtime-model",
-        "api_key_override": "runtime-embedding-key",
-        "base_url_override": "https://user-embeddings.example/v1",
-        "credentials_resolved": True,
-    }
-    assert captured[0] == {"text": "alpha", "user_id": None, **expected}
-    assert captured[1]["user_id"] is None
-    assert {key: captured[1][key] for key in expected} == expected
+    assert calls[0]["texts"] == ["alpha"]
+    assert len(calls) == 2
+    for call in calls:
+        assert (call["provider"], call["model_id"], call["api_key"], call["api_url"], call["credentials"]) == (
+            "huggingface", "huggingface:sentence-transformers/runtime-model", None, None, runtime.handle
+        )
 
 
 @pytest.mark.asyncio
 @pytest.mark.concurrent
 async def test_concurrent_multi_vector_resolves_each_effective_hosted_model(monkeypatch):
     """Overlapping hosted stages must not authorize a sibling stage's model."""
+    from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
+
     both_resolved = asyncio.Event()
     release = asyncio.Event()
     resolve_count = 0
@@ -210,35 +210,12 @@ async def test_concurrent_multi_vector_resolves_each_effective_hosted_model(monk
             await asyncio.wait_for(release.wait(), timeout=5)
             return handle
 
-    class _HostedService:
-        def __init__(self, provider: str, model: str):
-            self.config = SimpleNamespace(
-                default_provider=provider,
-                default_model=model,
-            )
-
-        def _resolve_provider_alias(self, provider: str) -> str:
-            return provider
-
-        async def create_embedding(self, **kwargs):
-            callback = kwargs.get("on_provider_success")
-            if callback is not None:
-                await callback()
-            return [1.0, 0.0]
-
-        async def create_embeddings_batch(self, texts, **kwargs):
-            callback = kwargs.get("on_provider_success")
-            if callback is not None:
-                await callback()
-            return [[1.0, 0.0] for _ in texts]
-
-    services = iter(
-        [
-            _HostedService("openai", "text-embedding-alpha"),
-            _HostedService("huggingface", "org/embedding-beta"),
-        ]
-    )
-    monkeypatch.setattr(ar, "get_async_embedding_service", lambda: next(services))
+    configs = iter([
+        _config("openai:text-embedding-alpha"),
+        _config("huggingface:org/embedding-beta", api_url="https://hf.example/models"),
+    ])
+    monkeypatch.setattr(Embeddings_Create, "get_embedding_config", lambda: next(configs))
+    _record_runtime_embeddings(monkeypatch)
     alpha_runtime = _BlockingRuntime("openai")
     beta_runtime = _BlockingRuntime("huggingface")
 
@@ -263,38 +240,26 @@ async def test_concurrent_multi_vector_resolves_each_effective_hosted_model(monk
 
     assert await alpha
     assert await beta
-    assert alpha_runtime.resolved_models == ["text-embedding-alpha"]
-    assert beta_runtime.resolved_models == ["org/embedding-beta"]
+    assert set(alpha_runtime.resolved_models) == {"text-embedding-alpha"}
+    assert set(beta_runtime.resolved_models) == {"org/embedding-beta"}
 
 
 @pytest.mark.asyncio
 async def test_multi_vector_does_not_resolve_local_embedding_provider(monkeypatch):
     runtime = _CredentialRuntime("openai")
-    captured: list[dict[str, Any]] = []
-
-    class _LocalService:
-        config = SimpleNamespace(default_provider="local", default_model="local-model")
-
-        def _resolve_provider_alias(self, provider: str) -> str:
-            return provider
-
-        async def create_embedding(self, **kwargs):
-            captured.append(kwargs)
-            return [1.0, 0.0]
-
-        async def create_embeddings_batch(self, texts, **kwargs):
-            captured.append({"texts": texts, **kwargs})
-            return [[1.0, 0.0] for _ in texts]
-
-    monkeypatch.setattr(ar, "get_async_embedding_service", lambda: _LocalService())
+    _embedding_config(monkeypatch, "local:local-model")
+    calls = _record_runtime_embeddings(monkeypatch)
 
     await ar.apply_multi_vector_passages("alpha", _docs(), credential_runtime=runtime)
 
     assert runtime.resolved == []
     assert runtime.marked == []
-    assert captured[0]["credentials_resolved"] is True
-    assert "api_key_override" not in captured[0]
-    assert captured[1]["credentials_resolved"] is True
+    assert len(calls) == 2
+    for call in calls:
+        # The explicit (credentials-resolved) path, with no key of the runtime's.
+        assert (call["provider"], call["api_key"], call["credentials"], call["cache_scope_sensitive"]) == (
+            "local_api", None, None, True
+        )
 
 
 @pytest.mark.asyncio
@@ -302,52 +267,31 @@ async def test_multi_vector_does_not_resolve_local_embedding_provider(monkeypatc
 async def test_concurrent_multi_vector_remote_local_aliases_keep_deployments_isolated(
     monkeypatch,
 ):
-    from tldw_Server_API.app.core.Embeddings.async_embeddings import AsyncEmbeddingService
-    from tldw_Server_API.app.core.Embeddings.simplified_config import (
-        EmbeddingsConfig,
-        ProviderConfig,
-    )
+    from tldw_Server_API.app.core.Embeddings import provider_runtime
+    from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
 
     release = asyncio.Event()
+    query_started = {"alpha": asyncio.Event(), "beta": asyncio.Event()}
+    calls: list[dict[str, Any]] = []
 
-    class _RemoteLocalService:
-        _resolve_provider_alias = AsyncEmbeddingService._resolve_provider_alias
-        _get_provider_config = AsyncEmbeddingService._get_provider_config
+    def endpoint(label: str) -> str:
+        return f"https://{label}.advanced-local.example/embeddings"
 
-        def __init__(self, label: str):
-            self.label = label
-            self.endpoint = f"https://{label}.advanced-local.example/embeddings"
-            self.api_key = f"{label}-advanced-local-key"
-            self.config = EmbeddingsConfig(
-                providers=[
-                    ProviderConfig(
-                        name="local",
-                        api_url=self.endpoint,
-                        api_key=self.api_key,
-                        models=[f"{label}-model"],
-                    )
-                ],
-                default_provider="local",
-                default_model=f"{label}-model",
-            )
-            self.providers = {"local_api": object()}
-            self.query_started = asyncio.Event()
-            self.calls: list[dict[str, Any]] = []
+    configs = iter([
+        _config("local:alpha-model", api_url=endpoint("alpha"), api_key="alpha-advanced-local-key"),
+        _config("local:beta-model", api_url=endpoint("beta"), api_key="beta-advanced-local-key"),
+    ])
+    monkeypatch.setattr(Embeddings_Create, "get_embedding_config", lambda: next(configs))
 
-        async def create_embedding(self, **kwargs):
-            self.calls.append(dict(kwargs))
-            self.query_started.set()
+    async def fake(texts, provider, model_id=None, dimensions=None, api_key=None, api_url=None, metadata=None,
+                   cache_scope_sensitive=False, *, credentials=None):
+        calls.append({"api_key": api_key, "api_url": api_url, "cache_scope_sensitive": cache_scope_sensitive})
+        if texts[0] in query_started:
+            query_started[texts[0]].set()
             await asyncio.wait_for(release.wait(), timeout=5)
-            return [1.0, 0.0]
+        return [[1.0, 0.0] for _ in texts]
 
-        async def create_embeddings_batch(self, texts, **kwargs):
-            self.calls.append({"texts": texts, **kwargs})
-            return [[1.0, 0.0] for _ in texts]
-
-    first_service = _RemoteLocalService("alpha")
-    second_service = _RemoteLocalService("beta")
-    services = iter([first_service, second_service])
-    monkeypatch.setattr(ar, "get_async_embedding_service", lambda: next(services))
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_async", fake)
 
     first_runtime = _CredentialRuntime("openai")
     second_runtime = _CredentialRuntime("openai")
@@ -358,7 +302,7 @@ async def test_concurrent_multi_vector_remote_local_aliases_keep_deployments_iso
             credential_runtime=first_runtime,
         )
     )
-    await asyncio.wait_for(first_service.query_started.wait(), timeout=1)
+    await asyncio.wait_for(query_started["alpha"].wait(), timeout=1)
     second_task = asyncio.create_task(
         ar.apply_multi_vector_passages(
             "beta",
@@ -366,7 +310,7 @@ async def test_concurrent_multi_vector_remote_local_aliases_keep_deployments_iso
             credential_runtime=second_runtime,
         )
     )
-    await asyncio.wait_for(second_service.query_started.wait(), timeout=1)
+    await asyncio.wait_for(query_started["beta"].wait(), timeout=1)
     release.set()
 
     first_result, second_result = await asyncio.gather(first_task, second_task)
@@ -375,12 +319,13 @@ async def test_concurrent_multi_vector_remote_local_aliases_keep_deployments_iso
     assert second_result
     assert first_runtime.resolved == []
     assert second_runtime.resolved == []
-    for service in (first_service, second_service):
-        assert len(service.calls) == 2
-        for call in service.calls:
-            assert call["credentials_resolved"] is True
-            assert call["base_url_override"] == service.endpoint
-            assert call["api_key_override"] == service.api_key
+    for label in ("alpha", "beta"):
+        deployment = [call for call in calls if call["api_url"] == endpoint(label)]
+        assert len(deployment) == 2
+        for call in deployment:
+            assert call["cache_scope_sensitive"] is True
+            assert call["api_key"] == f"{label}-advanced-local-key"
+    assert len(calls) == 4
 
 
 @pytest.mark.asyncio
@@ -389,15 +334,10 @@ async def test_multi_vector_missing_hosted_key_degrades_with_bounded_metadata(mo
         async def resolve(self, provider: str, *, model: str | None = None):
             return SimpleNamespace(provider=provider, api_key=None, app_config={})
 
-    class _HostedService:
-        config = SimpleNamespace(default_provider="openai", default_model="embed-model")
-
-        def _resolve_provider_alias(self, provider: str) -> str:
-            return provider
-
     metadata: dict[str, Any] = {}
     documents = _docs()
-    monkeypatch.setattr(ar, "get_async_embedding_service", lambda: _HostedService())
+    _embedding_config(monkeypatch, "openai:embed-model")
+    calls = _record_runtime_embeddings(monkeypatch)
 
     result = await ar.apply_multi_vector_passages(
         "alpha",
@@ -407,6 +347,7 @@ async def test_multi_vector_missing_hosted_key_degrades_with_bounded_metadata(mo
     )
 
     assert result is documents
+    assert calls == []
     assert metadata == {
         "embedding_coverage": "degraded",
         "failure_code": "missing_provider_credentials",
@@ -421,15 +362,10 @@ async def test_multi_vector_runtime_failure_sets_bounded_coverage_metadata(monke
         async def resolve(self, provider: str, *, model: str | None = None):
             raise ByokResolutionError("invalid_provider_credentials", provider)
 
-    class _HostedService:
-        config = SimpleNamespace(default_provider="openai", default_model="embed-model")
-
-        def _resolve_provider_alias(self, provider: str) -> str:
-            return provider
-
     metadata: dict[str, Any] = {}
     documents = _docs()
-    monkeypatch.setattr(ar, "get_async_embedding_service", lambda: _HostedService())
+    _embedding_config(monkeypatch, "openai:embed-model")
+    calls = _record_runtime_embeddings(monkeypatch)
 
     result = await ar.apply_multi_vector_passages(
         "alpha",
@@ -439,6 +375,7 @@ async def test_multi_vector_runtime_failure_sets_bounded_coverage_metadata(monke
     )
 
     assert result is documents
+    assert calls == []
     assert metadata == {
         "embedding_coverage": "degraded",
         "failure_code": "invalid_provider_credentials",
@@ -448,26 +385,13 @@ async def test_multi_vector_runtime_failure_sets_bounded_coverage_metadata(monke
 @pytest.mark.asyncio
 async def test_multi_vector_marks_successful_query_use_before_span_degradation(monkeypatch):
     runtime = _CredentialRuntime("openai")
-
-    class _PartialHostedService:
-        config = SimpleNamespace(default_provider="openai", default_model="embed-model")
-
-        def _resolve_provider_alias(self, provider: str) -> str:
-            return provider
-
-        async def create_embedding(self, **kwargs):
-            embedding = [1.0, 0.0]
-            callback = kwargs.get("on_provider_success")
-            if callback is not None:
-                await callback()
-            return embedding
-
-        async def create_embeddings_batch(self, texts, **kwargs):
-            raise RuntimeError("span provider failed with secret=runtime-embedding-key")
+    _embedding_config(monkeypatch, "openai:embed-model")
+    _record_runtime_embeddings(
+        monkeypatch, [1.0, 0.0], RuntimeError("span provider failed with secret=runtime-embedding-key")
+    )
 
     metadata: dict[str, Any] = {}
     documents = _docs()
-    monkeypatch.setattr(ar, "get_async_embedding_service", lambda: _PartialHostedService())
 
     result = await ar.apply_multi_vector_passages(
         "alpha",
@@ -485,54 +409,38 @@ async def test_multi_vector_marks_successful_query_use_before_span_degradation(m
 
 
 @pytest.mark.asyncio
-async def test_multi_vector_full_cache_hit_does_not_mark_runtime_used(monkeypatch):
+async def test_multi_vector_unusable_reply_does_not_mark_runtime_used(monkeypatch):
     runtime = _CredentialRuntime("openai")
-
-    class _CachedHostedService:
-        config = SimpleNamespace(default_provider="openai", default_model="embed-model")
-
-        def _resolve_provider_alias(self, provider: str) -> str:
-            return provider
-
-        async def create_embedding(self, **kwargs):
-            return [1.0, 0.0]
-
-        async def create_embeddings_batch(self, texts, **kwargs):
-            return [[1.0, 0.0] for _ in texts]
-
-    monkeypatch.setattr(ar, "get_async_embedding_service", lambda: _CachedHostedService())
+    _embedding_config(monkeypatch, "openai:embed-model")
+    _record_runtime_embeddings(monkeypatch, ["not-a-number"])
+    metadata: dict[str, Any] = {}
+    documents = _docs()
 
     result = await ar.apply_multi_vector_passages(
         "alpha",
-        _docs(),
+        documents,
         credential_runtime=runtime,
+        stage_metadata=metadata,
     )
 
-    assert result
+    assert result is documents
     assert runtime.marked == []
+    assert metadata == {"embedding_coverage": "degraded", "failure_code": "provider_unavailable"}
 
 
 @pytest.mark.asyncio
-async def test_multi_vector_span_dispatch_marks_after_query_cache_hit(monkeypatch):
+async def test_multi_vector_query_and_span_dispatches_each_mark_runtime_used(monkeypatch):
     runtime = _CredentialRuntime("openai")
+    _embedding_config(monkeypatch, "openai:embed-model")
+    calls = _record_runtime_embeddings(monkeypatch)
+    marks: list[Any] = []
+    real_mark = runtime.mark_used
 
-    class _PartiallyCachedHostedService:
-        config = SimpleNamespace(default_provider="openai", default_model="embed-model")
+    async def counting_mark(handle: Any) -> None:
+        marks.append(handle)
+        await real_mark(handle)
 
-        def _resolve_provider_alias(self, provider: str) -> str:
-            return provider
-
-        async def create_embedding(self, **kwargs):
-            return [1.0, 0.0]
-
-        async def create_embeddings_batch(self, texts, **kwargs):
-            embeddings = [[1.0, 0.0] for _ in texts]
-            callback = kwargs.get("on_provider_success")
-            if callback is not None:
-                await callback()
-            return embeddings
-
-    monkeypatch.setattr(ar, "get_async_embedding_service", lambda: _PartiallyCachedHostedService())
+    runtime.mark_used = counting_mark
 
     result = await ar.apply_multi_vector_passages(
         "alpha",
@@ -541,7 +449,8 @@ async def test_multi_vector_span_dispatch_marks_after_query_cache_hit(monkeypatc
     )
 
     assert result
-    assert runtime.marked == [runtime.handle]
+    assert len(calls) == 2
+    assert marks == [runtime.handle, runtime.handle]
 
 
 @pytest.mark.asyncio
@@ -550,13 +459,8 @@ async def test_multi_vector_credential_resolution_cancellation_propagates(monkey
         async def resolve(self, provider: str, *, model: str | None = None):
             raise asyncio.CancelledError
 
-    class _HostedService:
-        config = SimpleNamespace(default_provider="openai", default_model="embed-model")
-
-        def _resolve_provider_alias(self, provider: str) -> str:
-            return provider
-
-    monkeypatch.setattr(ar, "get_async_embedding_service", lambda: _HostedService())
+    _embedding_config(monkeypatch, "openai:embed-model")
+    calls = _record_runtime_embeddings(monkeypatch)
 
     with pytest.raises(asyncio.CancelledError):
         await ar.apply_multi_vector_passages(
@@ -564,22 +468,14 @@ async def test_multi_vector_credential_resolution_cancellation_propagates(monkey
             _docs(),
             credential_runtime=_CancelledRuntime(),
         )
+    assert calls == []
 
 
 @pytest.mark.asyncio
 async def test_media_retriever_hosted_query_embedding_uses_runtime_credentials(monkeypatch):
-    from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
-
-    captured: dict[str, Any] = {}
     runtime = _CredentialRuntime("openai")
-    config = {
-        "embedding_config": {
-            "default_model_id": "openai:text-embedding-3-small",
-            "models": {
-                "openai:text-embedding-3-small": SimpleNamespace(provider="openai"),
-            },
-        }
-    }
+    _embedding_config(monkeypatch, "openai:text-embedding-3-small")
+    calls = _record_runtime_embeddings(monkeypatch)
 
     class _VectorStore:
         _initialized = True
@@ -587,22 +483,11 @@ async def test_media_retriever_hosted_query_embedding_uses_runtime_credentials(m
         async def search(self, **kwargs):
             return [SimpleNamespace(id="doc", content="alpha", metadata={}, score=0.9)]
 
-    def fake_create(texts, user_app_config, model_id_override=None, **kwargs):
-        captured.update(
-            texts=texts,
-            user_app_config=user_app_config,
-            model_id_override=model_id_override,
-            kwargs=kwargs,
-        )
-        return [[1.0, 0.0]]
-
     retriever = object.__new__(dr.MediaDBRetriever)
     retriever.vector_store = _VectorStore()
     retriever.user_id = "42"
     retriever.config = dr.RetrievalConfig(max_results=3, use_vector=True, use_fts=False)
     retriever.credential_runtime = runtime
-    monkeypatch.setattr(Embeddings_Create, "get_embedding_config", lambda: config)
-    monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", fake_create)
 
     documents = await retriever._retrieve_vector("alpha", index_namespace="runtime-index")
 
@@ -610,10 +495,9 @@ async def test_media_retriever_hosted_query_embedding_uses_runtime_credentials(m
     assert runtime.resolved == ["openai"]
     assert runtime.resolved_models == ["text-embedding-3-small"]
     assert runtime.marked == [runtime.handle]
-    assert captured["kwargs"] == {
-        PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY: runtime.handle,
-        OPENAI_EMBEDDING_RUNTIME_BOUNDARY_FLAG: True,
-    }
+    assert [(c["texts"], c["model_id"], c["api_key"], c["api_url"], c["credentials"]) for c in calls] == [
+        (["alpha"], "openai:text-embedding-3-small", None, None, runtime.handle)
+    ]
 
 
 @pytest.mark.asyncio
@@ -644,32 +528,9 @@ async def test_concurrent_media_retrievers_resolve_each_selected_embedding_model
         async def search(self, **_kwargs):
             return []
 
-    configs = iter(
-        [
-            {
-                "embedding_config": {
-                    "default_model_id": "openai:text-embedding-alpha",
-                    "models": {
-                        "openai:text-embedding-alpha": SimpleNamespace(provider="openai")
-                    },
-                }
-            },
-            {
-                "embedding_config": {
-                    "default_model_id": "openai:text-embedding-beta",
-                    "models": {
-                        "openai:text-embedding-beta": SimpleNamespace(provider="openai")
-                    },
-                }
-            },
-        ]
-    )
+    configs = iter([_config("openai:text-embedding-alpha"), _config("openai:text-embedding-beta")])
     monkeypatch.setattr(Embeddings_Create, "get_embedding_config", lambda: next(configs))
-    monkeypatch.setattr(
-        Embeddings_Create,
-        "create_embeddings_batch",
-        lambda *_args, **_kwargs: [[1.0, 0.0]],
-    )
+    _record_runtime_embeddings(monkeypatch)
 
     def build_retriever(runtime):
         retriever = object.__new__(dr.MediaDBRetriever)
@@ -734,23 +595,18 @@ async def test_media_retriever_precomputed_query_vector_skips_runtime_resolution
 @pytest.mark.asyncio
 async def test_required_media_embedding_auth_failure_raises_bounded_chat_error(monkeypatch):
     from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAuthenticationError
+    from tldw_Server_API.app.core.Embeddings import engine_execution
     from tldw_Server_API.app.core.Embeddings.async_embeddings import EmbeddingProviderError
-    from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
 
     runtime = _CredentialRuntime("openai")
-    config = {
-        "embedding_config": {
-            "default_model_id": "openai:text-embedding-3-small",
-            "models": {
-                "openai:text-embedding-3-small": SimpleNamespace(provider="openai"),
-            },
-        }
-    }
+    _embedding_config(monkeypatch, "openai:text-embedding-3-small")
+    monkeypatch.setenv("USE_REAL_OPENAI_IN_TESTS", "1")  # else the runtime synthesizes openai vectors in tests
 
     class _VectorStore:
         _initialized = True
 
-    def fail_embedding(*args, **kwargs):
+    async def fail_embedding(*args, **kwargs):
+        # The engine under the real runtime: the credentialed openai call's authentication failure.
         raise EmbeddingProviderError("openai", code="authentication", status_code=401)
 
     retriever = object.__new__(dr.MediaDBRetriever)
@@ -758,8 +614,7 @@ async def test_required_media_embedding_auth_failure_raises_bounded_chat_error(m
     retriever.user_id = "42"
     retriever.config = dr.RetrievalConfig(max_results=3, use_vector=True, use_fts=False)
     retriever.credential_runtime = runtime
-    monkeypatch.setattr(Embeddings_Create, "get_embedding_config", lambda: config)
-    monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", fail_embedding)
+    monkeypatch.setattr(engine_execution, "run_embeddings_batch", fail_embedding)
 
     with pytest.raises(ChatAuthenticationError) as exc_info:
         await retriever._retrieve_vector("alpha", index_namespace="runtime-index")
@@ -1049,7 +904,6 @@ async def test_media_scoped_model_override_resolves_its_actual_hosted_provider(m
     from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
 
     runtime = _CredentialRuntime("openai")
-    captured: dict[str, Any] = {}
     config = {
         "embedding_config": {
             "default_model_id": "huggingface:local-model",
@@ -1066,11 +920,6 @@ async def test_media_scoped_model_override_resolves_its_actual_hosted_provider(m
         async def search(self, **kwargs):
             return []
 
-    def fake_create(texts, user_app_config, model_id_override=None, **kwargs):
-        captured["model_id_override"] = model_id_override
-        captured["kwargs"] = kwargs
-        return [[1.0, 0.0]]
-
     retriever = object.__new__(dr.MediaDBRetriever)
     retriever.vector_store = _VectorStore()
     retriever.user_id = "42"
@@ -1082,7 +931,7 @@ async def test_media_scoped_model_override_resolves_its_actual_hosted_provider(m
         lambda **kwargs: "openai:text-embedding-3-small",
     )
     monkeypatch.setattr(Embeddings_Create, "get_embedding_config", lambda: config)
-    monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", fake_create)
+    calls = _record_runtime_embeddings(monkeypatch)
 
     await retriever._retrieve_vector(
         "alpha",
@@ -1092,11 +941,9 @@ async def test_media_scoped_model_override_resolves_its_actual_hosted_provider(m
 
     assert runtime.resolved == ["openai"]
     assert runtime.resolved_models == ["text-embedding-3-small"]
-    assert captured["model_id_override"] == "openai:text-embedding-3-small"
-    assert captured["kwargs"] == {
-        PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY: runtime.handle,
-        OPENAI_EMBEDDING_RUNTIME_BOUNDARY_FLAG: True,
-    }
+    assert [(c["provider"], c["model_id"], c["api_key"], c["api_url"], c["credentials"]) for c in calls] == [
+        ("openai", "openai:text-embedding-3-small", None, None, runtime.handle)
+    ]
 
 
 @pytest.mark.asyncio
@@ -1108,7 +955,6 @@ async def test_media_scoped_remote_local_uses_exact_selected_deployment(
     from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
 
     runtime = _CredentialRuntime("openai")
-    captured: dict[str, Any] = {}
     config = {
         "embedding_config": {
             "default_model_id": f"{provider_name}:default-model",
@@ -1133,11 +979,6 @@ async def test_media_scoped_remote_local_uses_exact_selected_deployment(
         async def search(self, **kwargs):
             return []
 
-    def fake_create(texts, user_app_config, model_id_override=None, **kwargs):
-        captured["model_id_override"] = model_id_override
-        captured["kwargs"] = kwargs
-        return [[1.0, 0.0]]
-
     retriever = object.__new__(dr.MediaDBRetriever)
     retriever.vector_store = _VectorStore()
     retriever.user_id = "42"
@@ -1149,7 +990,7 @@ async def test_media_scoped_remote_local_uses_exact_selected_deployment(
         lambda **kwargs: f"{provider_name}:scoped-model",
     )
     monkeypatch.setattr(Embeddings_Create, "get_embedding_config", lambda: config)
-    monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", fake_create)
+    calls = _record_runtime_embeddings(monkeypatch)
 
     await retriever._retrieve_vector(
         "alpha",
@@ -1159,37 +1000,29 @@ async def test_media_scoped_remote_local_uses_exact_selected_deployment(
 
     assert runtime.resolved == []
     assert runtime.marked == []
-    assert captured["model_id_override"] == f"{provider_name}:scoped-model"
-    assert captured["kwargs"] == {
-        "api_key_override": "scoped-runtime-key",
-        "base_url_override": "https://scoped-local.example/embeddings",
-        "credentials_resolved": True,
-    }
+    assert [
+        (c["provider"], c["model_id"], c["api_key"], c["api_url"], c["cache_scope_sensitive"], c["credentials"])
+        for c in calls
+    ] == [
+        (
+            "local_api", "local_api:scoped-model", "scoped-runtime-key", "https://scoped-local.example/embeddings",
+            True, None,
+        )
+    ]
 
 
 @pytest.mark.asyncio
 async def test_direct_media_retriever_keeps_legacy_embedding_provider_failure(monkeypatch):
-    from tldw_Server_API.app.core.Embeddings.async_embeddings import EmbeddingProviderError
-    from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
+    from tldw_Server_API.app.core.Embeddings import provider_runtime
 
-    config = {
-        "embedding_config": {
-            "default_model_id": "openai:text-embedding-3-small",
-            "models": {
-                "openai:text-embedding-3-small": SimpleNamespace(provider="openai"),
-            },
-        }
-    }
-
-    def fail_embedding(*args, **kwargs):
-        raise EmbeddingProviderError("openai", code="authentication", status_code=401)
+    _embedding_config(monkeypatch, "openai:text-embedding-3-small")
+    # The runtime's bounded authentication failure on the server path.
+    _record_runtime_embeddings(monkeypatch, provider_runtime._EmbeddingProviderAuthenticationHTTPException(401))
 
     retriever = object.__new__(dr.MediaDBRetriever)
     retriever.vector_store = SimpleNamespace(_initialized=True)
     retriever.user_id = "42"
     retriever.config = dr.RetrievalConfig(max_results=3, use_vector=True, use_fts=False)
     retriever.credential_runtime = None
-    monkeypatch.setattr(Embeddings_Create, "get_embedding_config", lambda: config)
-    monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", fail_embedding)
 
     assert await retriever._retrieve_vector("alpha", index_namespace="legacy-index") == []

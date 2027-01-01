@@ -16,7 +16,7 @@ from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint_module
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.Chat.prompt_template_manager import DEFAULT_RAW_PASSTHROUGH_TEMPLATE, PromptTemplate
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB
 from tldw_Server_API.app.main import app
@@ -87,7 +87,7 @@ def persona_chat_client(persona_chat_db):
             return_value={"openai_api": {"api_key": "sk-test-key"}},
         ),
         patch(
-            "tldw_Server_API.app.api.v1.endpoints.chat.perform_chat_api_call",
+            'tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call',
             return_value=mock_response,
         ) as perform_chat_api_call,
         patch(
@@ -234,7 +234,7 @@ def retry_identity_chat_client(request, tmp_path, monkeypatch):
                 return_value={"openai_api": {"api_key": "sk-test-key"}},
             ),
             patch(
-                "tldw_Server_API.app.api.v1.endpoints.chat.perform_chat_api_call",
+                'tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call',
                 return_value=mock_response,
             ) as provider_call,
             patch(
@@ -349,7 +349,7 @@ def test_explicit_retry_persists_new_identical_question_after_pre_persistence_mo
     monkeypatch.setenv("CHAT_ENFORCE_STRICT_MODEL_SELECTION", "1")
     invalid = {**original, "model": "missing-model-256", "metadata": {"tldw_client_message_id": "failed-new-turn"}}
     with patch(
-        "tldw_Server_API.app.api.v1.endpoints.chat.is_model_known_for_provider",
+        "tldw_Server_API.app.core.Chat.chat_service.is_model_known_for_provider",
         return_value=False,
     ) as model_known:
         rejected = client.post("/api/v1/chat/completions", json=invalid, headers=headers)
@@ -539,6 +539,62 @@ def test_failed_retry_handles_legacy_metadata_reads(persona_chat_client, persona
     users = [row for row in persona_chat_db.get_messages_for_conversation(conversation_id) if row["sender"] == "user"]
     assert [row["id"] for row in users] == [message_id]
     assert response.json()["tldw_user_message_id"] == message_id
+
+
+@pytest.mark.parametrize("case", [
+    "outside-window", "changed", "answered", "tool-json", "ordinary", "other-history",
+    "document", "empty-image", "mime-only", "different-id",
+])
+def test_retry_corrupt_extra_is_limited_to_matching_unanswered_text(persona_chat_client, persona_chat_db, case):
+    client, headers, provider = persona_chat_client
+    db = persona_chat_db
+    cid = db.add_conversation({"title": "Scoped legacy retry", "client_id": "1"})
+    body = _chat_completion_body(cid)
+    text = body["messages"][-1]["content"]
+    if case == "outside-window":
+        db.add_message({"conversation_id": cid, "sender": "assistant", "content": "Earlier context"})
+        body.update(history_message_limit=1, history_message_order="asc")
+    if case != "ordinary":
+        body["metadata"] = {"tldw_retry_failed_turn": True, "tldw_client_message_id": "retry-local"}
+    message = {"conversation_id": cid, "sender": "user", "content": text}
+    if case == "document":
+        message["original_files"] = [{"display_name": "notes.pdf", "mime_type": "application/pdf", "data": b"%PDF"}]
+    mid = db.add_message(message)
+    db.add_message_metadata(mid, extra={"client_message_id": "different"})
+    with db.transaction() as conn:
+        if case == "tool-json":
+            conn.execute("UPDATE message_metadata SET tool_calls_json = ? WHERE message_id = ?", ("{broken", mid))
+        elif case != "different-id":
+            conn.execute("UPDATE message_metadata SET extra_json = ? WHERE message_id = ?", ("{broken", mid))
+        if case == "empty-image":
+            conn.execute("UPDATE messages SET image_data = ? WHERE id = ?", (b"", mid))
+        elif case == "mime-only":
+            conn.execute("UPDATE messages SET image_mime_type = ? WHERE id = ?", ("image/png", mid))
+    if case == "changed":
+        body["messages"][-1]["content"] = "Different text"
+    if case in {"answered", "other-history"}:
+        db.add_message({"conversation_id": cid, "sender": "assistant", "content": "Answered."})
+    if case == "other-history":
+        db.add_message({"conversation_id": cid, "sender": "user", "content": text})
+    before = db.get_messages_for_conversation(cid)
+
+    response = client.post("/api/v1/chat/completions", json=body, headers=headers)
+
+    if case == "outside-window":
+        assert response.status_code == 200, response.text  # nosec B101 -- pytest retry contract.
+        assert response.json()["tldw_user_message_id"] == mid  # nosec B101 -- pytest retry contract.
+        provider.assert_called_once()
+    else:
+        assert response.status_code == (500 if case in {"ordinary", "tool-json"} else 409), response.text  # nosec B101 -- pytest retry contract.
+        assert db.get_messages_for_conversation(cid) == before  # nosec B101 -- pytest retry contract.
+        provider.assert_not_called()
+    if case == "different-id":
+        assert db.get_message_metadata(mid)["extra"]["client_message_id"] == "different"  # nosec B101 -- pytest identity.
+    else:
+        with pytest.raises(CharactersRAGDBError):
+            db.get_message_metadata(mid)
+        with pytest.raises(CharactersRAGDBError):
+            db.get_message_metadata_map([mid])
 
 
 @pytest.mark.asyncio
@@ -836,8 +892,8 @@ def test_persona_backed_chat_records_telemetry_with_persona_identity_labels(
     def _record_histogram(metric_name: str, value: float, labels: dict[str, str] | None = None):  # noqa: ARG001
         recorded_histograms.append((metric_name, dict(labels or {})))
 
-    monkeypatch.setattr(chat_endpoint_module, "compute_persona_exemplar_telemetry", _fake_telemetry)
-    monkeypatch.setattr(chat_endpoint_module, "log_histogram", _record_histogram)
+    monkeypatch.setattr("tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_telemetry.compute_persona_exemplar_telemetry", _fake_telemetry)
+    monkeypatch.setattr("tldw_Server_API.app.core.Metrics.metrics_logger.log_histogram", _record_histogram)
 
     response = client.post(
         "/api/v1/chat/completions",
@@ -1286,7 +1342,7 @@ def inherited_workspace_chat(
             "character_card_id": source["id"], "mode": "session_scoped",
             "system_prompt": f"You are {persona_id}.", "is_active": True,
         })
-    workspace = persona_chat_db.upsert_workspace("ws-resume", "Saved assistant")
+    workspace = persona_chat_db.workspace_store.upsert_workspace("ws-resume", "Saved assistant")
     defaults_body = {
         "version": workspace["version"],
         "assistant_defaults": {
@@ -1297,11 +1353,11 @@ def inherited_workspace_chat(
     if persona_memory_mode == "read_write":
         unconfirmed = client.patch("/api/v1/workspaces/ws-resume", json=defaults_body, headers=headers)
         assert unconfirmed.status_code == 422, unconfirmed.text
-        assert persona_chat_db.get_workspace("ws-resume") == workspace
+        assert persona_chat_db.workspace_store.get_workspace("ws-resume") == workspace
         defaults_body["confirm_read_write_assistant_default"] = True
     saved = client.patch("/api/v1/workspaces/ws-resume", json=defaults_body, headers=headers)
     assert saved.status_code == 200, saved.text
-    workspace = persona_chat_db.get_workspace("ws-resume")
+    workspace = persona_chat_db.workspace_store.get_workspace("ws-resume")
     assert workspace["assistant_defaults_json"] == defaults_body["assistant_defaults"]
     startup = start_workspace_chat(
         persona_chat_db, owner_id="1",
@@ -1342,7 +1398,7 @@ def inherited_workspace_chat(
     })
     assert edited.status_code == 200, edited.text
     assert edited.json()["version"] == workspace["version"] + 1
-    assert persona_chat_db.get_workspace("ws-resume")["assistant_defaults_json"]["assistant_id"] == "workspace-replacement"
+    assert persona_chat_db.workspace_store.get_workspace("ws-resume")["assistant_defaults_json"]["assistant_id"] == "workspace-replacement"
     return conversation_id, binding, origin, initial
 
 
@@ -1494,7 +1550,9 @@ def test_inherited_workspace_chat_rejects_lost_access_without_generation_or_writ
         include_deleted=True, limit=50, offset=0,
     )
     provider.reset_mock()
-    with patch.object(chat_endpoint_module, "persist_persona_turn", wraps=mem.persist_persona_turn) as capture:
+    from tldw_Server_API.app.core.Chat import completion_persona
+
+    with patch.object(completion_persona, "persist_persona_turn", wraps=mem.persist_persona_turn) as capture:
         for scope in ({}, {"scope_type": "workspace", "workspace_id": binding["workspace_id"]}):
             body = _chat_completion_body(conversation_id)
             body["messages"] = [{"role": "user", "content": "This rejected turn must have no effects."}]

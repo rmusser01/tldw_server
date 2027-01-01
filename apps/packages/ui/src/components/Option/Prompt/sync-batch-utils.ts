@@ -53,7 +53,7 @@ export const buildSyncBatchPlan = (items: SyncStatusItem[]): SyncBatchPlan => {
       continue
     }
 
-    if (status === "pending") {
+    if (status === "pending" || status === "error") {
       if (sourceSystem === "copilot") {
         skippedCopilotPending += 1
         continue

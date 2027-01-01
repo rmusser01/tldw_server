@@ -487,7 +487,7 @@ describe("MediaReviewPage stage5 export and trash handoff", () => {
   const getResultRowByTitle = (title: string): HTMLElement => {
     const list = screen.getByTestId("media-review-results-list")
     const label = within(list).getByText(title)
-    const row = label.closest('[role="button"]')
+    const row = label.closest('[data-testid="media-review-result-row"]')
     if (!row) throw new Error(`Missing row for ${title}`)
     return row as HTMLElement
   }

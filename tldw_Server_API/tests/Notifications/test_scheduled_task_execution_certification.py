@@ -485,7 +485,7 @@ def test_current_resolver_cannot_certify_repository_characterization(
         host_os_family="darwin",
         host_architecture="arm64",
         auth_mode="single_user",
-        sandbox_runtime="docker",
+        sandbox_runtime="vz_linux",
         adapter_id="acp",
         adapter_version="1",
         isolation_profile=_profile(),
@@ -509,7 +509,7 @@ def test_current_resolver_fails_closed_on_unverified_build_identity(
         host_os_family="darwin",
         host_architecture="arm64",
         auth_mode="single_user",
-        sandbox_runtime="docker",
+        sandbox_runtime="vz_linux",
         adapter_id="acp",
         adapter_version="1",
         isolation_profile=_profile(),
@@ -517,6 +517,25 @@ def test_current_resolver_fails_closed_on_unverified_build_identity(
 
     assert result.outcome == "draft_only"
     assert "server_build_identity_unverified" in result.reason_codes
+
+
+def test_current_docker_is_unsupported_even_with_strict_networking(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Docker cannot admit untrusted agents, even with a known build and profile."""
+    monkeypatch.setenv("TLDW_BUILD_SHA", BUILD_SHA)
+    result = cert.resolve_current_agent_execution_certification(
+        now=NOW,
+        host_os_family="darwin",
+        host_architecture="arm64",
+        auth_mode="single_user",
+        sandbox_runtime="docker",
+        adapter_id="acp",
+        adapter_version="1",
+        isolation_profile=_profile(),
+    )
+
+    assert result.outcome == "unsupported"  # nosec B101 -- pytest deployment boundary.
+    assert "runtime_not_untrusted_eligible" in result.reason_codes  # nosec B101 -- pytest isolation requirement.
+    assert "runtime_strict_deny_all_unavailable" not in result.reason_codes  # nosec B101 -- pytest distinguish network.
 
 
 def test_current_ineligible_runtime_is_unsupported() -> None:

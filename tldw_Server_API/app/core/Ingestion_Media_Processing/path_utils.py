@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import stat
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path, PureWindowsPath
@@ -102,6 +103,8 @@ def _open_safe_posix(
     relative_path: Path,
     base_dir: Path,
     mode: str,
+    *,
+    regular_only: bool = False,
 ) -> IO | None:
     if not relative_path.parts:
         logger.warning("Rejected empty relative path under base directory: {}", base_dir)
@@ -123,7 +126,14 @@ def _open_safe_posix(
             os.close(current_fd)
             current_fd = next_fd
         file_flags = _flags_from_mode(mode) | nofollow
+        if regular_only:
+            file_flags |= getattr(os, "O_NONBLOCK", 0)
         fd = os.open(relative_path.parts[-1], file_flags, dir_fd=current_fd)
+        if regular_only:
+            status = os.fstat(fd)
+            if not stat.S_ISREG(status.st_mode) or status.st_nlink != 1:
+                os.close(fd)
+                return None
         return os.fdopen(fd, mode)
     except Exception as exc:
         logger.warning(
@@ -170,6 +180,24 @@ def _open_safe_windows(
         except Exception:
             logger.debug("Failed to close handle for {}", safe_path)
         return None
+    return handle
+
+
+def open_registered_file(relative: Path, storage_root: Path) -> IO | None:
+    """Open the exact registered relative key, rejecting symlink and hard-link aliases."""
+    if not relative.parts or relative.is_absolute() or os.pardir in relative.parts:
+        return None
+    if os.name != "nt":
+        return _open_safe_posix(relative, storage_root, "rb", regular_only=True)
+    expected = storage_root / relative
+    if expected.resolve() != expected:
+        return None
+    handle = _open_safe_windows(expected, expected.parent, "rb")
+    if handle is not None:
+        status = os.fstat(handle.fileno())
+        if not stat.S_ISREG(status.st_mode) or status.st_nlink != 1:
+            handle.close()
+            return None
     return handle
 
 

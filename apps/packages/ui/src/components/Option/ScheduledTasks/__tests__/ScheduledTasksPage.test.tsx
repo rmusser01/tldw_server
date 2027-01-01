@@ -2,12 +2,13 @@
 
 import React from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { MemoryRouter } from "react-router-dom"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { expectInsideDesignSystemAlert } from "@/test-utils/designSystemAlert"
+import { clearCapabilityProbeCacheForTests, serverSupportsPath } from "@/services/tldw/capability-probe"
 
 const mocks = vi.hoisted(() => ({
   useCanonicalConnectionConfig: vi.fn(),
@@ -22,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   listScheduledTaskRuns: vi.fn(),
   createScheduledTaskRun: vi.fn(),
   listScheduledTaskResults: vi.fn(),
+  getScheduledTaskResult: vi.fn(),
   updateScheduledTaskResultReview: vi.fn(),
   markScheduledTaskDefinitionSolved: vi.fn(),
   reopenScheduledTaskDefinition: vi.fn(),
@@ -61,6 +63,8 @@ vi.mock("@/services/scheduled-tasks-control-plane", () => ({
     mocks.createScheduledTaskRun(...args),
   listScheduledTaskResults: (...args: unknown[]) =>
     mocks.listScheduledTaskResults(...args),
+  getScheduledTaskResult: (...args: unknown[]) =>
+    mocks.getScheduledTaskResult(...args),
   updateScheduledTaskResultReview: (...args: unknown[]) =>
     mocks.updateScheduledTaskResultReview(...args),
   markScheduledTaskDefinitionSolved: (...args: unknown[]) =>
@@ -223,6 +227,7 @@ describe("ScheduledTasksPage", () => {
       loading: false
     })
     fetchMock.mockReset()
+    clearCapabilityProbeCacheForTests()
     fetchMock.mockResolvedValue({
       ok: true,
       json: async () => ({
@@ -342,30 +347,29 @@ describe("ScheduledTasksPage", () => {
     expect(mocks.listScheduledTasks).not.toHaveBeenCalled()
   })
 
-  it("passes an abort signal to the scheduled-tasks support probe", async () => {
-    let receivedSignal: AbortSignal | undefined
-    fetchMock.mockImplementationOnce((_url, init?: RequestInit) => {
-      receivedSignal = init?.signal ?? undefined
-      return Promise.resolve({
-        ok: true,
-        json: async () => ({
-          paths: {
-            "/api/v1/scheduled-tasks": {}
-          }
-        })
-      })
-    })
-    mocks.listScheduledTasks.mockResolvedValue({
-      items: [],
-      total: 0,
-      partial: false,
-      errors: []
-    })
+  it("falls back after eight seconds without cancelling another page's discovery", async () => {
+    let finish!: (response: Response) => void
+    fetchMock.mockImplementation((_url, init?: RequestInit) => new Promise<Response>((resolve, reject) => {
+      finish = resolve
+      init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true })
+    }))
+    mocks.listScheduledTasks.mockResolvedValue({ items: [], total: 0, partial: false, errors: [] })
+    const rateLimitsPath = "/api/v1/admin/rate-limits"
+    const adminSupport = serverSupportsPath("http://127.0.0.1:8000", rateLimitsPath)
 
-    renderWithQueryClient(<ScheduledTasksPage />, "/scheduled-tasks?tab=tasks")
-
-    expect(await screen.findByText("No scheduled tasks yet.")).toBeInTheDocument()
-    expect(receivedSignal).toBeInstanceOf(AbortSignal)
+    vi.useFakeTimers()
+    try {
+      renderWithQueryClient(<ScheduledTasksPage />, "/scheduled-tasks?tab=tasks")
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      await act(() => vi.advanceTimersByTimeAsync(7999))
+      expect(mocks.listScheduledTasks).not.toHaveBeenCalled()
+      await act(() => vi.advanceTimersByTimeAsync(1))
+      expect(mocks.listScheduledTasks).toHaveBeenCalledOnce()
+      finish(Response.json({ paths: { [rateLimitsPath]: { get: {} } } }))
+      await expect(adminSupport).resolves.toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it("shows auth-required recovery copy for scheduled task load failures", async () => {
@@ -533,9 +537,24 @@ describe("ScheduledTasksPage", () => {
           visibility_destination: { home: true, results: true },
           review_state: "unread",
           created_at: "2030-01-01T09:00:00Z"
+        },
+        {
+          id: "result_home",
+          definition_id: "definition_1",
+          run_id: "run_home",
+          kind: "finding",
+          title: "Home-only answer",
+          summary: "Shown on Home.",
+          answer_mode: "synthesized",
+          confidence: {},
+          source_refs: [],
+          dedupe_key: "rq:home-only",
+          visibility_destination: { home: true, results: false },
+          review_state: "unread",
+          created_at: "2030-01-02T09:00:00Z"
         }
       ],
-      total: 1,
+      total: 2,
       limit: 50,
       offset: 0,
       has_more: false
@@ -544,8 +563,10 @@ describe("ScheduledTasksPage", () => {
     renderWithQueryClient(<ScheduledTasksPage />, "/scheduled-tasks?tab=results")
 
     expect(await screen.findByText("Possible answer found")).toBeInTheDocument()
+    expect(screen.queryByText("Home-only answer")).not.toBeInTheDocument()
     expect(screen.getByText("Review state comes from the scheduled-task results API.")).toBeInTheDocument()
     expect(mocks.listScheduledTaskResults).toHaveBeenCalledTimes(1)
+    expect(mocks.listScheduledTaskResults).toHaveBeenCalledWith({ limit: 100, destination: "results" })
 
     await user.click(screen.getByRole("button", { name: "Open signal for Possible answer found" }))
 
@@ -558,6 +579,47 @@ describe("ScheduledTasksPage", () => {
         { review_state: "read" }
       )
     })
+  })
+
+  it("opens a Home-only finding by its direct link without listing it in Results", async () => {
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        paths: {
+          "/api/v1/scheduled-tasks": { get: {} },
+          "/api/v1/scheduled-tasks/results": { get: {} }
+        }
+      })
+    })
+    mocks.listScheduledTasks.mockResolvedValue({ items: [automationTask()], total: 1, partial: false, errors: [] })
+    mocks.listScheduledTaskResults.mockResolvedValue({ items: [], total: 0 })
+    const homeOnlyFinding = {
+      id: "result_home",
+      definition_id: "definition_1",
+      run_id: "run_home",
+      kind: "finding",
+      title: "Home-only answer",
+      summary: "Shown on Home.",
+      answer: "Directly linked finding body.",
+      answer_mode: "synthesized",
+      visibility_destination: { home: true, results: false },
+      review_state: "unread"
+    }
+    mocks.getScheduledTaskResult.mockResolvedValue(homeOnlyFinding)
+
+    const direct = renderWithQueryClient(<ScheduledTasksPage />, "/scheduled-tasks?tab=results&result_id=result_home")
+
+    expect(await screen.findByText("Directly linked finding body.")).toBeInTheDocument()
+    expect(mocks.getScheduledTaskResult).toHaveBeenCalledWith("result_home")
+    expect(screen.queryByRole("button", { name: "Open signal for Home-only answer" })).not.toBeInTheDocument()
+
+    direct.unmount()
+    mocks.listScheduledTaskResults.mockResolvedValue({ items: [homeOnlyFinding], total: 1 })
+    renderWithQueryClient(<ScheduledTasksPage />, "/scheduled-tasks?tab=tasks")
+
+    await waitFor(() => expect(mocks.listScheduledTaskResults).toHaveBeenCalledWith({ limit: 100, destination: undefined }))
+    expect(await screen.findByRole("button", { name: "Inspect Track answer" })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "View results for Track answer" })).not.toBeInTheDocument()
   })
 
   it("marks an automation definition solved with the latest normalized result", async () => {

@@ -7,10 +7,13 @@ import type {
   SidebarTab,
   RightPanelTab,
   ViewMode,
+  PdfZoomMode,
+  PdfAppearance,
   Annotation,
   AnnotationSyncStatus,
   WorkspaceHealthStatus,
   SearchResult,
+  TocItem,
   EpubTheme,
   EpubScrollMode,
   EpubSpreadMode,
@@ -68,15 +71,23 @@ export const useDocumentWorkspaceStore = create<DocumentWorkspaceStore>(
     recentlyClosed: [],
     leftSidebarCollapsed: false,
     rightPanelCollapsed: false,
+    zenMode: false,
     activeSidebarTab: "toc",
     activeRightTab: "chat",
+    pendingSelectionPrompt: null,
+    focusedAnnotationId: null,
+    annotationsSearchPrefill: "",
     currentPage: 1,
     totalPages: 0,
     zoomLevel: DEFAULT_ZOOM_LEVEL,
+    pdfZoomMode: "custom",
+    pdfAppearance: "original",
     viewMode: "single",
     currentCfi: null,
     currentPercentage: 0,
     currentChapterTitle: null,
+    currentChapterHref: null,
+    epubTocByDocument: {},
     epubTheme: "light",
     epubScrollMode: "paginated",
     epubSpreadMode: "none",
@@ -229,9 +240,10 @@ export const useDocumentWorkspaceStore = create<DocumentWorkspaceStore>(
 
     setActiveDocument: (id: number | null) => {
       set((state) => {
+        if (state.activeDocumentId === id) return state
         // Save current document's viewer state before switching
         let updatedOpenDocs = state.openDocuments
-        if (state.activeDocumentId !== null && state.activeDocumentId !== id) {
+        if (state.activeDocumentId !== null) {
           updatedOpenDocs = state.openDocuments.map((d) =>
             d.id === state.activeDocumentId
               ? { ...d, viewerState: captureViewerState(state) }
@@ -290,12 +302,36 @@ export const useDocumentWorkspaceStore = create<DocumentWorkspaceStore>(
       set({ rightPanelCollapsed: collapsed })
     },
 
+    setZenMode: (zen: boolean) => {
+      set({ zenMode: zen })
+    },
+
+    toggleZenMode: () => {
+      set((state) => ({ zenMode: !state.zenMode }))
+    },
+
     setActiveSidebarTab: (tab: SidebarTab) => {
       set({ activeSidebarTab: tab })
     },
 
     setActiveRightTab: (tab: RightPanelTab) => {
       set({ activeRightTab: tab })
+    },
+
+    setFocusedAnnotationId: (id: string | null) => {
+      set({ focusedAnnotationId: id })
+    },
+
+    setAnnotationsSearchPrefill: (query: string) => {
+      set({ annotationsSearchPrefill: query })
+    },
+
+    queueSelectionPrompt: (documentId, workspaceAuthority, prompt) => {
+      const state = get()
+      if (!workspaceAuthority || state.workspaceAuthority !== workspaceAuthority ||
+          state.activeDocumentId !== documentId) return false
+      set({ activeRightTab: "chat", pendingSelectionPrompt: { documentId, prompt } })
+      return true
     },
 
     // Viewer
@@ -312,6 +348,19 @@ export const useDocumentWorkspaceStore = create<DocumentWorkspaceStore>(
     setZoomLevel: (zoom: number) => {
       const clampedZoom = Math.max(MIN_ZOOM_LEVEL, Math.min(zoom, MAX_ZOOM_LEVEL))
       set({ zoomLevel: clampedZoom })
+    },
+
+    setPdfZoomMode: (mode: PdfZoomMode) => {
+      set({ pdfZoomMode: mode })
+    },
+
+    setPdfAppearance: (appearance: PdfAppearance) => {
+      set({ pdfAppearance: appearance })
+      try {
+        localStorage.setItem("pdf-appearance", appearance)
+      } catch {
+        // Ignore storage errors
+      }
     },
 
     setViewMode: (mode: ViewMode) => {
@@ -343,6 +392,19 @@ export const useDocumentWorkspaceStore = create<DocumentWorkspaceStore>(
 
     setCurrentChapterTitle: (title: string | null) => {
       set({ currentChapterTitle: title })
+    },
+
+    setCurrentChapterHref: (href: string | null) => {
+      set({ currentChapterHref: href })
+    },
+
+    setEpubTocForDocument: (documentId: number, items: TocItem[]) => {
+      set((state) => ({
+        epubTocByDocument: {
+          ...state.epubTocByDocument,
+          [documentId]: items
+        }
+      }))
     },
 
     setEpubTheme: (theme: EpubTheme) => {
@@ -535,15 +597,23 @@ export const useDocumentWorkspaceStore = create<DocumentWorkspaceStore>(
         recentlyClosed: [],
         leftSidebarCollapsed: false,
         rightPanelCollapsed: false,
+        zenMode: false,
         activeSidebarTab: "toc",
         activeRightTab: "chat",
+        pendingSelectionPrompt: null,
+        focusedAnnotationId: null,
+        annotationsSearchPrefill: "",
         currentPage: 1,
         totalPages: 0,
         zoomLevel: DEFAULT_ZOOM_LEVEL,
+        pdfZoomMode: "custom",
+        pdfAppearance: "original",
         viewMode: "single",
         currentCfi: null,
         currentPercentage: 0,
         currentChapterTitle: null,
+        currentChapterHref: null,
+        epubTocByDocument: {},
         epubTheme: "light",
         epubScrollMode: "paginated",
         epubSpreadMode: "none",
@@ -575,6 +645,12 @@ if (typeof window !== "undefined") {
     const savedDetailLevel = localStorage.getItem("insight-detail-level")
     if (savedTheme && ["light", "dark", "sepia"].includes(savedTheme)) {
       useDocumentWorkspaceStore.setState({ epubTheme: savedTheme as EpubTheme })
+    } else if (typeof document !== "undefined" && document.documentElement.classList.contains("dark")) {
+      useDocumentWorkspaceStore.setState({ epubTheme: "dark" })
+    }
+    const savedPdfAppearance = localStorage.getItem("pdf-appearance")
+    if (savedPdfAppearance && ["original", "dark", "sepia"].includes(savedPdfAppearance)) {
+      useDocumentWorkspaceStore.setState({ pdfAppearance: savedPdfAppearance as PdfAppearance })
     }
     if (savedScrollMode && ["paginated", "continuous"].includes(savedScrollMode)) {
       useDocumentWorkspaceStore.setState({ epubScrollMode: savedScrollMode as EpubScrollMode })

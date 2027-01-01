@@ -86,7 +86,8 @@ def test_moonshot_adapter_chat_timeout_override_is_used(monkeypatch):
             return None
 
     class FakeSession:
-        def post(self, url, headers=None, json=None, timeout=None, stream=False):
+        # The official endpoint is posted with allow_redirects=False (TASK-15206.1.1).
+        def post(self, url, headers=None, json=None, timeout=None, stream=False, allow_redirects=True):
             captured["timeout"] = timeout
             return FakeResponse()
 

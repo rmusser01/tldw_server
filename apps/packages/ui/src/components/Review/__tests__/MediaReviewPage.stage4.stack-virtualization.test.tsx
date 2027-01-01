@@ -377,7 +377,7 @@ describe('MediaReviewPage stage4 stack virtualization', () => {
   const getResultRowByTitle = (title: string): HTMLElement => {
     const list = screen.getByTestId('media-review-results-list')
     const text = within(list).getByText(title)
-    const row = text.closest('[role="button"]')
+    const row = text.closest('[data-testid="media-review-result-row"]')
     if (!row) throw new Error(`Missing row for title: ${title}`)
     return row as HTMLElement
   }

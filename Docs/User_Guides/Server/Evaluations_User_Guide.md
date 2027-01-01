@@ -5,10 +5,12 @@ See also: [Benchmark Creation and Runs (API + WebUI/Extension)](Benchmark_Creati
 ## Table of Contents
 - [Overview](#overview)
 - [Getting Started](#getting-started)
+- [Maintaining the local evaluation database](#maintaining-the-local-evaluation-database)
 - [Built-in Evaluation Types](#built-in-evaluation-types)
 - [Creating Custom Evaluations](#creating-custom-evaluations)
 - [Uploading Vendor Evaluations](#uploading-vendor-evaluations)
 - [Running Evaluations](#running-evaluations)
+- [Synthetic draft batches and promotion](#synthetic-draft-batches-and-promotion)
 - [Interpreting Results](#interpreting-results)
 - [Best Practices](#best-practices)
 - [Examples](#examples)
@@ -24,12 +26,32 @@ The Evaluations module in tldw_server provides a comprehensive framework for eva
 - **Flexible metrics**: Define custom evaluation criteria
 - **OpenAI-compatible API**: Works with existing evaluation tools
 
+## Synthetic draft batches and promotion
+
+Each successful `POST /api/v1/evaluations/synthetic/drafts/generate` creates a new batch. Save its `generation_batch_id` to retrieve the same drafts with `GET /api/v1/evaluations/synthetic/queue`. Real, seed and generated examples receive batch-specific IDs unless you supply a `sample_id`. Explicit IDs remain stable. Reusing one, including twice in a request, returns HTTP 409 and rolls back the whole batch. Retrying a request that uses only generated IDs creates a separate batch.
+
+Submit unique, approved draft IDs from one recipe to `POST /api/v1/evaluations/synthetic/promotions`. The dataset preserves your selection order and commits together with its promotion records. A failed selection or write leaves the previous state intact. Each successful submission creates a separate dataset snapshot. If the response is lost, check your datasets before submitting again.
+
+The review queue uses the signed-in account. Existing drafts with an assigned owner keep their ID and history. Legacy rows without a known owner stay outside account queues and require verified owner attribution before use.
+
 ## Getting Started
 
 ### Prerequisites
 - tldw_server running (default: http://localhost:8000)
 - API key for authentication (`SINGLE_USER_API_KEY` set to a strong value; generate via `python -m tldw_Server_API.app.core.AuthNZ.initialize`)
 - (Optional) LLM API key for model-graded evaluations (OpenAI, Anthropic, etc.)
+
+### Edit the evaluation CLI configuration
+
+Pass an existing evaluation YAML file with `--config` to select it for reading and writing. Without that option, the CLI uses its normal discovery order, starting with an existing file named by `TLDW_EVALS_CONFIG`.
+
+```bash
+tldw-evals --config evaluations_config.yaml config set monitoring.logging.level WARNING
+tldw-evals --config evaluations_config.yaml export import settings.json --type config
+tldw-evals --config evaluations_config.yaml config show --section monitoring
+```
+
+Import merges the JSON object's values into the selected YAML file and preserves other settings in the same section. The CLI displays effective settings, including inherited defaults and command-line overrides. Edits persist only the file's own settings and the requested changes.
 
 ### Quick Setup
 
@@ -57,6 +79,22 @@ curl -X POST http://localhost:8000/api/v1/evaluations \
     ]
   }'
 ```
+
+## Maintaining the local evaluation database
+
+Use `--db-path` before `db` to select the SQLite file. Set `EVAL_DB` to the evaluation database used by your installation.
+
+```bash
+tldw-evals --db-path "$EVAL_DB" db status --format json
+tldw-evals --db-path "$EVAL_DB" db backup ./backups/evaluations.db
+tldw-evals --db-path "$EVAL_DB" db cleanup --days 90 --dry-run
+```
+
+`status` checks the evaluation schema through a read-only connection. The connection counts describe the CLI while it performs the check. An unreadable or uninitialized store returns an unhealthy status and a nonzero exit code.
+
+`backup` includes committed transactions from a live SQLite writer. The previous backup stays in place until the new file is ready. Close clients using the destination before replacing it.
+
+`cleanup` counts evaluation audit events older than the retention window in the selected file. Run the same command without `--dry-run` to delete those events. The minimum window is one day. Evaluation results and definitions are retained.
 
 ## Built-in Evaluation Types
 
@@ -311,6 +349,21 @@ response = requests.post(
 run_id = response.json()["id"]
 ```
 
+### Compare RAG answer candidates
+
+For a `rag_answer_quality` recipe run, each entry in `run_config.candidates`
+can set `generation_config.temperature` to a number from 0 through 2. For example,
+`{"generation_model": "openai:gpt-4.1-mini", "generation_config": {"temperature": 0}}`
+requests a temperature of zero. A candidate
+without a temperature inherits `run_config.execution_policy.temperature`. When
+both are omitted, the provider's configured default applies. Other candidate
+generation options produce a validation error before a run is created.
+
+Use `candidate_id` to supply a stable external name. When omitted, the recipe
+builds the ID from the provider, model, prompt variant, citation format and
+one-based candidate position. The stored configuration and new result report
+show the resolved identity and candidate overrides.
+
 ### Monitor Progress
 ```python
 import time
@@ -351,6 +404,17 @@ while True:
 ```
 
 ## Interpreting Results
+
+### Recipe evidence and summarization timing
+
+Recipe run and report responses include candidate results and the evidence used
+to build the report. The database stores a single copy of shared sample and trace
+collections. The API restores the report arguments when it reads the run.
+
+For new summarization samples, `latency_ms` measures candidate generation and
+breaks ties between equally scored summaries. `total_latency_ms` includes
+generation and judging. Older samples retain their recorded `latency_ms`, which
+included judging, and have no separate total.
 
 ### Understanding Metrics
 ```python

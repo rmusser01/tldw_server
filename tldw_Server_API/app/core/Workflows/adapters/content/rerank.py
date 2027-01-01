@@ -5,6 +5,7 @@ This module includes the reranking adapter.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -172,7 +173,7 @@ async def run_rerank_adapter(config: dict[str, Any], context: dict[str, Any]) ->
             doc_objects.append(doc_obj)
 
         # Create reranker and run
-        reranker = create_reranker(strategy_enum, rerank_config)
+        reranker = await asyncio.to_thread(create_reranker, strategy_enum, rerank_config)
         scored_docs: list[ScoredDocument] = await reranker.rerank(query, doc_objects)
 
         # Convert results

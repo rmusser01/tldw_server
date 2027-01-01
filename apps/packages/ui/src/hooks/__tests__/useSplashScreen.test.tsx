@@ -51,19 +51,13 @@ describe("useSplashScreen", () => {
     expect(result.current.card).toBeNull()
   })
 
-  it("allows explicit forced splash when disabled", async () => {
+  it("shows the only saved card for a login received immediately after mounting", async () => {
+    await setSetting(SPLASH_ENABLED_CARD_NAMES_SETTING, ["minimal_fade"])
+    await setSetting(SPLASH_DURATION_SECONDS_SETTING, 6)
     const { result } = renderHook(() => useSplashScreen())
-
-    act(() => {
-      result.current.setDisabled(true)
-    })
-
-    act(() => {
-      result.current.show({ force: true })
-    })
-
+    act(() => result.current.show())
     await waitFor(() => expect(result.current.visible).toBe(true))
-    expect(result.current.card).not.toBeNull()
+    expect(result.current.card).toMatchObject({ name: "minimal_fade", duration: 6000 })
   })
 
   it("persists disable toggle and hides an active splash", async () => {

@@ -77,6 +77,8 @@ Key files:
 
 Persistence flows through `tldw_Server_API/app/core/DB_Management/ChaChaNotes_DB.py`, primarily via `CharactersRAGDB`. Important data families include `character_cards`, `character_exemplars`, `conversations`, `messages`, message metadata, conversation settings, world books, world-book entries, character/world-book attachments, chat dictionaries, dictionary entries, dictionary activity, and dictionary revisions.
 
+The history loader in `Character_Chat_Lib_facade.py` accepts provider messages and legacy `history.internal` pairs. It joins structured content blocks in list order. A block with no recognized content is preserved as JSON in place, and recognized tool arguments are serialized once.
+
 ## Character Card Import And Export
 
 The import path accepts file content from `POST /api/v1/characters/import` after endpoint-level type and size validation. Supported upload extensions are `.png`, `.webp`, `.jpeg`, `.jpg`, `.json`, `.yaml`, `.yml`, `.txt`, and `.md`.

@@ -90,6 +90,15 @@ async def test_mcp_foreign_delete_cannot_change_source(owned_media):
     assert "prior" in module._media_cache  # nosec B101 -- Failed writes do not report cache invalidation.
 
 
+async def test_mcp_admin_can_permanently_delete_active_media(owned_media):
+    module, db, media_id, context = owned_media
+    context.metadata = {"roles": ["admin"]}
+    with scoped_context(user_id=101, is_admin=True):
+        result = await module.execute_tool("delete_media", {"media_id": media_id, "permanent": True}, context=context)
+    assert result == {"media_id": media_id, "action": "permanently_deleted", "success": True}
+    assert db.get_media_by_id(media_id, include_trash=True, include_deleted=True) is None
+
+
 async def test_mcp_permanent_delete_still_requires_admin(owned_media):
     module, db, media_id, context = owned_media
     before = db.get_media_by_id(media_id)

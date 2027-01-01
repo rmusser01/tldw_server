@@ -9,7 +9,6 @@ import React from "react"
 import type { TFunction } from "i18next"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { JSONContent } from "@tiptap/react"
-import type { MessageInstance } from "antd/es/message/interface"
 import {
   cloneWritingSession,
   createWritingSession,
@@ -18,7 +17,8 @@ import {
   listWritingSessions,
   updateWritingSession,
   type WritingSessionListItem,
-  type WritingSessionListResponse
+  type WritingSessionListResponse,
+  type WritingSessionResponse
 } from "@/services/writing-playground"
 import {
   areSettingsEqual,
@@ -45,6 +45,16 @@ import {
   getImportedSessionProviderHint
 } from "../writing-session-import-utils"
 import { formatLogitBiasValue } from "../writing-logit-bias-utils"
+import {
+  changeWritingDraft,
+  flushWritingDrafts,
+  isWritingSessionSaving,
+  readWritingDrafts,
+  rebaseWritingDraft,
+  writingDraftSignal,
+  WRITING_DRAFTS_KEY,
+  type WritingSessionDrafts
+} from "./writing-session-autosave"
 
 export interface UseWritingSessionManagementDeps {
   isOnline: boolean
@@ -114,8 +124,7 @@ export function useWritingSessionManagement(deps: UseWritingSessionManagementDep
     apiProviderOverride,
     setApiProvider,
     isGenerating,
-    suspendEditorPromptSync = false,
-    t
+    suspendEditorPromptSync = false
   } = deps
 
   const queryClient = useQueryClient()
@@ -148,10 +157,14 @@ export function useWritingSessionManagement(deps: UseWritingSessionManagementDep
   const [chatMode, setChatMode] = React.useState(false)
 
   // --- Refs ---
+  const selectedSessionIdRef = React.useRef(activeSessionId)
+  React.useLayoutEffect(() => {
+    selectedSessionIdRef.current = activeSessionId
+    return () => {
+      selectedSessionIdRef.current = null
+    }
+  }, [activeSessionId])
   const saveTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
-  const pendingSaveMapRef = React.useRef<Record<string, WritingSessionPayload>>({})
-  const pendingQueueRef = React.useRef<string[]>([])
-  const saveInFlightRef = React.useRef(false)
   const savingSessionIdRef = React.useRef<string | null>(null)
   const sessionVersionRef = React.useRef<Record<string, number>>({})
   const sessionSchemaVersionRef = React.useRef<Record<string, number>>({})
@@ -186,12 +199,40 @@ export function useWritingSessionManagement(deps: UseWritingSessionManagementDep
     error: activeSessionError
   } = useQuery({
     queryKey: ["writing-session", activeSessionId],
-    queryFn: () => getWritingSession(activeSessionId ?? ""),
+    queryFn: ({ signal }) => getWritingSession(activeSessionId ?? "", signal),
     enabled: isOnline && hasWriting && Boolean(activeSessionId),
     staleTime: 30 * 1000
   })
 
+  const { data: sessionDrafts } = useQuery<WritingSessionDrafts>({
+    queryKey: WRITING_DRAFTS_KEY,
+    enabled: false,
+    gcTime: Infinity,
+    structuralSharing: false
+  })
+  const activeDraft = activeSessionId ? sessionDrafts?.[activeSessionId] : undefined
+  const failedSessionId = activeDraft?.error
+    ? activeSessionId
+    : Object.keys(sessionDrafts ?? {}).find((id) => sessionDrafts?.[id]?.error)
+  const failedDraft = failedSessionId ? sessionDrafts?.[failedSessionId] : undefined
+  const readDraft = React.useCallback(
+    (id: string) => readWritingDrafts(queryClient)[id],
+    [queryClient]
+  )
+
   // --- Helpers ---
+  const recordSavedSession = React.useCallback((session: WritingSessionResponse) => {
+    const { id, payload } = session
+    sessionVersionRef.current[id] = session.version
+    sessionSchemaVersionRef.current[id] = session.schema_version
+    lastSavedPromptRef.current[id] = getPromptFromPayload(payload)
+    lastSavedPromptRichRef.current[id] = serializePromptRich(getPromptRichFromPayload(payload))
+    lastSavedSettingsRef.current[id] = getSettingsFromPayload(payload)
+    lastSavedTemplateNameRef.current[id] = getTemplateNameFromPayload(payload)
+    lastSavedThemeNameRef.current[id] = getThemeNameFromPayload(payload)
+    lastSavedChatModeRef.current[id] = getChatModeFromPayload(payload)
+  }, [])
+
   const refreshSessionData = React.useCallback(() => {
     queryClient.invalidateQueries({ queryKey: ["writing-sessions"] })
     if (activeSessionId) {
@@ -271,6 +312,7 @@ export function useWritingSessionManagement(deps: UseWritingSessionManagementDep
     mutationFn: (payload: { session: WritingSessionListItem }) =>
       deleteWritingSession(payload.session.id, payload.session.version),
     onSuccess: (_data, payload) => {
+      changeWritingDraft(queryClient, payload.session.id, () => undefined)
       queryClient.invalidateQueries({ queryKey: ["writing-sessions"] })
       if (activeSessionId === payload.session.id) {
         setActiveSessionId(null)
@@ -305,37 +347,28 @@ export function useWritingSessionManagement(deps: UseWritingSessionManagementDep
   })
 
   const saveSessionMutation = useMutation({
-    mutationFn: (payload: PendingSave & { expectedVersion: number }) =>
+    networkMode: "always",
+    mutationFn: (payload: PendingSave & { expectedVersion: number; schemaVersion?: number; signal?: AbortSignal }) =>
       updateWritingSession(
         payload.sessionId,
         {
           payload: payload.payload,
           schema_version:
-            sessionSchemaVersionRef.current[payload.sessionId] ?? 1
+            payload.schemaVersion ?? sessionSchemaVersionRef.current[payload.sessionId] ?? 1
         },
-        payload.expectedVersion
+        payload.expectedVersion,
+        payload.signal
       ),
-    onMutate: () => {
-      saveInFlightRef.current = true
+    onMutate: ({ sessionId }) => {
+      savingSessionIdRef.current = sessionId
     },
     onSuccess: (session, payload) => {
-      saveInFlightRef.current = false
+      if (payload.signal?.aborted) return
       if (savingSessionIdRef.current === session.id) {
         savingSessionIdRef.current = null
       }
-      sessionVersionRef.current[session.id] = session.version
-      sessionSchemaVersionRef.current[session.id] = session.schema_version
-      lastSavedPromptRef.current[session.id] = getPromptFromPayload(session.payload)
-      lastSavedPromptRichRef.current[session.id] =
-        serializePromptRich(getPromptRichFromPayload(session.payload))
-      lastSavedSettingsRef.current[session.id] = getSettingsFromPayload(session.payload)
-      lastSavedTemplateNameRef.current[session.id] =
-        getTemplateNameFromPayload(session.payload)
-      lastSavedThemeNameRef.current[session.id] =
-        getThemeNameFromPayload(session.payload)
-      lastSavedChatModeRef.current[session.id] = getChatModeFromPayload(
-        session.payload
-      )
+      if (payload.signal && !readDraft(session.id)) return
+      recordSavedSession(session)
       queryClient.setQueryData(
         ["writing-session", session.id],
         session
@@ -359,84 +392,108 @@ export function useWritingSessionManagement(deps: UseWritingSessionManagementDep
           }
         }
       )
-      const pendingPayload = pendingSaveMapRef.current[session.id]
-      if (!pendingPayload || pendingPayload === payload.payload) {
-        delete pendingSaveMapRef.current[session.id]
-      }
-      if (activeSessionId === session.id) {
-        if (!pendingPayload || pendingPayload === payload.payload) {
-          editorPromptRichRef.current = getPromptRichFromPayload(session.payload)
+      changeWritingDraft(queryClient, session.id, (draft) => {
+        if (!draft || draft.payload === payload.payload) return undefined
+        return {
+          ...draft,
+          expectedVersion: session.version,
+          schemaVersion: session.schema_version,
+          basePayload: session.payload
         }
-        // eslint-disable-next-line react-hooks/purity -- TASK-12116: TanStack invokes this only after the save mutation succeeds; the completion-clock test verifies that boundary.
-        setLastSavedAt(Date.now())
-        if (!pendingSaveMapRef.current[session.id]) {
+      })
+      if (selectedSessionIdRef.current === session.id) {
+        if (!readDraft(session.id)) {
+          editorPromptRichRef.current = getPromptRichFromPayload(session.payload)
           setIsDirty(false)
         }
-      }
-      if (!saveInFlightRef.current) {
-        flushNextSave()
+        // eslint-disable-next-line react-hooks/purity -- TASK-12116: record completion only after acknowledgement.
+        setLastSavedAt(Date.now())
       }
     },
-    onError: (err) => {
-      saveInFlightRef.current = false
+    onError: (err, { sessionId, signal }) => {
+      if (signal?.aborted) return
       savingSessionIdRef.current = null
-      if (isVersionConflictError(err)) {
-        handleVersionConflict()
+      const conflict = isVersionConflictError(err)
+      changeWritingDraft(queryClient, sessionId, (draft) =>
+        draft && { ...draft, error: conflict ? "conflict" : "request" }
+      )
+      if (conflict) {
+        void queryClient.invalidateQueries({ queryKey: ["writing-session", sessionId] })
+        void queryClient.invalidateQueries({ queryKey: ["writing-sessions"] })
       }
     }
   })
 
   // --- Save infrastructure ---
+  const { mutateAsync: saveSession } = saveSessionMutation
   const flushNextSave = React.useCallback(() => {
-    if (saveInFlightRef.current) return
-    const queue = pendingQueueRef.current
-    while (queue.length > 0) {
-      const sessionId = queue.shift()
-      if (!sessionId) continue
-      const payload = pendingSaveMapRef.current[sessionId]
-      if (!payload) continue
-      const expectedVersion = sessionVersionRef.current[sessionId]
-      if (expectedVersion == null) {
-        delete pendingSaveMapRef.current[sessionId]
-        continue
-      }
-      savingSessionIdRef.current = sessionId
-      saveSessionMutation.mutate({
-        sessionId,
-        payload,
-        expectedVersion
-      })
-      return
-    }
-  }, [saveSessionMutation])
-
-  const scheduleSave = React.useCallback(
-    (sessionId: string, payload: WritingSessionPayload) => {
-      pendingSaveMapRef.current[sessionId] = payload
-      if (!pendingQueueRef.current.includes(sessionId)) {
-        pendingQueueRef.current.push(sessionId)
-      }
-      if (saveTimerRef.current) {
-        clearTimeout(saveTimerRef.current)
-      }
-      saveTimerRef.current = setTimeout(() => {
-        saveTimerRef.current = null
-        flushNextSave()
-      }, SAVE_DEBOUNCE_MS)
-    },
-    [flushNextSave]
-  )
-
-  const clearPendingSave = React.useCallback((sessionId: string) => {
-    delete pendingSaveMapRef.current[sessionId]
-    pendingQueueRef.current = pendingQueueRef.current.filter(
-      (queuedId) => queuedId !== sessionId
-    )
-    if (pendingQueueRef.current.length === 0 && saveTimerRef.current) {
+    if (saveTimerRef.current) {
       clearTimeout(saveTimerRef.current)
       saveTimerRef.current = null
     }
-  }, [])
+    return flushWritingDrafts(queryClient, (sessionId, draft, signal) =>
+      saveSession({
+        sessionId,
+        payload: draft.payload,
+        expectedVersion: draft.expectedVersion,
+        schemaVersion: draft.schemaVersion,
+        signal
+      })
+    )
+  }, [queryClient, saveSession])
+
+  const scheduleSave = React.useCallback(
+    (sessionId: string, payload: WritingSessionPayload) => {
+      const saved = queryClient.getQueryData<WritingSessionResponse>(["writing-session", sessionId])
+      if (!saved) return
+      changeWritingDraft(queryClient, sessionId, (previous) => ({
+        payload,
+        basePayload: previous?.basePayload ?? saved.payload,
+        expectedVersion: previous?.expectedVersion ?? saved.version,
+        schemaVersion: previous?.schemaVersion ?? saved.schema_version,
+        error: previous?.error === "conflict" ? "conflict" : undefined
+      }))
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
+      saveTimerRef.current = setTimeout(flushNextSave, SAVE_DEBOUNCE_MS)
+    },
+    [queryClient, flushNextSave]
+  )
+
+  const clearPendingSave = React.useCallback((sessionId: string, reverted?: WritingSessionPayload) => {
+    if (reverted && isWritingSessionSaving(queryClient, sessionId)) {
+      scheduleSave(sessionId, reverted)
+    } else {
+      changeWritingDraft(queryClient, sessionId, () => undefined)
+    }
+  }, [queryClient, scheduleSave])
+
+  const retrySessionSave = React.useCallback(async () => {
+    if (!failedSessionId) return flushNextSave()
+    const draft = readDraft(failedSessionId)
+    if (!draft?.error) return flushNextSave()
+    if (draft.error === "conflict") {
+      try {
+        const signal = writingDraftSignal(queryClient)
+        const latest = await getWritingSession(failedSessionId, signal)
+        const current = readDraft(failedSessionId)
+        if (signal?.aborted || current?.error !== "conflict") return false
+        queryClient.setQueryData(["writing-session", failedSessionId], latest)
+        changeWritingDraft(queryClient, failedSessionId, () => ({
+          payload: rebaseWritingDraft(current.basePayload, current.payload, latest.payload),
+          basePayload: latest.payload,
+          expectedVersion: latest.version,
+          schemaVersion: latest.schema_version
+        }))
+      } catch {
+        return false
+      }
+    } else {
+      changeWritingDraft(queryClient, failedSessionId, (current) =>
+        current && { ...current, error: undefined }
+      )
+    }
+    return flushNextSave()
+  }, [failedSessionId, queryClient, readDraft, flushNextSave])
 
   const computeDirty = React.useCallback(
     (
@@ -472,7 +529,7 @@ export function useWritingSessionManagement(deps: UseWritingSessionManagementDep
       sessionId: string,
       payload: Record<string, unknown> | null | undefined
     ) => {
-      const pendingPayload = pendingSaveMapRef.current[sessionId]
+      const pendingPayload = readDraft(sessionId)?.payload
       if (!suspendEditorPromptSync && !pendingPayload) {
         return {
           prompt: editorText,
@@ -485,7 +542,7 @@ export function useWritingSessionManagement(deps: UseWritingSessionManagementDep
         promptRich: getPromptRichFromPayload(sessionPayload)
       }
     },
-    [editorText, suspendEditorPromptSync]
+    [editorText, readDraft, suspendEditorPromptSync]
   )
 
   // --- Session select ---
@@ -594,15 +651,15 @@ export function useWritingSessionManagement(deps: UseWritingSessionManagementDep
       lastLoadedSessionIdRef.current = null
       return
     }
-    sessionVersionRef.current[activeSessionDetail.id] = activeSessionDetail.version
-    sessionSchemaVersionRef.current[activeSessionDetail.id] =
-      activeSessionDetail.schema_version
-    const nextPrompt = getPromptFromPayload(activeSessionDetail.payload)
-    const nextPromptRich = getPromptRichFromPayload(activeSessionDetail.payload)
-    const nextSettings = getSettingsFromPayload(activeSessionDetail.payload)
-    const nextTemplateName = getTemplateNameFromPayload(activeSessionDetail.payload)
-    const nextThemeName = getThemeNameFromPayload(activeSessionDetail.payload)
-    const nextChatMode = getChatModeFromPayload(activeSessionDetail.payload)
+    recordSavedSession(activeSessionDetail)
+    const draft = readDraft(activeSessionDetail.id)
+    const displayedPayload = draft?.payload ?? activeSessionDetail.payload
+    const nextPrompt = getPromptFromPayload(displayedPayload)
+    const nextPromptRich = getPromptRichFromPayload(displayedPayload)
+    const nextSettings = getSettingsFromPayload(displayedPayload)
+    const nextTemplateName = getTemplateNameFromPayload(displayedPayload)
+    const nextThemeName = getThemeNameFromPayload(displayedPayload)
+    const nextChatMode = getChatModeFromPayload(displayedPayload)
     const nextModelHint = getImportedSessionModelHint(activeSessionDetail.payload)
     const nextProviderHint = getImportedSessionProviderHint(
       activeSessionDetail.payload
@@ -632,15 +689,8 @@ export function useWritingSessionManagement(deps: UseWritingSessionManagementDep
       setSelectedTemplateName(nextTemplateName)
       setSelectedThemeName(nextThemeName)
       setChatMode(nextChatMode)
-      setIsDirty(false)
-      setLastSavedAt(Date.now())
-      lastSavedPromptRef.current[activeSessionDetail.id] = nextPrompt
-      lastSavedPromptRichRef.current[activeSessionDetail.id] =
-        serializePromptRich(nextPromptRich)
-      lastSavedSettingsRef.current[activeSessionDetail.id] = nextSettings
-      lastSavedTemplateNameRef.current[activeSessionDetail.id] = nextTemplateName
-      lastSavedThemeNameRef.current[activeSessionDetail.id] = nextThemeName
-      lastSavedChatModeRef.current[activeSessionDetail.id] = nextChatMode
+      setIsDirty(Boolean(draft))
+      setLastSavedAt(draft ? null : Date.now())
       if (nextModelHint && nextModelHint !== selectedModel) {
         void setSelectedModel(nextModelHint)
       }
@@ -651,9 +701,7 @@ export function useWritingSessionManagement(deps: UseWritingSessionManagementDep
       return
     }
     if (wasPromptSyncSuspended && !suspendEditorPromptSync) {
-      const sessionPromptPayload =
-        pendingSaveMapRef.current[activeSessionDetail.id] ??
-        activeSessionDetail.payload
+      const sessionPromptPayload = displayedPayload
       const sessionPrompt = getPromptFromPayload(sessionPromptPayload)
       const sessionPromptRich = getPromptRichFromPayload(sessionPromptPayload)
       if (editorText !== sessionPrompt) {
@@ -661,7 +709,8 @@ export function useWritingSessionManagement(deps: UseWritingSessionManagementDep
       }
       editorPromptRichRef.current = sessionPromptRich
     }
-    if (!isDirty) {
+    if (!draft && !(isDirty && isGenerating)) {
+      if (isDirty) setIsDirty(false)
       if (!suspendEditorPromptSync && editorText !== nextPrompt) {
         setEditorText(nextPrompt)
       }
@@ -698,19 +747,16 @@ export function useWritingSessionManagement(deps: UseWritingSessionManagementDep
         setChatMode(nextChatMode)
       }
       setLastSavedAt(Date.now())
-      lastSavedPromptRef.current[activeSessionDetail.id] = nextPrompt
-      lastSavedPromptRichRef.current[activeSessionDetail.id] =
-        serializePromptRich(nextPromptRich)
-      lastSavedSettingsRef.current[activeSessionDetail.id] = nextSettings
-      lastSavedTemplateNameRef.current[activeSessionDetail.id] = nextTemplateName
-      lastSavedThemeNameRef.current[activeSessionDetail.id] = nextThemeName
-      lastSavedChatModeRef.current[activeSessionDetail.id] = nextChatMode
     }
   }, [
     activeSessionDetail,
+    activeDraft,
+    readDraft,
+    recordSavedSession,
     chatMode,
     editorText,
     isDirty,
+    isGenerating,
     apiProviderOverride,
     selectedTemplateName,
     selectedThemeName,
@@ -722,12 +768,8 @@ export function useWritingSessionManagement(deps: UseWritingSessionManagementDep
   ])
 
   React.useEffect(() => {
-    return () => {
-      if (saveTimerRef.current) {
-        clearTimeout(saveTimerRef.current)
-      }
-    }
-  }, [])
+    return () => { void flushNextSave() }
+  }, [flushNextSave])
 
   // --- Prompt/settings change helpers ---
   const applySessionPayloadPatch = React.useCallback(
@@ -739,7 +781,7 @@ export function useWritingSessionManagement(deps: UseWritingSessionManagementDep
       )
       const basePayload = mergePendingPayloadIntoSession(
         activeSessionDetail.payload,
-        pendingSaveMapRef.current[activeSessionDetail.id],
+        readDraft(activeSessionDetail.id)?.payload,
         prompt,
         settings,
         selectedTemplateName,
@@ -748,7 +790,6 @@ export function useWritingSessionManagement(deps: UseWritingSessionManagementDep
         { promptRich }
       )
       const nextPayload = patcher(basePayload)
-      pendingSaveMapRef.current[activeSessionDetail.id] = nextPayload
       setIsDirty(true)
       scheduleSave(activeSessionDetail.id, nextPayload)
     },
@@ -756,6 +797,7 @@ export function useWritingSessionManagement(deps: UseWritingSessionManagementDep
       activeSessionDetail,
       chatMode,
       resolveSessionPromptDraft,
+      readDraft,
       scheduleSave,
       selectedTemplateName,
       selectedThemeName,
@@ -777,7 +819,7 @@ export function useWritingSessionManagement(deps: UseWritingSessionManagementDep
       if (!activeSessionDetail) return selection
       const nextPayload = mergePendingPayloadIntoSession(
         activeSessionDetail.payload,
-        pendingSaveMapRef.current[activeSessionDetail.id],
+        readDraft(activeSessionDetail.id)?.payload,
         nextValue,
         settings,
         selectedTemplateName,
@@ -801,7 +843,7 @@ export function useWritingSessionManagement(deps: UseWritingSessionManagementDep
       )
       setIsDirty(!shouldClearPendingSave)
       if (shouldClearPendingSave) {
-        clearPendingSave(activeSessionDetail.id)
+        clearPendingSave(activeSessionDetail.id, nextPayload)
       } else {
         scheduleSave(activeSessionDetail.id, nextPayload)
       }
@@ -812,6 +854,7 @@ export function useWritingSessionManagement(deps: UseWritingSessionManagementDep
       chatMode,
       clearPendingSave,
       computeDirty,
+      readDraft,
       scheduleSave,
       selectedTemplateName,
       selectedThemeName,
@@ -835,7 +878,7 @@ export function useWritingSessionManagement(deps: UseWritingSessionManagementDep
       )
       const nextPayload = mergePendingPayloadIntoSession(
         activeSessionDetail.payload,
-        pendingSaveMapRef.current[activeSessionDetail.id],
+        readDraft(activeSessionDetail.id)?.payload,
         prompt,
         nextSettings,
         selectedTemplateName,
@@ -859,7 +902,7 @@ export function useWritingSessionManagement(deps: UseWritingSessionManagementDep
       )
       setIsDirty(!shouldClearPendingSave)
       if (shouldClearPendingSave) {
-        clearPendingSave(activeSessionDetail.id)
+        clearPendingSave(activeSessionDetail.id, nextPayload)
         return
       }
       scheduleSave(activeSessionDetail.id, nextPayload)
@@ -870,6 +913,7 @@ export function useWritingSessionManagement(deps: UseWritingSessionManagementDep
       clearPendingSave,
       computeDirty,
       resolveSessionPromptDraft,
+      readDraft,
       scheduleSave,
       selectedTemplateName,
       selectedThemeName
@@ -894,7 +938,7 @@ export function useWritingSessionManagement(deps: UseWritingSessionManagementDep
       )
       const nextPayload = mergePendingPayloadIntoSession(
         activeSessionDetail.payload,
-        pendingSaveMapRef.current[activeSessionDetail.id],
+        readDraft(activeSessionDetail.id)?.payload,
         prompt,
         settings,
         nextTemplateName,
@@ -918,7 +962,7 @@ export function useWritingSessionManagement(deps: UseWritingSessionManagementDep
       )
       setIsDirty(!shouldClearPendingSave)
       if (shouldClearPendingSave) {
-        clearPendingSave(activeSessionDetail.id)
+        clearPendingSave(activeSessionDetail.id, nextPayload)
         return
       }
       scheduleSave(activeSessionDetail.id, nextPayload)
@@ -929,6 +973,7 @@ export function useWritingSessionManagement(deps: UseWritingSessionManagementDep
       clearPendingSave,
       computeDirty,
       resolveSessionPromptDraft,
+      readDraft,
       scheduleSave,
       settings,
       selectedThemeName
@@ -945,7 +990,7 @@ export function useWritingSessionManagement(deps: UseWritingSessionManagementDep
       )
       const nextPayload = mergePendingPayloadIntoSession(
         activeSessionDetail.payload,
-        pendingSaveMapRef.current[activeSessionDetail.id],
+        readDraft(activeSessionDetail.id)?.payload,
         prompt,
         settings,
         selectedTemplateName,
@@ -969,7 +1014,7 @@ export function useWritingSessionManagement(deps: UseWritingSessionManagementDep
       )
       setIsDirty(!shouldClearPendingSave)
       if (shouldClearPendingSave) {
-        clearPendingSave(activeSessionDetail.id)
+        clearPendingSave(activeSessionDetail.id, nextPayload)
         return
       }
       scheduleSave(activeSessionDetail.id, nextPayload)
@@ -980,6 +1025,7 @@ export function useWritingSessionManagement(deps: UseWritingSessionManagementDep
       clearPendingSave,
       computeDirty,
       resolveSessionPromptDraft,
+      readDraft,
       scheduleSave,
       selectedTemplateName,
       settings
@@ -996,7 +1042,7 @@ export function useWritingSessionManagement(deps: UseWritingSessionManagementDep
       )
       const nextPayload = mergePendingPayloadIntoSession(
         activeSessionDetail.payload,
-        pendingSaveMapRef.current[activeSessionDetail.id],
+        readDraft(activeSessionDetail.id)?.payload,
         prompt,
         settings,
         selectedTemplateName,
@@ -1020,7 +1066,7 @@ export function useWritingSessionManagement(deps: UseWritingSessionManagementDep
       )
       setIsDirty(!shouldClearPendingSave)
       if (shouldClearPendingSave) {
-        clearPendingSave(activeSessionDetail.id)
+        clearPendingSave(activeSessionDetail.id, nextPayload)
         return
       }
       scheduleSave(activeSessionDetail.id, nextPayload)
@@ -1030,6 +1076,7 @@ export function useWritingSessionManagement(deps: UseWritingSessionManagementDep
       clearPendingSave,
       computeDirty,
       resolveSessionPromptDraft,
+      readDraft,
       scheduleSave,
       selectedTemplateName,
       selectedThemeName,
@@ -1054,7 +1101,7 @@ export function useWritingSessionManagement(deps: UseWritingSessionManagementDep
     renameModalOpen, setRenameModalOpen,
     renameSessionName, setRenameSessionName,
     renameTarget, setRenameTarget,
-    isDirty, setIsDirty,
+    isDirty: isDirty || Boolean(activeDraft), setIsDirty,
     lastSavedAt, setLastSavedAt,
     editorText, setEditorText,
     settings, setSettings,
@@ -1074,6 +1121,13 @@ export function useWritingSessionManagement(deps: UseWritingSessionManagementDep
     deleteSessionMutation,
     cloneSessionMutation,
     saveSessionMutation,
+    sessionSaveError: failedDraft?.error && {
+      conflict: failedDraft.error === "conflict",
+      sessionId: failedSessionId,
+      sessionName: sessions.find((session) => session.id === failedSessionId)?.name ?? failedSessionId
+    },
+    retrySessionSave,
+    hasPendingSessionSaves: Boolean(sessionDrafts && Object.keys(sessionDrafts).length),
     // refs
     savingSessionIdRef,
     sessionVersionRef,

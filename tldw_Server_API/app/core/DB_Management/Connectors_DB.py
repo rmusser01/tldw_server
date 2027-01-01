@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
+
 
 async def _sqlite_column_names(db, table_name: str) -> set[str]:
     cur = await db.execute(f"PRAGMA table_info({table_name})")
@@ -17,6 +21,32 @@ async def _ensure_sqlite_column(db, table_name: str, column_name: str, column_sq
     if column_name in await _sqlite_column_names(db, table_name):
         return
     await db.execute(f"ALTER TABLE {table_name} ADD COLUMN {column_sql}")
+
+
+_FILE_SYNC_PAGE_ITEMS_DDL = """
+CREATE TABLE IF NOT EXISTS external_file_sync_page_items (
+    source_id INTEGER NOT NULL REFERENCES external_sources(id) ON DELETE CASCADE,
+    page_key TEXT NOT NULL,
+    event_key TEXT NOT NULL,
+    PRIMARY KEY (source_id, page_key, event_key)
+)
+"""
+
+
+async def _ensure_sqlite_item_columns(db) -> None:
+    await _ensure_sqlite_column(db, "external_accounts", "provider_metadata", "provider_metadata TEXT")
+    await _ensure_sqlite_column(db, "external_oauth_state", "metadata", "metadata TEXT")
+    await _ensure_sqlite_column(db, "external_items", "media_id", "media_id INTEGER")
+    await _ensure_sqlite_column(db, "external_items", "sync_status", "sync_status TEXT")
+    await _ensure_sqlite_column(db, "external_items", "current_version_number", "current_version_number INTEGER")
+    await _ensure_sqlite_column(db, "external_items", "remote_parent_id", "remote_parent_id TEXT")
+    await _ensure_sqlite_column(db, "external_items", "remote_path", "remote_path TEXT")
+    await _ensure_sqlite_column(db, "external_items", "last_seen_at", "last_seen_at TEXT")
+    await _ensure_sqlite_column(db, "external_items", "last_content_sync_at", "last_content_sync_at TEXT")
+    await _ensure_sqlite_column(db, "external_items", "last_metadata_sync_at", "last_metadata_sync_at TEXT")
+    await _ensure_sqlite_column(db, "external_items", "remote_deleted_at", "remote_deleted_at TEXT")
+    await _ensure_sqlite_column(db, "external_items", "access_revoked_at", "access_revoked_at TEXT")
+    await _ensure_sqlite_column(db, "external_items", "provider_metadata", "provider_metadata TEXT")
 
 
 async def _mark_sources_needing_rescan(db, *, is_postgres: bool) -> None:
@@ -61,7 +91,173 @@ async def _mark_sources_needing_rescan(db, *, is_postgres: bool) -> None:
     )
 
 
-async def ensure_connectors_tables(db, *, is_postgres: bool) -> None:
+async def fetch_owner_source_health(db: Any, user_id: int, *, is_postgres: bool) -> list[dict[str, Any]]:
+    """Read owner sources, optional sync state and binding counts in one snapshot."""
+    sql = """
+        WITH owned AS (
+            SELECT s.id, s.account_id, s.provider, s.remote_id, s.type, s.path,
+                   s.options, s.enabled, s.last_synced_at
+            FROM external_sources s JOIN external_accounts a ON a.id = s.account_id
+            WHERE a.user_id = $1
+        ), items AS (
+            SELECT source_id, COUNT(*) AS tracked,
+                   COUNT(CASE WHEN sync_status = 'degraded' THEN 1 END) AS degraded
+            FROM external_items WHERE source_id IN (SELECT id FROM owned)
+            GROUP BY source_id
+        ), refs AS (
+            SELECT source_id, COUNT(*) AS tracked,
+                   COUNT(CASE WHEN media_id IS NOT NULL AND dedupe_match_reason IS NOT NULL THEN 1 END) AS duplicates,
+                   COUNT(CASE WHEN media_id IS NULL AND dedupe_match_reason IS NOT NULL THEN 1 END) AS metadata_only
+            FROM external_reference_items WHERE source_id IN (SELECT id FROM owned)
+            GROUP BY source_id
+        )
+        SELECT o.*, st.source_id AS sync_source_id, st.sync_mode, st.last_sync_succeeded_at,
+               st.last_sync_failed_at, st.last_error, st.webhook_status, st.needs_full_rescan, st.active_job_id,
+               COALESCE(items.tracked, 0) + COALESCE(refs.tracked, 0) AS tracked_item_count,
+               COALESCE(items.degraded, 0) AS degraded_item_count,
+               COALESCE(refs.duplicates, 0) AS duplicate_count,
+               COALESCE(refs.metadata_only, 0) AS metadata_only_count
+        FROM owned o
+        LEFT JOIN external_source_sync_state st ON st.source_id = o.id
+        LEFT JOIN items ON items.source_id = o.id
+        LEFT JOIN refs ON refs.source_id = o.id
+        ORDER BY o.id DESC
+    """
+    if is_postgres:
+        return [dict(row) for row in await db.fetch(sql, user_id)]
+    cursor = await db.execute(sql.replace("$1", "?"), (user_id,))
+    columns = [column[0] for column in cursor.description]
+    return [
+        dict(row) if hasattr(row, "keys") else dict(zip(columns, row, strict=True))
+        for row in await cursor.fetchall()
+    ]
+
+
+_CONNECTOR_VERSION = 1
+_READ_VERSION = "SELECT MAX(version) AS version FROM external_connector_migrations"
+
+
+async def _connector_version(db: Any, *, is_postgres: bool) -> int:
+    """Probe only committed or caller-visible versions, including after rollback."""
+    if is_postgres:
+        if not await db.fetchval(
+            "SELECT 1 FROM pg_catalog.pg_class "
+            "WHERE relname = 'external_connector_migrations' AND pg_catalog.pg_table_is_visible(oid)"
+        ):
+            return 0
+        return int(await db.fetchval(_READ_VERSION) or 0)
+    cursor = await db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='external_connector_migrations'"
+    )
+    if not await cursor.fetchone():
+        return 0
+    cursor = await db.execute(_READ_VERSION)
+    row = await cursor.fetchone()
+    return int((row["version"] if hasattr(row, "keys") else row[0]) or 0)
+
+
+@asynccontextmanager
+async def _connector_write(db: Any, *, is_postgres: bool) -> AsyncIterator[None]:
+    """Serialize standalone SQLite writers and respect existing caller transactions."""
+    if is_postgres:
+        async with db.transaction():
+            yield
+        return
+
+    if isinstance(db, _FileItemSQLiteConnection):
+        db = db._connection
+        # A lazy worker transaction still owns the eventual commit with its receipt.
+        if not db.in_transaction:
+            await db.execute("BEGIN IMMEDIATE")
+    if not db.in_transaction:
+        if hasattr(db, "transaction"):
+            # Managed AuthNZ connections own BEGIN IMMEDIATE and cancellation cleanup.
+            async with db.transaction():
+                yield
+        else:
+            await db.execute("BEGIN IMMEDIATE")
+            try:
+                yield
+                await db.commit()
+            except BaseException:
+                await db.rollback()
+                raise
+        return
+
+    # Use the managed savepoint API where the AuthNZ SQL guard requires it.
+    managed = hasattr(db, "create_savepoint")
+    if managed:
+        await db.create_savepoint("connector_write")
+    else:
+        await db.execute("SAVEPOINT connector_write")
+    try:
+        yield
+    except BaseException:
+        if managed:
+            await db.rollback_savepoint("connector_write")
+        else:
+            await db.execute("ROLLBACK TO connector_write")
+        raise
+    finally:
+        if managed:
+            await db.release_savepoint("connector_write")
+        else:
+            await db.execute("RELEASE connector_write")
+
+
+async def ensure_connectors_tables(db: Any, *, is_postgres: bool) -> None:
+    """Apply each connector upgrade once, recording its version in the same transaction."""
+    if hasattr(db, "acquire"):
+        async with db.acquire() as connection:
+            await ensure_connectors_tables(connection, is_postgres=is_postgres)
+        return
+    if await _connector_version(db, is_postgres=is_postgres) >= _CONNECTOR_VERSION:
+        return
+    async with _connector_write(db, is_postgres=is_postgres):
+        if is_postgres:
+            await db.execute("SELECT pg_advisory_xact_lock(hashtextextended('tldw.connectors.schema', 0))")
+        # A competing initializer may have committed while this connection waited.
+        version = await _connector_version(db, is_postgres=is_postgres)
+        if version < 1:
+            await db.execute("CREATE TABLE IF NOT EXISTS external_connector_migrations (version INTEGER PRIMARY KEY)")
+            await _install_version_one(db, is_postgres=is_postgres)
+            await db.execute("INSERT INTO external_connector_migrations (version) VALUES (1)")
+
+
+async def execute_binding_upsert(
+    db: Any,
+    statement: str,
+    *args: Any,
+    is_postgres: bool,
+    unbound_key: tuple[int, str, str] | None,
+) -> None:
+    """Flag only the changed item if it still lacks media after the upsert."""
+    if unbound_key is None and (is_postgres or getattr(db, "in_transaction", False)):
+        await db.execute(statement, *args)
+        return
+    if hasattr(db, "acquire"):
+        async with db.acquire() as connection:
+            await execute_binding_upsert(
+                connection, statement, *args, is_postgres=is_postgres, unbound_key=unbound_key
+            )
+        return
+    sql = """
+        INSERT INTO external_source_sync_state (source_id, sync_mode, needs_full_rescan)
+        SELECT source_id, 'manual', TRUE FROM external_items
+        WHERE source_id = $1 AND provider = $2 AND external_id = $3 AND media_id IS NULL
+        ON CONFLICT (source_id) DO UPDATE SET needs_full_rescan = TRUE
+    """
+    async with _connector_write(db, is_postgres=is_postgres):
+        await db.execute(statement, *args)
+        if unbound_key is None:
+            return
+        if is_postgres:
+            await db.execute(sql, *unbound_key)
+        else:
+            await db.execute(sql.replace("$1", "?").replace("$2", "?").replace("$3", "?"), unbound_key)
+
+
+async def _install_version_one(db: Any, *, is_postgres: bool) -> None:
     if is_postgres:
         await db.execute(
             """
@@ -186,6 +382,7 @@ async def ensure_connectors_tables(db, *, is_postgres: bool) -> None:
                 sync_mode TEXT NOT NULL DEFAULT 'manual',
                 cursor TEXT,
                 cursor_kind TEXT,
+                bootstrap_cursor TEXT,
                 last_bootstrap_at TIMESTAMP NULL,
                 last_sync_started_at TIMESTAMP NULL,
                 last_sync_succeeded_at TIMESTAMP NULL,
@@ -202,12 +399,8 @@ async def ensure_connectors_tables(db, *, is_postgres: bool) -> None:
             )
             """
         )
-        await db.execute(
-            """
-            ALTER TABLE external_source_sync_state
-            ADD COLUMN IF NOT EXISTS webhook_metadata JSONB
-            """
-        )
+        await db.execute("ALTER TABLE external_source_sync_state ADD COLUMN IF NOT EXISTS webhook_metadata JSONB")
+        await db.execute("ALTER TABLE external_source_sync_state ADD COLUMN IF NOT EXISTS bootstrap_cursor TEXT")
         await db.execute(
             """
             CREATE TABLE IF NOT EXISTS external_item_events (
@@ -337,19 +530,7 @@ async def ensure_connectors_tables(db, *, is_postgres: bool) -> None:
             )
             """,
         )
-        await _ensure_sqlite_column(db, "external_accounts", "provider_metadata", "provider_metadata TEXT")
-        await _ensure_sqlite_column(db, "external_oauth_state", "metadata", "metadata TEXT")
-        await _ensure_sqlite_column(db, "external_items", "media_id", "media_id INTEGER")
-        await _ensure_sqlite_column(db, "external_items", "sync_status", "sync_status TEXT")
-        await _ensure_sqlite_column(db, "external_items", "current_version_number", "current_version_number INTEGER")
-        await _ensure_sqlite_column(db, "external_items", "remote_parent_id", "remote_parent_id TEXT")
-        await _ensure_sqlite_column(db, "external_items", "remote_path", "remote_path TEXT")
-        await _ensure_sqlite_column(db, "external_items", "last_seen_at", "last_seen_at TEXT")
-        await _ensure_sqlite_column(db, "external_items", "last_content_sync_at", "last_content_sync_at TEXT")
-        await _ensure_sqlite_column(db, "external_items", "last_metadata_sync_at", "last_metadata_sync_at TEXT")
-        await _ensure_sqlite_column(db, "external_items", "remote_deleted_at", "remote_deleted_at TEXT")
-        await _ensure_sqlite_column(db, "external_items", "access_revoked_at", "access_revoked_at TEXT")
-        await _ensure_sqlite_column(db, "external_items", "provider_metadata", "provider_metadata TEXT")
+        await _ensure_sqlite_item_columns(db)
         await db.execute(
             """
             CREATE TABLE IF NOT EXISTS external_source_sync_state (
@@ -357,6 +538,7 @@ async def ensure_connectors_tables(db, *, is_postgres: bool) -> None:
                 sync_mode TEXT NOT NULL DEFAULT 'manual',
                 cursor TEXT,
                 cursor_kind TEXT,
+                bootstrap_cursor TEXT,
                 last_bootstrap_at TEXT,
                 last_sync_started_at TEXT,
                 last_sync_succeeded_at TEXT,
@@ -373,12 +555,8 @@ async def ensure_connectors_tables(db, *, is_postgres: bool) -> None:
             )
             """,
         )
-        await _ensure_sqlite_column(
-            db,
-            "external_source_sync_state",
-            "webhook_metadata",
-            "webhook_metadata TEXT",
-        )
+        await _ensure_sqlite_column(db, "external_source_sync_state", "webhook_metadata", "webhook_metadata TEXT")
+        await _ensure_sqlite_column(db, "external_source_sync_state", "bootstrap_cursor", "bootstrap_cursor TEXT")
         await db.execute(
             """
             CREATE TABLE IF NOT EXISTS external_item_events (
@@ -405,4 +583,77 @@ async def ensure_connectors_tables(db, *, is_postgres: bool) -> None:
             """,
         )
 
+    await db.execute(_FILE_SYNC_PAGE_ITEMS_DDL)
     await _mark_sources_needing_rescan(db, is_postgres=is_postgres)
+
+
+class _FileItemSQLiteConnection:
+    """Keep legacy connector writes inside the enclosing file-item transaction."""
+
+    _is_sqlite = True
+
+    def __init__(self, connection):
+        self._connection = connection
+
+    async def execute(self, statement, parameters=()):
+        return await self._connection.execute(statement, parameters)
+
+    async def commit(self) -> None:
+        """The caller commits the binding, event and receipt together."""
+
+
+def file_item_connection(db, *, postgres: bool):
+    return db if postgres else _FileItemSQLiteConnection(db)
+
+
+async def read_file_page_items(db, source_id: int, page_key: str, *, postgres: bool) -> set[str]:
+    """Prepare the file-worker ledger and read this page's completed effects."""
+    if postgres:
+        ready = await db.fetchval("SELECT to_regclass('external_file_sync_page_items') IS NOT NULL")
+    else:
+        probe = await db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='external_file_sync_page_items'")
+        ready = await probe.fetchone()
+    if not ready:
+        await db.execute(_FILE_SYNC_PAGE_ITEMS_DDL)
+    if postgres:
+        rows = await db.fetch(
+            "SELECT event_key FROM external_file_sync_page_items WHERE source_id=$1 AND page_key=$2",
+            source_id, page_key,
+        )
+    else:
+        cursor = await db.execute(
+            "SELECT event_key FROM external_file_sync_page_items WHERE source_id=? AND page_key=?",
+            (source_id, page_key),
+        )
+        rows = await cursor.fetchall()
+    return {row[0] for row in rows}
+
+
+async def acknowledge_file_page_item(db, source_id: int, page_key: str, event_key: str, *, postgres: bool) -> None:
+    """Record a terminal page effect in the caller's connector transaction."""
+    if postgres:
+        await db.execute(
+            "INSERT INTO external_file_sync_page_items (source_id,page_key,event_key) "
+            "VALUES ($1,$2,$3) ON CONFLICT DO NOTHING",
+            source_id, page_key, event_key,
+        )
+    else:
+        await db.execute(
+            "INSERT INTO external_file_sync_page_items (source_id,page_key,event_key) "
+            "VALUES (?,?,?) ON CONFLICT DO NOTHING",
+            (source_id, page_key, event_key),
+        )
+
+
+async def clear_file_page_items(db, source_id: int, page_key: str, *, postgres: bool) -> None:
+    """Remove the page's receipts in the transaction that replaces its checkpoint."""
+    if postgres:
+        await db.execute(
+            "DELETE FROM external_file_sync_page_items WHERE source_id=$1 AND page_key=$2",
+            source_id, page_key,
+        )
+    else:
+        await db.execute(
+            "DELETE FROM external_file_sync_page_items WHERE source_id=? AND page_key=?",
+            (source_id, page_key),
+        )

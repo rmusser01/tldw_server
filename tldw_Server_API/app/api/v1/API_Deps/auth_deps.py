@@ -62,6 +62,9 @@ from tldw_Server_API.app.core.AuthNZ.transaction_policy import (
     get_authnz_transaction_policy,
 )
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import (
+    AccessTokenDecodeError as AccessTokenDecodeError,
+)
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import (
     User as User,
 )
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import (
@@ -73,7 +76,13 @@ from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import (
     verify_jwt_and_fetch_user,
 )
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import (
+    credential_checked_at as credential_checked_at,
+)
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import (
     resolve_user_id_for_request as resolve_user_id_for_request,
+)
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import (
+    verified_access_user as verified_access_user,
 )
 from tldw_Server_API.app.core.DB_Management.scope_context import set_scope
 from tldw_Server_API.app.core.exceptions import InactiveUserError
@@ -284,6 +293,8 @@ async def get_login_db_connection() -> AsyncGenerator[Any, None]:
     connection could retain a rehash write lock. SQLite therefore uses a true
     autocommit connection; asyncpg statements are already autocommit outside an
     explicit transaction.
+
+    Also taken by routes that only read or whose services commit each write (ADR 104, "one writer per request").
     """
     connection_entered = False
     try:
@@ -298,6 +309,19 @@ async def get_login_db_connection() -> AsyncGenerator[Any, None]:
         raise _authnz_busy_http_exception(
             get_authnz_transaction_policy().busy_retry_after_seconds
         ) from exc
+
+
+async def get_db_read_transaction() -> AsyncGenerator[Any, None]:
+    """Yield a stable snapshot without reserving the SQLite writer."""
+    policy = get_authnz_transaction_policy()
+    db_pool = await get_db_pool()
+    try:
+        async with db_pool.transaction(
+            read_only=True, acquire_timeout_seconds=policy.db_pool_acquire_timeout_seconds,
+        ) as conn:
+            yield conn
+    except (DatabaseLockError, ConnectionPoolExhaustedError):
+        raise _authnz_busy_http_exception(policy.busy_retry_after_seconds) from None
 
 
 async def get_db_transaction() -> AsyncGenerator[Any, None]:
@@ -1038,15 +1062,21 @@ async def get_auth_principal(
         return legacy_request_user_principal
 
     principal = await _resolve_auth_principal(request)
+    enforce_maintenance_for_principal(principal)
+    return principal
+
+
+def enforce_maintenance_for_principal(principal: AuthPrincipal, *, fail_closed: bool = False) -> None:
+    """Apply the existing maintenance policy without resolving another credential."""
     try:
         from tldw_Server_API.app.services.admin_system_ops_service import (
             get_maintenance_state as _get_maintenance_state,
         )
 
-        state = _get_maintenance_state()
+        state = _get_maintenance_state(strict=True) if fail_closed else _get_maintenance_state()
         if state.get("enabled"):
             if _principal_has_admin_bypass_claims(principal):
-                return principal
+                return
             allowlist_ids = set()
             for val in state.get("allowlist_user_ids") or []:
                 try:
@@ -1060,9 +1090,9 @@ async def get_auth_principal(
                 if val
             }
             if principal.user_id is not None and principal.user_id in allowlist_ids:
-                return principal
+                return
             if principal.email and principal.email.lower() in allowlist_emails:
-                return principal
+                return
             message = state.get("message") or "Service temporarily unavailable for maintenance."
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -1071,8 +1101,9 @@ async def get_auth_principal(
     except HTTPException:
         raise
     except _AUTH_DEPS_NONCRITICAL_EXCEPTIONS as exc:
+        if fail_closed:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE) from None
         logger.debug("Maintenance guard skipped: error_type={}", type(exc).__name__)
-    return principal
 
 
 async def require_expected_user(
@@ -1355,7 +1386,10 @@ async def _load_org_policy(db: Any, org_id: int) -> dict[str, Any]:
 
 
 async def get_org_policy_from_principal(
-    db: Any = Depends(get_db_transaction),  # noqa: B008
+    # pattern 1: the policy read (its table check commits per statement). No transaction is open while
+    # get_auth_principal writes: the API key's use (written there whether or not the RG ingress deferred it),
+    # and in single-user mode a cookie session's last activity (validate_session).
+    db: Any = Depends(get_login_db_connection),
     principal: AuthPrincipal = Depends(get_auth_principal),  # noqa: B008
 ) -> dict[str, Any]:
     """
@@ -1832,39 +1866,12 @@ def rbac_rate_limit(resource: str, *, detail: Any | None = None, per_user: bool 
 #
 # Scoped Virtual-Key Enforcement
 
-_VK_USAGE: dict = {}
-_VK_USAGE_LOCK = threading.Lock()
+def _vk_usage_check_and_increment(key: tuple[str, str], limit: int) -> bool:
+    """Use the same local counter for explicit dependency failures and store outages."""
+    from tldw_Server_API.app.core.AuthNZ.quotas import consume_local_quota
 
-
-def _vk_usage_ttl_seconds() -> int:
-    try:
-        ttl = int(os.getenv("VK_USAGE_TTL_SECONDS", "3600"))
-    except (TypeError, ValueError):
-        ttl = 3600
-    return max(ttl, 60)
-
-
-def _vk_usage_check_and_increment(key: object, limit: int) -> bool:
-    """Process-local quota fallback with TTL to avoid unbounded growth."""
-    now = time.monotonic()
-    ttl = _vk_usage_ttl_seconds()
-    with _VK_USAGE_LOCK:
-        # Opportunistic pruning on each fallback use.
-        if _VK_USAGE:
-            expired = [k for k, (_cnt, exp) in _VK_USAGE.items() if exp <= now]
-            for k in expired:
-                _VK_USAGE.pop(k, None)
-        entry = _VK_USAGE.get(key)
-        if entry:
-            count, expires_at = entry
-            if expires_at <= now:
-                count = 0
-        else:
-            count = 0
-        if count >= int(limit):
-            return False
-        _VK_USAGE[key] = (count + 1, now + ttl)
-        return True
+    allowed, _ = consume_local_quota(key, limit)
+    return allowed
 
 
 async def _consume_token_quota_plan(
@@ -1896,7 +1903,6 @@ async def _consume_token_quota_plan(
                 counter_type=counter_type,
                 limit=limit,
             )
-            fallback_key = (f"jwt:{identifier}", counter_type)
         elif quota_kind == "api_key":
             from tldw_Server_API.app.core.AuthNZ.quotas import (
                 increment_and_check_api_key_quota,
@@ -1908,16 +1914,13 @@ async def _consume_token_quota_plan(
                 counter_type=counter_type,
                 limit=limit,
             )
-            fallback_key = (f"apikey:{identifier}", counter_type)
         else:
             raise ValueError("unsupported deferred quota kind")
     except HTTPException:
         raise
     except _AUTH_DEPS_NONCRITICAL_EXCEPTIONS as exc:
-        fallback_key = (
-            f"{quota_kind}:{identifier}",
-            counter_type,
-        )
+        prefix = "apikey" if quota_kind == "api_key" else quota_kind
+        fallback_key = (f"{prefix}:{identifier}", counter_type)
         if not _vk_usage_check_and_increment(fallback_key, limit):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -1968,6 +1971,20 @@ async def _consume_or_defer_token_quota(
         request.state._auth_deferred_token_quota_consumed = False
         return
     await _consume_token_quota_plan(plan, db_pool=db_pool)
+
+
+async def _api_key_quota_id(db_pool: DatabasePool, info: Mapping[str, Any]) -> int | str:
+    """Resolve rotated keys before quota fallback so lookup failures never open a fresh bucket."""
+    if not info.get("is_virtual") or info.get("rotated_from") is None:
+        key_id: int | str = info["id"]
+        return key_id
+
+    from tldw_Server_API.app.core.DB_Management.virtual_key_lineage import virtual_key_counter_id
+
+    try:
+        return await virtual_key_counter_id(db_pool, info)
+    except Exception as exc:  # noqa: BLE001 - a verified lineage is mandatory
+        raise HTTPException(status_code=503, detail="Token quota validation is unavailable") from exc
 
 
 def require_token_scope(
@@ -2291,9 +2308,6 @@ def require_token_scope(
                     primary_key = getattr(settings, "SINGLE_USER_API_KEY", None)
                     if primary_key:
                         allowed_keys.add(primary_key)
-                    env_primary_key = os.getenv("SINGLE_USER_API_KEY") or os.getenv("API_KEY")
-                    if env_primary_key:
-                        allowed_keys.add(env_primary_key)
                     if api_key in allowed_keys:
                         client_ip = resolve_client_ip(request, settings)
                         if not is_single_user_ip_allowed(client_ip, settings):
@@ -2397,12 +2411,11 @@ def require_token_scope(
                     if count_as:
                         key_id = info.get("id")
                         if key_id is not None:
-                            quota = None
-                            if str(count_as) == "run":
-                                quota = meta.get("max_runs")
+                            quota = meta.get("max_runs") if str(count_as) == "run" else None
                             if quota is None:
                                 quota = meta.get("max_calls")
                             if isinstance(quota, int) and quota >= 0:
+                                key_id = await _api_key_quota_id(db_pool, info)
                                 try:
                                     await _consume_or_defer_token_quota(
                                         request,

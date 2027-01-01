@@ -23,6 +23,9 @@ class _CapturingLogger:
     def debug(self, message, *args, **kwargs):
         self.records.append(("debug", message, args, dict(kwargs)))
 
+    def exception(self, message, *args, **kwargs):
+        self.records.append(("exception", message, args, dict(kwargs)))
+
     def warning(self, message, *args, **kwargs):
         self.records.append(("warning", message, args, dict(kwargs)))
 
@@ -46,16 +49,13 @@ def _read_status(path: str):
 def test_install_status_file_candidate_failure_log_is_sanitized(tmp_path, monkeypatch):
     status_dir = tmp_path / "private" / "install-state"
     logger = _CapturingLogger()
-    original_open = Path.open
 
-    def _raise_write_probe(self, *args, **kwargs):
-        if self.name == ".write_test":
-            raise OSError(f"install status write denied at {self}")
-        return original_open(self, *args, **kwargs)
+    def _raise_write_probe(directory: Path) -> None:
+        raise OSError(f"install status write denied at {directory}")
 
     monkeypatch.setattr(install_manager, "logger", logger)
     monkeypatch.setattr(install_manager, "_candidate_status_dirs", lambda: [status_dir])
-    monkeypatch.setattr(install_manager.Path, "open", _raise_write_probe)
+    monkeypatch.setattr(install_manager, "probe_state_directory", _raise_write_probe)
 
     assert install_manager._resolve_status_file() is None
 
@@ -128,6 +128,13 @@ def test_dependencies_trigger_pip_install(monkeypatch):
             commands.append(cmd)
             return
 
+        # The test selects pip explicitly even in uv-managed environments without pip.
+        def pip_probe(command, **kwargs):
+            assert command == [sys.executable, "-m", "pip", "--version"]
+            return types.SimpleNamespace(returncode=0)
+
+        monkeypatch.setattr(install_manager, "_cuda_available", lambda: False)
+        monkeypatch.setattr(install_manager.subprocess, "run", pip_probe)
         monkeypatch.setattr(install_manager, '_run_subprocess', fake_subprocess)
 
         install_manager.execute_install_plan(plan)
@@ -136,6 +143,63 @@ def test_dependencies_trigger_pip_install(monkeypatch):
         pip_cmd = commands[0]
         assert pip_cmd[:4] == [install_manager.sys.executable, '-m', 'pip', 'install']
         assert any('faster-whisper' in part for part in pip_cmd)
+
+
+@pytest.mark.parametrize("pip_available", [True, False], ids=["pip", "uv"])
+@pytest.mark.parametrize("failure", [None, "nonzero", "timeout", "spawn"])
+def test_private_index_stays_in_child_argv_only(monkeypatch, tmp_path, pip_available, failure):
+    import traceback
+
+    index = "https://index-user:index-marker@packages.invalid/private-marker/simple?sig=query-marker"
+    monkeypatch.setenv("TLDW_SETUP_PIP_INDEX_URL", index)
+    monkeypatch.delenv("TLDW_SETUP_SKIP_PIP", raising=False)
+    monkeypatch.setenv("TLDW_INSTALL_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(install_manager, "_LATEST_STATUS_DATA", None)
+    monkeypatch.setattr(install_manager.shutil, "which", lambda name: "/fake/uv")
+    monkeypatch.setitem(install_manager.STT_DEPENDENCIES, "demo", [install_manager.PipRequirement("demo-package")])
+    logger = _CapturingLogger()
+    monkeypatch.setattr(install_manager, "logger", logger)
+    commands = []
+
+    def run(command, **kwargs):
+        if "--version" in command:
+            return types.SimpleNamespace(returncode=0 if pip_available else 1)
+        commands.append(command)
+        if failure == "timeout":
+            raise install_manager.subprocess.TimeoutExpired(command, 3)
+        if failure == "spawn":
+            raise OSError(f"unable to execute {command}")
+        # Simulate an echoed URL split before the userinfo terminator at the snippet limit.
+        padding = b"x" * (install_manager.SUBPROCESS_OUTPUT_SNIPPET_CHARS - index.index("@") - 1)
+        echoed = padding + b" " + index.encode()
+        kwargs["stdout"].write(echoed)
+        kwargs["stderr"].write(echoed)
+        return types.SimpleNamespace(returncode=17 if failure else 0)
+
+    monkeypatch.setattr(install_manager.subprocess, "run", run)
+    status = install_manager.InstallationStatus(InstallPlan.model_validate({"stt": [], "tts": []}))
+    errors = []
+    diagnostic = ""
+    if failure:
+        with pytest.raises(SetupSubprocessError) as caught:
+            install_manager._install_backend_dependencies("stt", "demo", status, errors)
+        diagnostic = "".join(traceback.format_exception(caught.value))
+        assert len(commands) == 2
+    else:
+        install_manager._install_backend_dependencies("stt", "demo", status, errors)
+        assert len(commands) == 1
+    assert commands[0][0] == (sys.executable if pip_available else "/fake/uv")
+    assert all(command[-2:] == ["--index-url", index] for command in commands)
+    observed = "\n".join([
+        _joined_records(logger), diagnostic, str(errors), str(status.data),
+        str(install_manager.get_install_status_snapshot()),
+        (tmp_path / install_manager.STATUS_FILENAME).read_text(encoding="utf-8"),
+    ])
+    for marker in ("index-user", "index-marker", "private-marker", "query-marker"):
+        assert marker not in observed
+    assert "demo-package" in observed
+    if failure == "nonzero":
+        assert "exit code 17" in str(caught.value)
 
 
 def test_run_subprocess_redacts_pip_index_credentials(monkeypatch):
@@ -438,6 +502,18 @@ def test_cuda_available_accepts_verified_nvidia_smi(monkeypatch):
     assert install_manager._cuda_available() is True
 
 
+@pytest.mark.parametrize(("cpu", "gpu", "expected"), [("1", "0", False), ("0", "1", True), ("1", "1", False)])
+def test_cuda_package_overrides_do_not_need_an_inventory_probe(monkeypatch, cpu, gpu, expected):
+    monkeypatch.setenv("TLDW_SETUP_FORCE_CPU", cpu)
+    monkeypatch.setenv("TLDW_SETUP_FORCE_GPU", gpu)
+
+    def unexpected_probe(_name):
+        pytest.fail("forced package selection should not inspect the device inventory")
+
+    monkeypatch.setattr(install_manager.shutil, "which", unexpected_probe)
+    assert install_manager.cuda_available() is expected
+
+
 def test_install_kitten_tts_prefetch_uses_configured_cache_dir(monkeypatch):
     monkeypatch.setattr(install_manager, "_ensure_downloads_allowed", lambda _label: None)
     monkeypatch.setattr(
@@ -648,3 +724,100 @@ def test_omnivoice_install_checks_download_policy_before_running_installer(monke
         install_manager._install_omnivoice()
 
     assert calls == [("ensure_downloads_allowed", "OmniVoice sidecar runtime")]
+
+
+@pytest.fixture
+def installer_inventory():
+    from Helper_Scripts.ci.outbound_inventory import Inventory
+
+    root = Path(__file__).resolve().parents[3]
+    return Inventory.load(root / "Helper_Scripts/ci/outbound_inventory.json")
+
+
+def _capture_package_install_commands(monkeypatch, *, fallback_to_uv=False):
+    """Record install argv and treat the pip version command as a local fixture."""
+    commands = []
+
+    def probe(command, **_kwargs):
+        assert command == [sys.executable, "-m", "pip", "--version"]
+        return types.SimpleNamespace(returncode=0)
+
+    def record(command):
+        commands.append(command)
+        if fallback_to_uv and command[0] == sys.executable:
+            raise SetupSubprocessError("fixture pip install failed")
+
+    monkeypatch.setattr(install_manager.subprocess, "run", probe)
+    monkeypatch.setattr(install_manager, "_run_subprocess", record)
+    monkeypatch.setattr(install_manager.shutil, "which", lambda name: "/fixture/uv" if name == "uv" else None)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda _name: None)
+    monkeypatch.delenv("TLDW_SETUP_SKIP_PIP", raising=False)
+    monkeypatch.delenv("TLDW_SETUP_PIP_INDEX_URL", raising=False)
+    return commands
+
+
+@pytest.mark.parametrize(
+    ("cuda", "fallback_to_uv", "onnx_asset"),
+    [(False, False, "onnxruntime"), (True, True, "onnxruntime-gpu")],
+    ids=["cpu-python-pip", "cuda-uv-fallback"],
+)
+def test_kokoro_package_install_argv_matches_reviewed_inventory(
+    monkeypatch, installer_inventory, cuda, fallback_to_uv, onnx_asset,
+):
+    commands = _capture_package_install_commands(monkeypatch, fallback_to_uv=fallback_to_uv)
+    monkeypatch.setenv("TLDW_SETUP_PIP_INDEX_URL", "https://fixture-index.invalid/simple")
+    monkeypatch.setattr(install_manager, "_cuda_available", lambda: cuda)
+    requirements = install_manager.TTS_DEPENDENCIES["kokoro"]
+    install_manager._install_requirement_list(requirements)
+
+    assets = installer_inventory.capabilities["setup.python-packages"].assets
+    expected = []
+    for asset_id in ("kokoro", "kokoro-onnx", onnx_asset, "phonemizer", "espeak-phonemizer", "huggingface-hub"):
+        argv = [assets[asset_id].identity.resource, "--index-url", "https://fixture-index.invalid/simple"]
+        expected.append([sys.executable, "-m", "pip", "install", "--upgrade", "--no-input", *argv])
+        if fallback_to_uv:
+            expected.append(["/fixture/uv", "pip", "install", "--upgrade", *argv])
+    assert commands == expected
+
+
+@pytest.mark.parametrize(("backend", "asset_id"), [("higgs", "higgs-audio"), ("vibevoice", "vibevoice")])
+def test_installer_vcs_argv_matches_reviewed_source_when_enabled(monkeypatch, installer_inventory, backend, asset_id):
+    commands = _capture_package_install_commands(monkeypatch)
+    monkeypatch.delenv("TLDW_SETUP_ALLOW_UNPINNED_VCS", raising=False)
+    requirement, = (item for item in install_manager.TTS_DEPENDENCIES[backend] if item.package.startswith("git+"))
+
+    with pytest.raises(install_manager.PipInstallBlockedError, match="Unpinned VCS"):
+        install_manager._ensure_requirement(requirement)
+    assert commands == []
+
+    monkeypatch.setenv("TLDW_SETUP_ALLOW_UNPINNED_VCS", "1")
+    install_manager._ensure_requirement(requirement)
+    asset = installer_inventory.capabilities["setup.python-packages"].assets[asset_id]
+    assert commands == [[sys.executable, "-m", "pip", "install", "--upgrade", "--no-input", asset.identity.resource]]
+
+
+def test_omnivoice_sidecar_argv_matches_reviewed_inventory(monkeypatch, tmp_path, installer_inventory):
+    from Helper_Scripts.TTS_Installers import install_tts_omnivoice_sidecar as installer
+
+    checkout = tmp_path / "sources" / "checkout"
+    interpreter = tmp_path / "venv/bin/python"
+    commands = []
+
+    def record(command, *, cwd=None):
+        commands.append((command, cwd))
+
+    monkeypatch.setattr(installer, "_run_checked_command", record)
+    monkeypatch.setattr(installer.shutil, "which", lambda name: "/fixture/git" if name == "git" else None)
+    installer.clone_repository(installer.DEFAULT_REPO_URL, checkout)
+    assert checkout.parent.is_dir()
+    checkout.mkdir()  # Represents the checkout created by the mocked git command.
+    installer.install_sidecar_runtime(interpreter_path=interpreter, repo_root=tmp_path, source_checkout=checkout)
+
+    assets = installer_inventory.capabilities["setup.omnivoice"].assets
+    pip = [str(interpreter), "-m", "pip", "install"]
+    assert commands == [
+        (["/fixture/git", "clone", assets["omnivoice.repo"].identity.resource, str(checkout)], None),
+        ([*pip, "--upgrade", assets["pip"].identity.resource], None),
+        ([*pip, *(assets[key].identity.resource for key in ("fastapi", "uvicorn", "httpx", "pydantic", "loguru"))], None),
+        ([*pip, "-e", str(checkout)], tmp_path),
+    ]

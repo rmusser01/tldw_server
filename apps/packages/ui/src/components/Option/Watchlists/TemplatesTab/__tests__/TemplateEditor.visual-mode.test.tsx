@@ -1,5 +1,6 @@
 import React from "react"
-import { render, screen } from "@testing-library/react"
+import { screen } from "@testing-library/react"
+import { render } from "@/components/Option/Watchlists/shared/__tests__/render-with-watchlists-query"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { TemplateEditor } from "../TemplateEditor"
@@ -169,7 +170,17 @@ vi.mock("antd", () => {
     Select,
     Space: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
     Spin: () => <span>loading</span>,
+    Switch: ({ checked, onChange, ...rest }: any) => (
+      <input
+        type="checkbox"
+        role="switch"
+        checked={Boolean(checked)}
+        onChange={(event) => onChange?.(event.currentTarget.checked)}
+        {...rest}
+      />
+    ),
     Tabs,
+    Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
     message: {
       success: vi.fn(),
       error: vi.fn(),

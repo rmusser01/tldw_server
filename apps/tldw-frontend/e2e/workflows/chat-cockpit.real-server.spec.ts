@@ -20,7 +20,6 @@ import {
   type Page,
   type Request,
   type Response,
-  type Route,
 } from '@playwright/test';
 import { captureAllApiCalls, type CapturedApiCall } from '../utils/api-assertions';
 import { waitForStreamComplete } from '../utils/journey-helpers';
@@ -833,10 +832,28 @@ const ensureComposerOptionsVisible = async (page: Page) => {
   await expect(page.getByTestId('composer-options-panel')).toBeVisible();
 };
 
+// CC-08 (#3101): the Tools tray is web search's one on/off control; the
+// Context rail lists it as a source while it is on.
+const openTrayWebSearchToggle = async (page: Page) => {
+  const tools = page.getByTestId('composer-options-toggle');
+  if ((await tools.getAttribute('aria-expanded')) !== 'true') await tools.click();
+  const toggle = page.getByTestId('web-search-toggle');
+  await expect(toggle).toBeVisible();
+  return toggle;
+};
+
+const closeToolsTray = async (page: Page) => {
+  const tools = page.getByTestId('composer-options-toggle');
+  if ((await tools.getAttribute('aria-expanded')) === 'true') await tools.click();
+};
+
 const closeSearchContextIfOpen = async (page: Page) => {
-  const closeSearch = page.getByRole('button', { name: 'Close Search & Context' });
-  if (await closeSearch.isVisible().catch(() => false)) {
-    await closeSearch.click();
+  const searchToggle = page.getByTestId('knowledge-search-toggle');
+  if (
+    (await searchToggle.isVisible().catch(() => false)) &&
+    (await searchToggle.getAttribute('aria-expanded')) === 'true'
+  ) {
+    await searchToggle.click();
   }
 };
 
@@ -887,10 +904,37 @@ const getDesktopCompositionPreview = async (page: Page): Promise<Locator> => {
 const getDesktopRuntimeInspector = (page: Page): Locator =>
   page.getByTestId('playground-cockpit-right-rail').getByTestId('playground-runtime-inspector');
 
-const assertRuntimeAssistantCleared = async (runtimeInspector: Locator) => {
-  await expect(runtimeInspector.getByText('No runtime assistant selected').first()).toBeVisible();
-  await expect(runtimeInspector.getByText('No assistant selected')).toHaveCount(0);
-  await expect(runtimeInspector.getByRole('button', { name: 'Clear assistant' })).toHaveCount(0);
+const dismissAssistantPicker = async (page: Page, opener: Locator) => {
+  const sheet = page.getByRole('dialog', { name: 'Character & scene', exact: true });
+  await expect(sheet.getByRole('textbox', { name: 'Search characters and personas' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('assistant-select-panel')).toBeHidden();
+  await expect(sheet.getByTestId('character-select')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
+  await expect(opener).toBeFocused();
+};
+
+const setChatTheme = async (page: Page, theme: string) => {
+  const isDark = () => page.evaluate(() => document.documentElement.classList.contains('dark'));
+  if (await isDark() === (theme === 'dark')) return;
+  const direct = page.getByTestId('chat-header-theme-toggle');
+  if (await direct.isVisible()) {
+    await direct.click();
+  } else {
+    await page.getByTestId('chat-header-more-actions').click();
+    await page.getByRole('menuitem', { name: new RegExp('Switch to ' + theme + ' theme', 'i') }).click();
+  }
+  await expect.poll(isDark).toBe(theme === 'dark');
+};
+
+const getAssistantRegion = (page: Page): Locator =>
+  getDesktopContextRail(page).getByRole('region', { name: 'Assistant', exact: true });
+
+const assertAssistantCleared = async (assistant: Locator) => {
+  await expect(assistant.getByText('No assistant selected', { exact: true })).toBeVisible();
+  await expect(assistant.getByRole('button', { name: 'Clear assistant' })).toHaveCount(0);
+  await expect(getDesktopRuntimeInspector(assistant.page()).getByText('No assistant selected')).toHaveCount(0);
 };
 
 const assertCoreComposerControls = async (
@@ -905,14 +949,14 @@ const assertCoreComposerControls = async (
   await expect(page.getByTestId('model-selector').first()).toBeVisible();
   await expect(page.getByTestId('attachment-button')).toBeVisible();
   const tools = page.getByTestId('composer-options-panel');
-  const context = tools.getByRole('region', { name: 'Context setup', exact: true });
-  const prompts = tools.getByRole('region', { name: 'Prompts & people', exact: true });
-  const response = tools.getByRole('region', { name: 'Response & tools', exact: true });
-  for (const group of [context, prompts, response]) await expect(group).toBeVisible();
-  await expect(prompts.getByTestId('character-select')).toBeVisible();
-  await expect(prompts.getByTestId('chat-prompt-select')).toBeVisible();
-  await expect(context.getByTestId('mcp-tools-toggle')).toBeVisible();
-  await expect(response.getByTestId('tools-button')).toBeVisible();
+  // Stage 4: two groups by how long a value lasts; the character picker lives in Character & scene.
+  const thisChat = tools.getByRole('group', { name: 'This chat', exact: true });
+  const nextMessage = tools.getByRole('group', { name: 'Next message only', exact: true });
+  for (const group of [thisChat, nextMessage]) await expect(group).toBeVisible();
+  await expect(thisChat.getByTestId('composer-role-play-setup')).toBeVisible();
+  await expect(thisChat.getByTestId('composer-instructions-button')).toBeVisible();
+  await expect(thisChat.getByTestId('mcp-tools-toggle')).toBeVisible();
+  await expect(page.getByTestId('composer-bottom-bar').getByTestId('tools-button')).toBeVisible();
 };
 
 const fillEditableComposer = async (page: Page, value: string) => {
@@ -1377,7 +1421,7 @@ const cleanupDisposablePersona = async (
   ).catch(() => ({ status: 0 }));
 };
 
-const selectAssistantFromRuntimeRail = async (
+const selectAssistantFromContextRail = async (
   page: Page,
   options: {
     tab: 'Characters' | 'Personas';
@@ -1386,8 +1430,7 @@ const selectAssistantFromRuntimeRail = async (
   }
 ) => {
   await expect(page.getByRole('button', { name: /send message/i })).toBeEnabled();
-  const runtimeInspector = getDesktopRuntimeInspector(page);
-  await runtimeInspector.getByRole('button', { name: 'Select character or persona' }).click();
+  await getAssistantRegion(page).getByRole('button', { name: 'Select character or persona' }).click();
   const panel = page.getByTestId('assistant-select-panel');
   await expect(panel).toBeVisible();
   await expect(panel.getByRole('textbox', { name: 'Search characters and personas', exact: true })).toBeFocused();
@@ -1801,7 +1844,7 @@ test.describe('/chat cockpit real-server parity', () => {
     await assertVisibleTooltipForControl(
       page,
       collapseRuntimeSidechannel,
-      'Hide chat settings'
+      'Hide runtime'
     );
     await collapseRuntimeSidechannel.click();
     await expect(page.getByTestId('playground-cockpit-right-rail')).toHaveCount(0);
@@ -1812,7 +1855,7 @@ test.describe('/chat cockpit real-server parity', () => {
     await assertVisibleTooltipForControl(
       page,
       restoreRuntimeSidechannel,
-      'Show chat settings'
+      'Show runtime'
     );
     await restoreRuntimeSidechannel.click();
     await expect(page.getByTestId('playground-cockpit-right-rail')).toBeVisible();
@@ -1848,7 +1891,11 @@ test.describe('/chat cockpit real-server parity', () => {
       timeout: 60_000,
     });
     await assertNoBlockingServerDialog(page);
-    await expect(page.getByRole('log', { name: /chat messages/i })).toBeVisible();
+    // The log is the message rows only (AX-11): on a fresh chat it is present
+    // but empty and has no height, so check it exists, and that the chat
+    // column around it shows.
+    await expect(page.getByRole('log', { name: /chat messages/i })).toBeAttached();
+    await expect(page.getByTestId('playground-chat-shell')).toBeVisible();
     await assertCoreComposerControls(page, { composerOnly: true });
     await assertNoHorizontalOverflow(page);
     await page.screenshot({
@@ -1898,27 +1945,6 @@ test.describe('/chat cockpit real-server parity', () => {
     await expect(page.getByTestId('playground-cockpit-right-rail')).toBeVisible();
     await expect(modeSummary).toHaveText('Context and runtime visible.');
 
-    await page
-      .getByTestId('playground-cockpit-left-rail')
-      .getByRole('button', { name: 'Hide context' })
-      .click();
-    await expect(page.getByTestId('playground-cockpit-left-rail')).toHaveCount(0);
-    await expect(page.getByTestId('playground-cockpit-right-rail')).toBeVisible();
-    await expect(modeSummary).toHaveText('Context hidden. Runtime visible.');
-    await page
-      .getByTestId('playground-cockpit-right-rail')
-      .getByRole('button', { name: 'Hide runtime' })
-      .click();
-    await expect(page.getByTestId('playground-cockpit-left-rail')).toHaveCount(0);
-    await expect(page.getByTestId('playground-cockpit-right-rail')).toHaveCount(0);
-    await expect(modeSummary).toHaveText('Cockpit rails hidden. Chat and composer remain active.');
-    await page.getByTestId('playground-cockpit-left-rail-restore').click();
-    await expect(page.getByTestId('playground-cockpit-left-rail')).toBeVisible();
-    await expect(page.getByTestId('playground-cockpit-right-rail')).toHaveCount(0);
-    await expect(modeSummary).toHaveText('Runtime hidden. Context visible.');
-    await page.getByTestId('playground-cockpit-right-rail-restore').click();
-    await expect(page.getByTestId('playground-cockpit-right-rail')).toBeVisible();
-    await expect(modeSummary).toHaveText('Context and runtime visible.');
     const contextRail = getDesktopContextRail(page);
     const runtimeInspector = getDesktopRuntimeInspector(page);
     await assertRuntimeProviderSummary(runtimeInspector);
@@ -1930,39 +1956,40 @@ test.describe('/chat cockpit real-server parity', () => {
       contextRail.getByRole('button', { name: 'Select character or persona' })
     ).toBeVisible();
     await assertRuntimeMcpRailState(runtimeInspector);
-    const webSearchControl = contextRail.getByRole('button', { name: 'Web search', exact: true });
-    const initialWebSearchState = await webSearchControl.getAttribute('aria-pressed');
+    const webSearchControl = await openTrayWebSearchToggle(page);
+    const initialWebSearchState = await webSearchControl.getAttribute('aria-checked');
     expect(['true', 'false']).toContain(initialWebSearchState);
 
     await webSearchControl.click();
     const toggledWebSearchState = initialWebSearchState === 'true' ? 'false' : 'true';
-    await expect(webSearchControl).toHaveAttribute('aria-pressed', toggledWebSearchState);
+    await expect(webSearchControl).toHaveAttribute('aria-checked', toggledWebSearchState);
     if (toggledWebSearchState !== 'true') {
       await webSearchControl.click();
-      await expect(webSearchControl).toHaveAttribute('aria-pressed', 'true');
+      await expect(webSearchControl).toHaveAttribute('aria-checked', 'true');
     }
+    await closeToolsTray(page);
     const sourceInventory = contextRail.getByRole('list', { name: 'Context sources' });
     await expect(sourceInventory).toBeVisible();
     await expect(
       sourceInventory.getByRole('listitem').filter({ hasText: 'Web search' })
-    ).toContainText('Selected for the next message.');
+    ).toContainText('On for this chat.');
 
     await closeSearchContextIfOpen(page);
-    await contextRail.getByRole('button', { name: 'Open Search & Context' }).click();
-    await expect(page.getByRole('heading', { name: /Knowledge Search/i })).toBeVisible();
+    await contextRail.getByRole('button', { name: 'Add sources from Search & Context' }).click();
+    await expect(page.getByRole('heading', { name: 'Search & Context', exact: true })).toBeVisible();
 
+    // Model tools lives in the Tools tray, which closeToolsTray shut above.
+    await ensureComposerOptionsVisible(page);
     const mcpToggle = page.getByTestId('mcp-tools-toggle');
-    await expect(mcpToggle).toHaveAccessibleName(
-      /MCP tools|MCP tools unavailable|MCP tools are offline|MCP tools: None|Not checked yet/i
-    );
+    await expect(mcpToggle).toHaveAccessibleName(/^Model tools: (Off|Auto|Always)$/);
     if (await mcpToggle.isEnabled()) {
       await mcpToggle.click();
-      await expect(page.getByText(/Tool choice/i)).toBeVisible();
+      await expect(page.getByRole('group', { name: 'Model tools', exact: true })).toBeVisible();
       await page.keyboard.press('Escape');
     }
 
     await ensureComposerOptionsVisible(page);
-    await expect(page.getByRole('region', { name: 'Response & tools', exact: true })).toBeVisible();
+    await expect(page.getByRole('group', { name: 'Next message only', exact: true })).toBeVisible();
 
     const modelSelector = page.getByTestId('model-selector').first();
     await modelSelector.focus();
@@ -1974,21 +2001,17 @@ test.describe('/chat cockpit real-server parity', () => {
     await expect(page.getByRole('textbox', { name: 'Search models' })).toBeHidden();
     await expect(modelSelector).toBeFocused();
 
-    const promptTrigger = contextRail.getByRole('button', { name: /Select prompt|Select a prompt/i });
+    const promptTrigger = contextRail.getByRole('button', { name: 'Edit instructions', exact: true });
     await promptTrigger.click();
-    const promptSearch = page.getByPlaceholder('Search prompts...', { exact: true });
-    await expect(promptSearch).toBeFocused();
+    const instructionsSheet = page.getByRole('dialog', { name: 'Instructions' });
+    await expect(instructionsSheet).toBeVisible();
     await page.keyboard.press('Escape');
-    await expect(promptSearch).toBeHidden();
+    await expect(instructionsSheet).toBeHidden();
     await expect(promptTrigger).toBeFocused();
 
     const assistantTrigger = contextRail.getByRole('button', { name: 'Select character or persona' });
     await assistantTrigger.click();
-    const assistantSearch = page.getByRole('textbox', { name: 'Search characters and personas', exact: true });
-    await expect(assistantSearch).toBeFocused();
-    await page.keyboard.press('Escape');
-    await expect(page.getByTestId('assistant-select-panel')).toBeHidden();
-    await expect(assistantTrigger).toBeFocused();
+    await dismissAssistantPicker(page, assistantTrigger);
 
     const toolsTrigger = page.getByTestId('tools-button');
     const toolsBeforePointerFocus = await toolsTrigger.boundingBox();
@@ -2010,7 +2033,7 @@ test.describe('/chat cockpit real-server parity', () => {
 
     await runtimeInspector.getByRole('button', { name: 'Open model settings' }).click();
     const modelSettingsDialog = page.getByRole('dialog', {
-      name: 'Current Chat Model Settings',
+      name: 'Advanced model settings',
     });
     await expect(modelSettingsDialog).toBeVisible();
     await expect(modelSettingsDialog.getByText(/API \/ model/i).first()).toBeVisible();
@@ -2058,19 +2081,16 @@ test.describe('/chat cockpit real-server parity', () => {
     await ensureDesktopCockpitRailsVisible(page);
     await assertNoHorizontalOverflow(page);
 
-    const sendContextRail = getDesktopContextRail(page);
-    const sendWebSearchControl = sendContextRail.getByRole('button', {
-      name: 'Web search',
-      exact: true,
-    });
-    if ((await sendWebSearchControl.getAttribute('aria-pressed')) !== 'true') {
+    const sendWebSearchControl = await openTrayWebSearchToggle(page);
+    if ((await sendWebSearchControl.getAttribute('aria-checked')) !== 'true') {
       await sendWebSearchControl.click();
     }
-    await expect(sendWebSearchControl).toHaveAttribute('aria-pressed', 'true');
-    if ((await sendWebSearchControl.getAttribute('aria-pressed')) === 'true') {
+    await expect(sendWebSearchControl).toHaveAttribute('aria-checked', 'true');
+    if ((await sendWebSearchControl.getAttribute('aria-checked')) === 'true') {
       await sendWebSearchControl.click();
-      await expect(sendWebSearchControl).toHaveAttribute('aria-pressed', 'false');
+      await expect(sendWebSearchControl).toHaveAttribute('aria-checked', 'false');
     }
+    await closeToolsTray(page);
 
     const smokePrompt = `cockpit smoke ${Date.now()}`;
     await page.getByTestId('chat-input').fill(smokePrompt);
@@ -2086,6 +2106,28 @@ test.describe('/chat cockpit real-server parity', () => {
       path: testInfo.outputPath('chat-cockpit-desktop-conversation.png'),
       fullPage: true,
     });
+
+    await page
+      .getByTestId('playground-cockpit-left-rail')
+      .getByRole('button', { name: 'Hide context' })
+      .click();
+    await expect(page.getByTestId('playground-cockpit-left-rail')).toHaveCount(0);
+    await expect(page.getByTestId('playground-cockpit-right-rail')).toBeVisible();
+    await expect(modeSummary).toHaveText('Context hidden. Runtime visible.');
+    await page
+      .getByTestId('playground-cockpit-right-rail')
+      .getByRole('button', { name: 'Hide runtime' })
+      .click();
+    await expect(page.getByTestId('playground-cockpit-left-rail')).toHaveCount(0);
+    await expect(page.getByTestId('playground-cockpit-right-rail')).toHaveCount(0);
+    await expect(modeSummary).toHaveText('Cockpit rails hidden. Chat and composer remain active.');
+    await page.getByTestId('playground-workbench-inspect-trigger').click();
+    const inspector = page.getByTestId('playground-conversation-inspector');
+    await expect(inspector.getByTestId('playground-context-rail')).toBeVisible();
+    await inspector.getByTestId('inspector-view-tab-usage').click();
+    await expect(inspector.getByTestId('playground-runtime-inspector')).toBeVisible();
+    await page.getByTestId('playground-workbench-close').click();
+    await expect(inspector).toBeHidden();
 
     const failingApiHits = apiTracker.hits.filter((hit) => hit.status >= 400);
     expect(failingApiHits).toEqual([]);
@@ -2166,16 +2208,23 @@ test.describe('/chat cockpit real-server parity', () => {
       const contextRail = getDesktopContextRail(page);
       const runtimeInspector = getDesktopRuntimeInspector(page);
 
-      await contextRail.getByRole('button', { name: /Select prompt|Select a prompt/i }).click();
-      const promptSearch = page.getByPlaceholder('Search prompts...');
-      await expect(promptSearch).toBeVisible();
-      await promptSearch.fill(promptName);
-      await page.getByText(promptName, { exact: true }).click();
+      await contextRail.getByRole('button', { name: 'Edit instructions', exact: true }).click();
+      const instructionsSheet = page.getByRole('dialog', { name: 'Instructions' });
+      await expect(instructionsSheet).toBeVisible();
+      await instructionsSheet.getByRole('tab', { name: /My library/ }).click();
+      await instructionsSheet.getByRole('textbox', { name: 'Search instructions' }).fill(promptName);
+      await instructionsSheet
+        .getByRole('listitem')
+        .filter({ hasText: promptName })
+        .getByRole('button', { name: 'Use', exact: true })
+        .click();
+      await instructionsSheet.getByRole('button', { name: 'Save', exact: true }).click();
+      await expect(instructionsSheet).toBeHidden();
 
       const promptTrigger = contextRail.locator('[data-cockpit-prompt-select-trigger]');
       await expect(promptTrigger).toBeVisible();
       await expect(
-        contextRail.getByRole('region', { name: 'Prompt management' }).getByText(promptName)
+        contextRail.getByRole('region', { name: 'Instructions', exact: true }).getByText(promptName)
       ).toBeVisible();
       const compositionPreview = await getDesktopCompositionPreview(page);
       await expect(compositionPreview).toBeVisible();
@@ -2184,14 +2233,16 @@ test.describe('/chat cockpit real-server parity', () => {
       await expect(compositionPreview).toContainText(
         /MCP tools|MCP unavailable|MCP tools managed from composer/
       );
-      const sourceList = contextRail.getByRole('list', { name: 'Context sources' });
-      const promptSource = sourceList.getByRole('listitem').filter({ hasText: promptName });
-      await expect(promptSource).toContainText('Prompt');
-      await expect(promptSource).toContainText(promptName);
+      // Prompt and assistant summaries have dedicated controls and are excluded
+      // from the document source list. Check the saved selection in both views.
+      const promptSource = contextRail.getByRole('region', { name: 'Instructions', exact: true })
+        .getByText(promptName, { exact: true });
+      await expect(promptSource).toHaveCount(1);
+      await expect(contextRail.getByRole('list', { name: 'Context sources' }).getByText(promptName)).toHaveCount(0);
 
-      await contextRail.getByRole('button', { name: 'Clear prompt', exact: true }).click();
+      await contextRail.getByRole('button', { name: 'Clear instructions', exact: true }).click();
       await expect(promptTrigger).toBeFocused({ timeout: 5_000 });
-      await expect(contextRail.getByRole('region', { name: 'Prompt management' })).toContainText(
+      await expect(contextRail.getByRole('region', { name: 'Instructions', exact: true })).toContainText(
         'Ready to add prompt'
       );
       await expect(promptSource).toHaveCount(0);
@@ -2215,7 +2266,7 @@ test.describe('/chat cockpit real-server parity', () => {
         .poll(async () => (await modelSettingsOpenDetail).settingsScope || '')
         .toMatch(/^[^:]+:.+/);
       const modelSettingsDialog = page.getByRole('dialog', {
-        name: 'Current Chat Model Settings',
+        name: 'Advanced model settings',
       });
       await expect(modelSettingsDialog).toBeVisible();
       const temperatureInput = await getTemperatureInput(modelSettingsDialog);
@@ -2431,43 +2482,42 @@ test.describe('/chat cockpit real-server parity', () => {
     await expect(runtimePanelTarget).toBeHidden();
     await expectMobileDraftPreserved();
     const contextPanel = contextPanelTarget;
-    await expect(contextPanel.getByRole('button', { name: 'Open Search & Context' })).toBeVisible();
-    const mobileWebSearchControl = contextPanel.getByRole('button', {
-      name: 'Web search',
-      exact: true,
-    });
-    const initialMobileWebSearchState = await mobileWebSearchControl.getAttribute('aria-pressed');
+    await expect(
+      contextPanel.getByRole('button', { name: 'Add sources from Search & Context' })
+    ).toBeVisible();
+    const mobileWebSearchControl = await openTrayWebSearchToggle(page);
+    const initialMobileWebSearchState = await mobileWebSearchControl.getAttribute('aria-checked');
     await mobileWebSearchControl.click();
     await expect(mobileWebSearchControl).toHaveAttribute(
-      'aria-pressed',
+      'aria-checked',
       initialMobileWebSearchState === 'true' ? 'false' : 'true'
     );
     await mobileWebSearchControl.click();
     await expect(mobileWebSearchControl).toHaveAttribute(
-      'aria-pressed',
+      'aria-checked',
       initialMobileWebSearchState || 'false'
     );
-    if ((await mobileWebSearchControl.getAttribute('aria-pressed')) === 'true') {
+    if ((await mobileWebSearchControl.getAttribute('aria-checked')) === 'true') {
       await mobileWebSearchControl.click();
-      await expect(mobileWebSearchControl).toHaveAttribute('aria-pressed', 'false');
+      await expect(mobileWebSearchControl).toHaveAttribute('aria-checked', 'false');
     }
+    await closeToolsTray(page);
     await expectMobileDraftPreserved();
-    await contextPanel.getByRole('button', { name: 'Open Search & Context' }).click();
-    await expect(page.getByRole('heading', { name: /Knowledge Search/i })).toBeVisible();
+    await contextPanel.getByRole('button', { name: 'Add sources from Search & Context' }).click();
+    await expect(page.getByRole('heading', { name: 'Search & Context', exact: true })).toBeVisible();
     await closeSearchContextIfOpen(page);
     await expectMobileDraftPreserved();
-    await contextPanel.getByRole('button', { name: /Select prompt|Select a prompt/i }).click();
-    const promptSearch = page.getByPlaceholder('Search prompts...').first();
-    await expect(promptSearch).toBeVisible();
+    await contextPanel.getByRole('button', { name: 'Edit instructions', exact: true }).click();
+    const instructionsSheet = page.getByRole('dialog', { name: 'Instructions' });
+    await expect(instructionsSheet).toBeVisible();
     await page.keyboard.press('Escape');
-    await expect(promptSearch).toBeHidden();
+    await expect(instructionsSheet).toBeHidden();
     await expect(page.getByTestId('chat-input')).toBeVisible();
     await expectMobileDraftReachable();
     const assistantTrigger = contextPanel.getByRole('button', { name: 'Select character or persona' });
     await assistantTrigger.click();
     await expect(page.getByRole('tab', { name: 'Characters' })).toBeVisible();
-    await page.keyboard.press('Escape');
-    await expect(assistantTrigger).toBeFocused();
+    await dismissAssistantPicker(page, assistantTrigger);
     await expectMobileDraftPreserved();
     // Retire earlier composer layout timers before focusing its sibling rail.
     await page.waitForTimeout(1000);
@@ -2508,7 +2558,7 @@ test.describe('/chat cockpit real-server parity', () => {
     });
     await mobileModelSettingsTrigger.click();
     const modelSettingsDialog = page.getByRole('dialog', {
-      name: 'Current Chat Model Settings',
+      name: 'Advanced model settings',
     });
     await expect(modelSettingsDialog).toBeVisible();
     await expect(modelSettingsDialog.getByText(/API \/ model/i).first()).toBeVisible();
@@ -2532,6 +2582,9 @@ test.describe('/chat cockpit real-server parity', () => {
       fullPage: true,
     });
 
+    await mobileRails.getByRole('button', { name: 'Close Runtime panel' }).click();
+    await expectMobilePanelsClosed();
+    await expectMobileDraftPreserved();
     await switchChatLayoutMode(page, 'focus');
     await expect(page.getByTestId('playground-cockpit-mobile-rails')).toHaveCount(0);
     await assertCoreComposerControls(page, { mobile: true, composerOnly: true });
@@ -2543,6 +2596,8 @@ test.describe('/chat cockpit real-server parity', () => {
     });
     await expectMobileComposerFooter();
     await switchChatLayoutMode(page, 'cockpit');
+    await expectMobilePanelsClosed();
+    await runtimeButton.click();
     mobileRails = await waitForMobileCockpitPanel(page, 'runtime');
     await expectMobileDraftPreserved();
     await expect(mobileRails.getByRole('region', { name: 'Runtime', exact: true })).toBeVisible();
@@ -2558,27 +2613,33 @@ test.describe('/chat cockpit real-server parity', () => {
     const toolDelivery = new Promise<void>((resolve) => {
       releaseTools = resolve;
     });
-    const deliveries: Promise<void>[] = [];
-    let nativeToolResponses = 0;
-    let nativeToolStatus: number | null = null;
-    const executePattern = '**/api/v1/mcp/tools/execute';
-    const deferToolDelivery = (route: Route) => {
-      const delivery = (async () => {
-        const request = route.request();
-        if (request.method() !== 'POST' || request.postDataJSON()?.tool_name !== 'mcp.tools.list') {
-          await route.fallback();
-          return;
+    // Observe the server independently. Only pause the page's consumption of
+    // the completed list request, leaving routing, status and body untouched.
+    const nativeToolResponses: number[] = [];
+    page.on('response', (response) => {
+      const request = response.request();
+      if (new URL(response.url()).pathname.endsWith('/api/v1/mcp/tools/execute') &&
+          request.method() === 'POST' && request.postDataJSON()?.tool_name === 'mcp.tools.list') {
+        nativeToolResponses.push(response.status());
+      }
+    });
+    await page.exposeFunction('waitForToolDelivery', () => toolDelivery);
+    await page.addInitScript(() => {
+      const fetchNative = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (!new URL(url, location.href).pathname.endsWith('/api/v1/mcp/tools/execute')) {
+          return fetchNative(input, init);
         }
-        const response = await route.fetch();
-        nativeToolStatus = response.status();
-        nativeToolResponses += 1;
-        await toolDelivery;
-        await route.fulfill({ response });
-      })();
-      deliveries.push(delivery);
-      return delivery;
-    };
-    await page.route(executePattern, deferToolDelivery);
+        const isList = typeof init?.body === 'string' &&
+          JSON.parse(init.body).tool_name === 'mcp.tools.list';
+        const response = await fetchNative(input, init);
+        if (isList) {
+          await (window as typeof window & { waitForToolDelivery: () => Promise<void> }).waitForToolDelivery();
+        }
+        return response;
+      };
+    });
     try {
       assertHealthResponse(await apiGet(request, '/api/v1/health'));
       const selectedModel = await getConfiguredChatModelSelection(request);
@@ -2608,8 +2669,7 @@ test.describe('/chat cockpit real-server parity', () => {
       await expect(dialog).toBeVisible();
       await expect(dialog.getByText('Loading tools...', { exact: true }).first()).toBeVisible();
       await expect(dialog).not.toHaveClass(/ant-zoom-(?:appear|enter)/);
-      await expect.poll(() => nativeToolResponses).toBe(1);
-      expect(nativeToolStatus).toBe(200);
+      await expect.poll(() => nativeToolResponses).toEqual([200]);
       await close.scrollIntoViewIfNeeded();
       const before = await close.boundingBox();
       expect(before).not.toBeNull();
@@ -2648,17 +2708,7 @@ test.describe('/chat cockpit real-server parity', () => {
       await expect(page.getByTestId('chat-input')).toHaveValue(draft);
     } finally {
       releaseTools();
-      const cleanup = await Promise.allSettled([
-        page.mouse.up(),
-        page.unroute(executePattern, deferToolDelivery),
-        ...deliveries,
-      ]);
-      expect
-        .soft(
-          cleanup.map((result) => result.status),
-          'native MCP response delivery cleanup'
-        )
-        .not.toContain('rejected');
+      await page.mouse.up();
     }
   });
 
@@ -2711,16 +2761,16 @@ test.describe('/chat cockpit real-server parity', () => {
     await expect(page.getByTestId('playground-collapsed-composition-summary')).toHaveCount(0);
     await expect(page.getByTestId('composer-bottom-bar')).toBeVisible();
 
-    const mobileWebSearchControl = page.getByRole('button', {
+    const mobileWebSearchControl = page.getByRole('switch', {
       name: 'Web search',
       exact: true,
     });
     if (
       (await mobileWebSearchControl.isVisible().catch(() => false)) &&
-      (await mobileWebSearchControl.getAttribute('aria-pressed')) === 'true'
+      (await mobileWebSearchControl.getAttribute('aria-checked')) === 'true'
     ) {
       await mobileWebSearchControl.click();
-      await expect(mobileWebSearchControl).toHaveAttribute('aria-pressed', 'false');
+      await expect(mobileWebSearchControl).toHaveAttribute('aria-checked', 'false');
     }
 
     const browserCatalog = extractModels(await (await catalogResponse).json());
@@ -2740,7 +2790,7 @@ test.describe('/chat cockpit real-server parity', () => {
     });
   });
 
-  test('selects and clears a real disposable character through the runtime rail', async ({
+  test('selects and clears a real disposable character through the Context rail', async ({
     page,
     request,
   }, testInfo) => {
@@ -2781,8 +2831,8 @@ test.describe('/chat cockpit real-server parity', () => {
         timeout: 60_000,
       });
       await assertNoBlockingServerDialog(page);
-      const runtimeInspector = getDesktopRuntimeInspector(page);
-      await runtimeInspector.getByRole('button', { name: 'Select character or persona' }).click();
+      const assistantRegion = getAssistantRegion(page);
+      await assistantRegion.getByRole('button', { name: 'Select character or persona' }).click();
       const listed = await apiGet<any>(request, '/api/v1/characters');
       if (extractCharacters(listed.body).length === 0) {
         await expect(page.getByText('No characters available.')).toBeVisible();
@@ -2817,33 +2867,31 @@ test.describe('/chat cockpit real-server parity', () => {
       await assertNoBlockingServerDialog(page);
       await assertCoreComposerControls(page);
 
-      const runtimeInspector = getDesktopRuntimeInspector(page);
-      const composerAssistant = page.getByTestId('character-select');
-      await assertRuntimeAssistantCleared(runtimeInspector);
-      await expect(composerAssistant).toHaveAccessibleName(/Select character or persona/i);
+      const assistantRegion = getAssistantRegion(page);
+      const composerAssistant = page.locator('[data-tools-row="character"]');
+      await assertAssistantCleared(assistantRegion);
+      await expect(composerAssistant).toContainText('None');
 
-      await runtimeInspector.getByRole('button', { name: 'Select character or persona' }).click();
+      await assistantRegion.getByRole('button', { name: 'Select character or persona' }).click();
       await expect(page.getByRole('tab', { name: 'Characters' })).toHaveAttribute(
         'aria-selected',
         'true'
       );
       await page.getByRole('button', { name: characterName, exact: true }).click();
 
-      await expect(runtimeInspector.getByText(characterName)).toBeVisible();
-      await expect(composerAssistant).toHaveAccessibleName(characterName);
+      await expect(assistantRegion.getByText(characterName)).toBeVisible();
+      await expect(composerAssistant).toContainText(characterName);
       await expect(page.getByText(`Character: ${characterName}`)).toBeVisible();
-      await expect(runtimeInspector.getByRole('button', { name: 'Clear assistant' })).toBeVisible();
+      await expect(assistantRegion.getByRole('button', { name: 'Clear assistant' })).toBeVisible();
       await expect(
-        runtimeInspector.getByRole('button', { name: 'Open Scene Director' })
+        assistantRegion.getByRole('button', { name: 'Open Scene Director' })
       ).toBeVisible();
       const contextRail = getDesktopContextRail(page);
       const compositionPreview = await getDesktopCompositionPreview(page);
       await expect(compositionPreview).toContainText(characterName);
       await expect(compositionPreview).toContainText(/Scope: [^()]+ \([^()]+\)/);
-      const assistantContextSource = contextRail
-        .getByRole('list', { name: 'Context sources' })
-        .getByRole('listitem')
-        .filter({ hasText: characterName });
+      const assistantContextSource = assistantRegion.filter({ hasText: characterName });
+      await expect(contextRail.getByRole('list', { name: 'Context sources' }).getByText(characterName)).toHaveCount(0);
       await expect(assistantContextSource).toContainText('Character');
       await expect(assistantContextSource).toContainText(characterName);
 
@@ -2853,9 +2901,9 @@ test.describe('/chat cockpit real-server parity', () => {
       });
 
       await assistantContextSource.getByRole('button', { name: 'Clear assistant' }).click();
-      await assertRuntimeAssistantCleared(runtimeInspector);
+      await assertAssistantCleared(assistantRegion);
       await expect(assistantContextSource).toHaveCount(0);
-      await expect(composerAssistant).toHaveAttribute('aria-label', /Select character or persona/i);
+      await expect(composerAssistant).toContainText('None');
 
       const plainPrompt = `Plain return after character clear ${Date.now()}`;
       const plainTurn = await sendChatTurnAndCapture(page, plainPrompt);
@@ -2890,7 +2938,7 @@ test.describe('/chat cockpit real-server parity', () => {
     }
   });
 
-  test('selects and clears a real persona through the runtime rail', async ({
+  test('selects and clears a real persona through the Context rail', async ({
     page,
     request,
   }, testInfo) => {
@@ -2934,8 +2982,8 @@ test.describe('/chat cockpit real-server parity', () => {
       await expect(page.getByTestId('playground-cockpit-shell')).toBeVisible({
         timeout: 60_000,
       });
-      const runtimeInspector = getDesktopRuntimeInspector(page);
-      await runtimeInspector.getByRole('button', { name: 'Select character or persona' }).click();
+      const assistantRegion = getAssistantRegion(page);
+      await assistantRegion.getByRole('button', { name: 'Select character or persona' }).click();
       await page.getByRole('tab', { name: 'Personas' }).click();
       await expect(
         page.getByText(/No personas available\.|Could not load personas\./)
@@ -2957,36 +3005,34 @@ test.describe('/chat cockpit real-server parity', () => {
       await assertNoBlockingServerDialog(page);
       await assertCoreComposerControls(page);
 
-      const runtimeInspector = getDesktopRuntimeInspector(page);
-      const composerAssistant = page.getByTestId('character-select');
-      await assertRuntimeAssistantCleared(runtimeInspector);
+      const assistantRegion = getAssistantRegion(page);
+      const composerAssistant = page.locator('[data-tools-row="character"]');
+      await assertAssistantCleared(assistantRegion);
 
-      await selectAssistantFromRuntimeRail(page, {
+      await selectAssistantFromContextRail(page, {
         tab: 'Personas',
         assistantName: String(selectedPersona.name),
         applyAsOverlay: true,
       });
 
-      const assistantTrigger = runtimeInspector.locator('[data-cockpit-assistant-select-trigger]');
+      const assistantTrigger = assistantRegion.locator('[data-cockpit-assistant-select-trigger]');
       await expect(assistantTrigger).toBeFocused({ timeout: 5_000 });
-      await expect(runtimeInspector.getByText(String(selectedPersona.name))).toBeVisible();
-      await expect(runtimeInspector.getByText('Persona selected').first()).toBeVisible();
-      await expect(composerAssistant).toHaveAccessibleName(String(selectedPersona.name));
+      await expect(assistantRegion.getByText(String(selectedPersona.name))).toBeVisible();
+      await expect(assistantRegion.getByText('Persona selected').first()).toBeVisible();
+      await expect(composerAssistant).toContainText(String(selectedPersona.name));
       await expect(
-        runtimeInspector.getByRole('button', { name: 'Open Scene Director' })
+        assistantRegion.getByRole('button', { name: 'Open Scene Director' })
       ).toHaveCount(0);
       await expect(
-        runtimeInspector.getByText('Scene Director is available for character-backed chats.')
+        assistantRegion.getByText('Scene Director is available for character-backed chats.')
       ).toBeVisible();
 
       const contextRail = getDesktopContextRail(page);
       const compositionPreview = await getDesktopCompositionPreview(page);
       await expect(compositionPreview).toContainText(String(selectedPersona.name));
       await expect(compositionPreview).toContainText(/Scope: [^()]+ \([^()]+\)/);
-      const personaContextSource = contextRail
-        .getByRole('list', { name: 'Context sources' })
-        .getByRole('listitem')
-        .filter({ hasText: String(selectedPersona.name) });
+      const personaContextSource = assistantRegion.filter({ hasText: String(selectedPersona.name) });
+      await expect(contextRail.getByRole('list', { name: 'Context sources' }).getByText(String(selectedPersona.name))).toHaveCount(0);
       await expect(personaContextSource).toContainText('Persona');
       await expect(personaContextSource).toContainText(String(selectedPersona.name));
 
@@ -2995,11 +3041,11 @@ test.describe('/chat cockpit real-server parity', () => {
         fullPage: true,
       });
 
-      await runtimeInspector.getByRole('button', { name: 'Clear assistant' }).click();
+      await assistantRegion.getByRole('button', { name: 'Clear assistant' }).click();
       await expect(assistantTrigger).toBeFocused({ timeout: 5_000 });
-      await assertRuntimeAssistantCleared(runtimeInspector);
+      await assertAssistantCleared(assistantRegion);
       await expect(personaContextSource).toHaveCount(0);
-      await expect(composerAssistant).toHaveAttribute('aria-label', /Select character or persona/i);
+      await expect(composerAssistant).toContainText('None');
     } finally {
       if (cleanupPersonaId) {
         const expectedVersionQuery =
@@ -3014,7 +3060,7 @@ test.describe('/chat cockpit real-server parity', () => {
     }
   });
 
-  test('starts a tracked character chat from the runtime rail and restores tracked mode after reload', async ({
+  test('starts a tracked character chat from the Context rail and restores tracked mode after reload', async ({
     page,
     request,
   }) => {
@@ -3036,7 +3082,7 @@ test.describe('/chat cockpit real-server parity', () => {
 
       await openDesktopChatCockpit(page, chatModelSelection);
 
-      await selectAssistantFromRuntimeRail(page, {
+      await selectAssistantFromContextRail(page, {
         tab: 'Characters',
         assistantName: character.name,
       });
@@ -3110,12 +3156,12 @@ test.describe('/chat cockpit real-server parity', () => {
       expect(reopened.status).toBe(200);
       expect(reopened.body.messages).toEqual(canonical.body.messages);
 
-      const runtimeInspector = getDesktopRuntimeInspector(page);
-      await expect(runtimeInspector).toContainText('Character selected', {
+      const assistantRegion = getAssistantRegion(page);
+      await expect(assistantRegion).toContainText('Character selected', {
         timeout: 60_000,
       });
-      await expect(runtimeInspector).toContainText(character.name);
-      await expect(runtimeInspector.getByRole('button', { name: 'Clear assistant' })).toBeVisible();
+      await expect(assistantRegion).toContainText(character.name);
+      await expect(assistantRegion.getByRole('button', { name: 'Clear assistant' })).toBeVisible();
       await expect(page.getByTestId('character-control-rail')).toHaveCount(0);
     } finally {
       await cleanupDisposableCharacter(request, character);
@@ -3145,8 +3191,8 @@ test.describe('/chat cockpit real-server parity', () => {
       };
       page.on('request', recordWrite);
       try {
-        const runtime = getDesktopRuntimeInspector(page);
-        await runtime.getByRole('button', { name: 'Select character or persona' }).click();
+        const assistant = getAssistantRegion(page);
+        await assistant.getByRole('button', { name: 'Select character or persona' }).click();
         const panel = page.getByTestId('assistant-select-panel');
         await panel.getByRole('tab', { name: 'Personas' }).click();
         const choice = panel.getByRole('button', { name: persona.name, exact: true });
@@ -3160,7 +3206,7 @@ test.describe('/chat cockpit real-server parity', () => {
         await expect(input).toHaveValue(prompt);
         expect(await readPlaygroundSessionSnapshot(page)).toEqual(originalSession);
         expect(await page.getByRole('log', { name: /chat messages/i }).textContent()).toBe(originalMessages);
-        await assertRuntimeAssistantCleared(runtime);
+        await assertAssistantCleared(assistant);
         expect(writes).toEqual([]);
         await panel.getByRole('button', { name: 'Use a persona prompt overlay' }).click();
         await expect(choice).toBeEnabled();
@@ -3175,7 +3221,7 @@ test.describe('/chat cockpit real-server parity', () => {
       const ordinaryCompletion = turn.calls.find(call => call.method === 'POST' && /\/chat\/completions$/.test(new URL(call.url).pathname));
       expect(ordinaryCompletion).toBeDefined();
       expect(JSON.stringify(ordinaryCompletion?.requestBody)).toContain(`You are ${persona.name}, a concise overlay test persona.`);
-      await expect(getDesktopRuntimeInspector(page)).toContainText(persona.name);
+      await expect(getAssistantRegion(page)).toContainText(persona.name);
       for (const call of turn.calls.filter(call => call.method === 'POST')) {
         expect(call.requestBody).not.toMatchObject({ assistant_kind: 'persona' });
         expect(new URL(call.url).pathname).not.toMatch(/\/complete-v2$/);
@@ -3268,15 +3314,12 @@ test.describe('/chat cockpit real-server parity', () => {
       normalizeConfiguredChatModelId(chatModelSelection.provider, entry.model || entry.model_id || entry.id || entry.name) === chatModelSelection.model)).toBe(true);
     await expect(page.getByTestId('model-selector-option')).toHaveCount(0);
 
-    const contextRail = getDesktopContextRail(page);
-    const webSearchControl = contextRail.getByRole('button', {
-      name: 'Web search',
-      exact: true,
-    });
-    if ((await webSearchControl.getAttribute('aria-pressed')) === 'true') {
+    const webSearchControl = await openTrayWebSearchToggle(page);
+    if ((await webSearchControl.getAttribute('aria-checked')) === 'true') {
       await webSearchControl.click();
-      await expect(webSearchControl).toHaveAttribute('aria-pressed', 'false');
+      await expect(webSearchControl).toHaveAttribute('aria-checked', 'false');
     }
+    await closeToolsTray(page);
 
     const runtimeInspector = getDesktopRuntimeInspector(page);
     const regenerateControl = runtimeInspector.getByRole('button', {
@@ -3581,8 +3624,7 @@ test('qualifies chat draft, keyboard semantics and both themes at narrow widths 
   for (const width of [320, 390, 1280]) for (const theme of ['light', 'dark']) for (const rendererZoom of [1, 2]) {
     await page.evaluate(() => { document.documentElement.style.zoom = '1'; });
     await page.setViewportSize({ width, height: 960 });
-    if (await page.evaluate(() => document.documentElement.classList.contains('dark')) !== (theme === 'dark')) await page.getByTestId('playground-chat-shell').getByTestId('chat-header-theme-toggle').click();
-    await expect.poll(() => page.evaluate(() => document.documentElement.classList.contains('dark'))).toBe(theme === 'dark');
+    await setChatTheme(page, theme);
     await page.evaluate(zoom => { document.documentElement.style.zoom = String(zoom); }, rendererZoom);
     await expect(input).toBeVisible();
     await expect(input).toHaveValue(draft);
@@ -3619,8 +3661,10 @@ for (const format of ['v2', 'png'] as const) test('imports a real '+format+' car
     await cleanupDisposableCharacter(request, seed); seed = null;
     await openDesktopChatCockpit(page, model);
     await page.goto('/characters', { waitUntil: 'domcontentloaded' });
+    const importButton = page.getByRole('button', { name: 'Import character', exact: true });
+    await expect(importButton).toBeEnabled();
     const chooserEvent = page.waitForEvent('filechooser', { timeout: 5_000 }).catch(() => null);
-    await page.getByRole('button', { name: "Import character", exact: true }).click();
+    await importButton.click();
     const chooser = await chooserEvent;
     if (!chooser) await testInfo.attach('public-import-dom', { body: JSON.stringify(await page.getByTestId('character-import-dropzone').evaluate(node => ({ markup: node.outerHTML, buttons: node.querySelectorAll('button').length, inputs: node.querySelectorAll('input[type=file]').length }))), contentType: 'application/json' });
     expect(chooser, 'Public Import must open its native file chooser').not.toBeNull();
@@ -3637,7 +3681,7 @@ for (const format of ['v2', 'png'] as const) test('imports a real '+format+' car
     imported = { id: String(record.id), name, firstMessage: record.first_message, version: record.version ?? 1 };
     await page.goto('/chat', { waitUntil: 'domcontentloaded' });
     await expect(page.getByTestId('playground-cockpit-shell')).toBeVisible();
-    await selectAssistantFromRuntimeRail(page, { tab: 'Characters', assistantName: name });
+    await selectAssistantFromContextRail(page, { tab: 'Characters', assistantName: name });
     await page.getByRole('button', { name: 'Start with this greeting', exact: true }).click();
     await expect(page.getByRole('log', { name: /chat messages/i })).toContainText(imported.firstMessage);
     const chatId = await waitForPersistedServerChatId(page);
@@ -3654,11 +3698,8 @@ for (const format of ['v2', 'png'] as const) test('imports a real '+format+' car
     const customize = page.getByTestId('composer-options-toggle');
     if (await customize.isVisible() && await customize.getAttribute('aria-expanded') === 'false') await customize.click();
     await page.getByTestId('composer-role-play-setup').click();
-    const scene = page.getByRole('dialog', { name: 'Role-play setup', exact: true });
+    const scene = page.getByRole('dialog', { name: 'Character & scene', exact: true });
     await expect(scene).toBeVisible();
-    const sceneDetails = scene.locator('summary').filter({ hasText: 'Scene details' });
-    if (!(await sceneDetails.locator('..').evaluate(node => (node as HTMLDetailsElement).open)))
-      await sceneDetails.click();
     const notes = 'Reviewed imported Scene '+format;
     const notesInput = scene.getByRole('textbox', { name: 'Scene notes', exact: true });
     await expect(notesInput).toBeEditable();
@@ -3691,15 +3732,22 @@ test('qualifies settled persistence badge contrast in both themes', async ({ pag
   expect(user.status).toBe(201);
   expect((await apiPost<any>(request, '/api/v1/chats/'+id+'/messages', { role: 'assistant', content: 'Synthetic saved badge reply', parent_message_id: user.body.id })).status).toBe(201);
   await openDesktopChatCockpit(page, model, { persistedServerChatId: id });
-  const shell = page.getByTestId('playground-chat-shell');
   const badge = page.getByTestId('chat-header-persistence-badge');
   const evidence: unknown[] = [];
   for (const kind of ['server', 'temporary']) {
-    if (kind === 'temporary') await page.getByRole('button', { name: 'Temporary chat (on this device)', exact: true }).click();
+    if (kind === 'temporary') {
+      const name = 'Temporary chat (on this device)';
+      const start = page.getByRole('button', { name, exact: true });
+      if (await start.isVisible()) {
+        await start.click();
+      } else {
+        await page.getByTestId('chat-header-more-actions').click();
+        await page.getByRole('menuitem', { name, exact: true }).click();
+      }
+    }
     await expect(badge).toHaveText(kind === 'server' ? 'Saved on server' : 'Temporary');
     for (const theme of ['light', 'dark']) {
-      if (await page.evaluate(() => document.documentElement.classList.contains('dark')) !== (theme === 'dark')) await shell.getByTestId('chat-header-theme-toggle').click();
-      await expect.poll(() => page.evaluate(() => document.documentElement.classList.contains('dark'))).toBe(theme === 'dark');
+      await setChatTheme(page, theme);
       await expect.poll(() => page.evaluate(() => document.getAnimations().filter(animation => animation.playState === 'running' && animation.effect?.getTiming().iterations !== Infinity).length)).toBe(0);
       const results = await new AxeBuilder({ page }).include('[data-testid="chat-header-persistence-badge"]').withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze();
       expect(results.violations).toEqual([]);

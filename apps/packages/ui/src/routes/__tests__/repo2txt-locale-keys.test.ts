@@ -39,14 +39,14 @@ describe("repo2txt locale keys", () => {
   })
 
   it("keeps repo2txt option keys present across locale directories", () => {
-    const localeRoot = path.resolve(process.cwd(), "src/assets/locale")
+    const localeRoot = path.resolve(import.meta.dirname, "../../assets/locale")
     for (const locale of fs.readdirSync(localeRoot)) {
       const optionPath = path.join(localeRoot, locale, "option.json")
-      expect(fs.existsSync(optionPath)).toBe(true)
+      expect(fs.existsSync(optionPath), `Missing locale file: ${locale}/option.json`).toBe(true)
       const parsed = JSON.parse(fs.readFileSync(optionPath, "utf8")) as unknown
       for (const key of REQUIRED_KEYS) {
         const value = getPathValue(parsed, key)
-        expect(typeof value).toBe("string")
+        expect(typeof value, `Missing or non-string locale key: ${locale}.${key}`).toBe("string")
       }
     }
   })

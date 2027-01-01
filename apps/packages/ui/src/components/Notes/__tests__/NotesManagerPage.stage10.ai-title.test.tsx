@@ -211,6 +211,14 @@ describe("NotesManagerPage stage 10 AI title generation", () => {
     expect(screen.queryByTestId("notes-title-strategy-select")).toBeNull()
   })
 
+  it("checks the administrator role with the principal the authority check verified moments earlier (XP-16)", async () => {
+    renderPage()
+    await waitFor(() => expect(mockBgRequest).toHaveBeenCalledWith(expect.objectContaining({
+      path: "/api/v1/admin/notes/title-settings"
+    })))
+    expect(mockGetCurrentUser).toHaveBeenCalledWith({ reuseRecentVerification: true })
+  })
+
   it("does not dispatch admin settings after identity changes during the user lookup", async () => {
     let resolveAdmin!: (user: unknown) => void
     mockGetCurrentUser.mockImplementationOnce(() => new Promise((resolve) => { resolveAdmin = resolve }))
@@ -328,7 +336,7 @@ describe("NotesManagerPage stage 10 AI title generation", () => {
     expect(screen.getByPlaceholderText("Title")).toHaveValue("Manual Title")
   })
 
-  it("shows backend errors for suggestion request failures", async () => {
+  it("explains a rate-limited title suggestion and keeps the current title", async () => {
     mockBgRequest.mockImplementation(async (request: { path?: string; method?: string }) => {
       const path = String(request.path || "")
       const method = String(request.method || "GET").toUpperCase()
@@ -336,20 +344,25 @@ describe("NotesManagerPage stage 10 AI title generation", () => {
         return { items: [], pagination: { total_items: 0, total_pages: 1 } }
       }
       if (path === "/api/v1/notes/title/suggest" && method === "POST") {
-        throw new Error("title service unavailable")
+        throw Object.assign(new Error("title_service_limit from https://notes.example.test/internal"), { status: 429 })
       }
       return {}
     })
 
     renderPage()
+    fireEvent.change(screen.getByPlaceholderText("Title"), {
+      target: { value: "Manual Title" }
+    })
     fireEvent.change(screen.getByPlaceholderText("Write your note here... (Markdown supported)"), {
       target: { value: "Generate title please." }
     })
     fireEvent.click(screen.getByTestId("notes-generate-title-button"))
 
     await waitFor(() => {
-      expect(mockMessageError).toHaveBeenCalledWith("title service unavailable")
+      expect(mockMessageError).toHaveBeenCalledWith("Could not suggest a title. Wait a moment and try again.")
     })
+    expect(screen.getByPlaceholderText("Title")).toHaveValue("Manual Title")
+    expect(mockConfirmDanger).not.toHaveBeenCalled()
   })
 
   it("shows strategy selector and uses persisted strategy when server allows switching", async () => {
@@ -378,11 +391,11 @@ describe("NotesManagerPage stage 10 AI title generation", () => {
     })
 
     renderPage()
-    await waitFor(() => {
-      expect(screen.getByTestId("notes-title-strategy-select")).toBeTruthy()
-    })
     fireEvent.change(screen.getByPlaceholderText("Write your note here... (Markdown supported)"), {
       target: { value: "strategy aware title generation content" }
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId("notes-title-strategy-select")).toBeTruthy()
     })
 
     fireEvent.click(screen.getByTestId("notes-generate-title-button"))
@@ -442,6 +455,9 @@ describe("NotesManagerPage stage 10 AI title generation", () => {
     })
 
     renderPage()
+    fireEvent.change(screen.getByPlaceholderText("Write your note here... (Markdown supported)"), {
+      target: { value: "draft content to enable strategy selector" }
+    })
     const strategySelect = await screen.findByTestId("notes-title-strategy-select")
     const selectTrigger = strategySelect.querySelector(".ant-select-content") || strategySelect
     fireEvent.mouseDown(selectTrigger)

@@ -61,7 +61,16 @@ export function useMediaNavigationState(deps: UseMediaNavigationStateDeps) {
     setPendingInitialMediaIdSource(null)
   })
   const detailGeneration = useRef(0)
-  const [pendingInitialMediaId, setPendingInitialMediaId] = useState<string | null>(null)
+  const [pendingInitialMediaId, setPendingInitialMediaIdState] = useState<string | null>(null)
+  // The pending id as last set, ahead of the render that carries it. A render
+  // at a higher priority (React Query's store updates) can re-run the pending
+  // effect with an id a settled request has already cleared (#4271).
+  const pendingInitialMediaIdRef = useRef(pendingInitialMediaId)
+  const setPendingInitialMediaId = useCallback((value: SetStateAction<string | null>) => {
+    const next = typeof value === 'function' ? value(pendingInitialMediaIdRef.current) : value
+    pendingInitialMediaIdRef.current = next
+    setPendingInitialMediaIdState(next)
+  }, [])
   const [pendingInitialMediaIdSource, setPendingInitialMediaIdSource] = useState<
     'url' | 'setting' | null
   >(null)
@@ -80,7 +89,7 @@ export function useMediaNavigationState(deps: UseMediaNavigationStateDeps) {
     promise: Promise<any>
   } | null>(null)
   const restoredInitialSettingRef = useRef(false)
-  const hydratedPermalinkRef = useRef<string | null>(null)
+  const [hydratedPermalinkId, setHydratedPermalinkId] = useState<string | null>(null)
 
   const permalinkMediaId = useMemo(
     () => getMediaPermalinkIdFromSearch(location.search),
@@ -113,9 +122,9 @@ export function useMediaNavigationState(deps: UseMediaNavigationStateDeps) {
     publishSelected(next)
   }, [lifetime, publishSelected])
 
-  // Effects below schedule hydration; do not clear its URL in that same render.
+  // Read hydration and pending selection from the same render, including during layout updates.
   const permalinkNeedsHydration =
-    permalinkMediaId != null && hydratedPermalinkRef.current !== permalinkMediaId
+    permalinkMediaId != null && hydratedPermalinkId !== permalinkMediaId
 
   const selectedIndex = displayResults.findIndex((r) => r.id === selected?.id)
   const hasPrevious = selectedIndex > 0
@@ -229,11 +238,11 @@ export function useMediaNavigationState(deps: UseMediaNavigationStateDeps) {
   // Hydrate pending initial media from URL
   useEffect(() => {
     if (!permalinkMediaId) {
-      hydratedPermalinkRef.current = null
+      setHydratedPermalinkId(null)
       return
     }
-    if (hydratedPermalinkRef.current === permalinkMediaId) return
-    hydratedPermalinkRef.current = permalinkMediaId
+    if (hydratedPermalinkId === permalinkMediaId) return
+    setHydratedPermalinkId(permalinkMediaId)
     if (selected?.kind === 'media' && String(selected.id) === permalinkMediaId) return
     detailGeneration.current += 1
     pendingDetailRequestRef.current = null
@@ -242,7 +251,7 @@ export function useMediaNavigationState(deps: UseMediaNavigationStateDeps) {
     setPendingInitialMediaIdSource('url')
     // Hydrate navigation changes once; clearing a deleted selection must not
     // reselect the same cached URL before permalink synchronization runs.
-  }, [permalinkMediaId, selected?.id, selected?.kind])
+  }, [hydratedPermalinkId, permalinkMediaId, selected?.id, selected?.kind])
 
   // Hydrate pending initial media from settings
   useEffect(() => {
@@ -271,6 +280,8 @@ export function useMediaNavigationState(deps: UseMediaNavigationStateDeps) {
   // Resolve pending initial media id
   useEffect(() => {
     if (!pendingInitialMediaId) return
+    // Already settled or replaced; the render with that change is on its way.
+    if (pendingInitialMediaIdRef.current !== pendingInitialMediaId) return
 
     const signal = lifetime.current.signal
     if (signal.aborted) return
@@ -511,13 +522,19 @@ export function useMediaNavigationState(deps: UseMediaNavigationStateDeps) {
       selectedMediaPermalinkId
     )
     if (nextSearch === location.search) return
+    // Opening a different item is a step the browser's Back button should undo;
+    // adding or clearing the id is a canonical URL update and replaces in place.
+    const switchesItem =
+      permalinkMediaId != null &&
+      selectedMediaPermalinkId != null &&
+      permalinkMediaId !== selectedMediaPermalinkId
     navigate(
       {
         pathname: location.pathname,
         search: nextSearch,
         hash: location.hash
       },
-      { replace: true }
+      { replace: !switchesItem }
     )
   }, [
     location.hash,

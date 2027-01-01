@@ -83,7 +83,7 @@ async def test_refresh_lookup_postgres_query_includes_refresh_expiry_gate():
     assert conn.candidates == ["hash-refresh-expired", "hash-refresh-valid"]
     assert conn.queries
     assert all("refresh_expires_at IS NOT NULL" in query for query in conn.queries)
-    assert all("refresh_expires_at > CURRENT_TIMESTAMP" in query for query in conn.queries)
+    assert all("refresh_expires_at > (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')" in query for query in conn.queries)
 
 
 @pytest.mark.asyncio

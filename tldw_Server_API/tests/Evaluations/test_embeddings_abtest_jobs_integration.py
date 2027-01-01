@@ -57,7 +57,8 @@ async def test_abtest_run_enqueues_and_worker_handles(tmp_path, monkeypatch):
         )
         assert run_resp.status_code == 200, run_resp.text
 
-    async def _fake_run_abtest_full(db, config, test_id, user_id, media_db):
+    async def _fake_run_abtest_full(db, config, test_id, user_id, media_db, *, execution_id=None):
+        assert execution_id.startswith("job:")
         db.set_abtest_status(test_id, "completed", stats_json={"progress": {"phase": 1.0}})
 
     monkeypatch.setattr(worker, "run_abtest_full", _fake_run_abtest_full)

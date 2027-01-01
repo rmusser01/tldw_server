@@ -8,6 +8,7 @@ import type { NoteListItem } from '@/components/Notes/notes-manager-types'
 import type {
   ExportFormat,
   ExportProgressState,
+  NotesPageFetchOptions,
 } from '../notes-manager-types'
 import {
   extractKeywords,
@@ -24,6 +25,7 @@ import {
 } from '../export-utils'
 import { translateMessage } from '@/i18n/translateMessage'
 import { formatFileSize } from '@/utils/format'
+import { formatServerRequestErrorToast } from '@/utils/server-error-message'
 import type { ConfirmDangerOptions } from '@/components/Common/confirm-danger'
 import type { NoteStudioState, NotesStudioPaperSize } from '../notes-studio-types'
 
@@ -95,7 +97,8 @@ export interface UseNotesExportDeps {
     toks: string[],
     page: number,
     pageSize: number,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    options?: NotesPageFetchOptions
   ) => Promise<{ items: any[]; total: number }>
   /** From editor hook */
   originalMetadata?: Record<string, unknown> | null
@@ -178,7 +181,8 @@ export function useNotesExport(deps: UseNotesExportDeps) {
     const fetchPage = async (offset: number): Promise<ExportPage> => {
       if (isFiltered) {
         const page = offset / EXPORT_PAGE_SIZE + 1
-        const result = await fetchFilteredNotesRaw(q, toks, page, EXPORT_PAGE_SIZE, signal)
+        // An export reads notes, not match excerpts.
+        const result = await fetchFilteredNotesRaw(q, toks, page, EXPORT_PAGE_SIZE, signal, { includeSnippets: false })
         return { items: result.items, total: readReportedTotal(result) }
       }
       const { bgRequest } = await import('@/services/background-proxy')
@@ -218,11 +222,11 @@ export function useNotesExport(deps: UseNotesExportDeps) {
         let page: ExportPage
         try {
           page = await fetchPage(offset)
-        } catch {
-          if (!signal.aborted) {
-            failedBatches += 1
-            updateProgress()
-          }
+        } catch (error) {
+          if (signal.aborted) break
+          if (arr.length === 0) throw error
+          failedBatches += 1
+          updateProgress()
           break
         }
         if (signal.aborted) break
@@ -293,6 +297,13 @@ export function useNotesExport(deps: UseNotesExportDeps) {
     [message]
   )
 
+  const reportExportError = React.useCallback((error: unknown) => {
+    const summary = t('option:notesSearch.exportRequestFailed', {
+      defaultValue: 'Could not export notes.'
+    })
+    message.error(formatServerRequestErrorToast(error, summary, t))
+  }, [message, t])
+
   const exportAll = React.useCallback(async () => {
     try {
       const allowed = await maybeConfirmExportPreflight('md')
@@ -321,12 +332,12 @@ export function useNotesExport(deps: UseNotesExportDeps) {
           { count: arr.length, size: sizeDisplay }
         )
       )
-    } catch (e: any) {
-      message.error(e?.message || 'Export failed')
+    } catch (error) {
+      reportExportError(error)
     } finally {
       setExportProgress(null)
     }
-  }, [gatherAllMatching, maybeConfirmExportPreflight, maybeWarnExportLimits, message, t])
+  }, [gatherAllMatching, maybeConfirmExportPreflight, maybeWarnExportLimits, message, reportExportError, t])
 
   const exportAllCSV = React.useCallback(async () => {
     try {
@@ -369,12 +380,12 @@ export function useNotesExport(deps: UseNotesExportDeps) {
           { count: arr.length, size: sizeDisplay }
         )
       )
-    } catch (e: any) {
-      message.error(e?.message || 'Export failed')
+    } catch (error) {
+      reportExportError(error)
     } finally {
       setExportProgress(null)
     }
-  }, [gatherAllMatching, maybeConfirmExportPreflight, maybeWarnExportLimits, message, t])
+  }, [gatherAllMatching, maybeConfirmExportPreflight, maybeWarnExportLimits, message, reportExportError, t])
 
   const exportAllJSON = React.useCallback(async () => {
     try {
@@ -401,12 +412,12 @@ export function useNotesExport(deps: UseNotesExportDeps) {
           { count: arr.length, size: sizeDisplay }
         )
       )
-    } catch (e: any) {
-      message.error(e?.message || 'Export failed')
+    } catch (error) {
+      reportExportError(error)
     } finally {
       setExportProgress(null)
     }
-  }, [gatherAllMatching, maybeConfirmExportPreflight, maybeWarnExportLimits, message, t])
+  }, [gatherAllMatching, maybeConfirmExportPreflight, maybeWarnExportLimits, message, reportExportError, t])
 
   const exportSelectedBulk = React.useCallback(() => {
     if (selectedBulkNotes.length === 0) {

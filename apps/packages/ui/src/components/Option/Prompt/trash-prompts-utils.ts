@@ -1,6 +1,11 @@
 export type TrashPromptLike = {
   name?: string | null
   title?: string | null
+  content?: string | null
+  system_prompt?: string | null
+  user_prompt?: string | null
+  author?: string | null
+  keywords?: string[] | null
   deletedAt?: number | null
 }
 
@@ -17,7 +22,15 @@ export const filterTrashPromptsByName = <T extends TrashPromptLike>(
   }
 
   return prompts.filter((prompt) => {
-    const haystack = [prompt?.name, prompt?.title]
+    const haystack = [
+      prompt?.name,
+      prompt?.title,
+      prompt?.content,
+      prompt?.system_prompt,
+      prompt?.user_prompt,
+      prompt?.author,
+      ...(Array.isArray(prompt?.keywords) ? prompt.keywords : [])
+    ]
     return haystack.some((field) =>
       typeof field === "string" ? field.toLowerCase().includes(normalized) : false
     )

@@ -842,13 +842,25 @@ def test_archive_env_values_fallback_on_invalid(monkeypatch):
 @pytest.mark.asyncio
 async def test_archive_creation_uses_asyncio_to_thread_for_fs_io(reading_env, monkeypatch):
     service = ReadingService(TEST_USER_ID + 12)
-    calls: list[str] = []
+    output_dir = reading_service_module.DatabasePaths.get_user_outputs_dir(service.user_id)
+    loop_thread = threading.get_ident()
+    directory_threads = []
+    write_threads = []
+    mkdir = Path.mkdir
+    write_text = Path.write_text
 
-    async def fake_to_thread(func, *args, **kwargs):
-        calls.append(getattr(func, "__name__", repr(func)))
-        return func(*args, **kwargs)
+    def observe_mkdir(path, *args, **kwargs):
+        if path == output_dir:
+            directory_threads.append(threading.get_ident())
+        return mkdir(path, *args, **kwargs)
 
-    monkeypatch.setattr(reading_service_module.asyncio, "to_thread", fake_to_thread)
+    def observe_write(path, *args, **kwargs):
+        if path.parent == output_dir:
+            write_threads.append(threading.get_ident())
+        return write_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", observe_mkdir)
+    monkeypatch.setattr(Path, "write_text", observe_write)
 
     result = await service.save_url(
         url="https://example.org/archive-threaded",
@@ -858,8 +870,8 @@ async def test_archive_creation_uses_asyncio_to_thread_for_fs_io(reading_env, mo
     )
 
     assert result.archive_output_id is not None
-    assert any("mkdir" in call for call in calls)
-    assert any("write_text" in call for call in calls)
+    assert directory_threads and loop_thread not in directory_threads
+    assert write_threads and loop_thread not in write_threads
 
 
 @pytest.mark.asyncio

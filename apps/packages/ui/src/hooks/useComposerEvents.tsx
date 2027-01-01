@@ -61,7 +61,10 @@ export const useComposerEvents = (
   // tldw:open-model-settings
   React.useEffect(() => {
     if (typeof window === "undefined") return
-    const handler = () => setOpenModelSettings(true)
+    const handler = (event: Event) => {
+      event.preventDefault()
+      setOpenModelSettings(true)
+    }
     window.addEventListener("tldw:open-model-settings", handler)
     return () => {
       window.removeEventListener("tldw:open-model-settings", handler)

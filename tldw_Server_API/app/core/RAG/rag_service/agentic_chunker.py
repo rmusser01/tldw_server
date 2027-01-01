@@ -22,9 +22,12 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import json
 import re
+import sqlite3
 import time
 from collections.abc import Iterator
+from dataclasses import asdict
 from typing import Any, Literal
 
 from loguru import logger
@@ -38,6 +41,7 @@ from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import (
     SummaryProviderError,
 )
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
+from tldw_Server_API.app.core.RAG.exceptions import RAGDatabaseError
 
 from . import agentic_execution as _agentic_execution
 from .advanced_cache import AGENTIC_CACHE
@@ -47,7 +51,12 @@ from .request_resolution import ResolvedRAGRequest
 from .retrieval_executor import execute_retrieval_phase
 from .retrieval_plan import RetrievalPlan, build_retrieval_plan
 from .types import DataSource, Document
-from .unified_pipeline import UnifiedSearchResult
+from .unified_pipeline import UnifiedSearchResult, _build_source_status, _sources_to_data_sources
+
+_RETRIEVAL_FAILURES = (
+    ByokResolutionError, ChatAPIError, RAGDatabaseError, sqlite3.Error, AttributeError, OSError,
+    RuntimeError, TypeError, ValueError, TimeoutError,
+)
 
 # Expose AnswerGenerator at module level for tests/patching parity with unified pipeline
 AnswerGenerator: Any
@@ -197,6 +206,41 @@ def _resolve_agentic_request_contract(
     return resolved_request, retrieval_plan
 
 
+def _agentic_chunk_metrics(
+    query: str, chunk_text: str, prov: list[dict[str, Any]] | None,
+) -> dict[str, float | int]:
+    """Measure query coverage and overlapping source spans for the synthetic chunk."""
+    terms = _keyword_terms(query)
+    term_hits = sum(1 for t in terms if t in (chunk_text or "").lower())
+    coverage = (term_hits / max(1, len(terms)))
+    uniq_docs = len({str(p.get("document_id")) for p in (prov or []) if isinstance(p, dict)})
+    per_doc: dict[str, list[tuple[int, int]]] = {}
+    for p in (prov or []):
+        try:
+            per_doc.setdefault(str(p.get("document_id")), []).append((int(p.get("start", 0)), int(p.get("end", 0))))
+        except (AttributeError, TypeError, ValueError):
+            continue
+    raw = 0
+    merged = 0
+    for _doc_id, ranges in per_doc.items():
+        ranges = sorted(ranges, key=lambda x: x[0])
+        raw += sum(end_pos - start_pos for start_pos, end_pos in ranges)
+        merged_ranges: list[tuple[int, int]] = []
+        for start_pos, end_pos in ranges:
+            if not merged_ranges or start_pos > merged_ranges[-1][1]:
+                merged_ranges.append((start_pos, end_pos))
+            else:
+                ps, pe = merged_ranges[-1]
+                merged_ranges[-1] = (ps, max(pe, end_pos))
+        merged += sum(end_pos - start_pos for start_pos, end_pos in merged_ranges)
+    redundancy = 1.0 - (merged / max(1, raw))
+    return {
+        "term_coverage": float(coverage),
+        "unique_docs": int(uniq_docs),
+        "redundancy": float(redundancy),
+    }
+
+
 def _document_ids_from_provenance(
     provenance: list[dict[str, Any]] | None,
 ) -> list[str]:
@@ -216,6 +260,77 @@ def _document_ids_from_provenance(
 
 def _normalize_fts_level(level: str | None) -> Literal["media", "chunk"]:
     return "chunk" if str(level).lower() == "chunk" else "media"
+
+
+def _apply_agentic_citation_gate(
+    result: UnifiedSearchResult,
+    synthetic: Document,
+    candidate_answer: str,
+    claims_payload: Any,
+    require_hard_citations: bool,
+    low_confidence_behavior: str,
+    answer_declined: bool,
+) -> None:
+    """Map quote/hard citations on the pre-disclaimer candidate and enforce strict gating."""
+    try:
+        from .guardrails import build_hard_citations, build_quote_citations
+
+        result.metadata["quote_citations"] = build_quote_citations(candidate_answer, [synthetic])
+        hc = build_hard_citations(candidate_answer, [synthetic], claims_payload=claims_payload)
+        if isinstance(hc, dict):
+            result.metadata["hard_citations"] = hc
+            cov = float(hc.get("coverage") or 0.0)
+            if require_hard_citations and not answer_declined and (cov < 1.0 or hc.get("truncated")):
+                result.metadata.setdefault("generation_gate", {})
+                result.metadata["generation_gate"].update({
+                    "reason": "missing_hard_citations",
+                    "coverage": cov,
+                    "at": time.time(),
+                })
+                if low_confidence_behavior == "ask":
+                    if result.generated_answer is None:
+                        result.errors.append("hard_citations_failed")
+                        return
+                    result.generated_answer += "\n\n[Note] Some statements lack supporting citations. Please clarify or provide sources."
+                elif low_confidence_behavior == "decline":
+                    result.generated_answer = "Insufficient evidence: missing citations for some statements."
+    except (ImportError, AttributeError, RuntimeError, TypeError, ValueError):
+        result.errors.append("hard_citations_failed")
+
+
+def _build_ephemeral_cache_key(
+    *,
+    user_id: str | None,
+    index_namespace: str | None,
+    query: str,
+    cfg: AgenticConfig,
+    docs: list[Document],
+) -> str | None:
+    # Timed work enters its deadline before source hashing. Provider and planner
+    # calls resolve request-owned model/credential state inside the tool loop.
+    if cfg.enable_tools and (
+        cfg.time_budget_sec is not None
+        or cfg.agentic_use_provider_embeddings_within
+        or cfg.use_llm_planner
+    ):
+        return None
+
+    def _hashable_doc(d: Document) -> tuple:
+        md = d.metadata or {}
+        created = str(md.get("created_at") or md.get("ingestion_date") or "")
+        length = str(len(d.content or ""))
+        return (d.id, created, length, hash(d.content or ""), str(md.get("title", "")))
+
+    key_raw = json.dumps(
+        [
+            user_id,
+            index_namespace,
+            query,
+            asdict(cfg),
+            [_hashable_doc(d) for d in docs[: cfg.top_k_docs]],
+        ]
+    )
+    return hashlib.sha256(key_raw.encode("utf-8")).hexdigest()
 
 
 # Compatibility re-exports for callers and tests that still import the old names
@@ -335,6 +450,8 @@ async def agentic_rag_pipeline(
         fts_level=_normalize_fts_level(fts_level),
     )
 
+    retrieval_failed = False
+    source_failures: set[DataSource] = set()
     try:
         retrieved_evidence = await execute_retrieval_phase(
             resolved_request=resolved_request,
@@ -342,24 +459,29 @@ async def agentic_rag_pipeline(
             retriever=retriever,
             retrieval_config=config,
             allowed_media_ids=allowed_media_ids,
+            allowed_note_ids=(resolved_request.payload or {}).get("include_note_ids"),
+            source_failures=source_failures,
         )
         docs = list(retrieved_evidence.documents)
-    except (ByokResolutionError, ChatAPIError):
-        if credential_runtime is not None:
+    except _RETRIEVAL_FAILURES as exc:
+        if credential_runtime is not None and isinstance(exc, (ByokResolutionError, ChatAPIError)):
             raise
+        if not source_failures:
+            source_failures.update(_sources_to_data_sources(list(effective_retrieval_plan.sources)))
         logger.warning("Agentic coarse retrieval failed")
-        docs = []
-    except (AttributeError, ConnectionError, OSError, RuntimeError, TypeError, ValueError, TimeoutError):
-        logger.warning("Agentic coarse retrieval failed")
+        retrieval_failed = True
         docs = []
 
-    # Fallback: if no documents were retrieved via MultiDatabaseRetriever but we
-    # have a media DB path, run a direct Media DB FTS-only search to seed the
-    # agentic ephemeral chunk. This mirrors the standard pipeline fallback and
-    # ensures quality-gate tests have at least one document when media exists.
-    if (not docs) and media_db_path and effective_search_mode in ("fts", "hybrid"):
+    # A direct FTS retry must stay within the requested sources and owner scope.
+    if (
+        not docs
+        and media_db_path
+        and DataSource.MEDIA_DB.value in effective_retrieval_plan.sources
+        and effective_search_mode in ("fts", "hybrid")
+    ):
         try:
-            from .database_retrievers import MediaDBRetriever as _MDBR, RetrievalConfig as _RCfg
+            from .database_retrievers import MediaDBRetriever as _MDBR
+            from .database_retrievers import RetrievalConfig as _RCfg
             fb_cfg = _RCfg(
                 max_results=effective_top_k,
                 min_score=effective_min_score,
@@ -382,12 +504,24 @@ async def agentic_rag_pipeline(
             )
             if fallback_docs:
                 docs = fallback_docs
-        except (ByokResolutionError, ChatAPIError):
-            if credential_runtime is not None:
+                source_failures.discard(DataSource.MEDIA_DB)
+        except _RETRIEVAL_FAILURES as exc:
+            if credential_runtime is not None and isinstance(exc, (ByokResolutionError, ChatAPIError)):
                 raise
             logger.warning("Agentic Media DB fallback retrieval failed")
-        except (AttributeError, ConnectionError, OSError, RuntimeError, TypeError, ValueError, TimeoutError):
-            logger.warning("Agentic Media DB fallback retrieval failed")
+            retrieval_failed = True
+
+    if not docs:
+        if retrieval_failed or source_failures:
+            raise RAGDatabaseError("Document retrieval failed.", operation_type="search")
+        elapsed = time.time() - t0
+        return UnifiedSearchResult(
+            documents=[],
+            query=effective_query,
+            metadata={"strategy": "agentic", "retrieval_plan": _serialize_retrieval_plan(effective_retrieval_plan)},
+            timings={"total": elapsed},
+            total_time=elapsed,
+        )
 
     # Optional: VLM late chunking to add table/figure hints for PDFs
     if cfg.agentic_enable_vlm_late_chunking and docs:
@@ -490,20 +624,17 @@ async def agentic_rag_pipeline(
             logger.debug("Agentic VLM late chunking skipped")
 
     # 3) Cache key
-    def _hashable_doc(d: Document) -> str:
-        md = d.metadata or {}
-        created = str(md.get("created_at") or md.get("ingestion_date") or "")
-        length = str(len(d.content or ""))
-        return f"{d.id}|{created}|{length}"
-
-    key_raw = "|".join([effective_query.strip().lower()] + sorted(_hashable_doc(d) for d in docs[: cfg.top_k_docs]))
-    cache_key = hashlib.sha256(key_raw.encode("utf-8")).hexdigest()
     agentic_embedding_metadata: dict[str, Any] = {}
-    use_ephemeral_cache = not (
-        credential_runtime is not None
-        and cfg.agentic_use_provider_embeddings_within
-    )
-    cached = _cache_get(cache_key) if use_ephemeral_cache else None
+    cache_key = None
+    if credential_runtime is None or not cfg.agentic_use_provider_embeddings_within:
+        cache_key = _build_ephemeral_cache_key(
+            user_id=resolved_request.user_id,
+            index_namespace=effective_index_namespace,
+            query=effective_query,
+            cfg=cfg,
+            docs=docs,
+        )
+    cached = _cache_get(cache_key) if cache_key is not None else None
     if cached:
         chunk_text = cached.get("chunk_text", "")
         prov = cached.get("provenance", [])
@@ -529,7 +660,7 @@ async def agentic_rag_pipeline(
         else:
             chunk_text, prov = _assemble_ephemeral_chunk(docs, effective_query, cfg)
             tool_trace = []
-        if use_ephemeral_cache:
+        if cache_key is not None and "tool_status" not in agentic_embedding_metadata:
             _cache_set(cache_key, {"chunk_text": chunk_text, "provenance": prov}, cfg.cache_ttl_sec)
 
     # Represent the ephemeral chunk as a Document so the existing
@@ -603,6 +734,9 @@ async def agentic_rag_pipeline(
         security_report=None,
         total_time=0.0,
     )
+    tool_status = agentic_embedding_metadata.pop("tool_status", None)
+    if tool_status:
+        result.metadata["agentic_tool_status"] = tool_status
     planner_metadata = agentic_embedding_metadata.get("planner")
     embedding_metadata = {
         key: value
@@ -614,38 +748,20 @@ async def agentic_rag_pipeline(
     if isinstance(planner_metadata, dict):
         result.metadata["agentic_planner"] = dict(planner_metadata)
 
+    if source_failures:
+        result.errors.append("document_retrieval_failed")
+        result.metadata["source_status"] = _build_source_status(
+            list(effective_retrieval_plan.sources),
+            retriever=retriever,
+            documents=retrieved_docs,
+            filtered_counts={},
+            source_failures=source_failures,
+        )
+
     # Attach lightweight coverage/precision metrics
     try:
-        terms = _keyword_terms(query)
-        term_hits = sum(1 for t in terms if t in (chunk_text or "").lower())
-        coverage = (term_hits / max(1, len(terms)))
-        uniq_docs = len({str(p.get("document_id")) for p in (prov or []) if isinstance(p, dict)})
-        per_doc: dict[str, list[tuple[int, int]]] = {}
-        for p in (prov or []):
-            try:
-                per_doc.setdefault(str(p.get("document_id")), []).append((int(p.get("start", 0)), int(p.get("end", 0))))
-            except (AttributeError, TypeError, ValueError):
-                continue
-        raw = 0
-        merged = 0
-        for _doc_id, ranges in per_doc.items():
-            ranges = sorted(ranges, key=lambda x: x[0])
-            raw += sum(end_pos - start_pos for start_pos, end_pos in ranges)
-            merged_ranges: list[tuple[int, int]] = []
-            for start_pos, end_pos in ranges:
-                if not merged_ranges or start_pos > merged_ranges[-1][1]:
-                    merged_ranges.append((start_pos, end_pos))
-                else:
-                    ps, pe = merged_ranges[-1]
-                    merged_ranges[-1] = (ps, max(pe, end_pos))
-            merged += sum(end_pos - start_pos for start_pos, end_pos in merged_ranges)
-        redundancy = 1.0 - (merged / max(1, raw))
-        result.metadata.setdefault("agentic_metrics", {})
-        result.metadata["agentic_metrics"].update({
-            "term_coverage": float(coverage),
-            "unique_docs": int(uniq_docs),
-            "redundancy": float(redundancy),
-        })
+        metrics = _agentic_chunk_metrics(query, chunk_text, prov)
+        result.metadata.setdefault("agentic_metrics", {}).update(metrics)
     except (AttributeError, KeyError, TypeError, ValueError):
         pass
 
@@ -700,7 +816,7 @@ async def agentic_rag_pipeline(
 
     # Guardrails and verification: hard citations + numeric fidelity + optional claims/NLI
     if result.generated_answer:
-        claims_payload = None
+        candidate_answer, answer_declined, claims_payload = result.generated_answer, False, None
         # Optional claims verification (NLI/LLM) constrained to assembled spans
         if enable_claims:
             try:
@@ -725,6 +841,7 @@ async def agentic_rag_pipeline(
                 def _analyze(api_name: str, input_data: Any, custom_prompt_arg: str | None = None,
                              api_key: str | None = None, system_message: str | None = None,
                              temp: float | None = None, **kwargs):
+                    kwargs["llm_surface"] = "rag.auxiliary"
                     if claims_handle is None:
                         return sgl.analyze(
                             api_name,
@@ -835,25 +952,6 @@ async def agentic_rag_pipeline(
                 else:
                     logger.debug("Agentic claims verification skipped")
 
-        # Hard citations using assembled spans
-        try:
-            from .guardrails import build_hard_citations
-            hc = build_hard_citations(result.generated_answer, [synthetic], claims_payload=claims_payload)
-            if isinstance(hc, dict):
-                result.metadata["hard_citations"] = hc
-                cov = float(hc.get("coverage") or 0.0)
-                if require_hard_citations and cov < 1.0:
-                    result.metadata.setdefault("generation_gate", {})
-                    result.metadata["generation_gate"].update({
-                        "reason": "missing_hard_citations",
-                        "coverage": cov,
-                        "at": time.time(),
-                    })
-                    # Abstain if strict
-                    result.generated_answer = "Insufficient evidence: missing citations for some statements."
-        except (ImportError, AttributeError, RuntimeError, TypeError, ValueError) as _ec:
-            result.errors.append(f"Hard citations failed: {str(_ec)}")
-
     # Numeric fidelity check and optional mitigation
         try:
             from .guardrails import check_numeric_fidelity
@@ -872,6 +970,7 @@ async def agentic_rag_pipeline(
                             result.generated_answer = (result.generated_answer or "") + note
                         elif numeric_fidelity_behavior == "decline":
                             result.generated_answer = "Insufficient evidence to verify numeric claims in the current context."
+                            answer_declined = True
                         elif numeric_fidelity_behavior == "retry":
                             try:
                                 if media_db_path:
@@ -920,8 +1019,8 @@ async def agentic_rag_pipeline(
                                         result.documents = list(by_id.values())
                             except (AttributeError, ConnectionError, OSError, RuntimeError, TypeError, ValueError, TimeoutError):
                                 pass
-        except (ImportError, AttributeError, RuntimeError, TypeError, ValueError) as _enf:
-            result.errors.append(f"Numeric fidelity check failed: {str(_enf)}")
+        except (ImportError, AttributeError, RuntimeError, TypeError, ValueError):
+            result.errors.append("numeric_fidelity_check_failed")
 
         # NLI low-confidence gate (lightweight, optional)
         try:
@@ -997,6 +1096,7 @@ async def agentic_rag_pipeline(
                     "invalid_provider_credentials",
                     "missing_provider_credentials",
                     "provider_configuration_invalid",
+                    "provider_request_invalid",
                     "credential_store_unavailable",
                     "credential_scope_revoked",
                     "provider_unavailable",
@@ -1029,7 +1129,8 @@ async def agentic_rag_pipeline(
                         result.generated_answer = (result.generated_answer or "") + note
                     elif low_confidence_behavior == "decline":
                         result.generated_answer = "Insufficient evidence found to answer confidently."
-        except (ImportError, AttributeError, ConnectionError, RuntimeError, TypeError, ValueError, TimeoutError) as _enlv:
+                        answer_declined = True
+        except (ImportError, AttributeError, ConnectionError, RuntimeError, TypeError, ValueError, TimeoutError):
             if credential_runtime is not None:
                 result.metadata["post_verification"] = {
                     "failure_code": "provider_unavailable",
@@ -1037,7 +1138,12 @@ async def agentic_rag_pipeline(
                 }
                 logger.warning("Agentic NLI verification provider unavailable")
             else:
-                result.errors.append(f"NLI verification failed: {str(_enlv)}")
+                result.errors.append("nli_verification_failed")
+
+        _apply_agentic_citation_gate(
+            result, synthetic, candidate_answer, claims_payload,
+            require_hard_citations, low_confidence_behavior, answer_declined,
+        )
 
     # Include tool trace on debug
     if (debug_mode or cfg.debug_trace) and (not cached_hit) and cfg.enable_tools:

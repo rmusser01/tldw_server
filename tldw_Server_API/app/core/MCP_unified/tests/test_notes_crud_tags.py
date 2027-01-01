@@ -28,11 +28,25 @@ class FakeNotesDB:
         }
         return nid
 
-    def get_note_by_id(self, note_id: str):
+    @property
+    def note_store(self) -> "FakeNotesDB":
+        return self
+
+    def get_note_by_id(self, note_id: str, include_deleted: bool = False):
         row = self._notes.get(note_id)
-        if not row or row.get("deleted"):
+        if not row or (row.get("deleted") and not include_deleted):
             return None
         return dict(row)
+
+    def purge_deleted_note(self, note_id: str, expected_version: int) -> bool:
+        row = self._notes.get(note_id)
+        if not row:
+            return False
+        if not row.get("deleted") or int(row.get("version")) != expected_version:
+            raise ValueError("only a note in Trash at the expected version can be purged")
+        self._notes.pop(note_id, None)
+        self._note_keywords.pop(note_id, None)
+        return True
 
     def update_note(self, note_id: str, update_data: Dict[str, Any], expected_version: int):
         row = self._notes.get(note_id)
@@ -166,12 +180,15 @@ async def test_notes_delete_permanent_requires_admin():
             context=user_ctx,
         )
 
+    # A permanent delete purges a note already in Trash (NL-06, #3101).
+    await mod.execute_tool("notes.delete", {"note_id": note_id}, context=user_ctx)
     deleted = await mod.execute_tool(
         "notes.delete",
         {"note_id": note_id, "permanent": True},
         context=admin_ctx,
     )
     assert deleted["action"] == "permanently_deleted"  # nosec B101
+    assert fake_db.note_store.get_note_by_id(note_id, include_deleted=True) is None  # nosec B101
 
 
 @pytest.mark.asyncio

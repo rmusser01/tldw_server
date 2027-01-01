@@ -1,6 +1,8 @@
 import type { TFunction } from "i18next"
+import { isAccountLockedError } from "@/services/tldw/session-identity"
 
 export type AuthErrorKind =
+  | "accountLocked"
   | "invalidCredentials"
   | "forbidden"
   | "serverUnreachable"
@@ -37,6 +39,10 @@ const classifyAuthError = (error: unknown): ClassifiedError => {
   const raw = (error as any)?.message || ""
   const status = extractStatusFromError(error)
 
+  if (isAccountLockedError(error)) {
+    return { kind: "accountLocked", status, raw }
+  }
+
   const networkLike =
     typeof raw === "string" &&
     /network|timeout|failed to fetch|ECONNREFUSED|ENETUNREACH|ERR_CONNECTION/i.test(
@@ -54,6 +60,16 @@ const classifyAuthError = (error: unknown): ClassifiedError => {
   }
 
   return { kind: "generic", status, raw }
+}
+
+export const isServerUnreachableError = (error: unknown): boolean =>
+  classifyAuthError(error).kind === "serverUnreachable"
+
+/** The server's string `detail`, or "". Pages match this, never the message. */
+export const serverDetail = (error: unknown): string => {
+  const detail = (error as { details?: { detail?: unknown } } | null)?.details
+    ?.detail
+  return typeof detail === "string" ? detail : ""
 }
 
 export const isRecoverableAuthConfigError = (error: unknown): boolean => {
@@ -89,6 +105,15 @@ export const mapMultiUserLoginErrorMessage = (
     surface === "onboarding"
       ? "settings:onboarding.errors"
       : "settings:tldw.login"
+
+  if (kind === "accountLocked") {
+    return t(
+      `${baseKey}.accountLocked`,
+      surface === "onboarding"
+        ? 'This account is locked. Open the link in the "Your account was locked" email, or send yourself a new magic link.'
+        : 'This account is locked. Open the link in the "Your account was locked" email, or choose Magic link and send a new one.'
+    )
+  }
 
   if (kind === "invalidCredentials") {
     return t(

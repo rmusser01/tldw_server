@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.endpoints import sharing as sharing_endpoints
 from tldw_Server_API.app.api.v1.endpoints.sharing import router
+from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.AuthNZ.migrations import (
     migration_001_create_users_table,
     migration_077_create_sharing_tables,
@@ -424,6 +425,19 @@ def test_public_prototype_exchange_revoked_link_returns_404(client, revoked_prot
         frontend_state="link_unavailable",
         retryable=False,
     )
+
+
+def test_public_prototype_exchange_of_a_blocked_owner_returns_404(client, prototype_share_token, monkeypatch):
+    url = f"/api/v1/sharing/public/{prototype_share_token}/prototype-session"
+    body = {"display_name": "Acme PM", "password": "demo-pass"}
+    monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: frozenset({1}))
+    resp = client.post(url, json=body)
+    assert resp.status_code == 404
+    assert "session_token" not in resp.json()
+    _assert_prototype_error(resp, category="invalid_or_unavailable_link", frontend_state="link_unavailable", retryable=False)
+
+    monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: frozenset())  # unblocked: the same link works
+    assert client.post(url, json=body).json()["session_token"]
 
 
 def test_public_prototype_exchange_bad_password_returns_403(client, prototype_share_token):

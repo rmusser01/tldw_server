@@ -1,0 +1,995 @@
+{
+  "format": "notes-purge-conformance-v1",
+  "capability": "notes.purge.v1",
+  "examples": {
+    "preview": {
+      "method": "POST",
+      "path": "/api/v1/sync/notes/purges/preview",
+      "body": {
+        "scope": {
+          "authority_id": "home-1",
+          "owner_id": "owner-a",
+          "dataset_id": "dataset-1",
+          "dataset_generation": "gen-1"
+        },
+        "origin_device_id": "device-a",
+        "items": [
+          {
+            "note_id": "fde4564f-2536-4052-b591-83a514b3207a",
+            "incarnation_id": "incarnation-1",
+            "expected_head": {
+              "server_cursor": 12,
+              "object_revision": 3,
+              "object_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            "include_active_copies": true
+          }
+        ]
+      },
+      "http": 200,
+      "response": {
+        "plan_id": "plan-1",
+        "consent_id": "consent-1",
+        "expires_at": "2030-01-01T12:15:00Z",
+        "scope": {
+          "authority_id": "home-1",
+          "owner_id": "owner-a",
+          "dataset_id": "dataset-1",
+          "dataset_generation": "gen-1"
+        },
+        "origin_device_id": "device-a",
+        "items": [
+          {
+            "note_id": "fde4564f-2536-4052-b591-83a514b3207a",
+            "incarnation_id": "incarnation-1",
+            "expected_head": {
+              "server_cursor": 12,
+              "object_revision": 3,
+              "object_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            "include_active_copies": true
+          }
+        ],
+        "membership_revision": 4,
+        "retention_revision": 2,
+        "dependent_counts": {
+          "attachment_refs": 2,
+          "task_records": 1
+        },
+        "backups": [
+          {
+            "class": "managed_snapshot",
+            "state": "retained_policy",
+            "expires_by": "2030-01-31T12:00:00Z"
+          },
+          {
+            "class": "offline_backup",
+            "state": "unknown",
+            "expires_by": null
+          },
+          {
+            "class": "external_export",
+            "state": "external_unmanaged",
+            "expires_by": null
+          }
+        ]
+      }
+    },
+    "commit": {
+      "method": "POST",
+      "path": "/api/v1/sync/notes/purges/commit",
+      "headers": {
+        "Idempotency-Key": "request-1"
+      },
+      "body": {
+        "dataset_id": "dataset-1",
+        "device_id": "device-a",
+        "plan_id": "plan-1",
+        "consent_id": "consent-1",
+        "confirmed": true
+      },
+      "http": 202,
+      "response": {
+        "purge_id": "purge-1",
+        "barrier_sequence": 13,
+        "barrier_state": "accepted",
+        "barrier": {
+          "scope": {
+            "authority_id": "home-1",
+            "owner_id": "owner-a",
+            "dataset_id": "dataset-1",
+            "dataset_generation": "gen-1"
+          },
+          "purge_id": "purge-1",
+          "barrier_sequence": 13,
+          "items": [
+            {
+              "note_id": "fde4564f-2536-4052-b591-83a514b3207a",
+              "incarnation_id": "incarnation-1"
+            }
+          ]
+        }
+      }
+    },
+    "barriers": {
+      "method": "GET",
+      "path": "/api/v1/sync/notes/purges/barriers",
+      "query": {
+        "dataset_id": "dataset-1",
+        "dataset_generation": "gen-1",
+        "after": 0,
+        "limit": 100
+      },
+      "http": 200,
+      "response": {
+        "barriers": [
+          {
+            "scope": {
+              "authority_id": "home-1",
+              "owner_id": "owner-a",
+              "dataset_id": "dataset-1",
+              "dataset_generation": "gen-1"
+            },
+            "purge_id": "purge-1",
+            "barrier_sequence": 13,
+            "items": [
+              {
+                "note_id": "fde4564f-2536-4052-b591-83a514b3207a",
+                "incarnation_id": "incarnation-1"
+              }
+            ]
+          }
+        ],
+        "next_after": 13,
+        "through": 13,
+        "has_more": false
+      }
+    },
+    "ack": {
+      "method": "POST",
+      "path": "/api/v1/sync/notes/purges/purge-1/ack",
+      "body": {
+        "scope": {
+          "authority_id": "home-1",
+          "owner_id": "owner-a",
+          "dataset_id": "dataset-1",
+          "dataset_generation": "gen-1"
+        },
+        "device_id": "device-b",
+        "device_incarnation": "install-b",
+        "purge_id": "purge-1",
+        "barrier_sequence": 13,
+        "result": "owner_applied"
+      },
+      "http": 200,
+      "response": {
+        "scope": {
+          "authority_id": "home-1",
+          "owner_id": "owner-a",
+          "dataset_id": "dataset-1",
+          "dataset_generation": "gen-1"
+        },
+        "device_id": "device-b",
+        "device_incarnation": "install-b",
+        "purge_id": "purge-1",
+        "barrier_sequence": 13,
+        "result": "owner_applied"
+      }
+    },
+    "status": {
+      "method": "GET",
+      "path": "/api/v1/sync/notes/purges/purge-1",
+      "http": 200,
+      "response": {
+        "purge_id": "purge-1",
+        "barrier_state": "accepted",
+        "server_cleanup": "complete",
+        "managed_bytes": "retained_shared",
+        "peers": [
+          {
+            "device_id": "device-a",
+            "state": "owner_applied"
+          },
+          {
+            "device_id": "device-b",
+            "state": "pending_offline"
+          },
+          {
+            "device_id": "device-c",
+            "state": "revoked_unverified"
+          }
+        ],
+        "backups": [
+          {
+            "class": "managed_snapshot",
+            "state": "retained_policy",
+            "expires_by": "2030-01-31T12:00:00Z"
+          },
+          {
+            "class": "offline_backup",
+            "state": "unknown",
+            "expires_by": null
+          },
+          {
+            "class": "external_export",
+            "state": "external_unmanaged",
+            "expires_by": null
+          }
+        ],
+        "items": [
+          {
+            "note_id": "fde4564f-2536-4052-b591-83a514b3207a",
+            "incarnation_id": "incarnation-1"
+          }
+        ]
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "feature_absent",
+      "action": "preview",
+      "given": {
+        "home_feature": null
+      },
+      "expect": {
+        "http": 409,
+        "error_code": "notes_purge_unavailable",
+        "new_barriers": 0,
+        "rows_erased": 0
+      }
+    },
+    {
+      "id": "unsupported_feature_version",
+      "action": "preview",
+      "given": {
+        "home_feature_version": 2
+      },
+      "expect": {
+        "http": 409,
+        "error_code": "notes_purge_unavailable",
+        "new_barriers": 0,
+        "rows_erased": 0
+      }
+    },
+    {
+      "id": "reader_without_owner_cleanup",
+      "action": "preview",
+      "given": {
+        "enrolled_peer": "unsupported_with_access"
+      },
+      "expect": {
+        "http": 409,
+        "error_code": "notes_purge_peer_unsupported",
+        "new_barriers": 0,
+        "rows_erased": 0
+      }
+    },
+    {
+      "id": "ordinary_trash",
+      "action": "trash",
+      "given": {
+        "lifecycle": "active"
+      },
+      "expect": {
+        "published_operation": "tombstone",
+        "new_barriers": 0,
+        "restorable": true
+      }
+    },
+    {
+      "id": "ordinary_restore",
+      "action": "restore",
+      "given": {
+        "lifecycle": "trashed",
+        "base": "exact",
+        "restore_intent": true
+      },
+      "expect": {
+        "published_operation": "upsert",
+        "new_barriers": 0,
+        "visible": true
+      }
+    },
+    {
+      "id": "accepted_selection",
+      "action": "commit",
+      "given": {
+        "request": "commit",
+        "scope": "exact",
+        "consent": "recorded",
+        "peers": [
+          "active_supported",
+          "offline_supported"
+        ]
+      },
+      "expect": {
+        "http": 202,
+        "new_barriers": 1,
+        "purge_id": "purge-1",
+        "barrier_sequence": 13,
+        "offline_peer": "pending_offline"
+      }
+    },
+    {
+      "id": "missing_confirmation",
+      "action": "commit",
+      "given": {
+        "request": "commit",
+        "body_patch": {
+          "confirmed": false
+        }
+      },
+      "expect": {
+        "http": 400,
+        "error_code": "notes_purge_confirmation_required",
+        "new_barriers": 0,
+        "rows_erased": 0
+      }
+    },
+    {
+      "id": "wrong_authenticated_owner",
+      "action": "commit",
+      "given": {
+        "authenticated_owner": "owner-b",
+        "request": "commit"
+      },
+      "expect": {
+        "http": 404,
+        "error_code": "sync_resource_not_found",
+        "new_barriers": 0,
+        "rows_erased": 0
+      }
+    },
+    {
+      "id": "stale_canonical_head",
+      "action": "commit",
+      "given": {
+        "new_home_head": {
+          "server_cursor": 15,
+          "object_revision": 4
+        }
+      },
+      "expect": {
+        "http": 409,
+        "error_code": "notes_purge_plan_changed",
+        "new_barriers": 0,
+        "rows_erased": 0
+      }
+    },
+    {
+      "id": "selection_expansion",
+      "action": "commit",
+      "given": {
+        "request": "commit",
+        "body_patch": {
+          "items": [
+            {
+              "note_id": "another-note"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "http": 422,
+        "error_code": "notes_purge_invalid_request",
+        "new_barriers": 0,
+        "rows_erased": 0
+      }
+    },
+    {
+      "id": "scope_switch_after_preview",
+      "action": "commit",
+      "given": {
+        "authenticated_home": "home-2",
+        "dataset_id": "dataset-1"
+      },
+      "expect": {
+        "http": 404,
+        "error_code": "sync_resource_not_found",
+        "new_barriers": 0,
+        "rows_erased": 0
+      }
+    },
+    {
+      "id": "dataset_incarnation_changed",
+      "action": "commit",
+      "given": {
+        "current_dataset_generation": "gen-2"
+      },
+      "expect": {
+        "http": 409,
+        "error_code": "notes_purge_plan_changed",
+        "new_barriers": 0,
+        "rows_erased": 0
+      }
+    },
+    {
+      "id": "consent_cannot_include_active_implicitly",
+      "action": "commit",
+      "given": {
+        "confirmed_include_active_copies": false,
+        "peer_copy": "active"
+      },
+      "expect": {
+        "http": 409,
+        "error_code": "notes_purge_scope_conflict",
+        "new_barriers": 0,
+        "rows_erased": 0
+      }
+    },
+    {
+      "id": "offline_unknown_for_trash_only",
+      "action": "commit",
+      "given": {
+        "confirmed_include_active_copies": false,
+        "peer_copy": "offline_unknown"
+      },
+      "expect": {
+        "http": 409,
+        "error_code": "notes_purge_scope_unverified",
+        "new_barriers": 0,
+        "rows_erased": 0
+      }
+    },
+    {
+      "id": "multi_item_atomicity",
+      "action": "commit",
+      "given": {
+        "selected_count": 2,
+        "changed_heads": 1
+      },
+      "expect": {
+        "http": 409,
+        "error_code": "notes_purge_plan_changed",
+        "new_barriers": 0,
+        "rows_erased": 0
+      }
+    },
+    {
+      "id": "backup_disclosure_changed",
+      "action": "commit",
+      "given": {
+        "current_retention_revision": 3,
+        "confirmed_retention_revision": 2
+      },
+      "expect": {
+        "http": 409,
+        "error_code": "notes_purge_plan_changed",
+        "new_barriers": 0,
+        "rows_erased": 0
+      }
+    },
+    {
+      "id": "ambiguous_owner_binding",
+      "action": "preview",
+      "given": {
+        "local_row": "shared_by_two_unresolved_scopes"
+      },
+      "expect": {
+        "http": 409,
+        "error_code": "notes_purge_scope_unverified",
+        "new_barriers": 0,
+        "rows_erased": 0
+      }
+    },
+    {
+      "id": "reused_key_with_different_confirmation",
+      "action": "commit",
+      "given": {
+        "existing_key": "request-1",
+        "new_consent_id": "consent-2"
+      },
+      "expect": {
+        "http": 409,
+        "error_code": "sync_idempotency_conflict",
+        "new_barriers": 0,
+        "rows_erased": 0
+      }
+    },
+    {
+      "id": "identical_retry_after_crash",
+      "action": "commit",
+      "given": {
+        "existing_key": "request-1",
+        "identical_request": true,
+        "plan_expired": true
+      },
+      "expect": {
+        "http": 202,
+        "new_barriers": 0,
+        "purge_id": "purge-1",
+        "barrier_sequence": 13
+      }
+    },
+    {
+      "id": "offline_local_confirmation",
+      "action": "local_confirm",
+      "given": {
+        "home_reachable": false,
+        "valid_cached_consent_scope": true
+      },
+      "expect": {
+        "home_state": "pending_home",
+        "local_publication_fenced": true,
+        "remote_acks": 0
+      }
+    },
+    {
+      "id": "expired_offer_same_decision",
+      "action": "refresh_preview",
+      "given": {
+        "old_plan_expired": true,
+        "refreshed_consent_id": "consent-1"
+      },
+      "expect": {
+        "http": 200,
+        "new_confirmation_required": false,
+        "new_barriers": 0
+      }
+    },
+    {
+      "id": "double_checked_membership",
+      "action": "refresh_preview",
+      "given": {
+        "membership_revision": 5,
+        "refreshed_consent_id": "consent-2"
+      },
+      "expect": {
+        "http": 200,
+        "new_confirmation_required": true,
+        "new_barriers": 0
+      }
+    },
+    {
+      "id": "absent_replica",
+      "action": "apply_barrier",
+      "given": {
+        "local_row": "absent",
+        "scope": "exact"
+      },
+      "expect": {
+        "local_barrier": true,
+        "owner_receipt": true,
+        "local_rows_deleted": 0,
+        "future_publication": "blocked"
+      }
+    },
+    {
+      "id": "same_local_id_other_scope",
+      "action": "apply_barrier",
+      "given": {
+        "local_row": "unbound_same_id",
+        "scope": "exact"
+      },
+      "expect": {
+        "local_barrier": true,
+        "unbound_row": "preserved",
+        "automatic_adoption": false,
+        "source_publication": "quarantined"
+      }
+    },
+    {
+      "id": "reverse_worker_completion",
+      "action": "finish_staged_write",
+      "given": {
+        "staged_sequence": 10,
+        "admitted_barrier": 13
+      },
+      "expect": {
+        "visible": false,
+        "new_payload_writes": 0,
+        "staged_result": "discarded"
+      }
+    },
+    {
+      "id": "old_cursor_pull_after_accept",
+      "action": "pull",
+      "given": {
+        "after_cursor": 0,
+        "accepted_barrier": 13,
+        "server_cleanup": "pending"
+      },
+      "expect": {
+        "target_payload_count": 0,
+        "dependent_payload_count": 0
+      }
+    },
+    {
+      "id": "legacy_restore_preview",
+      "action": "restore_preview",
+      "given": {
+        "device_knows_purge": false,
+        "accepted_barrier": 13
+      },
+      "expect": {
+        "target_payload_count": 0,
+        "target_restore_actions": 0
+      }
+    },
+    {
+      "id": "conflict_history_replay",
+      "action": "conflict_preview",
+      "given": {
+        "candidate": "pre_barrier_body",
+        "accepted_barrier": 13
+      },
+      "expect": {
+        "target_payload_count": 0,
+        "replay_allowed": false
+      }
+    },
+    {
+      "id": "download_from_old_attachment_reference",
+      "action": "download",
+      "given": {
+        "reference": "purged_note_binding",
+        "shared_blob_live": true
+      },
+      "expect": {
+        "http": 404,
+        "served_bytes": 0
+      }
+    },
+    {
+      "id": "shared_live_attachment_binding",
+      "action": "download",
+      "given": {
+        "reference": "other_owned_live_binding",
+        "shared_blob_live": true
+      },
+      "expect": {
+        "http": 200,
+        "other_binding_accessible": true
+      }
+    },
+    {
+      "id": "restore_old_backup",
+      "action": "restore_snapshot",
+      "given": {
+        "backup_watermark": 5,
+        "home_watermark": 13,
+        "old_outbox": true
+      },
+      "expect": {
+        "install_barriers_before_visibility": true,
+        "stale_outbox": "discard",
+        "new_wire_ids": 0
+      }
+    },
+    {
+      "id": "rollback_missing_recovery_authority",
+      "action": "open_dataset",
+      "given": {
+        "backup_watermark": 5,
+        "authoritative_watermark": "unavailable"
+      },
+      "expect": {
+        "http": 503,
+        "error_code": "notes_purge_recovery_unavailable",
+        "serving": false,
+        "publishing": false
+      }
+    },
+    {
+      "id": "new_device_after_compaction",
+      "action": "bootstrap",
+      "given": {
+        "local_barrier_watermark": 0,
+        "content_compacted_through": 42
+      },
+      "expect": {
+        "install_barriers_before_visibility": true,
+        "barrier_sequence": 13,
+        "target_payload_count": 0
+      }
+    },
+    {
+      "id": "revoked_peer",
+      "action": "ack",
+      "given": {
+        "device_status": "revoked",
+        "request": "ack"
+      },
+      "expect": {
+        "http": 404,
+        "error_code": "sync_resource_not_found",
+        "owner_receipt": false,
+        "peer_state": "revoked_unverified"
+      }
+    },
+    {
+      "id": "wrong_replica_ack",
+      "action": "ack",
+      "given": {
+        "authenticated_incarnation": "clone-b",
+        "request": "ack"
+      },
+      "expect": {
+        "http": 409,
+        "error_code": "notes_purge_replica_mismatch",
+        "owner_receipt": false
+      }
+    },
+    {
+      "id": "revoked_reenrollment",
+      "action": "bootstrap",
+      "given": {
+        "previous_incarnation": "revoked",
+        "new_incarnation": "install-b2"
+      },
+      "expect": {
+        "install_barriers_before_visibility": true,
+        "old_peer_state": "revoked_unverified",
+        "inherits_ack": false
+      }
+    },
+    {
+      "id": "transport_ack_insufficient",
+      "action": "domain_ack",
+      "given": {
+        "delivered_through": 99,
+        "barrier_sequence": 13
+      },
+      "expect": {
+        "owner_receipt": false,
+        "peer_state": "pending_online"
+      }
+    },
+    {
+      "id": "receipt_after_owner_commit",
+      "action": "ack",
+      "given": {
+        "request": "ack",
+        "owner_transaction": "committed"
+      },
+      "expect": {
+        "http": 200,
+        "owner_receipt": true,
+        "peer_state": "owner_applied"
+      }
+    },
+    {
+      "id": "owner_crash_before_commit",
+      "action": "apply_barrier",
+      "given": {
+        "owner_transaction": "rolled_back"
+      },
+      "expect": {
+        "owner_receipt": false,
+        "retries_same_barrier": true,
+        "expose_stale_row": false
+      }
+    },
+    {
+      "id": "stale_write_after_delete",
+      "action": "push",
+      "given": {
+        "operation": "upsert",
+        "scope": "exact",
+        "claimed_incarnation": "new",
+        "wire_id": "same"
+      },
+      "expect": {
+        "http": 200,
+        "rejected_error_code": "note_purged",
+        "accepted_count": 0,
+        "retryable": false,
+        "new_payload_writes": 0
+      }
+    },
+    {
+      "id": "same_id_other_dataset",
+      "action": "push",
+      "given": {
+        "owner": "owner-b",
+        "dataset_id": "dataset-2",
+        "same_wire_id": true,
+        "independent_binding": true
+      },
+      "expect": {
+        "barrier_matches": false,
+        "independent_data_preserved": true
+      }
+    },
+    {
+      "id": "dependent_cleanup",
+      "action": "cleanup",
+      "given": {
+        "note_owned": [
+          "task",
+          "task_history",
+          "studio_sidecar",
+          "fts",
+          "vectors",
+          "attachment_ref"
+        ],
+        "independent": [
+          "other_note",
+          "folder",
+          "source_media"
+        ]
+      },
+      "expect": {
+        "removed": [
+          "task",
+          "task_history",
+          "studio_sidecar",
+          "fts",
+          "vectors",
+          "attachment_ref"
+        ],
+        "preserved": [
+          "other_note",
+          "folder",
+          "source_media"
+        ]
+      }
+    },
+    {
+      "id": "shared_bytes_retained",
+      "action": "collect_blob",
+      "given": {
+        "live_independent_bindings": 1,
+        "retention_hold": false
+      },
+      "expect": {
+        "managed_bytes": "retained_shared",
+        "physical_unlink_count": 0,
+        "purged_ref_readable": false
+      }
+    },
+    {
+      "id": "exclusive_bytes_after_failure",
+      "action": "collect_blob",
+      "given": {
+        "live_independent_bindings": 0,
+        "retention_hold": false,
+        "unlink": "error"
+      },
+      "expect": {
+        "managed_bytes": "pending",
+        "retry": true,
+        "purged_ref_readable": false
+      }
+    },
+    {
+      "id": "exclusive_bytes_collected",
+      "action": "collect_blob",
+      "given": {
+        "live_independent_bindings": 0,
+        "retention_hold": false,
+        "unlink": "success"
+      },
+      "expect": {
+        "managed_bytes": "erased",
+        "physical_unlink_count": 1
+      }
+    },
+    {
+      "id": "backup_disclosure",
+      "action": "status",
+      "given": {
+        "request": "status",
+        "managed_snapshots_remain": true,
+        "offline_peer": true
+      },
+      "expect": {
+        "http": 200,
+        "backups": [
+          {
+            "class": "managed_snapshot",
+            "state": "retained_policy",
+            "expires_by": "2030-01-31T12:00:00Z"
+          },
+          {
+            "class": "offline_backup",
+            "state": "unknown",
+            "expires_by": null
+          },
+          {
+            "class": "external_export",
+            "state": "external_unmanaged",
+            "expires_by": null
+          }
+        ],
+        "all_copies_erased": false
+      }
+    },
+    {
+      "id": "unmodified_m1_server",
+      "action": "negotiate",
+      "given": {
+        "capabilities": "legacy_m1",
+        "purge_routes_present": false
+      },
+      "expect": {
+        "selectable": false,
+        "new_barriers": 0,
+        "fallback_to_trash": false
+      }
+    },
+    {
+      "id": "home_rollback_separate_ledger_current",
+      "action": "open_dataset",
+      "given": {
+        "home_stamp": 5,
+        "external_ledger_head": 13,
+        "home_prefix_verifies": true
+      },
+      "expect": {
+        "install_sequences_before_visibility": [
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13
+        ],
+        "create_new_ledger": false
+      }
+    },
+    {
+      "id": "ledger_older_than_home",
+      "action": "open_dataset",
+      "given": {
+        "home_stamp": 13,
+        "external_ledger_head": 5,
+        "external_ledger_chain_valid": true
+      },
+      "expect": {
+        "http": 503,
+        "error_code": "notes_purge_recovery_unavailable",
+        "publishing": false,
+        "operator_recovery": true
+      }
+    },
+    {
+      "id": "same_sequence_wrong_history",
+      "action": "open_dataset",
+      "given": {
+        "home_stamp": 13,
+        "external_ledger_head": 13,
+        "home_prefix_verifies": false
+      },
+      "expect": {
+        "http": 503,
+        "error_code": "notes_purge_recovery_unavailable",
+        "serving": false,
+        "operator_recovery": true
+      }
+    },
+    {
+      "id": "missing_external_file_after_enrollment",
+      "action": "open_dataset",
+      "given": {
+        "external_ledger_file": "missing",
+        "independent_enrollment_pin": "present"
+      },
+      "expect": {
+        "http": 503,
+        "error_code": "notes_purge_recovery_unavailable",
+        "create_new_ledger": false,
+        "operator_recovery": true
+      }
+    },
+    {
+      "id": "suspected_rollback_of_home_and_ledger",
+      "action": "operator_recovery",
+      "given": {
+        "home_stamp": 5,
+        "external_ledger_head": 5,
+        "home_prefix_verifies": true,
+        "host_rollback_suspected": true,
+        "independent_newer_evidence": false
+      },
+      "expect": {
+        "rollback_detectable_from_files": false,
+        "resume_notes_sync": false,
+        "operator_recovery": true
+      }
+    }
+  ]
+}

@@ -65,16 +65,12 @@ Query derivation:
 - If message_id is present and query is omitted, derive query from stored message content.
 - If message_id is absent, query must be provided by the client.
 
-Idempotency:
-- If idempotency_key is present, dedupe by (user_id, idempotency_key).
-- If idempotency_key is absent, best-effort dedupe within a short window:
-  - Chat: (conversation_id, message_id, feedback_type, helpful, relevance_score[, user_notes_hash])
-  - RAG-only: (query, feedback_type, helpful, relevance_score, document_ids, chunk_ids[, user_notes_hash])
-- user_notes_hash: when user_notes is present, append a SHA-256 hex digest of user_notes after
-  UTF-8 encoding and trimming leading/trailing whitespace. This avoids storing raw notes in the
-  key while preventing accidental collisions when helpful/relevance_score are omitted.
-- For repeated submissions that differ only in user_notes (or if you want stronger guarantees),
-  clients should send an idempotency_key so updates are reliably deduped and merged.
+Feedback retries use a five-minute window.
+
+- An explicit `idempotency_key` identifies a submission for the authenticated user.
+- A message vote matches on user, conversation, message, feedback type, helpful flag and relevance score.
+- A vote without a message matches on user, optional conversation, exact query, vote fields, corpus, and the sets of document IDs and chunk IDs. ID order is immaterial. Punctuation inside an ID remains part of that ID.
+- A repeat can add issues and replace the user's notes. Keep the same explicit key when retrying across an upgrade. Older implicit query keys omit the conversation and source boundaries, so the first retry after upgrading can create one new submission while the old cache entry expires. Existing feedback remains accessible by its original ID.
 
 Auth and rate limits:
 - Require the same AuthNZ modes as other chat/RAG endpoints.

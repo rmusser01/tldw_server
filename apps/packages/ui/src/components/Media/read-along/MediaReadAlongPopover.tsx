@@ -12,6 +12,7 @@ interface MediaReadAlongPopoverProps {
   supportedScopes?: ReadAlongScope[]
   onReadScope: (scope: ReadAlongScope) => void
   onAnnotate: () => void
+  onDismiss?: () => void
   t: Translate
 }
 
@@ -103,8 +104,21 @@ export function MediaReadAlongPopover({
   supportedScopes = ['selection', 'from-here', 'current-section', 'full-item'],
   onReadScope,
   onAnnotate,
+  onDismiss,
   t
 }: MediaReadAlongPopoverProps) {
+  React.useEffect(() => {
+    if (!onDismiss) return
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        onDismiss()
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [onDismiss])
+
   const supportedScopeSet = new Set<ReadAlongScope>(supportedScopes)
   const allActions: PopoverAction[] = [
     {
@@ -169,6 +183,10 @@ export function MediaReadAlongPopover({
         maxWidth: position.maxWidth,
         top: position.top
       }}
+      role="toolbar"
+      aria-label={t('review:mediaPage.selectionActions', {
+        defaultValue: 'Selection actions'
+      })}
       data-testid="media-selection-actions-popover"
     >
       {actions.map((action) => (

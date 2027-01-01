@@ -81,6 +81,7 @@ const RUN_ERROR_CODES = [
   "notes_graph_publication_receipt_mismatch",
   "notes_graph_publication_receipt_missing",
   "notes_graph_publication_state_missing",
+  "notes_graph_provider_policy_refused",
   "notes_graph_provider_retry_policy_unsupported",
   "notes_graph_provider_unavailable",
   "notes_graph_source_changed",
@@ -197,6 +198,8 @@ export type NotesGraphNode = {
   degree: number | null
   tag_count: number | null
   primary_source_id: string | null
+  /** Sent with includeLinkStatus: a manual link or [[link]] with another live note, anywhere. */
+  has_note_links?: boolean
 }
 
 export type NotesGraphEdge = {
@@ -230,12 +233,36 @@ export type NotesGraphResponse = {
   suggestions_authorized?: boolean
   manual_link_authorized: boolean
   semantic_status?: NotesSemanticGraphStatus
+  /**
+   * The time window the server applied (#3558). Sent only for a request with
+   * timeStart or timeEnd; an older server ignores those and leaves it out.
+   */
+  time_filter?: NotesGraphTimeFilter
+}
+
+export type NotesGraphTimeFilter = {
+  field: "created_at" | "updated_at"
+  start: string | null
+  end: string | null
 }
 
 export type FetchNotesGraphInput = {
   centerNoteId?: string
   datasetId?: string
   radius?: 1 | 2
+  /** Seeds a graph with no focus note from the notes with this tag (NL-11). */
+  tag?: string
+  /**
+   * Keeps notes updated at or after this ISO time (#3558). With no focus note
+   * or tag, the newest notes in the window seed the graph.
+   */
+  timeStart?: string
+  /** Keeps notes updated at or before this ISO time (#3558). */
+  timeEnd?: string
+  /** Asks for each note's has_note_links; older servers ignore it. */
+  includeLinkStatus?: boolean
+  /** Cancels the request when its query is superseded (NL-11 review). */
+  signal?: AbortSignal
   edgeTypes?: NotesGraphEdgeType[]
   maxNodes?: number
   maxEdges?: number
@@ -637,7 +664,8 @@ const graphNodeSchema = z.strictObject({
   deleted: z.boolean().nullable(),
   degree: z.number().int().min(0).nullable(),
   tag_count: z.number().int().min(0).nullable(),
-  primary_source_id: idSchema.nullable()
+  primary_source_id: idSchema.nullable(),
+  has_note_links: z.boolean().optional()
 })
 
 const semanticExcerptSchema = z
@@ -791,7 +819,14 @@ const graphResponseSchema = z
     all_notes_eligible: z.boolean(),
     suggestions_authorized: z.boolean().optional(),
     manual_link_authorized: z.boolean().optional().default(false),
-    semantic_status: semanticGraphStatusSchema.optional()
+    semantic_status: semanticGraphStatusSchema.optional(),
+    time_filter: z
+      .strictObject({
+        field: z.enum(["created_at", "updated_at"]),
+        start: z.string().nullable(),
+        end: z.string().nullable()
+      })
+      .optional()
   })
   .superRefine((value, context) => {
     if (value.nodes.length > value.limits.max_nodes) {
@@ -810,6 +845,10 @@ const graphInputSchema = z
       .union([z.literal(1), z.literal(2)])
       .optional()
       .default(1),
+    tag: z.string().trim().min(1).max(255).optional(),
+    timeStart: z.iso.datetime({ offset: true }).optional(),
+    timeEnd: z.iso.datetime({ offset: true }).optional(),
+    includeLinkStatus: z.boolean().optional(),
     edgeTypes: z.array(edgeTypeSchema).optional().default([]),
     maxNodes: z.number().int().min(1).optional().default(120),
     maxEdges: z.number().int().min(0).optional().default(480),
@@ -860,12 +899,16 @@ const normalizeGraph = (value: unknown): NotesGraphResponse => {
 export const fetchNotesGraph = async (
   input: FetchNotesGraphInput
 ): Promise<NotesGraphResponse> => {
-  const parsed = parseInput(graphInputSchema, input)
+  const { signal, ...graphInput } = input
+  const parsed = parseInput(graphInputSchema, graphInput)
   const payload = await request<unknown>({
     path: queryPath("/api/v1/notes/graph", [
       ["center_note_id", parsed.centerNoteId],
       ["dataset_id", parsed.datasetId],
       ["radius", parsed.radius],
+      ["tag", parsed.tag],
+      ["time_start", parsed.timeStart],
+      ["time_end", parsed.timeEnd],
       [
         "edge_types",
         parsed.edgeTypes.length ? parsed.edgeTypes.join(",") : undefined
@@ -875,9 +918,11 @@ export const fetchNotesGraph = async (
       ["semantic_top_k", parsed.semanticTopK],
       ["semantic_threshold", parsed.semanticThreshold],
       ["max_degree", parsed.maxDegree],
-      ["cursor", parsed.cursor]
+      ["cursor", parsed.cursor],
+      ["include_link_status", parsed.includeLinkStatus ? "true" : undefined]
     ]),
-    method: "GET"
+    method: "GET",
+    ...(signal ? { abortSignal: signal } : {})
   })
   return normalizeGraph(payload)
 }

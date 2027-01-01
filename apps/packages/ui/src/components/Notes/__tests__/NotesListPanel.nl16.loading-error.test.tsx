@@ -55,12 +55,41 @@ const renderPanel = (overrides: Partial<React.ComponentProps<typeof NotesListPan
 }
 
 describe("NotesListPanel NL-16 loading and error states", () => {
+  it("shows a connection notice synchronously when no chunks can be fetched", () => {
+    const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false)
+    try {
+      renderPanel({ isOnline: false })
+      expect(screen.getByRole("status")).toHaveTextContent("Connect to use Notes")
+    } finally {
+      online.mockRestore()
+    }
+  })
+
   it("shows placeholder rows while the first page loads", () => {
     renderPanel({ isFetching: true, notes: undefined })
 
     const loading = screen.getByTestId("notes-list-loading")
     expect(loading).toHaveAttribute("role", "status")
     expect(within(loading).getAllByTestId("notes-list-skeleton-row").length).toBeGreaterThanOrEqual(3)
+  })
+
+  it("keeps the empty state while a loaded empty list refetches", async () => {
+    renderPanel({ isFetching: true, notes: [], listLoaded: true })
+
+    expect(await screen.findByText("No notes yet")).toBeInTheDocument()
+    expect(screen.queryByTestId("notes-list-loading")).toBeNull()
+  })
+
+  it("shows placeholder rows while the first page of an empty list loads", () => {
+    renderPanel({ isFetching: true, notes: [], listLoaded: false })
+
+    expect(screen.getByTestId("notes-list-loading")).toBeInTheDocument()
+  })
+
+  it("shows placeholder rows while another page or search replaces held-over rows", () => {
+    renderPanel({ isFetching: true, notes: [], listLoaded: true, isPlaceholderData: true })
+
+    expect(screen.getByTestId("notes-list-loading")).toBeInTheDocument()
   })
 
   it("explains an unreachable server in plain words and keeps the request path in Details", async () => {
@@ -73,6 +102,7 @@ describe("NotesListPanel NL-16 loading and error states", () => {
     const errorState = await screen.findByTestId("notes-list-error-state")
     expect(within(errorState).getByText("Could not reach the notes server.")).toBeInTheDocument()
     const path = within(errorState).getByText(/GET \/api\/v1\/notes\//)
+    expect(path).toHaveClass("text-caption")
     const details = path.closest("details")
     expect(details).not.toBeNull()
     expect(details).not.toHaveAttribute("open")

@@ -96,6 +96,55 @@ def test_apply_prompt_templating_combines_request_system_messages():
     assert payload[0]["role"] == "user"
 
 
+def test_system_multipart_whitespace_in_provider_payload():
+    from tldw_Server_API.app.core.Chat.chat_service import _extract_system_messages
+
+    request = ChatCompletionRequest(model="test-model", messages=[{"role": "user", "content": "Hi"}])
+    system_payload = [{"role": "system", "content": [
+        {"type": "text", "text": " before"}, {"type": "text", "text": "\n\n"}, {"type": "text", "text": "after "},
+    ]}]
+    system, _ = apply_prompt_templating(request, {}, system_payload)
+    assert system == " before\n\n\n\nafter "
+    assert _extract_system_messages(system_payload) == ["before\nafter"]
+
+
+def test_blank_system_message_falls_back_to_character_prompt():
+    request = ChatCompletionRequest(
+        model="test-model",
+        messages=[
+            ChatCompletionSystemMessageParam(role="system", content="   "),
+            ChatCompletionUserMessageParam(role="user", content="Hi"),
+        ],
+    )
+    payload = [
+        {"role": "system", "content": "   "},
+        {"role": "user", "content": "Hi"},
+    ]
+    system, _ = apply_prompt_templating(request, {"name": "Test", "system_prompt": "Character fallback"}, payload)
+    assert system == "Character fallback"
+
+
+def test_explicit_custom_template_escapes_only_rendered_text_parts(monkeypatch):
+    from tldw_Server_API.app.core.Chat import chat_service
+    from tldw_Server_API.app.core.Chat.prompt_template_manager import PromptTemplate
+
+    template = PromptTemplate(
+        name="escaped",
+        system_message_template="Review: {{ system_messages_combined | upper }}",
+        user_message_content_template="User: {{ message_content | e }}",
+    )
+    monkeypatch.setattr(chat_service, "load_template", lambda name: template)
+    request = ChatCompletionRequest(model="test-model", messages=[
+        {"role": "system", "content": "\nkeep <notes>\n"}, {"role": "user", "content": "hello"},
+    ])
+    image_part = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AQID"}}
+    system, messages = apply_prompt_templating(request, {}, [
+        {"role": "user", "content": [{"type": "text", "text": "<a> & b"}, image_part]},
+    ])
+    assert system == "Review: KEEP &lt;NOTES&gt;"
+    assert messages[0]["content"] == [{"type": "text", "text": "User: &lt;a&gt; &amp; b"}, image_part]
+
+
 def test_prompt_template_summary_omits_raw_prompt_text():
     from tldw_Server_API.app.core.Chat.chat_logging import prompt_template_summary
 

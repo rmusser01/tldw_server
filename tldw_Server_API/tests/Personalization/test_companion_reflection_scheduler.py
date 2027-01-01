@@ -5,8 +5,10 @@ from pathlib import Path
 
 import pytest
 
+from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB
+from tldw_Server_API.app.core.Personalization.companion_reflection_jobs import COMPANION_REFLECTION_DOMAIN
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.services.companion_reflection_scheduler import (
     _CompanionReflectionScheduler,
@@ -85,3 +87,15 @@ async def test_scheduler_uses_string_owner_and_honors_cadence_flags(
     assert isinstance(payload, dict)
     assert payload["user_id"] == "user-alpha"
     assert payload["cadence"] == "weekly"
+
+
+@pytest.mark.asyncio
+async def test_blocked_owner_gets_no_reflection_job(companion_scheduler_env, monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "jobs.db"))  # before the scheduler builds its JobManager
+    _seed_profile("5")
+    _seed_profile("6")
+    monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: frozenset({5}))
+    scheduler = _CompanionReflectionScheduler()
+    await scheduler._enqueue_all_users("daily")
+    jobs = scheduler._jobs.list_jobs(domain=COMPANION_REFLECTION_DOMAIN)
+    assert [job["owner_user_id"] for job in jobs] == ["6"]

@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { Storage } from "@plasmohq/storage"
 import { TldwApiClient } from "@/services/tldw/TldwApiClient"
+import { getQueryClient } from "@/services/query-client"
 import { clearRuntimeAuthOverride, setRuntimeSingleUserApiKeyOverride, activateCookieSessionConfig, invalidateCookieSessionConfig } from "@/services/tldw/runtime-auth-override"
 
 vi.mock("@/services/background-proxy", () => ({ bgRequest: vi.fn(), bgStream: vi.fn(), bgUpload: vi.fn() }))
@@ -18,6 +19,19 @@ beforeEach(() => {
   client = new TldwApiClient()
 })
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); clearRuntimeAuthOverride(); activateCookieSessionConfig() })
+
+it("replaces the query client when a first canonical API key follows an existing legacy session", async () => {
+  localStorage.setItem("access_token", "synthetic-existing-session")
+  const previous = getQueryClient()
+  const queryKey = ["integrations", "personal", "overview"]
+  previous.setQueryData(queryKey, "First overview")
+  await client.saveManualSingleUserCredential({
+    serverUrl: "https://new.example.test", apiKey: "synthetic-new-key", persistence: "device"
+  })
+  expect(getQueryClient()).not.toBe(previous)
+  expect(previous.getQueryData(queryKey)).toBeUndefined()
+  expect(getQueryClient().getQueryData(queryKey)).toBeUndefined()
+})
 
 it("proves raw absence without initialization or writes", async () => {
   const initialize = vi.spyOn(client, "initialize")
@@ -40,7 +54,8 @@ it.each([
 })
 
 it.each(["local", "sync", "session"] as const)("rejects a failed %s read even when getConfig returns null", async area => {
-  const internal = client as unknown as { storage: Storage; sessionStorage: Storage }
+  // The config cache and its storage handles live on the client's config service (ADR-308).
+  const internal = client.configService as unknown as { storage: Storage; sessionStorage: Storage }
   const store = area === "sync" ? null : internal[area === "local" ? "storage" : "sessionStorage"]
   const get = Storage.prototype.get
   vi.spyOn(Storage.prototype, "get").mockImplementation(async function<T>(this: Storage, key: string) {
@@ -60,7 +75,7 @@ it("rejects runtime override and cached configuration", async () => {
   setRuntimeSingleUserApiKeyOverride("runtime-key")
   expect(await client.hasNoWebUiConnectionConfiguration()).toBe(false)
   clearRuntimeAuthOverride()
-  ;(client as unknown as { config: unknown }).config = { serverUrl: "https://old.example.test", authMode: "single-user" }
+  ;(client.configService as unknown as { config: unknown }).config = { serverUrl: "https://old.example.test", authMode: "single-user" }
   expect(await client.hasNoWebUiConnectionConfiguration()).toBe(false)
 })
 
@@ -70,7 +85,7 @@ it("rejects same-origin quickstart where cookie authority is not observable", as
 })
 
 it("rechecks raw authority after an awaited read", async () => {
-  const storage = (client as unknown as { storage: Storage }).storage
+  const storage = (client.configService as unknown as { storage: Storage }).storage
   const original = storage.get.bind(storage)
   let release!: () => void
   let entered!: () => void

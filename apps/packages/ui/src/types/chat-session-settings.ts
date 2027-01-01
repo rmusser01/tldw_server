@@ -21,6 +21,17 @@ export type ChatSummary = {
   content?: string
   sourceRange?: { fromMessageId?: string; toMessageId?: string }
   updatedAt?: string
+  auxiliaryModel?: string | null
+  boundaryMessageId?: string
+  archivedCount?: number
+}
+
+export type ChatCompactionBoundary = {
+  boundaryMessageId: string
+  archivedCount: number
+  summaryText: string
+  auxiliaryModel?: string | null
+  createdAt?: string
 }
 
 export type ConversationContextSettings = {
@@ -57,6 +68,8 @@ export type ChatSettingsRecord = {
   autoSummaryEnabled?: boolean
   autoSummaryThresholdMessages?: number | null
   autoSummaryWindowMessages?: number | null
+  auxiliaryCompactionModel?: string | null
+  compactionBoundary?: ChatCompactionBoundary | null
   pinnedMessageIds?: string[]
   greetingSelectionId?: string | null
   greetingsVersion?: number | null

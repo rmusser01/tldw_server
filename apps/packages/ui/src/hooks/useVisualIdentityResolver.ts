@@ -1,4 +1,5 @@
 import React from "react"
+import { watchChatAccountChanges } from "@/services/chat-account-boundary"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import type {
   VisualIdentityActorKind,
@@ -71,6 +72,21 @@ export const clearVisualIdentityResolverCaches = () => {
   cacheInvalidationListeners.forEach((listener) => listener())
 }
 
+// Actor IDs are local to an account and server. Retire both completed and
+// in-flight lookups even if no chat surface is mounted during the switch.
+const stopWatchingAccount = watchChatAccountChanges((invalidated) => {
+  if (invalidated) clearVisualIdentityResolverCaches()
+})
+const hot = (import.meta as { hot?: { dispose: (callback: () => void) => void } }).hot
+hot?.dispose(stopWatchingAccount)
+
+const subscribe = (listener: () => void) => {
+  cacheInvalidationListeners.add(listener)
+  return () => { cacheInvalidationListeners.delete(listener) }
+}
+const getGeneration = () => cacheGeneration
+const useGeneration = () => React.useSyncExternalStore(subscribe, getGeneration, getGeneration)
+
 const buildResolverCacheKey = ({
   actorKind,
   actorId,
@@ -135,9 +151,8 @@ export const resolveVisualIdentityBindingWithCache = (
     inFlight = client
       .resolveVisualIdentityBinding(request)
       .then((nextResolution) => {
-        if (cacheGeneration === generation) {
-          resolutionCache.set(cacheKey, nextResolution)
-        }
+        if (cacheGeneration !== generation) return null
+        resolutionCache.set(cacheKey, nextResolution)
         return nextResolution
       })
       .finally(() => {
@@ -170,18 +185,15 @@ export const useVisualIdentityResolver = ({
       : actorId
   const canResolve = Boolean(enabled && actorKind && normalizedActorId != null)
   const [revision, setRevision] = React.useState(0)
-  const [resolution, setResolution] =
-    React.useState<VisualIdentityResolveResponse | null>(null)
+  const [resolved, setResolved] = React.useState<{
+    key: string
+    generation: number
+    value: VisualIdentityResolveResponse | null
+  } | null>(null)
   const [isLoading, setIsLoading] = React.useState(false)
   const [error, setError] = React.useState<unknown>(null)
 
-  React.useEffect(() => {
-    const listener = () => setRevision((value) => value + 1)
-    cacheInvalidationListeners.add(listener)
-    return () => {
-      cacheInvalidationListeners.delete(listener)
-    }
-  }, [])
+  const generation = useGeneration()
 
   const cacheKey = React.useMemo(() => {
     if (!canResolve || !actorKind || normalizedActorId == null) return null
@@ -213,14 +225,19 @@ export const useVisualIdentityResolver = ({
 
   React.useEffect(() => {
     if (!canResolve || !actorKind || normalizedActorId == null || !cacheKey) {
-      setResolution(null)
+      setResolved(null)
       setIsLoading(false)
       setError(null)
       return
     }
 
     if (resolutionCache.has(cacheKey)) {
-      setResolution(resolutionCache.get(cacheKey) ?? null)
+      const value = resolutionCache.get(cacheKey) ?? null
+      setResolved((previous) =>
+        previous?.key === cacheKey && previous.generation === generation && previous.value === value
+          ? previous
+          : { key: cacheKey, generation, value }
+      )
       setIsLoading(false)
       setError(null)
       return
@@ -244,12 +261,12 @@ export const useVisualIdentityResolver = ({
     })
       .then((nextResolution) => {
         if (cancelled) return
-        setResolution(nextResolution)
+        setResolved({ key: cacheKey, generation, value: nextResolution })
       })
       .catch((nextError) => {
         if (cancelled) return
         setError(nextError)
-        setResolution(null)
+        setResolved(null)
       })
       .finally(() => {
         if (!cancelled) {
@@ -264,6 +281,7 @@ export const useVisualIdentityResolver = ({
     actorKind,
     allowOverrideFallback,
     cacheKey,
+    generation,
     canResolve,
     client,
     expressionKey,
@@ -285,6 +303,9 @@ export const useVisualIdentityResolver = ({
     setRevision((value) => value + 1)
   }, [cacheKey])
 
+  const resolution = resolved?.key === cacheKey && resolved.generation === generation
+    ? resolved.value
+    : null
   return { resolution, isLoading, error, refresh }
 }
 
@@ -332,17 +353,15 @@ export const useVisualIdentityExpressionAvailability = ({
     enabled && actorKind && normalizedActorId != null && expressionKeys.length > 0
   )
   const [revision, setRevision] = React.useState(0)
-  const [availability, setAvailability] = React.useState<Record<string, boolean>>({})
+  const [available, setAvailable] = React.useState<{
+    key: string
+    generation: number
+    value: Record<string, boolean>
+  } | null>(null)
   const [isLoading, setIsLoading] = React.useState(false)
   const [error, setError] = React.useState<unknown>(null)
 
-  React.useEffect(() => {
-    const listener = () => setRevision((value) => value + 1)
-    cacheInvalidationListeners.add(listener)
-    return () => {
-      cacheInvalidationListeners.delete(listener)
-    }
-  }, [])
+  const generation = useGeneration()
 
   const cacheKey = React.useMemo(() => {
     if (!canResolve || !actorKind || normalizedActorId == null) return null
@@ -355,14 +374,19 @@ export const useVisualIdentityExpressionAvailability = ({
 
   React.useEffect(() => {
     if (!canResolve || !actorKind || normalizedActorId == null || !cacheKey) {
-      setAvailability({})
+      setAvailable(null)
       setIsLoading(false)
       setError(null)
       return
     }
 
     if (availabilityCache.has(cacheKey)) {
-      setAvailability(availabilityCache.get(cacheKey) ?? {})
+      const value = availabilityCache.get(cacheKey) ?? {}
+      setAvailable((previous) =>
+        previous?.key === cacheKey && previous.generation === generation && previous.value === value
+          ? previous
+          : { key: cacheKey, generation, value }
+      )
       setIsLoading(false)
       setError(null)
       return
@@ -374,10 +398,10 @@ export const useVisualIdentityExpressionAvailability = ({
 
     let request = availabilityInFlight.get(cacheKey)
     if (!request) {
-      const generation = cacheGeneration
       request = (async () => {
         const entries: Array<readonly [string, boolean, unknown]> = []
         for (const expressionKey of expressionKeys) {
+          if (cacheGeneration !== generation) break
           try {
             const resolved = await client.resolveVisualIdentityBinding({
               actor_kind: actorKind,
@@ -418,12 +442,12 @@ export const useVisualIdentityExpressionAvailability = ({
     request
       .then((result) => {
         if (cancelled) return
-        setAvailability(result.availability)
+        setAvailable({ key: cacheKey, generation, value: result.availability })
         setError(result.error)
       })
       .catch((nextError) => {
         if (cancelled) return
-        setAvailability({})
+        setAvailable(null)
         setError(nextError)
       })
       .finally(() => {
@@ -438,6 +462,7 @@ export const useVisualIdentityExpressionAvailability = ({
   }, [
     actorKind,
     cacheKey,
+    generation,
     canResolve,
     client,
     expressionKeySignature,
@@ -454,6 +479,9 @@ export const useVisualIdentityExpressionAvailability = ({
     setRevision((value) => value + 1)
   }, [cacheKey])
 
+  const availability = available?.key === cacheKey && available.generation === generation
+    ? available.value
+    : {}
   return { availability, isLoading, error, refresh }
 }
 

@@ -5,7 +5,6 @@ import pytest
 from tldw_Server_API.app.core.DB_Management.Meetings_DB import MeetingsDatabase
 from tldw_Server_API.app.core.Meetings.session_service import MeetingSessionService
 
-
 pytestmark = pytest.mark.unit
 
 
@@ -70,3 +69,48 @@ def test_session_transition_rejects_stale_current_status(
 
     row = session_service.get_session(session_id=created["id"])
     assert row["status"] == "processing"
+
+
+@pytest.mark.parametrize("targets", [("completed", "failed"), ("completed", "completed")])
+def test_competing_status_updates_persist_only_the_winning_event(tmp_path, targets):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from fastapi import HTTPException
+
+    from tldw_Server_API.app.api.v1.endpoints.meetings import transition_session_status
+    from tldw_Server_API.app.api.v1.schemas.meetings_schemas import MeetingSessionStatusUpdate
+
+    path = tmp_path / "meetings.db"
+    db = MeetingsDatabase(path, "test", 1)
+    start = Barrier(2)
+    try:
+        sid = db.create_session(title="Transitions", meeting_type="standup", status="live")
+
+        def transition(target):
+            class CompetingConnection(MeetingsDatabase):
+                first_read = True
+
+                def get_session(self, session_id, user_id=None):
+                    row = super().get_session(session_id, user_id)
+                    if self.first_read:
+                        self.first_read = False
+                        start.wait(timeout=10)
+                    return row
+
+            other = CompetingConnection(path, "competitor", 1)
+            try:
+                return transition_session_status(sid, MeetingSessionStatusUpdate(status=target), other).status
+            except HTTPException as exc:
+                assert exc.status_code == 400
+                return None
+            finally:
+                other.close_connection()
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            outcomes = list(workers.map(transition, targets))
+        winner = db.get_session(sid)["status"]
+        assert outcomes.count(winner) == (2 if targets[0] == targets[1] else 1)
+        assert [event["payload_json"]["status"] for event in db.list_events(session_id=sid)] == [winner]
+    finally:
+        db.close_connection()

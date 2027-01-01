@@ -36,6 +36,38 @@ def _unexpected_lookup(*args: Any, **kwargs: Any) -> Any:
 
 
 @pytest.mark.integration
+def test_native_character_fork_requires_owned_exact_binding(creation_db: CharactersRAGDB) -> None:
+    """Only native history may resolve a verified fork from its frozen card."""
+    row = {
+        "id": "child",
+        "assistant_kind": "character",
+        "assistant_id": "snapshot:child",
+        "character_id": None,
+        "required_projection_version": "native-fork-v1",
+        "native_creation_operation_kind": "native_fork_v1",
+        "native_creation_operation_id": "fork-id",
+    }
+    admit = _admission()
+    with pytest.raises(HTTPException) as ordinary:
+        admit(creation_db, owner_id="user-1", conversation=row)
+    assert ordinary.value.status_code == 409
+    with pytest.raises(HTTPException) as foreign:
+        admit(creation_db, owner_id="other", conversation=row, native_history=True)
+    assert foreign.value.status_code == 404
+    for field, invalid in (
+        ("assistant_id", "snapshot:other"),
+        ("required_projection_version", None),
+        ("native_creation_operation_kind", None),
+        ("native_creation_operation_id", ""),
+        ("persona_memory_mode", "enabled"),
+    ):
+        with pytest.raises(HTTPException) as malformed:
+            admit(creation_db, owner_id="user-1", conversation={**row, field: invalid}, native_history=True)
+        assert malformed.value.status_code == 409
+    assert admit(creation_db, owner_id="user-1", conversation=row, native_history=True) is None
+
+
+@pytest.mark.integration
 @pytest.mark.parametrize("kind", [None, "character"])
 def test_nonpersona_admission_does_not_lookup_profile(
     creation_db: CharactersRAGDB, kind: str | None, monkeypatch: pytest.MonkeyPatch

@@ -101,4 +101,21 @@ describe("CustomizeHomeDrawer", () => {
 
     expect(handleClose).toHaveBeenCalledTimes(1)
   })
+
+  it("invokes onResetToDefault when Reset to default is clicked", () => {
+    const handleReset = vi.fn()
+
+    render(
+      <CustomizeHomeDrawer
+        open
+        layout={DEFAULT_COMPANION_HOME_LAYOUT}
+        onClose={vi.fn()}
+        onLayoutChange={vi.fn()}
+        onResetToDefault={handleReset}
+      />
+    )
+
+    fireEvent.click(screen.getByTestId("customize-home-reset"))
+    expect(handleReset).toHaveBeenCalledTimes(1)
+  })
 })

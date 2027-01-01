@@ -65,6 +65,11 @@ export class NotesPage extends BasePage {
     return this.page.getByTestId("notes-overflow-menu-button")
   }
 
+  /** Desktop "Study" menu: Studio, flashcards, quiz, study pack (R2-TSK-06) */
+  get studyMenuButton(): Locator {
+    return this.page.getByTestId("notes-study-menu-button")
+  }
+
   /** Editor region (data-testid "notes-editor-region") */
   get editorRegion(): Locator {
     return this.page.getByTestId("notes-editor-region")
@@ -214,10 +219,10 @@ export class NotesPage extends BasePage {
   }
 
   /**
-   * Open the Notes Studio entry from the overflow menu.
+   * Open the Notes Studio entry from the Study menu.
    */
   async openNotesStudio(): Promise<void> {
-    await this.overflowMenuButton.click()
+    await this.studyMenuButton.click()
     const menuItem = this.page.getByRole("menuitem", { name: /^notes studio$/i })
     await expect(menuItem).toBeVisible({ timeout: 10_000 })
     await menuItem.click()
@@ -267,7 +272,7 @@ export class NotesPage extends BasePage {
     await expect.poll(() => exportMenuItem.evaluate(isMenuPointerReady), {
       timeout: 10_000, message: "Export menu receives pointer input before opening the flyout"
     }).toBe(true)
-    await exportMenuItem.hover()
+    await exportMenuItem.click()
     await expect(exportMenuItem).toHaveAttribute("aria-expanded", "true")
 
     await expect(this.printExportMenuItem).toBeVisible({ timeout: 10_000 })
@@ -338,12 +343,8 @@ export class NotesPage extends BasePage {
     await expect(deleteMenuItem).toBeVisible({ timeout: 5_000 })
     await deleteMenuItem.click()
 
-    // Handle the "Move to Trash?" confirm (confirmDanger with a "Move to Trash" button)
-    const confirmModal = this.page.locator('.ant-modal-confirm')
-    await confirmModal.waitFor({ state: 'visible', timeout: 5_000 }).catch(() => {})
-    const confirmDeleteBtn = confirmModal.getByRole("button", { name: /^(delete|move to trash)$/i })
-    if (await confirmDeleteBtn.isVisible({ timeout: 3_000 }).catch(() => false)) {
-      await confirmDeleteBtn.click()
-    }
+    // Move to Trash happens at once and offers Undo inline (XP-17); there is
+    // no confirm dialog to accept.
+    await expect(this.page.getByTestId("notes-undo-undo")).toBeVisible({ timeout: 10_000 })
   }
 }

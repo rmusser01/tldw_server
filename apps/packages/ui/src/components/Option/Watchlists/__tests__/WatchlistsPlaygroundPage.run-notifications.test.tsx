@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
 import React from "react"
-import { render, waitFor } from "@testing-library/react"
+import { waitFor } from "@testing-library/react"
+import { render } from "@/components/Option/Watchlists/shared/__tests__/render-with-watchlists-query"
 import { MemoryRouter } from "react-router-dom"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { WatchlistsPlaygroundPage } from "../WatchlistsPlaygroundPage"
@@ -177,6 +178,10 @@ vi.mock("@/services/watchlists", () => ({
   fetchWatchlistRuns: (...args: unknown[]) => mocks.fetchWatchlistRunsMock(...args)
 }))
 
+vi.mock("@/services/watchlists-overview", () => ({
+  fetchWatchlistsOverviewData: async () => ({ health: null })
+}))
+
 vi.mock("@/store/watchlists", () => ({
   useWatchlistsStore: (selector: (state: Record<string, unknown>) => unknown) =>
     selector({
@@ -333,7 +338,7 @@ describe("WatchlistsPlaygroundPage run notifications", () => {
 
     config.onClick?.()
 
-    expect(mocks.state.setActiveTab).toHaveBeenCalledWith("items")
+    expect(mocks.state.setActiveTab).toHaveBeenCalledWith("runs")
     expect(mocks.openRunDetailMock).toHaveBeenCalledWith(12)
     expect(mocks.notificationDestroyMock).toHaveBeenCalledWith(config.key)
   })

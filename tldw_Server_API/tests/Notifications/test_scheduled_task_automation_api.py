@@ -3,7 +3,8 @@ from __future__ import annotations
 import inspect
 import json
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import Request
@@ -14,7 +15,10 @@ from tldw_Server_API.app.core.AuthNZ.permissions import TASKS_CONTROL, TASKS_REA
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management.Scheduled_Tasks_DB import ScheduledTasksDatabase
+from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.app.core.Scheduled_Tasks import agent_task_jobs
 from tldw_Server_API.app.core.Scheduled_Tasks.execution_certification import (
+    CertificationOutcome,
     ExecutionCertification,
 )
 from tldw_Server_API.app.services.scheduled_task_automation_service import (
@@ -24,6 +28,7 @@ from tldw_Server_API.app.services.scheduled_task_automation_service import (
 from tldw_Server_API.app.services.scheduled_task_recurring_question_service import (
     ScheduledTaskRecurringQuestionService,
 )
+
 
 @pytest.fixture(autouse=True)
 def _message_store_test_key(monkeypatch):
@@ -48,7 +53,7 @@ CERTIFICATION_NOW = datetime(2026, 8, 26, 12, 0, tzinfo=timezone.utc)
 
 
 def _execution_certification(
-    outcome: str = "draft_only",
+    outcome: CertificationOutcome = "draft_only",
 ) -> ExecutionCertification:
     return ExecutionCertification(
         outcome=outcome,
@@ -73,11 +78,11 @@ def _execution_certification(
     )
 
 
-class _FakeJobManager:
+class _FakeJobManager(JobManager):
     def __init__(self) -> None:
         self.jobs: list[dict[str, Any]] = []
 
-    def create_job(self, **kwargs):
+    def create_job(self, **kwargs: Any) -> dict[str, Any]:
         self.jobs.append(kwargs)
         return {"id": len(self.jobs)}
 
@@ -165,8 +170,10 @@ def _payload(
     definition_version: int | None = None,
     name: str = "Daily research check",
     input_payload: dict[str, Any] | None = None,
+    config: dict[str, Any] | None = None,
     schedule: dict[str, Any] | None = None,
     visibility_policy: dict[str, Any] | None = None,
+    notification_policy: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if input_payload is None:
         input_payload = (
@@ -182,9 +189,10 @@ def _payload(
         "name": name,
         "description": "Endpoint lifecycle test",
         "input": input_payload,
+        "config": config or {},
         "schedule": schedule or {"kind": "daily", "time": "09:00", "timezone": "UTC"},
         "visibility_policy": visibility_policy or {"mode": "findings_only"},
-        "notification_policy": {"channels": ["in_app"]},
+        "notification_policy": notification_policy or {"channels": ["in_app"]},
         "approval_policy": {"required": False},
     }
 
@@ -196,7 +204,8 @@ def _create_preview(client, auth_headers, **payload_kwargs) -> dict[str, Any]:
         json=_payload(**payload_kwargs),
     )
     assert response.status_code == 201, response.text  # nosec B101
-    return response.json()
+    preview: dict[str, Any] = response.json()
+    return preview
 
 
 def _create_definition(client, auth_headers, **payload_kwargs) -> dict[str, Any]:
@@ -207,7 +216,8 @@ def _create_definition(client, auth_headers, **payload_kwargs) -> dict[str, Any]
         json={"preview_id": preview["id"], "initial_lifecycle": "configured"},
     )
     assert response.status_code == 201, response.text  # nosec B101
-    return response.json()
+    definition: dict[str, Any] = response.json()
+    return definition
 
 
 def _assert_no_raw_sentinel(value: Any) -> None:
@@ -1016,10 +1026,13 @@ def test_sync_automation_handlers_do_not_run_sqlite_work_on_event_loop():
 
 
 @pytest.mark.integration
-def test_run_now_triggers_real_dispatch_and_returns_run_reference(
+@pytest.mark.asyncio
+async def test_run_now_dispatches_recurring_question_and_publishes_its_finding(
     scheduled_tasks_client, auth_headers, monkeypatch
 ):
-    definition = _create_definition(scheduled_tasks_client, auth_headers)
+    definition = _create_definition(
+        scheduled_tasks_client, auth_headers, config={"generation_mode": "optional"}
+    )
 
     created: list[dict[str, Any]] = []
 
@@ -1054,6 +1067,123 @@ def test_run_now_triggers_real_dispatch_and_returns_run_reference(
         f"definition:{definition['id']}:{body['run_slot_utc']}"
     )  # nosec B101
     assert created[0]["payload"]["manual"] is True  # nosec B101
+
+    answer = "The scheduled question produced an answer.\n\n" + "More detail. " * 100
+    executor = AsyncMock(return_value=answer)
+    monkeypatch.setitem(agent_task_jobs._EXECUTORS, "recurring_question", executor)
+    repo = scheduled_tasks_client.scheduled_task_automation_repo
+    job = {**created[0], "id": body["job_id"]}
+    execution = await agent_task_jobs.handle_agent_task_job(job, scheduled_db=repo)
+    assert execution["status"] == "succeeded"  # nosec B101
+    run_id = execution["run_id"]
+    audits, _ = repo.list_audit_events(owner_id=880, definition_id=definition["id"])
+    assert any(  # nosec B101
+        event.event_type == "run_succeeded" and (event.after or {}).get("run_id") == run_id
+        for event in audits
+    )
+    results_path = "/api/v1/scheduled-tasks/results"
+    results = scheduled_tasks_client.get(results_path, params={"run_id": run_id}, headers=auth_headers)
+    assert results.status_code == 200, results.text  # nosec B101
+    (finding,) = results.json()["items"]
+    assert finding["definition_id"] == definition["id"] and finding["run_id"] == run_id  # nosec B101
+    assert finding["kind"] == "finding" and finding["answer_mode"] == "synthesized"  # nosec B101
+    assert finding["answer"] == answer and finding["review_state"] == "unread"  # nosec B101
+    assert len(finding["summary"]) <= agent_task_jobs.RESULT_SUMMARY_MAX_CHARS  # nosec B101
+
+    reviewed = scheduled_tasks_client.post(
+        f"{results_path}/{finding['id']}/review", headers=auth_headers, json={"review_state": "read"}
+    )
+    assert reviewed.status_code == 200, reviewed.text  # nosec B101
+    replay = await agent_task_jobs.handle_agent_task_job(job, scheduled_db=repo)
+    assert replay["deduped"] is True  # nosec B101
+    executor.assert_awaited_once()
+    results = scheduled_tasks_client.get(results_path, params={"run_id": run_id}, headers=auth_headers)
+    assert results.status_code == 200, results.text  # nosec B101
+    (after_replay,) = results.json()["items"]
+    assert after_replay["id"] == finding["id"] and after_replay["review_state"] == "read"  # nosec B101
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("restrict_during_run", "home_enabled", "results_enabled", "expected"),
+    [
+        (True, True, True, []),
+        (False, False, False, []),
+        (False, True, False, [{"home": True, "results": False}]),
+        (False, False, True, [{"home": False, "results": True}]),
+    ],
+)
+async def test_run_now_finding_respects_current_visibility(
+    scheduled_tasks_client, auth_headers, monkeypatch,
+    restrict_during_run, home_enabled, results_enabled, expected,
+):
+    from tldw_Server_API.app.core.Jobs import manager as jobs_manager_module
+
+    client = scheduled_tasks_client
+    path = "/api/v1/scheduled-tasks"
+    definition = _create_definition(
+        client, auth_headers, config={"generation_mode": "optional"},
+        notification_policy={"home_enabled": home_enabled, "results_enabled": results_enabled},
+    )
+    definition_path = f"{path}/definitions/{definition['id']}"
+    jobs: list[dict[str, Any]] = []
+
+    def capture_job(_manager, **kwargs):
+        jobs.append({**kwargs, "id": 555})
+        return jobs[-1]
+
+    async def generate_answer(_definition, _payload):
+        if restrict_during_run:
+            preview = _create_preview(
+                client, auth_headers, mode="update", definition_id=definition["id"],
+                definition_version=definition["version"],
+                visibility_policy={"mode": "task_history_only"},
+            )
+            updated = client.patch(definition_path, headers=auth_headers, json={"preview_id": preview["id"]})
+            assert updated.status_code == 200, updated.text  # nosec B101
+            assert updated.json()["visibility_policy"]["mode"] == "task_history_only"  # nosec B101
+        return "Generated answer"
+
+    monkeypatch.setattr(jobs_manager_module.JobManager, "create_job", capture_job)
+    monkeypatch.setitem(agent_task_jobs._EXECUTORS, "recurring_question", generate_answer)
+    dispatched = client.post(f"{definition_path}/run", headers=auth_headers)
+    assert dispatched.status_code == 200, dispatched.text  # nosec B101
+    run = await agent_task_jobs.handle_agent_task_job(jobs[0], scheduled_db=client.scheduled_task_automation_repo)
+    assert run["status"] == "succeeded"  # nosec B101
+
+    result = client.get(f"{path}/results", headers=auth_headers, params={"run_id": run["run_id"]})
+    assert result.status_code == 200, result.text  # nosec B101
+    assert [item["visibility_destination"] for item in result.json()["items"]] == expected  # nosec B101
+
+
+@pytest.mark.parametrize(("destination", "other"), [("home", "results"), ("results", "home")])
+def test_result_destination_filters_before_pagination(scheduled_tasks_client, auth_headers, destination, other):
+    client = scheduled_tasks_client
+    path = "/api/v1/scheduled-tasks"
+    definition = _create_definition(client, auth_headers)
+    run = client.post(f"{path}/definitions/{definition['id']}/runs", headers=auth_headers)
+    assert run.status_code == 201, run.text  # nosec B101
+    repo = client.scheduled_task_automation_repo
+    legacy, visible, hidden = [
+        repo.create_result(
+            owner_id=880, definition_id=definition["id"], run_id=run.json()["id"],
+            kind="finding", title=label, summary="Scheduled question output",
+            answer=None, answer_mode="evidence_only", confidence={}, source_refs=[],
+            dedupe_key=label, visibility_destination=policy,
+        )
+        for label, policy in (
+            ("Legacy", {}), ("Visible", {destination: True, other: False}),
+            ("Hidden", {destination: False, other: True}),
+        )
+    ]
+    params = {"destination": destination, "limit": 1}
+    first = client.get(f"{path}/results", headers=auth_headers, params=params).json()
+    second = client.get(f"{path}/results", headers=auth_headers, params={**params, "offset": 1}).json()
+    assert [row["id"] for row in first["items"]] == [visible.id]  # nosec B101
+    assert [row["id"] for row in second["items"]] == [legacy.id]  # nosec B101
+    assert first["total"] == 2 and first["next_offset"] == 1  # nosec B101
+    assert client.get(f"{path}/results/{hidden.id}", headers=auth_headers).json()["id"] == hidden.id  # nosec B101
 
 
 @pytest.mark.integration
@@ -1137,7 +1267,7 @@ def test_malformed_agent_certification_capabilities_fail_closed(
 
     service = scheduled_tasks_client.scheduled_task_automation_service
     service._execution_certification_resolver = lambda: _execution_certification(
-        "unexpected_state"
+        cast(CertificationOutcome, "unexpected_state")
     )
 
     response = scheduled_tasks_client.get(

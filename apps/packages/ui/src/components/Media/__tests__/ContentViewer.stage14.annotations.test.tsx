@@ -1,6 +1,7 @@
 import React from 'react'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setTestViewportWidth } from '@/test-utils/viewportWidth'
 import { ContentViewer } from '../ContentViewer'
 import { useMediaReadingProgress } from '@/hooks/useMediaReadingProgress'
 
@@ -76,6 +77,9 @@ const selectedMedia = {
     type: 'document'
   }
 }
+
+// These tests use the Info inspector, which starts open at desktop widths (>= 1600 px).
+setTestViewportWidth(1600)
 
 describe('ContentViewer stage 14 annotations baseline', () => {
   beforeEach(() => {
@@ -173,15 +177,20 @@ describe('ContentViewer stage 14 annotations baseline', () => {
       )
     })
 
-    const promptSpy = vi.spyOn(window, 'prompt').mockReturnValue('Updated note')
+    const promptSpy = vi.spyOn(window, 'prompt')
     fireEvent.click(screen.getByTestId('media-annotation-edit-ann-1'))
+    expect(promptSpy).not.toHaveBeenCalled()
+
+    const editInput = await screen.findByTestId('media-annotation-edit-input-ann-1')
+    fireEvent.change(editInput, { target: { value: 'Updated note' } })
+    fireEvent.click(screen.getByTestId('media-annotation-edit-save-ann-1'))
 
     await waitFor(() => {
       expect(mocks.bgRequest).toHaveBeenCalledWith(
         expect.objectContaining({
           path: '/api/v1/media/777/annotations/ann-1',
           method: 'PUT',
-          body: { note: 'Updated note' }
+          body: expect.objectContaining({ note: 'Updated note' })
         })
       )
     })
@@ -198,6 +207,8 @@ describe('ContentViewer stage 14 annotations baseline', () => {
     })
 
     fireEvent.click(screen.getByTestId('media-annotation-delete-ann-1'))
+    const confirmDelete = await screen.findByTestId('media-annotation-delete-confirm-ann-1')
+    fireEvent.click(confirmDelete)
     await waitFor(() => {
       expect(screen.queryByTestId('media-annotation-delete-ann-1')).not.toBeInTheDocument()
     })

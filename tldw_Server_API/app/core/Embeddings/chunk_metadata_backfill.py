@@ -1,7 +1,8 @@
 """
-Helpers for backfilling normalized chunk metadata in Chroma collections.
+Helpers for normalizing chunk metadata in Chroma collections.
 """
 
+from math import isfinite
 from typing import Any, Optional
 
 from tldw_Server_API.app.core.Chunking import Chunker
@@ -13,14 +14,23 @@ def _coerce_int(value: Any) -> Optional[int]:
     if isinstance(value, int):
         return value
     if isinstance(value, float):
-        return int(value)
+        return int(value) if isfinite(value) else None
     if isinstance(value, str):
         stripped = value.strip()
         if stripped.isdigit() or (stripped.startswith("-") and stripped[1:].isdigit()):
             try:
                 return int(stripped)
-            except Exception:
+            except ValueError:
                 return None
+    return None
+
+
+def first_chunk_offset(*values: Any) -> Optional[int]:
+    """Return the first integer-coercible offset, skipping booleans and invalid values."""
+    for value in values:
+        offset = _coerce_int(value)
+        if offset is not None:
+            return offset
     return None
 
 
@@ -53,28 +63,18 @@ def normalize_chunk_metadata(
         changed = True
 
     if fill_offsets:
-        if updated.get("start_char") is None:
-            start_val = (
-                updated.get("start_index")
-                or updated.get("start_offset")
-                or updated.get("start")
+        for side in ("start", "end"):
+            canonical = f"{side}_char"
+            if updated.get(canonical) is not None:
+                continue
+            offset = first_chunk_offset(
+                updated.get(f"{side}_index"), updated.get(f"{side}_offset"), updated.get(side)
             )
-            start_int = _coerce_int(start_val)
-            if start_int is not None:
-                updated["start_char"] = start_int
-                changed = True
-        if updated.get("end_char") is None:
-            end_val = (
-                updated.get("end_index")
-                or updated.get("end_offset")
-                or updated.get("end")
-            )
-            end_int = _coerce_int(end_val)
-            if end_int is not None:
-                updated["end_char"] = end_int
+            if offset is not None:
+                updated[canonical] = offset
                 changed = True
 
     return updated, changed
 
 
-__all__ = ["normalize_chunk_metadata"]
+__all__ = ["first_chunk_offset", "normalize_chunk_metadata"]

@@ -92,3 +92,31 @@ async def test_export_keyset_avoids_duplicates_on_midstream_insert(tmp_path, mon
         assert len(resource_ids) == 4
     finally:
         await service.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "user", "cross_tenant", "expected"),
+    [
+        ("per_user", "1", False, 2),
+        ("per_user", None, False, 3),
+        ("shared", "1", False, 2),
+        ("shared", "2", True, 1),
+        ("shared", None, False, 0),
+        ("shared", None, True, 3),
+    ],
+)
+async def test_buffered_export_total_respects_storage_scope(tmp_path, mode, user, cross_tenant, expected):
+    service = UnifiedAuditService(db_path=str(tmp_path / "scope.db"), storage_mode=mode, inline_io=True)
+    await service.initialize(start_background_tasks=False)
+    try:
+        for owner in ("1", "2", "1"):
+            await service.log_event(AuditEventType.DATA_READ, context=AuditContext(user_id=owner))
+        filters = {"user_id": user, "allow_cross_tenant": cross_tenant}
+        export = await service.export_events(max_rows=1, chunk_size=1, include_total=True, **filters)
+        assert export.total_count == expected
+        assert len(json.loads(export.content)) == min(1, expected)
+        assert await service.export_events(max_rows=1, chunk_size=1, **filters) == export.content
+        assert await service.count_events(**filters) == expected
+    finally:
+        await service.stop()

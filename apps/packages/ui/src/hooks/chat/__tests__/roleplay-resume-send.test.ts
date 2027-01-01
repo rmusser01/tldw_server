@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
+import { mountEmoteSurfaces, visualScope } from "./mounted-emote-surfaces"
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { waitFor } from "@testing-library/react"
+import { subscribeCharacterVisualHost } from "@/services/character-visual-state"
+import { permitVisualStates } from "@/services/visual-state-permission"
+import { chatDraftOwnerKey } from "@/utils/chat-draft-owner"
+import { formatSelectedHistory } from "@/db/dexie/helpers"
+import { act, waitFor } from "@testing-library/react"
 import type { TFunction } from "i18next"
 import type { ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts"
 import type { HistoryBookmark } from "@/db/dexie/types"
@@ -11,7 +16,10 @@ import type {
 } from "@/types/history-selection"
 import { sendNativeHistoryCharacter } from "../native-history-character-send"
 import { RoleplayResumeResponseError } from "@/services/tldw/roleplay-resume"
-import { sendSavedRoleplay } from "../roleplay-resume-send"
+import { isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
+import { describeChatRequestScopeChange } from "@/utils/server-error-message"
+import { sendSavedRoleplay, type SavedRoleplaySendParams } from "../roleplay-resume-send"
+import { nativeSettingsDraftRestoreGuard } from "../native-character-preflight"
 import { captureChatDraftLoad } from "../chat-draft-transition"
 import { resolveHistorySelection } from "@/utils/history-selection"
 import { useStoreMessageOption } from "@/store/option"
@@ -179,7 +187,10 @@ const prepare = async (requestScope: ServicePromptRequestScope = scope) => {
   })
   const controller = {
     getCurrent: () => current,
-    fence: () => () => current.view === view,
+    fence: () => {
+      const selected = current.view
+      return () => current.view === selected
+    },
     draftAccount: { requestScope, isCurrent: owner.validate_lease },
     followResult: follow,
     refreshRecovery: vi.fn(),
@@ -196,7 +207,7 @@ const prepare = async (requestScope: ServicePromptRequestScope = scope) => {
     historyId: null,
     temporaryChat: false
   })
-  io.snapshot.mockResolvedValue({
+  const promptSnapshot = {
     requestScope,
     definitions: {},
     capability: "unchecked",
@@ -204,7 +215,8 @@ const prepare = async (requestScope: ServicePromptRequestScope = scope) => {
     scopeSignal: stop.signal,
     scopeInvalidatedSignal: auth.signal,
     release: vi.fn()
-  })
+  }
+  io.snapshot.mockResolvedValue(promptSnapshot)
   io.capabilities.mockResolvedValue({ hasRoleplayResumeV1: true })
   io.detail.mockResolvedValue(metadata)
   io.append.mockImplementation(async (_id, input, options) => {
@@ -246,7 +258,7 @@ const prepare = async (requestScope: ServicePromptRequestScope = scope) => {
       }
     }
   })
-  const params: Parameters<typeof sendNativeHistoryCharacter>[0] = {
+  const params = {
     controller,
     surface: "playground",
     originIsCurrent: controller.fence(),
@@ -254,6 +266,7 @@ const prepare = async (requestScope: ServicePromptRequestScope = scope) => {
     signal: stop.signal,
     temporary: false,
     serverChatId: metadata.id,
+    historyId: null as string | null,
     characterId: "snapshot:roleplay-chat",
     model: "",
     settings: {
@@ -267,7 +280,7 @@ const prepare = async (requestScope: ServicePromptRequestScope = scope) => {
     setServerChatId: vi.fn(),
     setMessages: vi.fn(),
     releaseActivity: vi.fn()
-  }
+  } satisfies Parameters<typeof sendNativeHistoryCharacter>[0] & SavedRoleplaySendParams
   return {
     controller,
     owner,
@@ -276,6 +289,7 @@ const prepare = async (requestScope: ServicePromptRequestScope = scope) => {
     params,
     auth,
     stop,
+    promptSnapshot,
     retire: () => {
       commandCurrent = false
     },
@@ -296,6 +310,79 @@ beforeEach(() => {
   useStoreMessageOption.getState().startNewChatDraft()
 })
 describe("saved Roleplay user workflow", () => {
+  it.each([
+    "fresh", "snapshot", "wrong-fork", "source-host", "replay", "foreign", "wrong-receipt-actor",
+    "stopped", "wrong-message", "wrong-history", "wrong-text", "invalid-offset"
+  ] as const)(
+    "only presents a new receipt from the admitted character (%s)", async (mode) => {
+      const owner = mode === "fresh" ? visualScope : scope
+      const mounted = await prepare(owner)
+      const surfaces = mode === "fresh" ? await mountEmoteSurfaces(metadata.id, "joy") : null
+      const address = mode === "wrong-fork" ? "snapshot:other"
+        : mode === "snapshot" || mode === "source-host" ? "snapshot:roleplay-chat" : "12"
+      io.detail.mockResolvedValue({
+        ...metadata, assistant_kind: "character", assistant_id: mode === "foreign" ? "99" : address,
+        character_id: address === "12" ? 12 : null,
+        assistant_name: "River"
+      })
+      const present = vi.fn()
+      const remove = subscribeCharacterVisualHost({
+        ownerKey: chatDraftOwnerKey(owner),
+        conversationId: metadata.id,
+        characterId: mode === "source-host" ? "12" : address,
+        accepts: (label) => label === "joy",
+        present,
+        clear: vi.fn()
+      })
+      const complete = io.complete.getMockImplementation()!
+      const follow = mounted.follow.getMockImplementation()!
+      io.complete.mockImplementationOnce(async (id, body, options) => {
+        const receipt = await complete(id, body, options)
+        if (mode !== "replay") options.onFreshCompletion?.()
+        if (mode === "wrong-receipt-actor") return { ...receipt, character_id: 99 }
+        if (mode === "stopped") mounted.stop.abort()
+        return receipt
+      })
+      mounted.follow.mockImplementationOnce(async (origin, id) => {
+        const ok = await follow(origin, id)
+        const installed = mounted.controller.getCurrent()
+        const input = io.complete.mock.calls[0][1].tldw_roleplay_resume_v1.input_message_id
+        const storedId = mode === "wrong-message" ? "not-this-reply" : id
+        if (installed.capture?.status !== "captured") throw new Error("expected installed capture")
+        installed.capture = {
+          ...installed.capture,
+          snapshot: {
+            ...installed.capture.snapshot,
+            nodes: [{ id: storedId, revision: "1", role: "assistant", parent_id: input, settled: true }],
+            fences: { ...installed.capture.snapshot.fences, history: mode === "wrong-history" ? "12" : "11" }
+          },
+          status: "captured",
+          view: installed.view!,
+          rows: [{ id: storedId, revision: "1", role: "assistant", parent_id: input, settled: true }],
+          selected_content: [{
+            id: storedId, revision: "1", images: [],
+            message: mode === "wrong-text" ? "Changed" : "Original-roleplay reply",
+            extra_metadata: { mood_label: "unknown", emote_events: [
+              { state: "joy", at_char: 0 }, { state: "unknown", at_char: mode === "invalid-offset" ? 500 : 3 }
+            ] }
+          }]
+        } as typeof installed.capture
+        if (surfaces) useStoreMessageOption.setState(formatSelectedHistory(installed.capture))
+        return ok
+      })
+      try {
+        await act(async () => { await sendSavedRoleplay(mounted.params) })
+        await surfaces?.expectResult("Original-roleplay reply", "unknown")
+        if (mode === "fresh" || mode === "snapshot")
+          expect(present).toHaveBeenCalledExactlyOnceWith("joy", expect.any(Function))
+        else expect(present).not.toHaveBeenCalled()
+      } finally {
+        surfaces?.unmount()
+        remove()
+      }
+    }
+  )
+
   it("accepts the real single-user credential scope for a linked saved character", async () => {
     io.config.mockResolvedValue({
       ...scope.config,
@@ -366,6 +453,54 @@ describe("saved Roleplay user workflow", () => {
     await expect(sendNativeHistoryCharacter(mounted.params)).rejects.toThrow()
     expect(io.append).not.toHaveBeenCalled()
     expect(io.legacy).not.toHaveBeenCalled()
+  })
+  it.each([
+    {
+      boundary: "server",
+      requestScope: { ...scope, config: { ...scope.config, serverUrl: "https://other-roleplay.test" } }
+    },
+    { boundary: "account", requestScope: { ...scope, userId: 2 } }
+  ])("explains a different prompt $boundary before admission", async ({ requestScope }) => {
+    const mounted = await prepare()
+    io.snapshot.mockResolvedValueOnce({ ...mounted.promptSnapshot, requestScope })
+
+    const error = await sendNativeHistoryCharacter(mounted.params).catch((cause) => cause)
+    const canRestore = nativeSettingsDraftRestoreGuard(error, mounted.params.sourceIsCurrent)
+    const feedback = describeChatRequestScopeChange(error, (_key, options) => options.defaultValue, Boolean(canRestore))
+    expect(feedback).toBe(
+      "Your message wasn't added to the chat. The active server or account changed. Reopen the page and try again."
+    )
+    expect(canRestore?.()).toBe(true)
+    expect(io.capabilities).not.toHaveBeenCalled()
+    expect(io.append).not.toHaveBeenCalled()
+    expect(mounted.promptSnapshot.release).toHaveBeenCalledOnce()
+
+    mounted.retire()
+    expect(canRestore?.()).toBe(false)
+  })
+  it("keeps draft restoration disabled after the captured account is invalidated", async () => {
+    const mounted = await prepare()
+    io.snapshot.mockImplementationOnce(async () => {
+      mounted.auth.abort()
+      return mounted.promptSnapshot
+    })
+
+    const error = await sendNativeHistoryCharacter(mounted.params).catch((cause) => cause)
+    expect(isRequestConfigScopeChangedError(error)).toBe(true)
+    expect(nativeSettingsDraftRestoreGuard(error, mounted.params.sourceIsCurrent)).toBeUndefined()
+    expect(io.append).not.toHaveBeenCalled()
+  })
+  it("treats a retired view on the same server as a stale selection", async () => {
+    const mounted = await prepare()
+    io.snapshot.mockImplementationOnce(async () => {
+      mounted.earlier()
+      return mounted.promptSnapshot
+    })
+
+    const error = await sendNativeHistoryCharacter(mounted.params).catch((cause) => cause)
+    expect(error).toMatchObject({ cause: { message: "stale_selection" } })
+    expect(nativeSettingsDraftRestoreGuard(error, mounted.params.sourceIsCurrent)).toBeUndefined()
+    expect(io.append).not.toHaveBeenCalled()
   })
   it("holds a non-tail accepted view before input admission", async () => {
     const mounted = await prepare()
@@ -492,6 +627,16 @@ describe("saved Roleplay user workflow", () => {
       const [entry] = await loadHistoryTurnRecoveries({ profile_id: "profile", client_session_id: "cold-held-read" }, mounted.view)
       expect(entry.turn.state).toBe("unknown")
       await expect(sendNativeHistoryCharacter(mounted.params)).rejects.toMatchObject({ cause: { message: "roleplay_resume_review_required" } })
+      useStoreMessageOption.setState({serverChatAssistantId: "12", serverChatCharacterId: 12})
+      const revoke = permitVisualStates({
+        ownerKey: chatDraftOwnerKey(mounted.owner.request_scope),
+        characterId: "12", conversationId: mounted.view.conversation_id, isCurrent: () => true
+      }, ["happy"], "gpt-4o-mini")
+      try {
+        await expect(sendNativeHistoryCharacter({
+          ...mounted.params, characterId: "12", model: "openai:gpt-4o-mini", settings: {apiProvider:"openai"}
+        })).rejects.toMatchObject({ cause: { message: "roleplay_resume_review_required" } })
+      } finally { revoke() }
       expect(io.complete).toHaveBeenCalledOnce()
       expect(io.append).toHaveBeenCalledOnce()
     } finally {
@@ -887,7 +1032,7 @@ it.each(["request-scope", "handle-owner"])("private saved Roleplay rejects a for
   const result = await sendNativeHistoryCharacter({ ...mounted.params,
     privateDraft: { handle, requestScope: boundary === "request-scope" ? { ...scope, userId: 2 } : scope, isCurrent: () => true }
   }).catch(error => error)
-  expect(result).toMatchObject({ message: "request_config_scope_changed" })
+  expect(isRequestConfigScopeChangedError(result)).toBe(true)
   expect(io.detail).not.toHaveBeenCalled()
   expect(io.append).not.toHaveBeenCalled()
   expect(io.complete).not.toHaveBeenCalled()

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any, Protocol, runtime_checkable
 
+from tldw_Server_API.app.core.exceptions import ResponseTooLargeError as ResponseTooLargeError
+
 from .reference_manager_types import (
     NormalizedReferenceCollection,
     NormalizedReferenceItem,
@@ -39,4 +41,8 @@ class ReferenceManagerAdapter(Protocol):
         self,
         account: dict[str, Any],
         attachment: ReferenceAttachmentCandidate,
-    ) -> bytes: ...
+        *,
+        max_bytes: int | None = None,
+    ) -> bytes:
+        """Bound the response during download and raise ResponseTooLargeError if it exceeds max_bytes."""
+        ...

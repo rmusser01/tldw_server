@@ -49,7 +49,6 @@ def test_request_context_excludes_raw_input_and_secret_fields():
         encoding_format="float",
         request_id="req-1",
         testing=True,
-        adapters_enabled=True,
     )
 
     for forbidden_attribute in ("raw_input", "texts", "input", "api_key", "authorization"):

@@ -98,6 +98,21 @@ describe("TldwApiClient listAllCharacters", () => {
     ])
   })
 
+  it("cancels an in-flight page and does not start the next page when the caller leaves", async () => {
+    const controller = new AbortController()
+    let complete!: (rows: unknown[]) => void
+    mocks.bgRequest.mockImplementationOnce(() => new Promise(resolve => { complete = resolve }))
+    const client = new TldwApiClient()
+    const pending = client.listAllCharacters({ pageSize: 1, signal: controller.signal })
+    await vi.waitFor(() => expect(mocks.bgRequest).toHaveBeenCalledOnce())
+    controller.abort()
+    complete([{ id: 1 }])
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" })
+    expect(mocks.bgRequest).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      path: "/api/v1/characters/?limit=1&offset=0", abortSignal: controller.signal
+    }))
+  })
+
   it("stops when a page contains no new character identities", async () => {
     const repeatedPage = [
       { id: "a", name: "Alpha" },

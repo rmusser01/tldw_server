@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
 import React from "react"
-import { render, screen, waitFor } from "@testing-library/react"
+import { screen, waitFor } from "@testing-library/react"
+import { render } from "../../shared/__tests__/render-with-watchlists-query"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { JobsTab } from "../JobsTab"
 
@@ -22,15 +23,10 @@ const mocks = vi.hoisted(() => ({
   storeStateRef: { current: {} as Record<string, any> }
 }))
 
-vi.mock("react-i18next", () => ({
-  useTranslation: () => ({
-    t: (_key: string, defaultValue?: unknown, options?: Record<string, unknown>) => {
-      if (typeof defaultValue !== "string") return _key
-      if (!options) return defaultValue
-      return defaultValue.replace(/\{\{(\w+)\}\}/g, (_, token) => String(options[token] ?? ""))
-    }
-  })
-}))
+vi.mock("react-i18next", async () => {
+  const { watchlistsT } = await import("@/components/Option/Watchlists/shared/__tests__/watchlists-test-t")
+  return { useTranslation: () => ({ t: watchlistsT }) }
+})
 
 vi.mock("antd", () => {
   const Button = ({ children }: any) => <button type="button">{children}</button>
@@ -234,7 +230,7 @@ describe("JobsTab scope/filter summaries", () => {
       expect(screen.getByText("Tags: tech")).toBeInTheDocument()
       expect(screen.getByText("Exclude author: spam-bot")).toBeInTheDocument()
       expect(screen.getByTestId("job-output-linkage-77")).toHaveTextContent(
-        "Output linkage: Save a briefing in Reports after each run • Template: briefing_markdown • Reports (required) • Deliver by email • Save to Chatbook • concise briefing audio targeting 8 minutes"
+        "Output linkage: Save a briefing in Reports after each run • Template: briefing_markdown • Deliver by email • Save to Chatbook • concise briefing audio targeting 8 minutes"
       )
     })
   })

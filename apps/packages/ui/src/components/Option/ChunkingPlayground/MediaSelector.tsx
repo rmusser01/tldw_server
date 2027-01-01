@@ -1,7 +1,8 @@
 import React, { useState } from "react"
 import { useTranslation } from "react-i18next"
-import { Select, Spin, Alert, Typography } from "antd"
+import { Select, Spin, Typography } from "antd"
 import { useQuery } from "@tanstack/react-query"
+import { Alert } from "@/components/ui/primitives/Alert"
 import { bgRequest } from "@/services/background-proxy"
 
 const { Text } = Typography
@@ -110,13 +111,14 @@ export const MediaSelector: React.FC<MediaSelectorProps> = ({ onSelect }) => {
   if (listError) {
     return (
       <Alert
-        type="error"
+        variant="error"
         title={t(
           "settings:chunkingPlayground.loadMediaListError",
           "Failed to load media library"
         )}
-        description={(listError as Error)?.message}
-      />
+      >
+        {(listError as Error)?.message}
+      </Alert>
     )
   }
 
@@ -160,7 +162,7 @@ export const MediaSelector: React.FC<MediaSelectorProps> = ({ onSelect }) => {
       )}
 
       {contentError && (
-        <Alert type="warning" title={contentError} showIcon />
+        <Alert variant="warning" title={contentError} />
       )}
 
       {mediaList?.pagination && (

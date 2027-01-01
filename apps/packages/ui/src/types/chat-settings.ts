@@ -55,6 +55,7 @@ export interface ChatSettingsConfig {
   promptSearchIncludeServer: boolean
   stickyChatInput: boolean
   allowExternalImages: boolean
+  maxToolCallsPerTurn: number
 }
 
 export const DEFAULT_CHAT_SETTINGS: ChatSettingsConfig = {
@@ -95,7 +96,27 @@ export const DEFAULT_CHAT_SETTINGS: ChatSettingsConfig = {
   removeReasoningTagFromCopy: true,
   promptSearchIncludeServer: false,
   stickyChatInput: false,
-  allowExternalImages: false
+  allowExternalImages: false,
+  maxToolCallsPerTurn: 250
+}
+
+export const MAX_TOOL_CALLS_PER_TURN_KEY = "maxToolCallsPerTurn"
+
+export const normalizeMaxToolCallsPerTurn = (value: unknown): number | undefined => {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    const truncated = Math.trunc(value)
+    return truncated >= 1 ? truncated : undefined
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim()
+    if (!trimmed) return undefined
+    const parsed = Number(trimmed)
+    if (Number.isFinite(parsed)) {
+      const truncated = Math.trunc(parsed)
+      return truncated >= 1 ? truncated : undefined
+    }
+  }
+  return undefined
 }
 
 /**

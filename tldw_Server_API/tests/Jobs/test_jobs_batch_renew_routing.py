@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from contextlib import nullcontext
 from datetime import datetime, timezone
 from typing import Any
@@ -61,7 +60,10 @@ def _minimal_manager(backend: str) -> tuple[JobManager, FakeConnection]:
     ("backend", "backend_name"),
     [("sqlite", "_sqlite_renew_leases_batch"), ("postgres", "_postgres_renew_leases_batch")],
 )
+@pytest.mark.parametrize(("cap", "expected_seconds"), [(60, (1, 30, 60)), (15, (1, 15, 15))])
 def test_batch_renew_routes_normalized_ordered_items_to_backend(
+    cap: int,
+    expected_seconds: tuple[int, int, int],
     monkeypatch: pytest.MonkeyPatch,
     backend: str,
     backend_name: str,
@@ -72,18 +74,17 @@ def test_batch_renew_routes_normalized_ordered_items_to_backend(
     dispatched: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     lease_max_reads = 0
     enforcement_resolutions = 0
-    real_getenv = os.getenv
+    monkeypatch.setenv("JOBS_LEASE_MAX_SECONDS", str(cap))
+    read_cap = manager_module.jobs_lease_max_seconds
 
     def backend_operation(*args: Any, **kwargs: Any) -> BatchRenewLeasesResult:
         dispatched.append((args, kwargs))
         return BatchRenewLeasesResult(requested_count=3, applied_count=2)
 
-    def getenv(name: str, default: str | None = None) -> str | None:
+    def measured_cap() -> int:
         nonlocal lease_max_reads
-        if name == "JOBS_LEASE_MAX_SECONDS":
-            lease_max_reads += 1
-            return "60"
-        return real_getenv(name, default)
+        lease_max_reads += 1
+        return read_cap()
 
     def should_enforce_ack() -> bool:
         nonlocal enforcement_resolutions
@@ -91,7 +92,7 @@ def test_batch_renew_routes_normalized_ordered_items_to_backend(
         return True
 
     monkeypatch.setattr(manager_module, backend_name, backend_operation, raising=False)
-    monkeypatch.setattr(manager_module.os, "getenv", getenv)
+    monkeypatch.setattr(manager_module, "jobs_lease_max_seconds", measured_cap)
     monkeypatch.setattr(manager, "_should_enforce_ack", should_enforce_ack)
 
     applied_count = manager.batch_renew_leases(
@@ -109,7 +110,7 @@ def test_batch_renew_routes_normalized_ordered_items_to_backend(
     assert args == expected_args
     command = kwargs["command"]
     assert tuple(item.job_id for item in command.items) == (3, 2, 1)
-    assert tuple(item.seconds for item in command.items) == (1, 30, 60)
+    assert tuple(item.seconds for item in command.items) == expected_seconds
     assert tuple(item.worker_id for item in command.items) == ("worker-a", "worker-b", "worker-c")
     assert tuple(item.lease_id for item in command.items) == ("lease-a", "lease-b", "lease-c")
     assert command.enforce is True

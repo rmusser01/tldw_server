@@ -8,7 +8,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseBackend
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseBackend, QueryResult
+from tldw_Server_API.app.core.DB_Management.retry_policy import run_with_contention_retry
 
 MEDIA_TICKET_PURPOSES = {"playback", "download"}
 
@@ -126,6 +127,10 @@ class AudioStudioMediaTicketStore:
             for statement in statements:
                 self.backend.execute(statement, connection=conn)
 
+    def _execute(self, sql: str, parameters: tuple[Any, ...]) -> QueryResult:
+        """Retry one autocommitted statement after a transient lock failure."""
+        return run_with_contention_retry(lambda: self.backend.execute(sql, parameters))
+
     def create_ticket(
         self,
         *,
@@ -154,7 +159,7 @@ class AudioStudioMediaTicketStore:
                 "(token_hash, user_id, project_id, artifact_id, purpose, expires_at, created_at, created_by_auth_mode) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
             )
-        self.backend.execute(
+        self._execute(
             sql,
             (token_hash, user_id, project_id, artifact_id, purpose, expiry, now, created_by_auth_mode),
         )
@@ -168,7 +173,7 @@ class AudioStudioMediaTicketStore:
             sql = "SELECT * FROM audio_studio_media_tickets WHERE token_hash = %s"
         else:
             sql = "SELECT * FROM audio_studio_media_tickets WHERE token_hash = ?"
-        result = self.backend.execute(sql, (token_hash,))
+        result = self._execute(sql, (token_hash,))
         return _row_to_ticket(result.first)
 
     def get_by_raw_token(self, raw_token: str) -> AudioStudioMediaTicketRow | None:
@@ -180,7 +185,7 @@ class AudioStudioMediaTicketStore:
             sql = "UPDATE audio_studio_media_tickets SET last_redeemed_at = %s WHERE token_hash = %s"
         else:
             sql = "UPDATE audio_studio_media_tickets SET last_redeemed_at = ? WHERE token_hash = ?"
-        self.backend.execute(sql, (now, token_hash))
+        self._execute(sql, (now, token_hash))
         return self.get_by_hash(token_hash)
 
     def consume_download_ticket(self, token_hash: str) -> AudioStudioMediaTicketRow | None:
@@ -191,7 +196,7 @@ class AudioStudioMediaTicketStore:
                 "SET consumed_at = %s, last_redeemed_at = %s "
                 "WHERE token_hash = %s AND purpose = %s "
                 "AND consumed_at IS NULL AND revoked_at IS NULL "
-                "AND expires_at > %s"
+                "AND expires_at > %s RETURNING *"
             )
         else:
             sql = (
@@ -199,12 +204,9 @@ class AudioStudioMediaTicketStore:
                 "SET consumed_at = ?, last_redeemed_at = ? "
                 "WHERE token_hash = ? AND purpose = ? "
                 "AND consumed_at IS NULL AND revoked_at IS NULL "
-                "AND expires_at > ?"
+                "AND expires_at > ? RETURNING *"
             )
-        result = self.backend.execute(sql, (now, now, token_hash, "download", now))
-        if result.rowcount != 1:
-            return None
-        return self.get_by_hash(token_hash)
+        return _row_to_ticket(self._execute(sql, (now, now, token_hash, "download", now)).first)
 
     def revoke_ticket(self, token_hash: str) -> AudioStudioMediaTicketRow | None:
         now = to_db_timestamp(utc_now())
@@ -212,7 +214,7 @@ class AudioStudioMediaTicketStore:
             sql = "UPDATE audio_studio_media_tickets SET revoked_at = %s WHERE token_hash = %s"
         else:
             sql = "UPDATE audio_studio_media_tickets SET revoked_at = ? WHERE token_hash = ?"
-        self.backend.execute(sql, (now, token_hash))
+        self._execute(sql, (now, token_hash))
         return self.get_by_hash(token_hash)
 
     def cleanup(self, *, retention: timedelta) -> int:
@@ -224,5 +226,5 @@ class AudioStudioMediaTicketStore:
             )
         else:
             sql = "DELETE FROM audio_studio_media_tickets WHERE expires_at < ? OR consumed_at < ? OR revoked_at < ?"
-        result = self.backend.execute(sql, (cutoff, cutoff, cutoff))
+        result = self._execute(sql, (cutoff, cutoff, cutoff))
         return max(int(result.rowcount or 0), 0)

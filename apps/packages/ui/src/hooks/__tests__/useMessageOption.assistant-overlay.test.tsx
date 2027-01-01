@@ -305,10 +305,6 @@ vi.mock("@/services/rag/unified-rag", () => ({
   toRagAdvancedOptions: vi.fn((value) => value || {})
 }))
 
-vi.mock("@/store/model", () => ({
-  useStoreChatModelSettings: () => ({ apiProvider: undefined })
-}))
-
 vi.mock("@/store/option", () => ({
   useStoreMessageOption: Object.assign((selector?: (state: Record<string, unknown>) => unknown) =>
     selector ? selector(storeState) : storeState, {

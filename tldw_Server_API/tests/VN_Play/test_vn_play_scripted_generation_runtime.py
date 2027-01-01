@@ -311,6 +311,7 @@ async def test_cancel_generation_confirmation_with_on_cancel_runs_authored_branc
                     }
                 ],
                 "cancelled": [
+                    {"op": "stop_bgm"},
                     {"op": "narrate", "text": "The generation was cancelled."},
                     {"op": "end"},
                 ],
@@ -324,7 +325,7 @@ async def test_cancel_generation_confirmation_with_on_cancel_runs_authored_branc
     )
     request_id = _waiting_generation_request_id(service, session.id)
 
-    response = service.cancel_script_generation_request(
+    response = await service.cancel_script_generation_request(
         session.id,
         generation_request_id=request_id,
         client_scene_version=int(first["scene_version"]),
@@ -336,6 +337,8 @@ async def test_cancel_generation_confirmation_with_on_cancel_runs_authored_branc
     assert response["script_state"]["ended"] is True
     model_event = next(event for event in response["events"] if event["event_type"] == "model_turn")
     assert model_event["event_payload"]["narrative_text"] == "The generation was cancelled."
+    stop = next(event for event in response["events"] if event["event_type"] == "audio_directive_applied")
+    assert stop["event_payload"]["directive"]["op"] == "stop_bgm"
     request = service.repo.get_generation_request(request_id, owner_user_id=42)
     assert request is not None
     assert request["status"] == "canceled"
@@ -364,7 +367,7 @@ async def test_cancel_generation_confirmation_without_on_cancel_leaves_stable_st
     )
     request_id = _waiting_generation_request_id(service, session.id)
 
-    response = service.cancel_script_generation_request(
+    response = await service.cancel_script_generation_request(
         session.id,
         generation_request_id=request_id,
         client_scene_version=int(first["scene_version"]),
@@ -490,7 +493,7 @@ async def test_cancel_generation_invalid_on_cancel_does_not_mutate_request(
     request_id = _waiting_generation_request_id(service, session.id)
 
     with pytest.raises(VNPlayTurnError):
-        service.cancel_script_generation_request(
+        await service.cancel_script_generation_request(
             session.id,
             generation_request_id=request_id,
             client_scene_version=1,
@@ -1327,3 +1330,38 @@ async def test_generated_choice_target_must_match_generation_opcode(
             client_scene_version=1,
             idempotency_key="tampered-target-select",
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("literal", [False, True])
+async def test_cues_obey_conditions_and_generation_boundaries(
+    chacha_db: CharactersRAGDB,
+    literal: bool,
+) -> None:
+    service, session, adapter, _ = _scripted_service(
+        chacha_db,
+        program=_program_with_generates(
+            {"op": "set_background", "slot_key": "unknown"},
+            {"op": "play_sfx", "media_ref": "missing"},
+            {"op": "stop_bgm", "if": {"var": "missing", "value": True}},
+            {"op": "clear_visuals"},
+            {"op": "generate", "id": "line", "prompt": "Read", "text": "Loud." if literal else ""},
+            {"op": "stop_bgm"},
+            {"op": "end"},
+        ),
+    )
+    first = await service.advance_script(session.id, client_scene_version=0, idempotency_key="before")
+    assert [event["event_type"] for event in first["events"]] == [
+        "visual_directive_rejected",
+        "audio_directive_rejected",
+        "visual_directive_applied",
+        "model_turn",
+        "scene_state_changed",
+    ]
+    assert len(adapter.calls) == (0 if literal else 1)
+    second = await service.advance_script(session.id, client_scene_version=1, idempotency_key="after")
+    assert [event["event_type"] for event in second["events"]] == [
+        "audio_directive_applied",
+        "scene_state_changed",
+    ]
+    assert second["script_state"]["ended"] is True

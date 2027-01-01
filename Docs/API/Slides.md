@@ -65,6 +65,12 @@ Notes:
 - Reveal.js ZIP bundles assets from `SLIDES_REVEALJS_ASSETS_DIR` or the default bundled assets under `tldw_Server_API/app/core/Slides/revealjs`.
 - Markdown export uses `marp_theme` if set; otherwise uses Reveal→Marp mapping.
 
+### Rendered video outputs
+
+A completed presentation render returns an `output_id`. Use `GET /api/v1/outputs/{output_id}` for its metadata or `GET /api/v1/outputs` to list it alongside text and audio outputs. The stored video format is `mp4` or `webm`.
+
+Download the video with `GET /api/v1/outputs/{output_id}/download` or `GET /api/v1/outputs/download/by-name?title=…&format=mp4` (use `webm` for WebM). The response uses `video/mp4` or `video/webm`. `HEAD /api/v1/outputs/{output_id}/download` returns the same media type and byte length.
+
 ## Settings Allowlist (Reveal.js)
 Allowed keys:
 `transition`, `backgroundTransition`, `slideNumber`, `controls`, `progress`, `hash`, `center`,

@@ -4,6 +4,11 @@
 # Imports
 import asyncio
 import contextlib
+import time
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from hashlib import sha256
+from hmac import compare_digest
 from typing import Any, Optional, Union
 from uuid import UUID
 
@@ -17,7 +22,9 @@ from pydantic import BaseModel, Field, ValidationError
 
 # API Dependencies
 from tldw_Server_API.app.api.v1.API_Deps.v1_endpoint_deps import oauth2_scheme
+from tldw_Server_API.app.core.AuthNZ.account_lock import StaleCredentialError, assert_account_not_locked
 from tldw_Server_API.app.core.AuthNZ.api_key_manager import get_api_key_manager
+from tldw_Server_API.app.core.AuthNZ.bearer_only_ingress import bearer_only_ingress_path
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError, InvalidTokenError, TokenExpiredError
 from tldw_Server_API.app.core.AuthNZ.ip_allowlist import (
@@ -29,8 +36,7 @@ from tldw_Server_API.app.core.AuthNZ.ip_allowlist import (
 from tldw_Server_API.app.core.AuthNZ.jwt_service import get_jwt_service
 from tldw_Server_API.app.core.AuthNZ.org_rbac import apply_scoped_permissions
 from tldw_Server_API.app.core.AuthNZ.orgs_teams import (
-    list_memberships_for_user,
-    list_org_memberships_for_user,
+    list_active_scope_memberships_for_user,
 )
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.repos.rbac_repo import AuthnzRbacRepo
@@ -45,7 +51,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.scope_context import ScopeContext, get_scope, set_scope
-from tldw_Server_API.app.core.exceptions import InactiveUserError
+from tldw_Server_API.app.core.exceptions import InactiveUserError, MembershipReadError
 from tldw_Server_API.app.core.testing import (
     is_test_context,
 )
@@ -74,6 +80,10 @@ _USER_DB_NONCRITICAL_EXCEPTIONS = (
     TokenExpiredError,
     ValidationError,
 )
+_USER_DB_MEMBERSHIP_EXCEPTIONS: tuple[type[BaseException], ...] = (
+    *_USER_DB_NONCRITICAL_EXCEPTIONS,
+    MembershipReadError,
+)
 
 #######################################################################################################################
 
@@ -99,11 +109,7 @@ def get_effective_permissions(user_id: int) -> list[str]:
     delegates to the RBAC repository facade.
     """
     repo = AuthnzRbacRepo(client_id="authnz_effective_permissions")
-    try:
-        return list(repo.get_effective_permissions(int(user_id)))
-    except _USER_DB_NONCRITICAL_EXCEPTIONS:
-        logger.exception("Failed to resolve effective permissions for user_id={}", user_id)
-        return []
+    return list(repo.get_effective_permissions(int(user_id)))
 
 
 def _enrich_user_with_rbac(
@@ -122,8 +128,6 @@ def _enrich_user_with_rbac(
     if user_id is None:
         return roles, perms, is_admin_flag
 
-    base_perms: set[str] = set()
-
     # Roles from centralized RBAC repository
     try:
         role_rows = repo.get_user_roles(int(user_id))
@@ -141,52 +145,22 @@ def _enrich_user_with_rbac(
         else:
             logger.debug(f"RBAC enrichment failed for user {user_id} roles: {rb_exc}")
 
-    def _merge_role_permissions(role_name: str) -> None:
-        """Merge role_permissions-derived permission codes into base_perms (best-effort)."""
-        nonlocal base_perms
-        try:
-            role_row_id = repo.get_role_id_by_name(str(role_name))
-        except _USER_DB_NONCRITICAL_EXCEPTIONS as rb_exc_lookup:  # pragma: no cover - best-effort lookup
-            role_row_id = None
-            if pii_redact_logs:
-                logger.debug("RBAC role permission lookup failed [redacted]")
-            else:
-                logger.debug(
-                    f"RBAC role permission lookup failed for role {role_name}: {rb_exc_lookup}"
-                )
-        if role_row_id is None:
-            return
-        try:
-            role_perms = repo.get_role_effective_permissions(int(role_row_id))
-            for pname in role_perms.get("all_permissions", []):
-                if pname:
-                    base_perms.add(str(pname))
-        except _USER_DB_NONCRITICAL_EXCEPTIONS as rb_exc_role:  # pragma: no cover - best-effort
-            if pii_redact_logs:
-                logger.debug("RBAC role permission expansion failed [redacted]")
-            else:
-                logger.debug(
-                    f"RBAC role permission expansion failed for role {role_name}: {rb_exc_role}"
-                )
-
-    # Effective permissions from RBAC helper (roles + user overrides)
+    # This result already includes role grants and direct overrides. An empty
+    # list can mean every grant was denied, so never reconstruct it from roles.
     try:
         base_perms = set(get_effective_permissions(int(user_id)))
-    except _USER_DB_NONCRITICAL_EXCEPTIONS as rb_exc:
-        if pii_redact_logs:
-            logger.debug("RBAC enrichment failed for permissions (details redacted)")
-        else:
-            logger.debug(f"RBAC enrichment failed for user {user_id} permissions: {rb_exc}")
-
-    # If we learned roles but permission expansion failed (schema drift, stale caches, etc),
-    # fall back to role-permission mappings so baseline permission gates keep working.
-    if roles and not base_perms:
-        for role_name in roles:
-            _merge_role_permissions(role_name)
-
-    perms = sorted(base_perms)
-    if is_admin_flag:
-        perms = sorted(set(perms) | {"system.configure"})
+        # Older admin accounts can lack the default role mapping. Preserve their
+        # compatibility grant only when it has not been explicitly revoked.
+        if is_admin_flag and "system.configure" not in base_perms:
+            if not repo.has_active_denial(int(user_id), "system.configure"):
+                base_perms.add("system.configure")
+        perms = sorted(base_perms)
+    except Exception as exc:
+        logger.bind(error_type=type(exc).__name__).error("Unable to resolve effective permissions")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Unable to resolve permissions",
+        ) from None
 
     return roles, perms, is_admin_flag
 
@@ -467,6 +441,118 @@ async def verify_single_user_api_key(
     return True
 
 
+def _enforce_account_state(
+    user: User, user_data: dict, payload: dict, credentials_exception: HTTPException
+) -> None:
+    """Refuse an inactive user, a locked account (423) and a token issued before the last unlock (401)."""
+    if not user.is_active:
+        if get_settings().PII_REDACT_LOGS:
+            logger.warning("Authentication attempt by inactive user (details redacted)")
+        else:
+            logger.warning(f"Authentication attempt by inactive user: {user.username} (ID: {user.id})")
+        raise InactiveUserError("Inactive user")
+    try:
+        assert_account_not_locked(user_data, token_iat=payload.get("iat"))
+    except StaleCredentialError as exc:
+        logger.warning("Token issued before the last account unlock for user {}", user.id)
+        raise credentials_exception from exc
+
+
+def credential_checked_at(request: Request) -> Optional[datetime]:
+    """When this request's credential check began, as a timezone-aware UTC ``iat`` for a token it mints.
+
+    ``verify_jwt_and_fetch_user`` and ``authenticate_api_key_user`` store the whole second before they read
+    the account. A take-back that completes after that read sets ``credentials_valid_after`` past it, so such a
+    token is refused. ``None`` (mint at now) when no check ran in this request, e.g. an overridden principal.
+    """
+    value = getattr(getattr(request, "state", None), "credential_checked_at", None)
+    return datetime.fromtimestamp(value, tz=timezone.utc) if isinstance(value, int) else None
+
+
+class AccessTokenDecodeError(HTTPException):
+    """A credential rejection during decoding, before any user or authorization lookup."""
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _VerifiedAccessUser:
+    """Request-local binding for JWT-only callers. Never retain the bearer itself."""
+
+    digest: bytes
+    context: AuthContext
+    user: User
+    authority: AuthPrincipal
+
+
+def verified_access_user(request: Request, token: str) -> Optional[User]:
+    """Reuse a completed JWT check only for its original context, user and bearer."""
+    verified = getattr(request.state, "_verified_access_user", None)
+    if not isinstance(verified, _VerifiedAccessUser):
+        return None
+    if getattr(request.state, "auth", None) is not verified.context:
+        return None
+    cached_user = getattr(request.state, "_auth_user", None)
+    if cached_user is not None and cached_user is not verified.user:
+        return None
+    if not compare_digest(verified.digest, sha256(token.encode()).digest()):
+        return None
+    # Both downstream objects are mutable. Never reuse permissions changed
+    # since verification, even if the same objects are still attached.
+    if not verified.user.is_active or verified.context.principal != verified.authority:
+        return None
+    if _access_principal(verified.user) != verified.authority:
+        return None
+    return verified.user
+
+
+def _access_principal(user: User) -> AuthPrincipal:
+    """Build the request principal from the verified account and its effective permissions."""
+    return AuthPrincipal(
+        kind="user",
+        user_id=user.id_int,
+        api_key_id=None,
+        username=getattr(user, "username", None),
+        email=getattr(user, "email", None),
+        subject=None,
+        token_type="access",
+        jti=None,
+        impersonation=user.impersonation,
+        impersonated_by=user.impersonated_by,
+        roles=list(user.roles or []),
+        permissions=list(user.permissions or []),
+        is_admin=bool(user.is_admin),
+        org_ids=user.org_ids,
+        team_ids=user.team_ids,
+        active_org_id=user.active_org_id,
+        active_team_id=user.active_team_id,
+    )
+
+
+def _attach_access_user(request: Request, token: str, user: User, *, unscoped_access: bool) -> None:
+    """Attach the shared auth context and separate proof for unscoped personal access."""
+    try:
+        principal = _access_principal(user)
+        ip = request.client.host if getattr(request, "client", None) else None
+        user_agent = request.headers.get("User-Agent") if getattr(request, "headers", None) else None
+        request_id = (
+            request.headers.get("X-Request-ID") if getattr(request, "headers", None) else None
+        ) or getattr(request.state, "request_id", None)
+        request.state.auth = AuthContext(
+            principal=principal,
+            ip=ip,
+            user_agent=user_agent,
+            request_id=request_id,
+        )
+        digest = sha256(token.encode()).digest()
+        authority = principal.model_copy(deep=True)
+        request.state._verified_access_user = _VerifiedAccessUser(digest, request.state.auth, user, authority)
+        if unscoped_access and not principal.impersonation:
+            # Keep the verified authority detached from mutable downstream request claims.
+            request.state._verified_unscoped_access_bearer_digest = digest
+            request.state._verified_unscoped_access_principal = authority
+    except _USER_DB_NONCRITICAL_EXCEPTIONS:
+        logger.exception("Unable to populate AuthContext in verify_jwt_and_fetch_user")
+
+
 async def verify_jwt_and_fetch_user(request: Request, token: str = Depends(oauth2_scheme)) -> User:
     """
     Dependency to verify JWT and fetch user details.
@@ -475,6 +561,14 @@ async def verify_jwt_and_fetch_user(request: Request, token: str = Depends(oauth
     AUTH_MODE; callers decide whether JWTs are appropriate for their
     deployment via configuration and routing, not via this helper.
     """
+    if getattr(request, "state", None) is not None:  # before the account read: see credential_checked_at
+        request.state.credential_checked_at = int(time.time())
+    try:
+        request.state._verified_access_user = None
+        request.state._verified_unscoped_access_principal = None
+        request.state._verified_unscoped_access_bearer_digest = None
+    except _USER_DB_NONCRITICAL_EXCEPTIONS:
+        pass
 
     # Resolve users via the AuthNZ repository to keep backend differences localized.
     try:
@@ -491,12 +585,25 @@ async def verify_jwt_and_fetch_user(request: Request, token: str = Depends(oauth
         detail="Could not validate credentials",
         headers={"WWW-Authenticate": "Bearer"},
     )
-    pii_redact_logs = get_settings().PII_REDACT_LOGS
+    settings = get_settings()
+    pii_redact_logs = settings.PII_REDACT_LOGS
 
     # Use new JWT service to decode token
     jwt_service = get_jwt_service()
+    if bearer_only_ingress_path(request) is not None and (
+        settings.AUTH_MODE != "multi_user" or not jwt_service.has_multi_user_signing_authority
+    ):
+        raise credentials_exception
     try:
         payload = jwt_service.decode_access_token(token)
+    except _USER_DB_NONCRITICAL_EXCEPTIONS as exc:
+        logger.warning("Access token decoding failed: {}", type(exc).__name__)
+        raise AccessTokenDecodeError(
+            status_code=credentials_exception.status_code,
+            detail=credentials_exception.detail,
+            headers=credentials_exception.headers,
+        ) from exc
+    try:
         raw_subject = payload.get("user_id") or payload.get("sub")  # Handle both formats
         if raw_subject is None:
             logger.warning("Token payload missing user_id/sub claim")
@@ -540,8 +647,10 @@ async def verify_jwt_and_fetch_user(request: Request, token: str = Depends(oauth
             "schedule_id",
         )
         has_scoped_claim = any(payload.get(claim) is not None for claim in scoped_claims)
+        unscoped_access = type(payload) is dict and not has_scoped_claim
     except _USER_DB_NONCRITICAL_EXCEPTIONS:
         has_scoped_claim = False
+        unscoped_access = False
 
     if has_scoped_claim:
         def _route_declares_scope_enforcement(req: Request) -> bool:
@@ -587,7 +696,7 @@ async def verify_jwt_and_fetch_user(request: Request, token: str = Depends(oauth
         session_manager = await get_session_manager()
         if await session_manager.is_token_blacklisted(token, payload.get("jti")):
             logger.warning("Token has been revoked according to blacklist/session state")
-            raise credentials_exception
+            raise await session_manager.revoked_token_exception(token, credentials_exception)
     except HTTPException:
         raise
     except _USER_DB_NONCRITICAL_EXCEPTIONS as exc:
@@ -685,12 +794,7 @@ async def verify_jwt_and_fetch_user(request: Request, token: str = Depends(oauth
         ) from e
 
     # --- Final User Status Check ---
-    if not user.is_active:
-        if pii_redact_logs:
-            logger.warning("Authentication attempt by inactive user (details redacted)")
-        else:
-            logger.warning(f"Authentication attempt by inactive user: {user.username} (ID: {user.id})")
-        raise InactiveUserError("Inactive user")
+    _enforce_account_state(user, user_data, payload, credentials_exception)
 
     # Attach user id for downstream context (usage logging, RBAC rate limits)
     with contextlib.suppress(_USER_DB_NONCRITICAL_EXCEPTIONS):
@@ -709,7 +813,7 @@ async def verify_jwt_and_fetch_user(request: Request, token: str = Depends(oauth
                 detail=membership_error_detail,
             )
 
-        memberships = await list_memberships_for_user(membership_lookup_id)
+        memberships = await list_active_scope_memberships_for_user(membership_lookup_id)
         member_team_ids = _coerce_int_list(
             [m.get("team_id") for m in memberships if m.get("team_id") is not None]
         )
@@ -798,7 +902,7 @@ async def verify_jwt_and_fetch_user(request: Request, token: str = Depends(oauth
         active_org_id = _normalize_active_id(token_active_org_id, org_ids)
     except HTTPException:
         raise
-    except _USER_DB_NONCRITICAL_EXCEPTIONS as membership_exc:
+    except _USER_DB_MEMBERSHIP_EXCEPTIONS as membership_exc:
         if pii_redact_logs:
             logger.warning("JWT membership validation failed (details redacted)")
         else:
@@ -863,40 +967,7 @@ async def verify_jwt_and_fetch_user(request: Request, token: str = Depends(oauth
         else:
             logger.debug(f"Failed to set scope context for user {user.id}: {scope_exc}")
 
-    # Populate AuthContext for compatibility with the new principal model
-    try:
-        principal = AuthPrincipal(
-            kind="user",
-            user_id=user.id_int,
-            api_key_id=None,
-            username=getattr(user, "username", None),
-            email=getattr(user, "email", None),
-            subject=None,
-            token_type="access",
-            jti=None,
-            impersonation=user.impersonation,
-            impersonated_by=user.impersonated_by,
-            roles=list(user.roles or []),
-            permissions=list(user.permissions or []),
-            is_admin=bool(user.is_admin),
-            org_ids=org_ids,
-            team_ids=team_ids,
-            active_org_id=active_org_id,
-            active_team_id=active_team_id,
-        )
-        ip = request.client.host if getattr(request, "client", None) else None
-        user_agent = request.headers.get("User-Agent") if getattr(request, "headers", None) else None
-        request_id = (
-            request.headers.get("X-Request-ID") if getattr(request, "headers", None) else None
-        ) or getattr(request.state, "request_id", None)
-        request.state.auth = AuthContext(
-            principal=principal,
-            ip=ip,
-            user_agent=user_agent,
-            request_id=request_id,
-        )
-    except _USER_DB_NONCRITICAL_EXCEPTIONS:
-        logger.exception("Unable to populate AuthContext in verify_jwt_and_fetch_user")
+    _attach_access_user(request, token, user, unscoped_access=unscoped_access)
 
     if pii_redact_logs:
         logger.info("Authenticated active user (details redacted)")
@@ -969,6 +1040,8 @@ async def authenticate_api_key_user(request: Request, api_key: str) -> User:
     it also supports the bootstrapped SINGLE_USER_API_KEY without requiring a
     backing AuthNZ database row.
     """
+    if getattr(request, "state", None) is not None:  # before the account read: see credential_checked_at
+        request.state.credential_checked_at = int(time.time())
     settings = get_settings()
 
     # Single-user compatibility: treat the configured single-user API key(s)
@@ -1208,8 +1281,8 @@ async def authenticate_api_key_user(request: Request, api_key: str) -> User:
         active_org_id: Optional[int] = None
         memberships: list[dict[str, Any]] = []
         try:
-            memberships = await list_memberships_for_user(int(user_id))
-        except _USER_DB_NONCRITICAL_EXCEPTIONS as memberships_exc:
+            memberships = await list_active_scope_memberships_for_user(int(user_id))
+        except _USER_DB_MEMBERSHIP_EXCEPTIONS as memberships_exc:
             logger.debug(f"Membership lookup failed for user {user_id}: {memberships_exc}")
 
         member_team_ids = [
@@ -1247,20 +1320,10 @@ async def authenticate_api_key_user(request: Request, api_key: str) -> User:
             org_ids = [org_for_team]
         elif key_org_id is not None:
             if key_org_id not in [int(o) for o in member_org_ids if o is not None]:
-                try:
-                    org_memberships = await list_org_memberships_for_user(int(user_id))
-                    org_membership_ids = {
-                        int(m.get("org_id"))
-                        for m in org_memberships
-                        if m.get("org_id") is not None
-                    }
-                except _USER_DB_NONCRITICAL_EXCEPTIONS:
-                    org_membership_ids = set()
-                if key_org_id not in org_membership_ids:
-                    raise HTTPException(
-                        status_code=status.HTTP_403_FORBIDDEN,
-                        detail="API key org scope is not permitted",
-                    )
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="API key org scope is not permitted",
+                )
             org_ids = [key_org_id]
             team_ids = [
                 int(tid)

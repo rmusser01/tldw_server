@@ -1,4 +1,5 @@
 import { marked } from "marked"
+import { writeClipboardText } from "./write-clipboard-text"
 import markedKatexExtension from "./marked/katex"
 import { removeReasoning, replaceThinkTagToEM } from "@/libs/reasoning"
 import { isRemoveReasoningTagFromCopy } from "@/services/app"
@@ -46,6 +47,7 @@ export const copyToClipboard = async ({
     }
   }
 
-  // Fallback to plain text copying
-  navigator.clipboard.writeText(text)
+  // Fallback to plain text copying. Awaited, so a refused write rejects
+  // instead of letting the caller confirm a copy that did not happen.
+  await writeClipboardText(text)
 }

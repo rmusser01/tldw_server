@@ -237,11 +237,21 @@ export function useContentEditState(deps: UseContentEditStateDeps) {
     setAnalysisExpanded(false)
   }, [activeAnalysisIndex])
 
-  // Sync editing keywords with selected media
+  const pendingKeywordsSaveRef = useRef<{
+    keywords: string[]
+    persist: (kws: string[]) => Promise<void>
+  } | null>(null)
+
+  // Sync editing keywords with selected media (flush pending save instead of dropping)
   useEffect(() => {
     if (saveKeywordsTimeout.current) {
       clearTimeout(saveKeywordsTimeout.current)
       saveKeywordsTimeout.current = null
+      const pending = pendingKeywordsSaveRef.current
+      pendingKeywordsSaveRef.current = null
+      if (pending) {
+        void pending.persist(pending.keywords)
+      }
     }
     setEditingKeywords(selectedMedia?.keywords || [])
   }, [selectedMedia?.id, selectedMedia?.keywords])
@@ -328,6 +338,7 @@ export function useContentEditState(deps: UseContentEditStateDeps) {
         )
       } catch (err) {
         console.error('Failed to save keywords:', err)
+        setEditingKeywords(selectedMedia.keywords || [])
         message.error(
           t('review:mediaPage.keywordsSaveFailed', {
             defaultValue: 'Failed to save keywords'
@@ -345,8 +356,11 @@ export function useContentEditState(deps: UseContentEditStateDeps) {
     if (saveKeywordsTimeout.current) {
       clearTimeout(saveKeywordsTimeout.current)
     }
+    pendingKeywordsSaveRef.current = { keywords: newKeywords, persist: persistKeywords }
     saveKeywordsTimeout.current = setTimeout(() => {
-      persistKeywords(newKeywords)
+      saveKeywordsTimeout.current = null
+      pendingKeywordsSaveRef.current = null
+      void persistKeywords(newKeywords)
     }, 500)
   }, [persistKeywords])
 
@@ -397,6 +411,7 @@ export function useContentEditState(deps: UseContentEditStateDeps) {
     contentEditModalOpen,
     setContentEditModalOpen,
     editingContentText,
+    setEditingContentText,
     openContentEditModal,
     // Analysis edit
     analysisEditModalOpen,

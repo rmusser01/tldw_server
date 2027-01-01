@@ -45,6 +45,9 @@ import { useFolderStore } from "@/store/folder"
 import { useStoreMessageOption } from "@/store/option"
 import { usePlaygroundSessionStore } from "@/store/playground-session"
 import { FolderTree } from "@/components/Folders/FolderTree"
+import { FolderPickerModal } from "@/components/Sidepanel/Chat/FolderPickerModal"
+import { BulkFolderPickerModal } from "@/components/Sidepanel/Chat/BulkFolderPickerModal"
+import { BulkTagPickerModal } from "@/components/Sidepanel/Chat/BulkTagPickerModal"
 import { FolderChatList } from "../FolderChatList"
 
 const translations = i18next.createInstance()
@@ -78,6 +81,13 @@ const openCreate = async (user: ReturnType<typeof userEvent.setup>) => {
   await waitFor(() => expect(screen.getByPlaceholderText("Folder name")).toBeVisible())
   return screen.getByPlaceholderText("Folder name")
 }
+const folderCheckbox = async (name: string) =>
+  (await screen.findByText(name)).closest(".ant-tree-treenode")!.querySelector(".ant-tree-checkbox")!
+const readySaveButton = () => waitFor(() => {
+  const button = screen.getByRole("button", { name: "Save" })
+  expect(button).toBeEnabled()
+  return button
+})
 
 describe("actual Folders discovery retains its verified account and view", () => {
   beforeEach(() => { vi.resetAllMocks(); localStorage.clear(); io.connected = true; io.cachedFolders = []; seedReads()
@@ -96,9 +106,11 @@ describe("actual Folders discovery retains its verified account and view", () =>
   })
   it("a failed fresh read shows Retry without another account's cached names", async () => {
     io.cachedFolders = [{ ...folder, id: 42, name: "Cached private folder" }]
-    vi.mocked(api.fetchFolders).mockResolvedValue({ ok: false, status: 503, error: "Offline" } as never)
+    vi.mocked(api.fetchFolders).mockResolvedValue({ ok: false, status: 429, error: "Private request detail" } as never)
     renderView(list(owner()))
-    await waitFor(() => expect(useFolderStore.getState().error).toBe("Offline"))
+    expect(await screen.findByText("Could not load folders. Wait a moment and try again.")).toBeVisible()
+    expect(useFolderStore.getState().error).toMatchObject({ status: 429 })
+    expect(screen.queryByText("Private request detail")).not.toBeInTheDocument()
     expect(screen.queryByText("Cached private folder")).not.toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled()
     expect(db.folders.toArray).not.toHaveBeenCalled()
@@ -136,8 +148,160 @@ describe("actual Folders discovery retains its verified account and view", () =>
     await user.type(input, "Keep this name"); await user.click(screen.getByRole("button", { name: "Create" }))
     await waitFor(() => expect(api.createFolder).toHaveBeenCalledTimes(1))
     expect(message.success).not.toHaveBeenCalled()
-    await waitFor(() => expect(message.error).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(message.error).toHaveBeenCalledWith(
+      "Could not confirm that the folder was created. Check the folder list before trying again."
+    ))
+    await waitFor(() => expect(api.fetchFolders).toHaveBeenCalledTimes(2))
+    expect(api.createFolder).toHaveBeenCalledOnce()
     expect(input).toBeVisible(); expect(input).toHaveValue("Keep this name")
+  })
+
+  it("reports permission recovery when opening a current saved chat from its folder", async () => {
+    const user = userEvent.setup()
+    const accepted = vi.fn()
+    renderView(list(owner(), { onConversationSelected: accepted }))
+    const row = await screen.findByText("Owned chat")
+    io.getChat.mockRejectedValueOnce(Object.assign(new Error("private backend text"), { status: 403 }))
+
+    await user.click(row)
+    await waitFor(() => expect(message.error).toHaveBeenCalledWith(
+      "Could not open this chat. Your account does not have permission for this action."
+    ))
+    expect(io.select).not.toHaveBeenCalled()
+    expect(accepted).not.toHaveBeenCalled()
+    expect(row).toBeVisible()
+  })
+
+  it("reports a scoped creation refusal and requests the existing account recheck", async () => {
+    const user = userEvent.setup()
+    const retry = vi.fn()
+    vi.mocked(api.createFolder).mockResolvedValue({ ok: false, status: 412, error: "private account text" })
+    renderView(list(owner(), { onRetryVerification: retry }))
+    const input = await openCreate(user)
+    await user.type(input, "Keep this name")
+    await user.click(screen.getByRole("button", { name: "Create" }))
+
+    await waitFor(() => expect(message.error).toHaveBeenCalledWith(
+      "Could not confirm that the folder was created. The active server or account changed. Reopen the page and try again."
+    ))
+    expect(retry).toHaveBeenCalledOnce()
+    expect(message.success).not.toHaveBeenCalled()
+    expect(input).toHaveValue("Keep this name")
+  })
+
+  it.each(["single", "bulk"])("keeps the new folder name when the %s picker is rate limited", async (picker) => {
+    const user = userEvent.setup()
+    const account = owner()
+    vi.mocked(api.createFolder).mockResolvedValue({ ok: false, status: 429, error: "private limit detail" })
+    renderView(picker === "single"
+      ? <FolderPickerModal open operation={account} conversationId="owned-chat" onClose={vi.fn()} />
+      : <BulkFolderPickerModal open operation={account} conversationIds={["owned-chat"]} onClose={vi.fn()} />)
+    const input = await screen.findByPlaceholderText("New folder name")
+    await user.type(input, "Trip plans")
+    await user.click(screen.getByRole("button", { name: "Add" }))
+
+    await waitFor(() => expect(message.error).toHaveBeenCalledWith(
+      "Could not confirm that the folder was created. Wait a moment and try again."
+    ))
+    expect(input).toHaveValue("Trip plans")
+    expect(api.fetchFolders).toHaveBeenCalledOnce()
+    expect(api.createFolder).toHaveBeenCalledWith("Trip plans", undefined, expect.objectContaining({ requestScope: account.requestScope }))
+  })
+
+  it("keeps the captured folder scope between removing and adding membership", async () => {
+    const user = userEvent.setup()
+    const account = owner()
+    vi.mocked(api.fetchFolders).mockResolvedValue(ok([folder, { ...folder, id: 2, name: "Work" }]) as never)
+    vi.mocked(api.fetchKeywords).mockResolvedValue(ok([keyword, { ...keyword, id: 10, keyword: "Work" }]) as never)
+    vi.mocked(api.fetchFolderKeywordLinks).mockResolvedValue(ok([
+      { folder_id: 1, keyword_id: 9 }, { folder_id: 2, keyword_id: 10 }
+    ]) as never)
+    vi.mocked(api.unlinkKeywordFromConversation).mockResolvedValue(ok(undefined))
+    vi.mocked(api.linkKeywordToConversation).mockResolvedValue(ok(undefined))
+    const onClose = vi.fn()
+    renderView(<FolderPickerModal open conversationId="owned-chat" operation={account} onClose={onClose} />)
+
+    await waitFor(async () => expect(await folderCheckbox("Adventure")).toHaveClass("ant-tree-checkbox-checked"))
+    await user.click(await folderCheckbox("Adventure"))
+    await user.click(await folderCheckbox("Work"))
+    await user.click(screen.getByRole("button", { name: "Save" }))
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+    const scope = expect.objectContaining({ requestScope: account.requestScope })
+    expect(api.unlinkKeywordFromConversation).toHaveBeenCalledWith("owned-chat", 9, scope)
+    expect(api.linkKeywordToConversation).toHaveBeenCalledWith("owned-chat", 10, scope)
+    expect(useFolderStore.getState().getFoldersForConversation("owned-chat").map((item) => item.id)).toEqual([2])
+  })
+
+  it("keeps each confirmed removal and retries only the remaining link", async () => {
+    const user = userEvent.setup()
+    vi.mocked(api.fetchKeywords).mockResolvedValue(ok([keyword, { ...keyword, id: 10, keyword: "Second" }]) as never)
+    vi.mocked(api.fetchFolderKeywordLinks).mockResolvedValue(ok([
+      { folder_id: 1, keyword_id: 9 }, { folder_id: 1, keyword_id: 10 }
+    ]) as never)
+    vi.mocked(api.fetchConversationKeywordLinks).mockResolvedValue(ok([
+      { conversation_id: "owned-chat", keyword_id: 9 }, { conversation_id: "owned-chat", keyword_id: 10 }
+    ]) as never)
+    vi.mocked(api.unlinkKeywordFromConversation)
+      .mockResolvedValueOnce(ok(undefined))
+      .mockResolvedValueOnce({ ok: false, status: 403, error: "private link refusal" })
+      .mockResolvedValue(ok(undefined))
+    const onClose = vi.fn()
+    renderView(<FolderPickerModal open conversationId="owned-chat" operation={owner()} onClose={onClose} />)
+    await waitFor(async () => expect(await folderCheckbox("Adventure")).toHaveClass("ant-tree-checkbox-checked"))
+    await user.click(await folderCheckbox("Adventure"))
+    await user.click(screen.getByRole("button", { name: "Save" }))
+
+    await waitFor(() => expect(message.error).toHaveBeenCalledWith(
+      "Could not confirm the folder changes. Your account does not have permission for this action."
+    ))
+    expect(useFolderStore.getState().conversationKeywordLinks.map((link) => link.keyword_id)).toEqual([10])
+    expect(await folderCheckbox("Adventure")).not.toHaveClass("ant-tree-checkbox-checked")
+    await user.click(await readySaveButton())
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+    expect(vi.mocked(api.unlinkKeywordFromConversation).mock.calls.map(([, id]) => id)).toEqual([9, 10, 10])
+  })
+
+  it("reports a bulk folder acknowledgement and skips that chat on retry", async () => {
+    const user = userEvent.setup()
+    seedReads([])
+    vi.mocked(api.linkKeywordToConversation)
+      .mockResolvedValueOnce(ok(undefined))
+      .mockResolvedValueOnce({ ok: false, status: 429, error: "private rate limit detail" })
+      .mockResolvedValue(ok(undefined))
+    const onClose = vi.fn()
+    renderView(<BulkFolderPickerModal open conversationIds={["first-chat", "second-chat"]} operation={owner()} onClose={onClose} />)
+    await user.click(await folderCheckbox("Adventure"))
+    await user.click(screen.getByRole("button", { name: "Save" }))
+
+    await waitFor(() => expect(message.error).toHaveBeenCalledWith("Saved 1 of 2 folder changes. Wait a moment and try again."))
+    expect(await folderCheckbox("Adventure")).toHaveClass("ant-tree-checkbox-checked")
+    await user.click(await readySaveButton())
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+    expect(vi.mocked(api.linkKeywordToConversation).mock.calls.map(([id]) => id)).toEqual(["first-chat", "second-chat", "second-chat"])
+  })
+
+  it("applies the confirmed tag after another tag is refused and retries just the missing change", async () => {
+    const user = userEvent.setup()
+    seedReads([])
+    vi.mocked(api.createKeyword)
+      .mockResolvedValueOnce(ok({ ...keyword, id: 31, keyword: "Planning" }) as never)
+      .mockResolvedValueOnce({ ok: false, status: 429, error: "private tag rate limit" })
+      .mockResolvedValueOnce(ok({ ...keyword, id: 32, keyword: "Ideas" }) as never)
+    vi.mocked(api.linkKeywordToConversation).mockResolvedValue(ok(undefined))
+    const onClose = vi.fn()
+    renderView(<BulkTagPickerModal open conversationIds={["owned-chat"]} operation={owner()} onClose={onClose} />)
+    const input = await screen.findByRole("combobox")
+    await user.type(input, "Planning{Enter}Ideas{Enter}")
+    await user.click(screen.getByRole("button", { name: "Save" }))
+
+    await waitFor(() => expect(message.error).toHaveBeenCalledWith("Applied 1 of 2 tag changes. Wait a moment and try again."))
+    expect(screen.getByText("Planning", { selector: ".ant-select-selection-item-content" })).toBeVisible()
+    expect(screen.getByText("Ideas", { selector: ".ant-select-selection-item-content" })).toBeVisible()
+    await user.click(await readySaveButton())
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+    expect(vi.mocked(api.createKeyword).mock.calls.map(([value]) => value)).toEqual(["Planning", "Ideas", "Ideas"])
+    expect(vi.mocked(api.linkKeywordToConversation).mock.calls.map(([, id]) => id)).toEqual([31, 32])
   })
   it("Temporary disables keyboard management while leaving owned history readable", async () => {
     useStoreMessageOption.setState({ temporaryChat: true }); renderView(list(owner(), { readOnly: true }))
@@ -152,8 +316,9 @@ describe("actual Folders discovery retains its verified account and view", () =>
     fireEvent.click(screen.getByRole("button", { name: "Create" }))
     expect(api.createFolder).not.toHaveBeenCalled()
   })
-  it("Cancel and reopening do not let an old create ACK close or clear the newer form", async () => {
-    const user = userEvent.setup(); const held = deferred<ReturnType<typeof ok<typeof folder>>>()
+  it.each(["acknowledgement", "failure"])("Cancel and reopening keep the newer form after an old create %s", async (outcome) => {
+    const user = userEvent.setup()
+    const held = deferred<ReturnType<typeof ok<typeof folder>> | { ok: false; status: number; error: string }>()
     vi.mocked(api.createFolder).mockReturnValueOnce(held.promise as never)
     renderView(list(owner())); const first = await openCreate(user)
     await user.type(first, "Old request")
@@ -166,8 +331,12 @@ describe("actual Folders discovery retains its verified account and view", () =>
     // CSS-motion close/focus geometry. Native default-motion is a later gate.
     await waitFor(() => expect(io.modalOpen).toBe(false))
     const next = await openCreate(user); await user.type(next, "New request")
-    await act(async () => held.resolve(ok({ ...folder, id: 2, name: "Old request" })))
+    await act(async () => held.resolve(outcome === "acknowledgement"
+      ? ok({ ...folder, id: 2, name: "Old request" })
+      : { ok: false, status: 503, error: "retired create request" }))
     expect(io.modalOpen).toBe(true); expect(next).toHaveValue("New request"); expect(message.success).not.toHaveBeenCalled()
+    expect(message.error).not.toHaveBeenCalled()
+    expect(api.fetchFolders).toHaveBeenCalledOnce()
   })
   it("the actual tree rejects a visible stale conversation handler imperatively", async () => {
     const account = owner(); const operation = { requestScope: account.requestScope, isCurrent: account.isCurrent }
@@ -224,6 +393,9 @@ describe("actual Folders discovery retains its verified account and view", () =>
     await waitFor(() => expect(verify).toHaveBeenCalledTimes(1))
     expect(screen.queryByText("Adventure")).not.toBeInTheDocument(); expect(io.getChat).not.toHaveBeenCalled()
     expect(useFolderStore.getState().serverDataScope).toBeNull(); expect(db.folders.toArray).not.toHaveBeenCalled()
+    expect(await screen.findByText(
+      "Could not load folders. The active server or account changed. Reopen the page and try again."
+    )).toBeVisible()
   })
   it("a fresh current creation uses captured transport and reports its ACK", async () => {
     const user = userEvent.setup(); const account = owner()

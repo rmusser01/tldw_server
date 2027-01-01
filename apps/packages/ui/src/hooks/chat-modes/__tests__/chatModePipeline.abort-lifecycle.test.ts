@@ -28,7 +28,7 @@ const tableIO = vi.hoisted(() => {
       where: (field: string) => ({ equals: (value: unknown) => collection(row => row[field] === value) })
     }
   }
-  for (const name of ["chatHistories", "messages", "userSettings", "sessionFiles", "compareStates", "historySelections", "historyProjections", "forkOperations", "modelNickname", "prompts"]) tables[name] = table(name)
+  for (const name of ["chatHistories", "messages", "userSettings", "sessionFiles", "compareStates", "chatToolStates", "historySelections", "historyProjections", "forkOperations", "modelNickname", "prompts"]) tables[name] = table(name)
   let tail = Promise.resolve()
   return { tables, db: { ...tables,
     transaction: (_mode: unknown, _tables: unknown, operation: (tx: { abort: () => void }) => Promise<unknown>) => {
@@ -860,7 +860,7 @@ it.each(["nickname", "retrieval preflight", "handled retrieval preflight", "prom
   if (boundary === "nickname") mocks.nickname.mockImplementationOnce(async () => { await hold(); return null })
   const heldMode = { ...mode,
     preflight: async () => { if (boundary === "retrieval preflight" || boundary === "handled retrieval preflight") await hold(); return boundary === "handled retrieval preflight" ? { handled: true as const, fullText: "Obsolete selected-source diagnostic" } : null },
-    preparePrompt: async () => { if (boundary === "prompt") await hold(); return { chatHistory: [{ role: "user", content: "ORIGINAL INPUT" }] } }
+    preparePrompt: async () => { if (boundary === "prompt") await hold(); return { chatHistory: [{ role: "user" as const, content: "ORIGINAL INPUT" }] } }
   }
   const pending = runChatPipeline(heldMode, "ORIGINAL INPUT", "", false, [], [], new AbortController().signal, buildParams({ actorSceneSend }))
   await entered

@@ -1,3 +1,7 @@
+from dataclasses import replace
+
+import pytest
+
 from tldw_Server_API.app.core.VN_Assets.manifest import build_manifest
 from tldw_Server_API.app.core.VN_Assets.models import (
     VNAssetItem,
@@ -212,3 +216,54 @@ def test_manifest_reports_unavailable_depth_when_requested_without_approved_item
     )
 
     assert manifest["assets"]["backgrounds"][0]["depth_companion_status"] == "unavailable"
+
+
+@pytest.mark.parametrize(
+    ("dependency", "metadata"),
+    [
+        ({"depends_on_slot_id": 99}, {}),
+        ({"depends_on_slot_key": "background.exterior.night"}, {}),
+        ({}, {"width": 640}),
+        ({}, {"height": 480}),
+        ({}, {"pack_id": 99}),
+    ],
+)
+def test_manifest_omits_incompatible_depth(dependency: dict, metadata: dict) -> None:
+    """A stale depth link cannot attach to a different approved backdrop."""
+    background = _item(2, "approved", slot_id=20)
+    depth = replace(_item(3, "approved", slot_id=21), parent_item_id=2, **metadata)
+
+    assets = build_manifest(
+        pack=_pack(),
+        slots=[_background_slot(), replace(_depth_slot(), **dependency)],
+        items=[background, depth],
+    )["assets"]
+
+    assert assets["depth_companions"] == []
+    assert "depth_companion_item_id" not in assets["backgrounds"][0]
+
+
+def test_manifest_keeps_legacy_depth_without_dimensions_or_slot_dependency() -> None:
+    """Older packs can identify the approved parent through the item link alone."""
+    background = _item(2, "approved", slot_id=20)
+    depth = replace(_item(3, "approved", slot_id=21), parent_item_id=2, width=None, height=None)
+
+    assets = build_manifest(
+        pack=_pack(),
+        slots=[_background_slot(), replace(_depth_slot(), depends_on_slot_id=None)],
+        items=[background, depth],
+    )["assets"]
+
+    assert assets["backgrounds"][0]["depth_companion_item_id"] == 3
+    assert assets["depth_companions"][0]["parent_item_id"] == 2
+
+
+def test_preferred_depth_wins_over_later_prompted_candidate() -> None:
+    """An approved preferred depth map must survive another variant's approval."""
+    background = _item(2, "approved", slot_id=20)
+    chosen = replace(_item(3, "approved", slot_id=21), parent_item_id=2, depth_kind="uploaded", preferred=True)
+    other = replace(chosen, id=4, preferred=False, depth_kind="prompted")
+    assets = build_manifest(
+        pack=_pack(), slots=[_background_slot(), _depth_slot()], items=[background, chosen, other],
+    )["assets"]
+    assert assets["backgrounds"][0]["depth_companion_item_id"] == chosen.id

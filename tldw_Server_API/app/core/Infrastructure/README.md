@@ -14,8 +14,8 @@ Centralized helpers for shared runtime infrastructure. Today this module focuses
   - Inputs: Optional `preferred_url`, config/env keys, `redis_kwargs` for SSL/password/etc.
   - Outputs: A client exposing the subset of redis‑py API used by the codebase; either real Redis or the in‑memory stub.
 - Related Endpoints/Modules (usage examples):
-  - Backpressure dependency (Embeddings orchestrator depth/age): tldw_Server_API/app/api/v1/API_Deps/backpressure.py:16, tldw_Server_API/app/api/v1/API_Deps/backpressure.py:24
-  - Embeddings API (tenant RPS + DLQ admin): tldw_Server_API/app/api/v1/endpoints/embeddings_v5_production_enhanced.py:78, tldw_Server_API/app/api/v1/endpoints/embeddings_v5_production_enhanced.py:474
+  - Backpressure dependency (Embeddings orchestrator depth/age): tldw_Server_API/app/api/v1/API_Deps/backpressure.py (`guard_backpressure_and_quota`)
+  - Embeddings API (tenant RPS + DLQ admin): `TENANT_RPS` and `_check_backpressure_and_quotas` in tldw_Server_API/app/api/v1/utils/embeddings_requests.py; DLQ admin routes (`list_dlq_items`, `requeue_dlq_item`) in tldw_Server_API/app/api/v1/endpoints/embeddings_v5_production_enhanced.py
   - Privilege maps cache invalidation (sync client): tldw_Server_API/app/core/PrivilegeMaps/cache.py:171
 - Related Schemas: N/A (this module exposes service clients, not Pydantic models).
 
@@ -43,8 +43,10 @@ Centralized helpers for shared runtime infrastructure. Today this module focuses
   - URL resolution: `preferred_url` arg → `settings.get('EMBEDDINGS_REDIS_URL')` → `settings.get('REDIS_URL')` → `ENV[EMBEDDINGS_REDIS_URL|REDIS_URL]` → default `redis://localhost:6379`.
   - Module‑specific consumers may reference additional env/keys (e.g., backpressure limits `EMB_BACKPRESSURE_MAX_DEPTH`, `EMB_BACKPRESSURE_MAX_AGE_SECONDS`; privilege cache `PRIVILEGE_CACHE_REDIS_URL`).
 - Concurrency & Performance:
-  - In‑memory stubs are protected by an `asyncio.Lock` (async) or `threading.Lock` (sync) to avoid races when used concurrently.
-  - Streams and sorted‑set operations in the stub are implemented for the project’s use cases (XRANGE/XLEN/XADD; ZADD/ZCARD/ZREMRANGEBYSCORE), adequate for tests and single‑node dev.
+  - Both wrappers protect in-memory commands with a thread lock. Blocked async readers release the lock while waiting, so another event loop can publish to a cached client.
+  - Fallback stream IDs increase across repeated timestamps and clock rollbacks. `XRANGE` and `XREVRANGE` use numeric millisecond and sequence bounds.
+  - An async fallback `XREADGROUP` for new entries waits until a watched stream receives data or its `BLOCK` interval expires. A zero timeout waits until data arrives or the caller cancels.
+  - Fallback `SCAN` returns all matching keys with cursor zero. Redis treats `COUNT` as a hint, so callers can delete each returned batch and still visit all matches.
 - Error Handling:
   - Connection errors emit metrics and raise by default; callers that explicitly support per-process memory can enable stub fallback with `fallback_to_fake=True`.
   - Close helpers are best‑effort and safe to call on both real and stub clients.

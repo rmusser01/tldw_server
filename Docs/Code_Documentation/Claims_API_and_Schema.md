@@ -197,6 +197,16 @@ curl -s -X POST -H "Authorization: Bearer <JWT>" \
 
 ## Monitoring and Alerting
 
+When a supported SQLite Media database opens, missing Claims review, monitoring,
+and export columns are added before their indexes. Startup reports a required
+schema repair failure so the operator can correct the database and retry.
+
+The first alert operation with legacy monitoring configurations migrates that
+owner's settings in one transaction on SQLite or PostgreSQL. Free legacy IDs
+are retained. A conflicting alert keeps its ID and the migrated configuration
+receives a new one. An exact copy left by an interrupted older release is
+recognized. If any insert fails, all source settings remain available for retry.
+
 Claims telemetry counters include:
 - Provider and budget health:
   - `claims_provider_requests_total`

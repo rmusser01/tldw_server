@@ -25,14 +25,21 @@ import {
   createAudioStudioGeneration,
   createAudioStudioProject,
   createAudioStudioRender,
+  changeSectionReady,
+  getReadyExportJob,
   fetchAudioStudioArtifactBlob,
+  fetchSectionSourceWav,
   getAudioStudioArtifactMediaPath,
   listAudioStudioArtifacts,
   listAudioStudioProjects,
   listAudioStudioWorkflows,
   mintAudioStudioArtifactMediaTicket,
   previewAudiobookMigration,
+  readSectionEditor,
+  reviewReadyExport,
+  queueReadyExport,
   updateAudioStudioProject,
+  uploadSectionStage,
   upsertAudioStudioClip,
   upsertAudioStudioSection,
   upsertAudioStudioTrack
@@ -42,6 +49,24 @@ describe("audio-studio service", () => {
   beforeEach(() => {
     vi.resetAllMocks()
     mocks.bgRequest.mockResolvedValue({})
+  })
+
+  it("sends Ready choices, review omissions and exact job lookups over the scoped transport", async () => {
+    const prefix = "/api/v1/audio-studio/projects/p%20one"
+    const ready = { expected_audio_state_version: 4, artifact_id: null, request_key: "change-ready-key" }
+    const queued = { review_id: "review-one", omitted_section_ids: ["scratch"], idempotency_key: "queue-ready-key" }
+    const scope = { assertCurrent: vi.fn(), assertCanWrite: vi.fn() }
+    await changeSectionReady("p one", "s one", ready, scope)
+    await reviewReadyExport("p one", ["scratch"], scope)
+    await queueReadyExport("p one", queued, scope)
+    await getReadyExportJob("p one", "old/job", scope)
+    expect(mocks.bgRequest.mock.calls.map(([{ path, method, body }]) => ({ path, method, body }))).toEqual([
+      { path: `${prefix}/sections/s%20one/editor/ready`, method: "PUT", body: ready },
+      { path: `${prefix}/ready-export/review`, method: "POST", body: { omitted_section_ids: ["scratch"] } },
+      { path: `${prefix}/ready-export`, method: "POST", body: queued },
+      { path: `${prefix}/ready-export/jobs/old%2Fjob`, method: "GET", body: undefined },
+    ])
+    expect(scope.assertCanWrite).toHaveBeenCalledTimes(3)
   })
 
   it("lists workflows through the shared request client", async () => {
@@ -101,6 +126,79 @@ describe("audio-studio service", () => {
         status: "draft"
       }
     ])
+  })
+
+  it("pages through active and archived projects to find archived projects", async () => {
+    const active = { project_id: "active-1", status: "active" }
+    const older = { project_id: "archived-2", status: "archived" }
+    mocks.bgRequest
+      .mockResolvedValueOnce({ projects: Array.from({ length: 100 }, () => active) })
+      .mockResolvedValueOnce({ projects: [older] })
+
+    await expect(listAudioStudioProjects({ workflow: "podcast", archivedOnly: true })).resolves.toEqual([older])
+    expect(mocks.bgRequest.mock.calls.map(([init]) => new URL(init.path, "https://example.test").searchParams.get("offset")))
+      .toEqual(["0", "100"])
+    for (const [init] of mocks.bgRequest.mock.calls) {
+      expect(new URL(init.path, "https://example.test").searchParams.get("include_archived")).toBe("true")
+    }
+  })
+
+  it("uses the 120-second transfer deadline only for section WAV bytes", async () => {
+    const wav = new ArrayBuffer(44)
+    const options = { signal: new AbortController().signal }
+    await uploadSectionStage("p", "s", "a".repeat(32), wav, options)
+    await fetchSectionSourceWav("p", "a", options)
+    await readSectionEditor("p", "s", options)
+    expect(mocks.bgRequest.mock.calls.map(([init]) => init.timeoutMs)).toEqual([120000, 120000, 15000])
+    expect(mocks.bgRequest.mock.calls[1][0]).toMatchObject({
+      responseType: "arrayBuffer",
+      maxResponseBytes: 64 * 1024 * 1024
+    })
+  })
+
+  it("aborts WAV transport at the common deadline even during a response body read", async () => {
+    vi.useFakeTimers()
+    try {
+      mocks.bgRequest.mockImplementationOnce(async ({ abortSignal }) => {
+        await new Promise((resolve) => setTimeout(resolve, 100000))
+        return new Promise((_, reject) => {
+          abortSignal?.addEventListener("abort", () => reject(abortSignal.reason), { once: true })
+        })
+      })
+      const result = expect(fetchSectionSourceWav("p", "a")).rejects.toMatchObject({ code: "REQUEST_TIMEOUT" })
+      await vi.advanceTimersByTimeAsync(119999)
+      expect(mocks.bgRequest.mock.calls[0][0].abortSignal?.aborted).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      await result
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("checks write scope before dispatching WAV uploads", async () => {
+    const assertCanWrite = () => { throw new Error("Write scope changed") }
+    await expect(uploadSectionStage("p", "s", "a".repeat(32), new ArrayBuffer(44), { assertCanWrite }))
+      .rejects.toThrow("Write scope changed")
+    expect(mocks.bgRequest).not.toHaveBeenCalled()
+  })
+
+  it("checks scope and abort state after receiving private WAV bytes", async () => {
+    let current = true
+    const controller = new AbortController()
+    const assertCurrent = () => {
+      if (!current) throw new Error("Read scope changed")
+    }
+    mocks.bgRequest.mockImplementationOnce(async () => {
+      current = false
+      return new ArrayBuffer(44)
+    })
+    await expect(fetchSectionSourceWav("p", "a", { assertCurrent })).rejects.toThrow("Read scope changed")
+
+    mocks.bgRequest.mockImplementationOnce(async () => {
+      controller.abort()
+      return new ArrayBuffer(44)
+    })
+    await expect(fetchSectionSourceWav("p", "a", { signal: controller.signal })).rejects.toMatchObject({ name: "AbortError" })
   })
 
   it("lists project artifacts through the encoded project endpoint", async () => {

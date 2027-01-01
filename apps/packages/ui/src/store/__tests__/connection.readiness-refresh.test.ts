@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import type { TldwConfig } from "@/services/tldw/TldwApiClient"
+import type { TldwConfig } from "@/services/tldw/config-service"
 
 const fixture = vi.hoisted(() => ({
   values: {} as Record<string, unknown>,
@@ -19,15 +19,14 @@ vi.mock("@/utils/safe-storage", () => ({ createSafeStorage: (options?: { area?: 
   remove: async (key: string) => { delete fixture.values[key] }
 }) }))
 vi.mock("@/services/tldw-server-url", () => ({ getStoredTldwServerURL: async () => (fixture.values.tldwConfig as TldwConfig)?.serverUrl }))
-vi.mock("@/services/tldw/TldwApiClient", () => ({ tldwClient: {
+vi.mock("@/services/tldw/config-service", () => ({ tldwConfigService: {
   initialize: async () => undefined,
   getConfig: async () => {
     const { resolveDirectBrowserConfig } = await import("@/services/tldw/direct-browser-config")
     const { createSafeStorage } = await import("@/utils/safe-storage")
     return resolveDirectBrowserConfig(createSafeStorage({ area: "local" }))
   },
-  updateConfig: async (next: Partial<TldwConfig>) => { fixture.values.tldwConfig = { ...(fixture.values.tldwConfig as TldwConfig), ...next } },
-  ragHealth: async () => ({ status: "ok" })
+  updateConfig: async (next: Partial<TldwConfig>) => { fixture.values.tldwConfig = { ...(fixture.values.tldwConfig as TldwConfig), ...next } }
 } }))
 
 import { apiSend } from "@/services/api-send"
@@ -187,13 +186,16 @@ describe("connection readiness through actual apiSend and canonical refresh", ()
     vi.stubGlobal("fetch", fetchSpy)
     await useConnectionStore.getState().checkOnce({ force: true })
     expect(useConnectionStore.getState().state.isConnected).toBe(true)
-    expect(fetchSpy).toHaveBeenCalledTimes(1)
-    const init = fetchSpy.mock.calls[0]?.[1] as RequestInit | undefined
+    // The knowledge-index health read shares this transport. Everything else is the one
+    // readiness request: no refresh was attempted.
+    const readinessCalls = fetchSpy.mock.calls.filter(([url]) => !/\/rag\/health$/.test(String(url)))
+    expect(readinessCalls).toHaveLength(1)
+    const init = readinessCalls[0]?.[1] as RequestInit | undefined
     if (mode === "single-user") expect(new Headers(init?.headers).get("X-API-KEY")).toBe("synthetic-key")
     if (mode === "hosted cookies") {
       // Fetch defaults to same-origin cookies when credentials is omitted.
       expect(init?.credentials ?? "same-origin").toBe("same-origin")
-      expect(String(fetchSpy.mock.calls[0]?.[0])).toMatch(/^\//)
+      expect(String(readinessCalls[0]?.[0])).toMatch(/^\//)
       expect(new Headers(init?.headers).has("Authorization")).toBe(false)
     }
   })

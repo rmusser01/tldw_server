@@ -6,14 +6,14 @@ import hmac
 import json
 import re
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Protocol
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -48,10 +48,7 @@ from tldw_Server_API.app.core.Admin_Webhooks.domain import (
     registration_work_lifecycle_reason,
 )
 from tldw_Server_API.app.core.Audit.unified_audit_service import MandatoryAuditWriteError
-from tldw_Server_API.app.core.AuthNZ.database import (
-    DatabasePool,
-    await_cancellation_safe_cleanup,
-)
+from tldw_Server_API.app.core.AuthNZ.database import await_cancellation_safe_cleanup
 from tldw_Server_API.app.core.AuthNZ.exceptions import (
     ConnectionPoolExhaustedError,
     DatabaseLockError,
@@ -1978,12 +1975,21 @@ class _ConnectionAdapter:
         return len(converted_rows)
 
 
+class _WebhookPool(Protocol):
+    @property
+    def pool(self) -> object | None: ...
+
+    def acquire(self, *, timeout: float | None = None) -> AbstractAsyncContextManager[object]: ...
+
+    def transaction(self) -> AbstractAsyncContextManager[object]: ...
+
+
 class AdminWebhookRepository:
     """Application-scoped repository that owns all canonical webhook SQL."""
 
     def __init__(
         self,
-        pool: DatabasePool,
+        pool: _WebhookPool,
         *,
         postgres_lock_timeout_ms: int = 5_000,
         postgres_statement_timeout_ms: int = 15_000,
@@ -2003,6 +2009,14 @@ class AdminWebhookRepository:
     @property
     def is_postgres(self) -> bool:
         return self._pool.pool is not None
+
+    def unit_of_work(self, connection: object) -> AdminWebhookUnitOfWork:
+        """Bind webhook operations to a caller-owned database transaction."""
+
+        return AdminWebhookUnitOfWork(
+            connection,
+            is_postgres=self.is_postgres,
+        )
 
     @asynccontextmanager
     async def transaction(self) -> AsyncIterator[AdminWebhookUnitOfWork]:
@@ -2777,6 +2791,23 @@ class AdminWebhookRepository:
                 is_postgres=self.is_postgres,
             ).find_purge_eligible_registration_ids(now=now, limit=limit)
 
+    async def get_event_by_command_source(
+        self,
+        *,
+        event_type: str,
+        source_command_id: str,
+    ) -> StoredWebhookEvent | None:
+        """Read one immutable command event by its canonical source identity."""
+
+        async with self._read_connection() as connection:
+            return await AdminWebhookUnitOfWork(
+                connection,
+                is_postgres=self.is_postgres,
+            ).get_event_by_command_source(
+                event_type=event_type,
+                source_command_id=source_command_id,
+            )
+
 
 class AdminWebhookUnitOfWork(_ConnectionAdapter):
     """Transaction-bound operations shared by both supported database backends."""
@@ -2808,6 +2839,23 @@ class AdminWebhookUnitOfWork(_ConnectionAdapter):
                 """,
                 (event.event_type, event.source_command_id),
             )
+        return _stored_event_from_row(row) if row is not None else None
+
+    async def get_event_by_command_source(
+        self,
+        *,
+        event_type: str,
+        source_command_id: str,
+    ) -> StoredWebhookEvent | None:
+        """Read one command event without accepting nullable source ambiguity."""
+
+        event_columns = _EVENT_COLUMNS
+        query = (
+            "SELECT {event_columns} FROM admin_webhook_events "
+            "WHERE event_type = ? AND source_kind = 'command' "
+            "AND source_command_id = ?"
+        ).format_map(locals())
+        row = await self._fetchrow(query, (event_type, source_command_id))
         return _stored_event_from_row(row) if row is not None else None
 
     async def _automatic_deliveries(

@@ -6,7 +6,7 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
-from tldw_Server_API.app.services.outputs_service import _resolve_output_path_for_user
+from tldw_Server_API.app.core.Collections.output_files import resolve_output_path_for_user
 
 _AUDIO_STAGES = (
     "compose_audio_script",
@@ -216,7 +216,7 @@ def _output(collections_db: Any, occurrence: Any) -> tuple[dict[str, Any] | None
     if not storage_path:
         return None, "briefing_text_artifact_missing"
     try:
-        if not _resolve_output_path_for_user(int(occurrence.user_id), storage_path).is_file():
+        if not resolve_output_path_for_user(int(occurrence.user_id), storage_path).is_file():
             return None, "briefing_text_artifact_missing"
     except (OSError, RuntimeError, TypeError, ValueError):
         return None, "briefing_text_artifact_missing"
@@ -380,7 +380,8 @@ def build_briefing_projection(
             "included_count": int(occurrence.selected_count or 0),
             "omitted_count": int(occurrence.omitted_count or 0),
         },
-        "next_run_at": getattr(job, "next_run_at", None),
+        # A paused monitor keeps its last computed time but will not run.
+        "next_run_at": getattr(job, "next_run_at", None) if getattr(job, "active", True) else None,
         "timezone": str(getattr(job, "schedule_timezone", None) or "UTC"),
         "recovery": {
             "can_open_report": output is not None,

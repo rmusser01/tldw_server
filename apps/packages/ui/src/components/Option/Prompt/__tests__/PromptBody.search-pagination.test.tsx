@@ -111,7 +111,7 @@ const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   setSelectedQuickPrompt: vi.fn(),
   setSelectedSystemPrompt: vi.fn(),
-  setSystemPrompt: vi.fn(),
+  setChatDraftPrompt: vi.fn(),
   resolveRecipePersistenceOwnerView: vi.fn()
 }))
 
@@ -291,9 +291,9 @@ vi.mock("@/hooks/useMessageOption", () => ({
 vi.mock("@/store/model", () => ({
   useStoreChatModelSettings: (
     selector: (state: {
-      setSystemPrompt: typeof mocks.setSystemPrompt
+      setChatDraftPrompt: typeof mocks.setChatDraftPrompt
     }) => unknown
-  ) => selector({ setSystemPrompt: mocks.setSystemPrompt })
+  ) => selector({ setChatDraftPrompt: mocks.setChatDraftPrompt })
 }))
 
 vi.mock("@/components/Common/confirm-danger", () => ({
@@ -371,6 +371,7 @@ vi.mock("@/services/prompt-sync", () => ({
 }))
 
 vi.mock("@/db/dexie/helpers", () => ({
+  autoCleanupTrash: vi.fn(async () => 0),
   deletePromptById: (...args: unknown[]) =>
     (mocks.deletePromptById as (...args: unknown[]) => unknown)(...args),
   getAllPrompts: async (...args: unknown[]) =>
@@ -488,6 +489,7 @@ vi.mock("../Studio/StudioTabContainer", async importOriginal => {
 })
 vi.mock("../Studio/Prompts/PromptEditorDrawer", () => ({ PromptEditorDrawer: () => null }))
 vi.mock("@/services/prompt-studio-settings", () => ({
+  getPromptStudioDefaults: async () => ({ defaultProjectId: null, autoSyncWorkspacePrompts: false }),
   getPromptStudioDefaultsForOwner: async () => ({ defaultProjectId: null, autoSyncWorkspacePrompts: false }),
   setPromptStudioDefaults: vi.fn()
 }))
@@ -573,7 +575,16 @@ describe("PromptBody inventory search and pagination", () => {
     expect(screen.getByTestId("prompt-location-search")).toHaveTextContent("?tab=trash")
   })
 
-  it.each(["studio", "copilot"])(
+  it("opens the home library from the desktop workspace navigation", async () => {
+    state.isOnline = false
+    setViewportWidth(1300)
+    renderPromptBody()
+    fireEvent.click(screen.getByTestId("sidebar-ws-home"))
+    await waitFor(() => expect(screen.getByTestId("prompt-location-search")).toHaveTextContent("?tab=home"))
+    expect(screen.getByText(/Connect to your server and sign in/)).toBeInTheDocument()
+  })
+
+  it.each(["studio", "copilot", "home"])(
     "preserves the requested %s tab while connection verification is pending",
     async (tab) => {
       state.isOnline = false
@@ -606,7 +617,7 @@ describe("PromptBody inventory search and pagination", () => {
     mocks.navigate.mockReset()
     mocks.setSelectedQuickPrompt.mockReset()
     mocks.setSelectedSystemPrompt.mockReset()
-    mocks.setSystemPrompt.mockReset()
+    mocks.setChatDraftPrompt.mockReset()
     state.realStudio = false
     state.privateMode = false
     state.isOnline = true
@@ -776,7 +787,7 @@ describe("PromptBody inventory search and pagination", () => {
     expect(screen.queryByTestId("mock-prompt-drawer")).not.toBeInTheDocument()
   })
 
-  it("uses full-width responsive controls on compact viewports", async () => {
+  it("uses full-width responsive controls and defaults to gallery on compact viewports", async () => {
     setViewportWidth(480)
     renderPromptBody()
 
@@ -785,17 +796,14 @@ describe("PromptBody inventory search and pagination", () => {
     expect(searchWrapper).not.toBeNull()
     expect((searchWrapper as HTMLElement).style.width).toBe("100%")
 
-    const typeFilter = screen.getByTestId("prompts-type-filter")
-    const tagFilter = screen.getByTestId("prompts-tag-filter")
-    const tagMode = screen.getByTestId("prompts-tag-match-mode")
-
-    expect(typeFilter.style.width).toBe("100%")
-    expect(tagFilter.style.width).toBe("100%")
-    expect(tagMode.style.width).toBe("100%")
+    // ADR-147: compact viewports default to Gallery + Filters drawer trigger
+    expect(await screen.findByTestId("prompts-gallery-view")).toBeInTheDocument()
+    expect(screen.getByTestId("prompts-filters-drawer-trigger")).toBeInTheDocument()
   })
 
-  it("shows mobile overflow affordance and collapses lower-priority columns", async () => {
+  it("shows mobile overflow affordance and collapses lower-priority columns when table view is selected", async () => {
     setViewportWidth(480)
+    window.localStorage.setItem("tldw-prompts-view-mode-v1", "table")
     renderPromptBody()
 
     await screen.findByTestId("prompts-table")
@@ -810,6 +818,7 @@ describe("PromptBody inventory search and pagination", () => {
 
   it("applies touch-friendly bulk action target sizes on compact viewports", async () => {
     setViewportWidth(480)
+    window.localStorage.setItem("tldw-prompts-view-mode-v1", "table")
     renderPromptBody()
 
     await screen.findByTestId("prompts-table")
@@ -1186,7 +1195,7 @@ describe("PromptBody inventory search and pagination", () => {
       screen.getByRole("button", { name: "Apply to system prompt" })
     )
 
-    expect(mocks.setSystemPrompt).toHaveBeenCalledWith(systemPreview)
+    expect(mocks.setChatDraftPrompt).toHaveBeenCalledWith(systemPreview)
     expect(mocks.setSelectedSystemPrompt).not.toHaveBeenCalled()
     expect(mocks.setSelectedQuickPrompt).not.toHaveBeenCalled()
     expect(mocks.navigate).toHaveBeenCalledWith("/chat")
@@ -1209,7 +1218,7 @@ describe("PromptBody inventory search and pagination", () => {
 
     expect(mocks.setSelectedQuickPrompt).toHaveBeenCalledWith(userPreview)
     expect(mocks.setSelectedSystemPrompt).not.toHaveBeenCalled()
-    expect(mocks.setSystemPrompt).toHaveBeenCalledTimes(1)
+    expect(mocks.setChatDraftPrompt).toHaveBeenCalledTimes(1)
     expect(mocks.navigate).toHaveBeenLastCalledWith("/chat")
   })
 
@@ -2192,7 +2201,7 @@ describe("PromptBody inventory search and pagination", () => {
       expect(mocks.incrementPromptUsage).toHaveBeenCalledWith("local-quick")
     })
     expect(mocks.setSelectedQuickPrompt).toHaveBeenCalledWith("Quick insert content")
-    expect(mocks.setSelectedSystemPrompt).toHaveBeenCalledWith(undefined)
+    expect(mocks.setSelectedSystemPrompt).not.toHaveBeenCalled()
     expect(mocks.navigate).toHaveBeenCalledWith("/chat")
   })
 
@@ -2335,9 +2344,9 @@ describe("PromptBody inventory search and pagination", () => {
     renderPromptBody(["/prompts?prompt=local-2"])
 
     await waitFor(() => {
-      expect(screen.getByTestId("mock-prompt-drawer")).toBeInTheDocument()
+      expect(screen.getByTestId("prompt-full-page-editor")).toBeInTheDocument()
     })
-    expect(screen.getByTestId("mock-prompt-drawer")).toHaveTextContent(
+    expect(screen.getByTestId("prompt-full-page-editor")).toHaveTextContent(
       "Linked Prompt"
     )
   })
@@ -2369,9 +2378,9 @@ describe("PromptBody inventory search and pagination", () => {
     })
 
     await waitFor(() => {
-      expect(screen.getByTestId("mock-prompt-drawer")).toBeInTheDocument()
+      expect(screen.getByTestId("prompt-full-page-editor")).toBeInTheDocument()
     })
-    expect(screen.getByTestId("mock-prompt-drawer")).toHaveTextContent(
+    expect(screen.getByTestId("prompt-full-page-editor")).toHaveTextContent(
       "Imported Shared Prompt"
     )
   })
@@ -2512,7 +2521,7 @@ describe("PromptBody inventory search and pagination", () => {
       expect(mocks.pullFromStudio).toHaveBeenCalledWith(101)
     })
     await waitFor(() => {
-      expect(screen.getByTestId("mock-prompt-drawer")).toHaveTextContent(
+      expect(screen.getByTestId("prompt-full-page-editor")).toHaveTextContent(
         "Imported Shared Prompt 101"
       )
     })
@@ -2523,7 +2532,7 @@ describe("PromptBody inventory search and pagination", () => {
       expect(mocks.pullFromStudio).toHaveBeenNthCalledWith(2, 202)
     })
     await waitFor(() => {
-      expect(screen.getByTestId("mock-prompt-drawer")).toHaveTextContent(
+      expect(screen.getByTestId("prompt-full-page-editor")).toHaveTextContent(
         "Imported Shared Prompt 202"
       )
     })
@@ -3082,7 +3091,7 @@ describe("PromptBody inventory search and pagination", () => {
     const help = await screen.findByTestId("prompts-copilot-help")
     expect(help).toHaveTextContent("Copilot prompts")
     expect(help).toHaveTextContent(
-      "server-provided prompt templates for common tasks"
+      "browser-local quick-action templates"
     )
 
     fireEvent.click(screen.getByTestId("prompts-copilot-help-dismiss"))
@@ -3115,10 +3124,11 @@ describe("PromptBody inventory search and pagination", () => {
     fireEvent.click(screen.getByTestId("copilot-action-copy-custom-summary"))
 
     await waitFor(() => {
-      expect(screen.getByTestId("mock-prompt-drawer")).toHaveTextContent(
-        "Copilot: summary"
-      )
+      expect(screen.getByTestId("prompt-full-page-editor")).toBeInTheDocument()
     })
+    expect(screen.getByTestId("full-editor-name")).toHaveValue(
+      "Copilot: summary"
+    )
   })
 
   it("copies copilot prompt text to clipboard", async () => {

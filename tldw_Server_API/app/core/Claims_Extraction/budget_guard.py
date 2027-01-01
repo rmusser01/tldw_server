@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -42,12 +43,23 @@ def estimate_claims_tokens(text: str) -> int:
     return max(1, int(len(text) / 4))
 
 
+class ClaimsBudgetExhaustedError(RuntimeError):
+    """Raised when a per-job claims budget denies another provider call."""
+
+    def __init__(self, reason: str | None = None, *, strict: bool = False) -> None:
+        self.reason = reason or "budget"
+        self.strict = bool(strict)
+        super().__init__("Claims budget exhausted")
+
+
 @dataclass
 class ClaimsJobContext:
     user_id: int | None = None
     api_key_id: int | None = None
     request_id: str | None = None
     endpoint: str | None = None
+    # A gateway-bound adapter can own admission and recording at the actual paid call.
+    account_at_provider: bool = False
 
 
 @dataclass
@@ -74,6 +86,8 @@ class ClaimsJobBudget:
             return True
         self._normalize()
         with self._lock:
+            if self.strict and self.exhausted:
+                return False
             next_cost = self.used_cost_usd + cost_val
             next_tokens = self.used_tokens + token_val
             if self.max_cost_usd is not None and next_cost > self.max_cost_usd:
@@ -137,7 +151,7 @@ class ClaimsJobBudget:
 
 def resolve_claims_job_budget(
     *,
-    settings: dict[str, Any] | None = None,
+    settings: Mapping[str, object] | None = None,
     max_cost_usd: float | None = None,
     max_tokens: int | None = None,
     strict: bool | None = None,

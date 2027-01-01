@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 from types import SimpleNamespace
 from datetime import datetime, timezone
 
@@ -73,26 +72,10 @@ async def _ensure_usage_tables(pool):
 
 
 async def _insert_log(pool, *, user_id, status, latency_ms, bytes_val):
-    if pool.pool:
-        await pool.execute(
-            "INSERT INTO usage_log (user_id, endpoint, status, latency_ms, bytes, meta) VALUES ($1,$2,$3,$4,$5,$6)",
-            user_id,
-            "/x",
-            status,
-            latency_ms,
-            bytes_val,
-            None,
-        )
-    else:
-        await pool.execute(
-            "INSERT INTO usage_log (user_id, endpoint, status, latency_ms, bytes, meta) VALUES (?,?,?,?,?,?)",
-            user_id,
-            "/x",
-            status,
-            latency_ms,
-            bytes_val,
-            None,
-        )
+    await pool.execute(
+        "INSERT INTO usage_log (user_id, endpoint, status, latency_ms, bytes, meta) VALUES (?, ?, ?, ?, ?, ?)",
+        user_id, "/x", status, latency_ms, bytes_val, None,
+    )
 
 
 @pytest.mark.asyncio
@@ -196,21 +179,25 @@ async def test_aggregate_sqlite(monkeypatch, fresh_services):
 
 
 @pytest.mark.integration
-@pytest.mark.skipif(not os.getenv("DATABASE_URL", "").startswith("postgresql"), reason="PostgreSQL DATABASE_URL not set")
+@pytest.mark.postgres
 @pytest.mark.asyncio
-async def test_aggregate_postgres_branch():
-    # In Postgres environment, verify PG-specific branch works without requiring cross-package fixtures
-
+async def test_aggregate_postgres_branch(pg_temp_db, monkeypatch, fresh_services):
     from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
+
+    monkeypatch.setenv("DATABASE_URL", str(pg_temp_db["dsn"]))
+    monkeypatch.setenv("TLDW_USER_DB_BACKEND", "postgresql")
+    reset_settings()
     pool = await get_db_pool()
+    assert pool.pool is not None
     await _ensure_usage_tables(pool)
 
     # Seed PG usage_log
     await _insert_log(pool, user_id=3, status=200, latency_ms=100, bytes_val=5)
     await _insert_log(pool, user_id=3, status=404, latency_ms=300, bytes_val=15)
 
-    day = datetime.now(timezone.utc).date().isoformat()
-    await aggregate_usage_daily(day=day)
+    day = datetime.now(timezone.utc).date()
+    await aggregate_usage_daily(day=day.isoformat())
 
     rows = await pool.fetchall("SELECT user_id, day, requests, errors, bytes_total, latency_avg_ms FROM usage_daily WHERE day = $1", day)
     assert any(dict(r)["user_id"] == 3 and dict(r)["requests"] == 2 and dict(r)["errors"] == 1 for r in rows)
@@ -256,7 +243,7 @@ async def test_aggregator_loop_outer_exception_log_is_sanitized(monkeypatch):
         USAGE_LOG_ENABLED = True
         USAGE_AGGREGATOR_INTERVAL_MINUTES = 60
 
-    async def _explode():
+    def _explode():
         raise RuntimeError("loop exploded at /tmp/usage-secret-token")
 
     records: list[str] = []
@@ -266,10 +253,11 @@ async def test_aggregator_loop_outer_exception_log_is_sanitized(monkeypatch):
         format="{message} {extra}",
     )
     monkeypatch.setattr(usage_aggregator, "get_settings", lambda: _Settings())
-    monkeypatch.setattr(usage_aggregator, "aggregate_usage_daily", _explode)
+    stopped = asyncio.Event()
+    monkeypatch.setattr(stopped, "is_set", _explode)
 
     try:
-        await usage_aggregator._aggregator_loop(asyncio.Event())
+        await usage_aggregator._aggregator_loop(stopped)
     finally:
         usage_aggregator.logger.remove(sink_id)
 

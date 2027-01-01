@@ -3,7 +3,12 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { checkImportCycles, findImportCycles } from '../check-ui-import-cycles.mjs'
+import {
+  checkImportBoundaries,
+  checkImportCycles,
+  findImportBoundaryViolations,
+  findImportCycles
+} from '../check-ui-import-cycles.mjs'
 
 const roots: string[] = []
 
@@ -91,6 +96,67 @@ describe('shared UI import-cycle ratchet', () => {
     }
     expect(check(sources, [['a.ts', 'b.ts']])).toEqual([
       'm.ts imports "./missing", which resolves to no file: fix the path. An import this script cannot resolve is an edge it cannot check.'
+    ])
+  })
+})
+
+// A store and a config service that reach the API client only lazily or as types, across one leaf.
+const bounded = {
+  'store/connection.tsx': 'import { svc } from "@/services/tldw/config-service"\nexport const load = () => import("@/services/tldw/TldwApiClient")\nexport const store = svc',
+  'services/tldw/config-service.ts': 'import type { C } from "@/services/tldw/TldwApiClient"\nimport { leaf } from "./leaf"\nexport const svc = (c: C) => leaf',
+  'services/tldw/leaf.ts': 'export const leaf = 1',
+  'services/tldw/TldwApiClient.ts': 'import { media } from "./domains/media"\nexport type C = { id: number }\nexport const client = media',
+  'services/tldw/domains/media.ts': 'export const media = 1',
+  'services/tldw/index.ts': 'export * from "./TldwApiClient"'
+}
+const clientGraph = ['services/tldw/TldwApiClient.ts', 'services/tldw/index.ts', 'services/tldw/domains/']
+const boundaries = [
+  { entry: 'services/tldw/config-service.ts', forbidden: clientGraph },
+  { entry: 'store/connection.tsx', forbidden: clientGraph }
+]
+const checkBoundaries = (sources: Record<string, string>, rules = boundaries) =>
+  checkImportBoundaries(findImportBoundaryViolations(fixture(sources), rules))
+
+describe('shared UI import boundaries', () => {
+  it('passes when the client is reached only lazily or as types', () => {
+    expect(checkBoundaries(bounded)).toEqual([])
+  })
+  it('reports one finding per forbidden module of each boundary, with the shortest import chain', () => {
+    const failures = checkBoundaries({
+      ...bounded,
+      'services/tldw/leaf.ts': 'import { client } from "@/services/tldw/index"\nexport const leaf = client'
+    })
+    expect(failures).toEqual([
+      expect.stringMatching(
+        /^Import boundary violated: services\/tldw\/config-service\.ts statically reaches services\/tldw\/TldwApiClient\.ts through\n {4}services\/tldw\/config-service\.ts -> services\/tldw\/leaf\.ts -> services\/tldw\/index\.ts -> services\/tldw\/TldwApiClient\.ts\n/
+      ),
+      expect.stringMatching(
+        /^Import boundary violated: services\/tldw\/config-service\.ts statically reaches services\/tldw\/index\.ts through\n {4}services\/tldw\/config-service\.ts -> services\/tldw\/leaf\.ts -> services\/tldw\/index\.ts\n/
+      ),
+      expect.stringMatching(
+        /^Import boundary violated: services\/tldw\/config-service\.ts statically reaches services\/tldw\/domains\/ through\n {4}services\/tldw\/config-service\.ts -> services\/tldw\/leaf\.ts -> services\/tldw\/index\.ts -> services\/tldw\/TldwApiClient\.ts -> services\/tldw\/domains\/media\.ts\n/
+      ),
+      expect.stringMatching(
+        /^Import boundary violated: store\/connection\.tsx statically reaches services\/tldw\/TldwApiClient\.ts through\n {4}store\/connection\.tsx -> services\/tldw\/config-service\.ts -> services\/tldw\/leaf\.ts -> services\/tldw\/index\.ts -> services\/tldw\/TldwApiClient\.ts\n/
+      ),
+      expect.stringMatching(/^Import boundary violated: store\/connection\.tsx statically reaches services\/tldw\/index\.ts through\n/),
+      expect.stringMatching(/^Import boundary violated: store\/connection\.tsx statically reaches services\/tldw\/domains\/ through\n/)
+    ])
+  })
+  it('names a direct static import of the client as a one-edge chain', () => {
+    const [first] = checkBoundaries({
+      ...bounded,
+      'store/connection.tsx': 'import { client } from "@/services/tldw/TldwApiClient"\nexport const store = client'
+    })
+    expect(first).toMatch(
+      /^Import boundary violated: store\/connection\.tsx statically reaches services\/tldw\/TldwApiClient\.ts through\n {4}store\/connection\.tsx -> services\/tldw\/TldwApiClient\.ts\n/
+    )
+  })
+  it('reports a boundary whose entry resolves to no file, so a rename cannot drop it', () => {
+    expect(
+      checkBoundaries(bounded, [...boundaries, { entry: 'store/renamed.tsx', forbidden: clientGraph }])
+    ).toEqual([
+      'Import boundary entry store/renamed.tsx resolves to no file in scripts/check-ui-import-cycles.mjs: update or delete its BOUNDARIES entry in this PR.'
     ])
   })
 })

@@ -45,11 +45,16 @@ class AudioBuffer:
         self.data.append(audio_chunk)
 
         # Trim to max duration by keeping the most recent tail
-        total_samples = sum(len(chunk) for chunk in self.data)
+        total_samples = self.sample_count
         max_samples = int(self.sample_rate * float(self.max_duration or 0.0))
         if max_samples > 0 and total_samples > max_samples:
             combined = np.concatenate(self.data) if len(self.data) > 1 else self.data[0]
             self.data = [combined[-max_samples:]]
+
+    @property
+    def sample_count(self) -> int:
+        """Number of buffered mono samples."""
+        return sum(len(chunk) for chunk in self.data)
 
     def get_duration(self) -> float:
         """
@@ -60,7 +65,7 @@ class AudioBuffer:
         """
         if not self.data:
             return 0.0
-        total_samples = sum(len(chunk) for chunk in self.data)
+        total_samples = self.sample_count
         return float(total_samples) / float(self.sample_rate or 1)
 
     def get_audio(self, duration: float | None = None) -> np.ndarray | None:
@@ -103,13 +108,16 @@ class AudioBuffer:
             return
         duration = max(float(duration), 0.0)
         overlap = max(float(overlap), 0.0)
-        combined = np.concatenate(self.data) if len(self.data) > 1 else self.data[0]
-        samples_to_consume = int(max(duration - overlap, 0.0) * float(self.sample_rate or 1))
-        if samples_to_consume > 0 and len(combined) > samples_to_consume:
-            remaining = combined[samples_to_consume:]
-            self.data = [remaining]
-        else:
-            self.data.clear()
+        samples = int(max(duration - overlap, 0.0) * float(self.sample_rate or 1))
+        self.discard_samples(samples if samples > 0 else self.sample_count)
+
+    def discard_samples(self, count: int) -> None:
+        """Discard an exact prefix, retaining any overlapping samples for the next window."""
+        if count >= self.sample_count:
+            self.clear()
+        elif count > 0:
+            combined = np.concatenate(self.data) if len(self.data) > 1 else self.data[0]
+            self.data = [combined[count:]]
 
     def clear(self) -> None:
         """

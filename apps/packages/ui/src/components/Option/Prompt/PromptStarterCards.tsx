@@ -185,7 +185,7 @@ export const PromptStarterCards: React.FC<Props> = ({ onUse }) => {
               recipeSource: CLEAR_TASK_RECIPE
             })
           }
-          className="rounded bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary/90"
+          className="rounded bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primaryStrong"
           data-testid="starter-use-structured-recipe"
         >
           {t("managePrompts.recipe.starterAction", "Build a recipe")}
@@ -219,7 +219,7 @@ export const PromptStarterCards: React.FC<Props> = ({ onUse }) => {
                 structuredPromptDefinition: sp.structuredPromptDefinition
               })
             }}
-            className="rounded bg-primary/10 px-3 py-1.5 text-xs font-medium text-primary hover:bg-primary/20"
+            className="rounded bg-primary/10 px-3 py-1.5 text-xs font-medium text-primary-text hover:bg-primary/20"
             data-testid={`starter-use-${sp.title.toLowerCase().replace(/\s+/g, "-")}`}
           >
             Use this template

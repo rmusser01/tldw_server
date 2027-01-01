@@ -1,6 +1,6 @@
 import React from "react"
 import { useTranslation } from "react-i18next"
-import { Sparkles } from "lucide-react"
+import { Lightbulb } from "lucide-react"
 import type { DocumentType } from "../types"
 
 interface SuggestedQuestion {
@@ -131,7 +131,7 @@ export const SuggestedQuestions: React.FC<SuggestedQuestionsProps> = ({
   return (
     <div className="px-3 py-4">
       <div className="mb-3 flex items-center gap-2 text-sm text-text-muted">
-        <Sparkles className="h-4 w-4" />
+        <Lightbulb className="h-4 w-4" />
         <span>
           {t(
             "option:documentWorkspace.suggestedQuestions",

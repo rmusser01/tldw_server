@@ -50,6 +50,7 @@ Chat_Workflows implements template-driven multi-step chat workflows and moderate
 ### State And Data
 
 - `DB_Management/ChatWorkflows_DB.py` owns templates, template steps, runs, answers, run events, and dialogue rounds. Idempotency keys are enforced in the database and mirrored by service-level conflict handling.
+- Authored templates run in array order. The API numbers steps from zero on create and update. Transcripts use the same positions to find answers and dialogue rounds from older run snapshots.
 - `selected_context_refs` are stored with runs and passed into dialogue orchestration, while `resolved_context_snapshot` remains empty unless a caller adds source resolution.
 - Database instances are cached per user by dependency helpers, so tests that override paths should use the existing dependency override fixtures.
 

@@ -1,7 +1,6 @@
 import os
 
 os.environ.setdefault("LOGURU_LEVEL", "ERROR")
-os.environ.setdefault("SINGLE_USER_API_KEY", "test-key")
 
 from loguru import logger
 

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import {
   clearCapabilityProbeCacheForTests,
+  getServerPathMethods,
   serverSupportsPath
 } from "@/services/tldw/capability-probe"
 
@@ -38,6 +39,31 @@ describe("serverSupportsPath", () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(fetchMock).toHaveBeenCalledWith(`${SERVER_URL}/openapi.json`)
+  })
+
+  it("shares operation discovery across all pages and reads the new server after a switch", async () => {
+    const billing = "/api/v1/admin/billing/overview"
+    const limits = "/api/v1/admin/rate-limits"
+    const integrations = "/api/v1/integrations/personal"
+    const results = "/api/v1/scheduled-tasks/results"
+    fetchMock.mockResolvedValueOnce(okSpec({
+      [billing]: {}, [limits]: {}, [integrations]: {},
+      [results]: { GET: { summary: "Results" }, parameters: [] }
+    })).mockResolvedValueOnce(okSpec({ [limits]: {} }))
+
+    const [hasBilling, hasLimits, hasIntegrations, methods] = await Promise.all([
+      serverSupportsPath(SERVER_URL, billing),
+      serverSupportsPath(SERVER_URL, limits),
+      serverSupportsPath(SERVER_URL, integrations),
+      getServerPathMethods(`${SERVER_URL}/`)
+    ])
+    expect([hasBilling, hasLimits, hasIntegrations]).toEqual([true, true, true])
+    expect(methods?.[results]).toEqual(["get"])
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    await expect(serverSupportsPath("https://second.example.test", billing)).resolves.toBe(false)
+    expect(fetchMock).toHaveBeenLastCalledWith("https://second.example.test/openapi.json")
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
   it("test_failure_is_cached_short_term", async () => {

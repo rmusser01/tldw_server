@@ -3,12 +3,26 @@ import { fireEvent, render, screen, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const mocks = vi.hoisted(() => ({
-  hook: null as any
+  hook: null as any,
+  unavailableLabel: "Registry unavailable",
+  authRequiredLabel: "Registry sign in required"
 }))
 
 vi.mock("@/hooks/useStandaloneHtmlGeneration", () => ({
   useStandaloneHtmlGeneration: () => mocks.hook
 }))
+
+vi.mock("@/design-system/states", async (importOriginal) => {
+  const states = await importOriginal<typeof import("@/design-system/states")>()
+  return {
+    ...states,
+    UNAVAILABLE_STATE_LABEL: mocks.unavailableLabel,
+    getDesignSystemState: (key: Parameters<typeof states.getDesignSystemState>[0]) => {
+      const state = states.getDesignSystemState(key)
+      return key === "auth_required" ? { ...state, label: mocks.authRequiredLabel } : state
+    }
+  }
+})
 
 const capabilities = {
   schema_version: 1,
@@ -141,6 +155,31 @@ describe("StandaloneHtmlGenerationForm", () => {
     expect(retry).toHaveClass("min-h-[44px]")
     fireEvent.click(retry)
     expect(mocks.hook.retryScope).toHaveBeenCalledTimes(1)
+  })
+
+  it("uses the shared unavailable label for all five missing generation metadata values", async () => {
+    const { StandaloneHtmlGenerationForm } = await loadSubject()
+    render(<StandaloneHtmlGenerationForm capabilities={null} recoveryOnly />)
+
+    expect(screen.getAllByText(mocks.unavailableLabel)).toHaveLength(5)
+    expect(screen.getByLabelText("Subject and material")).toBeDisabled()
+    expect(screen.getByRole("button", { name: "Generate standalone presentation" })).toBeDisabled()
+  })
+
+  it("uses the shared sign-in label during recovery after auth loss", async () => {
+    mocks.hook = {
+      ...baseHook(),
+      phase: "auth_lost",
+      locked: true,
+      snapshot: request,
+      recoveryAvailable: true
+    }
+    const { StandaloneHtmlGenerationForm } = await loadSubject()
+    render(<StandaloneHtmlGenerationForm capabilities={null} recoveryOnly />)
+
+    expect(screen.getByRole("status")).toHaveTextContent(mocks.authRequiredLabel)
+    expect(screen.getByRole("button", { name: "Resume" })).toBeEnabled()
+    expect(screen.getByRole("button", { name: "Generate standalone presentation" })).toBeDisabled()
   })
 
   it("renders the closed direct-material form, security copy, and configured target metadata", async () => {

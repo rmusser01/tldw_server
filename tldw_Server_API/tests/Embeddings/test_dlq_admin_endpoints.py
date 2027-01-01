@@ -4,43 +4,21 @@ import pytest
 from fastapi.testclient import TestClient
 from loguru import logger
 
+from tldw_Server_API.app.core.Infrastructure.redis_factory import InMemoryAsyncRedis
 from tldw_Server_API.app.main import app
 
 
-class FakeAsyncRedis:
-    def __init__(self):
-        self.streams = {}
+class FakeAsyncRedis(InMemoryAsyncRedis):
+    """Exercise the application adapter with deterministic preloaded stream IDs."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.streams = self._core._streams
         self.closed = False
 
-    async def xrevrange(self, name, max, min, count=None):
-        items = self.streams.get(name, [])
-        # items stored as list[(id, fields)] oldest->newest
-        res = list(reversed(items))
-        if count is not None:
-            res = res[:count]
-        return res
-
-    async def xrange(self, name, min, max, count=None):
-        items = self.streams.get(name, [])
-        filtered = [item for item in items if item[0] == min]
-        if count is not None:
-            filtered = filtered[:count]
-        return filtered
-
-    async def xadd(self, name, fields):
-        arr = self.streams.setdefault(name, [])
-        eid = f"{len(arr)+1}-0"
-        arr.append((eid, dict(fields)))
-        return eid
-
-    async def xdel(self, name, *ids):
-        arr = self.streams.get(name, [])
-        keep = [(i, f) for (i, f) in arr if i not in ids]
-        self.streams[name] = keep
-        return len(arr) - len(keep)
-
-    async def close(self):
+    async def close(self) -> None:
         self.closed = True
+        await super().close()
 
 
 class FailingListRedis:
@@ -213,3 +191,43 @@ def test_dlq_requeue_sanitizes_schema_warning(
     assert context["stream"] == "embeddings:embedding:dlq"
     assert context["entry_id"] == "1-0"
     assert all("secret-token" not in message for message in messages)
+
+
+@pytest.mark.asyncio
+async def test_fallback_requeues_exact_entry(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.api.v1.API_Deps import Audit_DB_Deps
+    from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as api
+    from tldw_Server_API.app.api.v1.utils import embeddings_requests
+    from tldw_Server_API.app.core.Infrastructure.redis_factory import InMemoryAsyncRedis
+
+    cache = InMemoryAsyncRedis()
+    monkeypatch.setattr(embeddings_requests, "_get_redis_client", AsyncMock(return_value=cache))
+    monkeypatch.setattr(Audit_DB_Deps, "get_audit_service_for_user", AsyncMock(return_value=AsyncMock()))
+    user = SimpleNamespace(id=1)
+    stream = "embeddings:chunking:dlq"
+    keep = await cache.xadd(stream, {"job_id": "stay"})
+    move = await cache.xadd(stream, {"job_id": "move"})
+    result = await api.requeue_dlq_item(api.DLQRequeueRequest(stage="chunking", entry_id=move), current_user=user)
+    assert result["entry_id"] == move
+    assert [entry for entry, _ in await cache.xrange(stream)] == [keep]
+    assert [fields["job_id"] for _, fields in await cache.xrange("embeddings:chunking")] == ["move"]
+
+
+@pytest.mark.asyncio
+async def test_fallback_aggregates_all_worker_metrics(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as api
+    from tldw_Server_API.app.api.v1.utils import embeddings_requests
+    from tldw_Server_API.app.core.Infrastructure.redis_factory import InMemoryAsyncRedis
+
+    cache = InMemoryAsyncRedis()
+    monkeypatch.setattr(embeddings_requests, "_get_redis_client", AsyncMock(return_value=cache))
+    metrics = json.dumps({"worker_type": "chunking", "jobs_processed": 2, "jobs_failed": 1})
+    for i in range(123):
+        await cache.set(f"worker:metrics:{i}", metrics)
+    stats = await api.get_dlq_stats(current_user=None)
+    assert stats["stages"]["chunking"] == {"processed": 246, "failed": 123}

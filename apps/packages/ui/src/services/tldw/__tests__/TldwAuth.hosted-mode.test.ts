@@ -102,7 +102,7 @@ describe("TldwAuthService hosted mode", () => {
         orgId: 23
       })
     )
-    expect(result.access_token).toBeUndefined()
+    expect(result).not.toHaveProperty("access_token")
     expect(mocks.emitSplashAfterLoginSuccess).toHaveBeenCalledTimes(1)
   })
 
@@ -134,6 +134,22 @@ describe("TldwAuthService hosted mode", () => {
 
     expect(loadSourceReviewHandoff(handoffToken, false)).toBeNull()
     expect(sessionStorage.getItem("unrelated")).toBe("keep")
+  })
+
+  it("finishes a cookie-backed challenge on a fresh hosted connection", async () => {
+    mocks.bgRequest
+      .mockResolvedValueOnce({ mfa_required: true, session_token: "fixture-session", expires_in: 300 })
+      .mockResolvedValueOnce({ token_type: "bearer", expires_in: 1800 })
+      .mockResolvedValueOnce({ items: [{ id: 23 }] })
+    mocks.updateConfig.mockImplementation(async (_update, assertCurrent) => assertCurrent?.({}))
+    const { TldwAuthService } = await import("@/services/tldw/TldwAuth")
+    const result = await new TldwAuthService().login({ username: "enrolled", password: "fixture" })
+    expect(mocks.updateConfig).not.toHaveBeenCalled()
+    expect(mocks.emitSplashAfterLoginSuccess).not.toHaveBeenCalled()
+    if (!("verify" in result)) throw new Error("Expected a pending sign-in")
+    await result.verify("fixture-code", new AbortController().signal)
+    expect(mocks.updateConfig.mock.calls[0][0]).toMatchObject({ authMode: "multi-user", accessToken: undefined, refreshToken: undefined })
+    expect(mocks.emitSplashAfterLoginSuccess).toHaveBeenCalledOnce()
   })
 
   it("returns a stable unauthenticated discriminator for a logged-out hosted session", async () => {

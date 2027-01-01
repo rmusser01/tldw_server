@@ -164,9 +164,9 @@ export const WorldBooksManager: React.FC = () => {
     isError: charactersError
   } = useQuery({
     queryKey: ['tldw:listCharactersForWB'],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       await tldwClient.initialize()
-      return await tldwClient.listCharacters()
+      return tldwClient.listAllCharacters({ signal })
     },
     enabled: isOnline && attachmentsHydrationRequested
   })
@@ -177,13 +177,14 @@ export const WorldBooksManager: React.FC = () => {
     isError: attachmentRelationshipsError
   } = useQuery({
     queryKey: ['tldw:worldBookAttachments', (characters || []).map((c: any) => c.id).join(',')],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       if (!characters || characters.length === 0) return {}
       await tldwClient.initialize()
       const results: Array<{ character: any; books: any[] }> = []
-      for (const character of characters || []) {
+      for (const character of characters) {
+        signal.throwIfAborted()
         try {
-          const books = await tldwClient.listCharacterWorldBooks(character.id, true)
+          const books = await tldwClient.listCharacterWorldBooks(character.id, true, { signal })
           results.push({ character, books: books || [] })
         } catch (error) {
           if (isInaccessibleCharacterRelationship(error)) {

@@ -26,7 +26,7 @@ def _load_provenance_module():
 @pytest.fixture
 def db(tmp_path):
     chacha = CharactersRAGDB(str(tmp_path / "study-packs-provenance.db"), client_id="study-pack-provenance-tests")
-    chacha.upsert_workspace("ws-1", "Workspace 1")
+    chacha.workspace_store.upsert_workspace("ws-1", "Workspace 1")
     try:
         yield chacha
     finally:
@@ -51,8 +51,8 @@ def assistant_client(db: CharactersRAGDB):
 
 
 def _create_card(db: CharactersRAGDB, *, front: str = "What is slow start?") -> str:
-    deck_id = db.add_deck("Study Pack Provenance Deck", workspace_id="ws-1")
-    return db.add_flashcard(
+    deck_id = db.flashcard_store.add_deck("Study Pack Provenance Deck", workspace_id="ws-1")
+    return db.flashcard_store.add_flashcard(
         {
             "deck_id": deck_id,
             "front": front,
@@ -63,7 +63,7 @@ def _create_card(db: CharactersRAGDB, *, front: str = "What is slow start?") -> 
 
 
 def _create_pack(db: CharactersRAGDB, *, deck_id: int) -> int:
-    return db.create_study_pack(
+    return db.flashcard_store.create_study_pack(
         title="TCP Fundamentals",
         workspace_id="ws-1",
         deck_id=deck_id,
@@ -98,7 +98,7 @@ def test_persist_flashcard_citations_assigns_ordinal_zero_to_deterministic_prima
         ],
     )
 
-    citations = db.list_flashcard_citations(card_uuid)
+    citations = db.flashcard_store.list_flashcard_citations(card_uuid)
 
     assert [citation["ordinal"] for citation in citations] == [0, 1, 2]  # nosec B101
     assert citations[0]["source_type"] == "media"  # nosec B101
@@ -224,7 +224,7 @@ def test_persist_flashcard_citations_mirrors_only_primary_legacy_source_ref(db: 
         ],
     )
 
-    flashcard = db.get_flashcard(card_uuid)
+    flashcard = db.flashcard_store.get_flashcard(card_uuid)
 
     assert flashcard is not None  # nosec B101
     assert flashcard["source_ref_type"] == "note"  # nosec B101
@@ -261,9 +261,9 @@ def test_persist_flashcard_citations_replaces_existing_active_citation_set(db: C
         ],
     )
 
-    active_citations = db.list_flashcard_citations(card_uuid)
-    all_citations = db.list_flashcard_citations(card_uuid, include_deleted=True)
-    flashcard = db.get_flashcard(card_uuid)
+    active_citations = db.flashcard_store.list_flashcard_citations(card_uuid)
+    all_citations = db.flashcard_store.list_flashcard_citations(card_uuid, include_deleted=True)
+    flashcard = db.flashcard_store.get_flashcard(card_uuid)
 
     assert first["primary_citation"]["source_id"] == "media-initial"  # nosec B101
     assert second["primary_citation"]["source_id"] == "note-current"  # nosec B101
@@ -281,7 +281,7 @@ def test_persist_flashcard_citations_rolls_back_source_summary_when_insert_fails
 ):
     card_uuid = _create_card(db, front="What is selective acknowledgment?")
     store = _store(db)
-    flashcard_before = db.get_flashcard(card_uuid)
+    flashcard_before = db.flashcard_store.get_flashcard(card_uuid)
     assert flashcard_before is not None  # nosec B101
 
     original_execute_many = db.execute_many
@@ -305,9 +305,9 @@ def test_persist_flashcard_citations_rolls_back_source_summary_when_insert_fails
             ],
         )
 
-    flashcard_after = db.get_flashcard(card_uuid)
+    flashcard_after = db.flashcard_store.get_flashcard(card_uuid)
     assert flashcard_after is not None  # nosec B101
-    assert db.list_flashcard_citations(card_uuid) == []  # nosec B101
+    assert db.flashcard_store.list_flashcard_citations(card_uuid) == []  # nosec B101
     assert flashcard_after["source_ref_type"] == flashcard_before["source_ref_type"]  # nosec B101
     assert flashcard_after["source_ref_id"] == flashcard_before["source_ref_id"]  # nosec B101
 
@@ -315,10 +315,10 @@ def test_persist_flashcard_citations_rolls_back_source_summary_when_insert_fails
 def test_build_flashcard_assistant_context_includes_pack_and_provenance_payload(db: CharactersRAGDB):
     note_id = db.add_note("Slow Start", "Slow start expands the congestion window rapidly.")
     card_uuid = _create_card(db)
-    flashcard = db.get_flashcard(card_uuid)
+    flashcard = db.flashcard_store.get_flashcard(card_uuid)
     assert flashcard is not None  # nosec B101
     pack_id = _create_pack(db, deck_id=int(flashcard["deck_id"]))
-    db.add_study_pack_cards(pack_id, [card_uuid])
+    db.flashcard_store.add_study_pack_cards(pack_id, [card_uuid])
 
     _store(db).persist_flashcard_citations(
         card_uuid,
@@ -424,3 +424,88 @@ def test_note_deep_dive_uses_registered_route_and_authoritative_source(
     assert parse_qs(route.query) == {**expected_locator, "source_ref_id": [source_id]}
     assert target["route_kind"] == route_kind
     assert target["source_id"] == source_id
+
+
+def test_read_flashcard_provenance_reuses_the_ranked_target(db: CharactersRAGDB, monkeypatch: pytest.MonkeyPatch):
+    """A native read builds at most one route per citation and returns the winning target."""
+    module = _load_provenance_module()
+    card_uuid = _create_card(db)
+    store = _store(db)
+    store.persist_flashcard_citations(
+        card_uuid,
+        [
+            {"source_type": "note", "source_id": "workspace"},
+            {"source_type": "message", "source_id": "citation-only"},
+            {"source_type": "media", "source_id": "exact", "locator": {"chunk_id": "chunk-4"}},
+        ],
+    )
+
+    targets = []
+    build_target = module._build_deep_dive_target
+
+    def record_target(citation):
+        target = build_target(citation)
+        targets.append(target)
+        return target
+
+    monkeypatch.setattr(module, "_build_deep_dive_target", record_target)
+    result = store.read_flashcard_provenance(card_uuid)
+    assert len(targets) <= len(result["citations"])
+    assert any(target is result["deep_dive_target"] for target in targets)
+    assert result["deep_dive_target"]["source_id"] == result["primary_citation"]["source_id"] == "exact"
+    assert result["primary_citation"] == result["citations"][0]
+    result["primary_citation"]["citation_text"] = "separately editable"
+    assert result["citations"][0]["citation_text"] is None
+
+
+@pytest.mark.parametrize(
+    ("kind", "candidates"),
+    [
+        (
+            "exact_locator",
+            [
+                {"source_type": "note", "source_id": "first", "locator": "anchor"},
+                {"source_type": "media", "source_id": "second", "locator": {"chunk_id": "chunk"}},
+            ],
+        ),
+        (
+            "workspace_route",
+            [
+                {"source_type": "message", "source_id": "first", "locator": {"conversation_id": "chat"}},
+                {"source_type": "note", "source_id": "second"},
+            ],
+        ),
+        (
+            "citation_only",
+            [
+                {"source_type": "message", "source_id": "first"},
+                {"source_type": "message", "source_id": "second"},
+            ],
+        ),
+    ],
+)
+def test_standalone_and_persisted_selection_keep_input_order_on_ties(db: CharactersRAGDB, kind, candidates):
+    """Equal route ranks and ordinals preserve input order after invalid rows are skipped."""
+    module = _load_provenance_module()
+    raw = [{"source_type": "unknown", "source_id": "invalid"}, *(dict(row, ordinal=7) for row in candidates)]
+    primary = module.select_primary_citation(raw)
+    target = module.resolve_deep_dive_target(raw)
+    assert (primary["source_id"], primary["ordinal"]) == ("first", 7)
+    assert (target["source_id"], target["citation_ordinal"], target["route_kind"]) == ("first", 7, kind)
+
+    saved = _store(db).persist_flashcard_citations(_create_card(db), raw)
+    assert [row["source_id"] for row in saved["citations"]] == ["first", "second"]
+    assert saved["primary_citation"] == module.select_primary_citation(saved["citations"])
+    assert saved["deep_dive_target"] == {**target, "citation_ordinal": 0}
+
+
+def test_invalid_only_and_empty_citations_have_no_selection(db: CharactersRAGDB):
+    """Unusable raw sources yield the same empty response as an uncited card."""
+    module = _load_provenance_module()
+    card_uuid = _create_card(db)
+    store = _store(db)
+    for raw in ([], [{"source_type": "note", "source_id": None}, {"source_type": "unsupported", "source_id": "id"}]):
+        assert module.select_primary_citation(raw) is None
+        assert module.resolve_deep_dive_target(raw) is None
+        result = store.persist_flashcard_citations(card_uuid, raw)
+        assert (result["citations"], result["primary_citation"], result["deep_dive_target"]) == ([], None, None)

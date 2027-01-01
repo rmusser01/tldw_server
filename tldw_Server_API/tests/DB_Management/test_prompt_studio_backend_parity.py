@@ -37,7 +37,6 @@ KNOWN_SIGNATURE_DRIFT: dict[str, str] = {
 ONE_SIDED_PUBLIC: dict[str, str] = {
     "get_fts_column": "backend-only: PostgreSQL full-text column resolution",
     "row_to_dict": "SQLite-only public helper",
-    "transaction": "SQLite-only: the backend variant delegates transactions to DatabaseBackend",
 }
 
 
@@ -76,9 +75,12 @@ def test_known_drift_list_is_not_stale() -> None:
 
 
 def test_public_methods_exist_on_both_backends() -> None:
-    public_b = {n for n in _own_methods(BACKEND) if not n.startswith("_")}
-    public_s = {n for n in _own_methods(SQLITE) if not n.startswith("_")}
-    one_sided = sorted((public_b ^ public_s) - set(ONE_SIDED_PUBLIC))
+    # Either implementation can inherit a method that its peer overrides locally.
+    candidates = _own_methods(BACKEND) | _own_methods(SQLITE)
+    one_sided = sorted(
+        name for name in candidates - ONE_SIDED_PUBLIC.keys()
+        if not name.startswith("_") and not all(callable(getattr(cls, name, None)) for cls in (BACKEND, SQLITE))
+    )
     assert not one_sided, (
         "Public Prompt Studio methods present on only one backend (compare TASK-13290, "
         f"a missing list_optimizations): {one_sided}"

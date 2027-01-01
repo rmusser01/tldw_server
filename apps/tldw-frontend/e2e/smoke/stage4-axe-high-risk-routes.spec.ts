@@ -114,6 +114,17 @@ const HIGH_RISK_ROUTES: Stage4HighRiskRoute[] = [
     name: 'Image Generation Settings',
     rationale: 'Provider settings combine credential, model, and generation configuration forms.',
   },
+  {
+    path: '/acp-playground',
+    name: 'ACP Playground',
+    rationale: 'Operator protocol debugger exposes session controls, raw JSON-RPC events, and permission panels.',
+    ...(HOSTED_MODE
+      ? {
+          mayRedirectWhenUnavailable: true,
+          acceptablePaths: ['/acp-playground', '/chat', '/'],
+        }
+      : {}),
+  },
 ];
 
 type A11yAnalysisResult =

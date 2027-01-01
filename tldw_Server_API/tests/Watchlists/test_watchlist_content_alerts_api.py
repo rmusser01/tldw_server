@@ -8,7 +8,6 @@ from fastapi.testclient import TestClient
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
 
-
 pytestmark = pytest.mark.unit
 
 
@@ -24,7 +23,7 @@ def client_with_user(monkeypatch, tmp_path):
     monkeypatch.setenv("TEST_MODE", "1")
 
     mod = import_module("tldw_Server_API.app.main")
-    app = getattr(mod, "app")
+    app = mod.app
     app.dependency_overrides[get_request_user] = override_user
     with TestClient(app) as client:
         yield client
@@ -275,3 +274,31 @@ def test_content_alert_endpoints_are_watchlist_scoped(client_with_user):
     assert other_alerts.json()["total"] == 0
     assert leaked_rule.status_code == 404
     assert leaked_alert.status_code == 404
+
+
+def test_preview_scopes_history_and_does_not_create_alerts(client_with_user):
+    """A trial must use joined text and source filters without writing a rule or alert."""
+    client = client_with_user
+    wid = _create_watchlist(client)["id"]
+    sid = _create_source(client, watchlist_id=wid)["id"]
+    jid = _create_job(client, source_id=sid, watchlist_id=wid)["id"]
+    _seed_alert(watchlist_id=wid, source_id=sid, job_id=jid)
+    base = f"/api/v1/watchlists/{wid}"
+    url = f"{base}/content-alert-rules/preview"
+    draft = {"name": "Trial", "rule_kind": "entity", "pattern": "emergency"}
+    response = client.post(url, json=draft)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["checked"] == result["eligible"] == result["matched"] == 1
+    assert "Emergency" in result["examples"][0]["snippet"]
+    limited = client.post(url, json={**draft, "source_constraints": {"source_tags": ["other"]}})
+    assert limited.json()["eligible"] == 0
+    exact = client.post(url, json={**draft, "match_mode": "exact", "pattern": result["examples"][0]["title"]})
+    assert exact.json()["matched"] == 0
+    invalid = client.post(url, json={**draft, "match_mode": "regex", "pattern": "("})
+    assert invalid.status_code == 400
+    assert client.get(f"{base}/content-alert-rules").json()["total"] == 1
+    assert client.get(f"{base}/alerts").json()["total"] == 1
+    other = _create_watchlist(client, name="Other")["id"]
+    empty = client.post(f"/api/v1/watchlists/{other}/content-alert-rules/preview", json=draft)
+    assert empty.json()["checked"] == 0

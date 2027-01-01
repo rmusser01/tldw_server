@@ -1,5 +1,8 @@
 import asyncio
 import io
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from loguru import logger
@@ -332,3 +335,208 @@ async def test_query_stage_cancellation_marks_completed_sync_adapter(
         await asyncio.gather(task, return_exceptions=True)
 
     assert runtime.marked == [runtime.handle]
+
+
+@pytest.mark.parametrize("query", ["HI!", "hello there...", "Good morning, team!", "Greetings!", "27 + 4 ="])
+@pytest.mark.asyncio
+async def test_greetings_and_arithmetic_bypass_the_classifier_provider(monkeypatch, query):
+    from tldw_Server_API.app.core.Chat import chat_service
+
+    provider = AsyncMock()
+    monkeypatch.setattr(chat_service, "perform_chat_api_call_async", provider)
+    result = await classify_query(query)
+    assert result.skip_search
+    assert not any((result.search_local_db, result.search_web, result.search_academic, result.search_discussions))
+    provider.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_greeted_follow_up_keeps_history_for_classification_and_reformulation(monkeypatch):
+    from tldw_Server_API.app.core.Chat import chat_service
+
+    question = "What did it say?"
+    history = [{"role": "user", "content": "Find the notes from project Orion."}]
+    provider = AsyncMock(
+        side_effect=[
+            json.dumps({"search_local_db": True, "standalone_query": question}),
+            "What did the project Orion notes say?",
+        ]
+    )
+    monkeypatch.setattr(chat_service, "perform_chat_api_call_async", provider)
+    result = await classify_and_reformulate("Hey there! " + question, history)
+    assert result.standalone_query == "What did the project Orion notes say?"
+    assert provider.await_count == 2
+    first, second = [c.kwargs["messages"][-1]["content"] for c in provider.await_args_list]
+    assert "Current query: " + question in first
+    assert "Follow-up question: " + question in second
+    assert history[0]["content"] in first and history[0]["content"] in second
+
+
+@pytest.mark.parametrize(
+    "bad_field",
+    [
+        {"search_web": "nope"},
+        {"search_academic": 1},
+        {"search_discussions": []},
+        {"skip_search": None},
+        {"search_local_db": {}},
+        {"confidence": True},
+        {"confidence": "NaN"},
+        {"confidence": -0.01},
+        {"confidence": 1.01},
+        {"detected_intent": "unrecognized"},
+        {"standalone_query": ["wrong type"]},
+    ],
+)
+@pytest.mark.asyncio
+async def test_invalid_provider_fields_cannot_route_search_or_replace_query(monkeypatch, bad_field):
+    from tldw_Server_API.app.core.Chat import chat_service
+
+    payload = {"search_local_db": False, "search_web": True, "standalone_query": "Untrusted rewrite", **bad_field}
+    monkeypatch.setattr(chat_service, "perform_chat_api_call_async", AsyncMock(return_value=json.dumps(payload)))
+    query = "What did the project notes say?"
+    result = await classify_query(query)
+    assert (
+        result.skip_search,
+        result.search_local_db,
+        result.search_web,
+        result.search_academic,
+        result.search_discussions,
+    ) == (False, True, False, False, False)
+    assert result.standalone_query == query
+    assert result.confidence <= 0.5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query", ["Hi, what did it say?", "What did it say?"])
+async def test_invalid_classifier_with_history_preserves_original_without_a_second_provider_call(monkeypatch, query):
+    from tldw_Server_API.app.core.Chat import chat_service
+
+    provider = AsyncMock(side_effect=['{"search_web":"nope"}', "Wrong rewritten question"])
+    monkeypatch.setattr(chat_service, "perform_chat_api_call_async", provider)
+    result = await classify_and_reformulate(query, [{"role": "assistant", "content": "Project Orion notes."}])
+    assert result.standalone_query == query
+    assert result.search_local_db and not result.skip_search and not result.search_web
+    provider.assert_awaited_once()
+
+
+@pytest.mark.parametrize("response", ["invalid JSON", "{}", "", {"choices": ["invalid"]}])
+@pytest.mark.asyncio
+async def test_unusable_response_keeps_local_retrieval_and_marks_runtime_unverified(monkeypatch, response):
+    from tldw_Server_API.app.core.Chat import chat_service
+
+    provider = AsyncMock(return_value=response)
+    monkeypatch.setattr(chat_service, "perform_chat_api_call_async", provider)
+    stage = {}
+    result = await classify_query(
+        "latest project notes", credential_runtime=_RecordingCredentialRuntime(), stage_metadata=stage
+    )
+    assert result.search_local_db and not result.search_web and not result.skip_search
+    assert stage["verification_available"] is False
+
+
+@pytest.mark.parametrize(
+    ("query", "payload", "expected_routes", "provider_calls"),
+    [
+        ("What did the project notes say?", {"search_local_db": True, "search_web": False}, (True, False, False), 1),
+        (
+            "HI, what did the project notes say?",
+            {"skip_search": "false", "search_local_db": "true", "search_web": "false"},
+            (True, False, False),
+            1,
+        ),
+        ("Good evening, team! What did the project notes say?", {"search_local_db": True}, (True, False, False), 1),
+        (
+            "Search recent prices",
+            {"skip_search": "false", "search_local_db": "false", "search_web": "true"},
+            (False, True, False),
+            1,
+        ),
+        ("Look in my project notes", {"search_local_db": False, "search_web": "malformed"}, (True, False, False), 1),
+        (
+            "Hi, latest project notes?",
+            {"search_local_db": False, "search_web": True, "confidence": "invalid"},
+            (True, False, False),
+            1,
+        ),
+        ("Hello there!", {}, (False, False, True), 0),
+        ("Write a short poem", {"skip_search": True, "search_web": True}, (False, False, True), 1),
+    ],
+)
+@pytest.mark.asyncio
+async def test_provider_response_routes_the_unified_pipeline(
+    monkeypatch, query, payload, expected_routes, provider_calls
+):
+    from tldw_Server_API.app.core.Chat import chat_service
+    from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline
+    from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
+    from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs
+
+    expected_local, expected_web, expected_skip = expected_routes
+    payload = {"search_academic": "false", "search_discussions": "false", **payload}
+    provider = AsyncMock(return_value=json.dumps(payload))
+    monkeypatch.setattr(chat_service, "perform_chat_api_call_async", provider)
+    doc = Document(id="local-note", content="Project notes", metadata={}, source=DataSource.NOTES, score=0.99)
+    retrieve = AsyncMock(return_value=[doc])
+    monkeypatch.setattr(
+        unified_pipeline, "MultiDatabaseRetriever", Mock(return_value=SimpleNamespace(retrieve=retrieve))
+    )
+    external = Mock(return_value={"results": []})
+    discussions = AsyncMock(return_value=[])
+    monkeypatch.setattr(WebSearch_APIs, "perform_websearch", external)
+    monkeypatch.setattr(WebSearch_APIs, "process_web_search_results", Mock(return_value={"results": []}))
+    monkeypatch.setattr(WebSearch_APIs, "search_discussions", discussions)
+
+    result = await unified_pipeline.unified_rag_pipeline(
+        query=query,
+        sources=["notes"],
+        enable_query_classification=True,
+        enable_generation=False,
+        enable_reranking=False,
+        enable_cache=False,
+        enable_pre_retrieval_clarification=False,
+    )
+    decision = result.metadata["query_classification"]
+    assert decision["skip_search"] is expected_skip
+    assert decision["search_local_db"] is expected_local
+    assert decision["search_web"] is expected_web
+    assert decision["search_academic"] is False and decision["search_discussions"] is False
+    assert retrieve.await_count == int(expected_local)
+    assert external.call_count == int(expected_web)
+    discussions.assert_not_awaited()
+    assert provider.await_count == provider_calls
+
+
+@pytest.mark.parametrize("query", ["Hello Kitty notebooks", "Hey Jude lyrics", '"Hello, World!" tutorials'])
+@pytest.mark.asyncio
+async def test_classifier_preserves_greeting_words_in_names_and_quoted_text(monkeypatch, query):
+    from tldw_Server_API.app.core.Chat import chat_service
+
+    provider = AsyncMock(return_value='{"search_local_db":true}')
+    monkeypatch.setattr(chat_service, "perform_chat_api_call_async", provider)
+    result = await classify_query(query)
+    assert provider.await_args.kwargs["messages"][-1]["content"] == "Current query: " + query
+    assert result.standalone_query == query
+    assert result.search_local_db and not result.skip_search
+
+
+@pytest.mark.parametrize("quoted", [False, True])
+@pytest.mark.asyncio
+async def test_classifier_decodes_all_route_fields_and_bounded_confidence(monkeypatch, quoted):
+    from tldw_Server_API.app.core.Chat import chat_service
+
+    routes = {
+        "skip_search": False,
+        "search_local_db": True,
+        "search_web": False,
+        "search_academic": True,
+        "search_discussions": True,
+    }
+    payload = {key: str(value).upper() if quoted else value for key, value in routes.items()}
+    payload.update(detected_intent="comparative", confidence="1.0" if quoted else 1.0)
+    response = {"choices": [{"message": {"content": json.dumps(payload)}}]}
+    monkeypatch.setattr(chat_service, "perform_chat_api_call_async", AsyncMock(return_value=response))
+    result = await classify_query("Compare these studies")
+    assert {key: getattr(result, key) for key in routes} == routes
+    assert result.detected_intent == "comparative"
+    assert result.confidence == 1.0

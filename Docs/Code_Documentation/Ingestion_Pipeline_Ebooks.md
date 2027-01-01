@@ -13,7 +13,8 @@ Module: `tldw_Server_API.app.core.Ingestion_Media_Processing.Books.Book_Processi
 ### Parameters (selected)
 
 - file_path: path to `.epub`.
-- extraction_method: `'filtered'` (spine-based, skip front matter), `'markdown'` (EPUB→Markdown), `'basic'` fallback.
+- All three extraction methods follow the EPUB spine (the publisher’s reading order). They include referenced appendices, omit navigation resources, and read each chapter once. A complete spine omits unreferenced pages. If a spine reference is missing, valid spine chapters come first and any remaining documents follow in manifest order. An absent or empty spine uses manifest order throughout.
+- `'filtered'` also skips recognized front-matter filenames such as copyright and cover pages. `'markdown'` renders the book’s table of contents and authored headings. `'basic'` extracts headings and paragraphs.
 - perform_chunking: chunk content with provided `chunk_options`.
 - perform_analysis: per-chunk analysis via `analyze`, with optional recursive summary.
 - api_key: present for compatibility but typically not required; providers resolve keys from server config. Do not send API keys from clients.

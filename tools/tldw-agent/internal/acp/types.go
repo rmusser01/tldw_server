@@ -12,6 +12,7 @@ const (
 	ErrMethodNotFound = -32601
 	ErrInvalidParams  = -32602
 	ErrInternal       = -32603
+	ErrOverloaded     = -32001
 )
 
 // RPCError represents a JSON-RPC error object.

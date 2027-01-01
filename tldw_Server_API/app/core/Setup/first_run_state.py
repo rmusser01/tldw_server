@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -12,11 +13,14 @@ from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
+import psutil
 from loguru import logger
 from pydantic import ValidationError
 
-from tldw_Server_API.app.core.exceptions import InvalidFirstRunTransition
+from tldw_Server_API.app.core.exceptions import FirstRunStateReadError, InvalidFirstRunTransition
+from tldw_Server_API.app.core.Infrastructure.distributed_lock import FileLock
 from tldw_Server_API.app.core.Setup.first_run_models import (
     FirstRunChatResult,
     FirstRunStateResponse,
@@ -60,6 +64,15 @@ NON_SECRET_BOOLEAN_STEP_MARKERS = frozenset(
 )
 
 
+class _InvalidStateFile(ValueError):
+    """Keep the exact bytes that failed JSON, encoding or schema validation."""
+
+    def __init__(self, reason: str, content: bytes) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.content = content
+
+
 class FirstRunState(FirstRunStateResponse):
     """Internal state model persisted by FirstRunStateStore."""
 
@@ -78,7 +91,7 @@ def _default_state() -> FirstRunState:
     )
 
 
-def _blocked_recovery_state(*, reason: str, quarantined: bool) -> FirstRunState:
+def _blocked_recovery_state(*, reason: str) -> FirstRunState:
     now = _now()
     return FirstRunState(
         status=FirstRunStatus.BLOCKED,
@@ -89,8 +102,8 @@ def _blocked_recovery_state(*, reason: str, quarantined: bool) -> FirstRunState:
         step_data={
             "state_recovery": {
                 "reason": reason,
-                "quarantined": quarantined,
-                "message": "First-run state could not be read and was moved aside for recovery.",
+                "quarantined": True,
+                "message": "Invalid first-run state was preserved for recovery.",
             }
         },
     )
@@ -198,171 +211,154 @@ class FirstRunStateStore:
         self.stale_lock_seconds = stale_lock_seconds
 
     def load(self) -> FirstRunState:
-        if not self.path.exists():
-            return _default_state()
+        """Read valid state without contention, then recheck apparent corruption as a writer."""
         try:
-            payload = json.loads(self.path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
-            return self._recover_unreadable_state(reason="invalid_json")
-        except UnicodeDecodeError:
-            return self._recover_unreadable_state(reason="invalid_encoding")
-        except OSError:
-            return self._recover_unreadable_state(reason="read_error")
+            return self._read_state()
+        except _InvalidStateFile:
+            pass
+        with self._state_lock():
+            return self._load_locked()
 
+    def _read_state(self) -> FirstRunState:
+        try:
+            content = self.path.read_bytes()
+        except FileNotFoundError:
+            return _default_state()
+        except OSError as exc:
+            raise FirstRunStateReadError("first_run_state_unavailable") from exc
+        try:
+            payload = json.loads(content.decode("utf-8"))
+        except UnicodeDecodeError as exc:
+            raise _InvalidStateFile("invalid_encoding", content) from exc
+        except json.JSONDecodeError as exc:
+            raise _InvalidStateFile("invalid_json", content) from exc
         try:
             return FirstRunState.model_validate(payload)
-        except ValidationError:
-            return self._recover_unreadable_state(reason="invalid_schema")
+        except ValidationError as exc:
+            raise _InvalidStateFile("invalid_schema", content) from exc
+
+    def _load_locked(self) -> FirstRunState:
+        """Publish recovery only for bytes observed while holding the writer lock."""
+        try:
+            return self._read_state()
+        except _InvalidStateFile as exc:
+            digest = hashlib.sha256(exc.content).hexdigest()
+            quarantine = self.path.with_name(f"{self.path.name}.corrupt-{digest}")
+            # Keep the original visible until its quarantine is written and the blocked
+            # state can replace it. A retry addresses the same quarantine.
+            self._atomic_write(quarantine, exc.content)
+            state = self._save_unlocked(_blocked_recovery_state(reason=exc.reason))
+            logger.warning("Invalid first-run state preserved in quarantine")
+            return state
 
     def _save_unlocked(self, state: FirstRunState) -> FirstRunState:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         state.updated_at = _now()
-        self._atomic_write(state.model_dump_json(indent=2))
+        self._atomic_write(self.path, state.model_dump_json(indent=2).encode("utf-8"))
         return state
 
-    def _atomic_write(self, payload: str) -> None:
-        tmp_path: str | None = None
-        with tempfile.NamedTemporaryFile(
-            "w",
-            encoding="utf-8",
-            dir=self.path.parent,
-            prefix=f"{self.path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as handle:
-            handle.write(payload)
-            handle.flush()
-            os.fsync(handle.fileno())
-            tmp_path = handle.name
-
+    @staticmethod
+    def _atomic_write(path: Path, content: bytes) -> None:
+        tmp_path: Path | None = None
         try:
-            os.replace(tmp_path, self.path)
-        except Exception:
-            if tmp_path:
-                Path(tmp_path).unlink(missing_ok=True)
-            raise
-
-    def _recover_unreadable_state(self, *, reason: str) -> FirstRunState:
-        quarantined = self._quarantine_bad_state()
-        logger.warning("First-run state file unreadable; entering recovery state")
-        state = _blocked_recovery_state(reason=reason, quarantined=quarantined)
-        return self._save_unlocked(state)
-
-    def _quarantine_bad_state(self) -> bool:
-        quarantine_path = self.path.with_name(f"{self.path.name}.corrupt-{_now().strftime('%Y%m%d%H%M%S%f')}")
-        try:
-            os.replace(self.path, quarantine_path)
-        except OSError:
-            logger.warning("Failed to quarantine unreadable first-run state file")
-            return False
-        return True
+            with tempfile.NamedTemporaryFile(
+                "wb",
+                dir=path.parent,
+                prefix=f"{path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as handle:
+                tmp_path = Path(handle.name)
+                handle.write(content)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_path, path)
+            tmp_path = None
+        finally:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
 
     @contextmanager
     def _state_lock(self) -> Iterator[None]:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        lock_path = self.path.with_name(f"{self.path.name}.lock")
+        # The native guard keeps its inode. Its OS lock follows the open descriptor
+        # and disappears on process exit. The removable marker also fences older writers.
+        guard = FileLock(self.path.with_name(f"{self.path.name}.guard"), timeout=self.lock_timeout_seconds)
         deadline = time.monotonic() + self.lock_timeout_seconds
-        fd: int | None = None
-        while fd is None:
-            try:
-                fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            except FileExistsError as exc:
-                if self._recover_stale_lock(lock_path):
-                    continue
-                if time.monotonic() >= deadline:
-                    raise TimeoutError("first_run_state_lock_timeout") from exc
-                time.sleep(0.05)
-
+        if not guard.acquire():
+            raise TimeoutError("first_run_state_lock_timeout")
         try:
-            metadata = {
-                "pid": os.getpid(),
-                "created_at": _now().isoformat(),
-            }
-            os.write(fd, json.dumps(metadata).encode("ascii"))
-            os.close(fd)
-            fd = None
+            with self._writer_marker(deadline):
+                yield
+        finally:
+            guard.release()
+
+    @contextmanager
+    def _writer_marker(self, deadline: float) -> Iterator[None]:
+        marker = self.path.with_name(f"{self.path.name}.lock")
+        while True:
+            try:
+                fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                break
+            except FileExistsError as exc:
+                try:
+                    if self._marker_abandoned(marker):
+                        marker.unlink(missing_ok=True)
+                        continue
+                except FileNotFoundError:
+                    continue
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("first_run_state_lock_timeout") from exc
+                time.sleep(min(remaining, 0.05))
+
+        token = uuid4().hex
+        identity = os.fstat(fd)
+        published = False
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                # Omitting wall-clock age lets legacy POSIX writers honor the live PID.
+                json.dump({"pid": os.getpid(), "native_writer_token": token}, handle)
+            published = True
             yield
         finally:
-            if fd is not None:
-                os.close(fd)
             with suppress(FileNotFoundError):
-                lock_path.unlink()
+                if os.path.samestat(identity, marker.stat()) and (
+                    not published or self._read_lock_metadata(marker).get("native_writer_token") == token
+                ):
+                    marker.unlink()
 
-    def _recover_stale_lock(self, lock_path: Path) -> bool:
-        if not self._should_recover_lock(lock_path):
-            return False
-        try:
-            lock_path.unlink()
-        except FileNotFoundError:
+    def _marker_abandoned(self, marker: Path) -> bool:
+        metadata = self._read_lock_metadata(marker)
+        if isinstance(metadata.get("native_writer_token"), str):
+            # Only a native guard holder publishes this marker. We now own that
+            # guard, so a previous owner exited before cleaning up its marker.
             return True
-        except OSError:
-            logger.warning("Failed to remove stale first-run state lock file")
-            return False
-        logger.warning("Removed stale first-run state lock file")
-        return True
-
-    def _should_recover_lock(self, lock_path: Path) -> bool:
-        metadata = self._read_lock_metadata(lock_path)
-        if self._lock_is_too_old(metadata) or self._lock_owner_is_dead(metadata):
-            return True
-        if not self._lock_metadata_has_recovery_signal(metadata):
-            return self._lock_file_is_too_old(lock_path)
-        return False
-
-    def _read_lock_metadata(self, lock_path: Path) -> dict[str, Any]:
-        try:
-            raw_metadata = lock_path.read_text(encoding="utf-8")
-        except OSError:
-            return {}
-        try:
-            metadata = json.loads(raw_metadata)
-        except json.JSONDecodeError:
-            with suppress(ValueError):
-                return {"pid": int(raw_metadata)}
-            return {}
-        return metadata if isinstance(metadata, dict) else {}
-
-    def _lock_metadata_has_recovery_signal(self, metadata: dict[str, Any]) -> bool:
-        return isinstance(metadata.get("created_at"), str) or isinstance(metadata.get("pid"), int)
-
-    def _lock_is_too_old(self, metadata: dict[str, Any]) -> bool:
-        created_at = metadata.get("created_at")
-        if not isinstance(created_at, str):
-            return False
-        try:
-            parsed_created_at = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
-        except ValueError:
-            return False
-        if parsed_created_at.tzinfo is None:
-            parsed_created_at = parsed_created_at.replace(tzinfo=timezone.utc)
-        return (_now() - parsed_created_at).total_seconds() > self.stale_lock_seconds
-
-    def _lock_owner_is_dead(self, metadata: dict[str, Any]) -> bool:
-        if os.name != "posix":
-            return False
         pid = metadata.get("pid")
-        if not isinstance(pid, int) or pid <= 0 or pid == os.getpid():
-            return False
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return True
-        except PermissionError:
-            return False
-        except OSError:
-            return True
-        return False
+        if type(pid) is int and 0 < pid <= 2**31 - 1:
+            return not psutil.pid_exists(pid)
+        created_at = metadata.get("created_at")
+        if isinstance(created_at, str):
+            with suppress(ValueError):
+                timestamp = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+                if timestamp.tzinfo is None:
+                    timestamp = timestamp.replace(tzinfo=timezone.utc)
+                if (_now() - timestamp).total_seconds() > self.stale_lock_seconds:
+                    return True
+        return time.time() - marker.stat().st_mtime > self.stale_lock_seconds
 
-    def _lock_file_is_too_old(self, lock_path: Path) -> bool:
+    @staticmethod
+    def _read_lock_metadata(marker: Path) -> dict[str, Any]:
         try:
-            lock_stat = lock_path.stat()
-        except OSError:
-            return False
-        return (time.time() - lock_stat.st_mtime) > self.stale_lock_seconds
+            metadata = json.loads(marker.read_text(encoding="utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return {}
+        if type(metadata) is int:
+            return {"pid": metadata}
+        return metadata if isinstance(metadata, dict) else {}
 
     def _mutate_state(self, mutator: Callable[[FirstRunState], FirstRunState | None]) -> FirstRunState:
         with self._state_lock():
-            state = self.load()
+            state = self._load_locked()
             result = mutator(state)
             state = result if result is not None else state
             return self._save_unlocked(state)
@@ -416,7 +412,7 @@ class FirstRunStateStore:
         """Return current state after verifying all completion prerequisites are met."""
 
         with self._state_lock():
-            state = self.load()
+            state = self._load_locked()
             _ensure_completion_ready(state)
             return state
 
@@ -438,7 +434,7 @@ class FirstRunStateStore:
     ) -> FirstRunState:
         """Durably mark first-run complete, then mark the legacy setup flag."""
         with self._state_lock():
-            state = self.load()
+            state = self._load_locked()
             _ensure_completion_ready(state)
             previous_state = state.model_copy(deep=True)
             state.status = FirstRunStatus.COMPLETED

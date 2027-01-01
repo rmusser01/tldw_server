@@ -118,6 +118,7 @@ def test_set_user_override_persist_failure_does_not_mutate_live_state(monkeypatc
     overrides_path = tmp_path / "overrides.json"
     svc._user_overrides_path = str(overrides_path)
     svc._user_overrides = {"user1": {"input_action": "warn", "output_action": "redact"}}
+    overrides_path.write_text(json.dumps(svc._user_overrides), encoding="utf-8")
     original_override = json.loads(json.dumps(svc._user_overrides["user1"]))
 
     def _raise_disk_full(*_args, **_kwargs):
@@ -141,6 +142,7 @@ def test_delete_user_override_persist_failure_does_not_mutate_live_state(monkeyp
     overrides_path = tmp_path / "overrides.json"
     svc._user_overrides_path = str(overrides_path)
     svc._user_overrides = {"user1": {"input_action": "warn", "output_action": "redact"}}
+    overrides_path.write_text(json.dumps(svc._user_overrides), encoding="utf-8")
     original_override = json.loads(json.dumps(svc._user_overrides["user1"]))
 
     def _raise_disk_full(*_args, **_kwargs):
@@ -320,7 +322,7 @@ def test_effective_policy_compilation_sanitizes_rule_warning_logs() -> None:
     messages: list[str] = []
     sink_id = moderation_service_module.logger.add(lambda message: messages.append(str(message)), level="WARNING")
     try:
-        policy = svc.get_effective_policy("test-user")
+        policy = svc.get_effective_policy("test-user", surface=None)
     finally:
         moderation_service_module.logger.remove(sink_id)
 

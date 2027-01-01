@@ -1,7 +1,8 @@
 import React from "react"
 import { useTranslation } from "react-i18next"
-import { Alert, Button, Card, Space, Tag, Typography } from "antd"
+import { Button, Card, Space, Tag, Typography } from "antd"
 
+import { Alert } from "@/components/ui/primitives/Alert"
 import type { ChunkingCapabilities } from "@/services/chunking"
 
 const { Text, Title } = Typography
@@ -20,8 +21,7 @@ export const ChunkingCapabilitiesPanel: React.FC<
   if (!capabilities && !loading) {
     return (
       <Alert
-        type="info"
-        showIcon
+        variant="info"
         title={t("common:noData", "No data")}
       />
     )

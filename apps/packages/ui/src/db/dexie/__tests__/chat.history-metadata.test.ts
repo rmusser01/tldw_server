@@ -15,8 +15,8 @@ import type { MemoryDexie } from "@/components/Option/Playground/__tests__/harne
  * Newest-message semantics: the previous code reduced over the messages in
  * primary-key scan order keeping strictly-greater `createdAt`, so a tie on
  * the maximum `createdAt` resolves to the FIRST row in primary-key order.
- * The rewrite preserves exactly that (compound-index `.last()` for the
- * maximum timestamp, then `.equals([history_id, createdAt]).first()` for the
+ * The rewrite preserves exactly that (compound-index `.lastKey()` for the
+ * maximum index key, then `.equals([history_id, createdAt]).first()` for the
  * lowest primary key inside the tie group).
  */
 const memory = vi.hoisted(() => ({ db: null as unknown }))
@@ -140,6 +140,23 @@ describe("history metadata (WP-26, index count + newest lookup)", () => {
   })
 
   describe("index usage (mechanism, post-rewrite)", () => {
+    it("materializes one body per nonempty preview even when the latest timestamp is tied", async () => {
+      db().messages.bulkPut([
+        message("m-a", "chat", BASE_TS, "first tie"),
+        message("m-z", "chat", BASE_TS, "last tie"),
+      ])
+      const collection = Object.getPrototypeOf(db().messages.where("history_id").equals("chat"))
+      const first = vi.spyOn(collection, "first")
+      const last = vi.spyOn(collection, "last")
+      const metadata = await pageAssistDatabase.getHistoriesWithMetadata(["chat", "empty"])
+      expect(metadata.get("chat")).toEqual({
+        messageCount: 2,
+        lastMessage: { content: "first tie", role: "assistant", createdAt: BASE_TS },
+      })
+      expect(metadata.get("empty")).toEqual({ messageCount: 0 })
+      expect(first.mock.calls.length + last.mock.calls.length).toBe(1)
+    })
+
     it("never materializes the messages table while computing metadata for 200 histories", async () => {
       const histories = Array.from({ length: 200 }, (_, index) => history(`h-${String(index).padStart(3, "0")}`))
       db().chatHistories.bulkPut(histories)

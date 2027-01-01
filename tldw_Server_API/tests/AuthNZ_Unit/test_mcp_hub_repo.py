@@ -1,9 +1,11 @@
 from __future__ import annotations
 
-from pathlib import Path
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
+import pytest_asyncio
 
 pytest_plugins = ("tldw_Server_API.tests._plugins.authnz_full_fixtures",)
 
@@ -218,6 +220,356 @@ async def test_repo_can_crud_permission_profile_and_policy_assignment(tmp_path, 
     assert deleted is True
     missing = await repo.get_policy_assignment(int(assignment["id"]))
     assert missing is None
+
+
+@pytest_asyncio.fixture
+async def workspace_profile_repo(tmp_path, monkeypatch, fresh_services):
+    """Use a disposable SQLite AuthNZ store for strict policy read tests."""
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
+    from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import McpHubRepo
+    from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
+
+    db_path = tmp_path / "workspace_profiles.db"
+    monkeypatch.setenv("AUTH_MODE", "multi_user")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_path}")
+    reset_settings()
+    pool = await get_db_pool()
+    ensure_authnz_tables(db_path)
+    repo = McpHubRepo(pool)
+    await repo.ensure_tables()
+    return repo
+
+
+@pytest.mark.asyncio
+async def test_workspace_profile_read_tracks_current_same_owner_document(workspace_profile_repo) -> None:
+    repo = workspace_profile_repo
+    profile = await repo.create_permission_profile(
+        name="Workspace tool profile",
+        owner_scope_type="user",
+        owner_scope_id=7,
+        mode="custom",
+        policy_document={"denied_tools": ["media.search"]},
+        actor_id=7,
+    )
+    profile_id = profile["id"]
+    fetch = repo.get_workspace_tool_profile_document
+
+    assert await fetch(profile_id, owner_user_id=7) == {"denied_tools": ["media.search"]}
+    assert await fetch(profile_id, owner_user_id=8) is None
+    assert await fetch(profile_id + 1, owner_user_id=7) is None
+
+    await repo.update_permission_profile(profile_id, policy_document={}, actor_id=7)
+    assert await fetch(profile_id, owner_user_id=7) == {}
+
+    await repo.update_permission_profile(profile_id, is_active=False, actor_id=7)
+    assert await fetch(profile_id, owner_user_id=7) is None
+
+    await repo.update_permission_profile(profile_id, is_active=True, owner_scope_type="org", actor_id=7)
+    assert await fetch(profile_id, owner_user_id=7) is None
+
+
+@pytest.mark.asyncio
+async def test_workspace_profile_read_rejects_linked_path_scope(workspace_profile_repo) -> None:
+    repo = workspace_profile_repo
+    path_scope = await repo.create_path_scope_object(
+        name="Current Workspace root",
+        owner_scope_type="user",
+        owner_scope_id=7,
+        path_scope_document={"path_scope_mode": "workspace_root"},
+        actor_id=7,
+    )
+    profile = await repo.create_permission_profile(
+        name="Path-bound profile",
+        owner_scope_type="user",
+        owner_scope_id=7,
+        mode="custom",
+        path_scope_object_id=path_scope["id"],
+        policy_document={},
+        actor_id=7,
+    )
+
+    assert await repo.get_workspace_tool_profile_document(profile["id"], owner_user_id=7) is None
+    assert await repo.get_workspace_tool_profile_snapshot(profile["id"], owner_user_id=7) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "raw_document",
+    [
+        "{",
+        "null",
+        "[]",
+        '"not an object"',
+        '{"denied_tools":["media.search"],"denied_tools":[]}',
+        '{"allowed_tools":[NaN]}',
+        '{"allowed_tools":[1e400]}',
+        b"{}",
+    ],
+)
+async def test_workspace_profile_read_never_defaults_invalid_stored_document(
+    workspace_profile_repo,
+    raw_document: str | bytes,
+) -> None:
+    repo = workspace_profile_repo
+    profile = await repo.create_permission_profile(
+        name="Malformed profile fixture",
+        owner_scope_type="user",
+        owner_scope_id=7,
+        mode="custom",
+        policy_document={},
+        actor_id=7,
+    )
+    await repo.db_pool.execute(
+        "UPDATE mcp_permission_profiles SET policy_document_json = ? WHERE id = ?",
+        (raw_document, profile["id"]),
+    )
+
+    assert await repo.get_workspace_tool_profile_document(profile["id"], owner_user_id=7) is None
+    assert await repo.get_workspace_tool_profile_snapshot(profile["id"], owner_user_id=7) is None
+
+
+@pytest.mark.asyncio
+async def test_workspace_profile_read_rejects_invalid_ids_and_active_flag(workspace_profile_repo) -> None:
+    repo = workspace_profile_repo
+    profile = await repo.create_permission_profile(
+        name="Strict read fixture",
+        owner_scope_type="user",
+        owner_scope_id=1,
+        mode="custom",
+        policy_document={},
+        actor_id=1,
+    )
+    profile_id = profile["id"]
+    fetch = repo.get_workspace_tool_profile_document
+    for invalid_id in (True, str(profile_id), 0, 2**31):
+        assert await fetch(invalid_id, owner_user_id=1) is None
+    for invalid_owner in (True, "1", 0, 2**31):
+        assert await fetch(profile_id, owner_user_id=invalid_owner) is None
+
+    await repo.db_pool.execute("UPDATE mcp_permission_profiles SET is_active = 2 WHERE id = ?", (profile_id,))
+    assert await fetch(profile_id, owner_user_id=1) is None
+    assert await repo.get_workspace_tool_profile_snapshot(profile_id, owner_user_id=1) is None
+
+
+@pytest.mark.asyncio
+async def test_workspace_profile_missing_pg_revision_schema_does_not_break_legacy_hub(monkeypatch) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    import asyncpg
+
+    from tldw_Server_API.app.core.AuthNZ import pg_migrations_extra
+    from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import McpHubRepo
+
+    monkeypatch.setattr(pg_migrations_extra, "ensure_authnz_core_tables_pg", AsyncMock(return_value=True))
+    pool = SimpleNamespace(
+        pool=object(),
+        _initialized=True,
+        execute=AsyncMock(),
+        fetchval=AsyncMock(return_value=False),
+        transaction=Mock(side_effect=RuntimeError("Serving role cannot install revision DDL")),
+        fetchone=AsyncMock(side_effect=[asyncpg.UndefinedColumnError(), {"policy_document_json": "{}"}]),
+    )
+    repo = McpHubRepo(pool)
+    await repo.ensure_tables()
+    pool.transaction.assert_not_called()
+    assert await repo.get_workspace_tool_profile_snapshot(1, owner_user_id=7) is None
+    pool.fetchone.assert_awaited_once()
+    snapshot_sql = " ".join(pool.fetchone.await_args.args[0].split())
+    assert "FROM public.mcp_permission_profiles" in snapshot_sql
+    assert (
+        "pg_catalog.to_regclass('mcp_permission_profiles')::pg_catalog.oid "
+        "OPERATOR(pg_catalog.=) pg_catalog.to_regclass('public.mcp_permission_profiles')::pg_catalog.oid"
+    ) in snapshot_sql
+    assert await repo.get_workspace_tool_profile_document(1, owner_user_id=7) == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("hub_schema", "current_schema", "visible_oid", "public_oid"),
+    [
+        ("shadow_hub", "public", 1, 1),
+        ("public", "shadow_hub", 1, 1),
+        ("public", "public", 2, 1),
+        ("public", "public", None, None),
+    ],
+    ids=["unsupported-target", "wrong-current-schema", "shadow-table", "missing-table"],
+)
+async def test_workspace_profile_pg_installer_refuses_unproven_schema(
+    hub_schema, current_schema, visible_oid, public_oid
+) -> None:
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import ensure_mcp_permission_profile_revisions_pg
+    from tldw_Server_API.app.core.exceptions import SchemaReadinessError
+
+    conn = SimpleNamespace(
+        transaction=nullcontext,
+        fetchrow=AsyncMock(
+            return_value={
+                "selected_schema": current_schema,
+                "visible_profile_oid": visible_oid,
+                "public_profile_oid": public_oid,
+            }
+        ),
+        fetchval=AsyncMock(),
+        execute=AsyncMock(),
+    )
+    with pytest.raises(SchemaReadinessError, match="public"):
+        await ensure_mcp_permission_profile_revisions_pg(conn, hub_schema=hub_schema)
+    assert conn.fetchrow.await_count == (1 if hub_schema == "public" else 0)
+    conn.fetchval.assert_not_awaited()
+    conn.execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_workspace_profile_snapshot_does_not_initialize_pool(workspace_profile_repo, monkeypatch) -> None:
+    from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+    from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import McpHubRepo, WorkspaceToolProfileRevision
+
+    async def unexpected_initialize() -> None:
+        pytest.fail("An internal Workspace read must not initialize or migrate the Hub pool")
+
+    pool = DatabasePool(workspace_profile_repo.db_pool.settings)
+    monkeypatch.setattr(pool, "initialize", unexpected_initialize)
+    repo = McpHubRepo(pool)
+    assert await repo.get_workspace_tool_profile_snapshot(1, owner_user_id=7) is None
+    evidence = WorkspaceToolProfileRevision(1, 7, "f" * 32, 1)
+    assert not await repo.is_workspace_tool_profile_revision_current(evidence, owner_user_id=7)
+
+
+@pytest.mark.asyncio
+async def test_workspace_profile_snapshot_does_not_recreate_missing_sqlite_file(
+    workspace_profile_repo, monkeypatch, tmp_path
+) -> None:
+    repo = workspace_profile_repo
+    missing_path = tmp_path / "absent.db"
+    monkeypatch.setattr(repo.db_pool, "db_path", str(missing_path))
+    monkeypatch.setattr(repo.db_pool, "_sqlite_fs_path", str(missing_path))
+
+    assert await repo.get_workspace_tool_profile_snapshot(1, owner_user_id=7) is None
+    assert not missing_path.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "url",
+    [
+        "sqlite:///:memory:",
+        "file:workspace?mode=memory&cache=shared",
+        "file:/workspace?vfs=memdb",
+        "file:?cache=private",
+    ],
+    ids=["memory", "named-memory", "memory-vfs", "temporary"],
+)
+async def test_workspace_profile_snapshot_refuses_non_file_sqlite(workspace_profile_repo, monkeypatch, url) -> None:
+    repo = workspace_profile_repo
+    db_path, uri, fs_path = repo.db_pool._resolve_sqlite_paths(url)
+    monkeypatch.setattr(repo.db_pool, "db_path", db_path)
+    monkeypatch.setattr(repo.db_pool, "_sqlite_uri", uri)
+    monkeypatch.setattr(repo.db_pool, "_sqlite_fs_path", fs_path)
+
+    def unexpected_connect(*args, **kwargs):
+        pytest.fail("A Workspace snapshot must not open a new database for a non-file SQLite pool")
+
+    with monkeypatch.context() as read:
+        read.setattr("aiosqlite.connect", unexpected_connect)
+        assert await repo.get_workspace_tool_profile_snapshot(1, owner_user_id=7) is None
+
+
+@pytest.mark.asyncio
+async def test_workspace_profile_snapshot_sqlite_preserves_journal_mode(
+    workspace_profile_repo, monkeypatch, tmp_path
+) -> None:
+    import sqlite3
+    from contextlib import closing
+
+    repo = workspace_profile_repo
+    profile = await repo.create_permission_profile(
+        name="File-backed profile",
+        owner_scope_type="user",
+        owner_scope_id=7,
+        mode="custom",
+        policy_document={},
+        actor_id=7,
+    )
+    target = tmp_path / "delete-mode.db"
+    with closing(sqlite3.connect(repo.db_pool.db_path)) as source, closing(sqlite3.connect(target)) as copy:
+        source.backup(copy)
+        assert copy.execute("PRAGMA journal_mode=DELETE").fetchone() == ("delete",)
+    monkeypatch.setattr(repo.db_pool, "db_path", str(target))
+    monkeypatch.setattr(repo.db_pool, "_sqlite_fs_path", str(target))
+
+    assert await repo.get_workspace_tool_profile_snapshot(profile["id"], owner_user_id=7) is not None
+    with closing(sqlite3.connect(target)) as conn:
+        assert conn.execute("PRAGMA journal_mode").fetchone() == ("delete",)
+
+
+@pytest.mark.asyncio
+async def test_workspace_profile_snapshot_sqlite_reads_committed_wal_policy(workspace_profile_repo) -> None:
+    repo = workspace_profile_repo
+    profile = await repo.create_permission_profile(
+        name="WAL profile",
+        owner_scope_type="user",
+        owner_scope_id=7,
+        mode="custom",
+        policy_document={},
+        actor_id=7,
+    )
+    pool = repo.db_pool
+    profile_id = profile["id"]
+    # Keep the writer open so the committed edit can still be in the WAL.
+    async with pool.acquire_statement_autocommit() as writer:
+        await writer.execute(
+            "UPDATE mcp_permission_profiles SET policy_document_json = ? WHERE id = ?",
+            ('{"denied_tools":["notes.write"]}', profile_id),
+        )
+        snapshot = await repo.get_workspace_tool_profile_snapshot(profile_id, owner_user_id=7)
+        assert snapshot is not None
+        assert snapshot.policy_document == {"denied_tools": ["notes.write"]}
+        assert snapshot.revision.review_revision == 2
+
+
+@pytest.mark.asyncio
+async def test_workspace_profile_compare_refuses_foreign_and_invalid_evidence(workspace_profile_repo) -> None:
+    repo = workspace_profile_repo
+    profile = await repo.create_permission_profile(
+        name="Revision fixture",
+        owner_scope_type="user",
+        owner_scope_id=1,
+        mode="custom",
+        policy_document={},
+        actor_id=1,
+    )
+    profile_id = profile["id"]
+    snapshot = await repo.get_workspace_tool_profile_snapshot(profile_id, owner_user_id=1)
+    assert snapshot is not None
+    assert snapshot.policy_document == {}
+    assert snapshot.revision.owner_user_id == 1
+    assert await repo.get_workspace_tool_profile_snapshot(profile_id, owner_user_id=2) is None
+    is_current = repo.is_workspace_tool_profile_revision_current
+    assert not await is_current(snapshot.revision, owner_user_id=2)
+    assert not await is_current(snapshot.revision, owner_user_id=True)
+    assert not await is_current(None, owner_user_id=1)
+    for changes in (
+        {"profile_id": True},
+        {"owner_user_id": True},
+        {"eligibility_epoch": "not an epoch"},
+        {"review_revision": True},
+        {"review_revision": 1.0},
+        {"review_revision": 0},
+        {"review_revision": 2**63},
+    ):
+        assert not await is_current(replace(snapshot.revision, **changes), owner_user_id=1)
+
+    await repo.db_pool.execute(
+        "UPDATE mcp_permission_profiles SET policy_document_json = '[' WHERE id = ?", (profile_id,)
+    )
+    matching_tokens = replace(snapshot.revision, review_revision=snapshot.revision.review_revision + 1)
+    assert not await is_current(matching_tokens, owner_user_id=1)
 
 
 @pytest.mark.asyncio

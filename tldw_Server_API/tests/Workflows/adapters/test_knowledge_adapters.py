@@ -1577,7 +1577,7 @@ async def test_notes_adapter_handles_exception(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_prompts_adapter_handles_exception(monkeypatch):
+async def test_prompts_adapter_handles_exception(monkeypatch, tmp_path):
     """Test prompts adapter hides backend exception details."""
     monkeypatch.delenv("TEST_MODE", raising=False)
 
@@ -1585,14 +1585,15 @@ async def test_prompts_adapter_handles_exception(monkeypatch):
     def mock_init(*args, **kwargs):
         raise RuntimeError("Prompts DB initialization failed at /private/prompts.db")
 
-    import tldw_Server_API.app.core.Prompt_Management.Prompts_Interop as prompts_interop
-    monkeypatch.setattr(prompts_interop, "is_initialized", lambda: False)
-    monkeypatch.setattr(prompts_interop, "initialize_interop", mock_init)
+    from tldw_Server_API.app.core.DB_Management import Prompts_DB
+
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    monkeypatch.setattr(Prompts_DB, "PromptsDatabase", mock_init)
 
     from tldw_Server_API.app.core.Workflows.adapters.knowledge import run_prompts_adapter
 
     config = {"action": "list"}
-    context = {}
+    context = {"user_id": 41}
 
     result = await run_prompts_adapter(config, context)
 

@@ -91,7 +91,7 @@ describe("fetchCompanionHomeSnapshot", () => {
     expect(mocks.getReadingList).toHaveBeenCalledTimes(1)
     expect(mocks.listNotes).toHaveBeenCalledTimes(1)
     expect(snapshot.readingQueue).toEqual(expect.arrayContaining([expect.objectContaining({ entityId: "reading-1" })]))
-    expect(snapshot.resumeWork).toEqual(expect.arrayContaining([expect.objectContaining({ entityId: "note-1" })]))
+    expect(snapshot.continueWorking).toEqual(expect.arrayContaining([expect.objectContaining({ entityId: "note-1", href: "/notes?note=note-1" })]))
     expect(snapshot.goalsFocus).toEqual([])
     expect(snapshot.degradedSources).toContain("workspace")
   })
@@ -152,16 +152,18 @@ describe("fetchCompanionHomeSnapshot", () => {
     ])
     expect(snapshot.needsAttention).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ entityId: "goal-1", source: "goal" }),
-        expect.objectContaining({ entityId: "reading-1", source: "reading" }),
-        expect.objectContaining({ entityId: "note-1", source: "note" })
+        expect.objectContaining({ entityId: "goal-1", source: "goal", href: "/companion?section=goals&id=goal-1" }),
+        expect.objectContaining({ entityId: "reading-1", source: "reading", href: "/collections?item=reading-1" }),
+        expect.objectContaining({ entityId: "note-1", source: "note", href: "/notes?note=note-1" })
       ])
     )
-    expect(snapshot.resumeWork).toEqual(
+    // Stale items claimed by Needs Attention must not duplicate in Resume Work
+    expect(snapshot.resumeWork).toEqual([])
+    expect(snapshot.continueWorking).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ entityId: "goal-1", source: "goal" }),
-        expect.objectContaining({ entityId: "reading-1", source: "reading" }),
-        expect.objectContaining({ entityId: "note-1", source: "note" })
+        expect.objectContaining({ entityId: "goal-1", source: "goal", href: "/companion?section=goals&id=goal-1" }),
+        expect.objectContaining({ entityId: "reading-1", source: "reading", href: "/collections?item=reading-1" }),
+        expect.objectContaining({ entityId: "note-1", source: "note", href: "/notes?note=note-1" })
       ])
     )
     expect(snapshot.goalsFocus).toEqual(
@@ -286,7 +288,7 @@ describe("fetchCompanionHomeSnapshot", () => {
 
     const snapshot = await fetchCompanionHomeSnapshot("options")
 
-    expect(snapshot.resumeWork).toEqual(
+    expect(snapshot.continueWorking).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
           entityId: "shared-42",
@@ -321,7 +323,7 @@ describe("fetchCompanionHomeSnapshot", () => {
         })
       ])
     )
-    expect(snapshot.resumeWork).toEqual(
+    expect(snapshot.continueWorking).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
           entityId: "note-2",
@@ -352,15 +354,15 @@ describe("fetchCompanionHomeSnapshot", () => {
 
     expect(snapshot.degradedSources).toContain("reading")
     expect(snapshot.inbox).toEqual([
-      expect.objectContaining({ entityId: "reflection-1" })
+      expect.objectContaining({ entityId: "reflection-1", href: "/companion?section=reflections&id=reflection-1" })
     ])
-    expect(snapshot.resumeWork).toEqual(
+    expect(snapshot.continueWorking).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ entityId: "goal-1" }),
         expect.objectContaining({ entityId: "note-1" })
       ])
     )
-    expect(snapshot.resumeWork).not.toEqual(
+    expect(snapshot.continueWorking).not.toEqual(
       expect.arrayContaining([expect.objectContaining({ entityId: "reading-1" })])
     )
     expect(snapshot.readingQueue).toEqual([])
@@ -377,7 +379,7 @@ describe("fetchCompanionHomeSnapshot", () => {
         })
       ])
     )
-    expect(snapshot.resumeWork).toEqual(
+    expect(snapshot.continueWorking).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
           entityId: "note-1",

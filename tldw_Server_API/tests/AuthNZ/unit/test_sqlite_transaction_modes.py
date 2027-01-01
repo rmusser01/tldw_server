@@ -12,6 +12,7 @@ from tldw_Server_API.app.core.AuthNZ.exceptions import (
     AuthnzMonitoringError,
     DatabaseConcurrencyConflict,
     RollbackSignal,
+    TransactionCleanupAfterCommitError,
     TransactionError,
     UserNotFoundError,
 )
@@ -160,6 +161,26 @@ async def test_sqlite_acquire_applies_runtime_pragmas(tmp_path):
     assert int(foreign_keys[0]) == 1
     assert int(busy_timeout[0]) == 5000
     assert int(temp_store[0]) == 2
+
+
+@pytest.mark.asyncio
+async def test_sqlite_read_only_transaction_keeps_snapshot_while_writer_commits(tmp_path):
+    pool = _sqlite_pool()
+    pool.db_path = str(tmp_path / "snapshot.sqlite")
+    async with pool.transaction() as setup:
+        await setup.execute("CREATE TABLE snapshot_probe (value INTEGER)")
+        await setup.execute("INSERT INTO snapshot_probe VALUES (1)")
+
+    async with pool.transaction(read_only=True) as reader:
+        assert (await (await reader.execute("SELECT value FROM snapshot_probe")).fetchone())[0] == 1
+        async with pool.transaction() as writer:
+            await writer.execute("UPDATE snapshot_probe SET value = 2")
+        assert (await (await reader.execute("SELECT value FROM snapshot_probe")).fetchone())[0] == 1
+        with pytest.raises(database_mod.aiosqlite.OperationalError, match="readonly"):
+            await reader.execute("UPDATE snapshot_probe SET value = 3")
+
+    async with pool.acquire() as check:
+        assert (await (await check.execute("SELECT value FROM snapshot_probe")).fetchone())[0] == 2
 
 
 @pytest.mark.asyncio
@@ -500,6 +521,7 @@ async def test_sqlite_close_failure_after_success_is_sanitized(monkeypatch):
     rendered = "".join(traceback.format_exception(raised.value))
     assert conn.committed is True
     assert conn.close_calls == 1
+    assert isinstance(raised.value, TransactionCleanupAfterCommitError)
     assert raised.value.__cause__ is None
     assert _RAW_BACKEND_TEXT not in str(raised.value)
     assert _RAW_BACKEND_TEXT not in rendered
@@ -511,6 +533,31 @@ async def test_sqlite_close_failure_after_success_is_sanitized(monkeypatch):
 
 class _RollbackForTest(RollbackSignal):
     pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("point", ["body", "commit", "rollback"])
+async def test_sqlite_does_not_report_a_commit_for_an_injected_cleanup_error(monkeypatch, point):
+    injected = TransactionCleanupAfterCommitError(_RAW_BACKEND_TEXT)
+    conn = _RecordingAsyncConnection(
+        commit_error=injected if point == "commit" else None,
+        rollback_error=injected if point == "rollback" else None,
+        close_error=RuntimeError(_RAW_BACKEND_TEXT),
+    )
+
+    async def connect(*args, **kwargs):
+        return conn
+
+    monkeypatch.setattr(database_mod.aiosqlite, "connect", connect)
+    with pytest.raises(TransactionError) as raised:
+        async with _sqlite_pool().transaction():
+            if point == "body":
+                raise injected
+            if point == "rollback":
+                raise RuntimeError(_RAW_BACKEND_TEXT)
+    assert not isinstance(raised.value, TransactionCleanupAfterCommitError)
+    assert _RAW_BACKEND_TEXT not in str(raised.value)
+    assert not conn.committed
 
 
 @pytest.mark.asyncio

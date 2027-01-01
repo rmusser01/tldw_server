@@ -20,7 +20,6 @@ const SETTINGS_SHELL_SECTIONS = [
   "characters",
   "chatbooks",
   "world-books",
-  "prompt-studio",
   "share",
   "about",
   "family-guardrails",

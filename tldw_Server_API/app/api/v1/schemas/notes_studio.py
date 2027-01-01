@@ -156,17 +156,14 @@ class NoteStudioDiagramRequest(BaseModel):
     @field_validator("source_section_ids")
     @classmethod
     def validate_source_section_ids(cls, value: list[str]) -> list[str]:
-        normalized: list[str] = []
         for section_id in value:
-            text = str(section_id).strip()
-            if not text:
+            if not section_id.strip():
                 raise ValueError("source_section_ids cannot contain empty section IDs.")
-            if len(text) > NOTE_STUDIO_MAX_SECTION_ID_LENGTH:
+            if len(section_id) > NOTE_STUDIO_MAX_SECTION_ID_LENGTH:
                 raise ValueError(
                     f"source_section_ids entries must be {NOTE_STUDIO_MAX_SECTION_ID_LENGTH} characters or fewer."
                 )
-            normalized.append(text)
-        return normalized
+        return value
 
 
 class NoteStudioStateResponse(BaseModel):

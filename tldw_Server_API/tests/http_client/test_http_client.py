@@ -1055,8 +1055,8 @@ async def test_aiohttp_bounded_response_forces_identity_and_disables_decompressi
 
 
 @pytest.mark.asyncio
-async def test_aiohttp_bounded_response_aborts_uncompressed_stream_at_limit_plus_one() -> None:
-    from unittest.mock import create_autospec
+async def test_aiohttp_bounded_response_aborts_uncompressed_stream_at_limit_plus_one(monkeypatch) -> None:
+    from unittest.mock import AsyncMock, create_autospec
 
     import aiohttp
 
@@ -1098,13 +1098,14 @@ async def test_aiohttp_bounded_response_aborts_uncompressed_stream_at_limit_plus
 
     session = create_autospec(aiohttp.ClientSession, instance=True, spec_set=True)
     session.request.side_effect = Session().request
+    monkeypatch.setattr(hc, "_avalidate_egress_or_raise", AsyncMock())
     assert isinstance(session, aiohttp.ClientSession)
     with pytest.raises(
-        hc.NetworkError,
+        hc.ResponseTooLargeError,
         match="^Response exceeds max_response_bytes limit$",
     ):
-        await hc._aiohttp_request_io(
-            session=session,
+        await hc.afetch(
+            client=session,
             method="GET",
             url="http://93.184.216.34/data",
             max_response_bytes=1024,

@@ -1,0 +1,314 @@
+{
+  "controls": {
+    "back": "Tillbaka",
+    "close": "Stäng",
+    "finish": "Slutför",
+    "next": "Nästa",
+    "skip": "Hoppa över rundturen",
+    "open": "Öppna dialogrutan"
+  },
+  "status": {
+    "completed": "Slutförd",
+    "inProgress": "Pågår",
+    "notStarted": "Inte påbörjad"
+  },
+  "actions": {
+    "start": "Starta",
+    "replay": "Spela upp igen",
+    "locked": "Låst",
+    "resetProgress": "Återställ förlopp",
+    "resetProgressConfirm": "Detta rensar all slutförandestatus för guiderna. Du kommer att se uppmaningarna för första besöket igen."
+  },
+  "steps": "{count, plural, one {# steg} other {# steg}}",
+  "empty": {
+    "noTutorials": "Inga guider tillgängliga för den här sidan.",
+    "noTutorialsDescription": "Guider visas här när du går till sidor som har guidade rundturer."
+  },
+  "prompt": {
+    "title": "Ny på den här sidan?",
+    "description": "Ta en snabb rundtur för att lära dig de viktigaste funktionerna.",
+    "dismiss": "Inte nu",
+    "startTour": "Starta rundtur"
+  },
+  "playground": {
+    "basics": {
+      "label": "Grunderna i chatt",
+      "description": "Lär dig hur du väljer modeller och skickar ditt första meddelande",
+      "modelTitle": "Välj en modell",
+      "modelContent": "Välj en AI-modell att chatta med. Olika modeller har olika förmågor – leta efter taggar som ”Visuell analys” eller ”Snabb”. Stjärnmärk dina favoriter för snabb åtkomst.",
+      "inputTitle": "Starta en konversation",
+      "inputContent": "Skriv ditt meddelande här och tryck på Enter för att skicka. Du kan ställa frågor, be om hjälp med uppgifter eller bara samtala.",
+      "slashTitle": "Snedstreckskommandon",
+      "slashContent": "Skriv / för att se tillgängliga kommandon. Prova /search för att hitta innehåll i din kunskapsbas, eller /web för att söka på internet.",
+      "promptTitle": "Systemprompter",
+      "promptContent": "Välj en systemprompt för att styra hur AI:n svarar. Du kan skapa egna prompter i arbetsytan Prompter.",
+      "newChatTitle": "Börja om",
+      "newChatContent": "Klicka här för att starta en ny konversation. Dina tidigare chattar sparas i sidofältet så att du enkelt hittar dem.",
+      "customizeTitle": "Anpassa svar",
+      "customizeContent": "En systemprompt styr hur assistenten svarar. Använd kontrollerna för chattanpassning för att välja en eller justera svaret; skapa återanvändbara prompter i arbetsytan Prompter.",
+      "newChatContentV2": "Starta en ny konversation från sidofältet eller med kortkommandot för Ny chatt som finns i tangentbordshjälpen. Sparade konversationer kan öppnas igen med Hitta konversationer. En tillfällig konversation frågar innan du kastar den."
+    },
+    "tools": {
+      "label": "Verktyg och bilagor",
+      "description": "Upptäck Sök och kontext, filuppladdning och avancerade verktyg",
+      "toolsButtonTitle": "Verktyg och bilagor",
+      "toolsButtonContent": "Öppna Sök och kontext, ladda upp filer, konfigurera MCP-verktyg och använd fler avancerade funktioner här.",
+      "knowledgeTitle": "Sök och kontext",
+      "knowledgeContent": "Sök i dina dokument, anteckningar och medier och lägg till det du hittar i chatten som kontext. Perfekt för efterforskningar och faktakontroll.",
+      "webSearchTitle": "Webbsökning",
+      "webSearchContent": "Slå på webbsökning för att låta AI:n söka på internet efter aktuell information. Perfekt för färska nyheter eller ämnen som inte finns i din kunskapsbas.",
+      "uploadTitle": "Bifoga filer",
+      "uploadContent": "Ladda upp bilder eller dokument för att diskutera dem med AI:n. Modeller med bildförståelse kan analysera bilder direkt.",
+      "ingestTitle": "Snabbimport",
+      "ingestContent": "Använd Snabbimport för att lägga till webbsidor, PDF-filer eller annat innehåll i din kunskapsbas för senare bruk.",
+      "mcpTitle": "MCP-verktyg",
+      "mcpContent": "MCP-verktyg (Model Context Protocol) låter AI:n interagera med externa tjänster och utföra åtgärder åt dig."
+    },
+    "voice": {
+      "label": "Röstchatt",
+      "description": "Lär dig använda röstinmatning och föra talade konversationer",
+      "voiceChatTitle": "Röstchatt",
+      "voiceChatContent": "Starta en handsfree-röstkonversation. Tala naturligt och hör AI:ns svar uppläsda.",
+      "dictationTitle": "Diktering",
+      "dictationContent": "Använd diktering för att tala in dina meddelanden i stället för att skriva. Perfekt för längre inmatningar eller när du har händerna fulla.",
+      "ttsTitle": "Text till tal",
+      "ttsContent": "Klicka på ett AI-svar för att få det uppläst. Anpassa röst och hastighet i Inställningar.",
+      "settingsTitle": "Röstinställningar",
+      "settingsContent": "Konfigurera inställningar för röstchatt, bland annat röstmodell, tidsinställning för automatisk sändning och utlösarfraser."
+    }
+  },
+  "researchWorkspace": {
+    "basics": {
+      "label": "Grunderna i forskningsarbetsytan",
+      "description": "Lär dig flödet i arbetsytan med tre paneler: källor, chatt och studioresultat",
+      "headerTitle": "Arbetsytans sidhuvud",
+      "headerContent": "Använd sidhuvudet för att byta namn på, växla mellan, importera och hantera arbetsytor samtidigt som du håller koll på systemstatus.",
+      "sourcesTitle": "Källpanel",
+      "sourcesContent": "Lägg till och välj källor här. Dina valda källor styr vad chatten och studion använder.",
+      "chatTitle": "Chattarbetsyta",
+      "chatContent": "Ställ frågor mot dina valda källor och granska källförankrade svar innan du genererar resultat.",
+      "studioTitle": "Studioresultat",
+      "studioContent": "Gör om källkontext till sammanfattningar, rapporter, quiz, flashkort och andra artefakter.",
+      "switcherTitle": "Arbetsyteväljare",
+      "switcherContent": "Öppna arbetsyteväljaren för att hoppa mellan sparade arbetsytor och fortsätta med olika projekt."
+    }
+  },
+  "media": {
+    "basics": {
+      "label": "Grunderna i medier",
+      "description": "Öppna ett sparat objekt och granska dess innehåll.",
+      "searchTitle": "Sök i medier",
+      "searchContent": "Börja med en sökfråga här för att hitta objekt efter titel eller innehåll.",
+      "filtersTitle": "Filtrera och avgränsa",
+      "filtersContent": "Förfina efter medietyper, metadata, nyckelord och samlingsfilter innan du kör sökningar.",
+      "submitTitle": "Kör sökning",
+      "submitContent": "Skicka din sökfråga när du har justerat filtren för att uppdatera resultaten.",
+      "resultsTitle": "Resultatlista",
+      "resultsContent": "Välj ett objekt för att granska det. Om listan är tom kan du lägga till en fil eller URL med Lägg till media.",
+      "viewerTitle": "Innehållsvisare",
+      "viewerContent": "Granska valt innehåll, metadata och navigeringsdetaljer i huvudvisningspanelen.",
+      "toolsTitle": "Biblioteksverktyg",
+      "toolsContent": "Öppna biblioteksverktygen för att övervaka importjobb och se statistik över lagring och användning."
+    }
+  },
+  "knowledge": {
+    "basics": {
+      "label": "Grunderna i kunskap",
+      "description": "Sök i dina indexerade källor och granska källförankrade svar med källhänvisningar",
+      "searchTitle": "Ställ en fråga",
+      "searchContent": "Ställ en fråga som dina sparade källor kan besvara, till exempel ”Vilka beslut fattades på det senaste mötet?”",
+      "sourcesTitle": "Välj källor",
+      "sourcesContent": "Välj vilka källgrupper som ska sökas så att svaren håller sig till det som är relevant för dig.",
+      "contextTitle": "Sökkontextfält",
+      "contextContent": "Justera förinställningen för hämtning och kontextalternativen innan du kör sökningen.",
+      "historyTitle": "Historik och återställning",
+      "historyContent": "Återanvänd tidigare trådar och sökfrågor från historiken så att du snabbt kan fortsätta dina undersökningar.",
+      "resultsTitle": "Resultatarbetsyta",
+      "resultsContent": "Granska svaret, citerade källor och underlag när en sökning är klar."
+    }
+  },
+  "characters": {
+    "basics": {
+      "label": "Grunderna i karaktärer",
+      "description": "Skapa, filtrera och hantera återanvändbara karaktärsassistenter för chattarbetsflöden",
+      "newTitle": "Skapa karaktär",
+      "newContent": "Börja här för att skapa en ny karaktär med persona, prompt, hälsning och metadata.",
+      "searchTitle": "Sök karaktärer",
+      "searchContent": "Filtrera ditt karaktärsbibliotek efter namn, beskrivning, taggar eller promptinnehåll.",
+      "scopeTitle": "Aktiva och borttagna",
+      "scopeContent": "Växla mellan aktiva och borttagna karaktärer för att återställa eller permanent ta bort poster.",
+      "viewTitle": "Tabell- och gallerivy",
+      "viewContent": "Växla mellan tabell- och gallerilayout beroende på om du behöver kompakta kontroller eller visuell bläddring.",
+      "libraryTitle": "Karaktärsbibliotek",
+      "libraryContent": "Öppna karaktärsåtgärder för att chatta, snabbchatta, redigera, duplicera, exportera eller granska versionshistorik."
+    }
+  },
+  "prompts": {
+    "basics": {
+      "label": "Grunderna i prompter",
+      "description": "Spara instruktioner som du kan återanvända i chatten.",
+      "segmentedTitle": "Promptarbetsytor",
+      "segmentedContent": "Växla mellan Anpassad, Copilot, Studio och Papperskorg för att hantera olika promptkällor.",
+      "createTitle": "Skapa prompt",
+      "createContent": "Välj Ny prompt och spara en uppsättning instruktioner som du använder ofta. Infoga den sparade prompten i chatten när du behöver den.",
+      "searchTitle": "Sök prompter",
+      "searchContent": "Sök i promptnamn, innehåll och nyckelord för att snabbt hitta rätt mall.",
+      "filtersTitle": "Filtrera och avgränsa",
+      "filtersContent": "Använd typ- och taggfilter för att begränsa promptlistan innan du redigerar eller kör prompter.",
+      "transferTitle": "Import och export",
+      "transferContent": "Exportera prompter för säkerhetskopiering eller delning och importera promptuppsättningar för att snabbt komma igång med nya arbetsflöden."
+    }
+  },
+  "evaluations": {
+    "basics": {
+      "label": "Grunderna i utvärderingar",
+      "description": "Skapa utvärderingar, granska senaste körningar och navigera mellan utvärderingsflikarna",
+      "headerTitle": "Utvärderingsarbetsyta",
+      "headerContent": "Använd den här arbetsytan för att definiera utvärderingsspecifikationer och övervaka kvaliteten över tid.",
+      "tabsTitle": "Fliknavigering",
+      "tabsContent": "Växla mellan Utvärderingar, Körningar, Datamängder, Webhooks och Historik beroende på var du är i arbetsflödet.",
+      "createTitle": "Skapa utvärdering",
+      "createContent": "Börja här för att definiera en ny utvärdering och koppla en datamängd eller inbäddade exempel.",
+      "listTitle": "Senaste utvärderingar",
+      "listContent": "Välj en utvärdering i listan för att granska detaljer, redigera den eller köra den.",
+      "detailTitle": "Utvärderingsdetaljer",
+      "detailContent": "Granska metadata för den valda utvärderingen och kopiera ID:n som behövs för automatisering och felsökning."
+    }
+  },
+  "notes": {
+    "basics": {
+      "label": "Grunderna i anteckningar",
+      "quickStartDescription": "Lär dig skapa, redigera och spara en anteckning.",
+      "createTitle": "Skapa en anteckning",
+      "quickStartCreate": "Välj + eller Skapa anteckning. Om anteckningslistan är stängd öppnar du den först. Lägg till en titel och text och välj sedan Spara.",
+      "quickStartEditTitle": "Lägg till en titel och text",
+      "quickStartEdit": "Ge anteckningen en titel som du känner igen senare och skriv sedan texten i redigeraren nedanför.",
+      "quickStartSaveTitle": "Spara anteckningen",
+      "quickStartSave": "Välj Spara för att behålla anteckningen. Du kan också använda Ctrl+S eller ⌘S."
+    }
+  },
+  "flashcards": {
+    "basics": {
+      "label": "Grunderna i flashkort",
+      "description": "Använd flödena för att studera, hantera och överföra för att underhålla kortlekar med repetition med mellanrum",
+      "tabsTitle": "Studera, hantera, överför",
+      "tabsContent": "Byt flik för att studera kort, hantera kortlekarnas innehåll och importera eller exportera kortdata.",
+      "reviewTitle": "Fliken Studera",
+      "reviewContent": "Kör repetitionspass här och bedöm hur väl du mindes för att uppdatera repetitionsschemana.",
+      "manageTitle": "Fliken Hantera",
+      "manageContent": "Öppna fliken Hantera för att söka efter kort, filtrera efter kortlek/taggar och göra massuppdateringar.",
+      "transferTitle": "Fliken Överför",
+      "transferContent": "Använd Överför för import och export i CSV/JSON/APKG.",
+      "quizTitle": "Vidare till quiz",
+      "quizContent": "Gå till quizläget från din valda kortlek för att testa hur mycket du minns."
+    }
+  },
+  "moderation": {
+    "basics": {
+      "label": "Grunderna i innehållsregler",
+      "description": "Lär dig hur du konfigurerar modereringspolicyer, blocklistor, åsidosättningar och tester.",
+      "heroTitle": "Innehållsregler",
+      "heroContent": "Här samlas din regelkonfiguration. Statusmärket visar om din server är ansluten.",
+      "policyTitle": "Policy och inställningar",
+      "policyContent": "Börja här. Ange din grundläggande policy för innehållssäkerhet – vilka kategorier som ska filtreras och hur strikt.",
+      "blocklistTitle": "Blocklistestudio",
+      "blocklistContent": "Lägg till specifika ord, fraser eller mönster som du alltid vill blockera eller flagga.",
+      "testTitle": "Testsandlåda",
+      "testContent": "Prova dina regler i realtid. Skriv ett meddelande och se om det skulle tillåtas eller blockeras."
+    }
+  },
+  "worldBooks": {
+    "basics": {
+      "label": "Grunderna i världsböcker",
+      "description": "Skapa världsböcker, filtrera efter tillstånd och hantera återanvändbara poster med bakgrundsinformation",
+      "headerTitle": "Arbetsytan Världsböcker",
+      "headerContent": "Världsböcker innehåller återanvändbar bakgrundsinformation och strukturerad kontext som kan kopplas till karaktärer och chattsessioner.",
+      "searchTitle": "Sök världsböcker",
+      "searchContent": "Sök efter titel, metadata och innehåll för att snabbt hitta rätt världsbok.",
+      "filtersTitle": "Statusfilter",
+      "filtersContent": "Filtrera efter status och koppling innan du redigerar eller exporterar. På mindre skärmar öppnar du Filter för att visa de här kontrollerna.",
+      "tableTitle": "Världsboksbibliotek",
+      "tableContent": "Välj en sparad världsbok för att hantera poster och kopplingar. Om biblioteket är tomt kan du skapa eller importera din första världsbok.",
+      "actionsTitle": "Skapa och importera",
+      "actionsContent": "Skapa en ny världsbok eller importera ett befintligt JSON-paket för att fylla din kunskapsbas."
+    }
+  },
+  "mcpHub": {
+    "basics": {
+      "label": "Grunderna i MCP Hub",
+      "description": "Lär dig hur du bläddrar bland verktyg, ansluter servrar och hanterar behörigheter.",
+      "welcomeTitle": "Välkommen till MCP Hub",
+      "welcomeContent": "MCP Hub hanterar externa AI-verktyg. Börja här för att se vilka verktyg som finns och för att ansluta nya servrar.",
+      "catalogTitle": "Verktygskatalog",
+      "catalogContent": "Bläddra bland alla registrerade verktyg här. Varje verktyg visar sina förmågor och sin risknivå.",
+      "credentialsTitle": "Servrar och autentiseringsuppgifter",
+      "credentialsContent": "Anslut externa MCP-servrar här. Varje server ger din AI-assistent fler verktyg.",
+      "profilesTitle": "Åtkomstflöde",
+      "profilesContent": "Använd Åtkomst för att skapa profiler och ange vilka verktyg varje användare eller persona kan nå.",
+      "auditTitle": "Styrningsgranskning",
+      "auditContent": "Granska policyfynd och konfigurationsproblem i alla dina MCP Hub-inställningar."
+    }
+  },
+  "quiz": {
+    "basics": {
+      "label": "Grunderna i quiz",
+      "description": "Lär dig hur du genererar, gör och granskar quiz utifrån ditt medieinnehåll.",
+      "tabsTitle": "Quizlekplats",
+      "tabsContent": "Quizlekplatsen har fem flikar. Generera quiz från dina medier, skapa dem manuellt, gör quiz, hantera ditt bibliotek och granska resultat.",
+      "generateTitle": "Generera från medier",
+      "generateContent": "Börja här. Välj en video, en artikel eller ett dokument från ditt mediebibliotek så genererar AI:n quizfrågor åt dig.",
+      "createTitle": "Skapa manuellt",
+      "createContent": "Vill du hellre skriva själv? Skapa quiz med flervalsfrågor, sant/falskt, fyll i luckorna och matchningsfrågor.",
+      "takeTitle": "Gör ett quiz",
+      "takeContent": "När du har quiz kan du göra dem här. Dina svar sparas och poängsätts automatiskt.",
+      "resultsTitle": "Granska resultat",
+      "resultsContent": "Se dina poäng, gå igenom felaktiga svar och följ dina framsteg över tid."
+    }
+  },
+  "watchlists": {
+    "basics": {
+      "label": "Grunderna i bevakningslistor",
+      "description": "Lär dig hur du lägger till flöden, skapar bevakare och granskar insamlade uppdateringar",
+      "setupTitle": "Din bevakningslista",
+      "setupContent": "Välj en bevakningslista här. ”Skapa bevakningslista” guidar dig genom källor, schema, format och leverans.",
+      "feedsTitle": "Lägg till flöden",
+      "feedsContent": "Flöden är källor som RSS-flöden eller webbplatser som dina bevakare kontrollerar efter nytt innehåll.",
+      "monitorsTitle": "Skapa bevakare",
+      "monitorsContent": "Bevakare körs enligt ett schema för att hämta och bearbeta innehåll från dina flöden. Du hittar dem bredvid dina flöden och kan välja ett förinställt schema som dagligen eller varje timme.",
+      "articlesTitle": "Granska uppdateringar",
+      "articlesContent": "Uppdateringar är det som dina bevakare har samlat in. Öppna Uppdateringar för att läsa och sortera dem."
+    }
+  },
+  "monitoring": {
+    "basics": {
+      "label": "Grunderna i övervakning",
+      "description": "Lär dig hur du övervakar serverns hälsa och konfigurerar larmregler",
+      "overviewTitle": "Systemöversikt",
+      "overviewContent": "Det här avsnittet visar serverns aktuella hälsomått och säkerhetsstatus. Använd uppdateringsknappen eller aktivera automatisk uppdatering för att hålla det aktuellt.",
+      "createRuleTitle": "Skapa larmregler",
+      "createRuleContent": "Konfigurera regler för att få aviseringar när mätvärden passerar tröskelvärden. Välj ett måttnamn, ange ett tröskelvärde och en varaktighet och välj sedan en allvarlighetsnivå.",
+      "historyTitle": "Larmhistorik",
+      "historyContent": "När larm utlöses visas de här. Du kan tilldela larm till dig själv, pausa dem eller eskalera dem till kritiska."
+    }
+  },
+  "settings": {
+    "basics": {
+      "label": "Grunderna i inställningar",
+      "description": "Hitta de inställningar du behöver och se vad varje avsnitt styr.",
+      "overviewTitle": "Inställningar per avsnitt",
+      "overviewContent": "Kontrollera rubriken när du har bytt avsnitt så att du vet vilka inställningar dina ändringar påverkar.",
+      "navigationTitle": "Hitta en inställning",
+      "navigationContent": "Sök efter ett avsnitt på datorn, eller välj ett avsnitt i menyn Inställningar på mobilen."
+    }
+  },
+  "collections": {
+    "basics": {
+      "label": "Grunderna i samlingar",
+      "description": "Organisera sparade artiklar, markeringar och lässammanfattningar.",
+      "overviewTitle": "Din sparade läsning",
+      "overviewContent": "Samlingar håller ihop din läslista, dina markeringar, mallar och scheman för sammanfattningar.",
+      "tabsTitle": "Välj ett verktyg",
+      "tabsContent": "Använd Läslista för att hantera artiklar, Markeringar för att återvända till utdrag eller Import/Export för att flytta din läslista."
+    }
+  }
+}

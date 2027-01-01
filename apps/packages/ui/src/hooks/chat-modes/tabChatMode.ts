@@ -3,6 +3,7 @@ import type { ActorSceneSend } from "@/hooks/chat/actor-scene-source"
 import type { ActorSceneRead } from "@/services/actor-settings"
 import { type ChatHistory, type Message, type ToolChoice } from "~/store/option"
 import { generateHistory } from "@/utils/generate-history"
+import { parseProviderQualifiedModelSelection } from "@/utils/resolve-api-provider"
 import { humanMessageFormatter } from "@/utils/human-message"
 import { extractGenerationInfo } from "@/utils/llm-helpers"
 import { getTabContents } from "@/libs/get-tab-contents"
@@ -117,9 +118,14 @@ const tabChatModeDefinition: ChatModeDefinition<TabChatModeParams> = {
     })
 
     ctx.assertPreparationCurrent?.()
+    const parsedTarget = parseProviderQualifiedModelSelection(ctx.selectedModel)
     let applicationChatHistory = generateHistory(
       ctx.historyForModel ?? ctx.history,
-      ctx.selectedModel
+      ctx.selectedModel,
+      {
+        targetProvider: parsedTarget.provider,
+        targetModel: parsedTarget.modelId || ctx.selectedModel
+      }
     )
 
     const templatesActive = !!ctx.selectedSystemPrompt

@@ -544,6 +544,16 @@ class TestV2Chunker:
         reconstructed = " ".join(chunks)
         assert "café" in reconstructed
 
+    def test_clear_cache_removes_cached_chunks_and_allows_reuse(self):
+        chunker = Chunker(ChunkerConfig(enable_cache=True, min_text_length_to_cache=0))
+        source = "one two three"
+        expected = chunker.chunk_text(source, method="words", max_size=2, overlap=0)
+        assert chunker.get_cache_stats()["size"] == 1
+        chunker.clear_cache()
+        assert chunker.get_cache_stats()["size"] == 0
+        assert chunker.chunk_text(source, method="words", max_size=2, overlap=0) == expected
+        assert chunker.get_cache_stats()["size"] == 1
+
     def test_cache_put_metrics_include_reason(self, monkeypatch):
         """chunker_cache_put_total metrics must carry the required reason label."""
         config = ChunkerConfig(

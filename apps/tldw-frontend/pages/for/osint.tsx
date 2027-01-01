@@ -10,6 +10,8 @@ import {
 } from "lucide-react"
 import {
   LandingLayout,
+  repositoryUrl,
+  selfHostingUrl,
   LandingHero,
   LandingProblem,
   LandingFeatures,
@@ -28,8 +30,8 @@ export default function OSINTPage() {
       <LandingHero
         headline="Media Intelligence Without the Exposure"
         subheadline={description}
-        primaryCTA={{ text: "Deploy Self-Hosted", href: "/docs/self-hosting" }}
-        secondaryCTA={{ text: "View on GitHub", href: "https://github.com/rmusser01/tldw" }}
+        primaryCTA={{ text: "Deploy Self-Hosted", href: selfHostingUrl }}
+        secondaryCTA={{ text: "View on GitHub", href: repositoryUrl }}
         badges={["Air-Gap Compatible", "Open Source", "No Telemetry"]}
       />
 
@@ -136,8 +138,8 @@ export default function OSINTPage() {
       <LandingCTA
         headline="Your Collection Deserves Better Tooling"
         description="Stop compromising your operational security with cloud-dependent tools. Get the analysis capabilities you need on infrastructure you control."
-        primaryCTA={{ text: "Deploy Now", href: "/docs/self-hosting" }}
-        secondaryCTA={{ text: "View Source", href: "https://github.com/rmusser01/tldw" }}
+        primaryCTA={{ text: "Deploy Now", href: selfHostingUrl }}
+        secondaryCTA={{ text: "View Source", href: repositoryUrl }}
       />
     </LandingLayout>
   )

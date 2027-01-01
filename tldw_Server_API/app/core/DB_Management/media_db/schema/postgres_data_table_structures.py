@@ -83,6 +83,8 @@ def ensure_postgres_data_tables(db: PostgresDataTablesDB, conn: Any) -> None:
         # Never remove an old guard after a failed replacement-index creation.
         db.backend.execute("DROP INDEX IF EXISTS ux_data_table_columns_table_position_active", connection=conn)
         db.backend.execute("DROP INDEX IF EXISTS ux_data_table_rows_table_index_active", connection=conn)
+        db.backend.execute("DROP INDEX IF EXISTS ux_data_table_columns_table_column", connection=conn)
+        db.backend.execute("DROP INDEX IF EXISTS ux_data_table_rows_table_row", connection=conn)
 
 
 def ensure_postgres_columns(

@@ -152,6 +152,22 @@ async def test_policy_admin_upsert_and_delete_sqlite(monkeypatch, tmp_path, fres
         assert r.status_code == 200
         ids = r.json().get("policy_ids") or []
         assert new_policy_id in ids
+        records = client.get("/api/v1/resource-governor/policies?include_payload=true", headers=headers)
+        row = next(row for row in records.json()["items"] if row["id"] == new_policy_id)
+        assert row["payload"]["requests"]["rpm"] == 42
+        assert row["version"] == 1
+        path = f"/api/v1/resource-governor/policy/{new_policy_id}"
+        body = {"payload": {"requests": {"rpm": 80.5}}, "version": row["version"], "mode": "update"}
+        assert client.put(path, headers=headers, json=body).status_code == 200
+        assert client.put(path, headers=headers, json=body).status_code == 409
+        current = client.get(path, headers=headers).json()
+        assert (current["version"], current["payload"]) == (2, body["payload"])
+        second = "/api/v1/resource-governor/policy/second.fixture"
+        new_body = {"payload": {"requests": {"rpm": 1}}, "mode": "create"}
+        assert client.put(second, headers=headers, json=new_body).status_code == 200
+        assert client.put(second, headers=headers, json=new_body).status_code == 409
+        assert client.delete(second, headers=headers, params={"version": 1}).status_code == 200
+        assert client.put(second, headers=headers, json=body).status_code == 409
         # Delete it
         de = client.delete(f"/api/v1/resource-governor/policy/{new_policy_id}", headers=headers)
         assert de.status_code == 200

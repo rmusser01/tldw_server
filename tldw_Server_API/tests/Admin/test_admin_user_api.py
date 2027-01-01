@@ -35,6 +35,7 @@ async def test_list_users_forwards_admin_capable_filter(monkeypatch, tmp_path, f
         role: str | None,
         admin_capable: bool,
         is_active: bool | None,
+        is_verified: bool | None = None,
         mfa_enabled: bool | None = None,
         search: str | None,
         org_id: int | None,
@@ -43,6 +44,7 @@ async def test_list_users_forwards_admin_capable_filter(monkeypatch, tmp_path, f
         assert limit == 25
         assert role is None
         assert admin_capable is True
+        assert is_verified is None
         assert is_active is None
         assert mfa_enabled is None
         assert search is None

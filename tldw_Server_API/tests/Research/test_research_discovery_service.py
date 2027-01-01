@@ -206,6 +206,36 @@ async def test_search_attaches_additional_oa_resolver_candidates(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_resolver_repeating_a_provider_candidate_does_not_consume_a_rank(tmp_path):
+    from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchSessionsDB
+    from tldw_Server_API.app.core.Research.discovery.oa import ResearchOAResolver
+    from tldw_Server_API.app.core.Research.discovery.service import ResearchDiscoveryService
+
+    first = "https://openalex.example/first.pdf"
+    second = "https://openalex.example/second.pdf"
+    resolver_url = "https://repository.example/copy.pdf"
+
+    class ReplayingResolver(ResearchOAResolver):
+        def resolve_for_result(self, **kwargs):
+            # The enrichment provider identifies one of the same files as the catalog.
+            return super().resolve_for_result(**{**kwargs, "raw_urls": [first]})
+
+    router = FakeRouter(
+        records=[{"source_id": "openalex", "doi": "10.1000/replay", "title": "Study", "raw_urls": [first, second]}],
+        statuses=[source_status("openalex", "ok", result_count=1)],
+    )
+    db = ResearchSessionsDB(tmp_path / "discovery.db")
+    service = ResearchDiscoveryService(
+        router=router, snapshot_db=db, oa_resolver=ReplayingResolver(lambda _doi: (resolver_url, None))
+    )
+    result, = (await service.search(owner_user_id="owner", query="copies", source_ids=["openalex"])).results
+    assert [(candidate.safe_url, candidate.rank) for candidate in result.oa_candidates] == [  # nosec B101
+        (first, 1), (second, 2), (resolver_url, 3)
+    ]
+    assert result.recommended_candidate_id == result.oa_candidates[0].candidate_id  # nosec B101
+
+
+@pytest.mark.asyncio
 async def test_oa_enrichment_recommends_stable_pdf_instead_of_landing_page(tmp_path):
     from tldw_Server_API.app.core.Research.discovery.models import DiscoveryOACandidate
 
@@ -798,3 +828,44 @@ def test_default_service_wires_first_slice_adapter_registry():
         "figshare",
         "osf",
     }.issubset(service.adapter_names)
+
+
+@pytest.mark.asyncio
+async def test_provider_publication_dates_survive_search_and_snapshot(tmp_path, monkeypatch):
+    """Use the production record shapes and the real adapter, merge and snapshot paths."""
+    from tldw_Server_API.app.core.Research.discovery import adapters
+    from tldw_Server_API.app.core.Third_Party import OSF, Crossref, Figshare, OpenAlex, PubMed, Zenodo
+
+    records = {
+        "openalex": OpenAlex._normalize_openalex_work({"title": "Graph", "publication_year": 2018}),
+        "crossref": Crossref._normalize_item({"title": ["Journal"], "issued": {"date-parts": [[2019, 3]]}}),
+        "pubmed": PubMed._normalize_item("123", {"title": "Medicine", "pubdate": "2020 Spring"}),
+        "zenodo": Zenodo._normalize_record({"metadata": {"title": "Archive", "publication_date": "2021-05-06"}}),
+        "figshare": Figshare._normalize_article({"title": "Figure", "timeline": {"firstOnline": "2022-06-07"}}),
+        "osf": OSF._normalize_item(
+            {"id": "abc", "attributes": {"title": "Protocol", "date_published": "2023-08-09T10:11:12Z"}}
+        ),
+        "arxiv": {"title": "Preprint", "published_date": "2024-09-10"},
+        "semantic_scholar": {"title": "Citation", "publicationDate": "2025-10-11", "year": 2025},
+    }
+    for provider, record in records.items():
+        monkeypatch.setattr(
+            adapters, f"_default_{provider}_search", lambda *args, item=record, **kwargs: ([item], 1, None)
+        )
+    service, db = service_with_db(tmp_path)
+    response = await service.search(
+        owner_user_id="user-1", query="papers", source_ids=list(records), total_limit=len(records)
+    )
+    snapshot = db.get_discovery_snapshot(response.discovery_id, owner_user_id="user-1")
+    expected = {
+        "openalex": "2018",
+        "crossref": "2019-03",
+        "pubmed": "2020 Spring",
+        "zenodo": "2021-05-06",
+        "figshare": "2022-06-07",
+        "osf": "2023-08-09T10:11:12Z",
+        "arxiv": "2024-09-10",
+        "semantic_scholar": "2025-10-11",
+    }
+    assert {result.primary_provider: result.published_at for result in response.results} == expected
+    assert {row["primary_provider"]: row["published_at"] for row in snapshot.response_json["results"]} == expected

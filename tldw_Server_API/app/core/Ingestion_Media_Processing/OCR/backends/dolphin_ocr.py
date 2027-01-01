@@ -10,6 +10,9 @@ from typing import Any
 from urllib.parse import urlparse
 
 from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.base import OCRBackend
+from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.output_decoders import (
+    parse_embedded_json as _try_parse_json,
+)
 from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.types import (
     OCRResult,
     normalize_ocr_format,
@@ -118,20 +121,24 @@ class DolphinOCRBackend(OCRBackend):
 
     def describe(self) -> dict:
         mode = _resolve_mode()
+        remote_mode = _resolve_remote_mode()
         info: dict[str, Any] = {
             "mode": mode,
-            "remote_mode": _resolve_remote_mode(),
+            "remote_mode": remote_mode,
             "prompt": os.getenv("DOLPHIN_PROMPT"),
             "prompt_preset": os.getenv("DOLPHIN_PROMPT_PRESET"),
             "json_prompt": os.getenv("DOLPHIN_JSON_PROMPT"),
         }
-        if mode == "remote" or (mode == "auto" and os.getenv("DOLPHIN_URL")):
+        url = os.getenv("DOLPHIN_URL")
+        if mode == "remote" or (mode == "auto" and url):
             info.update(
                 {
-                    "url": os.getenv("DOLPHIN_URL"),
+                    "url": url,
                     "model": os.getenv("DOLPHIN_REMOTE_MODEL", "Dolphin"),
                     "timeout": int(os.getenv("DOLPHIN_TIMEOUT", "60")),
-                    "use_data_url": os.getenv("DOLPHIN_USE_DATA_URL", "true"),
+                    "use_data_url": (
+                        str(_openai_uses_data_url(url)).lower() if remote_mode == "openai" and url else None
+                    ),
                 }
             )
         else:
@@ -168,7 +175,8 @@ class DolphinOCRBackend(OCRBackend):
         raw_json_text = ""
         parsed_json = None
         if json_prompt:
-            raw_json_text = _run_prompt(image_bytes, json_prompt)
+            # The primary pass may already be the JSON pass for this page.
+            raw_json_text = raw_markdown if json_prompt == prompt else _run_prompt(image_bytes, json_prompt)
             parsed_json = _try_parse_json(raw_json_text)
 
         warnings = []
@@ -315,10 +323,7 @@ def _ocr_via_openai(image_bytes: bytes, prompt: str) -> str:
 
     model = os.getenv("DOLPHIN_REMOTE_MODEL", "Dolphin")
     timeout = int(os.getenv("DOLPHIN_TIMEOUT", "60"))
-    use_data_url = _bool_env("DOLPHIN_USE_DATA_URL", True)
-    if not use_data_url and not _is_local_url(url):
-        logging.warning("DOLPHIN_USE_DATA_URL=false with non-local URL; forcing data URL for reliability.")
-        use_data_url = True
+    use_data_url = _openai_uses_data_url(url, warn=True)
 
     with image_payload(image_bytes, use_data_url=use_data_url) as content_image:
         data = {
@@ -473,6 +478,16 @@ def _bool_env(env: str, default: bool) -> bool:
     return env_bool(env, default=default)
 
 
+def _openai_uses_data_url(url: str, *, warn: bool = False) -> bool:
+    if _bool_env("DOLPHIN_USE_DATA_URL", True):
+        return True
+    if _is_local_url(url):
+        return False
+    if warn:
+        logging.warning("DOLPHIN_USE_DATA_URL=false with non-local URL; forcing data URL for reliability.")
+    return True
+
+
 def _is_local_url(url: str) -> bool:
     try:
         parsed = urlparse(url)
@@ -480,37 +495,6 @@ def _is_local_url(url: str) -> bool:
         return host in ("localhost", "127.0.0.1", "::1")
     except (AttributeError, TypeError, ValueError):
         return False
-
-
-def _try_parse_json(raw_text: str) -> Any | None:
-    if not raw_text:
-        return None
-    txt = raw_text.strip()
-    if not txt:
-        return None
-
-    try:
-        return json.loads(txt)
-    except (TypeError, ValueError, json.JSONDecodeError):
-        pass
-
-    obj_start = txt.find("{")
-    obj_end = txt.rfind("}")
-    if obj_start != -1 and obj_end != -1 and obj_end > obj_start:
-        try:
-            return json.loads(txt[obj_start : obj_end + 1])
-        except (TypeError, ValueError, json.JSONDecodeError):
-            pass
-
-    arr_start = txt.find("[")
-    arr_end = txt.rfind("]")
-    if arr_start != -1 and arr_end != -1 and arr_end > arr_start:
-        try:
-            return json.loads(txt[arr_start : arr_end + 1])
-        except (TypeError, ValueError, json.JSONDecodeError):
-            pass
-
-    return None
 
 
 def _extract_text_from_parsed(parsed: Any) -> str:

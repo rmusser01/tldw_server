@@ -21,8 +21,12 @@ vi.mock("@playwright/test", async () => {
 
 // Only the browser boundary is replaced; disclosure decisions run unchanged.
 class DomLocator {
-  constructor(private readonly selector: string) {}
-  get element() { return document.querySelector(this.selector) }
+  // A role's name is compared directly: jsdom's selector engine reads "&" in "Character & scene" as CSS nesting.
+  constructor(private readonly selector: string, private readonly name?: string) {}
+  get element() {
+    if (this.name === undefined) return document.querySelector(this.selector)
+    return Array.from(document.querySelectorAll(this.selector)).find(node => node.getAttribute("aria-label") === this.name) ?? null
+  }
   first() { return this }
   filter() { return this }
   or(other: DomLocator) { return new DomLocator(`${this.selector}, ${other.selector}`) }
@@ -43,7 +47,8 @@ function setup(mode: "casual" | "pro", expanded = false) {
   button.addEventListener("click", click)
   const page = {
     locator: (selector: string) => new DomLocator(selector),
-    getByRole: () => new DomLocator("[data-constructor-only]"),
+    getByRole: (role: string, options?: { name?: string }) =>
+      options?.name ? new DomLocator(`[role="${role}"]`, options.name) : new DomLocator("[data-constructor-only]"),
     getByTestId: (id: string) => new DomLocator(`[data-testid="${id}"]`),
     reload: vi.fn()
   } as unknown as Page
@@ -89,5 +94,24 @@ it("waits for the saved Tools preference before opening conversation controls", 
   expect(click).not.toHaveBeenCalled()
   button.disabled = false
   await opening
+  expect(click).toHaveBeenCalledOnce()
+})
+
+it("opens Character & scene from the Tools Character row", async () => {
+  const { page, click } = setup("casual")
+  const row = document.createElement("button")
+  row.dataset.testid = "composer-role-play-setup"
+  row.addEventListener("click", () => {
+    const sheet = document.createElement("div")
+    sheet.setAttribute("role", "dialog")
+    sheet.setAttribute("aria-label", "Character & scene")
+    document.body.append(sheet)
+  })
+  document.querySelector("section")!.append(row)
+  const sheet = await new ChatPage(page).openCharacterScene()
+  expect(click).toHaveBeenCalledOnce()
+  expect(await sheet.isVisible()).toBe(true)
+  // Already open: no second trip through Tools.
+  await new ChatPage(page).openCharacterScene()
   expect(click).toHaveBeenCalledOnce()
 })

@@ -2,6 +2,7 @@
 
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
+import userEvent from "@testing-library/user-event"
 import { RunsTab } from "../RunsTab"
 import type { EvaluationRunDetail } from "@/services/evaluations"
 import { downloadBlob } from "@/utils/download-blob"
@@ -60,7 +61,7 @@ vi.mock("react-i18next", () => ({
           }
     ) => {
       if (typeof defaultValueOrOptions === "string") return defaultValueOrOptions
-      if (defaultValueOrOptions?.defaultValue) return defaultValueOrOptions.defaultValue
+      if (defaultValueOrOptions?.defaultValue) return defaultValueOrOptions.defaultValue.replace("{{id}}", defaultValueOrOptions.id ?? "")
       return key
     }
   })
@@ -105,8 +106,8 @@ vi.mock("@/store/evaluations", () => ({
   )
 }))
 
-vi.mock("../../components", () => ({
-  CopyButton: () => null,
+vi.mock("../../components", async () => ({
+  CopyButton: (await import("../../components/CopyButton")).CopyButton,
   JsonEditor: ({
     value,
     onChange
@@ -185,6 +186,22 @@ describe("RunsTab benchmark run mode", () => {
     runDetailState.error = null
   })
 
+  it("selects a named run by keyboard and copies another ID without changing details", async () => {
+    const user = userEvent.setup()
+    const clipboard = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined)
+    storeState.selectedEvalId = "eval-1"
+    runsListState.data.data.data = [{ id: "run-1" }, { id: "run-2" }]
+    render(<RunsTab />)
+    const select = screen.getByRole("button", { name: /run.*run-1/i })
+    select.focus()
+    await user.keyboard("{Enter}")
+    expect(storeState.setSelectedRunId.mock.calls).toEqual([["run-1"]])
+    expect(clipboard).not.toHaveBeenCalled()
+    await user.click(screen.getByRole("button", { name: /copy.*run-2/i }))
+    expect(clipboard).toHaveBeenCalledWith("run-2")
+    expect(storeState.setSelectedRunId.mock.calls).toEqual([["run-1"]])
+  })
+
   it("binds the visible run key through regeneration and manual submission", async () => {
     storeState.selectedEvalId = "eval-key"
     let nextKey = 1
@@ -196,15 +213,15 @@ describe("RunsTab benchmark run mode", () => {
     const input = container.querySelector(".ant-space-compact input") as HTMLInputElement
     expect(input).toHaveValue("run-idem-1")
     expect(screen.getByLabelText("Idempotency key")).toBe(input)
-    fireEvent.click(screen.getByRole("button", { name: "Regenerate", exact: true }))
+    fireEvent.click(screen.getByRole("button", { name: "Regenerate" }))
     await waitFor(() => expect(input).toHaveValue("run-idem-2"))
     fireEvent.change(input, { target: { value: "manual-run-key" } })
-    fireEvent.click(within(input.closest("form")!).getByRole("button", { name: "Start run", exact: true }))
+    fireEvent.click(within(input.closest("form")!).getByRole("button", { name: "Start run" }))
     await waitFor(() => expect(createRun).toHaveBeenCalledWith(expect.objectContaining({
       evalId: "eval-key", idempotencyKey: "manual-run-key",
     })))
     await waitFor(() => expect(input).toHaveValue("run-idem-3"))
-    fireEvent.click(within(input.closest("form")!).getByRole("button", { name: "Start run", exact: true }))
+    fireEvent.click(within(input.closest("form")!).getByRole("button", { name: "Start run" }))
     await waitFor(() => expect(createRun).toHaveBeenCalledTimes(2))
     expect(createRun.mock.calls.map(([request]) => request.idempotencyKey)).toEqual(["manual-run-key", "run-idem-3"])
   })
@@ -219,13 +236,13 @@ describe("RunsTab benchmark run mode", () => {
     render(<RunsTab />)
     fireEvent.click(screen.getByRole("button", { name: /Advanced options/ }))
     const input = screen.getByLabelText("Idempotency key")
-    fireEvent.click(within(input.closest("form")!).getByRole("button", { name: "Start run", exact: true }))
+    fireEvent.click(within(input.closest("form")!).getByRole("button", { name: "Start run" }))
     await waitFor(() => expect(createRun).toHaveBeenCalledTimes(1))
     try {
       if (change === "manual edit") {
         fireEvent.change(input, { target: { value: "newer-manual-key" } })
       } else {
-        fireEvent.click(screen.getByRole("button", { name: "Regenerate", exact: true }))
+        fireEvent.click(screen.getByRole("button", { name: "Regenerate" }))
       }
       const newerKey = (input as HTMLInputElement).value
       expect(newerKey).not.toBe("run-idem-1")

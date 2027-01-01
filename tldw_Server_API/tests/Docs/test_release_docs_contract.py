@@ -344,6 +344,8 @@ def test_release_process_doc_is_authoritative_operator_path() -> None:
     assert "Docs/Release_Checklist.md" in release_process_text
     assert "retry" in release_process_text.lower() or "rerun" in release_process_text.lower()
     assert "recover" in release_process_text.lower()
+    assert "do not run another bump" in release_process_text
+    assert "Never move a published tag" in release_process_text
     assert "PyPI" in release_process_text
     assert "manual" in release_process_text.lower()
     assert "`Docs/_site/`" in release_process_text

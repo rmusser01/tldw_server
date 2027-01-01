@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import asyncio
+import threading
+
 import pytest
 
 pytestmark = pytest.mark.unit
@@ -81,3 +84,29 @@ async def test_run_shutdown_post_worker_non_worker_cleanup_guards_personalizatio
     )
 
     assert isinstance(handles, shutdown_services.PostWorkerNonWorkerCleanupHandles)
+
+
+@pytest.mark.asyncio
+async def test_ocr_shutdown_limit_does_not_wait_for_a_stuck_cleanup_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR import managed_processes
+    from tldw_Server_API.app.services import shutdown_post_worker_services as shutdown_services
+
+    release, finished = threading.Event(), threading.Event()
+    loop, limit = asyncio.get_running_loop(), asyncio.timeout(None)
+
+    def stuck_cleanup() -> bool:
+        # Expire the limit from inside the thread, so a slow runner cannot expire it before the thread starts.
+        loop.call_soon_threadsafe(lambda: limit.reschedule(loop.time()))
+        release.wait(10)
+        finished.set()
+        return True
+
+    monkeypatch.setattr(managed_processes, "shutdown_managed_processes", stuck_cleanup)
+    monkeypatch.setattr(shutdown_services.asyncio, "timeout", lambda _seconds: limit)
+    try:
+        await shutdown_services.shutdown_owned_ocr()
+        assert limit.expired()
+        assert not finished.is_set()
+    finally:
+        release.set()
+    assert await asyncio.to_thread(finished.wait, 5)

@@ -33,10 +33,10 @@ it. Generated or imported assets do not become live just because a job finished.
 Deactivation clears the active visual pack for that persona while leaving
 available packs in place for later editing or activation.
 
-## Stage 1 Companion Behavior
+## Companion Behavior
 
-An inactive `sprite_frames` pack may declare optional, deterministic Buddy
-behavior beside its manifest. The browser uses this metadata only while the
+An inactive visual pack may declare optional, deterministic Buddy behavior
+beside its manifest. The browser uses this metadata only while the
 Buddy is otherwise idle; it does not call a model, invent states, or grant a
 pack access to network APIs. Missing `companion_behavior` means base idle only.
 
@@ -76,6 +76,66 @@ asset loading. Technical validation establishes compatibility and integrity;
 it does not establish copyright, trademark, model-output, or other licensing
 rights. Authors remain responsible for every asset they import or activate.
 
+## Create a transparent-video pack
+
+In Persona Garden, open the Persona's **Visuals** page and select **Create
+transparent video pack**. Choose a local clip or a dsh-pet ZIP or gzip-compressed
+TAR archive. The creator requires FFmpeg and ffprobe on a Linux or macOS server,
+libvpx VP9-alpha encoding and decoding, and the Persona Visual Portability
+worker enabled with `PERSONA_VISUAL_PORTABILITY_WORKER_ENABLED=1`. Browser
+playback of a reviewed pack uses the browser's own alpha capability.
+
+1. Analyze the source. The server samples frames and proposes a key color,
+   crop, scale, and baseline. Review low-confidence proposals before continuing.
+2. Adjust the key color, tolerance, spill suppression, crop, scale, and
+   baseline. Baseline positions the image within available vertical space.
+   Generate the before and after preview and inspect the result.
+3. Review the state mapping. The creator uses a verified PNG still for all nine
+   built-in fallback states. A dsh-pet import also presents its proposed idle,
+   turn, move, click, drag, and category pools, weights, and motion clamps.
+   Review includes verified output dimensions, duration, and key or alpha
+   treatment for each distinct clip. The before and after images show the
+   idle clip. Secondary clips preserve their full frame within the output size
+   limit.
+4. Confirm the preview and save. The worker saves an inactive, reviewed
+   revision. Open it and select **Activate** to switch the live Buddy.
+
+For an imported native video revision, select **Open video review** to inspect
+the fallback for each state and play a mapped clip on demand. After confirming
+the preview, select **Review revision**. The owner-scoped Jobs worker checks
+the clips and records the review for that exact revision. Select **Activate**
+once the review completes. A browser with limited alpha support can use the
+raster previews for review.
+
+API clients can start a video revision review with
+`POST /api/v1/persona/profiles/{persona_id}/visual-packs/{pack_id}/video-review-jobs`
+and `expected_version`. Read the returned Job through
+`GET /api/v1/persona/profiles/{persona_id}/visual-conversions/jobs/{job_id}`.
+
+Local video sources are limited to 64 MiB, 10 seconds, 60 fps, and 2,073,600
+pixels per frame. Output is silent VP9-alpha WebM, up to 64 MiB per clip,
+1024 pixels per side, 30 fps, and 300 frames. The server decodes representative
+frames to confirm visible and transparent pixels. A pack may reference up to
+128 distinct video clips and 100 MiB of reachable assets.
+
+The archive creator accepts one declarative dsh-pet configuration and reads
+referenced local clips only. Archive intake is limited to 100 MiB compressed,
+512 entries, 64 MiB per member, and 256 MiB expanded. The review shows ignored
+fields such as pet positions, multiplicity, and executable events. The first
+size value is a review hint. Buddy's scheduling and viewport bounds govern
+imported movement.
+
+Source files and temporary previews are removed after successful publication
+and recorded Job completion by default. Select **Retain source** to keep the
+source for reuse. Unpublished staging and individual previews expire after
+24 hours. Retained sources keep the same preview expiry. Cancel or retry a
+conversion from the creator while its source is available.
+
+On SQLite, **Export** keeps the native video and embedded fallback. **Export Chatbook
+fallback** makes a separate raster-only `.tldw-persona-vpack` for the current
+Chatbook importer. The export report lists omitted states and actions. The
+server keeps the originating pack fingerprint in its export record.
+
 ## Generated Candidate Provenance
 
 Generated candidates are review artifacts. Their persisted
@@ -93,22 +153,19 @@ unknown provenance keys are dropped during candidate row normalization.
 
 ## Manifest-Backed Pack Format
 
-Packs are stored as manifests with referenced assets. The V1 renderer uses
-sprite/frame data, state mappings, fallbacks, authored triggers, and animation
-timing in the manifest while storing raster files through generated-file storage.
+Packs are stored as manifests with referenced assets. The `sprite_frames` v1
+renderer uses sprite frames, state mappings, fallbacks, authored triggers,
+and animation timing. The `video_clips` v1 renderer references WebM clips and
+embeds a complete `sprite_frames` v1 fallback.
 
 The manifest-backed format is the compatibility boundary for future portability
 work. It keeps today's pack attached to one persona while leaving room for later
 duplicate-to-persona, import/export, and shared-library workflows without
 changing the core pack format.
 
-V1 validation and Buddy runtime support are intentionally limited to
-`sprite_frames`. PR #1608 added the renderer capability contract and authenticated
-`GET /api/v1/persona/visual-renderers` endpoint, with `sprite_frames` as the only
-enabled V1 activatable and Buddy-runtime renderer. Reserved renderer labels in
-API/UI types are still not support claims until backend manifest validation,
-import preview, Buddy runtime rendering, and capability reporting all agree on
-that renderer.
+The authenticated `GET /api/v1/persona/visual-renderers` endpoint reports
+supported renderer and manifest versions. Both `sprite_frames` v1 and
+`video_clips` v1 support validation, activation, and Buddy rendering.
 
 Future renderer/provider adapter work is evaluated in
 `Docs/Design/2026-05-10-persona-visual-renderer-provider-adapter-evaluation.md`.
@@ -125,8 +182,7 @@ the original fields (`renderer_type`, `manifest_versions`, `can_validate`,
 metadata such as `renderer_contract_versions`, `supported_asset_roles`,
 `required_role_categories`, `role_category_map`, MIME/extension limits, texture
 limits, `setup_status`, `setup_blockers`, `requires_static_fallback`, and
-`requires_license_ack`. `sprite_frames` remains the only activatable
-Buddy-runtime renderer. A non-sprite renderer such as `live2d` can appear in the
+`requires_license_ack`. A planned renderer such as `live2d` can appear in the
 capability list with `can_validate: false`, `can_activate: false`,
 `buddy_runtime_supported: false`, and a blocker such as
 `runtime_adapter_not_implemented`; that is an explicit future/disabled state,
@@ -402,6 +458,12 @@ Current personal-library MCP tools:
    as the REST API. It returns `review_required: true` and never activates the
    target persona pack.
 
+The `persona_visuals.capabilities` tool returns the scoped persona’s active pack and
+runtime states on every page. Its `draft_packs` list defaults to 100 drafts and
+accepts an integer `limit` from 1 to 500. To fetch the next page, pass the
+returned `next_offset` as `offset`. A null `next_offset` marks the last page.
+Each pack summary counts all live assets belonging to that pack.
+
 The MCP library tools stay separate from `persona_visuals.trigger_state`.
 Runtime state triggers are transient session behavior; library reuse is a
 durable draft-creation action that must preserve review and explicit activation
@@ -424,10 +486,7 @@ recovery flows. They are not global Persona Visual pack rows or shared library
 entries. Listing the catalog returns safe fixture metadata only, and copying a
 starter always creates a normal user-owned draft pack before activation.
 
-The current bundled catalog exposes twelve starter IDs in stable order. The
-basic tier is the six bundled Codex Buddy defaults; the intermediate and
-intricate tiers remain bundled scaffold entries until their reviewed production
-assets are authored:
+The catalog ships thirteen art-ready starters in this order.
 
 1. `search-lens-basic`
 2. `index-card-basic`
@@ -435,22 +494,22 @@ assets are authored:
 4. `paperclip-basic`
 5. `terminal-tile-basic`
 6. `migu-marker-basic`
-7. `study-desk-intermediate`
-8. `tool-helper-intermediate`
-9. `object-creature-intermediate`
-10. `lofi-study-intricate`
-11. `action-guide-intricate`
-12. `elaborate-persona-intricate`
+7. `pixel-migu`
+8. `study-desk-intermediate`
+9. `tool-helper-intermediate`
+10. `object-creature-intermediate`
+11. `lofi-study-intricate`
+12. `action-guide-intricate`
+13. `elaborate-persona-intricate`
 
-The bundled basic tier is Search Lens, Index Card, Archive Cube, Paperclip,
-Terminal Tile, and Migu. Earlier tracker text that described only three basic
-defaults is stale; this six-pack is the current basic tier. The existing
-package-backed 96x96 frame packets are accepted art-ready Persona Visual
-runtime assets for those six defaults, with neutral/preview assets and required
-state coverage. They are not the final interchange ceiling. When a default pack
-needs cross-app portability or Codex Buddy parity, the production target is the
-Codex/Petdex-compatible path: `pet.json` plus a 1536x1872, 8x9
-`spritesheet.webp`/PNG atlas imported through the Codex pet adapter.
+Additional Buddy packs are available as optional downloads.
+
+The Basic tier includes `pixel-migu` alongside the six original defaults.
+Search Lens, Index Card, Archive Cube, Paperclip, Terminal Tile, and Migu Marker
+use packaged 96x96 frames with neutral and preview assets and the required
+runtime state coverage. When a default pack needs cross-app portability or Codex
+Buddy parity, the Codex pet adapter imports a `pet.json` and a 1536x1872, 8x9
+`spritesheet.webp` or PNG atlas.
 
 The approved 3x4 basic sheets and processed 96x96 frame packets remain review
 evidence and current bundled runtime assets. They should be treated as source
@@ -598,13 +657,11 @@ interchange path.
    - `reaction.success`: single celebratory pose from the same source sheet.
    - `error`: worried mouth plus a red alert mark.
 
-The six intermediate and intricate starters remain catalog scaffolds until their
-own asset-production issues produce reviewed final art. Their included PNGs are
-small deterministic fixtures and their manifest animations are metadata examples
-that validate state/asset copying, custom-state examples, and atlas-backed
-support. Real intermediate and intricate default Buddy assets still need to be
-created through the approved neutral-pose-to-animation pipeline and can replace
-those fixture assets without changing the catalog copy contract.
+The intermediate starters use individual transparent PNGs. The intricate
+starters use one atlas per Buddy with distinct regions for each state.
+All six use a fixed neutral anchor and include any custom variants defined by
+their catalog entries. See the [starter artwork and review sheets][starter-art]
+for the neutral, talking and reaction poses.
 
 The bundled starter catalog preserves the same explicit activation rule as
 user-created packs. The legacy `research-buddy-starter` id remains accepted as a
@@ -616,9 +673,8 @@ review surfaces, and future generation workers can distinguish current
 scaffolds from final authored default assets:
 
 1. `complexity_tier` is one of `basic`, `intermediate`, or `intricate`.
-2. `production_status` is `art_ready` for the current basic bundled defaults and
-   `scaffold` for the six intermediate/intricate starters until their final
-   assets pass review.
+2. `production_status` is `art_ready` for the bundled catalog. The `scaffold`
+   status describes templates awaiting final artwork.
 3. `neutral_anchor_required` is true when the final authored pack should begin
    from a neutral identity anchor.
 4. `expected_asset_groups` lists the authored inputs and outputs expected
@@ -626,8 +682,7 @@ scaffolds from final authored default assets:
    `neutral_anchor`, `static_talking_sheet`, `static_reaction_sheet`,
    `required_state_loops`, `animation_strips`, or `animation_atlas`.
 5. `animation_coverage_notes` are bounded notes for reviewers and future
-   generation jobs. They describe the missing neutral-anchor-derived animation
-   work and do not grant runtime support by themselves.
+   generation jobs. They describe the coverage of the current art.
 6. `production_recipe` is structured handoff metadata for authored assets. It
    includes an `identity_brief`, `neutral_anchor` guidance, `static_sheet`
    guidance, timed runtime `animation_outputs`, and `review_checks`.
@@ -796,3 +851,5 @@ feature is not VN gameplay, not VN Play rendering, and not CYOA scene state.
 Do not route Persona Visual Packs through VN runtime assumptions. Persona Buddy
 renders the active pack from the selected persona context; VN and CYOA modules
 have separate asset models, review surfaces, and runtime semantics.
+
+[starter-art]: https://github.com/rmusser01/tldw_server/blob/dev/Docs/Design/Buddy_Starter_Artwork.md

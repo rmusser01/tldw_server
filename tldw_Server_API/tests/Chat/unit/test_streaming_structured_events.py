@@ -10,6 +10,8 @@ from typing import Any
 import pytest
 from starlette.responses import StreamingResponse
 
+import tldw_Server_API.app.core.Monitoring.topic_monitoring_service as _topic_monitoring_service
+import tldw_Server_API.app.core.Usage.usage_tracker as _usage_tracker
 from tldw_Server_API.app.core.Chat import chat_service
 from tldw_Server_API.app.core.Chat.chat_service import execute_streaming_call
 
@@ -109,8 +111,8 @@ async def test_stream_emits_structured_result_before_done(
     async def fake_log_llm_usage(**_kwargs):
         return None
 
-    monkeypatch.setattr(chat_service, "log_llm_usage", fake_log_llm_usage)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", fake_log_llm_usage)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
     monkeypatch.setattr(chat_service, "should_auto_execute_tools", lambda: False)
 
     async def save_message_fn(_db, _conv_id, _payload, use_transaction=True):
@@ -191,8 +193,8 @@ async def test_stream_emits_structured_error_and_done_on_validation_failure(
     async def fake_log_llm_usage(**_kwargs):
         return None
 
-    monkeypatch.setattr(chat_service, "log_llm_usage", fake_log_llm_usage)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", fake_log_llm_usage)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
     monkeypatch.setattr(chat_service, "should_auto_execute_tools", lambda: False)
 
     async def save_message_fn(_db, _conv_id, _payload, use_transaction=True):

@@ -19,10 +19,15 @@ from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDat
 pytestmark = pytest.mark.integration
 
 
-@pytest.fixture()
-def client_audio_studio_render_export(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+@pytest.fixture(params=["sqlite", "postgres"])
+def client_audio_studio_render_export(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest):
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "user_dbs"))
     monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "jobs.db"))
+    monkeypatch.setenv("JOBS_DB_BACKEND", request.param)
+    if request.param == "postgres":
+        monkeypatch.setenv("JOBS_DB_URL", request.getfixturevalue("pg_temp_db")["dsn"])
+    else:
+        monkeypatch.delenv("JOBS_DB_URL", raising=False)
 
     app = FastAPI()
     app.include_router(audio_studio_router, prefix="/api/v1")

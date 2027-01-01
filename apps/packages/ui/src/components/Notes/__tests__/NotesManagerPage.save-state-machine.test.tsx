@@ -289,7 +289,7 @@ describe("NotesManagerPage save state machine", { timeout: 60_000 }, () => {
     type("Orchid body")
     fireEvent.click(screen.getByTestId(action === "new" ? "notes-save-button" : "notes-save-and-new-button"))
     await waitFor(() => expect(requestsTo("GET", "/api/v1/notes/51")).toHaveLength(1))
-    if (action === "new") fireEvent.click(screen.getAllByRole("button", { name: "New note", exact: true })[0])
+    if (action === "new") fireEvent.click(screen.getAllByRole("button", { name: "New note" })[0])
     try {
       expect(screen.getByPlaceholderText("Title")).toBeDisabled()
       expect(screen.getByPlaceholderText(EDITOR_PLACEHOLDER)).toHaveAttribute("readonly")
@@ -321,7 +321,7 @@ describe("NotesManagerPage save state machine", { timeout: 60_000 }, () => {
     type("Old session body")
     fireEvent.click(screen.getByTestId("notes-save-button"))
     await waitFor(() => expect(requestsTo("GET", "/api/v1/notes/51")).toHaveLength(1))
-    fireEvent.click(screen.getAllByRole("button", { name: "New note", exact: true })[0])
+    fireEvent.click(screen.getAllByRole("button", { name: "New note" })[0])
     try {
       expect(screen.getByPlaceholderText("Title")).toBeDisabled()
       act(() => window.dispatchEvent(new CustomEvent("tldw:auth-principal-changed", { detail: { kind: "logout" } })))
@@ -351,7 +351,7 @@ describe("NotesManagerPage save state machine", { timeout: 60_000 }, () => {
       renderPage()
       await openSavedNote()
       type("Old session edit")
-      fireEvent.click(screen.getAllByRole("button", { name: "New note", exact: true })[0])
+      fireEvent.click(screen.getAllByRole("button", { name: "New note" })[0])
       await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1))
       expect(decision?.okText).toBe(choice)
       act(() => window.dispatchEvent(new CustomEvent("tldw:auth-principal-changed", { detail: { kind: "logout" } })))
@@ -424,12 +424,15 @@ describe("NotesManagerPage save state machine", { timeout: 60_000 }, () => {
     await waitFor(() => expect(status).toHaveAttribute("data-state", "saving"))
     expect(status).not.toHaveTextContent(/^Saved/)
     expect(announcement).toBeEmptyDOMElement()
+    expect(mockMessageSuccess).not.toHaveBeenCalled()
 
     await act(async () => {
       acknowledge()
     })
     await waitFor(() => expect(status).toHaveAttribute("data-state", "saved"))
-    expect(announcement).toHaveTextContent(/^Saved/)
+    expect(status).toHaveTextContent(/^Saved/)
+    expect(announcement).toBeEmptyDOMElement()
+    expect(mockMessageSuccess).toHaveBeenCalledExactlyOnceWith("Note updated")
     expect(screen.getByTestId("notes-editor-revision-meta")).toHaveTextContent("Version 2")
     expect(screen.getByTestId("notes-editor-revision-meta")).toHaveTextContent("Stored on notes.example.test")
   })
@@ -474,6 +477,25 @@ describe("NotesManagerPage save state machine", { timeout: 60_000 }, () => {
     expect(puts[1].headers?.["expected-version"]).toBe("2")
     expect(server.note).toMatchObject({ content: "My body", version: 3 })
     expect(screen.queryByTestId("notes-save-issue")).not.toBeInTheDocument()
+  })
+
+  it("does not overwrite a server edit newer than the compared version", async () => {
+    renderPage()
+    await openSavedNote()
+    server.note = { ...server.note, content: "Compared draft", version: 2 }
+    type("Local draft")
+    fireEvent.click(screen.getByTestId("notes-save-button"))
+    fireEvent.click(await screen.findByTestId("notes-conflict-compare"))
+    const dialog = await screen.findByTestId("notes-conflict-diff-modal")
+    expect(await within(dialog).findByText("Compared draft")).toBeInTheDocument()
+    server.note = { ...server.note, content: "Unseen edit", version: 3 }
+
+    fireEvent.click(screen.getByTestId("notes-conflict-diff-keep-mine"))
+    await waitFor(() => expect(requestsTo("PUT", "/api/v1/notes/11")).toHaveLength(2))
+    expect(server.note.content).toBe("Unseen edit")
+    expect(requestsTo("PUT", "/api/v1/notes/11")[1].headers?.["expected-version"]).toBe("2")
+    await waitFor(() => expect(screen.getByTestId("notes-save-status")).toHaveAttribute("data-state", "conflict"))
+    expect(screen.getByPlaceholderText(EDITOR_PLACEHOLDER)).toHaveValue("Local draft")
   })
 
   it("lets the user take their version after a conflict, copying the local text first", async () => {

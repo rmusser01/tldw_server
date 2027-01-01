@@ -1,4 +1,6 @@
 import React from "react";
+import { PersonaVisualRequestContext } from "./PersonaVisualRequestContext";
+import { isStillPng } from "@/utils/is-still-png";
 
 import { toAllowedPath } from "@/services/tldw/path-utils";
 import { tldwClient } from "@/services/tldw/TldwApiClient";
@@ -16,13 +18,16 @@ const MAX_CACHED_BYTES = 16 * 1024 * 1024;
 export const usePersonaVisualAssetUrls = (
   assets: Record<string, AssetUrlInput>,
   activeAsset: AssetUrlInput | null,
+  stillPngOnly = false,
 ) => {
-  const key = JSON.stringify(
+  const { requestScope } = React.useContext(PersonaVisualRequestContext);
+  const key = JSON.stringify([
+    stillPngOnly,
     Object.values(assets)
       .filter((asset) => isProtectedAsset(asset.url))
       .map((asset) => [asset.url, asset.mime_type] as const)
       .sort(([left], [right]) => left.localeCompare(right)),
-  );
+  ]);
   const cache = React.useRef(
     new Map<string, { url: string | null; size: number }>(),
   );
@@ -43,7 +48,7 @@ export const usePersonaVisualAssetUrls = (
       });
       entries.clear();
     };
-  }, [key]);
+  }, [key, requestScope]);
 
   React.useEffect(() => {
     if (!path) return;
@@ -70,6 +75,7 @@ export const usePersonaVisualAssetUrls = (
       try {
         const response = await tldwClient.fetchWithAuth(toAllowedPath(path), {
           method: "GET",
+          ...(requestScope ? { requestScope } : {}),
           responseType: "arrayBuffer",
           signal: controller.signal,
         });
@@ -87,6 +93,8 @@ export const usePersonaVisualAssetUrls = (
                 ? Uint8Array.from(data)
                 : null;
         if (!bytes) throw new Error("Asset response is not binary");
+        if (stillPngOnly && (mimeType !== "image/png" || !isStillPng(bytes)))
+          throw new Error("A still PNG is required");
         size = bytes.byteLength;
         url = URL.createObjectURL(new Blob([bytes], { type: mimeType }));
       } catch {
@@ -113,7 +121,7 @@ export const usePersonaVisualAssetUrls = (
       publish();
     })();
     return () => controller.abort();
-  }, [key, path, mimeType]);
+  }, [key, path, mimeType, requestScope, stillPngOnly]);
 
   return (asset: AssetUrlInput): string | null | undefined =>
     isProtectedAsset(asset.url)

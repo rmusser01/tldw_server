@@ -96,7 +96,7 @@ describe("optional splash content loading", () => {
     }
   )
 
-  it("keeps the later forced request when an older request was dismissed", async () => {
+  it("keeps the later allowed request when an older request was dismissed", async () => {
     const { useSplashScreen } = await import("../useSplashScreen")
     const hook = renderHook(() => useSplashScreen())
     const release = held()
@@ -107,7 +107,9 @@ describe("optional splash content loading", () => {
       hook.result.current.setDisabled(true)
     })
     hook.rerender()
-    act(() => hook.result.current.show({ force: true }))
+    act(() => hook.result.current.setDisabled(false))
+    hook.rerender()
+    act(() => hook.result.current.show())
     await act(async () => {
       release()
       await Promise.all([
@@ -126,7 +128,7 @@ describe("optional splash content loading", () => {
       const { useSplashScreen } = await import("../useSplashScreen")
       const hook = renderHook(() => useSplashScreen())
       const release = held()
-      act(() => hook.result.current.show({ force: true }))
+      act(() => hook.result.current.show())
       await waitFor(() => expect(cardLoads).toBe(1))
       if (change === "equivalent") {
         const { DEFAULT_SPLASH_CARD_NAMES } = await import(

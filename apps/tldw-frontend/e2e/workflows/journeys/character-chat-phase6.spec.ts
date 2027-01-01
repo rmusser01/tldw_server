@@ -47,10 +47,10 @@ async function openRolePlaySetup(page: Page): Promise<void> {
 
   if (!openedDirectly) {
     await page.getByRole("button", { name: "More options", exact: true }).click()
-    await page.getByRole("button", { name: "Role-play setup", exact: true }).filter({ visible: true }).first().click()
+    await page.getByRole("button", { name: "Character & scene", exact: true }).filter({ visible: true }).first().click()
   }
 
-  const dialog = page.getByRole("dialog", { name: "Role-play setup" })
+  const dialog = page.getByRole("dialog", { name: "Character & scene" })
   await expect(dialog).toBeVisible({
     timeout: 15_000,
   })
@@ -66,33 +66,30 @@ async function openRolePlaySetup(page: Page): Promise<void> {
       },
       {
         timeout: 5_000,
-        message: "Role-play setup drawer should settle inside the viewport",
+        message: "Character & scene sheet should settle inside the viewport",
       },
     )
     .toBe(true)
 }
 
-async function expectCharacterSessionsReachable(page: Page): Promise<void> {
+async function expectCharacterSessionsReachable(page: Page, viewportLabel: string): Promise<void> {
   const sessions = page.getByRole("region", {
     name: "Character chat sessions",
   })
-  if (await sessions.isVisible().catch(() => false)) {
-    return
+  const needsInspector = !(await sessions.isVisible().catch(() => false))
+  if (needsInspector) {
+    // The collapsed cockpit exposes the context tools through Inspect.
+    const inspect = page.getByTestId("playground-workbench-inspect-trigger")
+    if ((await inspect.getAttribute("aria-pressed")) !== "true") {
+      await inspect.click()
+    }
+    await page.getByTestId("inspector-view-tab-context").click()
   }
-
-  // Rail visibility is independent of focus mode and defaults to collapsed.
-  const restoreContext = page.getByRole("button", {
-    name: "Show context", exact: true,
-  })
-  if (await restoreContext.isVisible()) {
-    await restoreContext.click()
-  } else {
-    await page.getByRole("button", {
-      name: "Context", exact: true,
-    }).click()
-  }
-
   await expect(sessions).toBeVisible({ timeout: 30_000 })
+  await expect(async () => {
+    await expectNoHorizontalOverflow(page, `${viewportLabel} character sessions`)
+  }).toPass({ timeout: 5_000 })
+  if (needsInspector) await page.getByTestId("playground-workbench-close").click()
 }
 
 test.describe("Character Chat Phase 6 signoff", () => {
@@ -125,20 +122,22 @@ test.describe("Character Chat Phase 6 signoff", () => {
       await expect(
         page.getByTestId("playground-active-chat-mode"),
       ).toContainText("Character Chat", { timeout: 30_000 })
-      await expectCharacterSessionsReachable(page)
+      await expectCharacterSessionsReachable(page, viewport.label)
       await expect(
         page.getByTestId("character-chat-readiness-panel"),
       ).toBeVisible({ timeout: 30_000 })
       await expect(page.getByTestId("chat-input")).toBeVisible({
         timeout: 30_000,
       })
-      await expectNoHorizontalOverflow(page, `${viewport.label} character chat`)
+      await expect(async () => {
+        await expectNoHorizontalOverflow(page, `${viewport.label} character chat`)
+      }).toPass({ timeout: 5_000 })
 
       await openRolePlaySetup(page)
       await waitForVisualSettle(page)
       await expectNoHorizontalOverflow(
         page,
-        `${viewport.label} role-play setup drawer`,
+        `${viewport.label} Character & scene sheet`,
       )
 
       await assertNoCriticalErrors(diagnostics)

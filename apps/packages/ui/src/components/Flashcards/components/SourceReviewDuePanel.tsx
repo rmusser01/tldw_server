@@ -22,6 +22,7 @@ import {
 } from "lucide-react"
 import React from "react"
 import { useTranslation } from "react-i18next"
+import { SafeFlashcardLink } from "./SafeFlashcardLink"
 
 import {
   useCompleteSourceReviewOccurrenceMutation,
@@ -42,6 +43,19 @@ type SourceReviewDuePanelProps = {
   isActive: boolean
   onSourceReviewGenerate: (intent: SourceReviewFlashcardsIntent) => void
   onSourceReviewQuiz: (payload: SourceReviewHandoffPayload) => void
+}
+
+const formatSourceLocator = (locator: Record<string, unknown>): string => {
+  const parts: string[] = []
+  if (locator.page != null) parts.push(`Page ${locator.page}`)
+  if (locator.chapter) parts.push(`Chapter ${locator.chapter}`)
+  if (locator.section) parts.push(`Section ${locator.section}`)
+  if (locator.heading) parts.push(String(locator.heading))
+  if (locator.timestamp != null) parts.push(`@${locator.timestamp}`)
+  if (parts.length > 0) return parts.join(" · ")
+  return Object.entries(locator)
+    .map(([key, val]) => `${key.replace(/_/g, " ")}: ${typeof val === "object" ? JSON.stringify(val) : String(val)}`)
+    .join(" · ")
 }
 
 const formatDueAt = (value: string): string => {
@@ -507,24 +521,37 @@ export const SourceReviewDuePanel: React.FC<SourceReviewDuePanelProps> = ({
                         Object.keys(item.locator).length > 0 ? (
                           <Text
                             type="secondary"
-                            className="mt-1 block break-words font-mono text-xs">
+                            className="mt-1 block break-words text-xs">
                             {t("option:flashcards.sourceReviewLocator", {
-                              locator: JSON.stringify(item.locator),
-                              defaultValue: "Locator: {{locator}}"
+                              locator: formatSourceLocator(item.locator),
+                              defaultValue: "Location: {{locator}}"
                             })}
                           </Text>
                         ) : null}
                         {item.source_type === "media" ? (
-                          <Button
-                            type="link"
-                            size="small"
-                            className="!mt-1 !h-auto !p-0"
-                            icon={<ExternalLink className="size-3.5" />}
-                            href={`/media/${encodeURIComponent(item.source_id)}/view`}>
-                            {t("option:flashcards.sourceReviewOpenSource", {
-                              defaultValue: "Open source"
-                            })}
-                          </Button>
+                          <SafeFlashcardLink
+                            to={`/media/${encodeURIComponent(item.source_id)}/view`}
+                            className="mt-1 inline-flex items-center gap-1 text-xs text-primary hover:underline"
+                          >
+                            <ExternalLink className="size-3.5" aria-hidden="true" />
+                            <span>
+                              {t("option:flashcards.sourceReviewOpenSource", {
+                                defaultValue: "Open source"
+                              })}
+                            </span>
+                          </SafeFlashcardLink>
+                        ) : item.source_type === "note" ? (
+                          <SafeFlashcardLink
+                            to={`/notes?note=${encodeURIComponent(item.source_id)}`}
+                            className="mt-1 inline-flex items-center gap-1 text-xs text-primary hover:underline"
+                          >
+                            <ExternalLink className="size-3.5" aria-hidden="true" />
+                            <span>
+                              {t("option:flashcards.sourceReviewOpenSource", {
+                                defaultValue: "Open source"
+                              })}
+                            </span>
+                          </SafeFlashcardLink>
                         ) : null}
                       </div>
                     ))}

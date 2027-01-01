@@ -171,6 +171,64 @@ afterEach(() => {
 });
 
 describe('BackupsSection', () => {
+  it('pages to the last of 101 schedules and retains its paused state after refresh', async () => {
+    const rows = Array.from({ length: 101 }, (_, i) => ({ ...schedulePayload.items[0], id: `fixture-${i + 1}` }));
+    apiMock.listBackupSchedules.mockImplementation(async ({ limit, offset }) => ({
+      items: rows.slice(Number(offset), Number(offset) + Number(limit)), total: rows.length,
+    }));
+    apiMock.pauseBackupSchedule.mockImplementation(async (id) => {
+      const item = rows.find((row) => row.id === id)!;
+      item.is_paused = true;
+      return { item };
+    });
+    apiMock.resumeBackupSchedule.mockImplementation(async (id) => {
+      const item = rows.find((row) => row.id === id)!;
+      item.is_paused = false;
+      return { item };
+    });
+    const user = userEvent.setup();
+    const view = render(<BackupsSection refreshSignal={0} />);
+    await user.click(screen.getByRole('button', { name: 'Schedule' }));
+    await user.click(await screen.findByRole('button', { name: 'Go to last page' }));
+    let row = await screen.findByTestId('backup-schedule-row-fixture-101');
+    await user.click(within(row).getByTitle('Pause schedule'));
+    await waitFor(() => expect(apiMock.pauseBackupSchedule).toHaveBeenCalledWith('fixture-101'));
+    view.rerender(<BackupsSection refreshSignal={1} />);
+    row = await screen.findByTestId('backup-schedule-row-fixture-101');
+    expect(await within(row).findByText('Paused')).toBeInTheDocument();
+    await user.click(within(row).getByTitle('Resume schedule'));
+    await waitFor(() => expect(apiMock.resumeBackupSchedule).toHaveBeenCalledWith('fixture-101'));
+    view.rerender(<BackupsSection refreshSignal={2} />);
+    row = await screen.findByTestId('backup-schedule-row-fixture-101');
+    expect(await within(row).findByText('Active')).toBeInTheDocument();
+  });
+
+  it('looks up the eligible target at the server without preloading the user directory', async () => {
+    const users = Array.from({ length: 101 }, (_, index) => ({ ...usersPayload[0], id: index + 1, username: `fixture${index + 1}` }));
+    apiMock.getUsers.mockImplementation(async ({ search, limit }) =>
+      users.filter((entry) => entry.username === search).slice(0, Number(limit)));
+    const schedules: typeof schedulePayload.items = [];
+    apiMock.listBackupSchedules.mockImplementation(async () => ({ items: [...schedules], total: schedules.length }));
+    apiMock.createBackupSchedule.mockImplementation(async (body) => {
+      const item = { ...schedulePayload.items[0], ...body, id: 'new-target' };
+      schedules.push(item);
+      return { item };
+    });
+    const user = userEvent.setup();
+    const view = render(<BackupsSection refreshSignal={0} />);
+    await user.click(screen.getByRole('button', { name: 'Schedule' }));
+    expect(apiMock.getUsers).not.toHaveBeenCalled();
+    await user.type(screen.getByPlaceholderText(/Search by username or email/), 'fixture101');
+    await user.click(await screen.findByRole('button', { name: /fixture101/ }));
+    await user.selectOptions(screen.getByLabelText('Frequency'), 'daily');
+    await user.type(screen.getByLabelText('Time of day'), '09:30');
+    await user.click(screen.getByRole('button', { name: 'Create schedule' }));
+    expect(apiMock.createBackupSchedule).toHaveBeenCalledWith(expect.objectContaining({ target_user_id: 101 }));
+    view.rerender(<BackupsSection refreshSignal={1} />);
+    const row = await screen.findByTestId('backup-schedule-row-new-target');
+    expect(within(row).getByText('User #101')).toBeInTheDocument();
+  });
+
   it('loads schedule rows from the backend instead of local storage', async () => {
     localStorage.setItem('data_ops_backup_schedules_v1', JSON.stringify([
       {
@@ -205,7 +263,8 @@ describe('BackupsSection', () => {
     expect(await screen.findByText('Select a target user.')).toBeInTheDocument();
 
     await user.selectOptions(screen.getByLabelText('Frequency'), 'daily');
-    await user.selectOptions(screen.getByLabelText('Target user'), '7');
+    await user.type(screen.getByPlaceholderText(/Search by username or email/), 'alice');
+    await user.click(await screen.findByRole('button', { name: /alice@example.com/ }));
     await user.type(screen.getByLabelText('Time of day'), '09:30');
     await user.clear(screen.getByLabelText('Retention count'));
     await user.type(screen.getByLabelText('Retention count'), '14');
@@ -222,17 +281,32 @@ describe('BackupsSection', () => {
     });
   });
 
-  it('renders backup history table with mixed status rows', async () => {
+  it('shows a file inventory with the reported snapshot status and no inferred run outcome', async () => {
+    apiMock.getBackups.mockResolvedValue({
+      ...backupsPayload,
+      items: [backupsPayload.items[0], { ...backupsPayload.items[1], status: 'unrecognized' }],
+    });
     render(<BackupsSection refreshSignal={0} />);
 
-    const historySection = await screen.findByTestId('backup-history-section');
-    await waitFor(() => {
-      expect(within(historySection).getAllByTestId('backup-history-row').length).toBe(3);
-    });
+    const inventory = within(await screen.findByTestId('backup-history-section'));
+    expect(await inventory.findByRole('heading', { name: 'Snapshot inventory' })).toBeInTheDocument();
+    expect(await inventory.findByText('Ready')).toBeInTheDocument();
+    expect(inventory.getByText('Unknown')).toBeInTheDocument();
+    expect(inventory.queryByRole('columnheader', { name: 'Duration' })).not.toBeInTheDocument();
+  });
 
-    expect(within(historySection).getAllByTestId('backup-status-failed')).toHaveLength(1);
-    expect(within(historySection).getAllByTestId('backup-status-in-progress')).toHaveLength(1);
-    expect(within(historySection).getAllByTestId('backup-status-success')).toHaveLength(1);
+  it('distinguishes an unavailable snapshot inventory from an empty inventory', async () => {
+    apiMock.getBackups.mockImplementation(async (params: Record<string, string>) => {
+      if (params.limit === '200') throw new Error('Snapshot list unavailable');
+      return { items: [], total: 0 };
+    });
+    const view = render(<BackupsSection refreshSignal={0} />);
+    const inventory = within(screen.getByTestId('backup-history-section'));
+    expect(await inventory.findByText('Snapshot list unavailable')).toBeInTheDocument();
+    expect(inventory.queryByText('No snapshots found.')).not.toBeInTheDocument();
+    apiMock.getBackups.mockResolvedValue({ items: [], total: 0 });
+    view.rerender(<BackupsSection refreshSignal={1} />);
+    expect(await inventory.findByText('No snapshots found.')).toBeInTheDocument();
   });
 
   it('hides target user selection for authnz schedules', async () => {
@@ -247,6 +321,11 @@ describe('BackupsSection', () => {
 
   it('supports pause, resume, and delete schedule mutations via backend APIs', async () => {
     const user = userEvent.setup();
+    apiMock.listBackupSchedules
+      .mockResolvedValueOnce(schedulePayload)
+      .mockResolvedValueOnce({ ...schedulePayload, items: [{ ...schedulePayload.items[0], is_paused: true }] })
+      .mockResolvedValueOnce(schedulePayload)
+      .mockResolvedValueOnce({ ...schedulePayload, items: [], total: 0 });
     render(<BackupsSection refreshSignal={0} />);
 
     await user.click(screen.getByRole('button', { name: 'Schedule' }));
@@ -283,7 +362,8 @@ describe('BackupsSection', () => {
 
     await user.click(screen.getByRole('button', { name: 'Schedule' }));
     await user.selectOptions(screen.getByLabelText('Dataset'), 'media');
-    await user.selectOptions(screen.getByLabelText('Target user'), '7');
+    await user.type(screen.getByPlaceholderText(/Search by username or email/), 'alice');
+    await user.click(await screen.findByRole('button', { name: /alice@example.com/ }));
     await user.selectOptions(screen.getByLabelText('Frequency'), 'daily');
     await user.type(screen.getByLabelText('Time of day'), '09:30');
     await user.clear(screen.getByLabelText('Retention count'));

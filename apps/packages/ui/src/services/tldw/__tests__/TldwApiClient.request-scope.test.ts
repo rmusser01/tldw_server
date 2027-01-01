@@ -30,6 +30,7 @@ import {
 import { mediaMethods } from "@/services/tldw/domains/media"
 import { characterMethods } from "@/services/tldw/domains/characters"
 import { chatRagMethods } from "@/services/tldw/domains/chat-rag"
+import { isServicePromptRequestPath } from "@/services/tldw/service-prompt-scope-error"
 
 const requestScope = {
   config: {
@@ -51,6 +52,54 @@ const expectedScopeFields = {
 }
 
 describe("TldwApiClient captured request scope", () => {
+  it("requests system statistics on the captured admin connection", async () => {
+    const options = {
+      configSnapshot: requestScope.config,
+      abortSignal: new AbortController().signal,
+      timeoutMs: 10_000
+    }
+
+    await new TldwApiClient().getSystemStats(options)
+
+    expect(mocks.bgRequest).toHaveBeenCalledWith({
+      path: "/api/v1/admin/stats",
+      method: "GET",
+      ...options
+    })
+  })
+
+  it("pins document chat listing, attachment and native writes to the verified account and Media UUID", async () => {
+    const client = new TldwApiClient()
+    const target = { mediaId: 12, mediaUuid: "b679f16d-b053-4f9d-9f39-a6153d2d3cab" }
+    const signal = new AbortController().signal
+    const options = { requestScope, signal, documentTarget: target }
+    mocks.bgRequest.mockResolvedValue({ id: "chat-12" })
+    await client.listDocumentChats(target, { ...options, offset: 0, limit: 50 })
+    await client.attachDocumentChat(target, "chat-12", "record", options)
+    await client.captureHistorySelection("chat-12", { view: {} as never, purpose: "send" }, options)
+    await client.addChatMessage("chat-12", { role: "assistant", content: "Saved" }, options)
+    await client.importDocumentChat(target, { id: target.mediaUuid, title: "Browser chat", created_at: "", messages: [] }, options)
+    const requests = mocks.bgRequest.mock.calls.map(([request]) => request)
+    expect(requests.map(request => request.path)).toEqual([
+      `/api/v1/media/12/chat-conversations?media_uuid=${target.mediaUuid}&limit=50&offset=0`,
+      "/api/v1/media/12/chat-conversations/chat-12",
+      `/api/v1/chat/conversations/chat-12/history/selection?scope_type=global&document_media_id=12&document_media_uuid=${target.mediaUuid}`,
+      `/api/v1/chats/chat-12/messages?scope_type=global&document_media_id=12&document_media_uuid=${target.mediaUuid}`,
+      `/api/v1/chats/import?document_media_id=12&document_media_uuid=${target.mediaUuid}`
+    ])
+    expect(requests[1].body).toEqual({ media_uuid: target.mediaUuid, document_chat_record: "record" })
+    for (const request of requests) {
+      expect(isServicePromptRequestPath(request.path, request.method)).toBe(true)
+      expect(request).toMatchObject({
+        abortSignal: signal,
+        headers: { "X-TLDW-Expected-User-ID": "42" },
+        servicePromptConfig: expectedScopeFields.servicePromptConfig
+      })
+    }
+    expect(isServicePromptRequestPath(requests[0].path, "PUT")).toBe(false)
+    expect(isServicePromptRequestPath(requests[1].path, "GET")).toBe(false)
+  })
+
   it("pins Deep Research bundle reads to the captured owner and retains the plain caller", async () => {
     const client = new TldwApiClient()
     const signal = new AbortController().signal
@@ -257,6 +306,7 @@ describe("TldwApiClient captured request scope", () => {
     ["getChat", ["owned"], "GET"],
     ["updateChat", ["owned", { title: "Own renamed title" }], "PUT"],
     ["deleteChat", ["owned"], "DELETE"],
+    ["listConversationShareLinks", ["owned"], "GET"],
     ["createConversationShareLink", ["owned", { ttl_seconds: 300 }], "POST"],
     ["revokeConversationShareLink", ["owned", "share"], "DELETE"],
     ["exportChatbook", [{ name: "Own export", description: "Own", content_selections: { chats: ["owned"] } }], "POST"],
@@ -266,7 +316,10 @@ describe("TldwApiClient captured request scope", () => {
   ])("binds the QA %s request without changing its body", async (method, args, requestMethod) => {
     const client = new TldwApiClient()
     vi.spyOn(client, "ensureConfigForRequest").mockResolvedValue({ ...requestScope.config, accessToken: "token" })
-    vi.spyOn(client, "resolveApiPath").mockImplementation(async (_key, paths) => paths[0])
+    vi.spyOn(client, "resolveApiPath").mockImplementation(async (_key, [path]) => {
+      if (!path?.startsWith("/")) throw new Error("Expected an API path")
+      return path as `/${string}`
+    })
     if (method === "updateChat") {
       mocks.bgRequest.mockImplementation(async request => ({
         id: "owned", version: request.method === "GET" ? 4 : 5,
@@ -282,6 +335,29 @@ describe("TldwApiClient captured request scope", () => {
       servicePromptConfig: { ...requestScope.config, expectedUserId: 42 },
     })
     expect(outbound.body ?? {}).not.toHaveProperty("requestScope")
+    if (method === "listConversationShareLinks") expect(isServicePromptRequestPath(outbound.path, "GET")).toBe(true)
+  })
+
+  it("does not treat the DELETE request's expected version as evidence of a conflict", async () => {
+    const error = Object.assign(new Error("Network error (DELETE /api/v1/chats/owned?scope_type=global&expected_version=3)"), { status: 0 })
+    mocks.bgRequest.mockRejectedValueOnce(error)
+
+    await expect(new TldwApiClient().deleteChat("owned", { expectedVersion: 3, requestScope })).rejects.toBe(error)
+    expect(mocks.bgRequest).toHaveBeenCalledTimes(1)
+  })
+
+  it("refreshes the version and retries a DELETE after a real version conflict", async () => {
+    mocks.bgRequest
+      .mockRejectedValueOnce(Object.assign(new Error("Version mismatch"), { status: 409 }))
+      .mockResolvedValueOnce({ id: "owned", version: 4 })
+      .mockResolvedValueOnce(undefined)
+
+    await new TldwApiClient().deleteChat("owned", { expectedVersion: 3, requestScope })
+    expect(mocks.bgRequest.mock.calls.map(([request]) => [request.method, request.path])).toEqual([
+      ["DELETE", "/api/v1/chats/owned?scope_type=global&expected_version=3"],
+      ["GET", "/api/v1/chats/owned?scope_type=global"],
+      ["DELETE", "/api/v1/chats/owned?scope_type=global&expected_version=4"]
+    ])
   })
 
   it("binds captured Character streaming scope outside the inference body", async () => {
@@ -307,6 +383,27 @@ describe("TldwApiClient captured request scope", () => {
       ...expectedScopeFields,
     })
     expect(outbound.body).not.toHaveProperty("requestScope")
+  })
+
+  it.each([
+    { name: "runtime mixin", Client: TldwApiClient },
+    { name: "base client", Client: TldwApiClientBase }
+  ])("binds conversation lookup in $name to the captured account and cancellation", async ({ Client }) => {
+    mocks.bgRequest.mockResolvedValueOnce({ id: "chat-1", scopeType: "workspace", workspaceId: "workspace-1" })
+    const controller = new AbortController()
+    const client = new Client()
+    await expect(client.getChat("chat-1", {
+      scope: { type: "workspace", workspaceId: "workspace-1" },
+      requestScope,
+      signal: controller.signal
+    })).resolves.toMatchObject({ id: "chat-1", scope_type: "workspace", workspace_id: "workspace-1" })
+    expect(mocks.bgRequest).toHaveBeenCalledWith({
+      path: "/api/v1/chats/chat-1?scope_type=workspace&workspace_id=workspace-1",
+      method: "GET",
+      headers: { "X-TLDW-Expected-User-ID": "42" },
+      servicePromptConfig: expectedScopeFields.servicePromptConfig,
+      abortSignal: controller.signal
+    })
   })
 
   it("binds non-streaming chat without serializing the scope", async () => {
@@ -362,6 +459,21 @@ describe("TldwApiClient captured request scope", () => {
     expect(mocks.bgStream.mock.calls[0]?.[0].body).not.toHaveProperty(
       "requestScope"
     )
+  })
+
+  it("sends a visual offer only in the native stream header", async () => {
+    mocks.bgStream.mockImplementation(async function* () { yield '{"choices":[]}' })
+    const body = {
+      model: "gpt-4o-mini", messages: [],
+      tldw_history_selection_v1: { version: 1 } as import("@/types/history-selection").HistorySelectionV1
+    }
+    const visualOffer = JSON.stringify({ version: 1, states: ["curious"] })
+    for await (const _chunk of new TldwApiClient().streamChatCompletion(body, { requestScope, visualOffer })) {
+      // consume the stream
+    }
+    const sent = mocks.bgStream.mock.calls.at(-1)?.[0]
+    expect(sent.headers["X-Tldw-Visual-Offer"]).toBe(visualOffer)
+    expect(sent.body).toEqual({ ...body, stream: true })
   })
 
   it("does not replay scoped RAG POSTs and keeps scope out of JSON", async () => {
@@ -573,7 +685,7 @@ it.each([
       ...expectedScopeFields,
       abortSignal: signal,
       body: request,
-      path: "/api/v1/chat/conversations/chat%2Fone/history/selection?scope_type=workspace&workspace_id=7&include_native_completion=true"
+      path: "/api/v1/chat/conversations/chat%2Fone/history/selection?scope_type=workspace&workspace_id=7&include_native_completion=true&include_reasoning_history_support=true&include_existing_input_system_messages_support=true"
     })
     await capture("chat/one", request, {
       requestScope

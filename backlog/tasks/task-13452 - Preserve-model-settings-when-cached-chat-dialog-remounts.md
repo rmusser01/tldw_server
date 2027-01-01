@@ -1,14 +1,14 @@
 ---
 id: TASK-13452
 title: Preserve model settings when cached chat dialog remounts
-status: In Progress
+status: Done
 assignee: []
-created_date: '2026-10-05 07:36'
-updated_date: '2026-10-05 07:53'
+created_date: 2026-10-05 07:36
+updated_date: 2026-10-05 07:53
 labels: []
 dependencies: []
 references:
-  - 'https://github.com/rmusser01/tldw_server/pull/3193'
+- https://github.com/rmusser01/tldw_server/pull/3193
 priority: high
 ---
 
@@ -48,14 +48,21 @@ Qodo bug verifiedRED: configuredtemperature0.7 revivedafterexplicitclear. GREEN 
 Review refinement: independently verify Cancel/reopen against the original dev baseline before accepting a requested defaults-on-open store mutation. Such a mutation changes request settings even when users cancel. Existing saved-value and explicit-clearing regressions passed 52 focused tests; final rerun and PR replies pending. Task edits now use repository backlog-py and canonical normalization as required by current AGENTS.md.
 Final refinement review found no new regression against dev49cec711. Cancel/reopen default display gap is pre-existing; rejected default store seeding because Cancel must not commit request values or introduce scope/owner races. Fresh final verification: 42 real-dialog/normalization/scoped tests plus10 provider-selection tests passed (52 total); hosted Python3.12 compatibility/overlay66 and all1110 hostedfrontend tests passed. Task normalize --check and git diff --check clean. Existing environment warnings (JSDOM CSS/localStorage, shared pytest cleanup) do not fail tests. Addressing both Qodo inline findings with current-state-only initialization and independent cached-default clearing test. Live corrected build/deployment remains pending local headroom; no betaGO claim.
 2026-10-05 resumed merge: prior d91ec3 head has all required CI gates successful and Qodo0findings. Dev advanced with4documentation commits to c2260945ee; rebased as owner requested, no conflicts. Final production diff remains one initializer line and shared SHA66c6352239fe53fa0db72f2912ec8d6d7f2f90ef3e5d3dd2927180eee85aba4d. Fresh52focusedtests pass afterrebase; diffcheckclean. Push exact-lease rebased branch and await its checks without administrator bypass. Staging remains independent via merged private120; local cache approval revealed retained child blocks original eight records, and local free14.2GB requires further scoped cleanup.
+Confirmed that #3193 merged into dev at 025627214c3a. Repeated the real dialog regressions at dev 059ac320c0a2 after later changes to the settings form. Save and reopen retained the token limit and selected provider. Explicitly clearing the temperature survived a cached reopen and a second Save. All 105 tests across the real dialog, numeric inputs, scoped settings and provider selection passed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The cached dialog now preserves saved generation settings and explicit clears. Upstream implementation and review are in [#3193](https://github.com/rmusser01/tldw_server/pull/3193). The existing project notes record the hosted backport separately. This closeout verified the upstream dev behavior. No deployment qualification was performed as part of this check. Only the task record changed, so Bandit has no executable Python scope.
+<!-- SECTION:FINAL_SUMMARY:END -->

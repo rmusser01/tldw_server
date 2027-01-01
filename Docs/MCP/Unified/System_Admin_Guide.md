@@ -41,7 +41,7 @@ The MCP Unified module is a critical component of the TLDW server that provides:
 pip install -e .
 
 # Production dependencies
-pip install gunicorn uvloop httptools redis aioredis prometheus-client
+pip install uvicorn uvloop httptools redis aioredis prometheus-client
 
 # Optional: PostgreSQL support
 pip install asyncpg "psycopg[binary]"
@@ -76,14 +76,11 @@ WorkingDirectory=/opt/tldw_server
 Environment="PATH=/opt/tldw_server/venv/bin"
 Environment="MCP_CONFIG_PATH=/etc/tldw/config/mcp.env"
 EnvironmentFile=/etc/tldw/config/mcp.env
-ExecStart=/opt/tldw_server/venv/bin/gunicorn \
-    tldw_Server_API.app.main:app \
-    --worker-class uvicorn.workers.UvicornWorker \
-    --workers 4 \
-    --bind 0.0.0.0:8000 \
-    --access-logfile /var/log/tldw/mcp/access.log \
-    --error-logfile /var/log/tldw/mcp/error.log \
-    --log-level info
+ExecStart=/opt/tldw_server/venv/bin/uvicorn tldw_Server_API.app.main:app \
+    --host 0.0.0.0 --port 8000 --workers 4 \
+    --timeout-graceful-shutdown 30
+ExecReload=/bin/kill -HUP $MAINPID
+TimeoutStopSec=120
 Restart=always
 RestartSec=10
 
@@ -103,7 +100,7 @@ SINGLE_USER_API_KEY=""  # single_user only; leave unset for multi_user
 MCP_JWT_SECRET="$(openssl rand -base64 32)"
 MCP_API_KEY_SALT="$(openssl rand -base64 32)"
 
-# TLDW Server process binding is controlled by gunicorn/uvicorn and systemd.
+# TLDW Server process binding is controlled by uvicorn and systemd.
 MCP_LOG_LEVEL=INFO
 MCP_LOG_FILE=/var/log/tldw/mcp/mcp.log
 
@@ -674,8 +671,7 @@ systemctl reload tldw-mcp
 ### Logs Location
 - Application logs: `/var/log/tldw/mcp/`
 - Audit logs: `/var/log/tldw/mcp/audit.log`
-- Access logs: `/var/log/tldw/mcp/access.log`
-- Error logs: `/var/log/tldw/mcp/error.log`
+- Access and error logs: `journalctl -u tldw-mcp`
 
 ### Configuration Files
 - Main config: `/etc/tldw/config/mcp.env`

@@ -33,6 +33,7 @@ import { Button } from "@/components/Common/Button"
 import { Alert } from "@/components/ui/primitives"
 import { CreateOptimizationWizard } from "./CreateOptimizationWizard"
 import { OptimizationProgressPanel } from "./OptimizationProgressPanel"
+import { getOptimizationStrategyLabel } from "./strategyMetadata"
 
 export const OptimizationsTab: React.FC = () => {
   const { t } = useTranslation(["settings", "common"])
@@ -165,21 +166,8 @@ export const OptimizationsTab: React.FC = () => {
     }
   }
 
-  const getStrategyLabel = (strategy: string) => {
-    const labels: Record<string, string> = {
-      iterative: "Iterative",
-      mipro: "MIPRO",
-      bootstrap: "Bootstrap",
-      hyperparameter: "Hyperparameter",
-      genetic: "Genetic",
-      beam_search: "Beam Search",
-      simulated_annealing: "Simulated Annealing",
-      random_search: "Random Search",
-      hill_climbing: "Hill Climbing",
-      mcts: "MCTS"
-    }
-    return labels[strategy] || strategy
-  }
+  const getStrategyLabel = (strategy: string) =>
+    getOptimizationStrategyLabel(strategy)
 
   const getOptimizationActions = (
     optimization: Optimization

@@ -24,7 +24,12 @@ export const isWatchlistRunTerminal = (status: unknown): boolean => {
   const normalized = normalizeWatchlistRunStatus(status)
   return (
     normalized === "completed" ||
+    normalized === "partial" ||
     FAILED_RUN_STATUSES.has(normalized) ||
     normalized === "cancelled"
   )
 }
+
+/** The status the API stores; a finished run is saved as "succeeded". */
+export const toBackendRunStatus = (status: string | undefined): string | undefined =>
+  status === "completed" ? "succeeded" : status

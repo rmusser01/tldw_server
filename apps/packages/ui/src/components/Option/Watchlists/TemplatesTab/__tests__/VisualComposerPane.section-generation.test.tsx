@@ -44,7 +44,17 @@ vi.mock("antd", () => {
         ))}
       </select>
     ),
-    Space: ({ children }: { children: React.ReactNode }) => <div>{children}</div>
+    Space: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+    Switch: ({ checked, onChange, ...rest }: any) => (
+      <input
+        type="checkbox"
+        role="switch"
+        checked={Boolean(checked)}
+        onChange={(event) => onChange?.(event.currentTarget.checked)}
+        {...rest}
+      />
+    ),
+    Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>
   }
 })
 

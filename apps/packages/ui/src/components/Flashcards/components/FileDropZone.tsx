@@ -4,21 +4,30 @@ import React from "react"
 import { useTranslation } from "react-i18next"
 
 interface FileDropZoneProps {
-  onFileContent: (content: string) => void
+  onFileContent?: (content: string) => void
+  onFileSelect?: (file: File) => void
   onError?: (error: string) => void
   accept?: string
   maxSizeBytes?: number
+  promptText?: string
+  selectedFileName?: string | null
+  inputTestId?: string
 }
 
 export const FileDropZone: React.FC<FileDropZoneProps> = ({
   onFileContent,
+  onFileSelect,
   onError,
   accept = ".csv,.tsv,.txt",
-  maxSizeBytes = 5 * 1024 * 1024 // 5MB default
+  maxSizeBytes = 5 * 1024 * 1024, // 5MB default
+  promptText,
+  selectedFileName,
+  inputTestId
 }) => {
   const { t } = useTranslation(["option", "common"])
   const [isDragging, setIsDragging] = React.useState(false)
   const [fileName, setFileName] = React.useState<string | null>(null)
+  const effectiveFileName = selectedFileName !== undefined ? selectedFileName : fileName
   const inputRef = React.useRef<HTMLInputElement>(null)
   // Use drag counter to prevent flickering when dragging over nested elements
   const dragCounterRef = React.useRef(0)
@@ -26,36 +35,54 @@ export const FileDropZone: React.FC<FileDropZoneProps> = ({
   const processFile = async (file: File) => {
     // Validate file size
     if (file.size > maxSizeBytes) {
+      const mb = Math.max(1, Math.round(maxSizeBytes / (1024 * 1024)))
       onError?.(
         t("option:flashcards.importDropzone.fileTooLarge", {
-          defaultValue: "File is too large. Maximum size is 5MB."
+          defaultValue: "File is too large. Maximum size is {{mb}}MB.",
+          mb
         })
       )
       return
     }
 
-    // Validate file type
-    const validExtensions = accept.split(",").map((ext) => ext.trim().toLowerCase())
-    const fileExt = "." + file.name.split(".").pop()?.toLowerCase()
-    if (!validExtensions.includes(fileExt)) {
+    // Validate file type (support both extensions like ".apkg" and MIME wildcards like "image/*")
+    const validEntries = accept.split(",").map((entry) => entry.trim().toLowerCase()).filter(Boolean)
+    const fileExt = "." + (file.name.split(".").pop()?.toLowerCase() ?? "")
+    const fileMime = (file.type || "").toLowerCase()
+    const isAccepted =
+      validEntries.length === 0 ||
+      validEntries.some((entry) => {
+        if (entry.startsWith(".")) return entry === fileExt
+        if (entry.endsWith("/*")) return fileMime.startsWith(entry.slice(0, -1))
+        return fileMime === entry
+      })
+    if (!isAccepted) {
       onError?.(
         t("option:flashcards.importDropzone.invalidFileType", {
-          defaultValue: "Invalid file type. Please use CSV, TSV, or TXT files."
+          defaultValue: "Invalid file type. Accepted: {{accept}}.",
+          accept
         })
       )
       return
     }
 
-    try {
-      const text = await file.text()
-      setFileName(file.name)
-      onFileContent(text)
-    } catch {
-      onError?.(
-        t("option:flashcards.importDropzone.readError", {
-          defaultValue: "Failed to read file. Please try again."
-        })
-      )
+    setFileName(file.name)
+    if (onFileSelect) {
+      onFileSelect(file)
+      if (!onFileContent) return
+    }
+
+    if (onFileContent) {
+      try {
+        const text = await file.text()
+        onFileContent(text)
+      } catch {
+        onError?.(
+          t("option:flashcards.importDropzone.readError", {
+            defaultValue: "Failed to read file. Please try again."
+          })
+        )
+      }
     }
   }
 
@@ -102,20 +129,21 @@ export const FileDropZone: React.FC<FileDropZoneProps> = ({
       `}
     >
       <Upload className="size-8 mx-auto mb-2 text-text-muted" />
-      {fileName ? (
+      {effectiveFileName ? (
         <p className="text-sm text-text mb-2">
-          <span className="font-medium">{fileName}</span>{" "}
+          <span className="font-medium">{effectiveFileName}</span>{" "}
           {t("option:flashcards.importDropzone.loaded", { defaultValue: "loaded" })}
         </p>
       ) : (
         <p className="text-sm text-text-muted mb-2">
-          {t("option:flashcards.importDropzone.dropHint", {
-            defaultValue: "Drag and drop a CSV/TSV file here, or"
-          })}
+          {promptText ??
+            t("option:flashcards.importDropzone.dropHint", {
+              defaultValue: "Drag and drop a file here, or"
+            })}
         </p>
       )}
       <Button onClick={() => inputRef.current?.click()}>
-        {fileName
+        {effectiveFileName
           ? t("option:flashcards.importDropzone.chooseDifferent", { defaultValue: "Choose different file" })
           : t("option:flashcards.importDropzone.browseFiles", { defaultValue: "Browse files" })}
       </Button>
@@ -125,6 +153,7 @@ export const FileDropZone: React.FC<FileDropZoneProps> = ({
         accept={accept}
         onChange={handleFileSelect}
         className="hidden"
+        data-testid={inputTestId}
       />
     </div>
   )

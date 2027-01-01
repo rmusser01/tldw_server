@@ -17,17 +17,23 @@ from typing import Any, Optional, Union, cast
 #
 # 3rd-party imports
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request, Response, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from loguru import logger
 from pydantic import BaseModel, ValidationError
 from starlette.requests import ClientDisconnect
 
+import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
+import tldw_Server_API.app.core.AuthNZ.database as _database
+import tldw_Server_API.app.core.AuthNZ.settings as _settings
+import tldw_Server_API.app.core.Prompt_Management.prompt_improvement_dispatch as _prompt_improvement_dispatch
+import tldw_Server_API.app.core.Prompt_Management.Prompts_Interop as _Prompts_Interop
+import tldw_Server_API.app.core.Prompt_Management.structured_prompts as _structured_prompts
+import tldw_Server_API.app.core.Usage.llm_budget_guard as _llm_budget_guard
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     AuthPrincipal,
     TokenScopeGuard,
     User,
-    consume_deferred_token_quota,
-    enforce_rbac_rate_limit,
     get_auth_principal,
     get_request_user,
     rbac_rate_limit,
@@ -37,17 +43,16 @@ from tldw_Server_API.app.api.v1.API_Deps.billing_deps import require_within_limi
 from tldw_Server_API.app.api.v1.API_Deps.llm_routing_deps import (
     get_request_routing_decision_store,
 )
+from tldw_Server_API.app.api.v1.API_Deps.prompt_access import is_prompt_persistence_authorized, is_prompts_admin_user
 from tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps import get_prompts_db_for_user
-from tldw_Server_API.app.api.v1.endpoints._pagination_utils import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.schemas import prompt_schemas as schemas
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
-from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta, build_page_pagination_meta
 from tldw_Server_API.app.core.AuthNZ.auth_principal_resolver import bearer_credential
-from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
-from tldw_Server_API.app.core.AuthNZ.settings import get_settings as get_auth_settings
 from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
 from tldw_Server_API.app.core.Chat.chat_exceptions import set_request_id
 from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.DB_Management.prompt_export_files import remove_prompt_export
 from tldw_Server_API.app.core.DB_Management.Prompts_DB import (
     ConflictError,
     DatabaseError,
@@ -74,19 +79,13 @@ from tldw_Server_API.app.core.Prompt_Management.prompt_improvement import (
 from tldw_Server_API.app.core.Prompt_Management.prompt_improvement_dispatch import (
     PromptImprovementDispatchError,
     PromptImprovementDispatchResult,
-    dispatch_prompt_improvement,
 )
 
 #
 # Local Imports
-from tldw_Server_API.app.core.Prompt_Management.Prompts_Interop import (
-    db_export_prompt_keywords_to_csv,
-    db_export_prompts_formatted,  # Using the standalone function from interop
-)
 from tldw_Server_API.app.core.Prompt_Management.structured_prompts import (
     PromptDefinition,
     StructuredPromptAssemblyError,
-    assemble_prompt_definition,
     convert_legacy_prompt_to_definition,
     extract_legacy_prompt_variables,
 )
@@ -99,9 +98,6 @@ from tldw_Server_API.app.core.Prompt_Management.structured_prompts.single_text_r
     SingleTextRecipeRenderResult,
     render_single_text_recipe_template,
 )
-from tldw_Server_API.app.core.testing import env_flag_enabled
-from tldw_Server_API.app.core.Usage.llm_budget_guard import enforce_llm_budget
-from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
 
 from .llm_providers import get_configured_providers
 
@@ -324,6 +320,21 @@ def _prepare_prompt_storage_payload(
     except ValueError as error:
         raise InputError(str(error)) from error
 
+    if existing_prompt is not None:
+        from tldw_Server_API.app.core.DB_Management.prompts_db_helpers import PROMPT_BODY_FIELDS
+
+        body_fields = PROMPT_BODY_FIELDS.intersection(payload)
+        if existing_prompt.get("compatibility_only"):
+            if any(payload[field] != existing_prompt.get(field) for field in body_fields):
+                raise ConflictError("This prompt definition can only be edited in its originating library.")
+            return {field: value for field, value in payload.items() if field not in body_fields}
+        if not body_fields:
+            return payload
+        if existing_prompt.get("prompt_format") == "legacy" and body_fields <= {"system_prompt", "user_prompt"}:
+            # Some native v1 rows also carry an authored definition alongside the text lanes.
+            _validate_request_text(payload.get("system_prompt"), payload.get("user_prompt"))
+            return payload
+
     prompt_format = payload.get("prompt_format") or (
         existing_prompt.get("prompt_format") if existing_prompt else "legacy"
     ) or "legacy"
@@ -374,7 +385,7 @@ def _generate_unique_prompt_name(base_name: str, used_names: set, name_counts: d
 def _is_single_user_auth_mode() -> bool:
     # Legacy APP_MODE defaults must not override canonical authentication or
     # authorize a single-user identity when canonical settings fail to load.
-    return get_auth_settings().AUTH_MODE == "single_user"
+    return _settings.get_settings().AUTH_MODE == "single_user"
 
 
 def _get_single_user_api_key() -> Optional[str]:
@@ -382,7 +393,7 @@ def _get_single_user_api_key() -> Optional[str]:
         key = settings.get("SINGLE_USER_API_KEY")
         return key if key else None
     try:
-        key = getattr(get_auth_settings(), "SINGLE_USER_API_KEY", None)
+        key = getattr(_settings.get_settings(), "SINGLE_USER_API_KEY", None)
     except _PROMPTS_LOOKUP_EXCEPTIONS:
         key = None
     if key:
@@ -412,7 +423,7 @@ async def _resolve_prompts_auth_user(
     if not raw_token:
         if request is not None:
             try:
-                return await get_request_user(
+                return await _auth_deps.get_request_user(
                     request,
                     api_key=None,
                     token=None,
@@ -443,7 +454,7 @@ async def _resolve_prompts_auth_user(
         # Preserve claim-first authorization semantics in downstream checks by
         # returning a synthetic admin-style User rather than branching on mode.
         try:
-            user_id = int(getattr(get_auth_settings(), "SINGLE_USER_FIXED_ID", 1))
+            user_id = int(getattr(_settings.get_settings(), "SINGLE_USER_FIXED_ID", 1))
         except _PROMPTS_LOOKUP_EXCEPTIONS:
             user_id = 1
         return User(
@@ -483,7 +494,7 @@ async def _resolve_prompts_auth_user(
         api_key = x_api_key.strip()
 
     try:
-        user = await get_request_user(
+        user = await _auth_deps.get_request_user(
             request,
             api_key=api_key,
             token=bearer_token,
@@ -499,36 +510,6 @@ async def _resolve_prompts_auth_user(
 
     return user
 
-
-def _is_prompts_admin_user(user: Optional[User | AuthPrincipal]) -> bool:
-    if user is None:
-        return False
-    try:
-        roles = {
-            str(role).strip().lower()
-            for role in (getattr(user, "roles", []) or [])
-            if str(role).strip()
-        }
-        permissions = {
-            str(perm).strip().lower()
-            for perm in (getattr(user, "permissions", []) or [])
-            if str(perm).strip()
-        }
-        if "admin" in roles:
-            return True
-        if "*" in permissions:
-            return True
-        if "system.configure" in permissions:
-            return True
-    except _PROMPTS_LOOKUP_EXCEPTIONS:
-        return False
-    return False
-
-
-def _is_prompt_persistence_authorized(user: Optional[User | AuthPrincipal]) -> bool:
-    """Apply the same write rule enforced by ``verify_prompts_user``."""
-
-    return not env_flag_enabled("PROMPTS_REQUIRE_ADMIN") or _is_prompts_admin_user(user)
 
 async def verify_prompts_auth(
     request: Request,
@@ -549,7 +530,7 @@ async def verify_prompts_auth(
         Authorization=Authorization,
     )
 
-    if not _is_prompts_admin_user(user):
+    if not is_prompts_admin_user(user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access denied. Required role(s): admin",
@@ -573,7 +554,7 @@ async def verify_prompts_user(
         x_api_key=x_api_key,
         Authorization=Authorization,
     )
-    if not _is_prompt_persistence_authorized(user):
+    if not is_prompt_persistence_authorized(user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access denied. Required role(s): admin",
@@ -733,10 +714,10 @@ async def _run_prompt_improvement_post_validation_gates(
 ) -> None:
     """Debit and enforce operation gates after bounded domain validation."""
 
-    db_pool = await get_db_pool()
-    await consume_deferred_token_quota(request, db_pool=db_pool)
-    await enforce_rbac_rate_limit(request, "prompts.improve", db_pool)
-    await enforce_llm_budget(request)
+    db_pool = await _database.get_db_pool()
+    await _auth_deps.consume_deferred_token_quota(request, db_pool=db_pool)
+    await _auth_deps.enforce_rbac_rate_limit(request, "prompts.improve", db_pool)
+    await _llm_budget_guard.enforce_llm_budget(request)
     await _PROMPT_IMPROVEMENT_BILLING_CHECK(
         response=response,
         principal=principal,
@@ -769,8 +750,8 @@ async def get_prompt_capabilities(
         ),
         single_text_recipe_v2=schemas.PromptRecipeCapability(supported=True, limits=dict(SINGLE_TEXT_RECIPE_LIMITS)),
         prompt_persistence=schemas.PromptPersistenceAuthorization(
-            create_authorized=_is_prompt_persistence_authorized(principal),
-            update_authorized=_is_prompt_persistence_authorized(principal),
+            create_authorized=is_prompt_persistence_authorized(principal),
+            update_authorized=is_prompt_persistence_authorized(principal),
         ),
     )
 
@@ -849,7 +830,7 @@ async def improve_prompt_endpoint(
         nonlocal dispatch_result
         if dispatch_result is not None:
             raise PromptImprovementDispatchError("internal_error")
-        dispatch_result = await dispatch_prompt_improvement(
+        dispatch_result = await _prompt_improvement_dispatch.dispatch_prompt_improvement(
             request=request,
             current_user=current_user,
             routing_decision_store=routing_decision_store,
@@ -1093,11 +1074,17 @@ async def create_keyword(
     dependencies=[Depends(verify_prompts_user)]
 )
 async def list_all_keywords(
+    limit: int = Query(500, ge=1, le=2000, description="Maximum number of keywords to return."),
+    offset: int = Query(0, ge=0, description="Number of keywords to skip."),
     db: PromptsDatabase = Depends(get_prompts_db_for_user)
 ):
     try:
-        # Stored display casing (TASK-13950.5).
-        return db.fetch_all_keywords(include_deleted=False)
+        # Stored display casing (TASK-13950.5); pagination in SQL (TASK-13516).
+        try:
+            return db.fetch_all_keywords(include_deleted=False, limit=limit, offset=offset)
+        except TypeError:
+            # Minimal fakes may not accept pagination kwargs.
+            return db.fetch_all_keywords(include_deleted=False)[offset : offset + limit]
     except DatabaseError as e:
         logger.error(f"Database error listing keywords: {e}", exc_info=True)
         raise map_db_error_to_http(e, default_detail="Database error.") from e
@@ -1126,6 +1113,19 @@ async def delete_keyword(
 
 # === Export Endpoints ===
 
+def _read_prompt_export(path: str) -> str | None:
+    """Encode a completed export and release its file on every response path."""
+    if path == "None":
+        return None
+    try:
+        if not os.path.exists(path):
+            return None
+        with open(path, "rb") as output:
+            return base64.b64encode(output.read()).decode("utf-8")
+    finally:
+        remove_prompt_export(path)
+
+
 @router.get(
     "/export",
     response_model=schemas.ExportResponse, # Returns message and base64 content
@@ -1133,7 +1133,7 @@ async def delete_keyword(
     dependencies=[Depends(verify_prompts_user)]
 )
 async def export_prompts_api(
-    export_format: str = Query("csv", enum=["csv", "markdown"]),
+    export_format: str = Query("csv", json_schema_extra={"enum": ["csv", "markdown"]}),
     filter_keywords: Optional[list[str]] = Query(None),
     include_system: bool = Query(True),
     include_user: bool = Query(True),
@@ -1146,7 +1146,7 @@ async def export_prompts_api(
     try:
         # Use the standalone function from prompts_interop (or Prompts_DB_v2)
         # It needs the db_instance.
-        status_msg, file_path_or_content = db_export_prompts_formatted(
+        status_msg, file_path = _Prompts_Interop.db_export_prompts_formatted(
             db_instance=db, # Pass the user-specific DB instance
             export_format=export_format,
             filter_keywords=filter_keywords,
@@ -1158,20 +1158,11 @@ async def export_prompts_api(
             markdown_template_name=markdown_template_name
         )
 
-        if file_path_or_content == "None" or not os.path.exists(file_path_or_content):
+        file_b64 = await run_in_threadpool(_read_prompt_export, file_path)
+        if file_b64 is None:
             if "No prompts found" in status_msg:
                  return schemas.ExportResponse(message=status_msg, file_content_b64=None)
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Export failed")
-
-        with open(file_path_or_content, "rb") as f:
-            file_bytes = f.read()
-        file_b64 = base64.b64encode(file_bytes).decode('utf-8')
-
-        # Clean up the temporary file
-        try:
-            os.remove(file_path_or_content)
-        except OSError as e_remove:
-            logger.warning(f"Could not remove temporary export file {file_path_or_content}: {e_remove}")
 
         return schemas.ExportResponse(message=status_msg, file_content_b64=file_b64)
 
@@ -1195,19 +1186,13 @@ async def export_keywords_api(
     db: PromptsDatabase = Depends(get_prompts_db_for_user)
 ):
     try:
-        status_msg, file_path = db_export_prompt_keywords_to_csv(db_instance=db)
-        if file_path == "None" or not os.path.exists(file_path):
+        status_msg, file_path = _Prompts_Interop.db_export_prompt_keywords_to_csv(db_instance=db)
+        file_b64 = await run_in_threadpool(_read_prompt_export, file_path)
+        if file_b64 is None:
             if "Successfully exported 0 active prompt keywords" in status_msg or "No active keywords found" in status_msg : # Adjusted condition for empty export
                  return schemas.ExportResponse(message=status_msg, file_content_b64=None)
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Keyword export failed")
 
-        with open(file_path, "rb") as f:
-            file_bytes = f.read()
-        file_b64 = base64.b64encode(file_bytes).decode('utf-8')
-        try:
-            os.remove(file_path)
-        except OSError as e:
-            logger.debug(f"Failed to remove temporary export file {file_path}: {e}")
         return schemas.ExportResponse(message=status_msg, file_content_b64=file_b64)
     except DatabaseError as e:
         raise map_db_error_to_http(e, default_detail="Database error during keyword export.") from e
@@ -1273,7 +1258,8 @@ def _validate_structured_transport(payload: Any, request_model: type[BaseModel])
 
 async def _prevalidate_prompt_save(request: Request) -> None:
     """Sanitize request-model errors before ordinary create/update coercion."""
-    _validate_structured_transport(await request.json(), schemas.PromptCreate)
+    model = schemas.PromptReplace if request.method == "PUT" else schemas.PromptCreate
+    _validate_structured_transport(await request.json(), model)
 
 
 async def _prevalidate_prompt_preview(request: Request) -> None:
@@ -1316,6 +1302,18 @@ async def import_prompts_api(
     payload: schemas.PromptImportRequest = Body(...),
     db: PromptsDatabase = Depends(get_prompts_db_for_user)
 ):
+    for prompt in payload.prompts:
+        if not prompt.name.strip():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Each imported prompt must include a nonblank name.",
+            )
+        if prompt.details is None and prompt.content is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Each imported prompt must include content or details.",
+            )
+
     try:
         try:
             used_names = set(db.fetch_all_prompt_names(include_deleted=True))
@@ -1330,13 +1328,8 @@ async def import_prompts_api(
         prompt_ids: list[int] = []
 
         for prompt in payload.prompts:
-            base_name = (prompt.name or "").strip()
+            base_name = prompt.name.strip()
             details = prompt.details if prompt.details is not None else prompt.content
-            if not details and details != "":
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Each imported prompt must include content or details.",
-                )
 
             if base_name in used_names:
                 if payload.skip_duplicates:
@@ -1440,7 +1433,7 @@ async def preview_prompt_api(
             system_prompt=payload.system_prompt,
             user_prompt=payload.user_prompt,
         )
-        assembly = assemble_prompt_definition(definition, payload.variables)
+        assembly = _structured_prompts.assemble_prompt_definition(definition, payload.variables)
     except InputError as e:
         raise map_db_error_to_http(e) from e
     except ValidationError as e:
@@ -1545,43 +1538,29 @@ async def bulk_update_prompt_keywords(
     updated = 0
     failed_ids: list[int] = []
 
-    def _normalize_for_compare(value: str) -> str:
-        try:
-            return normalize_keyword_identity(db._normalize_keyword(value))
-        except (AttributeError, TypeError, ValueError):
-            return normalize_keyword_identity(str(value))
+    # Batched existence check: one IN query over ids (no full prompt fetches),
+    # resolved in the DB layer so a soft-deleted prompt counts as absent.
+    prompt_ids = [int(pid) for pid in payload.prompt_ids]
+    try:
+        existing_ids = db.fetch_existing_prompt_ids(prompt_ids)
+    except (InputError, DatabaseError) as e:
+        logger.warning(f"Bulk keyword update existence check failed: {e}")
+        return schemas.PromptBulkKeywordsResponse(
+            updated=0,
+            failed=len(prompt_ids),
+            failed_ids=prompt_ids
+        )
 
-    remove_set = {
-        _normalize_for_compare(k)
-        for k in payload.remove_keywords
-        if isinstance(k, str) and k.strip()
-    }
-
-    for prompt_id in payload.prompt_ids:
+    for prompt_id in prompt_ids:
         try:
-            prompt = db.fetch_prompt_details(prompt_id)
-            if not prompt:
-                failed_ids.append(int(prompt_id))
+            if prompt_id not in existing_ids:
+                failed_ids.append(prompt_id)
                 continue
-            current_keywords = db.fetch_keywords_for_prompt(int(prompt_id), include_deleted=False)
-            filtered = [
-                k for k in current_keywords
-                if _normalize_for_compare(k) not in remove_set
-            ]
-            existing_norms = {_normalize_for_compare(k) for k in filtered}
-            for kw in payload.add_keywords:
-                if not isinstance(kw, str) or not kw.strip():
-                    continue
-                normalized_kw = db._normalize_keyword(kw)
-                norm_key = _normalize_for_compare(normalized_kw)
-                if norm_key not in existing_norms:
-                    filtered.append(normalized_kw)
-                    existing_norms.add(norm_key)
-            db.update_keywords_for_prompt(int(prompt_id), filtered)
+            db.update_keywords_for_prompt(prompt_id, payload.add_keywords, remove_keywords=payload.remove_keywords)
             updated += 1
         except (InputError, DatabaseError) as e:
             logger.warning(f"Bulk keyword update failed for prompt {prompt_id}: {e}")
-            failed_ids.append(int(prompt_id))
+            failed_ids.append(prompt_id)
     return schemas.PromptBulkKeywordsResponse(
         updated=updated,
         failed=len(failed_ids),
@@ -1807,6 +1786,27 @@ async def get_collection(
         raise map_db_error_to_http(e, default_detail="Database error.") from e
 
 
+@router.delete(
+    "/collections/{collection_id}",
+    summary="Delete a prompt collection",
+    dependencies=[Depends(verify_prompts_user)],
+)
+async def delete_collection(
+    collection_id: int,
+    db: PromptsDatabase = Depends(get_prompts_db_for_user),
+) -> dict[str, Any]:
+    try:
+        deleted = db.delete_prompt_collection(collection_id)
+        if not deleted:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Collection not found")
+        return {"deleted": True, "collection_id": collection_id}
+    except HTTPException:
+        raise
+    except (InputError, DatabaseError) as e:
+        logger.error(f"Database error deleting prompt collection '{collection_id}': {e}", exc_info=True)
+        raise map_db_error_to_http(e, default_detail="Database error.") from e
+
+
 @router.get(
     "/",
     response_model=schemas.PaginatedPromptsResponse,
@@ -1895,12 +1895,9 @@ async def get_prompt(
 )
 async def update_prompt(
     prompt_identifier: Union[int, str],
-    prompt_data: schemas.PromptCreate, # Using PromptCreate for full replacement, or PromptUpdate for partial
+    prompt_data: schemas.PromptReplace,
     db: PromptsDatabase = Depends(get_prompts_db_for_user)
 ):
-    # This uses add_prompt with overwrite=True logic.
-    # For a true PATCH, you'd need a different DB method.
-    # The prompt_identifier is used to ensure we are updating the one intended if name changes.
     try:
         # 1. Resolve identifier to actual prompt ID
         target_prompt_dict = db.fetch_prompt_details(prompt_identifier,
@@ -1914,12 +1911,13 @@ async def update_prompt(
         # 2. Call the new update method
         # Convert Pydantic model to dict, excluding unset to allow partial-like updates if some fields are optional
         update_input = prompt_data.model_dump(exclude_unset=True)
+        guards = {key: update_input.pop(key) for key in ("expected_version", "expected_keywords") if key in update_input}
         update_payload_dict = _prepare_prompt_storage_payload(
             update_input,
             existing_prompt=target_prompt_dict,
         )
 
-        updated_prompt_uuid, msg = db.update_prompt_by_id(prompt_id_to_update, update_payload_dict)
+        updated_prompt_uuid, msg = db.update_prompt_by_id(prompt_id_to_update, update_payload_dict, **guards)
 
         if not updated_prompt_uuid:
             # This case should be rare if fetch_prompt_details found it, unless db.update_prompt_by_id returns None for "no changes"
@@ -2055,10 +2053,9 @@ async def restore_prompt_version(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Prompt not found.")
 
         updated_uuid, _msg = db.restore_prompt_version(int(prompt_details["id"]), version)
-        if updated_uuid:
-            updated_prompt = db.fetch_prompt_details(updated_uuid, include_deleted=True)
-        else:
-            updated_prompt = db.fetch_prompt_details(int(prompt_details["id"]), include_deleted=True)
+        if not updated_uuid:
+            raise ConflictError("The requested prompt version could not be restored.")
+        updated_prompt = db.fetch_prompt_details(updated_uuid, include_deleted=True)
 
         if not updated_prompt:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Prompt not found after restore.")

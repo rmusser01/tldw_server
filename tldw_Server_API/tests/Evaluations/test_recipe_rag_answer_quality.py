@@ -8,6 +8,31 @@ from tldw_Server_API.app.core.Evaluations.recipes.rag_answer_quality import (
 from tldw_Server_API.app.core.Evaluations.recipes import rag_answer_quality_execution
 
 
+@pytest.mark.parametrize("mode", ["reference_answer", "mixed"])
+@pytest.mark.parametrize("missing_comparison", [None, {"status": "error", "error": "Comparison unavailable"}])
+def test_report_excludes_an_unavailable_reference_even_when_its_rubric_wins(mode, missing_comparison):
+    def candidate(name, score, reference):
+        return {
+            "candidate_id": name, "candidate_run_id": name, "is_local": True, "cost_usd": 0,
+            "sample_results": [{
+                "sample_id": "ferry",
+                "metrics": dict.fromkeys(("grounding", "answer_relevance", "format_style", "abstention_behavior"), score),
+                "reference_comparison": reference,
+            }],
+        }
+
+    # The error representation also occurs in historical persisted candidate results.
+    unavailable = candidate("missing", 1.0, missing_comparison)
+    judged = candidate("judged", 0.8, {"metrics": {"consistency": 3, "relevance": 3, "coherence": 3, "fluency": 2}})
+    report = RAGAnswerQualityRecipe().build_report(
+        dataset_mode="labeled", supervision_mode=mode, review_sample={},
+        candidate_results=[unavailable, judged],
+    )
+    assert report["best_overall"]["candidate_id"] == "judged"
+    assert all(slot["candidate_run_id"] == "judged" for slot in report["recommendation_slots"].values())
+    assert report["unavailable_judgments"] == {"missing": ["ferry"]}
+
+
 def test_rag_answer_quality_validates_fixed_context_dataset_with_inline_contexts() -> None:
     recipe = RAGAnswerQualityRecipe()
 
@@ -478,7 +503,8 @@ def test_extract_contexts_accepts_string_and_mapping_inputs() -> None:
     ) == [{"source": "kb", "text": "Paris is the capital of France."}]
 
 
-def test_live_retrieval_request_preserves_frozen_corpus_scope_constraints() -> None:
+@pytest.mark.parametrize(("alpha", "expected"), [(0.0, 0.0), (0.5, 0.5), (1.0, 1.0), (None, 0.7)])
+def test_live_retrieval_request_preserves_frozen_corpus_scope_constraints(alpha, expected, monkeypatch) -> None:
     class _BaselineRecord:
         recipe_id = "rag_retrieval_tuning"
         recommendation_slots = {"best_overall": {"candidate_run_id": "baseline"}}
@@ -496,7 +522,7 @@ def test_live_retrieval_request_preserves_frozen_corpus_scope_constraints() -> N
                         "retrieval_config": {
                             "search_mode": "hybrid",
                             "top_k": 5,
-                            "hybrid_alpha": 0.7,
+                            "hybrid_alpha": alpha,
                             "enable_reranking": False,
                         },
                     }
@@ -518,10 +544,32 @@ def test_live_retrieval_request_preserves_frozen_corpus_scope_constraints() -> N
         service=_Service(),
     )
 
+    assert request_payload["hybrid_alpha"] == expected
     assert request_payload["sources"] == ["media_db", "notes"]
     assert request_payload["include_media_ids"] == [10, 12]
     assert request_payload["include_note_ids"] == ["note-7"]
     assert request_payload["index_namespace"] == "rag-eval/user/baseline"
+
+
+    from types import SimpleNamespace
+
+    async def retrieve(*, request_payload, user_id):
+        assert request_payload["hybrid_alpha"] == expected and user_id == "41"
+        return {"documents": [{"text": "garden"}]}
+
+    execution = rag_answer_quality_execution
+    monkeypatch.setattr(execution, "run_live_retrieval_request", retrieve)
+    monkeypatch.setattr(execution, "_generate_answer_for_candidate", lambda **kwargs: "garden")
+    record = SimpleNamespace(metadata={
+        "run_config": {
+            "retrieval_baseline_ref": "baseline-run-42", "evaluation_mode": "live_end_to_end",
+            "candidates": [{"provider": "local", "model": "local"}],
+        },
+        "inline_dataset": [{"input": "garden", "reference_answer": "garden", "expected_behavior": "answer"}],
+    })
+    result = execution.execute_rag_answer_quality_recipe_run(record=record, db=None, user_id="41", service=_Service())
+    preset = {key: value for key, value in request_payload.items() if key != "query"}
+    assert result["metadata"]["recipe_report_inputs"]["retrieval_preset_hash"] == execution._hash_payload(preset)
 
 
 def test_live_retrieval_request_does_not_bypass_service_access_checks() -> None:
@@ -558,3 +606,59 @@ def test_live_retrieval_request_does_not_bypass_service_access_checks() -> None:
             db=_FallbackDb(),
             service=_DeniedService(),
         )
+
+
+@pytest.mark.parametrize("mode", ["fixed_context", "live_end_to_end"])
+@pytest.mark.parametrize(
+    ("answer", "evidence", "expected_overlap"),
+    [
+        ("Blue sky", "BLUE SKY", 1.0),
+        ("東京都", "東京都", 1.0),
+        ("سماء زرقاء", "سماء زرقاء", 1.0),
+        ("Синее небо", "СИНЕЕ НЕБО", 1.0),
+        ("東京都", "東京", 2 / 3),
+        ("青空", "雨雲", 0.0),
+        ("!!!", "!!!", 0.0),
+        ("", "東京", 0.0),
+        ("café", "cafe\u0301", 1.0),
+        ("ᾴ", "α\u0345\u0301", 1.0),
+    ],
+)
+def test_worker_lexical_evidence_in_rubric_pairwise_and_report(mode, answer, evidence, expected_overlap, monkeypatch):
+    from types import SimpleNamespace
+
+    execution = rag_answer_quality_execution
+    contexts = [{"text": evidence}]
+    sample = {"input": evidence, "contexts": contexts, "reference_answer": evidence, "expected_behavior": "answer"}
+    config = {
+        "evaluation_mode": mode,
+        "supervision_mode": "pairwise",
+        "candidates": [{"provider": "openai", "model": "example"}],
+    }
+    record = SimpleNamespace(metadata={"run_config": config, "inline_dataset": [sample]})
+    monkeypatch.setattr(execution, "_generate_answer_for_candidate", lambda **kwargs: answer)
+    if mode == "live_end_to_end":
+        async def retrieve_documents(*, request_payload, user_id):
+            assert request_payload["query"] == evidence
+            assert user_id == "1"
+            return {"documents": contexts}
+
+        monkeypatch.setattr(execution, "_resolve_live_retrieval_request", lambda **kwargs: {"top_k": 1})
+        monkeypatch.setattr(execution, "run_live_retrieval_request", retrieve_documents)
+    result = execution.execute_rag_answer_quality_recipe_run(record=record, db=None, user_id="1", service=None)
+    report_inputs = result["metadata"]["recipe_report_inputs"]
+    report = RAGAnswerQualityRecipe().build_report(**report_inputs)
+    scored = report_inputs["candidate_results"][0]["sample_results"][0]
+    assert scored["metrics"]["grounding"] == pytest.approx(expected_overlap)
+    assert scored["metrics"]["answer_relevance"] == pytest.approx(expected_overlap)
+    assert scored["pairwise"]["score"] == pytest.approx(expected_overlap)
+    assert ("hallucinated" in scored["failure_labels"]) == (expected_overlap < 0.65)
+    assert report["candidates"][0]["metrics"]["grounding_gate_passed"] is (expected_overlap >= 0.65)
+
+
+def test_unicode_lexical_units_preserve_ascii_words_and_attached_marks():
+    tokenize = rag_answer_quality_execution._tokenize
+    assert tokenize("It's X-12_TRY. Test123! 1.0") == {"it", "s", "x", "12", "try", "test123", "1", "0"}
+    assert tokenize("أهلاً يا عالَم") == {"أهلاً", "يا", "عالَم"}
+    assert tokenize("東京都") == {"東", "京", "都"}
+    assert tokenize("!!!_") == set()

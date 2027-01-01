@@ -675,6 +675,8 @@ test.describe('Notes workspace UX', () => {
       .getByRole('button', { name: 'Open note Extension source note' })
       .click()
 
+    // The views live in the View select (NL-12).
+    await page.getByTestId('notes-view-select').click()
     await expect(page.getByTestId('notes-view-mode-graph')).toBeVisible()
     await page.getByTestId('notes-view-mode-graph').click()
     await expect(page.getByTestId('notes-graph-canvas')).toBeVisible()
@@ -800,6 +802,7 @@ test.describe('Notes workspace UX', () => {
     await page
       .getByRole('button', { name: 'Open note Extension source note' })
       .click()
+    await page.getByTestId('notes-view-select').click()
     await page.getByTestId('notes-view-mode-graph').click()
 
     const similar = page.getByRole('checkbox', {
@@ -921,6 +924,7 @@ test.describe('Notes workspace UX', () => {
     await page
       .getByRole('button', { name: 'Open note Extension source note' })
       .click()
+    await page.getByTestId('notes-view-select').click()
     await page.getByTestId('notes-view-mode-graph').click()
     await expect(page.getByTestId('notes-graph-canvas')).toBeVisible()
     await expect(page.getByRole('tab', { name: 'Suggestions' })).toHaveCount(0)

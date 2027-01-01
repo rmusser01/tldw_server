@@ -50,6 +50,9 @@ type UseMessageOptionOptions = {
   capturePrivateScene?: Parameters<typeof useChatActions>[0]["capturePrivateScene"];
   /** Only the chat surface owns hydration; toolbars and settings are passive. */
   hydrateServerChat?: boolean;
+  historyDocumentId?: string;
+  documentBrowserOnly?: boolean;
+  onDocumentHistorySaved?: (historyId: string) => Promise<void>;
   forceCompareEnabled?: boolean;
   scope?: ChatScope;
   inheritedAssistant?: AssistantSelection | null;
@@ -249,6 +252,7 @@ export const useMessageOption = (
     serverChatLoadState,
     setServerChatLoadState,
     serverChatLoadError,
+    serverChatLoadRecovery,
     setServerChatLoadError,
     serverChatState,
     setServerChatState,
@@ -281,6 +285,7 @@ export const useMessageOption = (
       serverChatLoadState: state.serverChatLoadState,
       setServerChatLoadState: state.setServerChatLoadState,
       serverChatLoadError: state.serverChatLoadError,
+      serverChatLoadRecovery: state.serverChatLoadRecovery,
       setServerChatLoadError: state.setServerChatLoadError,
       serverChatState: state.serverChatState,
       setServerChatState: state.setServerChatState,
@@ -708,7 +713,7 @@ export const useMessageOption = (
     documentContext,
     setDocumentContext,
     uploadedFiles,
-    compareModeActive,
+    compareModeActive: !opts.historyDocumentId && compareModeActive,
     compareSelectedModels,
     compareMaxModels,
     compareFeatureEnabled,
@@ -728,6 +733,9 @@ export const useMessageOption = (
     inheritedPersonaMemoryMode,
     scope: opts.scope,
     capturePrivateScene: opts.capturePrivateScene,
+    historyDocumentId: opts.historyDocumentId,
+    documentBrowserOnly: opts.documentBrowserOnly,
+    onDocumentHistorySaved: opts.onDocumentHistorySaved,
     visualIdentityManualExpressionOverride:
       opts.visualIdentityManualExpressionOverride,
     setVisualIdentityManualExpressionOverride:
@@ -835,6 +843,7 @@ export const useMessageOption = (
     serverChatLoadState,
     setServerChatLoadState,
     serverChatLoadError,
+    serverChatLoadRecovery,
     setServerChatLoadError,
     serverChatState,
     setServerChatState,

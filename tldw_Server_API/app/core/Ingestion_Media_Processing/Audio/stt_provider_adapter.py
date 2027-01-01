@@ -34,6 +34,12 @@ from tldw_Server_API.app.core.exceptions import (
     STTTranscriptionError as STTTranscriptionError,
 )
 from tldw_Server_API.app.core.Infrastructure.provider_registry import ProviderRegistryBase
+from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.model_utils import (
+    is_qwen_vllm_default_selector,
+    qwen_vllm_batch_configured,
+    qwen_vllm_default_selector,
+    resolve_qwen_vllm_model,
+)
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_execution_contract import (
     SttActualExecution as SttActualExecution,
 )
@@ -125,6 +131,12 @@ def _fallback_parse_transcription_model(
             stt_cfg = get_stt_config() or {}
         except Exception:
             stt_cfg = {}
+        if qwen_vllm_batch_configured(stt_cfg):
+            return (
+                "qwen3-asr",
+                resolve_qwen_vllm_model(model_name, stt_cfg.get("qwen3_asr_vllm_model_id")),
+                None,
+            )
         base_path = str(stt_cfg.get("qwen3_asr_model_path", "./models/qwen3_asr/1.7B")).strip()
         if not base_path:
             base_path = "./models/qwen3_asr/1.7B"
@@ -251,6 +263,12 @@ def _validate_execution_plan_request(
             "Execution plan route model does not match resolved model"
         )
     if model is not None:
+        if route.provider == SttProviderName.QWEN3_ASR.value and route.backend == "vllm_http":
+            planned_default = plan.runtime_values().get("requested_model_is_default")
+            request_is_default = is_qwen_vllm_default_selector(model)
+            if not isinstance(planned_default, bool) or request_is_default != planned_default:
+                raise STTExecutionPlanError("Execution plan model does not match request")
+            model = resolve_qwen_vllm_model(model, None)
         model_label = _safe_requested_model_label(model)
         if model_label != descriptor.requested_model_label:
             raise STTExecutionPlanError("Execution plan model does not match request")
@@ -370,6 +388,8 @@ def _resolve_default_model_for_provider(
     if normalized == SttProviderName.QWEN2AUDIO.value:
         return "qwen2audio", None
     if normalized == SttProviderName.QWEN3_ASR.value:
+        if qwen_vllm_batch_configured(stt_cfg):
+            return resolve_qwen_vllm_model(None, stt_cfg.get("qwen3_asr_vllm_model_id")), None
         # Default to 1.7B model (production quality)
         model_path = str(stt_cfg.get("qwen3_asr_model_path", "./models/qwen3_asr/1.7B")).strip()
         return model_path or "qwen3-asr-1.7b", None
@@ -1685,20 +1705,16 @@ class Qwen3ASRAdapter(SttProviderAdapter):
         settings = qwen3._resolve_settings()
         if not settings.get("enabled"):
             raise STTExecutionUnsupportedError("Qwen3-ASR is disabled")
-        requested = (
-            model
-            or str(settings.get("model_path") or "qwen3-asr")
-        ).strip()
+        backend = str(settings.get("backend") or "").strip().lower()
+        if backend == "vllm":
+            requested = resolve_qwen_vllm_model(model, settings.get("request_model"))
+        else:
+            requested = (model or str(settings.get("model_path") or "qwen3-asr")).strip()
         model_label = _safe_requested_model_label(requested)
-        if (
-            str(settings.get("backend") or "").strip().lower()
-            == "vllm"
-            and model_label == "local-model"
-        ):
+        if backend == "vllm" and model_label == "local-model":
             raise STTExecutionUnsupportedError(
                 "Qwen3-ASR vLLM requires a safe request model identifier"
             )
-        backend = str(settings.get("backend") or "").strip().lower()
         runtime: dict[str, SttPlanScalar]
         if backend == "vllm":
             base_url = str(
@@ -1729,6 +1745,7 @@ class Qwen3ASRAdapter(SttProviderAdapter):
                 "endpoint": endpoint,
                 "endpoint_id": endpoint_id,
                 "request_model": requested,
+                "requested_model_is_default": is_qwen_vllm_default_selector(model),
                 "sample_rate": int(
                     settings.get("sample_rate") or 16000
                 ),
@@ -1803,7 +1820,11 @@ class Qwen3ASRAdapter(SttProviderAdapter):
             dependencies = ("transformers",)
         descriptor = SttExecutionDescriptor(
             requested_provider=self.name.value,
-            requested_model_label=model_label,
+            requested_model_label=(
+                _safe_requested_model_label(resolve_qwen_vllm_model(model, None))
+                if backend == "vllm" and model is not None
+                else model_label
+            ),
             resolved_provider=self.name.value,
             resolved_model_label=model_label,
             routes=(route,),
@@ -1822,6 +1843,8 @@ class Qwen3ASRAdapter(SttProviderAdapter):
                         "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_provider_adapter",
                         *(
                             (
+                                "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.audio_file_metadata",
+                                "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.model_utils",
                                 "tldw_Server_API.app.core.Security.egress",
                                 "tldw_Server_API.app.core.http_client",
                                 "tldw_Server_API.app.core.stt_observability_context",
@@ -1898,28 +1921,18 @@ class Qwen3ASRAdapter(SttProviderAdapter):
             transcribe_with_qwen3_asr,
         )
 
-        # Resolve model path from config if not provided
-        if model:
-            model_path = model
-        else:
-            try:
-                stt_cfg = get_stt_config() or {}
-            except _STT_PROVIDER_NONCRITICAL_EXCEPTIONS:
-                stt_cfg = {}
-            model_path, _ = _resolve_default_model_for_provider(self.name.value, stt_cfg)
-            if not model_path:
-                model_path = "./models/qwen3_asr/1.7B"
-
         _raise_if_cancelled(cancel_check)
-        audio_path_for_provider = str(_canonicalize_wav_for_soundfile_adapter(audio_path, base_dir))
+        audio_path_for_provider = _resolve_adapter_audio_path(audio_path, base_dir)
         call_kwargs = {
-            "model_path": model_path,
+            "model_path": model,
             "language": language,
             "word_timestamps": word_timestamps,
             "base_dir": base_dir,
             "cancel_check": cancel_check,
         }
-        artifact = transcribe_with_qwen3_asr(audio_path_for_provider, **call_kwargs)
+        if audio_path_for_provider.suffix.lower() != ".wav":
+            call_kwargs["canonicalize_local_input"] = True
+        artifact = transcribe_with_qwen3_asr(str(audio_path_for_provider), **call_kwargs)
         if not isinstance(artifact, dict):
             raise BadRequestError("Qwen3-ASR transcription did not return a valid artifact")
         return artifact
@@ -2153,6 +2166,7 @@ class VibeVoiceAdapter(SttProviderAdapter):
                         "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_provider_adapter",
                         *(
                             (
+                                "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.audio_file_metadata",
                                 "tldw_Server_API.app.core.Security.egress",
                                 "tldw_Server_API.app.core.http_client",
                                 "tldw_Server_API.app.core.stt_observability_context",
@@ -3075,20 +3089,30 @@ class SttProviderRegistry:
             if lowered == "qwen":
                 provider = SttProviderName.QWEN2AUDIO.value
                 return provider, "qwen2audio", None
-            # Handle qwen3-asr model names
-            if lowered.startswith("qwen3-asr") or lowered.startswith("qwen3_asr"):
-                provider = SttProviderName.QWEN3_ASR.value
-                # Map model name to HuggingFace path
-                if "0.6b" in lowered:
-                    return provider, "Qwen/Qwen3-ASR-0.6B", None
-                elif "1.7b" in lowered:
-                    return provider, "Qwen/Qwen3-ASR-1.7B", None
-                else:
-                    # Default to 1.7B
-                    return provider, "Qwen/Qwen3-ASR-1.7B", None
             if lowered.startswith("external:"):
                 provider = SttProviderName.EXTERNAL.value
                 return provider, normalized_name, None
+            if "qwen3" in lowered and "asr" in lowered:
+                provider = SttProviderName.QWEN3_ASR.value
+                try:
+                    stt_cfg = get_stt_config() or {}
+                except _STT_PROVIDER_NONCRITICAL_EXCEPTIONS:
+                    stt_cfg = {}
+                if qwen_vllm_batch_configured(stt_cfg):
+                    return (
+                        provider,
+                        resolve_qwen_vllm_model(normalized_name, stt_cfg.get("qwen3_asr_vllm_model_id")),
+                        None,
+                    )
+                if lowered.startswith(("qwen3-asr", "qwen3_asr")):
+                    # Map model name to HuggingFace path
+                    if "0.6b" in lowered:
+                        return provider, "Qwen/Qwen3-ASR-0.6B", None
+                    elif "1.7b" in lowered:
+                        return provider, "Qwen/Qwen3-ASR-1.7B", None
+                    else:
+                        # Default to 1.7B
+                        return provider, "Qwen/Qwen3-ASR-1.7B", None
 
             raw_provider, model, variant = parse_transcription_model(normalized_name)
         except _STT_PROVIDER_NONCRITICAL_EXCEPTIONS:
@@ -3143,6 +3167,8 @@ def resolve_default_transcription_model(fallback_whisper_model: str) -> str:
     model, _ = _resolve_default_model_for_provider(provider, stt_cfg)
     if provider == SttProviderName.FASTER_WHISPER.value:
         return fallback_whisper_model
+    if provider == SttProviderName.QWEN3_ASR.value and qwen_vllm_batch_configured(stt_cfg):
+        return qwen_vllm_default_selector(model)
     return model or fallback_whisper_model
 
 

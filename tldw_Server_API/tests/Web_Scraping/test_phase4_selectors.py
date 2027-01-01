@@ -398,7 +398,11 @@ def test_fragile_class_warnings_preserve_prefix_and_case_parity(
 def test_endpoint_uses_canonical_validation_and_preserves_diagnostics() -> None:
     from tldw_Server_API.app.api.v1.endpoints import watchlists as endpoint
 
-    assert endpoint.validate_selector_rules is selectors.validate_selector_rules
+    from tldw_Server_API.app.core.Watchlists import source_preview, source_validation
+
+    assert endpoint._core_build_source_preview_diagnostics is source_preview.build_source_preview_diagnostics  # nosec B101 -- pytest delegation.
+    assert source_preview.validate_selector_rules is selectors.validate_selector_rules
+    assert source_validation.validate_selector_rules is selectors.validate_selector_rules  # nosec B101 -- pytest canonical identity.
 
     diagnostics = endpoint._build_source_preview_diagnostics(
         fetch_mode="scrape_rules",
@@ -678,6 +682,12 @@ def test_selector_cache_operations_are_thread_safe() -> None:
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="requires os.fork support")
 def test_selector_cache_state_is_reset_in_forked_child_while_lock_is_held() -> None:
+    from tldw_Server_API.tests.Web_Scraping.fork_assertions import run_single_thread_fork_check
+
+    run_single_thread_fork_check(__name__, "_assert_selector_cache_state_is_reset_in_forked_child_while_lock_is_held")
+
+
+def _assert_selector_cache_state_is_reset_in_forked_child_while_lock_is_held() -> None:
     if not hasattr(os, "register_at_fork"):
         pytest.skip("requires os.register_at_fork support")
 

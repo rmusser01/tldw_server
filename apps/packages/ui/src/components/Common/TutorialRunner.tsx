@@ -4,6 +4,7 @@
  */
 
 import React from "react"
+import { smoothScrollBehavior } from "@/utils/reduced-motion"
 import Joyride, {
   CallBackProps,
   STATUS,
@@ -23,44 +24,12 @@ import {
 } from "@/tutorials"
 import { VIEWPORT_CONSTRAINED_PATHS } from "@/routes/route-paths"
 import { isHiddenBySelfOrAncestor } from "@/utils/focus-return"
+import { resolveGuideTarget, resolveTargetElement } from "./tutorial-target"
+import { TutorialGuide, type GuideOrigin } from "./TutorialGuide"
 
 const TARGET_RETRY_DELAY_MS = 350
 const MAX_TARGET_RETRY_ATTEMPTS = 4
-
-const resolveTargetElement = (target: Step["target"]): HTMLElement | null => {
-  if (!target || typeof document === "undefined") return null
-
-  if (typeof target !== "string") {
-    return target instanceof HTMLElement && isElementVisible(target)
-      ? target
-      : null
-  }
-
-  const selectors = target
-    .split(",")
-    .map((selector) => selector.trim())
-    .filter((selector) => selector.length > 0)
-
-  for (const selector of selectors) {
-    for (const element of document.querySelectorAll(selector)) {
-      if (element instanceof HTMLElement && isElementVisible(element)) {
-        return element
-      }
-    }
-  }
-
-  return null
-}
-
-const isElementVisible = (element: HTMLElement): boolean => {
-  const style = window.getComputedStyle(element)
-  if (isHiddenBySelfOrAncestor(element) || Number(style.opacity || "1") === 0) {
-    return false
-  }
-
-  const rect = element.getBoundingClientRect()
-  return rect.width > 0 && rect.height > 0
-}
+const GuideSpeech = React.lazy(() => import("./GuideSpeech"))
 
 /**
  * The steps a run will show: optional steps whose target is missing when the
@@ -134,6 +103,7 @@ export const TutorialRunner: React.FC = () => {
   const {
     activeTutorialId,
     activeRun,
+    guideEnabled,
     activeStepIndex,
     endTutorial,
     setStepIndex,
@@ -240,6 +210,31 @@ export const TutorialRunner: React.FC = () => {
   // stops Joyride from reporting a missing target again (NO-N1).
   const [, setTargetRefresh] = React.useState(0)
   const shownRunIdRef = React.useRef<number | null>(null)
+  const [shownStep, setShownStep] = React.useState<string | null>(null)
+  const [spokenRun, setSpokenRun] = React.useState<number | null>(null)
+  const narrating = spokenRun === activeRun?.id
+
+  // Consent belongs to the run, including gaps while a target or speech loads.
+  React.useLayoutEffect(() => {
+    if (!narrating) return
+    const onVisibility = () => {
+      if (document.hidden) setSpokenRun(null)
+    }
+    const stopWatching = watchChatAccountChanges((changed) => {
+      if (changed) setSpokenRun(null)
+    })
+    document.addEventListener("visibilitychange", onVisibility)
+    onVisibility()
+    return () => {
+      stopWatching()
+      document.removeEventListener("visibilitychange", onVisibility)
+    }
+  }, [narrating])
+
+  const guideOrigin: GuideOrigin = React.useRef(null)
+  React.useLayoutEffect(() => {
+    guideOrigin.current = null
+  }, [activeRun])
   const scrollOriginRef = React.useRef<{
     runId: number
     x: number
@@ -298,10 +293,58 @@ export const TutorialRunner: React.FC = () => {
     ? getTutorialById(activeTutorialId)
     : undefined
 
+  // A question authorizes one exact element, never a replacement or a full tour.
+  const point = activeRun?.point
+  const pointedStep = point && tutorial?.steps[point.stepIndex]
+  const expired =
+    !!point && (!pointedStep || resolveGuideTarget(pointedStep) !== point.element)
+  const retirePoint = React.useCallback(() => {
+    if (!activeRun?.point || useTutorialStore.getState().activeRun !== activeRun) return
+    clearRetryState()
+    const intent = activeRun.focusReturn
+    if (!intent || (intent.route === routeRef.current && intent.isCurrent())) {
+      restoreScrollOrigin()
+      returnTourFocus()
+    }
+    endTutorial(activeRun)
+  }, [activeRun, clearRetryState, endTutorial, restoreScrollOrigin, returnTourFocus])
+
+  React.useLayoutEffect(() => {
+    if (!activeRun || !point) return
+    if (expired || !pointedStep) {
+      retirePoint()
+      return
+    }
+    const stop = watchChatAccountChanges((invalidated) => {
+      if (invalidated) endTutorial(activeRun)
+    })
+    // Track the offered control and its containers, not unrelated page updates.
+    const observer = new MutationObserver(() => {
+      if (resolveGuideTarget(pointedStep) !== point.element) retirePoint()
+    })
+    for (
+      let node: HTMLElement | null = point.element;
+      node;
+      node = node.parentElement
+    ) {
+      // A reused node can change selector identity without becoming hidden.
+      observer.observe(node, { childList: true, attributes: true })
+    }
+    return () => {
+      observer.disconnect()
+      stop()
+    }
+  }, [activeRun, endTutorial, expired, point, pointedStep, retirePoint])
+
   // Chosen once per run so step indices stay stable while it is active.
   const runSteps = React.useMemo(
-    () => (activeRun ? selectRunSteps(tutorial?.steps ?? []) : []),
-    [tutorial, activeRun]
+    () =>
+      pointedStep
+        ? [pointedStep]
+        : activeRun
+          ? selectRunSteps(tutorial?.steps ?? [])
+          : [],
+    [tutorial, activeRun, pointedStep]
   )
 
   // On a viewport-framed route the window never scrolls, so Joyride's
@@ -314,15 +357,67 @@ export const TutorialRunner: React.FC = () => {
   /**
    * Convert tutorial steps to Joyride format with i18n
    */
-  const joyrideSteps: Step[] = runSteps.map((step) => ({
-    target: resolveTargetElement(step.target) ?? step.target,
-    title: t(step.titleKey, step.titleFallback),
-    content: t(step.contentKey, step.contentFallback),
-    placement: step.placement || "auto",
-    disableBeacon: step.disableBeacon ?? false,
-    spotlightClicks: step.spotlightClicks ?? false,
-    isFixed: step.isFixed ?? false
-  }))
+  const joyrideSteps: Step[] = runSteps.map((step, index) => {
+    const target = point?.element ?? resolveTargetElement(step.target)
+    const title = t(step.titleKey, step.titleFallback)
+    const key = `${activeRun?.id}:${index}`
+    const guide = guideEnabled && step.guide
+    const content = guide
+      ? t(guide.key, guide.fallback)
+      : t(step.contentKey, step.contentFallback)
+    const presenting = guideEnabled && index === activeStepIndex && shownStep === key
+    const expression =
+      point?.expression ??
+      (index === 0
+        ? "greeting"
+        : index === runSteps.length - 1
+          ? "success"
+          : "explaining")
+    return {
+      target: target ?? step.target,
+      title:
+        presenting && target ? (
+          <span>
+            <TutorialGuide
+              key={key}
+              target={target}
+              origin={guideOrigin}
+              expression={expression}
+            />
+            {title}
+          </span>
+        ) : (
+          title
+        ),
+      content: point ? (
+        <span className="break-words">{point.message}</span>
+      ) : presenting ? (
+        <div>
+          <span>{content}</span>
+          <button
+            type="button"
+            className="mx-auto mt-2 block min-h-9 text-sm font-medium text-primary"
+            onClick={() => setSpokenRun(narrating ? null : activeRun!.id)}
+          >
+            {narrating
+              ? t("tutorials:guide.stop", "Stop narration")
+              : t("tutorials:guide.narrate", "Narrate tour")}
+          </button>
+          {narrating && (
+            <React.Suspense fallback={null}>
+              <GuideSpeech key={key} text={content} />
+            </React.Suspense>
+          )}
+        </div>
+      ) : (
+        content
+      ),
+      placement: step.placement || "auto",
+      disableBeacon: point ? true : (step.disableBeacon ?? false),
+      spotlightClicks: point ? false : (step.spotlightClicks ?? false),
+      isFixed: step.isFixed ?? false
+    }
+  })
 
   /**
    * Joyride locale strings
@@ -361,6 +456,7 @@ export const TutorialRunner: React.FC = () => {
 
       if (type === EVENTS.TOOLTIP) {
         shownRunIdRef.current = activeRun!.id
+        if (guideEnabled) setShownStep(`${activeRun!.id}:${index}`)
       }
 
       // Tutorial finished or skipped
@@ -368,7 +464,7 @@ export const TutorialRunner: React.FC = () => {
         clearRetryState()
         restoreScrollOrigin()
         returnTourFocus()
-        if (status === STATUS.FINISHED && activeTutorialId) {
+        if (status === STATUS.FINISHED && activeTutorialId && !activeRun!.point) {
           markComplete(activeTutorialId, activeRun!)
         }
         if (isRunCurrent()) endTutorial(activeRun!)
@@ -396,6 +492,10 @@ export const TutorialRunner: React.FC = () => {
       // the step itself and never remounts Joyride to ask again (NO-N1).
       if (type === EVENTS.TARGET_NOT_FOUND) {
         const run = activeRun!
+        if (run.point) {
+          retirePoint()
+          return
+        }
         const retryKey = `${run.id}:${index}`
         if (retryTimersRef.current.has(retryKey)) return
         const currentStep = runSteps[index]
@@ -430,7 +530,7 @@ export const TutorialRunner: React.FC = () => {
               refreshedTarget.scrollIntoView({
                 block: "center",
                 inline: "nearest",
-                behavior: "smooth"
+                behavior: smoothScrollBehavior()
               })
               setTargetRefresh((value) => value + 1)
               return
@@ -449,8 +549,10 @@ export const TutorialRunner: React.FC = () => {
     },
     [
       activeTutorialId,
+      guideEnabled,
       activeRun,
       returnTourFocus,
+      retirePoint,
       restoreScrollOrigin,
       clearRetryState,
       endTutorial,
@@ -461,7 +563,7 @@ export const TutorialRunner: React.FC = () => {
   )
 
   // Don't render if no active tutorial
-  if (!admittedRun || !tutorial || joyrideSteps.length === 0) {
+  if (expired || !admittedRun || !tutorial || joyrideSteps.length === 0) {
     return null
   }
 
@@ -472,7 +574,7 @@ export const TutorialRunner: React.FC = () => {
       run={true}
       stepIndex={activeStepIndex}
       continuous
-      showProgress
+      showProgress={!point}
       showSkipButton
       scrollToFirstStep
       disableScrolling={false}

@@ -17,6 +17,7 @@ import asyncio
 import os
 import threading
 import time
+import uuid
 import warnings
 from dataclasses import dataclass
 from typing import Any, Optional
@@ -495,6 +496,7 @@ try:  # pragma: no cover - RG is optional
         PolicyReloadConfig,
         default_policy_loader,
     )
+    from tldw_Server_API.app.core.Resource_Governance.request_context import request_governor
 except ImportError:  # pragma: no cover - safe fallback when RG not installed
     MemoryResourceGovernor = None  # type: ignore
     RedisResourceGovernor = None  # type: ignore
@@ -524,13 +526,18 @@ def _rg_chat_primary_enabled() -> bool:
 
 
 async def _get_chat_rg_governor():
-    """Lazily initialize a ResourceGovernor instance for Chat."""
+    """Use the request governor, with lazy initialization for standalone callers."""
     global _rg_chat_governor, _rg_chat_loader
     if not _rg_chat_enabled():
         return None
     if RGRequest is None or PolicyLoader is None:
         _log_rg_chat_fallback("rg_components_unavailable")
         return None
+    context = request_governor.get()
+    if context is not None:
+        return context.governor
+
+    # Only standalone callers need a private governor.
     if _rg_chat_governor is not None:
         return _rg_chat_governor
     async with _rg_chat_lock:
@@ -587,7 +594,7 @@ async def _maybe_enforce_with_rg_chat(
     if gov is None:
         return None
     policy_id = os.getenv("RG_CHAT_POLICY_ID", "chat.default")
-    op_id = f"chat-{user_id}-{conversation_id or 'none'}-{time.time_ns()}"
+    op_id = f"chat-{user_id}-{conversation_id or 'none'}-{uuid.uuid4().hex}"
     try:
         try:
             tokens_units = int(estimated_tokens or 0)

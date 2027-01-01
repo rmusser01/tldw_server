@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import tldw_Server_API.app.core.Chat.bounded_daemon as _bounded_daemon
 from tldw_Server_API.app.core.AuthNZ.byok_runtime import (
     ByokResolutionStatus,
     ResolvedByokCredentials,
@@ -565,7 +566,7 @@ async def test_async_audited_deadline_includes_discovery_dispatch_elapsed(
         clock[0] += 1
         return boundary.result
 
-    monkeypatch.setattr(chat_service, "await_bounded_sync_call", queued_dispatch)
+    monkeypatch.setattr(_bounded_daemon, "await_bounded_sync_call", queued_dispatch)
     monkeypatch.setattr(gateway, "await_bounded_sync_call", queued_dispatch)
     monkeypatch.setattr(chat_service, "discover_provider_models", discover)
     monkeypatch.setattr(gateway, "discover_provider_models", discover)
@@ -820,3 +821,23 @@ def test_stream_error_event_for_an_unlisted_model_keeps_the_nonstream_answer():
     assert provider_stream_error_payload(error)["error"] == {
         "code": "model_not_available", "type": "model_not_available", "message": expected,
     }
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("async_call", [False, True], ids=["sync", "async"])
+def test_a_disabled_provider_gets_no_model_list_request(boundary, async_call, stream):
+    """TASK-15582 (minor 2 of #3537's final review): the admin-override guard runs before model discovery, so a
+    disabled provider gets no model-list request, and the caller sees provider_disabled."""
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+        LLMProviderOverride,
+        set_llm_provider_overrides_cache_for_tests,
+    )
+
+    set_llm_provider_overrides_cache_for_tests({"openai": LLMProviderOverride(provider="openai", is_enabled=False)})
+    fields = args(model="current-model", stream=stream)
+    with pytest.raises(ChatConfigurationError) as refused:
+        if async_call:
+            asyncio.run(chat_service.perform_chat_api_call_async(**fields))
+        else:
+            chat_service.perform_chat_api_call(**fields)
+    assert (refused.value.error_code, boundary.discovery, boundary.adapter.calls) == ("provider_disabled", [], [])

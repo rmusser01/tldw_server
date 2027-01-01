@@ -37,17 +37,17 @@ if (!(globalThis as any).ResizeObserver) {
 
 describe("DocumentationPage template fallback", () => {
   it("renders resolved fallback copy instead of raw template variables", async () => {
-    const { container } = render(<DocumentationPage />)
+    const { container } = render(<DocumentationPage docsBySource={{ extension: [], server: [] }} />)
 
     expect(
       screen.getByText(
-        "Sources: Docs/User_Documentation and Docs/Published"
+        "Sources: apps/extension/docs/User_Documentation and Docs/Published"
       )
     ).toBeInTheDocument()
 
     await waitFor(() => {
       expect(container.textContent || "").toContain(
-        "Add markdown files under Docs/User_Documentation to populate this section."
+        "Add markdown files under apps/extension/docs/User_Documentation to populate this section."
       )
     })
 
@@ -62,6 +62,14 @@ describe("DocumentationPage template fallback", () => {
     expect(text).not.toContain("{{path}}")
     expect(text).not.toContain("{{extensionPath}}")
     expect(text).not.toContain("{{serverPath}}")
+  })
+
+  it("opens the real bundled extension guides when the host supplies no manifest", async () => {
+    render(<DocumentationPage />)
+    const tab = screen.getByRole("tab", { name: /tldw browser extension \(2\)/i })
+    expect(tab).toHaveAttribute("aria-selected", "true")
+    await waitFor(() => expect(screen.getByRole("button", { name: /Documentation Viewer \(Options\)/i })).toBeVisible())
+    expect(screen.getByRole("button", { name: /Markdown Examples/i })).toBeVisible()
   })
 
   it("prefers discovered server docs over the extension fallback tab", async () => {

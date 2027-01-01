@@ -23,11 +23,21 @@ import {
   Download
 } from "lucide-react"
 import { useTranslation } from "react-i18next"
+import { useNavigate } from "react-router-dom"
+import { Alert } from "@/components/ui/primitives/Alert"
 import { useCollectionsStore } from "@/store/collections"
 import { useTldwApiClient } from "@/hooks/useTldwApiClient"
 import type { OutputTemplate, TemplateType, TemplateFormat } from "@/types/collections"
 import { TemplateEditor } from "./TemplateEditor"
 import { TemplatePreview } from "./TemplatePreview"
+
+const useSafeNavigate = () => {
+  try {
+    return useNavigate()
+  } catch {
+    return null
+  }
+}
 
 const TEMPLATE_TYPE_OPTIONS: { value: TemplateType | "all"; label: string }[] = [
   { value: "all", label: "All Types" },
@@ -39,8 +49,8 @@ const TEMPLATE_TYPE_OPTIONS: { value: TemplateType | "all"; label: string }[] = 
 ]
 
 const FORMAT_COLORS: Record<TemplateFormat, string> = {
-  md: "blue",
-  html: "green",
+  md: "default",
+  html: "blue",
   mp3: "purple"
 }
 
@@ -60,6 +70,7 @@ const formatTemplateUpdatedAt = (updatedAt?: string): string | null => {
 export const TemplatesList: React.FC = () => {
   const { t } = useTranslation(["collections", "common"])
   const api = useTldwApiClient()
+  const navigate = useSafeNavigate()
 
   // Store state
   const templates = useCollectionsStore((s) => s.templates)
@@ -153,6 +164,32 @@ export const TemplatesList: React.FC = () => {
 
   return (
     <div className="space-y-4">
+      <Alert
+        variant="info"
+        data-testid="collections-templates-shared-notice"
+        title={t(
+          "collections:templates.sharedLibraryTitle",
+          "Shared template library"
+        )}
+        action={
+          navigate
+            ? {
+                label: t(
+                  "collections:templates.openWatchlistsTemplates",
+                  "Open in Watchlists Templates"
+                ),
+                onClick: () => navigate("/watchlists?tab=templates"),
+                variant: "outline"
+              }
+            : undefined
+        }
+      >
+        {t(
+          "collections:templates.sharedLibraryDescription",
+          "Output templates are shared across Collections and Watchlists. Changes made here apply wherever the template is used."
+        )}
+      </Alert>
+
       {/* Toolbar */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center gap-2">

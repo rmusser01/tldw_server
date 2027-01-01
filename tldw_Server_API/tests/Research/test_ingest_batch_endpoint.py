@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 from httpx import ASGITransport, AsyncClient
 
@@ -25,7 +27,7 @@ def _override_media_repo(paper_search_app, monkeypatch, media_uuid: str):
     media_db = _MediaDb()
     fake_repo = _FakeRepo(media_uuid)
     paper_search_app.dependency_overrides[get_media_db_for_user] = lambda: media_db
-    monkeypatch.setattr(paper_search, "get_media_repository", lambda db: fake_repo, raising=False)
+    monkeypatch.setattr("tldw_Server_API.app.core.DB_Management.media_db.api.get_media_repository", lambda db: fake_repo, raising=False)
     return fake_repo, get_media_db_for_user, paper_search
 
 
@@ -161,7 +163,7 @@ async def test_ingest_batch_routes_arxiv_items_through_media_repository(
     async def _fake_download_pdf_bytes(url, **kwargs):
         return b"%PDF-1.5\n..."
 
-    def _fake_fetch_arxiv_xml(arxiv_id):
+    def _fake_fetch_arxiv_xml(arxiv_id, **_kwargs):
         return "<feed></feed>"
 
     def _fake_parse_arxiv_feed(xml_content: bytes):
@@ -186,7 +188,7 @@ async def test_ingest_batch_routes_arxiv_items_through_media_repository(
 
     from tldw_Server_API.app.core.Third_Party import Arxiv as _Arxiv
 
-    monkeypatch.setattr(_Arxiv, "fetch_arxiv_xml", _fake_fetch_arxiv_xml)
+    monkeypatch.setattr(_Arxiv, "_fetch_arxiv_xml", _fake_fetch_arxiv_xml)
     monkeypatch.setattr(_Arxiv, "parse_arxiv_feed", _fake_parse_arxiv_feed)
     monkeypatch.setattr(_Arxiv, "fetch_arxiv_pdf_url", lambda arxiv_id: None)
 
@@ -280,7 +282,7 @@ async def test_ingest_batch_routes_doi_items_through_media_repository(
         assert saved["author"] == "DOI Author"
         assert saved["content"] == "doi batch text"
         assert saved["analysis_content"] == "doi batch summary"
-        assert saved["safe_metadata"] == {
+        assert json.loads(saved["safe_metadata"]) == {
             "provider": "batch",
             "doi": "10.1000/xyz",
             "pdf_url": "https://example.com/doi.pdf",

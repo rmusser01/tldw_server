@@ -53,6 +53,11 @@ PROTECTED_PACKAGES = [
             "2026-09-27-release-0.1.45-plan.md",
             "task-13388 - Prepare-the-0.1.45-release-with-the-dev-changes-since-0.1.44.md",
         ),
+        (
+            "0.1.48",
+            "2026-12-18-release-0.1.48-plan.md",
+            "task-16557 - Prepare-the-0.1.48-dev-to-main-promotion-candidate.md",
+        ),
     ],
 )
 def test_release_candidate_authorities_agree_on_protected_source(version: str, plan: str, task: str) -> None:
@@ -223,8 +228,11 @@ def test_extension_contribution_copy_obeys_temporary_gate() -> None:
 
 def test_landing_links_to_current_repository() -> None:
     landing = _read("apps/tldw-frontend/components/landing/LandingLayout.tsx")
-    assert 'href="https://github.com/rmusser01/tldw_server"' in landing
-    assert 'href="https://github.com/rmusser01/tldw"' not in landing
+    links = _read("apps/tldw-frontend/components/landing/links.ts")  # the URLs live here since TASK-15788
+    assert 'export const repositoryUrl = "https://github.com/rmusser01/tldw_server"' in links
+    assert "href={repositoryUrl}" in landing
+    for text in (landing, links):
+        assert "https://github.com/rmusser01/tldw\"" not in text
 
 
 def test_contributing_links_to_current_issue_tracker() -> None:

@@ -411,6 +411,7 @@ class _SQLiteTransactionConn:
 def _transaction_pool(backend: Any) -> DatabasePool:
     db_pool = DatabasePool.__new__(DatabasePool)
     db_pool._initialized = True
+    db_pool._read_only = False
     db_pool.pool = backend
     db_pool.db_path = _PATH
     db_pool._sqlite_uri = False
@@ -449,7 +450,7 @@ async def test_sqlite_transaction_execute_failure_log_omits_raw_exception(
     async def connect(*_args: Any, **_kwargs: Any) -> _SQLiteTransactionConn:
         return conn
 
-    async def configure_connection(_conn: Any) -> None:
+    async def configure_connection(_conn: Any, **_kwargs: Any) -> None:
         return None
 
     monkeypatch.setattr(authnz_database.aiosqlite, "connect", connect)

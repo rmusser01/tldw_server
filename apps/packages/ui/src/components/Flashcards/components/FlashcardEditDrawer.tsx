@@ -13,6 +13,7 @@ import {
   Typography
 } from "antd"
 import type { TextAreaRef } from "antd/es/input/TextArea"
+import { Link as RouterLink, useInRouterContext } from "react-router-dom"
 import { useTranslation } from "react-i18next"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
 import { useDebouncedFormField } from "../hooks"
@@ -36,7 +37,7 @@ import { formatDeckDisplayName } from "../utils/deck-display"
 import { FlashcardImageInsertButton } from "./FlashcardImageInsertButton"
 import { FlashcardTagPicker } from "./FlashcardTagPicker"
 import { MarkdownWithBoundary } from "./MarkdownWithBoundary"
-import type { Flashcard, FlashcardUpdate, Deck } from "@/services/flashcards"
+import type { Flashcard, FlashcardStateAction, FlashcardUpdate, Deck } from "@/services/flashcards"
 
 const { Text } = Typography
 const CLOZE_PATTERN = /\{\{c\d+::[\s\S]+?\}\}/
@@ -51,6 +52,8 @@ interface FlashcardEditDrawerProps {
   onSave: (values: FlashcardUpdate) => Promise<void>
   onDelete: () => void
   onResetScheduling?: () => Promise<void>
+  onUpdateState?: (action: FlashcardStateAction) => Promise<void>
+  confirmDelete?: boolean
   isLoading?: boolean
   decks: Deck[]
   decksLoading?: boolean
@@ -63,10 +66,13 @@ export const FlashcardEditDrawer: React.FC<FlashcardEditDrawerProps> = ({
   onSave,
   onDelete,
   onResetScheduling,
+  onUpdateState,
+  confirmDelete = false,
   isLoading = false,
   decks,
   decksLoading = false
 }) => {
+  const inRouterContext = useInRouterContext()
   const { t } = useTranslation(["option", "common"])
   const message = useAntdMessage()
   const [form] = Form.useForm<FlashcardUpdate & { tags_text?: string[] }>()
@@ -301,7 +307,7 @@ export const FlashcardEditDrawer: React.FC<FlashcardEditDrawerProps> = ({
     <>
     <Drawer
       placement="right"
-      styles={{ wrapper: { width: FLASHCARDS_DRAWER_WIDTH_PX } }}
+      styles={{ wrapper: { width: FLASHCARDS_DRAWER_WIDTH_PX, maxWidth: "100vw" } }}
       open={open}
       onClose={handleAttemptClose}
       title={t("option:flashcards.editCard", { defaultValue: "Edit Flashcard" })}
@@ -311,7 +317,26 @@ export const FlashcardEditDrawer: React.FC<FlashcardEditDrawerProps> = ({
             <Button onClick={handleAttemptClose}>
               {t("common:cancel", { defaultValue: "Cancel" })}
             </Button>
-            <Button danger onClick={onDelete}>
+            <Button
+              danger
+              onClick={() => {
+                if (!confirmDelete) {
+                  onDelete()
+                  return
+                }
+                Modal.confirm({
+                  title: t("option:flashcards.deleteCardConfirmTitle", {
+                    defaultValue: "Delete flashcard?"
+                  }),
+                  content: t("option:flashcards.deleteCardConfirmBody", {
+                    defaultValue: "Move this flashcard to Trash?"
+                  }),
+                  okText: t("common:delete", { defaultValue: "Delete" }),
+                  okButtonProps: { danger: true },
+                  onOk: onDelete
+                })
+              }}
+            >
               {t("common:delete", { defaultValue: "Delete" })}
             </Button>
             <Button type="primary" loading={isLoading} onClick={handleSave}>
@@ -405,9 +430,15 @@ export const FlashcardEditDrawer: React.FC<FlashcardEditDrawerProps> = ({
                 {t("option:flashcards.source", { defaultValue: "Source" })}
               </Text>
               {sourceMeta.href ? (
-                <a href={sourceMeta.href} className="text-sm text-primary hover:underline">
-                  {sourceMeta.label}
-                </a>
+                inRouterContext && sourceMeta.href.startsWith("/") ? (
+                  <RouterLink to={sourceMeta.href} className="text-sm text-primary hover:underline">
+                    {sourceMeta.label}
+                  </RouterLink>
+                ) : (
+                  <a href={sourceMeta.href} className="text-sm text-primary hover:underline">
+                    {sourceMeta.label}
+                  </a>
+                )
               ) : (
                 <Text className="text-sm">{sourceMeta.label}</Text>
               )}
@@ -415,52 +446,85 @@ export const FlashcardEditDrawer: React.FC<FlashcardEditDrawerProps> = ({
           )}
         </div>
 
-        {/* Section: Scheduling (read-only metadata) */}
+        {/* Section: Scheduling (read-only metadata + SRS triage) */}
         {card && (
           <div className="mb-6 rounded border border-border bg-surface p-3">
             <h3 className="text-sm font-medium text-text-muted mb-3">
-              {t("option:flashcards.scheduling", { defaultValue: "Scheduling" })}
+              {card.scheduler_type === "fsrs"
+                ? t("option:flashcards.schedulingFsrs", { defaultValue: "Scheduling (FSRS)" })
+                : t("option:flashcards.scheduling", { defaultValue: "Scheduling" })}
             </h3>
             <div className="grid grid-cols-2 gap-3 text-xs">
-              <div>
-                <Text type="secondary" className="block text-[11px]">
-                  <Tooltip
-                    title={t("option:flashcards.schedulingMemoryStrengthHelp", {
-                      defaultValue: "SM-2 ease factor (how fast review gaps grow)."
-                    })}
-                  >
-                    <span>
-                      {t("option:flashcards.memoryStrength", {
-                        defaultValue: "Memory strength"
-                      })}
-                    </span>
-                  </Tooltip>
-                </Text>
-                <Text>{card.ef.toFixed(2)}</Text>
-              </div>
-              <div>
-                <Text type="secondary" className="block text-[11px]">
-                  <Tooltip
-                    title={t("option:flashcards.schedulingNextGapHelp", {
-                      defaultValue: "Scheduled gap after the last review. Learning steps may use minutes or hours."
-                    })}
-                  >
-                    <span>
-                      {t("option:flashcards.nextReviewGap", {
-                        defaultValue: "Next review gap"
-                      })}
-                    </span>
-                  </Tooltip>
-                </Text>
-                <Text>
-                  {formatFlashcardReviewGap(card, t, { compact: true })}
-                </Text>
-              </div>
+              {card.scheduler_type === "fsrs" && (card.stability != null || card.fsrs_state) ? (
+                <>
+                  <div>
+                    <Text type="secondary" className="block text-[11px]">
+                      {t("option:flashcards.fsrsStability", { defaultValue: "Stability" })}
+                    </Text>
+                    <Text>{(card.stability ?? card.fsrs_state?.stability ?? 0).toFixed(2)} d</Text>
+                  </div>
+                  <div>
+                    <Text type="secondary" className="block text-[11px]">
+                      {t("option:flashcards.fsrsDifficulty", { defaultValue: "Difficulty" })}
+                    </Text>
+                    <Text>{(card.difficulty ?? card.fsrs_state?.difficulty ?? 0).toFixed(2)} / 10</Text>
+                  </div>
+                  <div>
+                    <Text type="secondary" className="block text-[11px]">
+                      {t("option:flashcards.fsrsRetrievability", { defaultValue: "Retrievability" })}
+                    </Text>
+                    <Text>{Math.round(((card.retrievability ?? card.fsrs_state?.retrievability ?? 0) * 100))}%</Text>
+                  </div>
+                  <div>
+                    <Text type="secondary" className="block text-[11px]">
+                      {t("option:flashcards.nextReviewGap", { defaultValue: "Next review gap" })}
+                    </Text>
+                    <Text>{formatFlashcardReviewGap(card, t, { compact: true })}</Text>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div>
+                    <Text type="secondary" className="block text-[11px]">
+                      <Tooltip
+                        title={t("option:flashcards.schedulingMemoryStrengthHelp", {
+                          defaultValue: "Ease factor (how fast review gaps grow)."
+                        })}
+                      >
+                        <span>
+                          {t("option:flashcards.memoryStrength", {
+                            defaultValue: "Memory strength"
+                          })}
+                        </span>
+                      </Tooltip>
+                    </Text>
+                    <Text>{card.ef.toFixed(2)}</Text>
+                  </div>
+                  <div>
+                    <Text type="secondary" className="block text-[11px]">
+                      <Tooltip
+                        title={t("option:flashcards.schedulingNextGapHelp", {
+                          defaultValue: "Scheduled gap after the last review. Learning steps may use minutes or hours."
+                        })}
+                      >
+                        <span>
+                          {t("option:flashcards.nextReviewGap", {
+                            defaultValue: "Next review gap"
+                          })}
+                        </span>
+                      </Tooltip>
+                    </Text>
+                    <Text>
+                      {formatFlashcardReviewGap(card, t, { compact: true })}
+                    </Text>
+                  </div>
+                </>
+              )}
               <div>
                 <Text type="secondary" className="block text-[11px]">
                   <Tooltip
                     title={t("option:flashcards.schedulingRecallRunsHelp", {
-                      defaultValue: "SM-2 repetitions (successful recalls)."
+                      defaultValue: "Successful recalls recorded for this card."
                     })}
                   >
                     <span>
@@ -476,7 +540,7 @@ export const FlashcardEditDrawer: React.FC<FlashcardEditDrawerProps> = ({
                 <Text type="secondary" className="block text-[11px]">
                   <Tooltip
                     title={t("option:flashcards.schedulingRelearnsHelp", {
-                      defaultValue: "SM-2 lapses (times forgotten)."
+                      defaultValue: "Lapses (times forgotten)."
                     })}
                   >
                     <span>
@@ -524,6 +588,47 @@ export const FlashcardEditDrawer: React.FC<FlashcardEditDrawerProps> = ({
                 </Text>
               </div>
             </div>
+
+            {onUpdateState && (
+              <div className="mt-3 border-t border-border pt-3">
+                <Text type="secondary" className="block text-[11px] mb-2">
+                  {t("option:flashcards.queueTriageHelp", {
+                    defaultValue:
+                      "Suspend or bury this card without erasing review history."
+                  })}
+                </Text>
+                <Space wrap size="small">
+                  {card.queue_state === "suspended" ? (
+                    <Button
+                      size="small"
+                      type="primary"
+                      disabled={isLoading}
+                      onClick={() => void onUpdateState("unsuspend")}
+                      data-testid="flashcards-edit-unsuspend"
+                    >
+                      {t("option:flashcards.unsuspendCard", { defaultValue: "Unsuspend card" })}
+                    </Button>
+                  ) : (
+                    <Button
+                      size="small"
+                      disabled={isLoading}
+                      onClick={() => void onUpdateState("suspend")}
+                      data-testid="flashcards-edit-suspend"
+                    >
+                      {t("option:flashcards.suspendCard", { defaultValue: "Suspend card" })}
+                    </Button>
+                  )}
+                  <Button
+                    size="small"
+                    disabled={isLoading}
+                    onClick={() => void onUpdateState("bury")}
+                    data-testid="flashcards-edit-bury"
+                  >
+                    {t("option:flashcards.buryUntilTomorrow", { defaultValue: "Bury until tomorrow" })}
+                  </Button>
+                </Space>
+              </div>
+            )}
 
             {onResetScheduling && (
               <div className="mt-3 border-t border-border pt-3">

@@ -144,7 +144,7 @@ async def test_runner_avg_score_and_pass_gate_ignore_alias_keys(tmp_path) -> Non
     still count each metric once."""
     from tldw_Server_API.app.core.Evaluations.eval_runner import EvaluationRunner
 
-    ev = _evaluator()
+    ev = RAGEvaluator(embedding_provider=None, embedding_model=None)
 
     async def _relevance(*_args, **_kwargs):
         return "relevance", {"score": 1.0}

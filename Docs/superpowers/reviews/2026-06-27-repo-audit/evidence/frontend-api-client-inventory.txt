@@ -1,0 +1,5 @@
+Original audit inventory from PR #2556.
+
+https://github.com/rmusser01/tldw_server/blob/1aa7f2dce87e8b08f2ff5a8eb51b9fc2ee154304/Docs/superpowers/reviews/2026-06-27-repo-audit/evidence/frontend-api-client-inventory.txt
+
+Git blob: feb0663f0e4ccb9d817e63263fff224604896c06

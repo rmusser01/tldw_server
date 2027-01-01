@@ -26,6 +26,19 @@ For v1, `workspace_id` maps to the current user id (string). Multi-tenant org/te
 extensions should add org/team identifiers in later iterations.
 
 ## Alert Evaluation Semantics
+
+The RAG post-generation verifier records checked and unsupported counts together
+in the verified owner's Media DB. Batches completed in the same UTC second
+share one row. Dashboards and alert evaluations sum the counts across completed
+seconds, then divide unsupported claims by checked claims. Both intervals end
+at the start of the current second and include their lower boundary. A window
+without verified claims has a null ratio. Older process-local samples have no
+owner and cannot populate historical workspace ratios.
+
+The global RAG counters continue to include unscoped verification. They remain
+available through the metrics registry. PostgreSQL deployments apply the Media
+schema as the schema owner before starting the restricted runtime.
+
 The monitoring pipeline computes two ratios for alert evaluation:
 - `window_ratio`: unsupported claims ratio over the evaluation window.
 - `baseline_window_ratio`: unsupported claims ratio over the baseline window.

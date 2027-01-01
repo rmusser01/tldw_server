@@ -36,6 +36,7 @@ interface BuildMetadataSearchPathArgs {
   excludeKeywords?: string[]
   dateRange?: MediaDateRange
   sortBy?: MediaSortBy
+  collectionId?: number | null
 }
 
 const IDENTIFIER_FIELDS = new Set<MetadataSearchField>([
@@ -145,6 +146,7 @@ export const buildMetadataSearchPath = ({
   excludeKeywords,
   dateRange,
   sortBy,
+  collectionId,
 }: BuildMetadataSearchPathArgs): string => {
   const normalized = normalizeMetadataSearchFilters(filters).map((filter) => ({
     field: filter.field,
@@ -190,6 +192,10 @@ export const buildMetadataSearchPath = ({
 
   if (sortBy && sortBy !== 'relevance') {
     params.set('sort_by', sortBy)
+  }
+
+  if (typeof collectionId === 'number' && Number.isFinite(collectionId) && collectionId > 0) {
+    params.set('collection_id', String(Math.trunc(collectionId)))
   }
 
   return `/api/v1/media/metadata-search?${params.toString()}`

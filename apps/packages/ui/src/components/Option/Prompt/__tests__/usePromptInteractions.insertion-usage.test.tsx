@@ -88,6 +88,19 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+// A message prompt only fills the draft; the chat's instructions stay (same rule as PromptSelect).
+it.each([
+  ["a plain message prompt", { id: "quick-prompt", userText: "Summarize this" }, null],
+  ["the insert dialog's message choice", { id: "library-prompt", systemText, userText }, "quick"],
+] as const)("keeps the chat's library prompt when %s is used in chat", async (_label, record, choice) => {
+  useStoreMessageOption.setState({ selectedSystemPrompt: "chat-instructions" });
+  const view = mount(async () => undefined);
+  await act(async () => { await view.result.current.interactions.handleUsePromptInChat(record); });
+  if (choice) await act(async () => { await view.result.current.interactions.handleInsertChoice(choice); });
+  await waitFor(() => expect(view.result.current.path).toBe("/chat"));
+  expect(useStoreMessageOption.getState().selectedSystemPrompt).toBe("chat-instructions");
+});
+
 describe("library insertion retains captured ownership through usage recording", () => {
   it.each(["system", "quick", "both"] as const)(
     "applies %s and navigates only after owned usage recording resolves",
@@ -118,7 +131,7 @@ describe("library insertion retains captured ownership through usage recording",
         await act(async () => { usage.resolve(); await completion; });
         expect(view.result.current.path).toBe("/chat");
         expect(useStoreMessageOption.getState().selectedSystemPrompt).toBe(
-          choice === "quick" ? undefined : "library-prompt",
+          choice === "quick" ? null : "library-prompt",
         );
         expect(useStoreMessageOption.getState().selectedQuickPrompt).toBe(
           choice === "system" ? null : userText,
@@ -153,9 +166,10 @@ describe("library insertion retains captured ownership through usage recording",
       expect(useStoreMessageOption.getState().selectedQuickPrompt).toBe(
         userText,
       );
+      // Untouched: a message prompt leaves the chat's instructions alone.
       expect(
         useStoreMessageOption.getState().selectedSystemPrompt,
-      ).toBeUndefined();
+      ).toBeNull();
     } finally {
       await act(async () => {
         usage.resolve();

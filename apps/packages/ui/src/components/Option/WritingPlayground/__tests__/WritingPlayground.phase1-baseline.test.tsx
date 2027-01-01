@@ -8,15 +8,22 @@ import {
   waitFor,
   within
 } from "@testing-library/react"
-import { useQuery } from "@tanstack/react-query"
+import { createMemoryRouter, RouterProvider } from "react-router-dom"
+import { QueryClient, useQuery } from "@tanstack/react-query"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { ServicePromptSnapshot } from "@/services/service-prompts"
 import { message } from "antd"
 import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 
+const screenQueryClient = new QueryClient({ defaultOptions: { queries: { structuralSharing: false } } })
+
 const mockState = vi.hoisted(() => ({
   storageValues: new Map<string, unknown>(),
-  queryData: new Map<string, unknown>(),
+  queryData: {
+    get: (key: string) => screenQueryClient.getQueryData(JSON.parse(key)),
+    set: (key: string, value: unknown) => screenQueryClient.setQueryData(JSON.parse(key), value),
+    clear: () => screenQueryClient.clear()
+  },
   queryKey: (queryKey: unknown) =>
     JSON.stringify(Array.isArray(queryKey) ? queryKey : [queryKey]),
   executeMutations: false,
@@ -43,24 +50,24 @@ type MockQueryResult = {
   error: unknown
 }
 
-vi.mock("@tanstack/react-query", () => {
+vi.mock("@tanstack/react-query", async (importOriginal) => {
+  const { QueryClient, useQuery: observeQuery } = await importOriginal<typeof import("@tanstack/react-query")>()
   const resolveQueryData = (queryKey: unknown): unknown => {
     return mockState.queryData.get(mockState.queryKey(queryKey))
   }
 
   return {
-    useQuery: ({
-      queryKey,
-      enabled = true
-    }: {
-      queryKey: unknown
-      enabled?: boolean
-    }) => ({
-      data: enabled === false ? undefined : resolveQueryData(queryKey),
-      isLoading: false,
-      isFetching: false,
-      error: null
-    }),
+    QueryClient,
+    useQuery: (options: Parameters<typeof observeQuery>[0]) => {
+      // Local drafts subscribe to cache changes even when the network queries are mocked.
+      if (options.enabled === false && !options.queryFn) return observeQuery(options, screenQueryClient)
+      return {
+        data: options.enabled === false ? undefined : resolveQueryData(options.queryKey),
+        isLoading: false,
+        isFetching: false,
+        error: null
+      }
+    },
     useMutation: (options?: {
       mutationFn?: (variables: unknown) => unknown | Promise<unknown>
       onMutate?: (variables: unknown) => unknown
@@ -77,7 +84,10 @@ vi.mock("@tanstack/react-query", () => {
     }) => {
       const [isPending, setIsPending] = React.useState(false)
       const pendingCount = React.useRef(0)
-      const mutate = vi.fn(async (variables: unknown) => {
+      const optionsRef = React.useRef(options)
+      optionsRef.current = options
+      const mutate = React.useCallback(async (variables: unknown) => {
+        const options = optionsRef.current
         if (!mockState.executeMutations) return undefined
         const context = options?.onMutate?.(variables)
         pendingCount.current++
@@ -93,17 +103,14 @@ vi.mock("@tanstack/react-query", () => {
           pendingCount.current--
           if (mockState.trackMutationPending) setIsPending(pendingCount.current > 0)
         }
-      })
+      }, [])
       return {
         mutate,
         mutateAsync: mutate,
         isPending
       }
     },
-    useQueryClient: () => ({
-      invalidateQueries: vi.fn(),
-      setQueryData: vi.fn()
-    })
+    useQueryClient: () => screenQueryClient
   }
 })
 
@@ -660,6 +667,38 @@ describe("WritingPlayground phase1 baseline", () => {
       expect(retired.defaultPrevented).toBe(false)
     } finally {
       await act(async () => { gate.resolve() })
+    }
+  })
+
+  it("lets the user leave a failed draft in this tab and reopen it without retrying", async () => {
+    seedWritingSession({ prompt: "Acknowledged text" })
+    mockState.executeMutations = true
+    mockState.trackMutationPending = true
+    vi.mocked(updateWritingSession).mockRejectedValueOnce(new Error("Offline"))
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true)
+    const router = createMemoryRouter([
+      { path: "/writing-playground", element: <WritingPlayground /> },
+      { path: "/away", element: <div>Another page</div> }
+    ], { initialEntries: ["/writing-playground"] })
+    try {
+      render(<RouterProvider router={router} />)
+      fireEvent.change(getEditor(), { target: { value: "Keep my failed draft" } })
+      await act(async () => { await router.navigate("/away") })
+      await waitFor(() => expect(updateWritingSession).toHaveBeenCalledOnce())
+      await waitFor(() => expect(screen.getByTestId("writing-playground-statusbar").textContent).toContain("Retry"))
+      expect(confirm).not.toHaveBeenCalled()
+      await act(async () => { await router.navigate("/away") })
+      await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1))
+      expect(getEditor()).toHaveValue("Keep my failed draft")
+      await act(async () => { await router.navigate("/away") })
+      await screen.findByText("Another page")
+      await act(async () => { await router.navigate(-1) })
+      expect(getEditor()).toHaveValue("Keep my failed draft")
+      expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument()
+      expect(updateWritingSession).toHaveBeenCalledOnce()
+    } finally {
+      confirm.mockRestore()
+      router.dispose()
     }
   })
 

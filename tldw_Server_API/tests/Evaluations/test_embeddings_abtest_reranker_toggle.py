@@ -69,9 +69,16 @@ def test_reranker_toggle_controls_reranking(monkeypatch, auth_headers):
     assert r.status_code == 200
     baseline = r.json()
 
-    # Run again with reranker ON; this will create new results appended in DB
+    # Compare against a separate definition with reranking enabled.
     rr_cfg = config.copy()
     rr_cfg["retrieval"] = dict(config["retrieval"], apply_reranker=True)
+    reranked = client.post(
+        "/api/v1/evaluations/embeddings/abtest",
+        json={"name": "reranked", "config": rr_cfg},
+        headers=auth_headers,
+    )
+    assert reranked.status_code == 200  # nosec B101
+    test_id = reranked.json()["test_id"]
     resp = client.post(
         f"/api/v1/evaluations/embeddings/abtest/{test_id}/run",
         json={"config": rr_cfg},

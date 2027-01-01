@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react"
 import { Button, Input, Tag } from "antd"
+import { useTranslation } from "react-i18next"
 import { TEMPLATE_VARIABLES, CATEGORY_LABELS, CATEGORY_ORDER, type TemplateVariable } from "./template-context-schema"
 
 interface TemplateVariablesPanelProps {
@@ -7,6 +8,7 @@ interface TemplateVariablesPanelProps {
 }
 
 export const TemplateVariablesPanel: React.FC<TemplateVariablesPanelProps> = ({ onInsert }) => {
+  const { t } = useTranslation(["watchlists", "common"])
   const [search, setSearch] = useState("")
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({})
 
@@ -33,53 +35,61 @@ export const TemplateVariablesPanel: React.FC<TemplateVariablesPanelProps> = ({ 
   }
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-3" data-testid="template-variables-panel">
       <Input
-        placeholder="Search variables…"
+        placeholder={t("watchlists:templates.variables.searchPlaceholder", "Search variables…")}
         value={search}
         onChange={(e) => setSearch(e.target.value)}
         allowClear
         size="small"
       />
       <div className="max-h-[420px] overflow-auto space-y-2">
-        {CATEGORY_ORDER.filter((cat) => grouped[cat]?.length).map((cat) => (
-          <div key={cat}>
-            <button
-              type="button"
-              className="flex w-full items-center gap-1 text-xs font-semibold text-text-muted hover:text-text cursor-pointer bg-transparent border-0 p-0"
-              onClick={() => toggleCategory(cat)}
-            >
-              <span>{collapsed[cat] ? "▸" : "▾"}</span>
-              <span>{CATEGORY_LABELS[cat] ?? cat}</span>
-              <Tag className="ml-1">{grouped[cat].length}</Tag>
-            </button>
-            {!collapsed[cat] && (
-              <div className="ml-3 mt-1 space-y-1">
-                {grouped[cat].map((v) => (
-                  <div
-                    key={v.key}
-                    className="flex items-center justify-between gap-2 rounded px-2 py-1 hover:bg-surface text-xs"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <code className="text-primary font-mono text-[11px]">{v.key}</code>
-                      <span className="ml-2 text-text-muted">{v.description}</span>
-                    </div>
-                    <Button
-                      size="small"
-                      type="link"
-                      className="shrink-0 text-[11px]"
-                      onClick={() => onInsert(v.insertText)}
+        {CATEGORY_ORDER.filter((cat) => grouped[cat]?.length).map((cat) => {
+          const isExpanded = !collapsed[cat]
+          return (
+            <div key={cat}>
+              <button
+                type="button"
+                aria-expanded={isExpanded}
+                className="flex w-full items-center gap-1 text-xs font-semibold text-text-muted hover:text-text cursor-pointer bg-transparent border-0 p-0"
+                onClick={() => toggleCategory(cat)}
+              >
+                <span aria-hidden>{isExpanded ? "▾" : "▸"}</span>
+                <span>
+                  {t(`watchlists:templates.variables.categories.${cat}`, CATEGORY_LABELS[cat] ?? cat)}
+                </span>
+                <Tag className="ml-1">{grouped[cat].length}</Tag>
+              </button>
+              {isExpanded && (
+                <div className="ml-3 mt-1 space-y-1">
+                  {grouped[cat].map((v) => (
+                    <div
+                      key={v.key}
+                      className="flex items-center justify-between gap-2 rounded px-2 py-1 hover:bg-surface text-xs"
                     >
-                      Insert
-                    </Button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        ))}
+                      <div className="min-w-0 flex-1">
+                        <code className="text-primary font-mono text-[11px]">{v.key}</code>
+                        <span className="ml-2 text-text-muted">{v.description}</span>
+                      </div>
+                      <Button
+                        size="small"
+                        type="link"
+                        className="shrink-0 text-[11px]"
+                        onClick={() => onInsert(v.insertText)}
+                      >
+                        {t("watchlists:templates.insert", "Insert")}
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )
+        })}
         {Object.keys(grouped).length === 0 && (
-          <div className="text-xs text-text-muted p-2">No matching variables found.</div>
+          <div className="text-xs text-text-muted p-2">
+            {t("watchlists:templates.variables.empty", "No matching variables found.")}
+          </div>
         )}
       </div>
     </div>

@@ -30,6 +30,18 @@ StudySuggestions builds review suggestions from quiz and flashcard activity. The
 - `jobs.py` - refresh job payload and enqueue helpers.
 - `types.py` - shared dataclasses and types.
 
+## Topic identity across refreshes
+
+Unicode topic slugs use lowercase NFC text. Letters, numbers, and attached combining marks survive, and punctuation or spaces separate words. Thus `Cafe\u0301` and `Café` share the key `general:café`, while `心脏` and `肾脏` remain distinct. Keys containing Unicode use `norm-v3`. When the namespace and Unicode slug exceed the 256-character snapshot limit, the key uses `namespace:sha256:<digest>` with a digest of the complete normalized key. This preserves differences beyond the display limit. ASCII keys and aliases retain `norm-v2` and their existing fingerprints.
+
+A saved follow-up opens using its frozen snapshot key and normalization version. On refresh, the service reuses an older follow-up when its recorded labels identify one current topic. If several current topics share the old ASCII key, each gets its own follow-up. Saved topic selections and label edits carry over to matching topic IDs. Ambiguous selections drop out and manual labels carry over.
+
+## Interrupted follow-up actions
+
+Each quiz or deck action holds its selection for ten minutes. While the attempt is live, another request for the same selection receives HTTP 409, including requests with `force_regenerate`. A retry after expiry can reclaim the selection. A slow generator can finish while its attempt still owns the link. Older pending links use their UTC modification time for the same interval.
+
+The server generates content before opening the publication transaction. It commits the quiz and questions or the deck and cards together with the action link. If the response is lost, an ordinary retry opens the committed target. A forced replacement preserves the previously linked target when generation fails. Recovery uses recorded target IDs. A historical pending row can be reclaimed after expiry. Historical targets with no recorded ID remain untouched. During a mixed-version rollout, allow forced requests on older processes to finish before accepting replacements on the new processes. The older code publishes forced replacements unconditionally.
+
 ## How It Connects
 
 - `app/api/v1/endpoints/study_suggestions.py` exposes snapshots, refresh, and suggestion actions.
@@ -59,3 +71,9 @@ StudySuggestions builds review suggestions from quiz and flashcard activity. The
 - Snapshot quality depends on stable quiz and flashcard anchors; adapter changes should preserve enough evidence for the UI and tests.
 - Topic aliasing happens before deduplication, so alias rules can merge suggestions that originally came from different sources.
 - Refresh jobs are often triggered from adjacent study modules, so enqueue failures should be handled without breaking the original quiz or flashcard operation.
+
+## Refresh status
+
+Polling checks the authenticated owner's Jobs queue for the newest processing refresh, then the newest queued refresh. A failed refresh can supersede a ready snapshot when it targets that snapshot or has newer activity. The snapshot lookup reads the newest active ID and creation time.
+
+Jobs indexes new refreshes at admission and updates their lookup identity on payload replacement. The first poll after an upgrade classifies existing eligible rows for that owner and queue in transactions of up to 128 rows. It preserves job activity timestamps and producer batch receipts. Rows written by an older process enter the same repair path. Encrypted legacy payloads use the configured primary and secondary read keys. When neither can decrypt a row, the next key configuration can retry it.

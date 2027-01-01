@@ -8,6 +8,8 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Protocol
 
+from loguru import logger
+
 from tldw_Server_API.app.core.DB_Management.chacha.note_semantic_models import (
     SemanticDimensionState,
     SemanticGeneration,
@@ -97,8 +99,8 @@ class _RunBudget:
     provider_bytes: int = 0
     provider_requests: int = 0
 
-    def admit(self, chunks: Sequence[SemanticChunkInput]) -> SemanticEmbeddingPlan:
-        plan = plan_semantic_embedding_batches(chunks, self.settings)
+    def admit(self, chunks: Sequence[SemanticChunkInput], *, provider: str) -> SemanticEmbeddingPlan:
+        plan = plan_semantic_embedding_batches(chunks, self.settings, provider=provider)
         next_chunks = self.chunk_count + plan.input_count
         next_bytes = self.provider_bytes + plan.total_bytes
         next_requests = self.provider_requests + plan.request_count
@@ -354,7 +356,8 @@ class SemanticGenerationBuilder:
             raise SemanticIndexingError("notes_semantic_convergence_exhausted")
         except asyncio.CancelledError:
             raise
-        except SemanticEmbeddingSystemError:
+        except SemanticEmbeddingSystemError as exc:
+            logger.warning("Notes semantic embedding failed: {}", exc.code)  # a fixed code, never content
             code = "notes_semantic_embedding_system_failure"
             await self._record_systemic_failure(fence, code)
             raise SemanticIndexingError(code) from None
@@ -593,7 +596,7 @@ class SemanticGenerationBuilder:
                 )
                 continue
             try:
-                plan_semantic_embedding_batches(chunks, self._settings)
+                plan_semantic_embedding_batches(chunks, self._settings, provider=fence.provider)
             except SemanticEmbeddingSystemError:
                 raise SemanticIndexingError("notes_semantic_run_limit_exceeded") from None
             seeds.append(
@@ -644,7 +647,7 @@ class SemanticGenerationBuilder:
                         raise SemanticIndexingError("notes_semantic_note_claim_stale")
                     await revalidate_execution_fence(self._revalidate, fence)
                     try:
-                        admitted = budget.admit(chunks)
+                        admitted = budget.admit(chunks, provider=config.provider)
                     except SemanticEmbeddingSystemError:
                         raise SemanticIndexingError(
                             "notes_semantic_run_limit_exceeded"

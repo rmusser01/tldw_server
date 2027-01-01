@@ -20,9 +20,9 @@ Three GitHub Actions workflows manage the lifecycle:
 
 | Workflow | Trigger | Registry | Purpose |
 |----------|---------|----------|---------|
-| `container-build-check` | PR to `main`/`dev`, manual dispatch | None (build-only) | Validate Dockerfiles build |
-| `publish-ghcr-main` | Push to `main` | GHCR | Publish the rolling GPL backend snapshot |
-| `publish-docker` | Release (published), manual dispatch | GHCR | Publish versioned releases |
+| `container-build-check` | PR to `main`, manual dispatch | None (build-only) | Validate Dockerfiles build |
+| `publish-ghcr-main` | Called from a qualified push to `main` | GHCR | Publish the rolling GPL backend snapshot |
+| `publish-docker` | Release (published), manual dispatch | GHCR | Qualify the event commit and publish versioned releases |
 
 ## Coverage Matrix
 
@@ -31,8 +31,8 @@ Three GitHub Actions workflows manage the lifecycle:
 | app | `Dockerfiles/Dockerfile.prod` | 8000 | Yes | Yes | Yes |
 | webui | `Dockerfiles/Dockerfile.webui` | 3000 | Yes | No (licensing freeze) | -- |
 | admin-ui | `Dockerfiles/Dockerfile.admin-ui` | 3001 | Yes | No (licensing freeze) | -- |
-| worker | `Dockerfiles/Dockerfile.worker` | -- | -- | -- | Yes |
-| audio-worker | `Dockerfiles/Dockerfile.audio_gpu_worker` | -- | -- | -- | Yes |
+| worker | `Dockerfiles/Dockerfile.worker` | -- | Yes | -- | Yes |
+| audio-worker | `Dockerfiles/Dockerfile.audio_gpu_worker` | -- | Yes | -- | Yes |
 
 ## Workflows
 
@@ -40,15 +40,15 @@ Three GitHub Actions workflows manage the lifecycle:
 
 **File:** `.github/workflows/container-build-check.yml`
 
-**Trigger:** Pull requests targeting `main` or `dev`, plus `workflow_dispatch` (manual).
+**Trigger:** Pull requests targeting `main` and manual dispatches. Pull requests targeting `dev` report a skipped check.
 
-**What it does:** Builds the `app`, `webui`, and `admin-ui` images without pushing. This validates that the Dockerfiles and their build contexts are healthy before merge.
+**What it does:** Builds the `app`, `worker`, `audio-worker`, `webui`, and `admin-ui` images without pushing.
 
 **Key details:**
-- Matrix: `app`, `webui`, `admin-ui` with `fail-fast: false` (all three run even if one fails).
+- Matrix: All five image builds run independently with `fail-fast: false`.
 - Build-only: `push: false`. No registry login or image push.
 - No GHA cache: each run is a cold build, ensuring Dockerfiles build from scratch.
-- Timeout: 30 minutes.
+- Timeout: 45 minutes for `worker` and 30 minutes for each other image.
 - Passes `build-args` for webui and admin-ui (Next.js environment variables like `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE`). The `app` entry has no build args.
 - Concurrency: grouped per PR number with `cancel-in-progress: true` (a new push to the same PR cancels the previous run).
 
@@ -60,7 +60,7 @@ Three GitHub Actions workflows manage the lifecycle:
 
 **File:** `.github/workflows/publish-ghcr-main.yml`
 
-**Trigger:** Push to `main` (fires on every merge).
+**Trigger:** The publication workflow calls this workflow after full qualification passes on a push to `main`.
 
 **What it does:** Builds and pushes only the GPL backend `app` snapshot to
 GHCR. WebUI and Admin UI remain build-checked on pull requests but are not
@@ -75,7 +75,7 @@ published by this workflow during the frontend licensing freeze.
 - Uses GHA build cache (`cache-from: type=gha`, `cache-to: type=gha,mode=max`) for faster rebuilds.
 - Generates SLSA provenance attestations for each image via `actions/attest-build-provenance` and pushes them to the registry.
 - Timeout: 30 minutes.
-- Concurrency: grouped by ref with `cancel-in-progress: true`.
+- Concurrency: rolling image builds are grouped by ref. The parent publication workflow serializes runs for the same ref.
 
 Protected image publishing resumes only through a release-specific licensing
 workflow after artifact notices and image separation pass their later gate.
@@ -175,6 +175,6 @@ The coverage matrix is intentionally asymmetric. This section explains why.
 
 ## Branch Protection
 
-`container-build-check` is pending addition to the branch protection required status checks. See [CI_REQUIRED_GATES.md](CI_REQUIRED_GATES.md) rollout phase 5.
+`dev` requires the `container-build-check` context and receives a skipped summary job. See [CI Required Gates](CI_REQUIRED_GATES.md) for the active rulesets.
 
 The workflow includes a summary job that rolls up the matrix results into a single `container-build-check` status. Branch protection only needs to require this one check name, and it remains stable if the matrix changes.

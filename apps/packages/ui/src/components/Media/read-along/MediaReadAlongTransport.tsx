@@ -4,6 +4,7 @@ import {
   Pause,
   Play,
   RefreshCw,
+  SkipBack,
   SkipForward,
   Square
 } from 'lucide-react'
@@ -21,6 +22,7 @@ interface MediaReadAlongTransportProps {
   onStop: () => void
   onRetry: () => void
   onSkip: () => void
+  onPrevious?: () => void
   t: Translate
 }
 
@@ -112,6 +114,7 @@ export function MediaReadAlongTransport({
   onStop,
   onRetry,
   onSkip,
+  onPrevious,
   t
 }: MediaReadAlongTransportProps) {
   if (!visibleStatuses.has(state.status)) return null
@@ -119,6 +122,12 @@ export function MediaReadAlongTransport({
   const isPaused = state.status === 'paused'
   const isPreparing = state.status === 'preparing'
   const hasError = state.status === 'segment-error'
+  const canSkipNext =
+    !isPreparing &&
+    (hasError ||
+      (state.totalSegments > 1 && state.activeIndex < state.totalSegments - 1))
+  const canSkipPrevious =
+    Boolean(onPrevious) && !isPreparing && state.activeIndex > 0
   const progress =
     state.totalSegments > 0 && state.activeIndex >= 0
       ? `${state.activeIndex + 1}/${state.totalSegments}`
@@ -141,6 +150,20 @@ export function MediaReadAlongTransport({
         defaultValue: 'Read-along controls'
       })}
     >
+      {onPrevious ? (
+        <Tooltip title={t('review:mediaPage.readAlongPrevious', { defaultValue: 'Previous segment' })}>
+          <button
+            type="button"
+            className="inline-flex h-7 w-7 items-center justify-center rounded text-text-muted hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-40"
+            onClick={onPrevious}
+            disabled={!canSkipPrevious}
+            aria-label={t('review:mediaPage.readAlongPrevious', { defaultValue: 'Previous segment' })}
+            data-testid="media-read-along-previous"
+          >
+            <SkipBack className="h-3.5 w-3.5" />
+          </button>
+        </Tooltip>
+      ) : null}
       <Tooltip
         title={
           isPaused
@@ -200,7 +223,7 @@ export function MediaReadAlongTransport({
           type="button"
           className="inline-flex h-7 w-7 items-center justify-center rounded text-text-muted hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-40"
           onClick={onSkip}
-          disabled={!hasError}
+          disabled={!canSkipNext}
           aria-label={t('review:mediaPage.readAlongSkip', { defaultValue: 'Skip' })}
           data-testid="media-read-along-skip"
         >

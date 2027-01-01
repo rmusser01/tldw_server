@@ -3,27 +3,31 @@
 #
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, status
 from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.schemas.document_annotations import (
+    AnnotationColor,
     AnnotationCreate,
     AnnotationListResponse,
+    AnnotationRect,
     AnnotationResponse,
     AnnotationSyncRequest,
     AnnotationSyncResponse,
+    AnnotationType,
     AnnotationUpdate,
+    CrossDocumentAnnotationListResponse,
+    CrossDocumentAnnotationResponse,
 )
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
 from tldw_Server_API.app.core.DB_Management.media_db.errors import ConflictError
-from tldw_Server_API.app.core.DB_Management.media_db.repositories.document_workspace_repository import (
-    DocumentWorkspaceRepository,
-)
+import tldw_Server_API.app.core.DB_Management.media_db.repositories.document_workspace_repository as _document_workspace_repository
 
 router = APIRouter(tags=["Document Workspace"])
 
@@ -54,6 +58,25 @@ def _log_missing_media_context(
     )
 
 
+def _serialize_rects(rects: list[AnnotationRect] | None) -> str | None:
+    if not rects:
+        return None
+    return json.dumps([rect.model_dump(mode="json") for rect in rects], separators=(",", ":"))
+
+
+def _deserialize_rects(raw: Any) -> list[AnnotationRect] | None:
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw) if isinstance(raw, str) else raw
+        if not isinstance(parsed, list):
+            return None
+        rects = [AnnotationRect.model_validate(item) for item in parsed]
+        return rects or None
+    except Exception:
+        return None
+
+
 def _row_to_response(row: dict, media_id: int) -> AnnotationResponse:
     """Convert a database row to an AnnotationResponse."""
     return AnnotationResponse(
@@ -66,8 +89,63 @@ def _row_to_response(row: dict, media_id: int) -> AnnotationResponse:
         annotation_type=row.get("annotation_type", "highlight"),
         chapter_title=row.get("chapter_title"),
         percentage=row.get("percentage"),
+        rects=_deserialize_rects(row.get("rects_json")),
+        quote_prefix=row.get("quote_prefix"),
+        quote_suffix=row.get("quote_suffix"),
         created_at=datetime.fromisoformat(row["created_at"]),
         updated_at=datetime.fromisoformat(row["updated_at"]),
+    )
+
+
+@router.get(
+    "/annotations",
+    status_code=status.HTTP_200_OK,
+    summary="List All Document Annotations Across Media",
+    response_model=CrossDocumentAnnotationListResponse,
+)
+async def list_all_annotations(
+    q: str | None = Query(None, max_length=200, description="Optional search text across quotes, notes, and titles"),
+    color: AnnotationColor | None = Query(None, description="Optional highlight color filter"),
+    media_id: int | None = Query(None, ge=1, description="Optional media ID filter"),
+    annotation_type: AnnotationType | None = Query(None, description="Optional annotation type filter"),
+    limit: int = Query(50, ge=1, le=200, description="Maximum annotations to return"),
+    offset: int = Query(0, ge=0, description="Pagination offset"),
+    db: Any = Depends(get_media_db_for_user),
+    current_user: User = Depends(get_request_user),
+) -> CrossDocumentAnnotationListResponse:
+    """Cross-document read/search aggregation for the unified All Highlights view (ADR-146)."""
+    user_id = str(getattr(current_user, "id", current_user))
+    repo = _document_workspace_repository.DocumentWorkspaceRepository.from_media_db(db)
+    try:
+        rows, total = repo.list_all_annotations(
+            user_id=user_id,
+            q=q,
+            color=color.value if color else None,
+            media_id=media_id,
+            annotation_type=annotation_type.value if annotation_type else None,
+            limit=limit,
+            offset=offset,
+        )
+    except Exception as e:
+        logger.error("Error fetching cross-document annotations")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to fetch annotations",
+        ) from e
+
+    items = [
+        CrossDocumentAnnotationResponse(
+            **_row_to_response(row, int(row["media_id"])).model_dump(),
+            media_title=row.get("media_title"),
+            media_type=row.get("media_type"),
+        )
+        for row in rows
+    ]
+    return CrossDocumentAnnotationListResponse(
+        annotations=items,
+        total_count=total,
+        limit=limit,
+        offset=offset,
     )
 
 
@@ -100,7 +178,7 @@ async def list_annotations(
     )
 
     # Verify media exists
-    media = db.get_media_by_id(media_id, include_deleted=False, include_trash=False)
+    media = db.get_media_status_by_id(media_id, include_deleted=False, include_trash=False)
     if not media:
         _log_missing_media_context("list", media_id, user_id, db)
         raise HTTPException(
@@ -108,7 +186,7 @@ async def list_annotations(
             detail="Media not found",
         )
 
-    repo = DocumentWorkspaceRepository.from_media_db(db)
+    repo = _document_workspace_repository.DocumentWorkspaceRepository.from_media_db(db)
     try:
         rows = repo.list_annotations(media_id=media_id, user_id=user_id)
     except Exception as e:
@@ -157,7 +235,7 @@ async def create_annotation(
     )
 
     # Verify media exists
-    media = db.get_media_by_id(media_id, include_deleted=False, include_trash=False)
+    media = db.get_media_status_by_id(media_id, include_deleted=False, include_trash=False)
     if not media:
         _log_missing_media_context("create", media_id, user_id, db)
         raise HTTPException(
@@ -168,7 +246,7 @@ async def create_annotation(
     annotation_id = _generate_annotation_id()
     now = _now_iso()
 
-    repo = DocumentWorkspaceRepository.from_media_db(db)
+    repo = _document_workspace_repository.DocumentWorkspaceRepository.from_media_db(db)
     try:
         row = repo.create_annotation(
             annotation_id=annotation_id,
@@ -181,6 +259,9 @@ async def create_annotation(
             annotation_type=body.annotation_type.value,
             chapter_title=body.chapter_title,
             percentage=body.percentage,
+            rects_json=_serialize_rects(body.rects),
+            quote_prefix=body.quote_prefix,
+            quote_suffix=body.quote_suffix,
             created_at=now,
             updated_at=now,
         )
@@ -224,7 +305,7 @@ async def update_annotation(
         user_id,
     )
 
-    repo = DocumentWorkspaceRepository.from_media_db(db)
+    repo = _document_workspace_repository.DocumentWorkspaceRepository.from_media_db(db)
     try:
         row = repo.get_annotation(annotation_id=annotation_id, media_id=media_id, user_id=user_id)
     except Exception as e:
@@ -240,20 +321,23 @@ async def update_annotation(
             detail="Annotation not found",
         )
 
-    row_dict = dict(row)
-    if body.text is None and body.color is None and body.note is None:
-        return _row_to_response(row_dict, media_id)
+    # Legacy clients can send null for required values. Only note and geometry fields are clearable.
+    changes: dict[str, Any] = {}
+    for key, value in body.model_dump(exclude_unset=True, mode="json").items():
+        if key == "rects":
+            changes["rects_json"] = _serialize_rects(body.rects)
+        elif value is not None or key in {"note", "quote_prefix", "quote_suffix"}:
+            changes[key] = value
+    if not changes:
+        return _row_to_response(dict(row), media_id)
 
-    now = _now_iso()
     try:
         updated = repo.update_annotation(
             annotation_id=annotation_id,
             media_id=media_id,
             user_id=user_id,
-            text=body.text,
-            color=body.color.value if body.color is not None else None,
-            note=body.note,
-            updated_at=now,
+            updated_at=_now_iso(),
+            **changes,
         )
     except Exception as e:
         logger.error("Error updating annotation")
@@ -301,7 +385,7 @@ async def delete_annotation(
     )
 
     now = _now_iso()
-    repo = DocumentWorkspaceRepository.from_media_db(db)
+    repo = _document_workspace_repository.DocumentWorkspaceRepository.from_media_db(db)
     try:
         deleted = repo.soft_delete_annotation(
             annotation_id=annotation_id,
@@ -361,7 +445,7 @@ async def sync_annotations(
     )
 
     # Verify media exists
-    media = db.get_media_by_id(media_id, include_deleted=False, include_trash=False)
+    media = db.get_media_status_by_id(media_id, include_deleted=False, include_trash=False)
     if not media:
         _log_missing_media_context("sync", media_id, user_id, db)
         raise HTTPException(
@@ -386,18 +470,32 @@ async def sync_annotations(
                     "annotation_type": annotation.annotation_type.value,
                     "chapter_title": annotation.chapter_title,
                     "percentage": annotation.percentage,
+                    "rects_json": _serialize_rects(annotation.rects),
+                    "quote_prefix": annotation.quote_prefix,
+                    "quote_suffix": annotation.quote_suffix,
                     "created_at": now,
                     "updated_at": now,
                 }
             )
 
-        repo = DocumentWorkspaceRepository.from_media_db(db)
-        synced_rows = repo.sync_annotations(
-            media_id=media_id,
-            user_id=user_id,
-            annotation_rows=annotation_rows,
-            allow_replay=body.client_ids is not None,
-        )
+        repo = _document_workspace_repository.DocumentWorkspaceRepository.from_media_db(db)
+        # Validate the whole acknowledgement before committing. An ID-free retry
+        # creates new rows, so even a response conversion error must roll back.
+        with db.transaction():
+            synced_rows = repo.sync_annotations(
+                media_id=media_id,
+                user_id=user_id,
+                annotation_rows=annotation_rows,
+                allow_replay=body.client_ids is not None,
+            )
+            synced_annotations = [_row_to_response(row, media_id) for row in synced_rows]
+            id_mapping = {row["client_id"]: row["id"] for row in synced_rows if row.get("client_id")}
+            return AnnotationSyncResponse(
+                media_id=media_id,
+                synced_count=len(synced_annotations),
+                annotations=synced_annotations,
+                id_mapping=id_mapping or None,
+            )
 
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail="Annotation creation intent changed or is no longer active") from exc
@@ -407,16 +505,6 @@ async def sync_annotations(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to sync annotations",
         ) from e
-
-    synced_annotations = [_row_to_response(dict(row), media_id) for row in synced_rows]
-    id_mapping = {row["client_id"]: row["id"] for row in map(dict, synced_rows) if row.get("client_id")}
-
-    return AnnotationSyncResponse(
-        media_id=media_id,
-        synced_count=len(synced_annotations),
-        annotations=synced_annotations,
-        id_mapping=id_mapping if id_mapping else None,
-    )
 
 
 __all__ = ["router"]

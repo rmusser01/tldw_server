@@ -4,8 +4,44 @@ Bulk UserProfiles command helpers.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
 from typing import Any
+
+from .service import UserProfileService
+from .update_service import AppliedProfileEntry
+
+
+@dataclass(repr=False)
+class BulkProfileSnapshot:
+    """Direct and inherited values for replaying one user's accepted entries in request order."""
+
+    direct: dict[str, Any] = field(default_factory=dict)
+    defaults: dict[str, Any] = field(default_factory=dict)
+    org_rows: list[dict[str, Any]] = field(default_factory=list)
+    team_rows: list[dict[str, Any]] = field(default_factory=list)
+    active_team_ids: set[int] = field(default_factory=set)
+    eligible_team_ids: set[int] = field(default_factory=set)
+    _inherited: dict[str, tuple[Any, str]] | None = field(default=None, init=False)
+
+    def apply_team_entry(self, entry: AppliedProfileEntry) -> None:
+        """Advance active override sources when an accepted entry changes membership."""
+        team_id = entry.value["team_id"]
+        if entry.value["action"] == "remove":
+            self.active_team_ids.discard(team_id)
+        elif not entry.membership_before["member"] and team_id in self.eligible_team_ids:
+            self.active_team_ids.add(team_id)
+        self._inherited = None
+
+    def value(self, key: str) -> Any:
+        """Return the effective value at this point in the submitted batch."""
+        if key in self.direct:
+            return self.direct[key]
+        if self._inherited is None:
+            teams = [row for row in self.team_rows if row["team_id"] in self.active_team_ids]
+            self._inherited = UserProfileService.resolve_group_config(self.org_rows, teams)
+        group = self._inherited.get(key)
+        return group[0] if group is not None else self.defaults.get(key)
 
 
 class ProfileBulkCommandService:
@@ -41,18 +77,23 @@ class ProfileBulkCommandService:
     @staticmethod
     def build_diffs(
         *,
-        updates: Sequence[tuple[str, Any]],
-        applied_keys: Iterable[str],
-        before_values: dict[str, Any],
+        entries: Iterable[AppliedProfileEntry],
+        snapshot: BulkProfileSnapshot,
         mask_value: Callable[[str, Any], Any],
     ) -> list[dict[str, Any]]:
-        applied = set(applied_keys)
-        return [
-            {
-                "key": key,
-                "before": before_values.get(key),
-                "after": mask_value(key, value),
-            }
-            for key, value in updates
-            if key in applied
-        ]
+        diffs = []
+        for entry in entries:
+            key, value = entry.key, entry.value
+            if key.startswith("memberships."):
+                before = entry.membership_before
+                if key == "memberships.teams.member":
+                    snapshot.apply_team_entry(entry)
+            else:
+                before = snapshot.value(key)
+                if value is None:
+                    snapshot.direct.pop(key, None)
+                    value = snapshot.value(key)
+                else:
+                    snapshot.direct[key] = value
+            diffs.append({"key": key, "before": mask_value(key, before), "after": mask_value(key, value)})
+        return diffs

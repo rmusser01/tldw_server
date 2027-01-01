@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
@@ -113,6 +114,7 @@ def test_abandoned_preparation_expires_without_covering_source(service: Personal
         dataset_id="dataset-a",
         after_server_cursor=None,
         row_budget=1,
+        wall_time_ms=5_000,
     )
     assert result.continuation == "personal_context_relay_pending"
     assert result.inspected_rows == 1
@@ -192,6 +194,9 @@ def test_abandoned_preparation_requires_current_lease(
 def service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> PersonalContextService:
     """Create a real encrypted canonical profile under the trusted pytest root."""
     monkeypatch.setenv("TLDW_PERSONAL_CONTEXT_MASTER_KEY", encoded_master_key())
+    # A relay lease lasts one second. Stop its clock, so a stalled disk cannot expire it halfway through a test.
+    now = time.time_ns()
+    monkeypatch.setattr(time, "time_ns", lambda: now)
     return PersonalContextService(PersonalContextRepository(PersonalizationDB.for_path(tmp_path / "activation.db")))
 
 
@@ -601,8 +606,6 @@ def test_baseline_install_has_bounded_lease_for_large_snapshot(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An activation may encrypt a full snapshot longer than the ordinary relay budget."""
-    import time
-
     from tldw_Server_API.app.core.Personalization.personal_context_activation import PersonalContextActivationService
     from tldw_Server_API.app.core.Personalization.personal_context_repository_models import (
         PreparedPersonalContextActivation,

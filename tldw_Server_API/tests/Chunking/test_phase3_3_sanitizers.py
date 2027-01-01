@@ -129,11 +129,17 @@ def _file_endpoint_kwargs(file: _FakeUploadFile) -> dict[str, Any]:
     }
 
 
+def _capture_endpoint_log(monkeypatch: pytest.MonkeyPatch) -> _LoggerStub:
+    """Collect endpoint log calls in an isolated recorder for this test."""
+    captured = _LoggerStub()
+    monkeypatch.setattr(chunking, "logger", captured)
+    return captured
+
+
 @pytest.mark.asyncio
 async def test_chunk_text_language_inference_fallback_log_is_sanitized(monkeypatch):
-    logger_stub = _LoggerStub()
-    monkeypatch.setattr(chunking, "logger", logger_stub)
-    monkeypatch.setattr(chunking, "improved_chunking_process", _successful_chunker)
+    logger_stub = _capture_endpoint_log(monkeypatch)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chunking.improved_chunking_process", _successful_chunker)
 
     response = await chunking.process_text_for_chunking_json(
         _text_request(_BadStrFilename()),
@@ -154,9 +160,8 @@ async def test_chunk_text_language_inference_fallback_log_is_sanitized(monkeypat
 
 @pytest.mark.asyncio
 async def test_chunk_text_unexpected_error_log_and_detail_are_sanitized(monkeypatch):
-    logger_stub = _LoggerStub()
-    monkeypatch.setattr(chunking, "logger", logger_stub)
-    monkeypatch.setattr(chunking, "improved_chunking_process", _failing_chunker)
+    logger_stub = _capture_endpoint_log(monkeypatch)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chunking.improved_chunking_process", _failing_chunker)
 
     with pytest.raises(HTTPException) as exc_info:
         await chunking.process_text_for_chunking_json(
@@ -180,10 +185,9 @@ async def test_chunk_text_unexpected_error_log_and_detail_are_sanitized(monkeypa
 
 @pytest.mark.asyncio
 async def test_chunk_file_language_inference_fallback_log_is_sanitized(monkeypatch):
-    logger_stub = _LoggerStub()
     file = _FakeUploadFile(_BadRsplitFilename("safe.py"))
-    monkeypatch.setattr(chunking, "logger", logger_stub)
-    monkeypatch.setattr(chunking, "improved_chunking_process", _successful_chunker)
+    logger_stub = _capture_endpoint_log(monkeypatch)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chunking.improved_chunking_process", _successful_chunker)
 
     response = await chunking.process_file_for_chunking(**_file_endpoint_kwargs(file))
 
@@ -200,10 +204,9 @@ async def test_chunk_file_language_inference_fallback_log_is_sanitized(monkeypat
 
 @pytest.mark.asyncio
 async def test_chunk_file_unexpected_error_log_and_detail_are_sanitized(monkeypatch):
-    logger_stub = _LoggerStub()
     file = _FakeUploadFile("safe.py")
-    monkeypatch.setattr(chunking, "logger", logger_stub)
-    monkeypatch.setattr(chunking, "improved_chunking_process", _failing_chunker)
+    logger_stub = _capture_endpoint_log(monkeypatch)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chunking.improved_chunking_process", _failing_chunker)
 
     with pytest.raises(HTTPException) as exc_info:
         await chunking.process_file_for_chunking(**_file_endpoint_kwargs(file))
@@ -233,13 +236,12 @@ async def test_chunk_text_expected_failures_are_sanitized_and_detached(
     monkeypatch,
     error,
 ):
-    logger_stub = _LoggerStub()
 
     def fail(*_args):
         raise error
 
-    monkeypatch.setattr(chunking, "logger", logger_stub)
-    monkeypatch.setattr(chunking, "improved_chunking_process", fail)
+    logger_stub = _capture_endpoint_log(monkeypatch)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chunking.improved_chunking_process", fail)
 
     with pytest.raises(HTTPException) as exc_info:
         await chunking.process_text_for_chunking_json(
@@ -267,14 +269,13 @@ async def test_chunk_file_expected_failures_are_sanitized_and_detached(
     monkeypatch,
     error,
 ):
-    logger_stub = _LoggerStub()
     file = _FakeUploadFile("safe.py")
 
     def fail(*_args):
         raise error
 
-    monkeypatch.setattr(chunking, "logger", logger_stub)
-    monkeypatch.setattr(chunking, "improved_chunking_process", fail)
+    logger_stub = _capture_endpoint_log(monkeypatch)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chunking.improved_chunking_process", fail)
 
     with pytest.raises(HTTPException) as exc_info:
         await chunking.process_file_for_chunking(**_file_endpoint_kwargs(file))

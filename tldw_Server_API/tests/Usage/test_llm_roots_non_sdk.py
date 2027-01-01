@@ -19,9 +19,10 @@ async def test_watchlist_output_enrichment_runs_for_the_payload_user(monkeypatch
     """The enrichment handler sees the payload's user, and none remains afterwards."""
     seen: list[int | None] = []
 
-    async def _enrich(**kwargs: object) -> None:
+    async def _enrich(**kwargs: object) -> str:
         """Record the user the enrichment sees."""
         seen.append(current_llm_user_id())
+        return "completed"
 
     monkeypatch.setattr(watchlists_handlers.output_enrichment_handler, "enrich_output", _enrich)
     result = await watchlists_handlers.watchlists_enrich_output({"output_id": 5, "user_id": "7"})

@@ -79,3 +79,40 @@ async def test_multi_strategy_expansion_sanitizes_all_fallback_logs(
             "Domain expansion failed; continuing",
         ],
     )
+
+
+@pytest.mark.asyncio
+async def test_multi_strategy_expansion_sanitizes_entity_and_semantic_fallback_logs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    logger_stub = _RecordingLogger()
+    query = "private query"
+
+    def _failing_semantic(_query: str) -> str:
+        raise RuntimeError("semantic expansion failed for /tmp/source?token=secret")
+
+    monkeypatch.setattr(query_expansion, "logger", logger_stub)
+    monkeypatch.setattr(
+        query_expansion,
+        "entity_recognition_expansion",
+        _failing_expander("entity expansion"),
+    )
+    monkeypatch.setattr(
+        query_expansion,
+        "_local_semantic_variation",
+        _failing_semantic,
+    )
+
+    result = await query_expansion.multi_strategy_expansion(
+        query,
+        strategies=["entity", "semantic"],
+    )
+
+    assert result == query
+    _assert_debug_records_are_sanitized(
+        logger_stub,
+        [
+            "Entity expansion failed; continuing to next strategy",
+            "Semantic expansion failed; continuing",
+        ],
+    )

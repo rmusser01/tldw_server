@@ -16,6 +16,10 @@ from tldw_Server_API.app.core.DB_Management.sqlite_policy import configure_sqlit
 _SCHEMA_VERSION = 2
 
 
+class CircuitBreakerProbeLeaseLost(RuntimeError):
+    """The probe no longer owns a live slot for this recovery."""
+
+
 class CircuitBreakerOptimisticLockError(RuntimeError):
     """Raised when a breaker row update fails optimistic locking checks."""
 
@@ -177,13 +181,17 @@ class CircuitBreakerRegistryDB:
                 return self._row_to_state(row)
 
     def load_all(self) -> dict[str, tuple[CircuitBreakerStoredState, int]]:
+        """Read registered state and live lease counts in a single listing snapshot."""
         with self._lock:
             with self._connect() as conn:
                 rows = conn.execute(
                     "SELECT name, state, failure_count, success_count, last_failure_time, "
-                    "last_state_change_time, half_open_calls, current_recovery_timeout, "
+                    "last_state_change_time, current_recovery_timeout, "
+                    "(SELECT COUNT(*) FROM circuit_breaker_probe_leases AS p "
+                    " WHERE p.name = r.name AND p.expires_at > ?) AS half_open_calls, "
                     "last_trip_failure_count, version "
-                    "FROM circuit_breaker_registry"
+                    "FROM circuit_breaker_registry AS r",
+                    (time.time(),),
                 ).fetchall()
                 return {
                     str(row["name"]): self._row_to_state(row)
@@ -196,10 +204,22 @@ class CircuitBreakerRegistryDB:
         state: CircuitBreakerStoredState,
         *,
         expected_version: int,
+        probe_lease_id: str | None = None,
+        clear_probe_leases: bool = False,
+        expected_open: CircuitBreakerStoredState | None = None,
     ) -> int:
-        now = time.time()
+        """Commit the state and any lease consumption against one registry version."""
         with self._lock:
             with self._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                now = time.time()
+                if probe_lease_id is not None:
+                    claimed = conn.execute(
+                        "DELETE FROM circuit_breaker_probe_leases WHERE name = ? AND lease_id = ? AND expires_at > ?",
+                        (name, probe_lease_id, now),
+                    )
+                    if not claimed.rowcount:
+                        raise CircuitBreakerProbeLeaseLost(name)
                 if expected_version <= 0:
                     cursor = conn.execute(
                         "INSERT OR IGNORE INTO circuit_breaker_registry ("
@@ -221,8 +241,13 @@ class CircuitBreakerRegistryDB:
                         ),
                     )
                     if cursor.rowcount and cursor.rowcount > 0:
+                        if clear_probe_leases:
+                            conn.execute("DELETE FROM circuit_breaker_probe_leases WHERE name = ?", (name,))
                         return 1
+                    if expected_open is not None:
+                        raise CircuitBreakerOptimisticLockError(name, expected_version=expected_version, current_version=None)
 
+                guard = expected_open or state
                 cursor = conn.execute(
                     "UPDATE circuit_breaker_registry SET "
                     "state = ?, "
@@ -235,7 +260,9 @@ class CircuitBreakerRegistryDB:
                     "last_trip_failure_count = ?, "
                     "version = version + 1, "
                     "updated_at = ? "
-                    "WHERE name = ? AND version = ?",
+                    "WHERE name = ? AND version = ? "
+                    "AND (? OR (state = ? AND last_state_change_time = ? "
+                    "AND last_failure_time IS ? AND current_recovery_timeout = ?))",
                     (
                         int(state.state),
                         int(state.failure_count),
@@ -248,11 +275,20 @@ class CircuitBreakerRegistryDB:
                         now,
                         name,
                         int(expected_version),
+                        expected_open is None,
+                        guard.state,
+                        guard.last_state_change_time,
+                        guard.last_failure_time,
+                        guard.current_recovery_timeout,
                     ),
                 )
                 if cursor.rowcount and cursor.rowcount > 0:
+                    if clear_probe_leases:
+                        conn.execute("DELETE FROM circuit_breaker_probe_leases WHERE name = ?", (name,))
                     return int(expected_version) + 1
 
+                if expected_open is not None:
+                    raise CircuitBreakerOptimisticLockError(name, expected_version=expected_version, current_version=None)
                 row = conn.execute(
                     "SELECT version FROM circuit_breaker_registry WHERE name = ?",
                     (name,),
@@ -294,6 +330,7 @@ class CircuitBreakerRegistryDB:
         max_calls: int,
         ttl_seconds: float,
         owner_id: str,
+        required_state: int | None = None,
     ) -> CircuitBreakerProbeLease | None:
         """Acquire a distributed HALF_OPEN probe lease.
 
@@ -302,14 +339,20 @@ class CircuitBreakerRegistryDB:
         """
         safe_max_calls = max(1, int(max_calls))
         ttl = max(0.001, float(ttl_seconds))
-        now = time.time()
-        expires_at = now + ttl
         lease_id = uuid.uuid4().hex
 
         with self._lock:
             with self._connect() as conn:
                 conn.execute("BEGIN IMMEDIATE")
                 try:
+                    now = time.time()
+                    expires_at = now + ttl
+                    if required_state is not None and not conn.execute(
+                        "SELECT 1 FROM circuit_breaker_registry WHERE name = ? AND state = ?",
+                        (name, required_state),
+                    ).fetchone():
+                        conn.execute("COMMIT")
+                        return None
                     conn.execute(
                         "DELETE FROM circuit_breaker_probe_leases "
                         "WHERE name = ? AND expires_at <= ?",

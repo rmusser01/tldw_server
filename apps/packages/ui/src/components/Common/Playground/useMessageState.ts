@@ -9,6 +9,7 @@ import { useImplicitFeedback } from "@/hooks/useImplicitFeedback"
 import { useServerCapabilities } from "@/hooks/useServerCapabilities"
 import { useDiscoSkills } from "@/hooks/useDiscoSkills"
 import { useUiModeStore } from "@/store/ui-mode"
+import { useChatDeveloperTools } from "@/hooks/useChatDeveloperTools"
 import { useStoreMessageOption } from "@/store/option"
 import { useStoreChatModelSettings } from "@/store/model"
 import { useStoreMessage } from "@/store"
@@ -17,6 +18,7 @@ import {
   decodeChatErrorPayload,
   type ChatErrorPayload
 } from "@/utils/chat-error-message"
+import { formatChatErrorActionText } from "@/utils/chat-error-copy"
 import { buildChatTextClass } from "@/utils/chat-style"
 import {
   resolveAvatarColumnAlignment,
@@ -40,7 +42,6 @@ import {
 } from "@/utils/character-mood"
 import type { PlaygroundMessageProps } from "./message-types"
 import {
-  DEFAULT_TLDW_TTS_MODEL,
   DEFAULT_TTS_PROVIDER
 } from "@/services/tts"
 
@@ -256,7 +257,6 @@ export function useMessageState(props: MessageStateProps) {
   )
   const [userPersonaImage] = useStorage("chatUserPersonaImage", "")
   const [ttsProvider] = useStorage("ttsProvider", DEFAULT_TTS_PROVIDER)
-  const [tldwTtsModel] = useStorage("tldwTtsModel", DEFAULT_TLDW_TTS_MODEL)
 
   // ── Translation ───────────────────────────────────────────────────────────
   const { t } = useTranslation(["common", "playground"])
@@ -264,7 +264,9 @@ export function useMessageState(props: MessageStateProps) {
   // ── Server / UI mode ─────────────────────────────────────────────────────
   const { capabilities } = useServerCapabilities()
   const uiMode = useUiModeStore((state) => state.mode)
-  const isProMode = uiMode === "pro"
+  const [developerToolsEnabled] = useChatDeveloperTools()
+  const isWebChat = (props as { messageView?: string }).messageView !== undefined
+  const isProMode = isWebChat ? developerToolsEnabled : uiMode === "pro"
 
   // ── Store selectors ───────────────────────────────────────────────────────
   const setReplyTarget = useStoreMessageOption((state) => state.setReplyTarget)
@@ -281,8 +283,7 @@ export function useMessageState(props: MessageStateProps) {
   // ── TTS ───────────────────────────────────────────────────────────────────
   const { cancel, isSpeaking, speak } = useTTS()
   const { healthState: audioHealthState, voicesAvailable } = useTldwAudioStatus({
-    requireVoices: ttsProvider === "tldw",
-    tldwTtsModel
+    requireVoices: ttsProvider === "tldw"
   })
 
   // ── Disco Skills ──────────────────────────────────────────────────────────
@@ -317,12 +318,7 @@ export function useMessageState(props: MessageStateProps) {
 
   // ── Derived: error state ──────────────────────────────────────────────────
   const errorPayload = decodeChatErrorPayload(props.message)
-  const errorFriendlyText = React.useMemo(() => {
-    if (!errorPayload) return null
-    return [errorPayload.summary, errorPayload.hint, errorPayload.detail]
-      .filter(Boolean)
-      .join("\n")
-  }, [errorPayload])
+  const errorFriendlyText = errorPayload ? formatChatErrorActionText(errorPayload) : null
 
   // ── Derived: usage / cost ─────────────────────────────────────────────────
   const messageUsage = React.useMemo(
@@ -856,7 +852,7 @@ export function useMessageState(props: MessageStateProps) {
   // ── Derived: reply ────────────────────────────────────────────────────────
   const replyId = props.messageId ?? props.serverMessageId ?? null
   const canReply =
-    isProMode &&
+    (isWebChat || isProMode) &&
     Boolean(replyId) &&
     !props.compareSelectable &&
     !props.message_type?.startsWith("compare")

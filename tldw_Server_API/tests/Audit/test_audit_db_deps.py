@@ -1,5 +1,6 @@
 import asyncio
 import concurrent.futures
+import threading
 import time
 
 import pytest
@@ -231,6 +232,22 @@ async def test_shutdown_all_audit_services_returns_summary_and_can_raise(monkeyp
 
 
 @pytest.mark.asyncio
+async def test_shutdown_all_audit_services_stops_each_cached_service_once(monkeypatch):
+    """Taking a service out of the cache must not schedule a second stop behind the first one."""
+    loop = asyncio.get_running_loop()
+    service = _StoppingService(loop)
+    scheduled = []
+    monkeypatch.setattr(deps, "_schedule_service_stop", lambda *args: scheduled.append(args))
+    cache = deps._build_cache()
+    cache[1] = service
+    monkeypatch.setattr(deps, "_all_loop_states", lambda: [deps._LoopState(cache=cache, loop=loop)])
+
+    summary = await deps.shutdown_all_audit_services(raise_on_error=False)
+
+    assert (summary.stopped, service.stopped, scheduled) == (1, True, [])
+
+
+@pytest.mark.asyncio
 async def test_shutdown_all_audit_services_logs_sanitized_stop_failure(monkeypatch):
     loop = asyncio.get_running_loop()
     service = _SensitiveFailingStopService(loop)
@@ -430,6 +447,7 @@ async def test_stop_audit_service_instance_cancels_cross_loop_future_on_timeout(
         return future
 
     monkeypatch.setattr(asyncio, "run_coroutine_threadsafe", _fake_run_coroutine_threadsafe)
+    monkeypatch.setattr(deps, "_STOP_CLEANUP_GRACE_S", 0.01)
 
     stopped_ok, timeout_hit, error_message, exc = await deps._stop_audit_service_instance(
         _CrossLoopService(),
@@ -442,6 +460,34 @@ async def test_stop_audit_service_instance_cancels_cross_loop_future_on_timeout(
     assert error_message is not None and "timed out" in error_message
     assert isinstance(exc, asyncio.TimeoutError)
     assert cancel_called["value"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_timed_out_stop_on_another_loop_finishes_its_clean_up_first():
+    """The next shutdown steps close that loop, so the stop must have saved its events by then."""
+    cleaned = threading.Event()
+
+    class _Service:
+        async def stop(self) -> None:
+            try:
+                await asyncio.sleep(60)
+            finally:
+                await asyncio.sleep(0.2)
+                cleaned.set()
+
+    service = _Service()
+    service.owner_loop = asyncio.new_event_loop()
+    runner = threading.Thread(target=service.owner_loop.run_forever, daemon=True)
+    runner.start()
+    try:
+        result = await deps._stop_audit_service_instance(service, label="cross-loop", timeout_s=0.05)
+        assert cleaned.is_set()
+        assert result[:2] == (False, True)
+    finally:
+        await asyncio.to_thread(cleaned.wait, 10)
+        service.owner_loop.call_soon_threadsafe(service.owner_loop.stop)
+        await asyncio.to_thread(runner.join, 10)
+        service.owner_loop.close()
 
 
 @pytest.mark.asyncio
@@ -498,3 +544,62 @@ async def test_optional_audit_service_routes_system_id_to_default(monkeypatch):
 
     assert svc is sentinel
     assert called["default"] is True
+
+
+class _SettingsReads:
+    """Records the settings keys shutdown reads; raises when reading is forbidden."""
+
+    def __init__(self, *, forbid: bool, value=None) -> None:
+        self.keys: list[str] = []
+        self.forbid = forbid
+        self.value = value
+
+    def get(self, key, default=None):
+        self.keys.append(key)
+        if self.forbid:
+            raise AssertionError("settings must not be read")
+        return default if self.value is None else self.value
+
+
+@pytest.mark.asyncio
+async def test_shutdown_with_nothing_to_stop_does_not_read_settings(monkeypatch):
+    """Test teardowns run this while a test's config-loader stub is still patched in (TASK-13400)."""
+    reads = _SettingsReads(forbid=True)
+    monkeypatch.setattr(deps, "settings", reads)
+    monkeypatch.setattr(deps, "_scheduled_stop_futures", set())
+    monkeypatch.setattr(deps, "_all_loop_states", lambda: [deps._LoopState(cache={}, loop=asyncio.get_running_loop())])
+
+    summary = await deps.shutdown_all_audit_services()
+
+    assert (summary.requested, summary.stopped, summary.error_count, summary.timeout_count) == (0, 0, 0, 0)
+    assert reads.keys == []
+
+
+@pytest.mark.asyncio
+async def test_shutdown_with_a_cached_service_reads_the_timeout_once(monkeypatch):
+    reads = _SettingsReads(forbid=False)
+    service = _StoppingService(asyncio.get_running_loop())
+    monkeypatch.setattr(deps, "settings", reads)
+    monkeypatch.setattr(deps, "_scheduled_stop_futures", set())
+    monkeypatch.setattr(deps, "_all_loop_states", lambda: [deps._LoopState(cache={1: service}, loop=asyncio.get_running_loop())])
+
+    summary = await deps.shutdown_all_audit_services()
+
+    assert (summary.requested, summary.stopped) == (1, 1)
+    assert service.stopped
+    assert reads.keys == ["AUDIT_SHUTDOWN_TIMEOUT_SECONDS"]
+
+
+@pytest.mark.asyncio
+async def test_shutdown_with_only_a_pending_scheduled_stop_reads_the_timeout_and_drains(monkeypatch):
+    reads = _SettingsReads(forbid=False, value="0.05")
+    pending: concurrent.futures.Future = concurrent.futures.Future()
+    monkeypatch.setattr(deps, "settings", reads)
+    monkeypatch.setattr(deps, "_scheduled_stop_futures", {pending})
+    monkeypatch.setattr(deps, "_all_loop_states", lambda: [deps._LoopState(cache={}, loop=asyncio.get_running_loop())])
+
+    summary = await deps.shutdown_all_audit_services(raise_on_error=False)
+
+    assert reads.keys == ["AUDIT_SHUTDOWN_TIMEOUT_SECONDS"]
+    assert (summary.requested, summary.timeout_count) == (0, 1)
+    assert "drain timed out after 0.05s" in summary.errors[0]

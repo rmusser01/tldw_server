@@ -17,6 +17,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.noncritical import 
 )
 
 _MEDIA_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = MEDIA_NONCRITICAL_EXCEPTIONS
+_MAX_AUDIO_PRESETS_PER_USER = 200
 
 
 def _db_bool(self: Any, value: bool) -> bool | int:
@@ -81,14 +82,14 @@ def _check_audio_preset_name_available(
         (
             "SELECT id FROM audio_presets "
             "WHERE user_id = ? AND kind = ? AND deleted = ? AND LOWER(name) = LOWER(?) "
-            "AND (? IS NULL OR id <> ?) LIMIT 1"
+            "AND (? OR id <> ?) LIMIT 1"
         ),
         (
             str(user_id),
             str(kind),
             _db_bool(self, False),
             str(name),
-            excluded_preset_id,
+            excluded_preset_id is None,
             excluded_preset_id,
         ),
         connection=conn,
@@ -111,9 +112,9 @@ def _get_audio_preset_row(
             "SELECT id, user_id AS owner_user_id, kind, name, description, favorite, is_default, "
             "config_json, capability_assumptions_json, created_at, updated_at "
             "FROM audio_presets WHERE id = ? AND user_id = ? "
-            "AND (? IS NULL OR deleted = ?) LIMIT 1"
+            "AND (? OR deleted = ?) LIMIT 1"
         ),
-        (str(preset_id), str(user_id), deleted_filter, deleted_filter),
+        (str(preset_id), str(user_id), deleted_filter is None, deleted_filter),
         connection=conn,
     ).fetchone()
     return _row_to_audio_preset(row)
@@ -140,6 +141,16 @@ def create_audio_preset(
     name_str = _normalize_preset_name(name)
 
     with self.transaction() as conn:
+        # SQLite begins an immediate write transaction. PostgreSQL writers for
+        # the same owner must also serialize before taking the count.
+        if self.backend_type == BackendType.POSTGRESQL:
+            self.execute_query(
+                "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
+                (f"audio-preset-limit:{user_id_str}",),
+                connection=conn,
+            )
+        if self.count_audio_presets(user_id=user_id_str) >= _MAX_AUDIO_PRESETS_PER_USER:
+            raise ConflictError(f"Audio preset limit reached ({_MAX_AUDIO_PRESETS_PER_USER} per user).")
         _check_audio_preset_name_available(
             self,
             user_id=user_id_str,
@@ -215,19 +226,19 @@ def list_audio_presets(
             "SELECT id, user_id AS owner_user_id, kind, name, description, favorite, is_default, "
             "config_json, capability_assumptions_json, created_at, updated_at "
             "FROM audio_presets WHERE user_id = ? AND deleted = ? "
-            "AND (? IS NULL OR kind = ?) "
-            "AND (? IS NULL OR favorite = ?) "
-            "AND (? IS NULL OR is_default = ?) "
+            "AND (? OR kind = ?) "
+            "AND (? OR favorite = ?) "
+            "AND (? OR is_default = ?) "
             "ORDER BY updated_at DESC, created_at DESC, name ASC LIMIT ? OFFSET ?"
         ),
         (
             str(user_id),
             _db_bool(self, False),
+            kind_filter is None,
             kind_filter,
-            kind_filter,
+            favorite_filter is None,
             favorite_filter,
-            favorite_filter,
-            is_default_filter,
+            is_default_filter is None,
             is_default_filter,
             limit,
             offset,
@@ -252,18 +263,18 @@ def count_audio_presets(
         (
             "SELECT COUNT(*) AS count FROM audio_presets "
             "WHERE user_id = ? AND deleted = ? "
-            "AND (? IS NULL OR kind = ?) "
-            "AND (? IS NULL OR favorite = ?) "
-            "AND (? IS NULL OR is_default = ?)"
+            "AND (? OR kind = ?) "
+            "AND (? OR favorite = ?) "
+            "AND (? OR is_default = ?)"
         ),
         (
             str(user_id),
             _db_bool(self, False),
+            kind_filter is None,
             kind_filter,
-            kind_filter,
+            favorite_filter is None,
             favorite_filter,
-            favorite_filter,
-            is_default_filter,
+            is_default_filter is None,
             is_default_filter,
         ),
     ).fetchone()

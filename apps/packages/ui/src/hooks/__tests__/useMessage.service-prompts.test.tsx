@@ -5,6 +5,7 @@ import { serverChatMirrorOwnerKey } from "@/db/dexie/server-chat-mirror"
 import type { AssistantSelection } from "@/types/assistant-selection"
 import type { EffectiveAssistantState } from "@/hooks/chat/effective-assistant-state"
 import type { SelectedChatModelValidationResult } from "@/utils/chat-model-validation"
+import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import { act, render, renderHook, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -289,7 +290,7 @@ vi.mock("~/store/option", async (importOriginal) => {
         setState: (
           update:
             | Record<string, unknown>
-            | ((state: typeof mocks.storeState) => Record<string, unknown>)
+            | ((state: Record<string, unknown>) => Record<string, unknown>)
         ) => {
           if (mocks.useRealQueueState)
             actual.useStoreMessageOption.setState(update)
@@ -458,7 +459,8 @@ vi.mock("@/utils/generate-history", () => ({
   generateHistory: () => []
 }))
 
-vi.mock("@/libs/reasoning", () => ({
+vi.mock("@/libs/reasoning", async importOriginal => ({
+  ...await importOriginal<typeof import("@/libs/reasoning")>(),
   isReasoningEnded: () => false,
   isReasoningStarted: () => false,
   mergeReasoningContent: (value: string) => value,
@@ -546,6 +548,9 @@ vi.mock("@/utils/mcp-disclosure", () => ({
 import { useMessage as useRawMessage } from "../useMessage"
 import { validateSelectedChatModelAvailability } from "@/utils/chat-model-validation"
 import { normalChatMode } from "../chat-modes/normalChatMode"
+import { useQueuedRequests } from "../chat/useQueuedRequests"
+import { throwIfChatSubmitUnsuccessful } from "../chat/chat-action-utils"
+import { buildQueuedRequest } from "@/utils/chat-request-queue"
 
 import { captureActorSettingsTarget } from "@/utils/actor-settings-target"
 import { freshChatDraftAddress, type ChatDraftAddress } from "@/utils/chat-draft-address"
@@ -811,6 +816,50 @@ describe("useMessage legacy Sidepanel Service Prompts", () => {
           Object.prototype.hasOwnProperty.call(values, key) ? values[key] : _match
         )
     )
+  })
+
+  it("drains a queued turn after a projected normal-mode adoption and dispatches the next turn", async () => {
+    const { useStoreMessageOption: realStore } = await vi.importActual<typeof import("@/store/option")>("@/store/option")
+    const previous = realStore.getState()
+    mocks.useRealQueueState = true
+    realStore.setState({ historyId: null, serverChatId: null, serverChatMetaLoaded: false, messages: [], history: [], temporaryChat: false, chatMode: "normal", streaming: false, selectedSystemPrompt: null,
+      queuedMessages: ["first", "second"].map(id => buildQueuedRequest({ id, conversationId: null, promptText: id, snapshot: { chatMode: "normal" } })) })
+    vi.mocked(normalChatMode).mockResolvedValue({ status: "submitted" })
+    vi.mocked(normalChatMode).mockImplementationOnce(async (...args) => {
+      // Project the normal-mode callback; this does not exercise H1 adoption.
+      args[6].setServerChatId!("created-native")
+      realStore.getState().setServerChatMetaLoaded(true)
+      return { status: "submitted" }
+    })
+    const hook = renderHook(() => {
+      const chat = useMessage()
+      const state = realStore()
+      return useQueuedRequests({
+        isConnectionReady: chat.conversationMetadata.isReady, isStreaming: false,
+        queue: state.queuedMessages, setQueue: state.setQueuedMessages,
+        sendQueuedRequest: async item => {
+          const guard = chat.conversationMetadata.captureQueuedDispatchGuard(item.conversationId)
+          throwIfChatSubmitUnsuccessful(await chat.onSubmit({ message: item.promptText, image: "", requestOverrides: { chatMode: "normal" }, assertQueuedDispatchCurrent: guard }))
+        },
+        canCommitDispatchResult: chat.conversationMetadata.isQueuedCompletionCurrent,
+        stopStreamingRequest: () => {}
+      })
+    })
+    try {
+      await act(async () => { await hook.result.current.flushNext() })
+      expect(normalChatMode).toHaveBeenCalledOnce()
+      expect(realStore.getState().serverChatId).toBe("created-native")
+      expect(realStore.getState().queuedMessages[0]?.status).not.toBe("blocked")
+      expect(realStore.getState().queuedMessages.map(item => item.id)).toEqual(["second"])
+      await act(async () => { await hook.result.current.flushNext() })
+      expect(realStore.getState().queuedMessages).toEqual([])
+      expect(vi.mocked(normalChatMode).mock.calls.map(args => args[0])).toEqual(["first", "second"])
+    } finally {
+      hook.unmount()
+      realStore.setState(previous, true)
+      mocks.useRealQueueState = false
+      vi.mocked(normalChatMode).mockReset()
+    }
   })
 
   it.each([false, true])("sends preset requests with the resolved model and OCR override (%s)", async (useOCR) => {
@@ -1114,7 +1163,14 @@ describe("useMessage legacy Sidepanel Service Prompts", () => {
           saveToDb: true,
           scopeSignal: scope.signal,
           message: "Original request",
-          fullText: "Saved reply"
+          fullText: "Saved reply",
+          isRegenerate: false,
+          source: [],
+          reasoning_time_taken: 0,
+          selectedModel: "model-1",
+          image: "",
+          modelId: "model-1",
+          assistantMessageId: "saved-reply"
         })
         return { status: "submitted" }
       })
@@ -1313,6 +1369,33 @@ describe("useMessage legacy Sidepanel Service Prompts", () => {
     const snapshot = await mocks.loadServicePromptSnapshot.mock.results[0].value
     expect(Object.isFrozen(snapshot)).toBe(true)
     expect(Object.isFrozen(snapshot.definitions)).toBe(true)
+  })
+
+  it.each(["rag", "vision"] as const)("returns a still-owned side-panel draft after a scope refusal before %s sends", async chatMode => {
+    mocks.loadServicePromptSnapshot.mockRejectedValueOnce(createServicePromptScopeChangedError("request_config_scope_changed"))
+    const { result } = renderHook(() => useMessage())
+
+    let outcome!: Awaited<ReturnType<typeof result.current.onSubmit>>
+    await act(async () => {
+      outcome = await result.current.onSubmit({
+        message: "Question to keep", image: "", controller: new AbortController(), requestOverrides: { chatMode }
+      })
+    })
+
+    const description = "Your message wasn't added to the chat. The active server or account changed. Reopen the page and try again."
+    expect(outcome).toMatchObject({ status: "failed", restoreDraft: true, errorMessage: description })
+    const sourceIsCurrent = outcome?.status === "failed" ? outcome.restoreDraftIsCurrent : undefined
+    expect(sourceIsCurrent?.()).toBe(true)
+    const { restoreRevision } = usePlaygroundSessionStore.getState()
+    try {
+      act(() => usePlaygroundSessionStore.setState({ restoreRevision: restoreRevision + 1 }))
+      expect(sourceIsCurrent?.()).toBe(false)
+    } finally {
+      act(() => usePlaygroundSessionStore.setState({ restoreRevision }))
+    }
+    expectNoMessageMutation()
+    expect(mocks.promptForRag).not.toHaveBeenCalled()
+    expect(mocks.notification.error).toHaveBeenCalledWith({ message: "error", description })
   })
 
   it("blocks unresolved supported-server migration with a Workflow prompts link", async () => {
@@ -1699,7 +1782,7 @@ describe("useMessage legacy Sidepanel Service Prompts", () => {
     expect(mocks.saveMessageOnSuccess).toHaveBeenCalledTimes(1)
   })
 
-  it("stops Sidepanel retrieval when media ingest rejects the captured account", async () => {
+  it("restores the unsent question when website preparation rejects the captured account", async () => {
     mocks.addMedia.mockRejectedValueOnce(Object.assign(new Error("scope changed"), {
       status: 412,
       details: {
@@ -1710,19 +1793,76 @@ describe("useMessage legacy Sidepanel Service Prompts", () => {
     mocks.loadServicePromptSnapshot.mockResolvedValue(snapshot)
     const { result } = renderHook(() => useMessage())
 
+    let outcome!: Awaited<ReturnType<typeof result.current.onSubmit>>
     await act(async () => {
-      await result.current.onSubmit({
+      outcome = await result.current.onSubmit({
         message: "Current follow-up",
         image: "",
         controller: new AbortController()
       })
     })
 
+    const description = "Your message wasn't added to the chat. The active server or account changed. Reopen the page and try again."
+    expect(outcome).toMatchObject({ status: "failed", errorMessage: description, restoreDraft: true })
+    expect(outcome?.status === "failed" && outcome.restoreDraftIsCurrent?.()).toBe(true)
+    expect(mocks.notification.error).toHaveBeenCalledWith({ message: "error", description })
+    expect(mocks.finalModel.stream).not.toHaveBeenCalled()
     expect(mocks.ragSearch).not.toHaveBeenCalled()
     expect(mocks.saveMessageOnSuccess).not.toHaveBeenCalled()
     expect(mocks.saveMessageOnError).not.toHaveBeenCalled()
     expect(mocks.setMessages).toHaveBeenLastCalledWith(mocks.storeState.messages)
     expect(mocks.setHistory).toHaveBeenLastCalledWith(mocks.history)
+  })
+
+  it("rolls back the pending question quietly when Stop interrupts website preparation", async () => {
+    const controller = new AbortController()
+    let stopIngest!: () => void
+    const ingest = new Promise<never>((_resolve, reject) => {
+      stopIngest = () => reject(new DOMException("User stopped preparation", "AbortError"))
+    })
+    mocks.addMedia.mockReturnValueOnce(ingest)
+    mocks.loadServicePromptSnapshot.mockResolvedValueOnce(mocks.makeSnapshot(
+      "supported", "Answer {context} {question}", "Rewrite {chat_history} {question}", { scopeSignal: controller.signal }
+    ))
+    const projection = projectLegacyChatState()
+    const { result } = renderHook(() => useMessage())
+    const submission = result.current.onSubmit({ message: "Current follow-up", image: "", controller })
+    await waitFor(() => expect(mocks.addMedia).toHaveBeenCalledOnce())
+
+    let outcome!: Awaited<typeof submission>
+    await act(async () => {
+      controller.abort()
+      stopIngest()
+      outcome = await submission
+    })
+
+    expect(outcome).toEqual({ status: "skipped", reason: "Request cancelled" })
+    expect(projection.messages).toEqual(mocks.storeState.messages)
+    expect(projection.history).toEqual(mocks.history)
+    expect(mocks.finalModel.stream).not.toHaveBeenCalled()
+    expect(mocks.saveMessageOnError).not.toHaveBeenCalled()
+    expect(mocks.notification.error).not.toHaveBeenCalled()
+  })
+
+  it.each(["rag", "vision", "preset"] as const)("explains a compact %s response rejection with shared recovery guidance", async mode => {
+    mocks.finalModel.stream.mockRejectedValueOnce(Object.assign(new Error("provider_limit GET https://provider.example/internal"), { status: 429 }))
+    const { result } = renderHook(() => useMessage())
+
+    await act(async () => {
+      await result.current.onSubmit({
+        message: "Current follow-up",
+        image: "",
+        controller: new AbortController(),
+        requestOverrides: { chatMode: mode === "preset" ? "normal" : mode },
+        ...(mode === "preset" ? { messageType: "summary" } : {})
+      })
+    })
+
+    expect(mocks.finalModel.stream).toHaveBeenCalledOnce()
+    expect(mocks.notification.error).toHaveBeenCalledWith({
+      message: "error",
+      description: "Could not complete the chat request. Wait a moment and try again."
+    })
   })
 
   it("discards partial Sidepanel output when the prompt scope changes", async () => {
@@ -1788,14 +1928,17 @@ describe("useMessage legacy Sidepanel Service Prompts", () => {
     )
     const { result } = renderHook(() => useMessage())
 
+    let outcome!: Awaited<ReturnType<typeof result.current.onSubmit>>
     await act(async () => {
-      await result.current.onSubmit({
+      outcome = await result.current.onSubmit({
         message: "Current follow-up",
         image: "",
         controller: new AbortController()
       })
     })
 
+    expect(outcome).toMatchObject({ status: "failed", errorMessage: expect.stringContaining("The active server or account changed.") })
+    expect(outcome).not.toHaveProperty("restoreDraft")
     expect(mocks.saveMessageOnSuccess).not.toHaveBeenCalled()
     expect(mocks.saveMessageOnError).not.toHaveBeenCalled()
     expect(mocks.setMessages).toHaveBeenLastCalledWith(mocks.storeState.messages)

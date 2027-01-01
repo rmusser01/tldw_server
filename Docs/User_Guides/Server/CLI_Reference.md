@@ -24,6 +24,17 @@ After completing one profile guide, use:
 - API Documentation: `http://127.0.0.1:8000/docs`
 - Quickstart Guide: `http://127.0.0.1:8000/api/v1/config/quickstart`
 
+## Evaluation commands
+
+`tldw-evals eval` runs G-Eval, RAG, response-quality and custom metric judges. Direct commands and JSON batch records accept a provider and model. RAG and quality save scored results in the selected evaluation history by default. Use the global `--db-path` to select that SQLite file. G-Eval keeps its existing `geval_results.json` report in the current directory. Each of these three commands accepts `--no-save`. Custom metrics return a score without writing history.
+
+```bash
+tldw-evals --db-path ./Databases/evaluations.db eval quality "What color is the sky?" "Blue." --provider ollama --model local-judge
+tldw-evals eval batch evaluations.json --output results.json
+```
+
+Quality always evaluates relevance, completeness, clarity and accuracy. Repeat `--criteria` to add named criteria. In a batch record, `save` accepts a JSON boolean. A failed or unscored record includes its one-based index and an error. The command finishes the other records, writes the requested report, and exits with a failure status if any record failed or was unscored.
+
 ## Running Tests
 
 ```bash

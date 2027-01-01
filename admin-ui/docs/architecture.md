@@ -105,7 +105,7 @@ The application avoids a global state library. State strategies:
 
 - **React component state** -- for local UI state (form fields, open/close toggles).
 - **URL search parameters** -- for filter state, pagination, and sort order. Uses `use-url-state.ts` for type-safe read/write of URL params. This makes views shareable and bookmarkable.
-- **Scoped localStorage** -- `lib/scoped-storage.ts` provides namespaced `getItem`/`setItem` for persisting user preferences (collapsed sidebar, theme, etc.) without key collisions.
+- **Browser preferences**. Saved views, alert rules and the selected organization persist across reloads within one login. Each successful password, MFA or API-key login receives a fresh random public namespace. Logout clears the captured namespace. Stored preferences from expired sessions and older unscoped versions are ignored. Theme remains a device preference.
 - **Custom hooks** -- `use-paged-resource.ts` provides a generic hook for fetching paginated lists with loading/error/refresh state. `use-resource-state.ts` provides CRUD lifecycle state.
 - **Fetch-on-mount** pattern -- pages fetch data in `useEffect` via the `api` client. No query cache layer.
 

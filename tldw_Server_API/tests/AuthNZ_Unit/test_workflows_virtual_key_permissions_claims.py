@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import time
 from types import SimpleNamespace
 from typing import Any, Optional
 
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from jose import jwt
 from starlette.requests import Request
 
 from tldw_Server_API.app.api.v1.API_Deps import auth_deps
@@ -13,6 +15,7 @@ from tldw_Server_API.app.api.v1.endpoints import workflows as wf_mod
 from tldw_Server_API.app.core.AuthNZ.permissions import WORKFLOWS_ADMIN
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
 
+CHECKED_AT = int(time.time()) - 60  # the second the (faked) credential check stored, before the mint
 
 def _make_principal(
     *,
@@ -52,6 +55,7 @@ def _build_app_with_overrides(
                 headers={"WWW-Authenticate": "Bearer"},
             )
         assert principal is not None, "principal must be provided when fail_with_401 is False"
+        request.state.credential_checked_at = CHECKED_AT
         ip = request.client.host if getattr(request, "client", None) else None
         ua = request.headers.get("User-Agent") if getattr(request, "headers", None) else None
         request_id = request.headers.get("X-Request-ID") if getattr(request, "headers", None) else None
@@ -159,3 +163,4 @@ def test_workflows_virtual_key_200_for_admin_with_workflows_admin_permission(mon
     data = resp.json()
     assert "token" in data
     assert data.get("scope") == "workflows"
+    assert jwt.get_unverified_claims(data["token"])["iat"] == CHECKED_AT  # a take-back since refuses it

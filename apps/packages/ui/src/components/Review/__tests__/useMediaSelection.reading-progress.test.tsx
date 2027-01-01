@@ -58,7 +58,8 @@ const createDeps = (displayResults: MediaResultItem[]) => ({
   setSelectedContent: vi.fn(),
   setSelectedDetail: vi.fn(),
   setLastFetchedId: vi.fn(),
-  refetch: vi.fn()
+  refetch: vi.fn(),
+  openCompareView: vi.fn()
 })
 
 describe('useMediaSelection reading progress', () => {

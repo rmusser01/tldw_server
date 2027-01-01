@@ -63,6 +63,9 @@ interface FilterPanelProps {
   favoritesCount?: number
   activeFilterCount?: number
   onClearAll?: () => void
+  /** When set with onToggleCollapsed, the "Filters" header becomes a disclosure. */
+  collapsed?: boolean
+  onToggleCollapsed?: () => void
 }
 
 // Normalize media type to Title Case for consistent display
@@ -169,7 +172,9 @@ export function FilterPanel({
   onShowFavoritesOnlyChange,
   favoritesCount = 0,
   activeFilterCount = 0,
-  onClearAll
+  onClearAll,
+  collapsed = false,
+  onToggleCollapsed
 }: FilterPanelProps) {
   const { t } = useTranslation(['review'])
   const [keywordSearchText, setKeywordSearchText] = useState('')
@@ -406,12 +411,29 @@ export function FilterPanel({
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2 text-text">
-          <Filter className="w-4 h-4" />
-          <span>
-            {t('review:reviewPage.filters', { defaultValue: 'Filters' })}
-          </span>
-        </div>
+        {onToggleCollapsed ? (
+          <button
+            type="button"
+            onClick={onToggleCollapsed}
+            aria-expanded={!collapsed}
+            aria-controls={collapsed ? undefined : 'media-filter-panel-body'}
+            className="flex min-h-[24px] items-center gap-2 rounded text-text hover:text-primary"
+          >
+            <Filter className="w-4 h-4" />
+            <span>
+              {t('review:reviewPage.filters', { defaultValue: 'Filters' })}
+              {derivedActiveFilterCount > 0 ? ` (${derivedActiveFilterCount})` : ''}
+            </span>
+            <ChevronDown className={`w-4 h-4 transition-transform ${collapsed ? '' : 'rotate-180'}`} />
+          </button>
+        ) : (
+          <div className="flex items-center gap-2 text-text">
+            <Filter className="w-4 h-4" />
+            <span>
+              {t('review:reviewPage.filters', { defaultValue: 'Filters' })}
+            </span>
+          </div>
+        )}
         <button
           type="button"
           onClick={handleClearAll}
@@ -434,6 +456,9 @@ export function FilterPanel({
         </button>
       </div>
 
+      {!collapsed && (
+      <div id="media-filter-panel-body" className="space-y-3">
+
       <div className="space-y-2">
         <div className="text-sm text-text">
           {t('review:mediaPage.searchMode', { defaultValue: 'Search mode' })}
@@ -444,7 +469,7 @@ export function FilterPanel({
             onClick={() => onSearchModeChange?.('full_text')}
             className={`flex-1 rounded-md px-2 py-1.5 text-xs font-medium transition-colors ${
               searchMode === 'full_text'
-                ? 'bg-primary text-white'
+                ? 'bg-primary text-primary-foreground'
                 : 'text-text hover:bg-surface'
             }`}
             aria-pressed={searchMode === 'full_text'}
@@ -456,10 +481,25 @@ export function FilterPanel({
           </button>
           <button
             type="button"
+            onClick={() => onSearchModeChange?.('semantic')}
+            className={`flex-1 rounded-md px-2 py-1.5 text-xs font-medium transition-colors ${
+              searchMode === 'semantic'
+                ? 'bg-primary text-primary-foreground'
+                : 'text-text hover:bg-surface'
+            }`}
+            aria-pressed={searchMode === 'semantic'}
+            aria-label={t('review:mediaPage.searchModeSemantic', {
+              defaultValue: 'Semantic search'
+            })}
+          >
+            {t('review:mediaPage.searchModeSemantic', { defaultValue: 'Semantic' })}
+          </button>
+          <button
+            type="button"
             onClick={() => onSearchModeChange?.('metadata')}
             className={`flex-1 rounded-md px-2 py-1.5 text-xs font-medium transition-colors ${
               searchMode === 'metadata'
-                ? 'bg-primary text-white'
+                ? 'bg-primary text-primary-foreground'
                 : 'text-text hover:bg-surface'
             }`}
             aria-pressed={searchMode === 'metadata'}
@@ -470,6 +510,13 @@ export function FilterPanel({
             {t('review:mediaPage.searchModeMetadata', { defaultValue: 'Metadata' })}
           </button>
         </div>
+        {searchMode === 'semantic' && (
+          <p className="text-[11px] text-text-muted">
+            {t('review:mediaPage.searchModeSemanticHint', {
+              defaultValue: 'Searches embedded media chunks by meaning using vector similarity.'
+            })}
+          </p>
+        )}
       </div>
 
       {/* Sort */}
@@ -526,6 +573,8 @@ export function FilterPanel({
           <button
             type="button"
             onClick={() => toggleSection('advanced')}
+            aria-expanded={expandedSections.advanced}
+            aria-controls="media-filter-advanced-section"
             className="flex items-center justify-between w-full text-sm text-text hover:text-text"
             title={t('review:mediaPage.advancedSearch', {
               defaultValue: 'Advanced search'
@@ -542,7 +591,7 @@ export function FilterPanel({
           </button>
 
           {expandedSections.advanced && (
-            <div className="space-y-3 pl-1">
+            <div id="media-filter-advanced-section" className="space-y-3 pl-1">
               <div className="space-y-1">
                 <label className="text-xs text-text-muted">
                   {t('review:mediaPage.exactPhrase', { defaultValue: 'Exact phrase' })}
@@ -656,10 +705,12 @@ export function FilterPanel({
           </div>
 
           <div className="space-y-2">
-            <label className="text-xs text-text-muted">
+            <label htmlFor="media-metadata-match-mode" className="text-xs text-text-muted">
               {t('review:mediaPage.matchMode', { defaultValue: 'Match mode' })}
             </label>
             <Select
+              id="media-metadata-match-mode"
+              aria-label={t('review:mediaPage.matchMode', { defaultValue: 'Match mode' })}
               value={metadataMatchMode}
               className="w-full"
               onChange={(value) =>
@@ -685,6 +736,7 @@ export function FilterPanel({
                 <div key={filter.id} className="space-y-1 rounded-md border border-border bg-surface p-2">
                   <div className="grid grid-cols-[1fr_1fr_auto] gap-2">
                     <Select
+                      aria-label={t('review:mediaPage.metadataField', { defaultValue: 'Metadata field' })}
                       value={filter.field}
                       className="w-full"
                       onChange={(value) =>
@@ -695,6 +747,7 @@ export function FilterPanel({
                       options={METADATA_SEARCH_FIELDS}
                     />
                     <Select
+                      aria-label={t('review:mediaPage.metadataOperator', { defaultValue: 'Metadata operator' })}
                       value={allowedOps.includes(filter.op) ? filter.op : allowedOps[0]}
                       className="w-full"
                       onChange={(value) =>
@@ -717,6 +770,7 @@ export function FilterPanel({
                   </div>
                   <input
                     type="text"
+                    aria-label={t('review:mediaPage.metadataValue', { defaultValue: 'Value' })}
                     value={filter.value}
                     onChange={(event) =>
                       handleMetadataFilterChange(filter.id, {
@@ -770,6 +824,8 @@ export function FilterPanel({
         <button
           type="button"
           onClick={() => toggleSection('mediaTypes')}
+          aria-expanded={expandedSections.mediaTypes}
+          aria-controls="media-filter-types-section"
           className="flex items-center justify-between w-full text-sm text-text hover:text-text"
           title={t('review:reviewPage.mediaTypes', {
             defaultValue: 'Media types'
@@ -785,7 +841,7 @@ export function FilterPanel({
           />
         </button>
         {expandedSections.mediaTypes && (
-          <div className="pl-1">
+          <div id="media-filter-types-section" className="pl-1">
             {mediaTypes.length > 0 ? (
               <div className="space-y-2">
                 {mediaTypes.map(type => {
@@ -951,6 +1007,8 @@ export function FilterPanel({
           })}`}
         </div>
       </div>
+      </div>
+      )}
     </div>
   )
 }

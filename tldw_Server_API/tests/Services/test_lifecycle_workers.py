@@ -367,16 +367,17 @@ async def test_stop_registered_workers_sets_events_and_waits_concurrently() -> N
 
     app = FastAPI()
 
+    both_stopping = asyncio.Barrier(2)
+
     async def _delayed_shutdown(stop_event: asyncio.Event) -> None:
         await stop_event.wait()
-        await asyncio.sleep(0.12)
+        await both_stopping.wait()  # Stopping the workers one by one would never get past this.
 
     stop_a = asyncio.Event()
     stop_b = asyncio.Event()
     task_a = asyncio.create_task(_delayed_shutdown(stop_a), name="worker-a-task")
     task_b = asyncio.create_task(_delayed_shutdown(stop_b), name="worker-b-task")
 
-    started = asyncio.get_running_loop().time()
     await stop_registered_workers(
         app,
         [
@@ -384,23 +385,22 @@ async def test_stop_registered_workers_sets_events_and_waits_concurrently() -> N
                 name="worker_a",
                 task=task_a,
                 stop_event=stop_a,
-                timeout_sec=1.0,
+                timeout_sec=5.0,
             ),
             ManagedWorker(
                 name="worker_b",
                 task=task_b,
                 stop_event=stop_b,
-                timeout_sec=1.0,
+                timeout_sec=5.0,
             ),
         ],
         stopped_names_attr="_tldw_stopped_worker_names",
         log_label="test worker",
     )
-    elapsed = asyncio.get_running_loop().time() - started
 
     assert stop_a.is_set() is True
     assert stop_b.is_set() is True
-    assert elapsed < 0.2
+    assert not task_a.cancelled() and not task_b.cancelled()
     assert app.state._tldw_stopped_worker_names == ["worker_a", "worker_b"]
 
 
@@ -736,3 +736,62 @@ async def test_stop_registered_workers_cancels_timeout_without_blocking_cooperat
         "cooperative_worker",
         "stubborn_worker",
     ]
+
+
+async def _stop_registered_worker(task: asyncio.Task[None]) -> None:
+    from tldw_Server_API.app.services import lifecycle_workers
+
+    worker = lifecycle_workers.ManagedWorker(
+        name="stuck", task=task, stop_event=None, category="jobs", timeout_sec=0.01,
+        shutdown_phase=lifecycle_workers.ShutdownPhase.BACKGROUND_WORKER_SHUTDOWN,
+    )
+    await lifecycle_workers.stop_registered_workers(
+        FastAPI(), [worker], stopped_names_attr="stopped", log_label="worker",
+    )
+
+
+async def _stop_job_poller(task: asyncio.Task[None]) -> None:
+    from tldw_Server_API.app.services import shutdown_owned_job_pollers
+
+    poller = shutdown_owned_job_pollers.ManagedJobPoller(name="stuck", task=task, stop_event=None, timeout_sec=0.01)
+    await shutdown_owned_job_pollers.stop_registered_job_pollers(FastAPI(), [poller])
+
+
+async def _roll_back_maintenance_task(task: asyncio.Task[None]) -> None:
+    from tldw_Server_API.app.services import startup_maintenance_schedulers
+
+    await startup_maintenance_schedulers._cancel_unregistered_task(task, timeout=0.01)
+
+
+async def _roll_back_auxiliary_task(task: asyncio.Task[None]) -> None:
+    from tldw_Server_API.app.services import startup_auxiliary_services
+
+    await startup_auxiliary_services._cancel_unregistered_task(task, timeout=0.01)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stop",
+    [_stop_registered_worker, _stop_job_poller, _roll_back_maintenance_task, _roll_back_auxiliary_task],
+)
+async def test_stop_limit_holds_while_a_cancelled_task_waits_for_its_thread(stop) -> None:
+    release = asyncio.Event()
+
+    async def wait_despite_cancellation() -> None:
+        while not release.is_set():
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                continue
+
+    task = asyncio.create_task(wait_despite_cancellation())
+    await asyncio.sleep(0)
+    stopping = asyncio.create_task(stop(task))
+    try:
+        done, _ = await asyncio.wait({stopping}, timeout=5)
+        assert stopping in done
+        assert not task.done()
+    finally:
+        release.set()
+        await asyncio.gather(stopping, task)

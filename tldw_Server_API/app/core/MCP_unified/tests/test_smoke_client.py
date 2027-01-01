@@ -9,6 +9,7 @@ import os
 import shutil
 import sys
 from pathlib import Path
+from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -1729,6 +1730,89 @@ async def test_live_websocket_transport_adds_profile_header_and_auth_headers() -
     assert query["client_id"] == ["smoke"]  # nosec B101
     assert "profile" not in query  # nosec B101
     assert "profile_id" not in query  # nosec B101
+
+
+@pytest.mark.asyncio
+async def test_live_websocket_cancel_releases_single_and_batch_before_send() -> None:
+    """Cancelling queued requests releases every id without closing the socket."""
+    from mcp_unified.smoke.transports import LiveWebSocketTransport
+
+    transport = LiveWebSocketTransport("ws://127.0.0.1/mcp")
+    connection = AsyncMock()
+    transport._connection = connection
+    single = {"jsonrpc": "2.0", "id": 1, "method": "ping"}
+    batch = [dict(single, id=2), dict(single, id=3)]
+    try:
+        async with transport._send_lock:
+            tasks = [asyncio.create_task(transport.request(item)) for item in (single, batch)]
+            await asyncio.sleep(0)
+            waiting = list(transport._pending.values())
+            assert len(waiting) == 3  # nosec B101
+            for task in tasks:
+                task.cancel()
+            for task in tasks:
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            assert not transport._pending  # nosec B101
+            assert all(future.cancelled() for future in waiting)  # nosec B101
+            connection.send.assert_not_awaited()
+            connection.close.assert_not_awaited()
+
+        followup = asyncio.create_task(transport.request(single))
+        await asyncio.sleep(0)
+        reply = {"jsonrpc": "2.0", "id": 1, "result": {}}
+        transport._handle_message(reply)
+        assert await followup == reply  # nosec B101
+    finally:
+        await transport.close()
+    connection.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_live_websocket_batch_cleanup_preserves_reused_id() -> None:
+    """A partial batch no longer owns an id after the receiver delivers its reply."""
+    from mcp_unified.smoke.transports import LiveWebSocketTransport
+
+    transport = LiveWebSocketTransport("ws://127.0.0.1/mcp")
+    transport._connection = AsyncMock()
+    first = {"jsonrpc": "2.0", "id": 1, "method": "ping"}
+    reply = {"jsonrpc": "2.0", "id": 1, "result": {}}
+    try:
+        batch = asyncio.create_task(transport.request([first, dict(first, id=2)]))
+        await asyncio.sleep(0)
+        transport._handle_message(reply)
+        followup = asyncio.create_task(transport.request(first))
+        await asyncio.sleep(0)
+        batch.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await batch
+        assert set(transport._pending) == {1}  # nosec B101
+        transport._handle_message(reply)
+        assert await followup == reply  # nosec B101
+    finally:
+        await transport.close()
+
+
+@pytest.mark.asyncio
+async def test_live_websocket_timeout_late_reply_and_shutdown() -> None:
+    """Expired replies remain unexpected and shutdown still fails active requests."""
+    from mcp_unified.smoke.transports import LiveWebSocketTransport, McpSmokeTransportError
+
+    transport = LiveWebSocketTransport("ws://127.0.0.1/mcp", timeout=0)
+    transport._connection = AsyncMock()
+    request = {"jsonrpc": "2.0", "id": 1, "method": "ping"}
+    with pytest.raises(McpSmokeTransportError, match="transport_websocket_response_timeout"):
+        await transport.request(request)
+    with pytest.raises(McpSmokeTransportError, match="transport_unexpected_websocket_response"):
+        transport._handle_message({"jsonrpc": "2.0", "id": 1, "result": {}})
+
+    transport.timeout = None
+    active = asyncio.create_task(transport.request(dict(request, id=2)))
+    await asyncio.sleep(0)
+    await transport.close()
+    with pytest.raises(McpSmokeTransportError, match="transport_websocket_closed"):
+        await active
+    assert not transport._pending  # nosec B101
 
 
 @pytest.mark.asyncio

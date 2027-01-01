@@ -3,6 +3,8 @@ import json
 import os
 import sqlite3
 import stat
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -32,17 +34,12 @@ class FakeChaChaDB:
         self.messages_by_conversation = messages_by_conversation
         self.metadata_by_message_id = metadata_by_message_id
         self.settings_by_conversation = settings_by_conversation or {}
+        self.message_store = self
 
-    def get_messages_for_conversation(
-        self,
-        conversation_id: str,
-        limit: int = 1000,
-        offset: int = 0,
-        order_by_timestamp: str = "ASC",
-        include_deleted: bool = False,
-    ) -> list[dict[str, Any]]:
-        del limit, offset, order_by_timestamp, include_deleted
-        return list(self.messages_by_conversation.get(conversation_id, []))
+    def iter_live_message_id_pages(self, conversation_id):
+        ids = [row["id"] for row in self.messages_by_conversation.get(conversation_id, [])]
+        if ids:
+            yield ids
 
     def get_message_metadata_map(self, message_ids: list[str]) -> dict[str, dict[str, Any]]:
         return {
@@ -658,6 +655,258 @@ def test_hydrate_image_ref_rejects_png_extension_with_non_image_bytes(real_hydra
     assert len(real_hydration_db.get_message_images("msg-a")) == 1
 
 
+
+@pytest.mark.parametrize("second_file", ["file-image", "different-image"])
+def test_image_workers_share_one_source_decision(real_hydration_db, tmp_path, second_file):
+    """Start the contender while the winning handle still has its uncommitted slot."""
+    image = tmp_path / "image.png"
+    image.write_bytes(PNG_BYTES)
+    ready, start, attempting_write = threading.Event(), threading.Event(), threading.Event()
+
+    def competing_worker():
+        db = CharactersRAGDB(str(tmp_path / "openwebui-hydration.sqlite"), client_id="worker-b")
+        try:
+            conn = db.get_connection()
+            conn.set_trace_callback(
+                lambda sql: attempting_write.set() if sql.upper().startswith("BEGIN IMMEDIATE") else None
+            )
+            ready.set()
+            assert start.wait(10)
+            return hydration.hydrate_image_reference(
+                db, _reference(file_id=second_file), _resolved_file(image, file_id=second_file), job_id="worker-b",
+            )
+        finally:
+            db.close_all_connections()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        second = pool.submit(competing_worker)
+        assert ready.wait(10)
+        with real_hydration_db.transaction():
+            first = hydration.hydrate_image_reference(real_hydration_db, _reference(), _resolved_file(image))
+            start.set()
+            assert attempting_write.wait(10)
+            assert not second.done()
+        other = second.result(timeout=10)
+    items = real_hydration_db.get_message_metadata("msg-a")["extra"]["openwebui_import"]["hydration"]["items"]
+    positions = {entry["message_image_position"] for entry in items}
+    if second_file == "file-image":
+        assert other.status == "already_hydrated"
+        assert first.message_image_position == other.message_image_position == 1
+        assert len(items) == 1
+    else:
+        assert other.status == "hydrated_image"
+        assert positions == {1, 2}
+        assert len(items) == 2
+    assert len(real_hydration_db.get_message_images("msg-a")) == 1 + len(items)
+
+
+def test_outer_transaction_keeps_sibling_after_metadata_veto(real_hydration_db, tmp_path, monkeypatch):
+    image = tmp_path / "image.png"
+    image.write_bytes(PNG_BYTES)
+    with real_hydration_db.transaction():
+        _add_hydration_message(real_hydration_db, "sibling")
+        monkeypatch.setattr(real_hydration_db, "add_message_metadata", lambda *args, **kwargs: False)
+        result = hydration.hydrate_image_reference(real_hydration_db, _reference(), _resolved_file(image))
+    assert result.status == "metadata_update_failed"
+    assert len(real_hydration_db.get_message_images("msg-a")) == 1
+    assert real_hydration_db.get_message_by_id("sibling")["id"] == "sibling"
+
+
+def test_outer_transaction_keeps_sibling_after_metadata_db_error(real_hydration_db, tmp_path, monkeypatch):
+    image = tmp_path / "image.png"
+    image.write_bytes(PNG_BYTES)
+
+    def raise_metadata_db_error(*_args, **_kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(
+        real_hydration_db.message_store,
+        "_add_message_metadata_with_conn",
+        raise_metadata_db_error,
+    )
+    with real_hydration_db.transaction():
+        _add_hydration_message(real_hydration_db, "sibling")
+        result = hydration.hydrate_image_reference(real_hydration_db, _reference(), _resolved_file(image))
+    assert result.status == "metadata_update_failed"
+    assert len(real_hydration_db.get_message_images("msg-a")) == 1
+    assert real_hydration_db.get_message_by_id("sibling")["id"] == "sibling"
+
+
+def test_merge_hydration_metadata_returns_false_and_preserves_outer_transaction_on_db_error(
+    real_hydration_db,
+    monkeypatch,
+):
+    def raise_metadata_db_error(*_args, **_kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(
+        real_hydration_db.message_store,
+        "_add_message_metadata_with_conn",
+        raise_metadata_db_error,
+    )
+    with real_hydration_db.transaction():
+        _add_hydration_message(real_hydration_db, "sibling")
+        saved = hydration.merge_openwebui_message_hydration_metadata(
+            real_hydration_db,
+            "msg-a",
+            {"source_key": "openwebui:file:err", "status": "registered_media"},
+            job_id="job-a",
+        )
+    assert saved is False
+    assert real_hydration_db.get_message_by_id("sibling")["id"] == "sibling"
+
+
+def test_hydration_restores_missing_metadata_table(real_hydration_db, tmp_path):
+    image = tmp_path / "image.png"
+    image.write_bytes(PNG_BYTES)
+    with real_hydration_db.transaction() as conn:
+        conn.execute("DROP TABLE message_metadata")
+    result = hydration.hydrate_image_reference(real_hydration_db, _reference(), _resolved_file(image))
+    assert result.status == "hydrated_image"
+    items = real_hydration_db.get_message_metadata("msg-a")["extra"]["openwebui_import"]["hydration"]["items"]
+    assert items[0]["message_image_position"] == result.message_image_position
+
+
+def test_postgres_attachment_edit_locks_owned_conversation_and_metadata_before_rollback():
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+    from tldw_Server_API.app.core.DB_Management.chacha.message_store import MessageStore
+
+    statements = []
+
+    def execute(query, params=()):
+        statements.append((query, params))
+        row = None
+        if "FROM messages WHERE" in query:
+            row = {"conversation_id": "conv-a"}
+        elif "FROM conversations WHERE" in query:
+            row = {"id": "conv-a"}
+        return SimpleNamespace(fetchone=lambda: row)
+
+    conn = SimpleNamespace(execute=execute)
+    ctx = SimpleNamespace(backend_type=BackendType.POSTGRESQL, client_id="101",
+                          transaction=lambda **kwargs: nullcontext(conn))
+    store = MessageStore(ctx)
+    with pytest.raises(RuntimeError, match="metadata veto"):
+        with store.attachment_metadata_edit("msg-a") as (active, metadata):
+            assert active is conn and metadata == {}
+            raise RuntimeError("metadata veto")
+    locks = [(sql, params) for sql, params in statements if sql.endswith("FOR UPDATE")]
+    assert len(locks) == 2
+    assert "FROM conversations WHERE id = ? AND client_id = ?" in locks[0][0]
+    assert locks[0][1] == ("conv-a", "101")
+    assert "FROM message_metadata WHERE message_id = ?" in locks[1][0]
+    assert locks[1][1] == ("msg-a",)
+    assert [sql.split()[0] for sql, _ in statements[-2:]] == ["ROLLBACK", "RELEASE"]
+
+
+@pytest.mark.postgres
+def test_postgres_image_replay_uses_single_stored_slot(pg_database_config, tmp_path):
+    from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+
+    backend = DatabaseBackendFactory.create_backend(pg_database_config)
+    db = CharactersRAGDB(":memory:", client_id="101", backend=backend)
+    image = tmp_path / "image.png"
+    image.write_bytes(PNG_BYTES)
+    try:
+        character = db.add_character_card({"name": "Archive assistant"})
+        conv = db.add_conversation({"id": "conv-a", "character_id": character, "title": "Imported"})
+        db.add_message({"id": "msg-a", "conversation_id": conv, "sender": "user", "content": "Imported"})
+        a = hydration.hydrate_image_reference(db, _reference(), _resolved_file(image))
+        b = hydration.hydrate_image_reference(db, _reference(), _resolved_file(image))
+        assert a.status == "hydrated_image" and b.status == "already_hydrated"
+        assert a.message_image_position == b.message_image_position == 0
+        assert len(db.get_message_images("msg-a")) == 1
+    finally:
+        db.close_all_connections()
+
+
+@pytest.mark.parametrize("location_changes", [False, True])
+def test_original_uses_one_source_stream_for_digest_and_length(
+    real_hydration_db, media_db, tmp_path, monkeypatch, location_changes,
+):
+    path = tmp_path / "original.pdf"
+    initial = PDF_BYTES * 65536
+    path.write_bytes(initial)
+    source_reads = []
+    safe_open = hydration.open_safe_local_path
+
+    class SourceReader:
+        def __init__(self, handle):
+            self.handle = handle
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.handle.close()
+
+        def read(self, size=-1):
+            assert 0 < size <= 1024 * 1024
+            data = self.handle.read(size)
+            source_reads.append(len(data))
+            return data
+
+    def observe_source(candidate, root, *, mode):
+        handle = safe_open(candidate, root, mode=mode)
+        if Path(candidate) == path and mode == "rb":
+            return SourceReader(handle)
+        return handle
+
+    monkeypatch.setattr(hydration, "open_safe_local_path", observe_source)
+    add_media = media_db.add_media_with_keywords
+
+    def replace_source_before_publish(**kwargs):
+        if location_changes:
+            replacement = tmp_path / "new.pdf"
+            replacement.write_bytes(PDF_BYTES + b"second edition")
+            replacement.replace(path)
+        return add_media(**kwargs)
+
+    monkeypatch.setattr(media_db, "add_media_with_keywords", replace_source_before_publish)
+    storage = tmp_path / "owned"
+    item = hydration.register_non_image_reference(
+        real_hydration_db, media_db, _reference(file_id=""), _resolved_file(path, file_id=""),
+        owner_user_id=101, storage_root=storage, job_id="archive-a",
+    )
+    assert item.status == "registered_media"
+    row = media_db.get_media_file(item.media_id, "original")
+    payload = (storage / row["storage_path"]).read_bytes()
+    digest = hashlib.sha256(payload).hexdigest()
+    assert row["checksum"] == item.checksum == digest
+    assert row["file_size"] == len(payload)
+    assert media_db.get_media_by_id(item.media_id)["source_hash"] == digest
+    assert item.source_key == f"openwebui:hash:{digest}"
+    assert payload == initial
+    assert sum(source_reads) == len(initial)
+    assert source_reads.count(0) == 1
+
+
+def test_reused_original_reports_its_stored_digest_on_another_message(real_hydration_db, media_db, tmp_path):
+    source = tmp_path / "source.pdf"
+    source.write_bytes(PDF_BYTES)
+    resolved = _resolved_file(source, file_id="reused-id")
+    storage = tmp_path / "owned"
+    _add_hydration_message(real_hydration_db, "msg-b")
+    first = hydration.register_non_image_reference(
+        real_hydration_db, media_db, _reference(file_id="reused-id"), resolved,
+        owner_user_id=101, storage_root=storage,
+    )
+    source.write_bytes(PDF_BYTES + b"new revision")
+    replay = hydration.register_non_image_reference(
+        real_hydration_db, media_db, _reference(file_id="reused-id", message_id="msg-b"), resolved,
+        owner_user_id=101, storage_root=storage,
+    )
+    row = media_db.get_media_file(first.media_id, "original")
+    assert replay.status == "already_registered_media"
+    assert replay.media_file_id == first.media_file_id
+    assert replay.checksum == hashlib.sha256((storage / row["storage_path"]).read_bytes()).hexdigest()
+    items = real_hydration_db.get_message_metadata("msg-b")["extra"]["openwebui_import"]["hydration"]["items"]
+    assert items[0]["checksum"] == row["checksum"]
+
+
 def test_register_pdf_ref_creates_owned_media_and_media_file(real_hydration_db, media_db, tmp_path):
     source_root = tmp_path / "openwebui-source"
     source_root.mkdir()
@@ -1070,3 +1319,180 @@ def test_run_openwebui_attachment_hydration_hydrates_resolved_image(
     assert result["summary"]["hydrated_images"] == 1
     assert result["summary"]["resolved_files"] == 1
     assert len(real_hydration_db.get_message_images("msg-a")) == 2
+
+
+def test_hydration_job_registers_scoped_pdf(real_hydration_db, media_db, tmp_path, monkeypatch):
+    data_root = tmp_path / "allowed" / "openwebui"
+    source = data_root / "uploads" / "notes.pdf"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(PDF_BYTES)
+    storage = tmp_path / "owned"
+    _write_openwebui_hydration_db(data_root, files=[{
+        "id": "file-pdf", "user_id": "ow-user", "filename": "notes.pdf",
+        "path": "uploads/notes.pdf", "hash": "source-metadata-hash",
+    }])
+    _patch_allowed_roots(monkeypatch, data_root.parent)
+    real_hydration_db.add_message_metadata("msg-a", extra=_metadata(refs=[{"id": "file-pdf"}])["extra"])
+    service = ChatbookService("101", real_hydration_db, user_id_int=101)
+    monkeypatch.setattr(service, "_get_media_db", lambda: media_db)
+    monkeypatch.setenv("OPENWEBUI_HYDRATION_MEDIA_STORAGE_PATH", str(storage))
+    result = service.run_openwebui_attachment_hydration(
+        openwebui_data_root=str(data_root),
+        scope={"conversation_ids": ["conv-a"], "source_user_id": "ow-user"},
+        job_id="job-pdf",
+    )
+    assert result["summary"]["registered_media_files"] == 1
+    item, = result["items"]
+    row = media_db.get_media_file(item["media_id"], "original")
+    assert (storage / row["storage_path"]).read_bytes() == PDF_BYTES
+    assert row["file_size"] == len(PDF_BYTES)
+    assert row["checksum"] == hashlib.sha256(PDF_BYTES).hexdigest()
+    assert media_db.get_media_by_id(item["media_id"])["owner_user_id"] == 101
+
+
+def test_legacy_replay_without_cached_checksum_uses_registered_original(real_hydration_db, media_db, tmp_path):
+    source = tmp_path / "legacy.pdf"
+    source.write_bytes(PDF_BYTES)
+    resolved = _resolved_file(source, file_id="legacy")
+    reference = _reference(file_id="legacy")
+    storage = tmp_path / "owned"
+    first = hydration.register_non_image_reference(
+        real_hydration_db, media_db, reference, resolved, owner_user_id=101, storage_root=storage,
+    )
+    extra = real_hydration_db.get_message_metadata("msg-a")["extra"]
+    del extra["openwebui_import"]["hydration"]["items"][0]["checksum"]
+    real_hydration_db.add_message_metadata("msg-a", extra=extra)
+    source.write_bytes(PDF_BYTES + b"updated later")
+    replay = hydration.register_non_image_reference(
+        real_hydration_db, media_db, reference, resolved, owner_user_id=101, storage_root=storage,
+    )
+    assert replay.media_file_id == first.media_file_id
+    assert replay.checksum == hashlib.sha256(PDF_BYTES).hexdigest()
+
+@pytest.fixture(params=["sqlite", "postgres"])
+def selection_db(request, tmp_path, monkeypatch):
+    """Use an actual ChaCha destination and an OpenWebUI source for both service paths."""
+    from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+
+    backend = None
+    if request.param == "postgres":
+        backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
+    db = CharactersRAGDB(str(tmp_path / "selection.db"), client_id="101", backend=backend)
+    try:
+        character = db.add_character_card({"name": "Imported"})
+        db.add_conversation({"id": "conv-a", "character_id": character, "title": "Files"})
+        db.upsert_conversation_settings(
+            "conv-a",
+            {
+                "openwebui_import": {
+                    "metadata": {
+                        "row_id": "source-chat",
+                        "import_scope_id": "scope-a",
+                        "source_user_id": "ow-user",
+                    }
+                }
+            },
+        )
+        root = tmp_path / "openwebui"
+        uploads = root / "uploads"
+        uploads.mkdir(parents=True)
+        (uploads / "file-image_image.png").write_bytes(PNG_BYTES)
+        _write_openwebui_hydration_db(root)
+        _patch_allowed_roots(monkeypatch, tmp_path)
+        service = ChatbookService("101", db, user_id_int=101)
+        monkeypatch.setattr(service, "_get_media_db", lambda: None)
+        monkeypatch.setenv("OPENWEBUI_HYDRATION_MEDIA_STORAGE_PATH", str(tmp_path / "hydrated"))
+        yield db, service, root
+    finally:
+        db.close_all_connections()
+
+
+def _add_source_file_links(root, source_ids):
+    with sqlite3.connect(root / "webui.db") as conn:
+        conn.executemany(
+            "INSERT INTO chat_file (id, chat_id, file_id, message_id, user_id, created_at, updated_at) "
+            "VALUES (?, 'source-chat', 'file-image', ?, 'ow-user', 1, 1)",
+            [(str(i), source_id) for i, source_id in enumerate(source_ids)],
+        )
+
+
+def test_hydration_reads_every_live_message_without_selecting_blobs(selection_db, monkeypatch):
+    db, service, root = selection_db
+    # Equal sort times put the page boundary on the ID tie-breaker.
+    db.execute_many(
+        "INSERT INTO messages (id, conversation_id, sender, content, timestamp, last_modified, deleted, client_id) "
+        "VALUES (?, 'conv-a', 'user', 'Imported', '2026-01-01 00:00:00', '2026-01-01 00:00:00', ?, '101')",
+        [(f"msg-{i:04}", i == 0) for i in range(1002)],
+        commit=True,
+    )
+    for i in (0, 1, 1000, 1001):
+        db.add_message_metadata(
+            f"msg-{i:04}",
+            extra=_metadata(
+                refs=["file-image"] if i != 1001 else [],
+                source_message_id=f"source-{i}",
+            )["extra"],
+        )
+    _add_source_file_links(root, ["source-1001"])
+    queries = []
+    metadata_batch_sizes = []
+    execute_query = db.execute_query
+    get_metadata = db.message_store.get_message_metadata_map
+
+    def trace_query(query, *args, **kwargs):
+        sql = query.lower()
+        if "image_data" in sql or "message_images" in sql or "m.content" in sql:
+            queries.append(sql.splitlines()[0])
+        return execute_query(query, *args, **kwargs)
+
+    def trace_metadata(ids):
+        metadata_batch_sizes.append(len(ids))
+        return get_metadata(ids)
+
+    monkeypatch.setattr(db, "execute_query", trace_query)
+    monkeypatch.setattr(db.message_store, "get_message_metadata_map", trace_metadata)
+    args = {"openwebui_data_root": str(root), "scope": {"import_scope_id": "scope-a"}}
+    preview = service.preview_openwebui_attachment_hydration(**args)
+    expected = [("msg-0001", "message_metadata"), ("msg-1000", "message_metadata"), ("msg-1001", "chat_file")]
+    assert [(item["message_id"], item["source"]) for item in preview["items"]] == expected  # nosec B101
+    assert preview["summary"]["resolved_files"] == 3  # nosec B101
+    assert not queries  # nosec B101
+    assert metadata_batch_sizes and max(metadata_batch_sizes) <= 500  # nosec B101
+    run = service.run_openwebui_attachment_hydration(**args, job_id="page-job")
+    assert [(item["message_id"], item["source"]) for item in run["items"]] == expected  # nosec B101
+    assert run["summary"]["hydrated_images"] == 3  # nosec B101
+
+    db.execute_query("UPDATE conversations SET deleted = TRUE WHERE id = ?", ("conv-a",), commit=True)
+    hidden = service.preview_openwebui_attachment_hydration(
+        openwebui_data_root=str(root),
+        scope={"conversation_ids": ["conv-a"], "source_user_id": "ow-user"},
+    )
+    assert hidden["items"] == []  # nosec B101
+
+
+def test_hydration_keeps_one_reference_per_destination_and_file(selection_db, monkeypatch):
+    db, service, root = selection_db
+    for name in ("a", "b"):
+        _add_hydration_message(db, f"msg-{name}")
+        db.add_message_metadata(f"msg-{name}", extra=_metadata(refs=["file-image"], source_message_id=name)["extra"])
+    _add_source_file_links(root, ["a", None])
+    args = {"openwebui_data_root": str(root), "scope": {"conversation_ids": ["conv-a"], "source_user_id": "ow-user"}}
+    expected = [("msg-a", "message_metadata"), ("msg-b", "message_metadata"), (None, "chat_file")]
+    preview = service.preview_openwebui_attachment_hydration(**args)
+    assert [(item["message_id"], item["source"]) for item in preview["items"]] == expected  # nosec B101
+    assert preview["summary"]["referenced_files"] == preview["summary"]["resolved_files"] == 3  # nosec B101
+
+    source_opens = []
+    open_source = hydration.open_safe_local_path
+
+    def track_source(path, allowed_root, *, mode):
+        source_opens.append(path)
+        return open_source(path, allowed_root, mode=mode)
+
+    monkeypatch.setattr(hydration, "open_safe_local_path", track_source)
+    run = service.run_openwebui_attachment_hydration(**args, job_id="dedupe-job")
+    assert [(item["message_id"], item["source"]) for item in run["items"]] == expected  # nosec B101
+    assert run["summary"]["referenced_files"] == 3  # nosec B101
+    assert source_opens == [root / "uploads" / "file-image_image.png"] * 2  # nosec B101
+    for message_id in ("msg-a", "msg-b"):
+        assert [image["image_data"] for image in db.get_message_images(message_id)] == [PNG_BYTES]  # nosec B101

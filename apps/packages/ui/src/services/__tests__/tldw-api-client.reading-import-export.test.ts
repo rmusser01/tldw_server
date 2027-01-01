@@ -25,6 +25,8 @@ vi.mock("@/utils/safe-storage", () => ({
 
 import { TldwApiClient } from "@/services/tldw/TldwApiClient"
 
+import { isServicePromptRequestPath } from "@/services/tldw/service-prompt-scope-error"
+
 describe("TldwApiClient reading import/export stage 2 wiring", () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -99,6 +101,30 @@ describe("TldwApiClient reading import/export stage 2 wiring", () => {
         method: "GET"
       })
     )
+  })
+
+  it("pins the upload and exact status GET to the same verified reader and cancellation signal", async () => {
+    const client = new TldwApiClient()
+    const config = { serverUrl: "https://reader.test", authMode: "multi-user" as const }
+    vi.spyOn(client, "ensureConfigForRequest").mockResolvedValue(config)
+    const context = {
+      requestScope: { config, userId: 87 },
+      signal: new AbortController().signal
+    }
+    const file = new File(["{}"], "sample.json", { type: "application/json" })
+    Object.defineProperty(file, "arrayBuffer", { value: async () => new Uint8Array([123, 125]).buffer })
+    await client.importReadingList({ source: "pocket", file }, context)
+    await client.getReadingImportJob(7, context)
+    for (const request of [mocks.bgUpload.mock.calls[0][0], mocks.bgRequest.mock.calls[0][0]]) {
+      expect(request).toMatchObject({
+        abortSignal: context.signal,
+        servicePromptConfig: { ...config, expectedUserId: 87 },
+        headers: { "X-TLDW-Expected-User-ID": "87" }
+      })
+      expect(isServicePromptRequestPath(request.path, request.method)).toBe(true)
+    }
+    expect(isServicePromptRequestPath("/api/v1/reading/import/jobs/7", "POST")).toBe(false)
+    expect(isServicePromptRequestPath("/api/v1/reading/import/jobs", "GET")).toBe(false)
   })
 
   it("passes include_highlights and include_notes to reading export requests", async () => {

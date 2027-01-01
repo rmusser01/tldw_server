@@ -1,11 +1,13 @@
 import asyncio
-import os
+import sqlite3
+from dataclasses import replace
 from datetime import datetime, timezone
 
 import pytest
 
-from tldw_Server_API.app.core.DB_Management.Resource_Daily_Ledger import ResourceDailyLedger, LedgerEntry
-from tldw_Server_API.app.core.AuthNZ.database import reset_db_pool, get_db_pool
+from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool, reset_db_pool
+from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+from tldw_Server_API.app.core.DB_Management.Resource_Daily_Ledger import LedgerEntry, ResourceDailyLedger
 
 
 @pytest.mark.asyncio
@@ -81,6 +83,50 @@ async def test_daily_ledger_insert_and_idempotency(tmp_path, monkeypatch):
     days = {d["day_utc"]: d["units"] for d in peek.get("days", [])}
     assert days.get(start_day) == 3
     assert days.get(end_day) == 12
+
+
+@pytest.mark.asyncio
+async def test_sqlite_daily_ledger_retries_the_same_charge_across_two_clients(tmp_path, monkeypatch):
+    settings = get_settings().model_copy(update={"DATABASE_URL": f"sqlite:///{tmp_path / 'ledger.db'}"})
+    first_pool, retry_pool = DatabasePool(settings), DatabasePool(settings)
+    first, retry = ResourceDailyLedger(first_pool), ResourceDailyLedger(retry_pool)
+    entry = LedgerEntry("user", "42", "minutes", 5, "same-op", datetime.now(timezone.utc))
+    both_ready = asyncio.Barrier(2)
+    first_committed = asyncio.Event()
+    execute = DatabasePool.execute
+
+    async def ordered_insert(pool, query, *args):
+        if not query.lstrip().startswith("INSERT INTO resource_daily_ledger"):
+            return await execute(pool, query, *args)
+        await both_ready.wait()
+        if pool is retry_pool:
+            await first_committed.wait()
+        try:
+            return await execute(pool, query, *args)
+        finally:
+            if pool is first_pool:
+                first_committed.set()
+
+    try:
+        await first.initialize()
+        await retry.initialize()
+        with monkeypatch.context() as patch:
+            patch.setattr(DatabasePool, "execute", ordered_insert)
+            outcomes = await asyncio.wait_for(
+                asyncio.gather(first.add(entry), retry.add(replace(entry, units=50))),
+                timeout=10,
+            )
+        assert outcomes == [True, False]
+        assert await first_pool.fetchval("SELECT COUNT(*) FROM resource_daily_ledger") == 1
+        assert await retry.add(replace(entry, op_id="another-op", units=7))
+        assert await first.total_for_day("user", "42", "minutes", day_utc=entry.occurred_at.date().isoformat()) == 12
+
+        await first_pool.execute("CREATE UNIQUE INDEX independently_unique_units ON resource_daily_ledger(units)")
+        with pytest.raises(sqlite3.IntegrityError, match="resource_daily_ledger.units"):
+            await retry.add(replace(entry, op_id="different-op"))
+    finally:
+        await first_pool.close()
+        await retry_pool.close()
 
 
 @pytest.mark.asyncio

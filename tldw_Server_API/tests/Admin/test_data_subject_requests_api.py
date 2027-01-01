@@ -275,6 +275,29 @@ async def test_notes_only_preview_succeeds_with_unrelated_stores_missing(monkeyp
 
 
 @pytest.mark.asyncio
+async def test_recorded_erasure_keeps_only_reviewed_subject_and_categories(tmp_path, fresh_services):
+    """The DSR recorded for manual review retains the submitted subject and selection."""
+    _setup_env(tmp_path)
+    await _reset_auth_state()
+    for name, count in [("earlier", 1), ("reviewed", 3)]:
+        user_id = await _seed_user(username=name, email=f"{name}@example.test")
+        _seed_subject_store_data(
+            tmp_path=tmp_path, user_id=user_id, media_count=0, note_count=count, message_count=0, audit_count=0,
+        )
+    selected = {"requester_identifier": "reviewed@example.test", "request_type": "erasure", "categories": ["notes"]}
+    with TestClient(app, headers={"X-API-KEY": os.environ["SINGLE_USER_API_KEY"]}) as client:
+        recorded = client.post("/api/v1/admin/data-subject-requests", json={**selected, "client_request_id": "fixture-reviewed"})
+        assert recorded.status_code == 200, recorded.text
+        listing = client.get("/api/v1/admin/data-subject-requests")
+        assert listing.status_code == 200, listing.text
+        item, = listing.json()["items"]
+    assert item["requester_identifier"] == "reviewed@example.test"
+    assert item["resolved_user_id"] == user_id
+    assert item["selected_categories"] == ["notes"]
+    assert {row["key"]: row["count"] for row in item["preview_summary"]} == {"notes": 3}
+
+
+@pytest.mark.asyncio
 async def test_create_records_request_and_reuses_client_request_id(monkeypatch, tmp_path, fresh_services):
     _setup_env(tmp_path)
     await _reset_auth_state()
@@ -548,3 +571,39 @@ async def test_create_hides_out_of_scope_requesters_before_counting(monkeypatch,
 
     assert response.status_code == 404, response.text
     assert response.json()["detail"] == "requester_not_found"
+
+@pytest.mark.asyncio
+async def test_media_only_preview_and_intake_reject_non_equivalent_replay(monkeypatch, tmp_path, fresh_services):
+    from tldw_Server_API.app.services import admin_data_subject_requests_service as service
+
+    _setup_env(tmp_path)
+    await _reset_auth_state()
+    subject = await _seed_user(username="first_subject", email="first@example.test")
+    other = await _seed_user(username="other_subject", email="other@example.test")
+    calls = []
+
+    async def media(user_id):
+        calls.append(user_id)
+        return 7
+
+    async def unrelated(user_id):
+        pytest.fail("An unselected data store was opened")
+
+    monkeypatch.setattr(service, "_count_media_records", media)
+    for name in ("notes", "chat_messages", "audit_events", "embeddings"):
+        monkeypatch.setattr(service, "_count_" + name, unrelated)
+    payload = {"requester_identifier": "first@example.test", "request_type": "export", "categories": ["media_records"]}
+    url = "/api/v1/admin/data-subject-requests"
+    with TestClient(app, headers={"X-API-KEY": os.environ["SINGLE_USER_API_KEY"]}) as client:
+        preview = client.post(url + "/preview", json=payload)
+        assert preview.status_code == 200, preview.text
+        assert [(entry["key"], entry["count"]) for entry in preview.json()["summary"]] == [("media_records", 7)]
+        payload.update(client_request_id="shared-client-id", notes="private fixture notes")
+        original = client.post(url, json=payload)
+        assert original.status_code == 200, original.text
+        repeat = client.post(url, json={**payload, "requester_identifier": str(subject)})
+        assert repeat.json()["item"] == original.json()["item"]
+        collision = client.post(url, json={**payload, "requester_identifier": str(other)})
+        assert collision.status_code == 409
+        assert collision.json() == {"detail": "client_request_id_conflict"}
+        assert calls == [subject, subject, subject, other]

@@ -15,7 +15,7 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
-from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import fetch_one
+from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import fetch_all, fetch_one
 from tldw_Server_API.app.core.Billing.plan_limits import get_plan_limits
 
 
@@ -32,6 +32,22 @@ class AuthnzBillingRepo:
         per-connection heuristics.
         """
         return getattr(self.db_pool, "pool", None) is not None
+
+    async def has_admin_billing_tables(self) -> bool:
+        """Detect hosted billing while letting partially provisioned schemas report errors."""
+        if self._is_postgres():
+            query = """
+                SELECT COALESCE(to_regclass('org_subscriptions'),
+                                to_regclass('subscription_plans'),
+                                to_regclass('billing_audit_log')) IS NOT NULL
+            """
+        else:
+            query = """
+                SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view')
+                  AND name COLLATE NOCASE IN ('org_subscriptions', 'subscription_plans', 'billing_audit_log')
+                LIMIT 1
+            """
+        return bool(await self.db_pool.fetchval(query))
 
     @staticmethod
     def _row_to_dict(cursor, row: tuple) -> dict[str, Any]:
@@ -537,56 +553,48 @@ class AuthnzBillingRepo:
         result["effective_limits"] = {**result["plan_limits"], **result["custom_limits"]}
         return result
 
-    async def list_all_subscriptions(self) -> list[dict[str, Any]]:
-        """List all org subscriptions with plan details for analytics."""
-        try:
-            async with self.db_pool.acquire() as conn:
-                if self._is_postgres(conn):
-                    rows = await conn.fetch(
-                        """
-                        SELECT os.id, os.org_id, os.plan_id, os.stripe_customer_id,
-                               os.stripe_subscription_id, os.stripe_subscription_status,
-                               os.billing_cycle, os.current_period_start,
-                               os.current_period_end, os.status, os.trial_end,
-                               os.cancel_at_period_end, os.custom_limits_json,
-                               os.created_at,
-                               sp.name as plan_name, sp.display_name as plan_display_name,
-                               sp.price_usd_monthly, sp.price_usd_yearly,
-                               sp.limits_json as plan_limits_json
-                        FROM org_subscriptions os
-                        JOIN subscription_plans sp ON os.plan_id = sp.id
-                        ORDER BY os.created_at DESC
-                        """
-                    )
-                    return [self._subscription_row_to_dict(dict(r)) for r in rows]
-                else:
-                    cur = await conn.execute(
-                        """
-                        SELECT os.id, os.org_id, os.plan_id, os.stripe_customer_id,
-                               os.stripe_subscription_id, os.stripe_subscription_status,
-                               os.billing_cycle, os.current_period_start,
-                               os.current_period_end, os.status, os.trial_end,
-                               os.cancel_at_period_end, os.custom_limits_json,
-                               os.created_at,
-                               sp.name as plan_name, sp.display_name as plan_display_name,
-                               sp.price_usd_monthly, sp.price_usd_yearly,
-                               sp.limits_json as plan_limits_json
-                        FROM org_subscriptions os
-                        JOIN subscription_plans sp ON os.plan_id = sp.id
-                        ORDER BY os.created_at DESC
-                        """
-                    )
-                    rows = await cur.fetchall()
-                    row_dicts = self._rows_to_dicts(cur, rows)
-                    return [self._subscription_row_to_dict(rd) for rd in row_dicts]
-        except Exception as exc:
-            logger.error(f"AuthnzBillingRepo.list_all_subscriptions failed: {exc}")
-            raise
+    async def list_subscription_analytics(self) -> list[dict[str, Any]]:
+        """Return one row per plan and status without loading subscription details.
+
+        The newest subscription determines the order of equally popular labels.
+        Equal timestamps previously had no defined order. Break that last tie
+        using the smallest subscription ID in the group, regardless of its age.
+        Count yearly cycles separately so the route can round each unit price
+        before multiplying. Missing and unrecognized cycles remain monthly.
+        """
+        query = """
+            SELECT counts.status, counts.subscription_count, counts.yearly_count, counts.trial_count,
+                   sp.name AS plan_name, sp.display_name AS plan_display_name,
+                   sp.price_usd_monthly, sp.price_usd_yearly
+            FROM (
+                SELECT plan_id, status, COUNT(*) AS subscription_count,
+                       SUM(CASE WHEN LOWER(billing_cycle) = 'yearly' THEN 1 ELSE 0 END) AS yearly_count,
+                       COUNT(NULLIF(CAST(trial_end AS TEXT), '')) AS trial_count,
+                       MAX(created_at) AS newest, MIN(id) AS first_id
+                FROM org_subscriptions
+                GROUP BY plan_id, status
+            ) AS counts
+            JOIN subscription_plans sp ON sp.id = counts.plan_id
+            ORDER BY counts.newest DESC, counts.first_id
+        """
+        columns = (
+            "status",
+            "subscription_count",
+            "yearly_count",
+            "trial_count",
+            "plan_name",
+            "plan_display_name",
+            "price_usd_monthly",
+            "price_usd_yearly",
+        )
+        async with self.db_pool.acquire() as conn:
+            return await fetch_all(conn, self._is_postgres(conn), query, (), columns)
 
     async def list_subscriptions(
         self,
         *,
         status: str | None = None,
+        plan_id: str | None = None,
         limit: int = 100,
         offset: int = 0,
     ) -> tuple[list[dict[str, Any]], int]:
@@ -594,6 +602,7 @@ class AuthnzBillingRepo:
 
         Args:
             status: Only return subscriptions with this status (case-insensitive).
+            plan_id: Only return subscriptions for this plan identifier.
             limit: Page size.
             offset: Page offset.
 
@@ -621,15 +630,17 @@ class AuthnzBillingRepo:
                         JOIN subscription_plans sp ON os.plan_id = sp.id
                         LEFT JOIN organizations o ON os.org_id = o.id
                         WHERE ($1::text IS NULL OR lower(os.status) = lower($1))
-                        ORDER BY os.created_at DESC
+                          AND ($4::text IS NULL OR CAST(os.plan_id AS text) = $4)
+                        ORDER BY os.created_at DESC, os.id DESC
                         LIMIT $2 OFFSET $3
                         """,
-                        status, limit, offset,
+                        status, limit, offset, plan_id,
                     )
                     total = await conn.fetchval(
                         "SELECT COUNT(*) FROM org_subscriptions os"
-                        " WHERE ($1::text IS NULL OR lower(os.status) = lower($1))",
-                        status,
+                        " WHERE ($1::text IS NULL OR lower(os.status) = lower($1))"
+                        " AND ($2::text IS NULL OR CAST(os.plan_id AS text) = $2)",
+                        status, plan_id,
                     )
                     return (
                         [self._subscription_row_to_dict(dict(r)) for r in rows],
@@ -652,16 +663,18 @@ class AuthnzBillingRepo:
                         JOIN subscription_plans sp ON os.plan_id = sp.id
                         LEFT JOIN organizations o ON os.org_id = o.id
                         WHERE (? IS NULL OR lower(os.status) = lower(?))
-                        ORDER BY os.created_at DESC
+                          AND (? IS NULL OR CAST(os.plan_id AS TEXT) = ?)
+                        ORDER BY os.created_at DESC, os.id DESC
                         LIMIT ? OFFSET ?
                         """,
-                        (status, status, limit, offset),
+                        (status, status, plan_id, plan_id, limit, offset),
                     )
                     rows = await cur.fetchall()
                     cur2 = await conn.execute(
                         "SELECT COUNT(*) FROM org_subscriptions os"
-                        " WHERE (? IS NULL OR lower(os.status) = lower(?))",
-                        (status, status),
+                        " WHERE (? IS NULL OR lower(os.status) = lower(?))"
+                        " AND (? IS NULL OR CAST(os.plan_id AS TEXT) = ?)",
+                        (status, status, plan_id, plan_id),
                     )
                     total_row = await cur2.fetchone()
                     return (
@@ -1236,3 +1249,45 @@ class AuthnzBillingRepo:
             )
             free_plan = self._plan_row_to_dict(row) if row else None
         return self._effective_org_limits(subscription, free_plan)
+
+    async def get_budget_plan_contexts_on_connection(
+        self, conn: Any, org_ids: list[int]
+    ) -> dict[int, dict[str, Any]]:
+        """Read plan labels, custom overrides and effective limits for one budget page."""
+        if not org_ids:
+            return {}
+        postgres = self._is_postgres(conn)
+        placeholders = ", ".join("?" for _ in org_ids)
+        query_template = """
+            SELECT os.org_id, os.status, sp.name AS plan_name, sp.display_name AS plan_display_name,
+                   sp.limits_json AS plan_limits_json, os.custom_limits_json
+            FROM org_subscriptions os JOIN subscription_plans sp ON sp.id = os.plan_id
+            WHERE os.org_id IN ({placeholders})
+        """
+        # Format the number of placeholders. All organization IDs stay bound parameters.
+        query = query_template.format(placeholders=placeholders)
+        columns = ("org_id", "status", "plan_name", "plan_display_name", "plan_limits_json", "custom_limits_json")
+        rows = await fetch_all(conn, postgres, query, org_ids, columns)
+        subscriptions = {row["org_id"]: self._subscription_row_to_dict(row) for row in rows}
+        free_plan = {}
+        if any(not self._has_active_subscription(subscriptions.get(org_id)) for org_id in org_ids):
+            row = await fetch_one(
+                conn,
+                postgres,
+                "SELECT limits_json FROM subscription_plans WHERE name = ?",
+                ("free",),
+                ("limits_json",),
+            )
+            if row:
+                free_plan = self._plan_row_to_dict(row)
+
+        result = {}
+        for org_id in org_ids:
+            subscription = subscriptions.get(org_id, {})
+            result[org_id] = {
+                "plan_name": subscription.get("plan_name"),
+                "plan_display_name": subscription.get("plan_display_name"),
+                "custom_limits": subscription.get("custom_limits", {}),
+                "effective_limits": self._effective_org_limits(subscription, free_plan),
+            }
+        return result

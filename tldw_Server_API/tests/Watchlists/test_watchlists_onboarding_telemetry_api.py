@@ -158,6 +158,53 @@ def test_watchlists_onboarding_telemetry_ingest_and_summary_contract(client_with
     assert timings.get("median_seconds_to_first_output_success") == pytest.approx(90.0)
 
 
+def test_onboarding_rates_match_sessions_with_both_events_in_window(client_with_user):
+    """Only sessions with both stages inside the inclusive bounds convert."""
+    start = datetime(2026, 2, 23, 18, tzinfo=timezone.utc)
+    # A completes every stage. B completes too late and C opened too early.
+    events = {
+        "a": [
+            ("opened", 0),
+            ("completed", 10),
+            ("completed", 11),
+            ("first_run_succeeded", 20),
+            ("first_output_succeeded", 60),
+        ],
+        "b": [("opened", 30), ("completed", 61)],
+        "c": [("opened", -1), ("completed", 0)],
+        "d": [("completed", 50), ("first_output_succeeded", 51)],
+        "e": [("first_run_succeeded", 31), ("first_output_succeeded", 32)],
+        "f": [("first_run_succeeded", 41), ("first_output_succeeded", 42)],
+    }
+    for session, stages in events.items():
+        for stage, seconds in stages:
+            response = _post_event(
+                client_with_user,
+                session_id=session,
+                event_type=f"quick_setup_{stage}",
+                event_at=_iso(start, seconds),
+            )
+            assert response.json()["accepted"] is True
+
+    params = {"since": _iso(start, 0), "until": _iso(start, 60)}
+    for path in ("onboarding/summary", "rc-summary"):
+        response = client_with_user.get(f"/api/v1/watchlists/telemetry/{path}", params=params)
+        assert response.status_code == 200, response.text
+        summary = response.json() if path == "onboarding/summary" else response.json()["onboarding"]
+        counters = summary["counters"]
+        assert counters["quick_setup_completed"] == 4
+        assert counters["setup_completed_sessions"] == 3
+        assert counters["first_run_success_sessions"] == 3
+        assert counters["first_output_success_sessions"] == 4
+        assert summary["rates"] == pytest.approx(
+            {
+                "setup_completion_rate": 1 / 2,
+                "first_run_success_rate": 1 / 3,
+                "first_output_success_rate": 2 / 3,
+            }
+        )
+
+
 def test_watchlists_onboarding_telemetry_rejects_blank_session_with_diagnostic_code(
     client_with_user: TestClient,
 ):

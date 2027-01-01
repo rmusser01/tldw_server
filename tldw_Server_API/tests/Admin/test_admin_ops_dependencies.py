@@ -34,6 +34,17 @@ def _configure_store(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[A
 # ═══════════════════════════════════════════════════════════════════════════
 
 
+def _install_health_checks(monkeypatch, authnz, chacha, workflows, embeddings, metrics):
+    """Isolate all five probes while the endpoint records each result."""
+    from tldw_Server_API.app.api.v1.endpoints.admin import admin_ops
+
+    monkeypatch.setattr(admin_ops, "_check_authnz_database", authnz)
+    monkeypatch.setattr(admin_ops, "_check_chacha_notes", chacha)
+    monkeypatch.setattr(admin_ops, "_check_workflows_engine", workflows)
+    monkeypatch.setattr(admin_ops, "_check_embeddings_service", embeddings)
+    monkeypatch.setattr(admin_ops, "_check_metrics_registry", metrics)
+
+
 class TestGetAllDependencies:
     """Tests for the GET /admin/dependencies endpoint logic."""
 
@@ -65,11 +76,7 @@ class TestGetAllDependencies:
         async def _healthy_metrics():
             return {"status": "healthy"}
 
-        monkeypatch.setattr(admin_ops, "_check_authnz_database", _healthy_authnz)
-        monkeypatch.setattr(admin_ops, "_check_chacha_notes", _healthy_chacha)
-        monkeypatch.setattr(admin_ops, "_check_workflows_engine", _healthy_workflows)
-        monkeypatch.setattr(admin_ops, "_check_embeddings_service", _healthy_embeddings)
-        monkeypatch.setattr(admin_ops, "_check_metrics_registry", _healthy_metrics)
+        _install_health_checks(monkeypatch, _healthy_authnz, _healthy_chacha, _healthy_workflows, _healthy_embeddings, _healthy_metrics)
 
         mock_principal = type("P", (), {"user_id": 1, "email": "a@b.c", "username": "a"})()
         result = await admin_ops.get_all_dependencies(principal=mock_principal)
@@ -113,11 +120,7 @@ class TestGetAllDependencies:
         async def _degraded_embeddings():
             return {"status": "degraded", "error": "Provider timeout", "providers_healthy": 1, "providers_total": 3}
 
-        monkeypatch.setattr(admin_ops, "_check_authnz_database", _healthy)
-        monkeypatch.setattr(admin_ops, "_check_chacha_notes", _healthy)
-        monkeypatch.setattr(admin_ops, "_check_workflows_engine", _healthy)
-        monkeypatch.setattr(admin_ops, "_check_embeddings_service", _degraded_embeddings)
-        monkeypatch.setattr(admin_ops, "_check_metrics_registry", _healthy)
+        _install_health_checks(monkeypatch, _healthy, _healthy, _healthy, _degraded_embeddings, _healthy)
 
         mock_principal = type("P", (), {"user_id": 1, "email": "a@b.c", "username": "a"})()
         result = await admin_ops.get_all_dependencies(principal=mock_principal)
@@ -172,19 +175,28 @@ class TestGetAllDependencies:
         assert result == {"status": "degraded", "error": "Workflows engine health check failed"}
 
     @pytest.mark.asyncio
-    async def test_embeddings_health_sanitizes_service_failure(self, monkeypatch):
-        """Embedding probe failures should not expose provider/backend details."""
+    @pytest.mark.parametrize(("available", "status"), [(True, "healthy"), (False, "degraded")])
+    async def test_embeddings_health_follows_engine_availability(self, monkeypatch, available, status):
+        """The embeddings check reports what GET /embeddings/health reports: whether the engine imported."""
         from tldw_Server_API.app.api.v1.endpoints.admin import admin_ops
-        from tldw_Server_API.app.core.Embeddings import async_embeddings
+        from tldw_Server_API.app.core.Embeddings import engine_execution
 
-        async def _raise_embedding_service_error():
-            raise RuntimeError("embedding service exploded at /private/embeddings.db")
+        monkeypatch.setattr(engine_execution, "EMBEDDINGS_AVAILABLE", available)
 
-        monkeypatch.setattr(async_embeddings, "get_embedding_service", _raise_embedding_service_error, raising=False)
+        assert await admin_ops._check_embeddings_service() == {"status": status}
 
-        result = await admin_ops._check_embeddings_service()
+    @pytest.mark.asyncio
+    async def test_a_check_that_cannot_import_is_degraded(self):
+        """A check whose import fails is one degraded dependency, not a 500 for the whole page."""
+        from tldw_Server_API.app.api.v1.endpoints.admin import admin_ops
 
-        assert result == {"status": "degraded", "error": "Embeddings service health check failed"}
+        async def _cannot_import():
+            raise ImportError("cannot import name 'missing' from 'somewhere'")
+
+        result = await admin_ops._check_dep("embeddings", _cannot_import)
+
+        assert result["status"] == "degraded"
+        assert result["error"] == "embeddings health check failed"
 
     @pytest.mark.asyncio
     async def test_metrics_health_sanitizes_registry_failure(self, monkeypatch):

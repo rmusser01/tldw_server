@@ -6,7 +6,6 @@ import json
 from contextlib import suppress
 from typing import Any
 
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.media_db.errors import InputError
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.noncritical import (
     MEDIA_NONCRITICAL_EXCEPTIONS,
@@ -227,21 +226,6 @@ def apply_email_label_delta(
             ),
             (label_text, metadata_json_out, email_message_id),
         )
-
-        if self.backend_type == BackendType.SQLITE:
-            with suppress(_MEDIA_NONCRITICAL_EXCEPTIONS):
-                self._execute_with_connection(
-                    conn,
-                    (
-                        "INSERT OR REPLACE INTO email_fts "
-                        "(rowid, subject, body_text, from_text, to_text, cc_text, bcc_text, label_text) "
-                        "SELECT id, COALESCE(subject, ''), COALESCE(body_text, ''), "
-                        "COALESCE(from_text, ''), COALESCE(to_text, ''), "
-                        "COALESCE(cc_text, ''), COALESCE(bcc_text, ''), COALESCE(label_text, '') "
-                        "FROM email_messages WHERE id = ?"
-                    ),
-                    (email_message_id,),
-                )
 
         return {
             "applied": bool(added_count or removed_count),

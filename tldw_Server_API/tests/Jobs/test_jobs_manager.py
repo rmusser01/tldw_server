@@ -4,6 +4,7 @@ import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
+from contextlib import nullcontext
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -181,6 +182,9 @@ def test_pg_ensure_ignores_optional_index_psycopg_error_after_required_indexes(
             }
             if query in responses:
                 self.rows = [responses[query]]
+            elif query.startswith("SELECT attname FROM pg_attribute WHERE attrelid='jobs'::regclass"):
+                # Already-migrated claim_count: no prior-claim seeding reads follow.
+                self.rows = [("claim_count",), ("failure_timeline",)]
             elif query.startswith("SELECT set_config(") and params is not None:
                 self.rows = [(params[0],)]
             elif query.startswith("SELECT CASE WHEN i.indexrelid IS NULL") and (
@@ -203,11 +207,18 @@ def test_pg_ensure_ignores_optional_index_psycopg_error_after_required_indexes(
                 pytest.fail("No pending result in optional-index migration probe")
             return self.rows.pop(0)
 
+        def fetchall(self) -> list[tuple[object, ...] | None]:
+            """Consume every pending row of a known read."""
+            if not self.rows:
+                pytest.fail("No pending result in optional-index migration probe")
+            rows, self.rows = self.rows, []
+            return rows
+
     class _Connection:
         """Keep connection ownership at the external PostgreSQL I/O boundary."""
 
         def __init__(self) -> None:
-            """Give each migration connection its own cursor."""
+            """Give the migration connection its own cursor."""
             self.cursor_instance = _Cursor()
 
         def __enter__(self) -> "_Connection":
@@ -222,12 +233,12 @@ def test_pg_ensure_ignores_optional_index_psycopg_error_after_required_indexes(
             """Return this connection's owned cursor."""
             return self.cursor_instance
 
-        def commit(self) -> None:
-            """Accept commits without a live PostgreSQL database."""
-            return None
+        def transaction(self):
+            """Provide the commit boundary of an explicit transaction."""
+            return nullcontext()
 
     def _connect(_dsn: str, *, autocommit: bool = False) -> _Connection:
-        """Allocate a fresh external-I/O double for each migration phase."""
+        """Record the physical migration connection."""
         del autocommit
         connection = _Connection()
         connections.append(connection)
@@ -241,7 +252,7 @@ def test_pg_ensure_ignores_optional_index_psycopg_error_after_required_indexes(
     monkeypatch.setattr(
         pg_migrations,
         "_ensure_pg_archive_locators",
-        lambda _dsn: None,
+        lambda _dsn, *, _connection: None,
     )
     monkeypatch.setattr(
         pg_migrations,
@@ -266,12 +277,12 @@ def test_pg_ensure_ignores_optional_index_psycopg_error_after_required_indexes(
     monkeypatch.setattr(
         pg_migrations,
         "ensure_job_events_pg",
-        lambda _dsn: maintenance_calls.append("events"),
+        lambda _dsn, *, _connection: maintenance_calls.append("events"),
     )
     monkeypatch.setattr(
         pg_migrations,
         "ensure_job_counters_pg",
-        lambda _dsn: maintenance_calls.append("counters"),
+        lambda _dsn, *, _connection: maintenance_calls.append("counters"),
     )
     monkeypatch.delenv("JOBS_PG_RLS_ENABLE", raising=False)
 
@@ -1839,8 +1850,8 @@ def test_rotate_encryption_keys_respects_filters_sqlite(jobs_db, monkeypatch):
     from tldw_Server_API.app.core.Security.crypto import encrypt_json_blob
 
     monkeypatch.setenv("JOBS_ENCRYPT", "true")
-    old_key = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo0NTY3ODkwMTIzNDU2Nzg5MDEy"[:44]
-    new_key = "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwQUJDREVGR0hJSktMTU5PUFFSU1RVVldY"[:44]
+    old_key = "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE="
+    new_key = "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI="
     monkeypatch.setenv("WORKFLOWS_ARTIFACT_ENC_KEY", old_key)
     if encrypt_json_blob({"probe": True}) is None:
         pytest.skip("Crypto backend unavailable; skipping encryption test")

@@ -95,8 +95,7 @@ def test_abtest_delete_idempotency(isolated_evaluations_storage):
     assert d1.status_code == 200
     d2 = client.delete(f"/api/v1/evaluations/embeddings/abtest/{tid}", headers=headers)
     assert d1.json().get("status") == "deleted"
-    # Current delete flow checks existence before idempotency lookup, so
-    # a replay may legitimately 404 after a successful hard delete.
-    assert d2.status_code in (200, 404)
-    if d2.status_code == 200:
-        assert d2.json().get("status") == "deleted"
+    assert d2.status_code == 200  # nosec B101
+    assert d2.content == d1.content  # nosec B101
+    assert d2.headers["X-Idempotent-Replay"] == "true"  # nosec B101
+    assert d2.headers["Idempotency-Key"] == "abtest-delete-1"  # nosec B101

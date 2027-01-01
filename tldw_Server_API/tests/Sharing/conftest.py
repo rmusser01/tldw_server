@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import asynccontextmanager
 
 import pytest
 
@@ -10,6 +11,7 @@ from tldw_Server_API.app.core.AuthNZ.migrations import (
     migration_016_create_orgs_teams,
     migration_077_create_sharing_tables,
     migration_087_expand_share_tokens_resource_type_for_prototypes,
+    migration_111_create_share_library_links,
 )
 
 
@@ -18,6 +20,30 @@ class _FakePool:
 
     def __init__(self, conn: sqlite3.Connection) -> None:
         self._conn = conn
+
+    @asynccontextmanager
+    async def transaction(self):
+        # The existing fixture uses a synchronous in-memory database. Adapt its
+        # cursor interface without moving the transaction to a different database.
+        class Cursor:
+            def __init__(self, cursor):
+                self.cursor = cursor
+
+            async def fetchone(self):
+                return self.cursor.fetchone()
+
+            async def fetchall(self):
+                return self.cursor.fetchall()
+
+        class Connection:
+            async def execute(inner_self, sql, params=()):
+                cursor = self._conn.cursor()
+                cursor.row_factory = sqlite3.Row
+                return Cursor(cursor.execute(sql, params))
+
+        with self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            yield Connection()
 
     async def execute(self, sql: str, params: tuple = ()) -> None:
         self._conn.execute(sql, params)
@@ -70,6 +96,7 @@ def sharing_db():
     conn.commit()
     migration_077_create_sharing_tables(conn)
     migration_087_expand_share_tokens_resource_type_for_prototypes(conn)
+    migration_111_create_share_library_links(conn)
     yield conn
     conn.close()
 

@@ -1,6 +1,17 @@
 export type NotesStudioTemplateType = 'lined' | 'grid' | 'cornell'
 export type NotesStudioHandwritingMode = 'off' | 'accented'
 export type NotesStudioPaperSize = 'US Letter' | 'A4' | 'A5'
+export type NotesStudioDiagramType =
+  | 'concept_map'
+  | 'flowchart'
+  | 'mindmap'
+  | 'sequence'
+  | 'state'
+  | 'class'
+  | 'er'
+  | 'gantt'
+  | 'pie'
+  | (string & {})
 
 export interface NoteStudioLayoutPayload {
   template_type?: NotesStudioTemplateType

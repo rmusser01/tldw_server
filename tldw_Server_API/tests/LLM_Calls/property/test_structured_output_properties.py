@@ -26,6 +26,7 @@ from tldw_Server_API.app.core.exceptions import StructuredOutputSchemaError
 from tldw_Server_API.app.core.LLM_Calls.structured_output import (
     StructuredOutputNoPayloadError,
     extract_items,
+    parse_first_json_container,
     parse_structured_output,
 )
 
@@ -55,6 +56,27 @@ _json_containers = st.one_of(
     st.lists(_json_values, max_size=5),
     st.dictionaries(_safe_text(min_size=1, max_size=8), _json_values, max_size=5),
 )
+
+
+@_COMMON
+@given(inner=_json_containers)
+def test_first_container_requires_the_complete_outer_judgment(inner: list[Any] | dict[str, Any]) -> None:
+    wrapper = {"claims": inner}
+    encoded = json.dumps(wrapper)
+    assert parse_first_json_container(wrapper) is wrapper
+    assert parse_first_json_container("Model response: " + encoded + " (end)") == wrapper
+    with pytest.raises(StructuredOutputNoPayloadError):
+        parse_first_json_container("Model response: " + encoded[:-1])
+
+    for trailing in ("]", "}", " []", " {", ' "another output"', " true", " 1e2"):
+        with pytest.raises(StructuredOutputNoPayloadError):
+            parse_first_json_container(encoded + trailing)
+
+
+def test_judgment_wrappers_preserve_literal_model_text() -> None:
+    claims = ['Text with ```, <think>literal</think>, {braces} and [brackets].']
+    encoded = json.dumps(claims)
+    assert parse_first_json_container(f"2 claims summarized:\n```json\n{encoded}\n```\nThose are the claims.") == claims
 
 
 class TestParseStructuredOutput:

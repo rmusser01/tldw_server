@@ -367,6 +367,7 @@ class BaseModule(ABC):
         self._initializing = False
         self._shutdown = False
         self._lifecycle_lock = asyncio.Lock()
+        self._workspace_availability_generation = 0
 
         # Tools, resources, and prompts cache
         self._tools_cache = None
@@ -439,6 +440,7 @@ class BaseModule(ABC):
                 return
 
             logger.info(f"Shutting down module: {self.name}")
+            self._workspace_availability_generation += 1
 
             try:
                 # Call module-specific shutdown
@@ -470,6 +472,21 @@ class BaseModule(ABC):
         self._resources_cache = None
         self._prompts_cache = None
 
+    def _workspace_tool_definition_state(self) -> tuple[int, int] | None:
+        """Read lifecycle evidence; reflective attribute edits are not a lifecycle API."""
+        config = self.config
+        if (
+            type(config) is not ModuleConfig
+            or config.enabled is not True
+            or self.enabled is not True
+            or not self._initialized
+            or self._shutdown
+            or self._lifecycle_lock.locked()
+            or not self._health.is_operational
+        ):
+            return None
+        return self._capability_cache_generation, self._workspace_availability_generation
+
     async def health_check(self) -> ModuleHealth:
         """
         Perform health check with caching.
@@ -499,6 +516,8 @@ class BaseModule(ABC):
                 status = HealthStatus.UNHEALTHY
                 message = "All checks failed"
 
+            if self._health.is_operational != (status in (HealthStatus.HEALTHY, HealthStatus.DEGRADED)):
+                self._workspace_availability_generation += 1
             self._health = ModuleHealth(
                 status=status,
                 message=message,
@@ -512,6 +531,8 @@ class BaseModule(ABC):
                 reason_code="module_health_check_failed",
                 error_type=_safe_exception_family(e),
             ).error("MCP module health check failed")
+            if self._health.is_operational:
+                self._workspace_availability_generation += 1
             self._health = ModuleHealth(
                 status=HealthStatus.UNHEALTHY,
                 message="Health check error",

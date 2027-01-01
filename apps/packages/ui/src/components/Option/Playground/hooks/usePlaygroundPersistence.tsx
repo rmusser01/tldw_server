@@ -21,12 +21,31 @@ import {
   type ServicePromptSnapshot
 } from "@/services/service-prompts"
 import { isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
+import { isExplicitRequestCancellation } from "@/services/request-events"
+import { describeChatSaveError } from "@/utils/server-error-message"
 import {
   clearChatPromotion,
   isChatPromotionIncompleteError,
   retryChatPromotion,
   trackChatPromotion
 } from "@/services/pending-chat-promotion"
+
+const chatSavePreconditionCopy = {
+  offline: {
+    key: "common:requestError.chatSaveReconnect",
+    text: "Reconnect to the server, then retry saving this chat."
+  },
+  historyChanged: {
+    key: "common:requestError.chatSaveHistoryChanged",
+    text: "The saved chat history changed. Keep this chat and check the history on the server before trying again."
+  }
+} as const
+
+class ChatSavePreconditionError extends Error {
+  constructor(readonly reason: keyof typeof chatSavePreconditionCopy) {
+    super(reason)
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Deps interface
@@ -168,7 +187,7 @@ export function usePlaygroundPersistence(deps: UsePlaygroundPersistenceDeps) {
         notificationApi.error({
           message: t(
             "common:privateModeSaveErrorTitle",
-            "tldw Assistant can't save data"
+            "tldw can't save data"
           ),
           description: t(
             "playground:errors.privateModeDescription",
@@ -241,7 +260,31 @@ export function usePlaygroundPersistence(deps: UsePlaygroundPersistenceDeps) {
     ]
   )
 
-  const handleSaveChatToServer = React.useCallback(async () => {
+  const handleSaveChatToServer = React.useCallback(async (options?: { promoteTemporary?: boolean }) => {
+    const promotingTemporary = Boolean(options?.promoteTemporary)
+    if (promotingTemporary && isFireFoxPrivateMode) {
+      notificationApi.error({
+        message: t(
+          "common:privateModeSaveErrorTitle",
+          "tldw Assistant can't save data"
+        ),
+        description: t(
+          "playground:errors.privateModeDescription",
+          "Firefox Private Mode does not support saving chat. Temporary chat is enabled by default. More fixes coming soon."
+        )
+      })
+      return
+    }
+    if (promotingTemporary && !isConnectionReady) {
+      notificationApi.warning({
+        message: t("playground:temporary.saveOfflineTitle", "Server unavailable"),
+        description: t(
+          "playground:temporary.saveOfflineDescription",
+          "Connect to your server before saving this temporary chat to history."
+        )
+      })
+      return
+    }
     const isUnownedDraft = () => {
       const current = selection?.getCurrent()
       return !current || (current.status === "idle" && !current.owner && !current.view)
@@ -260,6 +303,8 @@ export function usePlaygroundPersistence(deps: UsePlaygroundPersistenceDeps) {
     let confirmedNormalCreate = false
     const acknowledgedIds: string[] = []
     let requestSnapshot: ServicePromptSnapshot | undefined
+    const translateRequestCopy = (key: string, { defaultValue }: { defaultValue: string }) =>
+      t(key, defaultValue)
     const isCurrentSave = () => {
       const current = latestDepsRef.current
       const source = useStoreMessageOption.getState()
@@ -268,7 +313,7 @@ export function usePlaygroundPersistence(deps: UsePlaygroundPersistenceDeps) {
         !controller.signal.aborted &&
         canContinue() &&
         !requestSnapshot?.scopeSignal.aborted &&
-        !current.temporaryChat && !source.temporaryChat &&
+        (promotingTemporary || (!current.temporaryChat && !source.temporaryChat)) &&
         current.historyId === capturedHistoryId && source.historyId === capturedHistoryId &&
         source.chatDraftAddress === capturedSource.chatDraftAddress &&
         source.chatDraftRevision === capturedSource.chatDraftRevision &&
@@ -289,10 +334,20 @@ export function usePlaygroundPersistence(deps: UsePlaygroundPersistenceDeps) {
     }
     const requireConnectionReady = () => {
       if (!latestDepsRef.current.isConnectionReady) {
-        throw new Error(
-          "Connection unavailable. Reconnect, then retry saving chat."
-        )
+        throw new ChatSavePreconditionError("offline")
       }
+    }
+    const reportSaveStartFailure = (error: unknown) => {
+      if (
+        isExplicitRequestCancellation(error) ||
+        isRequestConfigScopeChangedError(error) ||
+        isChatPromotionIncompleteError(error) ||
+        !isCurrentSave()
+      ) return
+      notificationApi.error({
+        message: t("common:error.label", "Error"),
+        description: describeChatSaveError(error, translateRequestCopy, "preflight")
+      })
     }
     try {
       const retry = retryChatPromotion(setServerChatId, capturedHistoryId)
@@ -321,7 +376,7 @@ export function usePlaygroundPersistence(deps: UsePlaygroundPersistenceDeps) {
       const sources = snapshot.map(message => message.role === "system" ? undefined : aligned ? visible[visibleIndex++] : undefined)
       if (
         !isConnectionReady ||
-        temporaryChat ||
+        (!promotingTemporary && temporaryChat) ||
         serverChatId ||
         snapshot.length === 0
       ) {
@@ -342,7 +397,11 @@ export function usePlaygroundPersistence(deps: UsePlaygroundPersistenceDeps) {
       await trackChatPromotion(
         setServerChatId,
         capturedHistoryId,
-        loadServicePromptSnapshot([], { signal: controller.signal }),
+        loadServicePromptSnapshot([], { signal: controller.signal }).catch(error => {
+          // The tracker aborts this attempt when it releases a failed preflight.
+          reportSaveStartFailure(error)
+          throw error
+        }),
         async (scopeSnapshot, acknowledgePublication) => {
           requestSnapshot = scopeSnapshot
           if (!isCurrentSave()) return
@@ -468,7 +527,7 @@ export function usePlaygroundPersistence(deps: UsePlaygroundPersistenceDeps) {
               latestDepsRef.current.setMessages?.(current => current.map(message => {
                 if (message.id !== source.id) return message
                 if (message.serverMessageId && message.serverMessageId !== String(saved.id))
-                  throw new Error("The local saved message identity changed. Keep this chat and resolve its history before retrying.")
+                  throw new ChatSavePreconditionError("historyChanged")
                 return { ...message, serverMessageId: String(saved.id),
                   serverMessageVersion: message.serverMessageVersion ?? (message.message === source.message ? saved.version : undefined) }
               }))
@@ -498,9 +557,7 @@ export function usePlaygroundPersistence(deps: UsePlaygroundPersistenceDeps) {
                       String(row.id) === acknowledgedIds[index])
                 )
               if (!prefixMatches)
-                throw new Error(
-                  "Saved messages changed during recovery. Keep this local chat and resolve the server history before retrying."
-                )
+                throw new ChatSavePreconditionError("historyChanged")
               for (let index = 0; index < stored.length; index++) {
                 await acknowledge(index, stored[index])
                 if (!isCurrentSave()) return
@@ -557,9 +614,22 @@ export function usePlaygroundPersistence(deps: UsePlaygroundPersistenceDeps) {
           isSourceCurrent: isCurrentSave,
           onComplete: () => {
             notificationApi.destroy?.(`chat-promotion-${capturedHistoryId}`)
+            if (promotingTemporary && isCurrentSave()) {
+              useStoreMessageOption.getState().setTemporaryChat(false)
+              notificationApi.success?.({
+                message: t("playground:temporary.savedTitle", "Chat saved"),
+                description: t(
+                  "playground:temporary.savedDescription",
+                  "This conversation is now saved in your server history."
+                )
+              })
+            }
           },
           onFailure: (error, retrying) => {
             if (!isCurrentSave()) return
+            const precondition = error instanceof ChatSavePreconditionError
+              ? chatSavePreconditionCopy[error.reason]
+              : null
             notificationApi.error({
               key: `chat-promotion-${capturedHistoryId}`,
               duration: 0,
@@ -567,17 +637,19 @@ export function usePlaygroundPersistence(deps: UsePlaygroundPersistenceDeps) {
                 "playground:composer.persistence.incompleteTitle",
                 "Chat saving is incomplete"
               ),
-              description:
-                t(
-                  "playground:composer.persistence.incompleteBody",
-                  "Earlier messages are not fully saved. Retry saving chat before continuing."
-                ) + (error instanceof Error ? ` ${error.message}` : ""),
+              description: precondition
+                ? t(precondition.key, precondition.text)
+                : describeChatSaveError(error, translateRequestCopy, createdChatId ? "incomplete" : "unconfirmed"),
               actions: (
                 <button
                   type="button"
                   disabled={retrying}
                   onClick={() => {
-                    if (isCurrentSave()) void handleSaveChatToServer()
+                    if (isCurrentSave()) {
+                      void handleSaveChatToServer({
+                        promoteTemporary: promotingTemporary
+                      })
+                    }
                   }}
                 >
                   {t(
@@ -590,18 +662,8 @@ export function usePlaygroundPersistence(deps: UsePlaygroundPersistenceDeps) {
           }
         }
       )
-    } catch (e: any) {
-      if (
-        controller.signal.aborted ||
-        requestSnapshot?.scopeSignal.aborted ||
-        isRequestConfigScopeChangedError(e) ||
-        isChatPromotionIncompleteError(e)
-      )
-        return
-      notificationApi.error({
-        message: t("error"),
-        description: e?.message || t("somethingWentWrong")
-      })
+    } catch (error) {
+      reportSaveStartFailure(error)
     } finally {
       if (activeSaveControllerRef.current === controller) {
         activeSaveControllerRef.current = null
@@ -622,6 +684,25 @@ export function usePlaygroundPersistence(deps: UsePlaygroundPersistenceDeps) {
     setServerChatSource,
     setServerChatVersion
   ])
+
+  // Explicit Temporary -> Durable promotion CTA listener (Horizon 1.3 / C05)
+  React.useEffect(() => {
+    if (typeof window === "undefined") return
+    const handlePromoteTemporaryEvent = () => {
+      if (!temporaryChat || serverChatId || history.length === 0) return
+      void handleSaveChatToServer({ promoteTemporary: true })
+    }
+    window.addEventListener(
+      "tldw:save-temporary-chat",
+      handlePromoteTemporaryEvent
+    )
+    return () => {
+      window.removeEventListener(
+        "tldw:save-temporary-chat",
+        handlePromoteTemporaryEvent
+      )
+    }
+  }, [handleSaveChatToServer, history.length, serverChatId, temporaryChat])
 
   // Auto-save to server
   React.useEffect(() => {

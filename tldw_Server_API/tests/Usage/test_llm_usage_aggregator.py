@@ -239,7 +239,7 @@ async def test_aggregator_loop_outer_failure_log_is_sanitized(monkeypatch):
         LLM_USAGE_AGGREGATOR_ENABLED = True
         LLM_USAGE_AGGREGATOR_INTERVAL_MINUTES = 60
 
-    async def _explode():
+    def _explode():
         raise RuntimeError("loop exit leaked /tmp/llm-loop-secret")
 
     records: list[str] = []
@@ -249,10 +249,11 @@ async def test_aggregator_loop_outer_failure_log_is_sanitized(monkeypatch):
         format="{message} {extra}",
     )
     monkeypatch.setattr(llm_usage_aggregator, "get_settings", lambda: _Settings())
-    monkeypatch.setattr(llm_usage_aggregator, "aggregate_llm_usage_daily", _explode)
+    stopped = asyncio.Event()
+    monkeypatch.setattr(stopped, "is_set", _explode)
 
     try:
-        await _aggregator_loop(asyncio.Event())
+        await _aggregator_loop(stopped)
     finally:
         llm_usage_aggregator.logger.remove(sink_id)
 

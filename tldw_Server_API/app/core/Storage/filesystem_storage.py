@@ -17,12 +17,15 @@ from typing import BinaryIO
 
 import aiofiles
 import aiofiles.os
+import anyio
 from loguru import logger
 
 from tldw_Server_API.app.core.Storage.storage_interface import (
+    PublishedFileCancelled,
     StorageBackend,
     StorageError,
 )
+from tldw_Server_API.app.core.Utils.path_utils import safe_join
 
 
 def _ordinary_windows_path(path: PurePath) -> PurePath:
@@ -105,16 +108,37 @@ class FileSystemStorage(StorageBackend):
             resolved = _ordinary_windows_path(path.resolve())
             try:
                 resolved.relative_to(_ordinary_windows_path(self.base_path))
-            except ValueError:
+            except ValueError as exc:
                 raise StorageError(
                     f"Path escapes base directory: {path}",
                     path=str(path),
-                ) from None
+                ) from exc
             return resolved
         except Exception as e:
             if isinstance(e, StorageError):
                 raise
             raise StorageError(f"Invalid path: {e}", path=str(path)) from e
+
+    def _key_path(self, key: str) -> Path:
+        """Require an ordinary relative key before resolving any stored metadata."""
+        if not isinstance(key, (str, Path)):
+            raise StorageError("Invalid path: expected a storage key")
+        key = str(key)
+        relative = Path(key)
+        candidate = self.base_path / relative
+        if "\x00" in key:
+            raise StorageError("Invalid path: embedded null byte", path=str(candidate))
+        if not relative.parts or relative.anchor or ".." in relative.parts:
+            raise StorageError(f"Path escapes base directory: {candidate}", path=str(candidate))
+        # Reject symlinks, including aliases to other files within this store.
+        # Otherwise deletion could affect a different entry than retrieval.
+        try:
+            validated = safe_join(str(self.base_path), key)
+        except (OSError, ValueError) as exc:
+            raise StorageError("Invalid path", path=str(candidate)) from exc
+        if validated is None:
+            raise StorageError(f"Path escapes base directory: {candidate}", path=str(candidate))
+        return Path(validated)
 
     async def store(
         self,
@@ -137,8 +161,9 @@ class FileSystemStorage(StorageBackend):
         Returns:
             The storage path relative to base_path
         """
-        file_path = self._validate_path(self._build_path(user_id, media_id, filename))
-        temp_path = self._validate_path(file_path.with_name(f".{file_path.name}.{uuid.uuid4().hex}.tmp"))
+        key = self._build_path(user_id, media_id, filename).relative_to(self.base_path)
+        file_path = self._key_path(str(key))
+        temp_path = self._key_path(str(key.with_name(f".{key.name}.{uuid.uuid4().hex}.tmp")))
 
         try:
             # Ensure parent directory exists
@@ -163,18 +188,30 @@ class FileSystemStorage(StorageBackend):
                 if hasattr(data, 'seek'):
                     data.seek(0)  # Reset position for potential re-use
 
-            await aiofiles.os.replace(temp_path, file_path)
-
-            # Return relative path for storage in database
             relative_path = str(file_path.relative_to(self.base_path))
+            # An executor rename keeps running if its awaiter is cancelled. Settle
+            # that operation so the caller knows whether its new key needs cleanup.
+            publish = asyncio.create_task(aiofiles.os.replace(temp_path, file_path))
+            try:
+                await asyncio.shield(publish)
+            except asyncio.CancelledError as cancelled:
+                with anyio.CancelScope(shield=True):
+                    try:
+                        await publish
+                    except OSError:
+                        raise cancelled from None
+                raise PublishedFileCancelled(relative_path) from cancelled
+
             logger.info(
                 f"Stored file: {relative_path} ({total_bytes} bytes)"
             )
             return relative_path
 
-        except Exception as e:
-            with contextlib.suppress(FileNotFoundError, OSError):
+        except (Exception, asyncio.CancelledError) as e:
+            with anyio.CancelScope(shield=True), contextlib.suppress(OSError):
                 await aiofiles.os.remove(temp_path)
+            if isinstance(e, asyncio.CancelledError):
+                raise
             logger.error(f"Failed to store file {file_path}: {e}")
             raise StorageError(f"Failed to store file: {e}", path=str(file_path)) from e
 
@@ -188,7 +225,7 @@ class FileSystemStorage(StorageBackend):
         Returns:
             A BytesIO object containing the file data
         """
-        full_path = self._validate_path(self.base_path / path)
+        full_path = self._key_path(path)
 
         if not full_path.exists():
             raise FileNotFoundError(f"File not found: {path}")
@@ -203,39 +240,64 @@ class FileSystemStorage(StorageBackend):
             logger.error(f"Failed to retrieve file {path}: {e}")
             raise StorageError(f"Failed to retrieve file: {e}", path=path) from e
 
-    async def retrieve_stream(
-        self, path: str, chunk_size: int = 65536
+    def retrieve_stream(self, path: str, chunk_size: int = 65536) -> AsyncIterator[bytes]:
+        """Read a file sequentially in bounded chunks."""
+        return self._stream_file(path, None, None, chunk_size)
+
+    def retrieve_range(
+        self, path: str, start: int, length: int, chunk_size: int = 65536
     ) -> AsyncIterator[bytes]:
-        """
-        Stream file content in chunks without loading the entire file into memory.
+        """Seek directly to the requested extent and read at most its length."""
+        return self._stream_file(path, start, length, chunk_size)
 
-        This is the preferred method for serving large files, as it uses
-        async file I/O and yields chunks to avoid memory pressure.
-
-        Args:
-            path: The storage path (relative to base_path)
-            chunk_size: Size of each chunk in bytes (default: 64KB)
-
-        Yields:
-            Chunks of file content as bytes
-        """
-        full_path = self._validate_path(self.base_path / path)
-
-        if not full_path.exists():
-            raise FileNotFoundError(f"File not found: {path}")
-
+    async def _stream_file(
+        self, path: str, start: int | None, remaining: int | None, chunk_size: int
+    ) -> AsyncIterator[bytes]:
+        full_path = self._key_path(path)
         try:
-            async with aiofiles.open(full_path, 'rb') as f:
-                while True:
-                    chunk = await f.read(chunk_size)
+            async with aiofiles.open(full_path, "rb") as handle:
+                if start is not None:
+                    await handle.seek(start)
+                while remaining is None or remaining > 0:
+                    chunk = await handle.read(chunk_size if remaining is None else min(chunk_size, remaining))
                     if not chunk:
                         break
+                    if remaining is not None:
+                        remaining -= len(chunk)
                     yield chunk
         except FileNotFoundError:
             raise
         except Exception as e:
             logger.error(f"Failed to stream file {path}: {e}")
             raise StorageError(f"Failed to stream file: {e}", path=path) from e
+
+    async def retrieve_range_stream(
+        self, path: str, start: int, end: int, chunk_size: int = 65536
+    ) -> AsyncIterator[bytes]:
+        """Stream an inclusive [start, end] byte range by seeking directly on disk."""
+        full_path = self._key_path(path)
+
+        if not full_path.exists():
+            raise FileNotFoundError(f"File not found: {path}")
+
+        remaining = max(0, int(end) - int(start) + 1)
+        if remaining == 0:
+            return
+
+        try:
+            async with aiofiles.open(full_path, "rb") as f:
+                await f.seek(int(start))
+                while remaining > 0:
+                    chunk = await f.read(min(chunk_size, remaining))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+                    yield chunk
+        except FileNotFoundError:
+            raise
+        except Exception as e:
+            logger.error(f"Failed to stream range for file {path}: {e}")
+            raise StorageError(f"Failed to stream range for file: {e}", path=path) from e
 
     async def delete(self, path: str) -> bool:
         """
@@ -247,8 +309,26 @@ class FileSystemStorage(StorageBackend):
         Returns:
             True if the file was deleted, False if it didn't exist
         """
-        full_path = self.base_path / path
-        self._validate_path(full_path)
+        try:
+            full_path = self._key_path(path)
+        except StorageError:
+            # Windows can resolve a concurrently unlinked leaf to an NTFS tombstone.
+            if isinstance(path, (str, Path)):
+                key_str = str(path)
+                relative = Path(key_str)
+                if "\x00" not in key_str and relative.parts and not relative.anchor and ".." not in relative.parts:
+                    try:
+                        parent = (
+                            self._key_path(str(relative.parent))
+                            if relative.parent.parts
+                            else self._validate_path(self.base_path)
+                        )
+                        (parent / relative.name).lstat()
+                    except FileNotFoundError:
+                        return False
+                    except (StorageError, OSError, ValueError):
+                        pass
+            raise
 
         if not full_path.exists():
             logger.debug(f"File already deleted or not found: {path}")
@@ -277,18 +357,15 @@ class FileSystemStorage(StorageBackend):
             dir_path: Starting directory to check
         """
         try:
-            current = dir_path
-            while current != self.base_path:
-                try:
-                    current.resolve().relative_to(self.base_path)
-                except ValueError:
-                    break
+            key = dir_path.relative_to(self.base_path)
+            while key.parts:
+                current = self._key_path(str(key))
                 if current.exists() and not any(current.iterdir()):
                     await aiofiles.os.rmdir(current)
                     logger.debug(f"Removed empty directory: {current}")
                 else:
                     break
-                current = current.parent
+                key = key.parent
         except Exception as e:
             # Non-critical, just log
             logger.debug(f"Could not clean up directories: {e}")
@@ -303,9 +380,8 @@ class FileSystemStorage(StorageBackend):
         Returns:
             True if the file exists
         """
-        full_path = self.base_path / path
         try:
-            self._validate_path(full_path)
+            full_path = self._key_path(path)
             return full_path.exists() and full_path.is_file()
         except StorageError:
             return False
@@ -320,8 +396,7 @@ class FileSystemStorage(StorageBackend):
         Returns:
             File size in bytes
         """
-        full_path = self.base_path / path
-        self._validate_path(full_path)
+        full_path = self._key_path(path)
 
         if not full_path.exists():
             raise FileNotFoundError(f"File not found: {path}")
@@ -361,8 +436,7 @@ class FileSystemStorage(StorageBackend):
         Returns:
             Hex-encoded checksum string
         """
-        full_path = self.base_path / path
-        self._validate_path(full_path)
+        full_path = self._key_path(path)
 
         if not full_path.exists():
             raise FileNotFoundError(f"File not found: {path}")
@@ -394,6 +468,4 @@ class FileSystemStorage(StorageBackend):
         Returns:
             Full filesystem Path object
         """
-        full_path = self.base_path / path
-        self._validate_path(full_path)
-        return full_path
+        return self._key_path(path)

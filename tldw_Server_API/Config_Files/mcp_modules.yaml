@@ -255,6 +255,22 @@ modules:
     max_concurrent: 8
     settings: {}
 
+  - id: watchlists
+    class: tldw_Server_API.app.core.MCP_unified.modules.implementations.watchlists_module:WatchlistsModule
+    enabled: true
+    name: Watchlists
+    version: "1.0.0"
+    department: monitoring
+    max_concurrent: 10
+    settings:
+      allow_network_preview: true
+      max_preview_limit: 20
+      preview_timeout_seconds: 8.0
+      max_bulk_create: 25
+      max_settings_bytes: 16384
+      default_restore_window_seconds: 604800
+      default_source_undo_window_seconds: 86400
+
 # Notes
 # - Only modules under tldw_Server_API.app.core.MCP_unified.modules.implementations are allowed.
 # - You can also specify modules via env: MCP_MODULES="media=tldw_Server_API.app.core.MCP_unified.modules.implementations.media_module:MediaModule"

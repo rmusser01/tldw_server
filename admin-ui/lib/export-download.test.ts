@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { downloadExportFile, getFilenameFromDisposition } from './export-download';
+import { downloadExportFile, getFilenameFromDisposition, triggerBlobDownload } from './export-download';
+import { exportData } from './export';
 
 const { buildProxyUrl, buildAuthHeaders } = vi.hoisted(() => ({
   buildProxyUrl: vi.fn((endpoint: string) => `/api/proxy${endpoint}`),
@@ -16,10 +17,12 @@ vi.mock('@/lib/http', () => ({
 
 describe('export-download', () => {
   const fetchMock = vi.fn<typeof fetch>();
-  const createObjectURLMock = vi.fn(() => 'blob:download');
+  const createObjectURLMock = vi.fn<(blob: Blob) => string>(() => 'blob:download');
   const revokeObjectURLMock = vi.fn();
 
   beforeEach(() => {
+    createObjectURLMock.mockClear();
+    revokeObjectURLMock.mockClear();
     vi.stubGlobal('fetch', fetchMock);
     Object.defineProperty(window.URL, 'createObjectURL', {
       configurable: true,
@@ -42,6 +45,29 @@ describe('export-download', () => {
     expect(getFilenameFromDisposition('attachment; filename="users.csv"')).toBe('users.csv');
     expect(getFilenameFromDisposition("attachment; filename*=UTF-8''usage%20report.csv")).toBe('usage report.csv');
     expect(getFilenameFromDisposition(null)).toBeNull();
+  });
+
+  it('releases the anchor and its object URL even if the browser refuses the click', () => {
+    vi.mocked(HTMLAnchorElement.prototype.click).mockImplementationOnce(() => { throw new Error('Click failed'); });
+    const blob = new Blob(['fixture']);
+    expect(() => triggerBlobDownload(blob, 'fixture.txt')).toThrow('Click failed');
+    expect(document.querySelector('a[download="fixture.txt"]')).toBeNull();
+    expect(revokeObjectURLMock).toHaveBeenCalledWith('blob:download');
+  });
+
+  it.each(['csv', 'json'] as const)('hands off the original %s content once', async (format) => {
+    const data = [{ name: 'One, "two"' }];
+    const append = vi.spyOn(document.body, 'appendChild');
+    exportData({ data, filename: 'fixture', format });
+    const anchor = append.mock.calls[0][0] as HTMLAnchorElement;
+    expect(anchor.download).toMatch(new RegExp(`^fixture-\\d{4}-\\d{2}-\\d{2}\\.${format}$`));
+    expect(anchor.isConnected).toBe(false);
+    expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1);
+    expect(revokeObjectURLMock).toHaveBeenCalledExactlyOnceWith('blob:download');
+    const reader = new FileReader();
+    const content = new Promise((resolve) => { reader.onload = () => resolve(reader.result); });
+    reader.readAsText(createObjectURLMock.mock.calls[0][0]);
+    expect(await content).toBe(format === 'csv' ? 'name\n"One, ""two"""' : JSON.stringify(data, null, 2));
   });
 
   it('downloads using filename from content-disposition header', async () => {

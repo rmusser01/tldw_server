@@ -12,13 +12,16 @@ import pytest
 from loguru import logger
 from PIL import Image
 
+import tldw_Server_API.app.core.Moderation.moderation_service as _moderation_service
+import tldw_Server_API.app.core.Monitoring.topic_monitoring_service as _topic_monitoring_service
+
 pytestmark = pytest.mark.unit
 
 from tldw_Server_API.app.core.Chat import chat_service
 from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAuthenticationError
 from tldw_Server_API.app.core.Chat.streaming_utils import StreamingResponseHandler
+from tldw_Server_API.app.core.DB_Management.chacha.context import ChaChaContext
 from tldw_Server_API.app.core.DB_Management.chacha.conversation_store import ConversationStore
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
 
 class DummyRequestData:
@@ -31,16 +34,13 @@ class DummyRequestData:
 
 
 class DummyChatDB:
-    _normalize_nullable_text = staticmethod(CharactersRAGDB._normalize_nullable_text)
-    _ALLOWED_CONVERSATION_ASSISTANT_KINDS = CharactersRAGDB._ALLOWED_CONVERSATION_ASSISTANT_KINDS
-    _ALLOWED_PERSONA_MEMORY_MODES = CharactersRAGDB._ALLOWED_PERSONA_MEMORY_MODES
 
     def __init__(self, records: List[Dict[str, Any]]):
         """Keep the real identity normalizer without opening a database for history tests."""
         self._records = records
         self.client_id = "client"
         self.owner_user_id = "client"
-        self.conversation_store = ConversationStore(self)
+        self.conversation_store = ConversationStore(ChaChaContext(self))
 
     def get_messages_for_conversation(self, conversation_id: str, limit: int, offset: int, order: str, *, strict_images: bool = False):
         assert conversation_id == "conv"
@@ -737,8 +737,8 @@ async def test_streaming_topic_monitoring_runs_without_output_moderation(monkeyp
             self.calls.append(kwargs)
 
     dummy_monitor = DummyMonitor()
-    monkeypatch.setattr(chat_service, "get_moderation_service", lambda: DummyModeration())
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: dummy_monitor)
+    monkeypatch.setattr(_moderation_service, "get_moderation_service", lambda: DummyModeration())
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: dummy_monitor)
 
     class DummyStreamTracker:
         def add_heartbeat(self):
@@ -810,9 +810,6 @@ def test_document_generator_accepts_string_ids(tmp_path):
     db_path = tmp_path / "chacha.db"
     service_db = CharactersRAGDB(db_path=str(db_path), client_id="client")
     generator = DocumentGeneratorService(service_db, user_id="user")
-
-    # Force table initialization
-    generator._init_tables()
 
     # Insert with UUID conversation id
     conv_id = "550e8400-e29b-41d4-a716-446655440000"

@@ -40,7 +40,7 @@ class OutputArtifact(BaseModel):
     id: int
     title: str
     type: str
-    format: Literal["md", "html", "mp3"]
+    format: Literal["md", "html", "mp3", "mp4", "webm"]
     storage_path: str
     media_item_id: int | None = None
     created_at: datetime

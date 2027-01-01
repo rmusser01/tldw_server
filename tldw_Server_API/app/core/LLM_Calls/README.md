@@ -7,6 +7,7 @@
   - Providers (commercial): OpenAI, Anthropic, Cohere, DeepSeek, Google (Gemini), Qwen, Groq, HuggingFace (OpenAI-compatible), Mistral, OpenRouter, Moonshot, Z.AI, Bedrock (OpenAI-compatible).
   - Providers (local): local-llm, llama.cpp, Kobold, Oobabooga, TabbyAPI, vLLM, Aphrodite, Ollama, custom OpenAI-compatible gateways.
   - OpenAI-compatible chat semantics, tools/tool_choice passthrough where supported.
+  - Anthropic maps `tool_choice="required"` to `{"type":"any"}`. For streamed tool calls, concatenate argument fragments by tool index. A tool block that supplies a complete input and no fragments emits that input once when the block finishes.
   - Streaming normalization to SSE frames; non-stream returns OpenAI-like dicts.
   - Strict OpenAI-compat mode for local gateways to drop non-standard fields.
   - Summarization helpers for media/chunking workflows.
@@ -31,6 +32,7 @@
   - Adapters: per-provider implementations under `providers/`
   - Compatibility and legacy embedding helpers: `tldw_Server_API/app/core/LLM_Calls/chat_calls.py`; local/gateway adapters: `tldw_Server_API/app/core/LLM_Calls/providers/local_adapters.py`
   - Streaming: `streaming.py` and `sse.py` normalize lines to SSE — tldw_Server_API/app/core/LLM_Calls/streaming.py:1, tldw_Server_API/app/core/LLM_Calls/sse.py:1
+  - Auto routing: `routing/auto_select.py` picks the model for `model="auto"` for chat, character chat and prompt improvement; a policy refusal reaches the caller unchanged.
   - Retries: `http_helpers.create_session_with_retries` — tldw_Server_API/app/core/LLM_Calls/http_helpers.py:1
 - Key Functions (entry points):
   - `perform_chat_api_call`, `perform_chat_api_call_async` — chat_service entrypoints used by production call sites.

@@ -21,14 +21,20 @@ from tldw_Server_API.app.core.Embeddings.vector_validation import (
 from tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry import (
     get_embeddings_registry,
 )
+from tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter import GOOGLE_EMBEDDING_BATCH_LIMIT
 from tldw_Server_API.app.core.Provider_Credentials.byok_config import (
     runtime_base_url_override_provenance,
 )
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
+    ByokResolutionError,
     ByokResolutionStatus,
     ResolvedByokCredentials,
     resolve_byok_credentials,
 )
+from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+    capture_provider_override_call_snapshot,
+)
+from tldw_Server_API.app.core.Usage.llm_call_context import USER_KEY_SOURCE, billed_credential_source
 
 from .semantic_capabilities import (
     resolve_semantic_provider_endpoint,
@@ -238,6 +244,9 @@ class NotesEmbeddingExecutor:
             raise SemanticEmbeddingSystemError("dimension_mismatch")
         if semantic_provider_policy(provider) is None:
             raise SemanticEmbeddingSystemError("provider_unavailable")
+        # A Notes attempt is charged once and may not dispatch another POST after cancellation.
+        if provider == "google" and len(texts) > GOOGLE_EMBEDDING_BATCH_LIMIT:
+            raise SemanticEmbeddingSystemError("provider_batch_inputs_exceeded")
         adapter = self._adapter_registry.get_adapter(provider)
         if adapter is None or not callable(getattr(adapter, "embed", None)):
             raise SemanticEmbeddingSystemError("provider_unavailable")
@@ -258,6 +267,18 @@ class NotesEmbeddingExecutor:
         ):
             raise SemanticEmbeddingSystemError("durable_credentials_unavailable")
         resolved_base_url = _credential_base_url(credentials, provider)
+        # ADR-086: an admin-disabled provider or a denied model is refused on every credential; a model left off
+        # allowed_models is refused unless the credential is the user's own key at its vendor (TASK-15582).
+        own_key = (
+            billed_credential_source(
+                provider, credentials.source, credentials.app_config, base_urls=(resolved_base_url,)
+            )
+            == USER_KEY_SOURCE
+        )
+        try:
+            capture_provider_override_call_snapshot(provider).enforce(model, allowlist=not own_key)
+        except ByokResolutionError as exc:
+            raise SemanticEmbeddingSystemError(getattr(exc, "policy_code", exc.code)) from None
         endpoint_origin = canonical_semantic_endpoint_origin(resolved_base_url)
         if endpoint_origin != self._config.endpoint_origin:
             raise SemanticEmbeddingSystemError("endpoint_origin_mismatch")
@@ -449,6 +470,8 @@ def _reject_token_input(tokens_input: object, model: str) -> object:
 def plan_semantic_embedding_batches(
     chunks: Sequence[SemanticChunkInput],
     settings: SemanticIndexSettings = DEFAULT_SEMANTIC_INDEX_SETTINGS,
+    *,
+    provider: str | None = None,
 ) -> SemanticEmbeddingPlan:
     """Apply the single Notes provider input/count/byte batching contract."""
 
@@ -461,6 +484,9 @@ def plan_semantic_embedding_batches(
     if total_bytes > settings.max_provider_bytes_per_run:
         raise SemanticEmbeddingSystemError("run_byte_cap_exceeded")
 
+    batch_limit = settings.max_provider_batch_inputs
+    if provider == "google":
+        batch_limit = min(batch_limit, GOOGLE_EMBEDDING_BATCH_LIMIT)
     batches: list[tuple[SemanticChunkInput, ...]] = []
     batch_bytes: list[int] = []
     current: list[SemanticChunkInput] = []
@@ -468,10 +494,7 @@ def plan_semantic_embedding_batches(
     for chunk, size in zip(chunks, sizes):
         if size > settings.max_provider_batch_bytes:
             raise SemanticEmbeddingSystemError("provider_batch_bytes_exceeded")
-        if current and (
-            len(current) == settings.max_provider_batch_inputs
-            or current_bytes + size > settings.max_provider_batch_bytes
-        ):
+        if current and (len(current) == batch_limit or current_bytes + size > settings.max_provider_batch_bytes):
             batches.append(tuple(current))
             batch_bytes.append(current_bytes)
             current = []
@@ -677,7 +700,7 @@ class NotesSemanticEmbedder:
     ) -> SemanticEmbeddingBatch:
         """Embed a fully admitted bounded run without fallback or durable cache."""
 
-        plan = plan_semantic_embedding_batches(chunks, self._settings)
+        plan = plan_semantic_embedding_batches(chunks, self._settings, provider=config.provider)
         runtime = self._orchestrator_factory(config, user_id)
         vectors: list[list[float]] = []
         prompt_tokens = 0

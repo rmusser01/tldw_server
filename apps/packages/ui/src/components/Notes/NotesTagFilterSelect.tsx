@@ -8,6 +8,8 @@ type NotesTagFilterSelectProps = {
   renderOptionLabel: (keyword: string) => React.ReactNode
   onSearch: (text: string) => void
   onChange: (values: string[]) => void
+  /** How many tags may be picked; the search's cap counts Inbox and the saved filter too (W7-4). */
+  maxCount?: number
 }
 
 /** Case-insensitive "contains" match on the tag itself, not its rendered label. */
@@ -30,7 +32,8 @@ const NotesTagFilterSelect: React.FC<NotesTagFilterSelectProps> = ({
   options,
   renderOptionLabel,
   onSearch,
-  onChange
+  onChange,
+  maxCount
 }) => {
   const { t } = useTranslation(['option'])
   const [searchText, setSearchText] = React.useState('')
@@ -49,6 +52,7 @@ const NotesTagFilterSelect: React.FC<NotesTagFilterSelectProps> = ({
       })}
       className="w-full"
       value={value}
+      maxCount={maxCount}
       searchValue={searchText}
       filterOption={(input, option) => matchesTagFilterQuery(input, option?.value)}
       onSearch={(text) => {

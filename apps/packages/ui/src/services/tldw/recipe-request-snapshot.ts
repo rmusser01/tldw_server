@@ -111,7 +111,7 @@ const getCurrentBrowserSurface = (): BrowserSurface => {
   return "browser-app"
 }
 
-const normalizeHttpBase = (value: string): string => {
+export const normalizeHttpBase = (value: string): string => {
   try {
     const url = new URL(value.trim())
     if (url.protocol !== "http:" && url.protocol !== "https:")

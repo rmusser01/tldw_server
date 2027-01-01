@@ -12,10 +12,8 @@ import {
   formatToChatHistory,
   formatToMessage,
   getFullChatData,
-  getSessionFiles,
-  getPromptById
+  getSessionFiles
 } from "@/db/dexie/helpers"
-import { useStoreChatModelSettings } from "@/store/model"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import { buildChatSurfaceScopeKeyFromConfig } from "@/services/chat-surface-scope"
 import { loadServicePromptSnapshot, type ServicePromptSnapshot } from "@/services/service-prompts"
@@ -76,8 +74,7 @@ const selectSessionOptions = (state: ReturnType<typeof useStoreMessageOption.get
   setRagEnableCitations: state.setRagEnableCitations,
   setQueuedMessages: state.setQueuedMessages,
   setHistory: state.setHistory,
-  setMessages: state.setMessages,
-  setSelectedSystemPrompt: state.setSelectedSystemPrompt
+  setMessages: state.setMessages
 })
 
 export type PlaygroundSessionRestoreOutcome =
@@ -99,7 +96,10 @@ export function usePlaygroundSessionPersistence() {
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const isRestoringRef = useRef<{ isCurrent: () => boolean } | null>(null)
   const initialRestoreSettledRef = useRef(false)
-  const { serverUrl, lastConfigUpdatedAt } = useConnectionState()
+  const { serverUrl, lastConfigUpdatedAt } = useConnectionState((s) => ({
+    serverUrl: s.serverUrl,
+    lastConfigUpdatedAt: s.lastConfigUpdatedAt
+  }))
 
   // Session store
   const sessionStore = usePlaygroundSessionStore()
@@ -159,14 +159,12 @@ export function usePlaygroundSessionPersistence() {
     setRagEnableCitations,
     setQueuedMessages,
     setHistory,
-    setMessages,
-    setSelectedSystemPrompt
+    setMessages
   } = useStoreMessageOption(
     selectSessionOptions,
     shallow
   )
 
-  const { setSystemPrompt } = useStoreChatModelSettings()
   const [selectedAssistant, setSelectedAssistant, assistantMeta] = useSelectedAssistant(null)
   const needsDraftOwner = chatDraftAddress !== null || isChatDraftHandle(sessionStore.chatDraftHandle)
   const sessionScopeReady = connectionScopeReady && !assistantMeta?.isLoading &&
@@ -624,10 +622,22 @@ export function usePlaygroundSessionPersistence() {
 
   // Restore session from persisted state
   const restoreSessionState = useCallback(async (): Promise<PlaygroundSessionRestoreOutcome> => {
-    if (hasCurrentServerChatSelection(useStoreMessageOption.getState().serverChatId)) return "cancelled"
+    const { serverChatId: activeChatId, chatDraftAddress: address } = useStoreMessageOption.getState()
+    if (hasCurrentServerChatSelection(activeChatId)) return "cancelled"
     // Account changes require an explicit reopen, not a fresh automatic lease.
     if (selectionRef.current?.canAutomaticallyLoad?.() === false) return "cancelled"
     if (!sessionScopeReady) return "cancelled"
+    if (address?.kind === "native" && address.id === activeChatId) {
+      // The native loader may finish the user's selection before startup reads its bookmark.
+      const bookmark = selectionRef.current?.getStoredReference()
+      const matchesSelection = bookmark
+        ? bookmark.owner_kind === "native" && bookmark.conversation_id === activeChatId
+        : sessionStore.serverChatId === activeChatId
+      if (!matchesSelection || sessionStore.chatDraftHandle?.address?.kind === "fresh") {
+        initialRestoreSettledRef.current = true
+        return "cancelled"
+      }
+    }
     selectionRef.current?.beginLoad()
     let selectionCurrent = selectionRef.current?.fence() || (() => true)
     const initialSelection = initialSourceSelectionRef.current
@@ -662,7 +672,11 @@ export function usePlaygroundSessionPersistence() {
         setFileRetrievalEnabled(sessionStore.fileRetrievalEnabled === true)
         if (sessionStore.ragMediaIds) setRagMediaIds(sessionStore.ragMediaIds)
       }
-      setWebSearch(sessionStore.webSearch)
+      // A saved chat's web search is its own (useChatToolState); only a fresh draft takes the session's.
+      const freshDraft = savedHandle
+        ? savedHandle.address.kind === "fresh"
+        : !sessionStore.serverChatId && (!sessionStore.historyId || sessionStore.historyId === "temp")
+      if (freshDraft) setWebSearch(sessionStore.webSearch)
       const restoredOwner = selectionRef.current?.getCurrent().owner
       if (restoredOwner?.kind !== "local" || restoredOwner.conversation_id !== sessionStore.historyId) {
         setCompareMode(sessionStore.compareMode)
@@ -764,14 +778,12 @@ export function usePlaygroundSessionPersistence() {
         setServerChatMetaLoaded(false)
         await setSelectedAssistant(null)
         if (!isCurrentRestore()) return "cancelled"
-        setSystemPrompt("")
+        // No prompt reset here: the chat's own instructions come from useChatToolState.
         useStoreMessageOption.getState().setContextFiles([])
         if (tabReference.owner_kind === "local") {
           const chatData = await getFullChatData(tabReference.conversation_id)
           if (!isCurrentRestore()) return "cancelled"
           if (chatData) {
-            const prompt = chatData.historyInfo.last_used_prompt
-            setSystemPrompt(prompt?.prompt_content || "")
             const files = await getSessionFiles(tabReference.conversation_id)
             if (!isCurrentRestore()) return "cancelled"
             useStoreMessageOption.getState().setContextFiles(files)
@@ -877,18 +889,6 @@ export function usePlaygroundSessionPersistence() {
           setMessages(formatToMessage(chatData.messages))
         }
 
-        // Restore system prompt if present
-        const lastUsedPrompt = (chatData.historyInfo as any)?.last_used_prompt
-        if (lastUsedPrompt?.prompt_id) {
-          const prompt = await getPromptById(lastUsedPrompt.prompt_id)
-          if (!isCurrentRestore()) return "cancelled"
-          if (prompt) {
-            setSelectedSystemPrompt(lastUsedPrompt.prompt_id)
-            setSystemPrompt(prompt.content)
-          }
-        } else if (lastUsedPrompt?.prompt_content) {
-          setSystemPrompt(lastUsedPrompt.prompt_content)
-        }
       }
 
       // Restore settings from session store
@@ -989,8 +989,6 @@ export function usePlaygroundSessionPersistence() {
     setHistory,
     setMessages,
     setSelectedAssistant,
-    setSelectedSystemPrompt,
-    setSystemPrompt,
     setChatMode,
     setWebSearch,
     setCompareMode,

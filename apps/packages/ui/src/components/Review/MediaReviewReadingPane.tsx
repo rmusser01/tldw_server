@@ -64,6 +64,10 @@ export const MediaReviewReadingPane: React.FC<MediaReviewReadingPaneProps> = ({ 
 
   // Determine what to show: previewed item (if no selection), or selected items in viewer mode
   const showPreviewMode = !state.readingActive && previewedId != null
+  // Open items marks the item the viewer is showing, which is the previewed
+  // result (possibly unselected) unless a selected reading is active.
+  const shownId = state.readingActive ? focusedId : previewedId
+  const isShown = (id: string | number) => shownId != null && String(shownId) === String(id)
   const effectiveItems = React.useMemo(() => showPreviewMode ? (previewedDetail ? [previewedDetail] : []) : viewerItems, [showPreviewMode, previewedDetail, viewerItems])
   const navigationIndex = showPreviewMode ? (previewIndex >= 0 ? previewIndex : 0) : focusIndex
   const navigationTotal = state.navigationTotal ?? (state.readingActive ? selectedIds.length : Math.max(allResults.length, showPreviewMode ? 1 : 0))
@@ -148,6 +152,8 @@ export const MediaReviewReadingPane: React.FC<MediaReviewReadingPaneProps> = ({ 
             maxHeight: contentDefaultHeight,
             overflowY: "auto" as const
           }
+    // A capped box scrolls, so keyboard users must be able to focus it (WCAG 2.1.1).
+    const contentScrolls = !contentExpanded && contentLayout.capped
     const isLoadingDetail = detailLoading[d.id]
     const hasFailed = failedIds.has(d.id)
     const rawSource = (d as any)?.source || (d as any)?.url || (d as any)?.original_url
@@ -329,9 +335,19 @@ export const MediaReviewReadingPane: React.FC<MediaReviewReadingPaneProps> = ({ 
             </Button>
           </div>
           <div
-            className="mt-2"
+            className="mt-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
             style={contentContainerStyle}
             data-testid={`media-review-content-body-${key}`}
+            {...(contentScrolls
+              ? {
+                  tabIndex: 0,
+                  role: "region",
+                  "aria-label": t("mediaPage.contentRegionLabel", {
+                    defaultValue: "{{title}} content",
+                    title: d.title || `${t("mediaPage.media", "Media")} ${d.id}`
+                  })
+                }
+              : {})}
           >
             {isLoadingDetail ? (
               <Skeleton active paragraph={{ rows: 3 }} title={false} />
@@ -403,7 +419,7 @@ export const MediaReviewReadingPane: React.FC<MediaReviewReadingPaneProps> = ({ 
                   }
                 >
                   {t("mediaPage.generateAnalysisInMedia", {
-                    defaultValue: "Generate analysis in Media",
+                    defaultValue: "Open item to generate analysis",
                   })}
                 </Button>
               )}
@@ -425,7 +441,7 @@ export const MediaReviewReadingPane: React.FC<MediaReviewReadingPaneProps> = ({ 
               }}
             >
               {t("mediaPage.generateAnalysisInMedia", {
-                defaultValue: "Generate analysis in Media",
+                defaultValue: "Open item to generate analysis",
               })}
             </Button>
           </div>
@@ -527,7 +543,7 @@ export const MediaReviewReadingPane: React.FC<MediaReviewReadingPaneProps> = ({ 
                       <Radio.Button value="spread">
                         <LayoutGrid className="w-3.5 h-3.5 inline mr-1" />
                         {t("mediaPage.spreadMode", "Side-by-side")}
-                        {selectedIds.length > 0 && <span className="ml-1 text-xs opacity-70">({selectedIds.length})</span>}
+                        {selectedIds.length > 0 && <span className="ml-1 text-xs">({selectedIds.length})</span>}
                       </Radio.Button>
                     </Tooltip>
                     <Tooltip title={t("mediaPage.listModeTooltip", "View one item at a time with navigation")}>
@@ -535,7 +551,7 @@ export const MediaReviewReadingPane: React.FC<MediaReviewReadingPaneProps> = ({ 
                         <Focus className="w-3.5 h-3.5 inline mr-1" />
                         {t("mediaPage.listMode", "Focus")}
                         {selectedIds.length > 0 && (
-                          <span className="ml-1 text-xs opacity-70">
+                          <span className="ml-1 text-xs">
                             ({state.readingActive ? Math.max(1, focusIndex + 1) : Math.max(1, navigationIndex + 1)}/{navigationTotal})
                           </span>
                         )}
@@ -545,7 +561,7 @@ export const MediaReviewReadingPane: React.FC<MediaReviewReadingPaneProps> = ({ 
                       <Radio.Button value="all">
                         <Rows3 className="w-3.5 h-3.5 inline mr-1" />
                         {t("mediaPage.allMode", "Stack")}
-                        {selectedIds.length > 0 && <span className="ml-1 text-xs opacity-70">({selectedIds.length})</span>}
+                        {selectedIds.length > 0 && <span className="ml-1 text-xs">({selectedIds.length})</span>}
                       </Radio.Button>
                     </Tooltip>
                   </Radio.Group>
@@ -843,7 +859,8 @@ export const MediaReviewReadingPane: React.FC<MediaReviewReadingPaneProps> = ({ 
                     <Button
                       key={String(id)}
                       size="small"
-                      type={focusedId === id ? "primary" : "default"}
+                      type={isShown(id) ? "primary" : "default"}
+                      aria-current={isShown(id) ? "true" : undefined}
                       danger={hasFailed}
                       onClick={() => {
                         startSelectedReview(id)
@@ -880,7 +897,7 @@ export const MediaReviewReadingPane: React.FC<MediaReviewReadingPaneProps> = ({ 
                       }
                     }
                   }),
-                  selectedKeys: focusedId != null ? [String(focusedId)] : []
+                  selectedKeys: shownId != null ? [String(shownId)] : []
                 }}
                 trigger={['click']}
               >

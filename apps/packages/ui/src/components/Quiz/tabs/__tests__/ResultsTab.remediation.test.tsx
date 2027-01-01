@@ -588,6 +588,7 @@ describe("ResultsTab remediation panel", { timeout: 60_000 }, () => {
             fsrs: {
               target_retention: 0.9,
               maximum_interval_days: 36500,
+              leech_threshold: 8,
               enable_fuzz: false
             }
           },

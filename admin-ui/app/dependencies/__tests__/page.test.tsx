@@ -308,6 +308,20 @@ describe('DependenciesPage', () => {
     expect(screen.getByText('Down')).toBeInTheDocument();
   });
 
+  it('uses the shared health vocabulary in each row and in the component totals', async () => {
+    apiMock.getSystemDependencies.mockResolvedValue({ items: [
+      { name: 'Fixture storage', status: 'unhealthy' },
+      { name: 'Fixture workflow', status: 'degraded' },
+      { name: 'Fixture embeddings', status: 'unexpected' },
+    ] });
+    render(<DependenciesPage />);
+    for (const [name, status] of [['Fixture storage', 'Down'], ['Fixture workflow', 'Degraded'], ['Fixture embeddings', 'Unknown']]) {
+      const row = await screen.findByRole('row', { name: new RegExp(name) });
+      expect(within(row).getByRole('cell', { name: status })).toBeInTheDocument();
+    }
+    expect(screen.getByText(/1 degraded.*1 down.*1 unknown/i)).toBeInTheDocument();
+  });
+
   it('displays system dependency error messages', async () => {
     render(<DependenciesPage />);
 

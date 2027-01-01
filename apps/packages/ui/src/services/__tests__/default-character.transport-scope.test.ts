@@ -42,6 +42,77 @@ describe("default Character through the real account-scoped transport", () => {
     expect(new Headers(init.headers).get("X-TLDW-Expected-User-ID")).toBe("7")
   })
 
+  it("shares one owner-scoped preferences read with the composer's read (XP-16)", async () => {
+    const client = new TldwApiClient()
+    const composerRead = client.getProfilePreferences({ requestScope })
+    const defaultCharacter = client.getDefaultCharacterPreference({ requestScope })
+
+    expect(await defaultCharacter).toBe("4")
+    expect(await composerRead).toEqual({ preferences: { [preferenceKey]: { value: 4 } } })
+    expect(boundary.fetch).toHaveBeenCalledTimes(1)
+    expect(new Headers(boundary.fetch.mock.calls[0][1].headers).get("X-TLDW-Expected-User-ID")).toBe("7")
+  })
+
+  it("never hands one owner's pending preferences read to another owner (XP-16)", async () => {
+    const client = new TldwApiClient()
+    const ownerRead = client.getProfilePreferences({ requestScope })
+    const otherOwner = client.getDefaultCharacterPreference({ requestScope: { ...requestScope, userId: 8 } })
+
+    await expect(otherOwner).rejects.toMatchObject({ status: 412 })
+    await ownerRead
+    expect(boundary.fetch).toHaveBeenCalledTimes(1)
+    expect(new Headers(boundary.fetch.mock.calls[0][1].headers).get("X-TLDW-Expected-User-ID")).toBe("7")
+  })
+
+  it("does not share a preferences read that started before a profile write", async () => {
+    let releaseFirstRead!: () => void
+    let reads = 0
+    const respond = boundary.fetch.getMockImplementation()!
+    boundary.fetch.mockImplementation(async (url: string, init: RequestInit) => {
+      if (init.method === "GET" && ++reads === 1) await new Promise<void>(resolve => { releaseFirstRead = resolve })
+      return respond(url, init)
+    })
+    const client = new TldwApiClient()
+    const beforeWrite = client.getProfilePreferences({ requestScope })
+    await vi.waitFor(() => expect(reads).toBe(1))
+    await client.setDefaultCharacterPreference("5", { requestScope })
+    const afterWrite = client.getProfilePreferences({ requestScope })
+    releaseFirstRead()
+
+    await Promise.all([beforeWrite, afterWrite])
+    expect(reads).toBe(2)
+  })
+
+  it.each([
+    ["setDefaultCharacterPreference", (client: TldwApiClient) =>
+      client.setDefaultCharacterPreference("5", { requestScope })],
+    ["updateCurrentUserProfile", (client: TldwApiClient) =>
+      client.updateCurrentUserProfile({ updates: [{ key: preferenceKey, value: "5" }] })]
+  ])("does not share a preferences read that started while %s was writing", async (_write, write) => {
+    let releaseWrite!: () => void
+    let releaseFirstRead!: () => void
+    let reads = 0
+    let writes = 0
+    const respond = boundary.fetch.getMockImplementation()!
+    boundary.fetch.mockImplementation(async (url: string, init: RequestInit) => {
+      if (init.method === "PATCH" && ++writes === 1) await new Promise<void>(resolve => { releaseWrite = resolve })
+      if (init.method === "GET" && ++reads === 1) await new Promise<void>(resolve => { releaseFirstRead = resolve })
+      return respond(url, init)
+    })
+    const client = new TldwApiClient()
+    const writing = write(client)
+    await vi.waitFor(() => expect(writes).toBe(1))
+    const duringWrite = client.getProfilePreferences({ requestScope })
+    await vi.waitFor(() => expect(reads).toBe(1))
+    releaseWrite()
+    await writing
+    const afterWrite = client.getProfilePreferences({ requestScope })
+    releaseFirstRead()
+
+    await Promise.all([duringWrite, afterWrite])
+    expect(reads).toBe(2)
+  })
+
   it.each(["4", null])("saves or clears the default through the real proxy: %s", async id => {
     await new TldwApiClient().setDefaultCharacterPreference(id, { requestScope })
     const [url, init] = boundary.fetch.mock.calls[0]

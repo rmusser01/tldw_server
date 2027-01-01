@@ -34,6 +34,7 @@ help:
 	@echo "Testing:"
 	@echo "  make tooling-install         Install test/smoke extras"
 	@echo "  make tooling-smoke           Run unified smoke checks"
+	@echo "  make cats-fuzz               Run local CATS contract/public-read fuzz blocks"
 	@echo "  make mcp-unified-build       Build MCP Unified standalone RC artifacts"
 	@echo "  make mcp-unified-check       Run MCP Unified RC artifact gates"
 	@echo "  make mcp-unified-uat         Run MCP Unified RC UAT checks"
@@ -59,7 +60,7 @@ help:
 # -----------------------------------------------------------------------------
 # Quickstart targets (first-time setup)
 # -----------------------------------------------------------------------------
-.PHONY: setup-wizard-tools setup-docker-single start-docker-single verify-docker-single setup-docker-multi start-docker-multi verify-docker-multi install-local setup-local-single start-local-single verify-local-single quickstart quickstart-install quickstart-prereqs quickstart-local quickstart-docker quickstart-docker-bootstrap quickstart-docker-webui model-cycle verify pypi-build pypi-check pypi-check-contents tooling-install tooling-smoke show-api-key release release-patch release-minor mcp-unified-build mcp-unified-check mcp-unified-uat mcp-unified-rc mcp-unified-publish-dry-run production-preflight production-deploy production-rollback
+.PHONY: setup-wizard-tools setup-docker-single start-docker-single verify-docker-single setup-docker-multi start-docker-multi verify-docker-multi install-local setup-local-single start-local-single verify-local-single quickstart quickstart-install quickstart-prereqs quickstart-local quickstart-docker quickstart-docker-bootstrap quickstart-docker-webui model-cycle verify pypi-build pypi-check pypi-check-contents tooling-install tooling-smoke cats-fuzz show-api-key release release-patch release-minor mcp-unified-build mcp-unified-check mcp-unified-uat mcp-unified-rc mcp-unified-publish-dry-run production-preflight production-deploy production-rollback
 
 PYTHON ?= python3
 VENV_DIR ?= .venv
@@ -223,6 +224,9 @@ tooling-install:
 	@echo "[tooling-install] Installing tooling extras into $(VENV_DIR)..."
 	@$(VENV_PYTHON) -m pip install --upgrade pip setuptools wheel
 	@$(VENV_PYTHON) -m pip install -e ".[tooling]"
+
+cats-fuzz:
+	$(VENV_PYTHON) -m Helper_Scripts.cats_fuzz --block contract --block public-read
 
 release:
 	@$(MAKE) release-patch RELEASE_DRY_RUN=$(RELEASE_DRY_RUN)
@@ -532,11 +536,18 @@ test-triage:         ## Ranked test-quality triage report (see Docs/Audit/2026-0
 minimal-env-smoke:   ## Boot the app in a scrubbed env and probe /health (#2590-class guard)
 	$(CI_LOCAL_PYTHON) Helper_Scripts/ci/minimal_env_smoke.py $(CI_ARGS)
 
+# Match the existing backend-required CI generator, not the server runtime.
+OPENAPI_PYTHON ?= python3.12
+OPENAPI_PYTHON_GUARD = "$(OPENAPI_PYTHON)" -c 'import sys; sys.exit(sys.version_info[:2] != (3, 12))' || { \
+	echo "OpenAPI artifacts require Python 3.12 with server dependencies (matching backend CI); set OPENAPI_PYTHON=/path/to/python3.12." >&2; exit 2; }
+
 openapi-fingerprint: ## Refresh the checked-in OpenAPI drift fingerprint
-	$(CI_LOCAL_PYTHON) Helper_Scripts/export_openapi_schema.py --fingerprint apps/packages/api-types/openapi.fingerprint.json
+	@$(OPENAPI_PYTHON_GUARD)
+	"$(OPENAPI_PYTHON)" Helper_Scripts/export_openapi_schema.py --fingerprint apps/packages/api-types/openapi.fingerprint.json
 
 openapi-drift-check: ## Fail if the OpenAPI contract drifted from the checked-in fingerprint
-	$(CI_LOCAL_PYTHON) Helper_Scripts/export_openapi_schema.py --check apps/packages/api-types/openapi.fingerprint.json --check-paths apps/packages/api-types/paths.d.ts
+	@$(OPENAPI_PYTHON_GUARD)
+	"$(OPENAPI_PYTHON)" Helper_Scripts/export_openapi_schema.py --check apps/packages/api-types/openapi.fingerprint.json --check-paths apps/packages/api-types/paths.d.ts
 
 # -----------------------------------------------------------------------------
 # Chat Streaming Load Harness (Scenario A starter)

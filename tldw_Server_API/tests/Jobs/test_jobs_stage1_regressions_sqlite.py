@@ -201,7 +201,7 @@ def test_complete_job_sla_duration_breach_records_attachment_sqlite(jobs_db):
         enforce=False,
     )
 
-    attachments = jm.list_job_attachments(int(acquired["id"]))
+    attachments = jm.list_job_attachments(int(acquired["id"]), job_uuid=job["uuid"])
     assert any(
         str(item.get("kind")) == "tag" and "SLA breach: duration" in str(item.get("content_text") or "")
         for item in attachments

@@ -1,6 +1,7 @@
 import React from "react"
 import { Button, Space } from "antd"
 import type { ButtonProps } from "antd"
+import { useNavigate } from "react-router-dom"
 import type { ScheduledTask } from "@/services/scheduled-tasks-control-plane"
 import {
   buildWatchlistTaskLinks,
@@ -21,11 +22,20 @@ const WATCHLIST_ACTION_LABELS = {
   latestOutputUrl: "Open latest report"
 } as const
 
+const useSafeNavigate = () => {
+  try {
+    return useNavigate()
+  } catch {
+    return null
+  }
+}
+
 export const WatchlistTaskActionLinks: React.FC<WatchlistTaskActionLinksProps> = ({
   task,
   size,
   getAriaLabel
 }) => {
+  const navigate = useSafeNavigate()
   const links = buildWatchlistTaskLinks(task)
 
   return (
@@ -40,8 +50,20 @@ export const WatchlistTaskActionLinks: React.FC<WatchlistTaskActionLinksProps> =
             size={size}
             type="link"
             href={href}
-            target="_self"
             aria-label={getAriaLabel?.(label, task)}
+            onClick={(event) => {
+              if (
+                navigate &&
+                !event.metaKey &&
+                !event.ctrlKey &&
+                !event.shiftKey &&
+                !event.altKey &&
+                event.button === 0
+              ) {
+                event.preventDefault()
+                navigate(href)
+              }
+            }}
           >
             {label}
           </Button>

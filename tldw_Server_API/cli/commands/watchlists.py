@@ -10,10 +10,8 @@ import click
 
 
 def _resolve_audio_smoke_script_path() -> Path:
-    """Return repository path to the watchlists audio smoke helper script."""
-    # commands/watchlists.py -> cli/commands -> cli -> tldw_Server_API -> repo root
-    repo_root = Path(__file__).resolve().parents[3]
-    return repo_root / "Helper_Scripts" / "watchlists" / "watchlists_audio_smoke.py"
+    """Return the packaged helper file so an alternate interpreter can run it directly."""
+    return Path(__file__).with_name("watchlists_audio_smoke.py").resolve()
 
 
 @click.group()

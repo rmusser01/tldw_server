@@ -6,11 +6,14 @@ import asyncio
 import gc
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from typing import Any
 
 import pytest
+from starlette.responses import StreamingResponse
 
-from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
+from tldw_Server_API.app.core.Chat import completion_stream_response as stream_response
+from tldw_Server_API.app.core.Chat.completion_execution import _with_media_source
 from tldw_Server_API.app.core.Chat import request_queue as request_queue_module
 from tldw_Server_API.app.core.Chat import streaming_utils
 from tldw_Server_API.app.core.Chat.bounded_daemon import (
@@ -331,6 +334,43 @@ async def test_queued_noncooperative_provider_tasks_are_bounded_and_capacity_rec
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sanitize_provider_errors", [True, False])
+async def test_cancel_after_initial_metadata_closes_primed_stream_and_runtime(
+    sanitize_provider_errors: bool,
+) -> None:
+    closed = []
+    digest = "a" * 64
+
+    async def upstream():
+        try:
+            yield 'data: {"choices":[{"delta":{"content":"provider output"}}]}\n\n'
+        finally:
+            closed.append("upstream")
+
+    class Runtime:
+        async def close(self) -> None:
+            closed.append("runtime")
+
+    provider_stream = upstream()
+    try:
+        first_chunk = await anext(provider_stream)
+        response = StreamingResponse(provider_stream)
+        stream_response._attach_credential_runtime_cleanup(
+            response,
+            Runtime(),
+            (first_chunk,),
+            sanitize_provider_errors=sanitize_provider_errors,
+            decorate_body=partial(_with_media_source, source_sha256=digest),
+        )
+        iterator = response.body_iterator
+        assert await anext(iterator) == f'data: {{"tldw_media_source_sha256": "{digest}"}}\n\n'
+        await iterator.aclose()
+        assert closed == ["upstream", "runtime"]
+    finally:
+        await provider_stream.aclose()
+
+
+@pytest.mark.asyncio
 async def test_endpoint_prime_capacity_failure_closes_unstarted_adapter(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -346,7 +386,7 @@ async def test_endpoint_prime_capacity_failure_closes_unstarted_adapter(
             await release.wait()
 
     monkeypatch.setattr(streaming_utils, "STREAM_TASK_MAX_ACTIVE", capacity, raising=False)
-    monkeypatch.setattr(chat_endpoint, "PROVIDER_STREAM_PRIME_CLEANUP_TIMEOUT_SECONDS", 0.1)
+    monkeypatch.setattr(stream_response, "PROVIDER_STREAM_PRIME_CLEANUP_TIMEOUT_SECONDS", 0.1)
     leases = [
         streaming_utils.create_bounded_stream_task(resistant_work(identifier))
         for identifier in range(capacity)
@@ -359,7 +399,7 @@ async def test_endpoint_prime_capacity_failure_closes_unstarted_adapter(
         body_iterator = adapter
 
     try:
-        primed = await chat_endpoint._prime_provider_stream_response(Response(), {})
+        primed = await stream_response._prime_provider_stream_response(Response(), {})
         assert primed == ((), "provider_unavailable", False, False)
         assert adapter.started is False
         assert adapter.closed is True

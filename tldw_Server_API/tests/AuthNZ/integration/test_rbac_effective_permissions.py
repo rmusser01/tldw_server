@@ -12,7 +12,7 @@ from tldw_Server_API.tests.helpers.app_main_state import reload_app_main
 pytestmark = pytest.mark.integration
 
 
-def _fresh_client() -> TestClient:
+def _fresh_client(monkeypatch) -> TestClient:
 
 
     """Create a TestClient against a fresh single-user SQLite auth DB.
@@ -22,9 +22,9 @@ def _fresh_client() -> TestClient:
     # Point to an isolated SQLite DB path for this test
     fd, tmp_path = tempfile.mkstemp(prefix="users_test_rbac_", suffix=".db")
     os.close(fd)
-    os.environ["AUTH_MODE"] = "single_user"
-    os.environ["SINGLE_USER_API_KEY"] = os.getenv("SINGLE_USER_API_KEY", "test-api-key-12345")
-    os.environ["DATABASE_URL"] = f"sqlite:///{tmp_path}"
+    monkeypatch.setenv("AUTH_MODE", "single_user")
+    monkeypatch.setenv("SINGLE_USER_API_KEY", os.getenv("SINGLE_USER_API_KEY", "test-api-key-12345"))
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path}")
 
     # Reset singletons so the app picks up new settings/DB
     # Note: reset functions are async in some modules; we import the sync ones here
@@ -50,13 +50,13 @@ def _fresh_client() -> TestClient:
 
 
 @pytest.mark.timeout(60)
-def test_user_overrides_affect_effective_permissions():
+def test_user_overrides_affect_effective_permissions(monkeypatch):
     settings = get_settings()
     user_id = settings.SINGLE_USER_FIXED_ID
 
     new_perm = "it.test_override"
 
-    with _fresh_client() as client:
+    with _fresh_client(monkeypatch) as client:
         # Create new permission
         pr = client.post("/api/v1/admin/permissions", json={"name": new_perm, "category": "test"})
         if pr.status_code != 200:

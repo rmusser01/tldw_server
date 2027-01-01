@@ -1358,3 +1358,15 @@ async def test_activation_is_fenced_before_vector_read_or_publication_commit() -
 
     assert vector_calls == 0
     assert activation_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_transaction_thread_ends_the_wait_instead_of_spinning(monkeypatch):
+    """Only the caller's cancellation is held back; retrying a cancelled call would freeze the event loop."""
+
+    async def _cancelled(*_args, **_kwargs):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(semantic_publication.asyncio, "to_thread", _cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        await semantic_publication.run_reconciled_transaction(lambda: None)

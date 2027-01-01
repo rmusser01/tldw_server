@@ -2,15 +2,16 @@
 Test file for Nemo transcription models (Canary and Parakeet).
 """
 
-import pytest
-import numpy as np
-import tempfile
+import base64
+import json
 import os
 import sys
 import types
-from unittest.mock import Mock, patch, MagicMock
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
+import numpy as np
+import pytest
 
 # Mark all tests in this file as unit tests
 pytestmark = pytest.mark.unit
@@ -463,47 +464,27 @@ class TestNemoTranscription:
 
         assert len(_model_cache) == 0
 
-    @patch('onnxruntime.InferenceSession')
-    @patch('huggingface_hub.snapshot_download')
-    @patch('tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Nemo.get_stt_config')
-    def test_load_parakeet_onnx(self, mock_config_data, mock_download, mock_ort_session, mock_config):
-        """Test loading ONNX variant of Parakeet."""
-        from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Nemo import (
-            _model_cache,
-            load_parakeet_model,
+    @patch("huggingface_hub.snapshot_download")
+    def test_load_parakeet_onnx(self, mock_download, mock_config, monkeypatch, tmp_path, sample_audio):
+        """Load a complete local export through the NeMo wrapper and decode its logits."""
+        from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import (
+            Audio_Transcription_Nemo as nemo,
         )
-        from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Parakeet_ONNX import (
-            _onnx_model_cache,
+        from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import (
+            Audio_Transcription_Parakeet_ONNX as onnx,
         )
 
-        mock_config_data.return_value = mock_config
-        _model_cache.clear()
-        _onnx_model_cache.clear()
+        fixture = Path(__file__).parents[1] / "Audio" / "fixtures" / "parakeet_constant_graphs.json"
+        (tmp_path / "model.onnx").write_bytes(base64.b64decode(json.loads(fixture.read_text())["logits.onnx"]))
+        (tmp_path / "vocab.json").write_text(json.dumps({"▁café": 0, "<blank>": 1, "▁東京": 2}))
+        monkeypatch.setattr(nemo, "get_stt_config", lambda: mock_config)
+        monkeypatch.setattr(onnx, "get_stt_config", lambda: {"parakeet_onnx_model_id": str(tmp_path)})
 
-        # Create a temporary directory and file to simulate model
-        with tempfile.TemporaryDirectory() as tmpdir:
-            model_path = Path(tmpdir) / "parakeet-onnx"
-            model_path.mkdir()
-            onnx_file = model_path / "model.onnx"
-            onnx_file.touch()  # Create empty file
-
-            # Mock the cache directory to return our temp dir
-            with patch('tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Nemo._get_cache_dir') as mock_cache_dir:
-                mock_cache_dir.return_value = Path(tmpdir)
-
-                # Mock ONNX session
-                mock_session = MagicMock()
-                mock_ort_session.return_value = mock_session
-
-                with patch(
-                    'tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Parakeet_ONNX.get_stt_config',
-                    return_value={"parakeet_onnx_model_id": str(model_path)},
-                ):
-                    model = load_parakeet_model('onnx')
-
-                # Should create session with the onnx file
-                assert model is not None
-                mock_ort_session.assert_called_once()
+        model = nemo.load_parakeet_model("onnx")
+        assert model is not None
+        audio, _ = sample_audio
+        assert model.transcribe(audio) == ["café 東京"]
+        mock_download.assert_not_called()
 
 
 class TestAudioTranscriptionLibIntegration:

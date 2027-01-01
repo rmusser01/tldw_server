@@ -171,7 +171,7 @@ export const RadialCommandV5: React.FC<RadialCommandV5Props> = ({
       {onPaletteTrigger && (
         <button
           type="button"
-          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-primary/10 text-primary border border-primary/40 font-mono text-[11px] hover:bg-primary/15 flex-shrink-0"
+          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-primary/10 text-primary border border-primary/40 font-mono text-caption hover:bg-primary/15 flex-shrink-0"
           onClick={onPaletteTrigger}
           aria-label="Open command palette"
         >

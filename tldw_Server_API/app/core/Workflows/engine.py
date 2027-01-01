@@ -2,26 +2,30 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import math
 import os
 import re
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import outside_chacha_operation
 from tldw_Server_API.app.core.DB_Management.DB_Manager import create_workflows_database, get_content_backend_instance
-from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
+from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowRun, WorkflowsDatabase
+from tldw_Server_API.app.core.exception_types import ModerationExecutionError
 from tldw_Server_API.app.core.exceptions import AdapterError
 from tldw_Server_API.app.core.testing import is_truthy
 from tldw_Server_API.app.core.Usage.llm_roots import llm_call_root
 from tldw_Server_API.app.core.Workflows.adapters import get_adapter
 from tldw_Server_API.app.core.Workflows.capabilities import get_step_capability
-from tldw_Server_API.app.core.Workflows.failures import build_failure_envelope, is_retriable_reason
+from tldw_Server_API.app.core.Workflows.failures import FailureEnvelope, build_failure_envelope, is_retriable_reason
+from tldw_Server_API.app.core.Workflows.scheduled_credentials import scheduled_run_secrets
 
 _WF_NONCRITICAL_EXCEPTIONS: tuple[type[Exception], ...] = (
     AttributeError,
@@ -92,6 +96,8 @@ def _reason_code_from_error(error: BaseException | str | None) -> str:
     """Normalize an error payload into a reason code token used for retry policy."""
     if error is None:
         return ""
+    if isinstance(error, ModerationExecutionError):
+        return "moderation_unavailable"
     text = str(error).strip().lower()
     if not text:
         return ""
@@ -109,6 +115,14 @@ def _is_retriable_error(reason_code: str | None) -> bool:
     attempt's ``retryable`` flag come from one reason set.
     """
     return is_retriable_reason(reason_code)
+
+
+def _step_failure_envelope(error: Exception, *, step_type: str) -> FailureEnvelope:
+    """Keep only typed moderation execution failures terminal and content-free."""
+    failure = build_failure_envelope(error, step_type=step_type)
+    if isinstance(error, ModerationExecutionError):
+        return replace(failure, reason_code_core="moderation_unavailable", reason_code_detail=error.reason, retryable=False, retry_recommendation="unsafe", error_summary="Moderation is currently unavailable")
+    return failure
 
 
 def _resolve_config_templates(cfg: Any, context: dict[str, Any]) -> Any:
@@ -177,6 +191,15 @@ class RunMode(str, Enum):
 
 
 @dataclass
+class ReservedResearchStep:
+    """The durable continuation and the first engine attempt, once accepted."""
+
+    link: dict[str, Any]
+    step_run_id: str
+    attempt_id: str | None = None
+
+
+@dataclass
 class EngineConfig:
     tenant_id: str = "default"
     heartbeat_interval_sec: float = 2.0
@@ -199,6 +222,32 @@ class WorkflowEngine:
         self.config = config or EngineConfig()
         self._tenant_cache: dict[str, str] = {}
         self._op_cache: set[str] = set()
+        self._schedule_binding: tuple[str, str] | None = None
+
+    def bind_schedule(self, run_id: str, schedule_id: str) -> None:
+        """Carry a non-secret reference through the engine concurrency queue."""
+        self._schedule_binding = (run_id, schedule_id)
+
+    async def _attach_run_secrets(
+        self, run_id: str, run: WorkflowRun, mode: RunMode, context: dict[str, Any],
+    ) -> None:
+        """Keep the credential lifetime independent of both scheduler queues."""
+        binding = self._schedule_binding
+        if binding and binding[0] == run_id:
+            secrets = await scheduled_run_secrets(binding[1], run, mode.value, context["inputs"])
+            self.set_run_secrets(run_id, secrets)
+
+        # Attach and retain secrets for the lifetime of the run
+        secrets_entry = self._RUN_SECRETS.get(run_id) or {}
+        try:
+            if isinstance(secrets_entry, dict) and "data" in secrets_entry:
+                secrets_data = secrets_entry.get("data") or {}
+            else:
+                secrets_data = secrets_entry or {}
+        except _WF_NONCRITICAL_EXCEPTIONS:
+            secrets_data = {}
+        if secrets_data:
+            context["secrets"] = dict(secrets_data)
 
     def _apply_once(self, op_key: str) -> bool:
         if op_key in self._op_cache:
@@ -428,12 +477,21 @@ class WorkflowEngine:
         on_reject: str = "fail_run",
         allow_retry_resume: bool = False,
     ) -> bool:
-        """Update run status while enforcing the lifecycle transition contract."""
+        """Update run status while enforcing the lifecycle transition contract.
+
+        A cancelled run never moves: another ``cancelled`` writes nothing and returns True (the stored reason
+        stays), anything else writes nothing and returns False. Whenever the run is left cancelled, its step runs
+        still ``running`` are completed as cancelled.
+        """
         current_status: str | None = None
         with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
             run = self.db.get_run(run_id)
             if run and run.status:
                 current_status = str(run.status)
+
+        if current_status == "cancelled":
+            self._cancel_running_step_runs(run_id)
+            return status == "cancelled"
 
         if current_status and status != current_status and not _is_allowed_transition(current_status, status):
             if allow_retry_resume and current_status == "failed" and status == "running":
@@ -472,7 +530,16 @@ class WorkflowEngine:
             tokens_output=tokens_output,
             cost_usd=cost_usd,
         )
+        if status == "cancelled":
+            self._cancel_running_step_runs(run_id)
         return True
+
+    def _cancel_running_step_runs(self, run_id: str) -> None:
+        """Complete the run's step runs still ``running`` as cancelled; a failure is logged, never raised."""
+        try:
+            self.db.cancel_running_step_runs(run_id=run_id)
+        except Exception as exc:  # noqa: BLE001 - a failed sweep must not undo a cancel that took effect
+            logger.warning("WorkflowEngine: running steps of cancelled run {} not swept ({})", run_id, type(exc).__name__)
 
     def _control_transition(
         self,
@@ -517,20 +584,69 @@ class WorkflowEngine:
         return create_workflows_database(backend=backend)
 
     async def _wait_if_paused(self, run_id: str, step_run_id: str | None = None) -> None:
-        """Cooperatively wait while run is paused; break if cancel is requested."""
+        """Cooperatively wait while run is paused; break if cancel is requested.
+
+        Polls with exponential backoff (1s -> 5s cap) instead of a fixed
+        200ms loop, and heartbeats at roughly one fifth of the lock TTL
+        rather than every iteration.
+
+        An active run whose owner is locked or deactivated is cancelled instead (TASK-15851). A cancelled run whose
+        cancel flag is unset (cancel() could not write it) gets the flag, so its step loop stops.
+        """
+        try:
+            raw_pause_poll = float(os.getenv("WORKFLOWS_PAUSE_POLL_SEC", "1.0") or "1.0")
+        except (TypeError, ValueError):
+            raw_pause_poll = 1.0
+        if not math.isfinite(raw_pause_poll):
+            raw_pause_poll = 1.0
+        pause_poll = max(0.05, raw_pause_poll)
+        try:
+            raw_max_pause_poll = float(os.getenv("WORKFLOWS_PAUSE_POLL_MAX_SEC", "5.0") or "5.0")
+        except (TypeError, ValueError):
+            raw_max_pause_poll = 5.0
+        if not math.isfinite(raw_max_pause_poll):
+            raw_max_pause_poll = 5.0
+        max_pause_poll = max(pause_poll, raw_max_pause_poll)
+        heartbeat_ttl = int(self.config.heartbeat_interval_sec * 5)
+        heartbeat_period = max(1.0, heartbeat_ttl / 5.0)  # seconds, not iterations
+        delay = pause_poll
+        next_heartbeat = 0.0
+        waited = 0.0
         while True:
-            run = self.db.get_run(run_id)
+            run = await asyncio.to_thread(self.db.get_run, run_id)
+            if (
+                run
+                and run.status in {"queued", "running", "paused", "waiting_human", "waiting_approval"}
+                and await blocked_owners.owner_blocked_async(run.user_id)
+            ):
+                if self.cancel(run_id, reason=blocked_owners.OWNER_BLOCKED_REASON) == "applied":
+                    logger.info("WorkflowEngine: run {} cancelled, owner {} is blocked", run_id, run.user_id)
+                return
+            if run and run.status == "cancelled":
+                with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
+                    if not self.db.is_cancel_requested(run_id):
+                        self.db.set_cancel_requested(run_id, True)
+                return
             if not run or run.status != "paused":
                 return
             try:
-                if step_run_id:
-                    # Keep lease alive while paused
-                    self.db.update_step_lock_and_heartbeat(step_run_id=step_run_id, locked_by="engine", lock_ttl_seconds=int(self.config.heartbeat_interval_sec * 5))
+                if step_run_id and waited >= next_heartbeat:
+                    # Keep lease alive while paused (at TTL/5 wall-clock cadence).
+                    await asyncio.to_thread(
+                        self.db.update_step_lock_and_heartbeat,
+                        step_run_id=step_run_id,
+                        locked_by="engine",
+                        lock_ttl_seconds=heartbeat_ttl,
+                    )
+                    next_heartbeat = waited + heartbeat_period
             except _WF_NONCRITICAL_EXCEPTIONS:
                 pass
-            if self.db.is_cancel_requested(run_id):
+            if await asyncio.to_thread(self.db.is_cancel_requested, run_id):
                 return
-            await asyncio.sleep(0.2)
+            sleep_for = min(delay, max(0.1, heartbeat_ttl / 2.0)) if step_run_id else delay
+            await asyncio.sleep(sleep_for)
+            waited += sleep_for
+            delay = min(max_pause_poll, delay * 2)
 
     def _llm_user_for_run(self, run_id: str) -> Any:
         """The run's owner, for LLM usage accounting; None when the run cannot be read."""
@@ -671,20 +787,10 @@ class WorkflowEngine:
             )
         if _user_id is not None:
             context["user_id"] = _user_id
-        # Attach and retain secrets for the lifetime of the run
-        secrets_entry = self._RUN_SECRETS.get(run_id) or {}
-        try:
-            if isinstance(secrets_entry, dict) and "data" in secrets_entry:
-                secrets_data = secrets_entry.get("data") or {}
-            else:
-                secrets_data = secrets_entry or {}
-        except _WF_NONCRITICAL_EXCEPTIONS:
-            secrets_data = {}
-        if secrets_data:
-            context["secrets"] = dict(secrets_data)
         last_outputs: dict[str, Any] = {}
 
         try:
+            await self._attach_run_secrets(run_id, run, mode, context)
             # One-time orphan reaper pass before running
             await self._reap_orphans()
 
@@ -811,7 +917,7 @@ class WorkflowEngine:
                             with _start_span("workflows.step", attributes={"run_id": run_id, "step_id": step_id, "type": step_type, "attempt": attempt}):
                                 _set_attr("workflows.step.timeout_seconds", step_timeout)
                                 outputs = await asyncio.wait_for(
-                                    self._run_step_adapter(step_type, step_cfg_eff, context, last_outputs, run_id, step_run_id=step_run_id),
+                                    self._run_step_adapter(step_type, step_cfg_eff, context, last_outputs, run, step_run_id=step_run_id),
                                     timeout=step_timeout,
                                 )
                             # If a prompt renders to explicit bad token, treat as failure (test-friendly)
@@ -854,7 +960,7 @@ class WorkflowEngine:
                                 record_span_exception(err)
 
                         if err is not None:
-                            failure = build_failure_envelope(err, step_type=step_type)
+                            failure = _step_failure_envelope(err, step_type=step_type)
                             self._complete_step_attempt_record(
                                 attempt_id=attempt_id,
                                 step_type=step_type,
@@ -863,7 +969,7 @@ class WorkflowEngine:
                             )
 
                         if attempt <= max_retries:
-                            if not _is_retriable_error(error_reason_code):
+                            if isinstance(err, ModerationExecutionError) or not _is_retriable_error(error_reason_code):
                                 self._append_event(
                                     run_id,
                                     "step_retry_suppressed",
@@ -894,7 +1000,7 @@ class WorkflowEngine:
                         # Check on_failure routing
                         try:
                             failure_next = str(step.get("on_failure") or "").strip()
-                            if failure_next and failure_next in id_to_idx:
+                            if not isinstance(err, ModerationExecutionError) and failure_next and failure_next in id_to_idx:
                                 jump_to_id_on_failure = failure_next
                         except _WF_NONCRITICAL_EXCEPTIONS:
                             jump_to_id_on_failure = None
@@ -909,7 +1015,7 @@ class WorkflowEngine:
                         if not self._update_run_status_guarded(
                             run_id,
                             status="failed",
-                            status_reason=str(err),
+                            status_reason="moderation_unavailable" if isinstance(err, ModerationExecutionError) else str(err),
                             ended_at=self._now_iso(),
                             error=str(err),
                             tokens_input=tokens_in,
@@ -921,8 +1027,9 @@ class WorkflowEngine:
                         with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
                             increment_counter("workflows_runs_failed", labels={"tenant": self._tenant_for_run(run_id)})
                         # Completion webhook on failure
-                        with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
-                            await self._maybe_send_completion_webhook(definition, run_id, status="failed")
+                        if not isinstance(err, ModerationExecutionError):
+                            with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
+                                await self._maybe_send_completion_webhook(definition, run_id, status="failed")
                         return
 
                     # Success path or waiting handled inside adapter helper
@@ -963,29 +1070,10 @@ class WorkflowEngine:
                         finalized = True
                         return
                     if status_flag == "cancelled":
-                        self._complete_step_attempt_record(
-                            attempt_id=attempt_id,
-                            step_type=step_type,
-                            status="cancelled",
+                        await self._finish_cancelled_during_step(
+                            definition, run_id, step_id=step_id, step_run_id=step_run_id, attempt_id=attempt_id,
+                            step_type=step_type, outputs=last_outputs, source="start_run",
                         )
-                        with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
-                            self.db.complete_step_run(step_run_id=step_run_id, status="cancelled", outputs=last_outputs)
-                        # Emit a step_cancelled event for observability
-                        self._append_event(run_id, "step_cancelled", {"step_id": step_id})
-                        self._append_cancel_acknowledged(
-                            run_id,
-                            step_id=step_id,
-                            phase="during_step",
-                            source="start_run",
-                        )
-                        if not self._update_run_status_guarded(
-                            run_id,
-                            status="cancelled",
-                            status_reason="cancelled_by_user",
-                            ended_at=self._now_iso(),
-                        ):
-                            return
-                        self._append_event(run_id, "run_cancelled", {"by": "user", "during_step": step_id})
                         return
 
                     self._complete_step_attempt_record(
@@ -1079,6 +1167,36 @@ class WorkflowEngine:
                 _finalize(keep_secrets)
                 finalized = True
 
+    async def _finish_cancelled_during_step(
+        self,
+        definition: dict[str, Any],
+        run_id: str,
+        *,
+        step_id: str,
+        step_run_id: str,
+        attempt_id: str | None,
+        step_type: str,
+        outputs: dict[str, Any],
+        source: str,
+    ) -> None:
+        """End a run whose step came back cancelled, for ``start_run`` and ``continue_run`` alike.
+
+        The attempt record, the step row, the events, the status, then the completion webhook; nothing after a
+        refused status update. The caller finalizes the run.
+        """
+        self._complete_step_attempt_record(attempt_id=attempt_id, step_type=step_type, status="cancelled")
+        with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
+            self.db.complete_step_run(step_run_id=step_run_id, status="cancelled", outputs=outputs)
+        self._append_event(run_id, "step_cancelled", {"step_id": step_id})
+        self._append_cancel_acknowledged(run_id, step_id=step_id, phase="during_step", source=source)
+        if not self._update_run_status_guarded(
+            run_id, status="cancelled", status_reason="cancelled_by_user", ended_at=self._now_iso()
+        ):
+            return
+        self._append_event(run_id, "run_cancelled", {"by": "user", "during_step": step_id})
+        with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
+            await self._maybe_send_completion_webhook(definition, run_id, status="cancelled")
+
     def _handle_adapter_wait_state(
         self,
         *,
@@ -1117,7 +1235,7 @@ class WorkflowEngine:
         if reason == "research_checkpoint":
             with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
                 self.db.upsert_research_wait_link(
-                    wait_id=f"{run_id}:{step_id}",
+                    wait_id=step_run_id,
                     tenant_id=self._tenant_for_run(run_id),
                     workflow_run_id=run_id,
                     step_id=step_id,
@@ -1149,6 +1267,7 @@ class WorkflowEngine:
         last_outputs: dict | None = None,
         next_step_id: str | None = None,
         retry_resume: bool = False,
+        reserved_step: ReservedResearchStep | None = None,
     ) -> None:
         """Resume a run, with its owner as the user for LLM usage accounting.
 
@@ -1157,7 +1276,8 @@ class WorkflowEngine:
         """
         with outside_chacha_operation(), llm_call_root(self._llm_user_for_run(run_id), operation="workflow"):
             await self._continue_run_impl(
-                run_id, after_step_id, last_outputs=last_outputs, next_step_id=next_step_id, retry_resume=retry_resume
+                run_id, after_step_id, last_outputs=last_outputs, target_step=reserved_step or next_step_id,
+                retry_resume=retry_resume,
             )
 
     def _recover_successful_step_outputs(
@@ -1190,15 +1310,55 @@ class WorkflowEngine:
             recovered_last = {}
         return recovered_last
 
+    async def _start_continuation_step(
+        self, *, run_id: str, after_step_id: str, sid: str, stype: str, name: str, config: dict,
+        context: dict, reserved_step: ReservedResearchStep | None,
+    ) -> tuple[str, str | None] | None:
+        """Create a normal step or accept the durable first attempt of a research continuation."""
+        first_attempt_id = None
+        if reserved_step is not None:
+            first_attempt_id = await asyncio.to_thread(
+                self.db.start_reserved_research_wait_step, reserved_step.link, reserved_step.step_run_id,
+                attempt_metadata=self._attempt_metadata(step_type=stype),
+            )
+            if first_attempt_id is None:
+                return None
+            reserved_step.attempt_id = first_attempt_id
+            self._append_event(run_id, "run_resumed", {"after": after_step_id})
+        self._append_event(run_id, "step_started", {"step_id": sid, "type": stype})
+        step_run_id = reserved_step.step_run_id if reserved_step else f"{run_id}:{sid}:{int(time.time()*1000)}"
+        try:
+            if reserved_step is None:
+                assigned_to = self._resolve_assigned_to(stype, config, context)
+                self.db.create_step_run(
+                    step_run_id=step_run_id,
+                    tenant_id=str(context.get("tenant_id") or self.config.tenant_id),
+                    run_id=run_id,
+                    step_id=sid,
+                    name=name,
+                    step_type=stype,
+                    inputs={"config": config},
+                    assigned_to=assigned_to,
+                )
+            self.db.update_step_lock_and_heartbeat(step_run_id=step_run_id, locked_by="engine", lock_ttl_seconds=int(self.config.heartbeat_interval_sec * 5))
+        except _WF_NONCRITICAL_EXCEPTIONS:
+            pass
+        with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
+            increment_counter("workflows_steps_started", labels={"type": stype})
+
+        return step_run_id, first_attempt_id
+
     async def _continue_run_impl(
         self,
         run_id: str,
         after_step_id: str,
         last_outputs: dict | None = None,
-        next_step_id: str | None = None,
+        target_step: str | ReservedResearchStep | None = None,
         retry_resume: bool = False,
     ) -> None:
         """Resume a run after the given step id, optionally jumping to next_step_id."""
+        reserved_step = target_step if isinstance(target_step, ReservedResearchStep) else None
+        next_step_id = target_step.link["step_id"] if isinstance(target_step, ReservedResearchStep) else target_step
         run = self.db.get_run(run_id)
         _tenant_for_notify = getattr(run, "tenant_id", None) or self.config.tenant_id
         _wf_for_notify = getattr(run, "workflow_id", None)
@@ -1229,6 +1389,8 @@ class WorkflowEngine:
         if not run:
             _finalize(False)
             finalized = True
+            return
+        if reserved_step is not None and run.status != "waiting_human":
             return
         if str(getattr(run, "status", "") or "") == "cancelled":
             _finalize(False)
@@ -1262,6 +1424,10 @@ class WorkflowEngine:
                     f"run_id={run_id} next_step_id={next_step_id}: {e}",
                     exc_info=True,
                 )
+        if reserved_step is not None and (
+            reserved_step.link["workflow_run_id"] != run_id or next_step_id not in id_to_idx
+        ):
+            return
         context = {
             "inputs": json.loads(run.inputs_json or "{}"),
             "tenant_id": getattr(run, "tenant_id", None) or self.config.tenant_id,
@@ -1293,7 +1459,7 @@ class WorkflowEngine:
         if last_outputs or recovered_last:
             context["last"] = last_outputs or recovered_last
         # Mark running
-        if not self._update_run_status_guarded(
+        if reserved_step is None and not self._update_run_status_guarded(
             run_id,
             status="running",
             status_reason=None,
@@ -1302,7 +1468,8 @@ class WorkflowEngine:
             _finalize(False)
             finalized = True
             return
-        self._append_event(run_id, "run_resumed", {"after": after_step_id})
+        if reserved_step is None:
+            self._append_event(run_id, "run_resumed", {"after": after_step_id})
 
         # Execute with branching support
         last = last_outputs or recovered_last
@@ -1319,28 +1486,18 @@ class WorkflowEngine:
             stype = (step.get("type") or "").strip()
             scfg = step.get("config") or {}
             context["last"] = last
-            self._append_event(run_id, "step_started", {"step_id": sid, "type": stype})
-            step_run_id = f"{run_id}:{sid}:{int(time.time()*1000)}"
-            try:
-                assigned_to = self._resolve_assigned_to(stype, scfg, context)
-                self.db.create_step_run(
-                    step_run_id=step_run_id,
-                    tenant_id=str(context.get("tenant_id") or self.config.tenant_id),
-                    run_id=run_id,
-                    step_id=sid,
-                    name=sname,
-                    step_type=stype,
-                    inputs={"config": scfg},
-                    assigned_to=assigned_to,
-                )
-                self.db.update_step_lock_and_heartbeat(step_run_id=step_run_id, locked_by="engine", lock_ttl_seconds=int(self.config.heartbeat_interval_sec * 5))
-            except _WF_NONCRITICAL_EXCEPTIONS:
-                pass
-            with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
-                increment_counter("workflows_steps_started", labels={"type": stype})
+            started = await self._start_continuation_step(
+                run_id=run_id, after_step_id=after_step_id, sid=sid, stype=stype, name=sname, config=scfg,
+                context=context, reserved_step=reserved_step,
+            )
+            if started is None:
+                return
+            step_run_id, first_attempt_id = started
+            reserved_step = None
 
             # Cancel before running
             if self.db.is_cancel_requested(run_id):
+                self._complete_step_attempt_record(attempt_id=first_attempt_id, step_type=stype, status="cancelled")
                 self._append_cancel_acknowledged(
                     run_id,
                     step_id=sid,
@@ -1376,7 +1533,7 @@ class WorkflowEngine:
                 attempt += 1
                 with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
                     self.db.update_step_attempt(step_run_id=step_run_id, attempt=attempt)
-                attempt_id = self._create_step_attempt_record(
+                attempt_id = first_attempt_id or self._create_step_attempt_record(
                     run_id=run_id,
                     step_run_id=step_run_id,
                     step_id=str(sid),
@@ -1384,12 +1541,13 @@ class WorkflowEngine:
                     attempt_number=attempt,
                     tenant_id=str(context.get("tenant_id") or self.config.tenant_id),
                 )
+                first_attempt_id = None
                 await self._wait_if_paused(run_id, step_run_id)
                 try:
                     step_cfg_eff = _resolve_step_config_templates(stype, dict(scfg), context)
                     step_cfg_eff.setdefault("timeout_seconds", step_timeout)
                     outputs = await asyncio.wait_for(
-                        self._run_step_adapter(stype, step_cfg_eff, context, last, run_id, step_run_id=step_run_id),
+                        self._run_step_adapter(stype, step_cfg_eff, context, last, run, step_run_id=step_run_id),
                         timeout=step_timeout,
                     )
                     err = None
@@ -1416,7 +1574,7 @@ class WorkflowEngine:
                     err = AdapterError("step_raised_cancelled_error")  # the step raised it itself (TASK-13891)
                     error_reason_code = _reason_code_from_error(err)
                 if err is not None:
-                    failure = build_failure_envelope(err, step_type=stype)
+                    failure = _step_failure_envelope(err, step_type=stype)
                     self._complete_step_attempt_record(
                         attempt_id=attempt_id,
                         step_type=stype,
@@ -1424,7 +1582,7 @@ class WorkflowEngine:
                         failure=failure,
                     )
                 if attempt <= max_retries:
-                    if not _is_retriable_error(error_reason_code):
+                    if isinstance(err, ModerationExecutionError) or not _is_retriable_error(error_reason_code):
                         self._append_event(
                             run_id,
                             "step_retry_suppressed",
@@ -1448,7 +1606,7 @@ class WorkflowEngine:
                 with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
                     self.db.complete_step_run(step_run_id=step_run_id, status="failed", outputs=outputs, error=str(err))
                 failure_next = str(step.get("on_failure") or "").strip()
-                if failure_next and failure_next in id_to_idx:
+                if not isinstance(err, ModerationExecutionError) and failure_next and failure_next in id_to_idx:
                     last = {"__status__": "failed", "error": str(err)}
                     context.update({"last": last})
                     idx = id_to_idx[failure_next]
@@ -1457,7 +1615,7 @@ class WorkflowEngine:
                 if not self._update_run_status_guarded(
                     run_id,
                     status="failed",
-                    status_reason=str(err),
+                    status_reason="moderation_unavailable" if isinstance(err, ModerationExecutionError) else str(err),
                     ended_at=self._now_iso(),
                     error=str(err),
                     tokens_input=tokens_in,
@@ -1468,8 +1626,9 @@ class WorkflowEngine:
                     finalized = True
                     return
                 self._append_event(run_id, "run_failed", {"error": str(err)})
-                with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
-                    await self._maybe_send_completion_webhook(definition, run_id, status="failed")
+                if not isinstance(err, ModerationExecutionError):
+                    with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
+                        await self._maybe_send_completion_webhook(definition, run_id, status="failed")
                 _finalize(False)
                 finalized = True
                 return
@@ -1510,32 +1669,10 @@ class WorkflowEngine:
                 finalized = True
                 return
             if last.get("__status__") == "cancelled":
-                self._complete_step_attempt_record(
-                    attempt_id=attempt_id,
-                    step_type=stype,
-                    status="cancelled",
+                await self._finish_cancelled_during_step(
+                    definition, run_id, step_id=sid, step_run_id=step_run_id, attempt_id=attempt_id,
+                    step_type=stype, outputs=last, source="continue_run",
                 )
-                with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
-                    self.db.complete_step_run(step_run_id=step_run_id, status="cancelled", outputs=last)
-                self._append_event(run_id, "step_cancelled", {"step_id": sid})
-                self._append_cancel_acknowledged(
-                    run_id,
-                    step_id=sid,
-                    phase="during_step",
-                    source="continue_run",
-                )
-                if not self._update_run_status_guarded(
-                    run_id,
-                    status="cancelled",
-                    status_reason="cancelled_by_user",
-                    ended_at=self._now_iso(),
-                ):
-                    _finalize(False)
-                    finalized = True
-                    return
-                self._append_event(run_id, "run_cancelled", {"by": "user", "during_step": sid})
-                with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
-                    await self._maybe_send_completion_webhook(definition, run_id, status="cancelled")
                 _finalize(False)
                 finalized = True
                 return
@@ -1673,7 +1810,7 @@ class WorkflowEngine:
         self._append_event(run_id, "run_resumed", {"by": "user"})
         return "applied"
 
-    def cancel(self, run_id: str) -> str:
+    def cancel(self, run_id: str, *, reason: str = "cancelled_by_user") -> str:
         run = self.db.get_run(run_id)
         if run is None:
             return "already_applied"
@@ -1683,10 +1820,17 @@ class WorkflowEngine:
             cancel_requested = bool(self.db.is_cancel_requested(run_id))
         if current_status == "cancelled" or cancel_requested:
             return "already_applied"
+        # Read the recorded subprocesses before the transition: its sweep completes the step rows they are found by
+        rows: list[dict[str, Any]] = []
+        try:
+            rows = self.db.find_running_subprocesses_for_run(run_id)
+        except Exception as e:  # noqa: BLE001 - best effort: a failed lookup must not stop the cancel
+            with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
+                logger.debug(f"WorkflowEngine: cancel subprocess lookup failed for run_id={run_id}: {e}")
         result, _ = self._control_transition(
             run_id,
             target_status="cancelled",
-            status_reason="cancelled_by_user",
+            status_reason=reason,
             ended_at=self._now_iso(),
             op_key=f"{run_id}:cancel:{current_status}:{int(cancel_requested)}",
         )
@@ -1698,7 +1842,6 @@ class WorkflowEngine:
         # Attempt to terminate any recorded subprocesses for this run
         try:
             from pathlib import Path
-            rows = self.db.find_running_subprocesses_for_run(run_id)
             for r in rows:
                 task = __import__("types").SimpleNamespace()
                 task.pid = r.get("pid")
@@ -1716,8 +1859,8 @@ class WorkflowEngine:
             with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
                 logger.debug(f"WorkflowEngine: cancel subprocess cleanup failed for run_id={run_id}: {e}")
         # Ensure ended_at is set on cancel for lifecycle completeness
-        self._append_cancel_acknowledged(run_id, source="control_run")
-        self._append_event(run_id, "run_cancelled", {"by": "user"})
+        self._append_cancel_acknowledged(run_id, reason=reason, source="control_run")
+        self._append_event(run_id, "run_cancelled", {"by": "user" if reason == "cancelled_by_user" else reason})
         self._clear_tenant_cache(run_id)
         return "applied"
 
@@ -1882,14 +2025,14 @@ class WorkflowEngine:
                     )
                     return
                 with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
-                    self._update_run_status_guarded(
+                    if self._update_run_status_guarded(
                         run_id,
                         status="failed",
                         status_reason="human_timeout",
                         ended_at=self._now_iso(),
                         error="human_timeout",
-                    )
-                self._append_event(run_id, "run_failed", {"error": "human_timeout"})
+                    ):
+                        self._append_event(run_id, "run_failed", {"error": "human_timeout"})
             except _WF_NONCRITICAL_EXCEPTIONS:
                 return
 
@@ -1905,10 +2048,13 @@ class WorkflowEngine:
         step_cfg: dict[str, Any],
         context: dict[str, Any],
         last_outputs: dict[str, Any],
-        run_id: str,
+        run: WorkflowRun,
         step_run_id: str | None = None,
     ) -> dict[str, Any]:
         """Dispatch to the proper adapter with cancel/heartbeat hooks in context."""
+        run_id = run.run_id
+        if self.db.is_cancel_requested(run_id):  # a step that has not started when the run is cancelled never starts
+            return {"__status__": "cancelled"}
         # Inject helper hooks
         ctx = {**context, "prev": last_outputs}
         ctx["run_id"] = run_id
@@ -1975,8 +2121,10 @@ class WorkflowEngine:
         adapter = get_adapter(step_type)
         if adapter is None:
             raise RuntimeError(f"Unsupported step type: {step_type}")
-        result = await adapter(step_cfg, ctx)
-        if step_type == "flashcard_generate" and isinstance(result, dict) and result.get("error"):
+        # The stored run is authoritative even if the early accounting lookup failed.
+        with llm_call_root(run.user_id):
+            result = await adapter(step_cfg, ctx)
+        if step_type in {"flashcard_generate", "character_chat"} and isinstance(result, dict) and result.get("error"):
             raise AdapterError(str(result["error"]))
         return result
 
@@ -2231,6 +2379,9 @@ class WorkflowEngine:
             run = self.db.get_run(run_id)
             if not run:
                 return
+            owner_blocked_cancel = run.status == "cancelled" and run.status_reason == blocked_owners.OWNER_BLOCKED_REASON
+            if owner_blocked_cancel or await blocked_owners.owner_blocked_async(run.user_id):
+                return  # nothing goes out in a blocked owner's name: the URL may be an intruder's (TASK-15851)
             import json as _json
             outputs = None
             try:

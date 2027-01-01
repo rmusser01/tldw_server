@@ -16,7 +16,7 @@ All paths under `tldw_Server_API/` unless noted.
 | Routes | `app/api/v1/endpoints/watchlists.py` (~100 routes) + schemas | sources CRUD (+OPML import/export, test/check-now, seen, bulk, tags/groups), schedule preview, jobs CRUD + run, runs (+cancel, details, WS stream, CSV exports, diagnostics), briefings (+ per-stage retry, audio), items/views, outputs (+evidence/readiness), templates (+validate/preview/compose), content-alert rules, containers, claim-cluster subscriptions |
 | Briefings | `briefing_{contract,fulfillment,delivery}.py`, `audio_briefing_workflow.py` | occurrence-keyed **idempotent stage machine**: select → render text → persist (+audio) → delivery; fulfillment failure never fails the run |
 | Outputs | `output_enrichment_handler.py`, `report_evidence.py`, `template_store.py` (+ AST composer) | Collections-DB artifacts with evidence snapshots and readiness evaluation; versioned on-disk templates |
-| Alerts | `content_alerts.py`, `alert_rules.py`, `watchlist_alert_rules_db.py` | per-item content alert evaluation; see gotcha 1 on the dead legacy rules surface |
+| Alerts | `content_alerts.py` | per-item content alert evaluation; live alerting uses Watchlists content alerts and `/notifications` (see gotcha 1) |
 | Interop | `opml.py`, `websub.py` + the collections websub callback router | OPML parse/generate; HMAC-verified WebSub push with renewal loop |
 
 ## Scheduled and on-demand runs (dataflow)
@@ -49,7 +49,7 @@ Env: the `WATCHLISTS_304_BACKOFF_*` family (base 3600 / jitter 0.1 / cap 21600 /
 
 ## Verified gotchas
 
-1. `endpoints/watchlist_alert_rules.py` is **not mounted** — no router spec references it; the legacy rules store is effectively dead surface. Live alerting is the content-alert routes and Claims alerts. (Worth a deletion/mounting decision.)
+1. The legacy ChaChaNotes-backed `watchlist_alert_rules.py` router and `watchlist_alert_rules_db.py` / `alert_rules.py` store were removed per [ADR-141](../ADR/141-watchlists-cadence-ia-and-ecosystem-boundaries.md). Live alerting uses Watchlists content alerts (`content_alerts.py`), Claims alerts, and `/notifications`.
 2. Filtered and duplicate items are still written to `scraped_items` — raw item counts include noise; smart counts distinguish.
 3. Collections upsert happens regardless of the media-persist flag; run-items/media ids exist only when persistence is on.
 4. Run streaming is DB-polling (stats + log tail), not event push.
@@ -60,7 +60,7 @@ Env: the `WATCHLISTS_304_BACKOFF_*` family (base 3600 / jitter 0.1 / cap 21600 /
 
 ## Governing decisions and docs
 
-No Watchlists-specific ADR; related: ADR-003 (Scheduler routing), ADR-026 (egress), ADR-041 (recurring scheduling feasibility — Watchlists keeps its contract). Current: the module README (accurate map); no `Code_Documentation` guide exists — this doc is the reference. `Docs/Monitoring/WATCHLISTS_*` policies are ops snapshots.
+Governing ADRs: [ADR-109](../ADR/109-watchlists-partial-runs.md) (partial runs), [ADR-116](../ADR/116-watchlists-feed-auto-pause.md) (feed auto-pause), [ADR-141](../ADR/141-watchlists-cadence-ia-and-ecosystem-boundaries.md) (cadence IA, ecosystem boundaries, legacy alert router removal); related: ADR-003 (Scheduler routing), ADR-026 (egress), ADR-041 (recurring scheduling feasibility — Watchlists keeps its contract). Current: the module README (accurate map); no `Code_Documentation` guide exists — this doc is the reference. `Docs/Monitoring/WATCHLISTS_*` policies are ops snapshots.
 
 ## Related docs
 

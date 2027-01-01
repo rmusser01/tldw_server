@@ -1,6 +1,6 @@
 from typing import Any, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 try:
     from pydantic import field_validator
@@ -8,30 +8,20 @@ except Exception:
     from pydantic import validator as field_validator  # type: ignore
 
 
+from tldw_Server_API.app.core.Web_Scraping.search.registry import (
+    SEARCH_ENGINE_ALIASES,
+    get_engines_for_surface,
+    normalize_search_engine_name,
+)
+from tldw_Server_API.app.core.Web_Scraping.search_providers.deepseek import (
+    build_deepseek_query,
+)
+
 # Expose engines that are implemented or explicitly stubbed server-side.
 # Deprecated/placeholder engines return a processing_error rather than 422.
-SUPPORTED_WEBSEARCH_ENGINES = {
-    "google",
-    "duckduckgo",
-    "brave",
-    "kagi",
-    "tavily",
-    "searx",
-    "exa",
-    "firecrawl",
-    "baidu",
-    "bing",
-    "yandex",
-    "sogou",
-    "startpage",
-    "stract",
-    "serper",
-    "4chan",
-}
+SUPPORTED_WEBSEARCH_ENGINES = set(get_engines_for_surface("rest"))
 
-WEBSEARCH_ENGINE_ALIASES = {
-    "searxng": "searx",
-}
+WEBSEARCH_ENGINE_ALIASES = dict(SEARCH_ENGINE_ALIASES)
 
 
 class WebSearchRequest(BaseModel):
@@ -40,7 +30,7 @@ class WebSearchRequest(BaseModel):
         "google",
         description=(
             "Search engine to use. Supported: google, duckduckgo, brave, kagi, tavily, "
-            "searx (alias: searxng), serper, exa, firecrawl, 4chan"
+            "searx (alias: searxng), serper, exa, firecrawl, deepseek, 4chan"
         ),
     )
     result_count: int = Field(10, ge=1, le=50)
@@ -60,6 +50,10 @@ class WebSearchRequest(BaseModel):
     searx_url: Optional[str] = None
     searx_json_mode: bool = False
     google_domain: Optional[str] = None
+    deepseek_need_content: Optional[bool] = Field(
+        default=None,
+        description="When engine=deepseek, request full webpage content in results (default: server config, false).",
+    )
     boards: Optional[list[str]] = Field(
         default=None,
         description="Optional board filters for 4chan engine (e.g., ['g','tv','pol']).",
@@ -92,12 +86,22 @@ class WebSearchRequest(BaseModel):
     @field_validator("engine")
     @classmethod
     def validate_engine(cls, value: str) -> str:
-        engine = value.lower()
-        engine = WEBSEARCH_ENGINE_ALIASES.get(engine, engine)
+        engine = normalize_search_engine_name(value)
         if engine not in SUPPORTED_WEBSEARCH_ENGINES:
             allowed = ", ".join(sorted(SUPPORTED_WEBSEARCH_ENGINES))
             raise ValueError(f"Unsupported engine '{value}'. Supported engines: {allowed}")
         return engine
+
+    @model_validator(mode="after")
+    def validate_provider_constraints(self) -> "WebSearchRequest":
+        if self.engine == "deepseek":
+            build_deepseek_query(
+                search_query=self.query,
+                site_blacklist=self.site_blacklist,
+                exact_terms=self.exactTerms,
+                exclude_terms=self.excludeTerms,
+            )
+        return self
 
 
 class WebSearchFinalAnswer(BaseModel):

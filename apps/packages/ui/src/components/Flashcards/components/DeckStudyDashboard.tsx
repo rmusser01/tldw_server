@@ -1,8 +1,9 @@
 import React from "react"
 import { Button, Typography } from "antd"
-import { CalendarClock, Download, Flame, Pencil, Play } from "lucide-react"
+import { CalendarClock, Download, Flame, Pencil, Play, Share2, Trash2 } from "lucide-react"
 import { useTranslation } from "react-i18next"
 
+import { Badge } from "@/components/ui/primitives"
 import type { Deck, FlashcardDeckProgress } from "@/services/flashcards"
 
 const { Text } = Typography
@@ -17,11 +18,14 @@ export type DeckStudyDashboardProps = {
   onManageDeck: (deckId: number) => void
   onOpenScheduler?: (deckId: number) => void
   onExportDeck?: (deckId: number) => void
+  onDeleteDeck?: (deck: Deck) => void
+  onShareDeck?: (deck: Deck) => void
 }
 
 type DeckStudyRow = FlashcardDeckProgress & {
   deckName: string
   readyCount: number
+  deck?: Deck
 }
 
 const asCount = (value: unknown): number =>
@@ -31,12 +35,13 @@ const buildRows = (
   decks: Deck[] | null | undefined,
   deckProgress: FlashcardDeckProgress[] | null | undefined
 ): DeckStudyRow[] => {
-  const deckNamesById = new Map((decks ?? []).map((deck) => [deck.id, deck.name]))
+  const decksById = new Map((decks ?? []).map((deck) => [deck.id, deck]))
   return [...(deckProgress ?? [])]
     .filter((deck) => asCount(deck.total) > 0)
     .map((deck) => {
+      const matchedDeck = decksById.get(deck.deck_id)
       const deckName =
-        deckNamesById.get(deck.deck_id) ??
+        matchedDeck?.name ??
         (typeof deck.deck_name === "string" && deck.deck_name.trim()
           ? deck.deck_name
           : `Deck ${deck.deck_id}`)
@@ -46,8 +51,11 @@ const buildRows = (
         learning: asCount(deck.learning),
         due: asCount(deck.due),
         mature: asCount(deck.mature),
+        suspended: asCount(deck.suspended),
+        leeches: asCount(deck.leeches),
         total: asCount(deck.total),
         deckName,
+        deck: matchedDeck,
         readyCount: asCount(deck.due) + asCount(deck.new)
       }
     })
@@ -77,7 +85,9 @@ export const DeckStudyDashboard: React.FC<DeckStudyDashboardProps> = ({
   onCramDeck,
   onManageDeck,
   onOpenScheduler,
-  onExportDeck
+  onExportDeck,
+  onDeleteDeck,
+  onShareDeck
 }) => {
   const { t } = useTranslation(["option"])
   const rows = React.useMemo(() => buildRows(decks, deckProgress), [decks, deckProgress])
@@ -138,6 +148,26 @@ export const DeckStudyDashboard: React.FC<DeckStudyDashboardProps> = ({
                     <Text strong className="truncate">
                       {row.deckName}
                     </Text>
+                    {row.deck?.workspace_id && (
+                      <Badge variant="info" size="sm">
+                        {t("option:flashcards.workspaceDeckBadge", {
+                          defaultValue: "Workspace"
+                        })}
+                      </Badge>
+                    )}
+                    {row.deck?.scheduler_type === "fsrs" && (
+                      <Badge variant="secondary" size="sm">
+                        FSRS
+                      </Badge>
+                    )}
+                    {(row.leeches ?? 0) > 0 && (
+                      <Badge variant="warning" size="sm">
+                        {t("option:flashcards.deckLeechesBadge", {
+                          defaultValue: "{{count}} leeches",
+                          count: row.leeches
+                        })}
+                      </Badge>
+                    )}
                     {isSelected && (
                       <span className="rounded bg-primary/10 px-2 py-0.5 text-xs text-primary">
                         {t("option:flashcards.deckStudyDashboardSelected", {
@@ -174,6 +204,10 @@ export const DeckStudyDashboard: React.FC<DeckStudyDashboardProps> = ({
                   </div>
                   <div
                     className="mt-2 h-1.5 overflow-hidden rounded bg-surface3"
+                    role="progressbar"
+                    aria-valuenow={Math.round(reviewedShare)}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
                     aria-label={t("option:flashcards.deckStudyDashboardProgress", {
                       defaultValue: "{{deckName}} reviewed share",
                       deckName: row.deckName
@@ -232,6 +266,33 @@ export const DeckStudyDashboard: React.FC<DeckStudyDashboardProps> = ({
                       onClick={() => onExportDeck(row.deck_id)}
                     >
                       {t("option:flashcards.export", { defaultValue: "Export" })}
+                    </Button>
+                  )}
+                  {onShareDeck && row.deck && (
+                    <Button
+                      size="small"
+                      icon={<Share2 className="size-4" aria-hidden="true" />}
+                      onClick={() => onShareDeck(row.deck!)}
+                      aria-label={t("option:flashcards.shareDeckAria", {
+                        defaultValue: "Share {{deckName}}",
+                        deckName: row.deckName
+                      })}
+                    >
+                      {t("option:flashcards.share", { defaultValue: "Share" })}
+                    </Button>
+                  )}
+                  {onDeleteDeck && row.deck && (
+                    <Button
+                      size="small"
+                      danger
+                      icon={<Trash2 className="size-4" aria-hidden="true" />}
+                      onClick={() => onDeleteDeck(row.deck!)}
+                      aria-label={t("option:flashcards.deleteDeckAria", {
+                        defaultValue: "Delete {{deckName}}",
+                        deckName: row.deckName
+                      })}
+                    >
+                      {t("common:delete", { defaultValue: "Delete" })}
                     </Button>
                   )}
                 </div>

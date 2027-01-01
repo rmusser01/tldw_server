@@ -18,11 +18,12 @@ from tabulate import tabulate
 # Add parent directories to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent.parent))
 
-from tldw_Server_API.app.core.Chat.Chat_Deps import ChatConfigurationError
+from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAPIError, ChatConfigurationError
 from tldw_Server_API.app.core.Chat.chat_helpers import extract_response_content
 from tldw_Server_API.app.core.config import load_and_log_configs
 from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
 from tldw_Server_API.app.core.Evaluations.benchmark_loaders import load_benchmark_dataset
+from tldw_Server_API.app.core.Evaluations.benchmark_scoring import parse_benchmark_reply
 from tldw_Server_API.app.core.Evaluations.benchmark_registry import get_registry
 from tldw_Server_API.app.core.Evaluations.evaluation_manager import EvaluationManager
 from tldw_Server_API.app.core.Evaluations.recipe_runs_jobs import (
@@ -36,13 +37,12 @@ from tldw_Server_API.app.core.Evaluations.recipe_runs_service import (
 from tldw_Server_API.app.core.Evaluations.recipe_runs_service import get_recipe_runs_service_for_user
 from tldw_Server_API.app.core.exceptions import RecipeEnqueueError
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
-    ensure_app_config,
-    get_adapter_or_raise,
     normalize_provider,
-    resolve_provider_api_key_from_config,
-    resolve_provider_model,
     split_system_message,
 )
+from tldw_Server_API.app.core.LLM_Calls.gateway import perform_chat_api_call
+from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
+from tldw_Server_API.cli.utils.llm_store import LLMStoreGroup
 
 # Mapping of config keys to friendly API names
 API_CONFIG_MAPPING = {
@@ -123,6 +123,7 @@ def _call_adapter_text(
     *,
     api_endpoint: str,
     messages_payload: list[dict[str, Any]],
+    llm_surface: str,
     temperature: Optional[float] = None,
     api_key: Optional[str] = None,
     model: Optional[str] = None,
@@ -131,25 +132,29 @@ def _call_adapter_text(
     timeout: Optional[float] = None,
     **extra_kwargs: Any,
 ) -> str:
+    """Call a provider through the gateway; ``llm_surface`` is a literal at every caller (R10: never from a mapping).
+
+    The CLIs are operator tools and register no moderation hooks (the app lifespan does), so the surface is the
+    classification: ``internal.eval_judge`` for the judge, ``evaluations`` for the evaluated model.
+    """
     provider = normalize_provider(api_endpoint)
     if not provider:
         raise ChatConfigurationError(provider=api_endpoint, message="LLM provider is required.")
-    cfg = ensure_app_config(app_config)
-    resolved_model = model or resolve_provider_model(provider, cfg)
-    if not resolved_model:
-        raise ChatConfigurationError(provider=provider, message="Model is required for provider.")
     system_message, cleaned_messages = split_system_message(messages_payload or [])
-    request: dict[str, Any] = {
-        "messages": cleaned_messages,
-        "system_message": system_message,
-        "model": resolved_model,
-        "api_key": api_key or resolve_provider_api_key_from_config(provider, cfg),
-        "temperature": temperature,
-        "max_tokens": max_tokens,
-        "app_config": cfg,
-    }
-    request.update(extra_kwargs)
-    response = get_adapter_or_raise(provider).chat(request, timeout=timeout)
+    response = perform_chat_api_call(
+        api_provider=provider,
+        messages=cleaned_messages,
+        system_message=system_message,
+        model=model,
+        api_key=api_key,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        app_config=app_config,
+        timeout=timeout,
+        **extra_kwargs,
+        llm_surface=llm_surface,
+    )
+    raise_if_content_filtered(response)
     return extract_response_content(response) or str(response)
 
 
@@ -318,56 +323,38 @@ def run_evaluation_with_llm(
                 model=model,
                 temperature=0.7,
                 max_tokens=100,  # We only need a short response with the score
+                llm_surface="internal.eval_judge",
             )
 
-            # Handle response (could be a generator even with streaming=False for some providers)
-            if hasattr(response, '__iter__') and not isinstance(response, str):
-                # If it's a generator, consume it
-                response_text = ''.join(str(chunk) for chunk in response)
+            if isinstance(response, str) and response.lstrip().startswith("Error:"):
+                result: dict[str, str | float | None] = {"error": "judge_call_failed", "score": None}
             else:
-                response_text = str(response)
+                score, _ = parse_benchmark_reply(response, scale_max=1)
+                if score is None:
+                    result = {"error": "invalid_judge_score", "score": None}
+                else:
+                    result = {"score": score, "response": response}
+        except ((ChatAPIError,) + _EVALS_CLI_NONCRITICAL_EXCEPTIONS) as e:
+            logger.error("Benchmark judge call failed for sample {} ({})", i, type(e).__name__)
+            result = {"error": "judge_call_failed", "score": None}
 
-            # Parse the response to extract score
-            try:
-                # Try to extract a float from the response
-                import re
-                score_match = re.search(r'([0-9]*\.?[0-9]+)', response_text)
-                score = float(score_match.group(1)) if score_match else 0.5
-                score = max(0.0, min(1.0, score))  # Clamp to [0, 1]
-            except (AttributeError, TypeError, ValueError) as e:
-                logger.debug(f"Failed to parse score from LLM response; defaulting to 0.5. error={e}")
-                score = 0.5  # Default score if parsing fails
-
-            result = {
-                "sample_id": sample.get("id", i),
-                "score": score,
-                "response": response_text,
-                "metadata": {
-                    "api": api_name,
-                    "model": model
-                }
-            }
-            results.append(result)
-
-            if progress_callback:
-                progress_callback(i + 1, len(samples))
-
-        except _EVALS_CLI_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Error evaluating sample {i}: {e}")
-            results.append({
-                "sample_id": sample.get("id", i),
-                "score": 0.0,
-                "error": str(e),
-                "metadata": {
-                    "api": api_name,
-                    "model": model
-                }
-            })
+        results.append({
+            **result,
+            "sample_id": sample.get("id", i),
+            "metadata": {"api": api_name, "model": model},
+        })
+        if progress_callback:
+            progress_callback(i + 1, len(samples))
 
     return results
 
 
-@click.group(context_settings={'help_option_names': ['-h', '--help']})
+@click.group(
+    cls=LLMStoreGroup,
+    # These make LLM calls, which need the provider-override store (TASK-15581).
+    llm_commands={"run", "test-api", "recipes"},
+    context_settings={'help_option_names': ['-h', '--help']},
+)
 @click.option('--config', type=click.Path(exists=True), help='Config file path')
 @click.option('--log-level', type=click.Choice(['DEBUG', 'INFO', 'WARNING', 'ERROR']),
               default='INFO', help='Logging level')
@@ -547,7 +534,7 @@ def run(ctx, benchmark, limit, api, model, output, parallel, dry_run):
             dataset,
             api,
             model_to_use,
-            {"prompt_template": config.get("prompt_template", "Evaluate: {input}")},
+            config.evaluation_params,
             update_progress
         )
     except _EVALS_CLI_NONCRITICAL_EXCEPTIONS as e:
@@ -555,8 +542,8 @@ def run(ctx, benchmark, limit, api, model, output, parallel, dry_run):
         sys.exit(1)
 
     # Calculate summary statistics
-    scores = [r['score'] for r in results if 'score' in r and not r.get('error')]
-    errors = len([r for r in results if r.get('error')])
+    scores = [r["score"] for r in results if r.get("score") is not None and not r.get("error")]
+    errors = len(results) - len(scores)
 
     if scores:
         avg_score = sum(scores) / len(scores)
@@ -752,6 +739,7 @@ def test_api(api_name, test_prompt, model):
             api_key=api_key,
             model=model_to_use,
             max_tokens=100,
+            llm_surface="evaluations",
         )
 
         # Handle response

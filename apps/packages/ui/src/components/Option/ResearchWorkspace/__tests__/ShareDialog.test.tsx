@@ -149,9 +149,15 @@ describe("ShareDialog", () => {
       "http://localhost:3000/share/workspace-secret-token"
     )
 
+    let complete!: () => void
+    mockClipboardWriteText.mockImplementationOnce(() => new Promise<void>(resolve => { complete = resolve }))
     fireEvent.click(
       screen.getByRole("button", { name: "Copy generated share link" })
     )
+
+    await waitFor(() => expect(mockClipboardWriteText).toHaveBeenCalledTimes(1))
+    expect(mockMessage.success).not.toHaveBeenCalledWith("Share link copied to clipboard")
+    complete()
 
     await waitFor(() => {
       expect(mockClipboardWriteText).toHaveBeenCalledWith(
@@ -200,9 +206,9 @@ describe("ShareDialog", () => {
     )
 
     expect(mockClipboardWriteText).not.toHaveBeenCalled()
-    expect(mockMessage.error).toHaveBeenCalledWith(
+    await waitFor(() => expect(mockMessage.error).toHaveBeenCalledWith(
       "Clipboard access is not supported in this browser context"
-    )
+    ))
   })
 
   it("validates an empty team or organization target inline before submitting", async () => {

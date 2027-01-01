@@ -37,4 +37,16 @@ describe.each(palettes)("Ant Design reading contrast: $id/$mode", ({ mode, token
       }
     }
   })
+
+  it("keeps Select dropdown selected and active option surfaces readable", () => {
+    const select = buildAntdThemeConfig(tokens, mode === "dark").components?.Select
+    expect(select?.selectorBg).toBeTruthy()
+    expect(select?.optionActiveBg).toBeTruthy()
+    expect(select?.optionSelectedBg).toBeTruthy()
+    expect(select?.optionSelectedColor).toBeTruthy()
+    expect(select?.multipleItemBg).toBeTruthy()
+    expect(
+      ratio(String(select?.optionSelectedColor), String(select?.optionSelectedBg))
+    ).toBeGreaterThanOrEqual(4.5)
+  })
 })

@@ -18,6 +18,8 @@ export type HistoryInfo = {
   is_pinned?: boolean;
   createdAt: number;
   doc_id?: string;
+  document_media_uuid?: string;
+  document_chat_import?: import("./document-chat-import").DocumentChatImportReservation;
   last_used_prompt?: LastUsedModelType;
   model_id?: string;
   server_chat_id?: string;
@@ -186,6 +188,26 @@ export type SearchTokenRow = {
   history_id: string;
 };
 
+/** The six sampling settings Style owns; an empty object means the model default. */
+export type ChatStyleValues = {
+  temperature?: number;
+  topP?: number;
+  topK?: number;
+  frequencyPenalty?: number;
+  presencePenalty?: number;
+  repeatPenalty?: number;
+};
+
+/** What one chat keeps for its life: web search, model tools, instructions and style. */
+export type ChatToolStateRecord = {
+  history_id: string;
+  webSearch: boolean;
+  toolChoice: "none" | "auto" | "required";
+  instructions: { systemPrompt: string; templateId: string | null; selectedSystemPrompt: string | null };
+  style: ChatStyleValues;
+  updatedAt: number;
+};
+
 export type CompareState = {
   history_id: string;
   compareMode: boolean;
@@ -294,8 +316,11 @@ export type HistoryBookmarkScope = { profile_id: string; client_session_id: stri
 export type HistoryTurnOutcome = "complete" | "interrupted" | "stopped";
 /** A retained turn is scoped data; its settlement payload has no runtime owner capability. */
 export type HistoryTurnRecovery = {
-  /** Explicit alternatives remain in review until the user opens their result. */
-  action?: 'edit_resend' | 'regenerate';
+  /**
+   * Explicit alternatives remain in review until the user opens their result.
+   * `continue` reuses the saved question like `regenerate` (CM-01).
+   */
+  action?: 'edit_resend' | 'regenerate' | 'continue';
   operation_id: string;
   origin_view: HistoryViewSelectionV1;
   selection_digest: string;
@@ -330,8 +355,10 @@ export type HistoryTurnRecovery = {
   interruption_reason?: string;
   /** Friendly failure guidance only; raw provider diagnostics are excluded. */
   failure_reason?: string;
-  /** The recovery the failure points to, e.g. choosing another model (CC-02). */
-  failure_action?: "open-model-selector";
+  /** Provider identifier only (never an endpoint URL); resolved live for display. */
+  failure_provider?: string;
+  /** The recovery the failure points to, e.g. choosing another model or opening settings (CC-02). */
+  failure_action?: "open-model-selector" | "open-model-settings";
   /** The user stopped the turn before any text arrived; its question is kept (CM-02). */
   stopped_before_reply?: true;
   /** The reply was already written to the owner; only the view must follow it. */
@@ -341,7 +368,13 @@ export type HistoryTurnRecovery = {
   model_id?: string;
 } & (
   | { persistence?: "client"; input_id: string; assistant_id: string }
-  | { persistence: "server"; input_id?: string; assistant_id?: string }
+  | {
+      persistence: "server"; input_id?: string; assistant_id?: string;
+      /** Credential-free observations, not server input or inference authority. */
+      logical_user_message_id?: string;
+      finalized_selection?: import("@/types/history-selection").HistorySelectionV1;
+      observed_result?: import("@/types/history-durable-turn").HistoryDurableResultReceiptV1;
+    }
 );
 
 export type HistoryBookmark = HistoryBookmarkScope & {
@@ -696,4 +729,127 @@ export type ForkOperation = {
   candidate_child_id?: string
   candidate_key?: string
   result?: import("@/types/history-selection").ForkResultV1
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Horizon 2 Local-Only Tables (ADR-098: Canvas Revisions, Annotations, Traces)
+// ─────────────────────────────────────────────────────────────────────────────
+
+export type ChatCanvasDocumentRow = {
+  id: string
+  conversationKey: string
+  title: string
+  kind: "code" | "table" | "diagram" | "markdown" | "html" | "openui"
+  language?: string
+  pinMode: "follow_latest" | "pinned_revision"
+  pinnedRevisionId: string | null
+  activeRevisionId: string
+  latestRevisionId: string
+  createdAt: number
+  updatedAt: number
+}
+
+export type ChatCanvasRevisionRow = {
+  id: string
+  documentId: string
+  versionNumber: number
+  parentRevisionId: string | null
+  content: string
+  language?: string
+  table?: { headers: string[]; rows: string[][] }
+  sourceStatus: "saved"
+  previewStatus: "ok" | "failed"
+  previewError?: string | null
+  origin: "assistant" | "user_edit" | "branch"
+  createdAt: number
+}
+
+export type ChatReviewAnnotationRow = {
+  id: string
+  targetKey: string
+  messageId: string | null
+  documentId: string | null
+  revisionId: string | null
+  quote: string
+  prefix: string
+  suffix: string
+  startOffset: number
+  endOffset: number
+  sha256: string
+  comment: string
+  status: "open" | "resolved"
+  createdAt: number
+  updatedAt: number
+}
+
+export type ChatSemanticTraceRow = {
+  id: string
+  conversationKey: string
+  mode: "safe" | "full"
+  transitionKind: string
+  messageId?: string | null
+  attemptId?: string | null
+  endpoint: string
+  method: string
+  requestSummary: Record<string, unknown>
+  responseSummary?: Record<string, unknown> | null
+  createdAt: number
+}
+
+// Horizon 4 Sync v2 H4 client tables (Dexie v20 / ADR-138)
+export type SyncConsentStateRow = {
+  scopeKey: string
+  consentRevision: number
+  syncEnabled: boolean
+  detachedEpochs: Record<string, number>
+  lastCursorByDataset: Record<string, number>
+  updatedAt: number
+}
+
+export type SyncOutboxRow = {
+  clientEnvelopeId: string
+  scopeKey: string
+  datasetId: string
+  consentRevision: number
+  domain: "chat.conversation" | "chat.message"
+  objectId: string
+  operation: "upsert" | "append" | "edit" | "tombstone" | "restore"
+  baseRevision?: number | null
+  baseContentHash?: string | null
+  manifestId?: string | null
+  payload: Record<string, unknown>
+  status: "pending" | "acked" | "conflict" | "discarded_detached"
+  createdAt: number
+}
+
+export type SyncConflictRow = {
+  conflictId: string
+  scopeKey: string
+  datasetId: string
+  domain: "chat.conversation" | "chat.message"
+  objectId: string
+  clientEnvelopeId: string
+  serverRevision: number
+  localPayload: Record<string, unknown>
+  remotePayload: Record<string, unknown>
+  status: "unresolved" | "resolved"
+  resolutionAction?: "overwrite" | "duplicate_rename" | "skip"
+  createdAt: number
+}
+
+export type SyncAttachmentManifestRow = {
+  manifestId: string
+  scopeKey: string
+  datasetId: string
+  conversationId: string
+  state: "staging" | "ready"
+  requiredBlobs: Array<{
+    blob_hash: string
+    size_bytes: number
+    mime_type: string
+    role: string
+  }>
+  stagedBlobs: string[]
+  tombstones: Array<Record<string, unknown>>
+  updatedAt: number
 }

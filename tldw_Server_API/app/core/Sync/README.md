@@ -36,6 +36,10 @@ Core implementation:
 
 - Device IDs are scoped to the authenticated user and cannot be taken over by a
   different user.
+- Approving a pending request activates its device once. A retry returns the
+  original decision even if the device has since been paused or revoked.
+  Revocation rejects outstanding requests for that device. To authorize it
+  again, create a fresh request with a new idempotency key and approve it.
 - Dataset IDs are scoped to the owning user for personal datasets.
 - Pushes are idempotent by `(dataset_id, client_envelope_id)`. Reusing the same
   ID with different content is rejected.
@@ -47,6 +51,11 @@ Core implementation:
 - Restore manifests are metadata-only and must not include payload ciphertext,
   wrapped key blobs, or private plaintext.
 - Conflict records remain visible until the client resolves or dismisses them.
+- Resumable uploads accept one verified chunk per upload ID and index. Equal
+  retries return the same receipt. Conflicting content returns HTTP 409.
+  The session's missing indexes determine which bytes still need uploading.
+  If a commit fails after file publication, the next accepted write can
+  reclaim that unrecorded slot. Cancellation and expiry cleanup also remove it.
 
 ### Restore Flow
 

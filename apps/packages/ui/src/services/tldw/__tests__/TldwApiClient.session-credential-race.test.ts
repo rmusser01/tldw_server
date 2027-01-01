@@ -276,7 +276,7 @@ describe("TldwApiClient session credential cleanup", () => {
     await waiting
     current = false
     await storages.session.remove(MANUAL_SESSION_KEY)
-    ;(writer as unknown as { config: unknown }).config = null
+    ;(writer.configService as unknown as { config: unknown }).config = null
     release()
     await blocker
     let timer!: ReturnType<typeof setTimeout>

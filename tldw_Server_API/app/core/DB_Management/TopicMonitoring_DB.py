@@ -36,7 +36,8 @@ import json
 import os
 import sqlite3
 import threading
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -339,214 +340,191 @@ class TopicMonitoringDB:
         except Exception:
             return {}
 
+    @contextmanager
+    def watchlist_transaction(
+        self, *, write: bool = True, connection: sqlite3.Connection | None = None
+    ) -> Iterator[sqlite3.Connection]:
+        """Share one snapshot for definitions, including identity checks, rule replacement and pruning."""
+        if connection is not None:
+            yield connection
+            return
+        with self._lock, closing(self._connect()) as conn, conn:
+            if write:
+                begin_immediate_if_needed(conn)
+            else:
+                conn.execute("BEGIN")
+            yield conn
+
     def list_watchlists(
         self,
         *,
         include_rules: bool = True,
         enabled_only: bool = False,
+        connection: sqlite3.Connection | None = None,
     ) -> list[dict[str, Any]]:
-        with self._lock:
-            conn = self._connect()
-            try:
-                where = " WHERE enabled = 1" if enabled_only else ""
-                watchlists_sql_template = """
-                    SELECT id, name, description, enabled, scope_type, scope_id, managed_by, created_at, updated_at
-                    FROM monitoring_watchlists
-                    {where}
-                    ORDER BY name COLLATE NOCASE
-                    """
-                watchlists_sql = watchlists_sql_template.format_map(locals())  # nosec B608
-                rows = conn.execute(
-                    watchlists_sql
-                ).fetchall()
-                watchlists: list[dict[str, Any]] = []
-                for row in rows:
-                    watchlists.append(self._row_to_dict(row))
-                if not include_rules or not watchlists:
-                    return watchlists
-                ids = [str(w["id"]) for w in watchlists if w.get("id") is not None]
-                if not ids:
-                    return watchlists
-                placeholders = ",".join("?" for _ in ids)
-                watchlist_ids_clause = f"({placeholders})"
-                rules_sql_template = """
-                    SELECT rule_id, watchlist_id, pattern, category, severity, note, tags, created_at, updated_at
-                    FROM monitoring_watchlist_rules
-                    WHERE watchlist_id IN {watchlist_ids_clause}
-                    ORDER BY rule_id
-                    """
-                rules_sql = rules_sql_template.format_map(locals())  # nosec B608
-                rule_rows = conn.execute(
-                    rules_sql,
-                    ids,
-                ).fetchall()
-                rules_by_watchlist: dict[str, list[dict[str, Any]]] = {}
-                for row in rule_rows:
-                    item = self._row_to_dict(row)
-                    item["tags"] = self._deserialize_tags(item.get("tags"))
-                    rules_by_watchlist.setdefault(str(item["watchlist_id"]), []).append(item)
-                for wl in watchlists:
-                    wl["rules"] = rules_by_watchlist.get(str(wl.get("id")), [])
+        with self.watchlist_transaction(write=False, connection=connection) as conn:
+            where = " WHERE enabled = 1" if enabled_only else ""
+            watchlists_sql_template = """
+                SELECT id, name, description, enabled, scope_type, scope_id, managed_by, created_at, updated_at
+                FROM monitoring_watchlists
+                {where}
+                ORDER BY name COLLATE NOCASE
+                """
+            watchlists_sql = watchlists_sql_template.format_map(locals())  # nosec B608
+            rows = conn.execute(watchlists_sql).fetchall()
+            watchlists: list[dict[str, Any]] = []
+            for row in rows:
+                watchlists.append(self._row_to_dict(row))
+            if not include_rules or not watchlists:
                 return watchlists
-            finally:
-                conn.close()
+            ids = [str(w["id"]) for w in watchlists if w.get("id") is not None]
+            if not ids:
+                return watchlists
+            placeholders = ",".join("?" for _ in ids)
+            watchlist_ids_clause = f"({placeholders})"
+            rules_sql_template = """
+                SELECT rule_id, watchlist_id, pattern, category, severity, note, tags, created_at, updated_at
+                FROM monitoring_watchlist_rules
+                WHERE watchlist_id IN {watchlist_ids_clause}
+                ORDER BY rule_id
+                """
+            rules_sql = rules_sql_template.format_map(locals())  # nosec B608
+            rule_rows = conn.execute(
+                rules_sql,
+                ids,
+            ).fetchall()
+            rules_by_watchlist: dict[str, list[dict[str, Any]]] = {}
+            for row in rule_rows:
+                item = self._row_to_dict(row)
+                item["tags"] = self._deserialize_tags(item.get("tags"))
+                rules_by_watchlist.setdefault(str(item["watchlist_id"]), []).append(item)
+            for wl in watchlists:
+                wl["rules"] = rules_by_watchlist.get(str(wl.get("id")), [])
+            return watchlists
 
-    def get_watchlist(self, watchlist_id: str) -> dict[str, Any] | None:
-        with self._lock:
-            conn = self._connect()
-            try:
-                row = conn.execute(
-                    """
-                    SELECT id, name, description, enabled, scope_type, scope_id, managed_by, created_at, updated_at
-                    FROM monitoring_watchlists
-                    WHERE id = ?
-                    """,
-                    (str(watchlist_id),),
-                ).fetchone()
-                if not row:
-                    return None
-                wl = self._row_to_dict(row)
-                return wl
-            finally:
-                conn.close()
+    def get_watchlist(
+        self, watchlist_id: str, *, connection: sqlite3.Connection | None = None
+    ) -> dict[str, Any] | None:
+        with self.watchlist_transaction(write=False, connection=connection) as conn:
+            row = conn.execute(
+                """
+                SELECT id, name, description, enabled, scope_type, scope_id, managed_by, created_at, updated_at
+                FROM monitoring_watchlists
+                WHERE id = ?
+                """,
+                (str(watchlist_id),),
+            ).fetchone()
+            if not row:
+                return None
+            wl = self._row_to_dict(row)
+            return wl
 
     def get_watchlist_by_key(
         self,
         name: str,
         scope_type: str,
         scope_id: str | None,
+        *,
+        connection: sqlite3.Connection | None = None,
     ) -> dict[str, Any] | None:
-        with self._lock:
-            conn = self._connect()
-            try:
-                if scope_id is None:
-                    row = conn.execute(
-                        """
-                        SELECT id, name, description, enabled, scope_type, scope_id, managed_by, created_at, updated_at
-                        FROM monitoring_watchlists
-                        WHERE name = ? AND scope_type = ? AND scope_id IS NULL
-                        """,
-                        (str(name), str(scope_type)),
-                    ).fetchone()
-                else:
-                    row = conn.execute(
-                        """
-                        SELECT id, name, description, enabled, scope_type, scope_id, managed_by, created_at, updated_at
-                        FROM monitoring_watchlists
-                        WHERE name = ? AND scope_type = ? AND scope_id = ?
-                        """,
-                        (str(name), str(scope_type), str(scope_id)),
-                ).fetchone()
-                if not row:
-                    return None
-                return self._row_to_dict(row)
-            finally:
-                conn.close()
-
-    def upsert_watchlist(self, watchlist: WatchlistRecord) -> str:
-        with self._lock:
-            conn = self._connect()
-            try:
-                now = _utcnow_iso()
+        with self.watchlist_transaction(write=False, connection=connection) as conn:
+            if scope_id is None:
                 row = conn.execute(
-                    "SELECT id FROM monitoring_watchlists WHERE id = ?",
-                    (str(watchlist.id),),
+                    """
+                    SELECT id, name, description, enabled, scope_type, scope_id, managed_by, created_at, updated_at
+                    FROM monitoring_watchlists
+                    WHERE name = ? AND scope_type = ? AND scope_id IS NULL
+                    """,
+                    (str(name), str(scope_type)),
                 ).fetchone()
-                if row:
-                    conn.execute(
-                        """
-                        UPDATE monitoring_watchlists
-                        SET name = ?, description = ?, enabled = ?, scope_type = ?, scope_id = ?, managed_by = ?, updated_at = ?
-                        WHERE id = ?
-                        """,
-                        (
-                            watchlist.name,
-                            watchlist.description,
-                            1 if watchlist.enabled else 0,
-                            watchlist.scope_type,
-                            watchlist.scope_id,
-                            watchlist.managed_by,
-                            now,
-                            watchlist.id,
-                        ),
-                    )
-                else:
-                    created_at = watchlist.created_at or now
-                    conn.execute(
-                        """
-                        INSERT INTO monitoring_watchlists (
-                            id, name, description, enabled, scope_type, scope_id, managed_by, created_at, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            watchlist.id,
-                            watchlist.name,
-                            watchlist.description,
-                            1 if watchlist.enabled else 0,
-                            watchlist.scope_type,
-                            watchlist.scope_id,
-                            watchlist.managed_by,
-                            created_at,
-                            watchlist.updated_at or now,
-                        ),
-                    )
-                conn.commit()
-                return str(watchlist.id)
-            finally:
-                conn.close()
+            else:
+                row = conn.execute(
+                    """
+                    SELECT id, name, description, enabled, scope_type, scope_id, managed_by, created_at, updated_at
+                    FROM monitoring_watchlists
+                    WHERE name = ? AND scope_type = ? AND scope_id = ?
+                    """,
+                    (str(name), str(scope_type), str(scope_id)),
+                ).fetchone()
+            if not row:
+                return None
+            return self._row_to_dict(row)
 
-    def delete_watchlist(self, watchlist_id: str) -> bool:
-        with self._lock:
-            conn = self._connect()
-            try:
-                cur = conn.execute(
-                    "DELETE FROM monitoring_watchlists WHERE id = ?",
-                    (str(watchlist_id),),
-                )
-                conn.commit()
-                return cur.rowcount > 0
-            finally:
-                conn.close()
+    def upsert_watchlist(self, watchlist: WatchlistRecord, *, connection: sqlite3.Connection | None = None) -> str:
+        with self.watchlist_transaction(connection=connection) as conn:
+            now = _utcnow_iso()
+            conn.execute(
+                """
+                INSERT INTO monitoring_watchlists (
+                    id, name, description, enabled, scope_type, scope_id, managed_by, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    name=excluded.name, description=excluded.description, enabled=excluded.enabled,
+                    scope_type=excluded.scope_type, scope_id=excluded.scope_id, managed_by=excluded.managed_by,
+                    updated_at=?
+                """,
+                (
+                    watchlist.id,
+                    watchlist.name,
+                    watchlist.description,
+                    int(watchlist.enabled),
+                    watchlist.scope_type,
+                    watchlist.scope_id,
+                    watchlist.managed_by,
+                    watchlist.created_at or now,
+                    watchlist.updated_at or now,
+                    now,
+                ),
+            )
+            return str(watchlist.id)
+
+    def disable_watchlist(self, watchlist_id: str, *, connection: sqlite3.Connection) -> None:
+        """Disable a missing definition without changing its rules or other metadata."""
+        connection.execute(
+            "UPDATE monitoring_watchlists SET enabled = 0, updated_at = ? WHERE id = ?",
+            (_utcnow_iso(), watchlist_id),
+        )
+
+    def delete_watchlist(self, watchlist_id: str, *, connection: sqlite3.Connection | None = None) -> bool:
+        with self.watchlist_transaction(connection=connection) as conn:
+            cur = conn.execute(
+                "DELETE FROM monitoring_watchlists WHERE id = ?",
+                (str(watchlist_id),),
+            )
+            return cur.rowcount > 0
 
     def replace_watchlist_rules(
         self,
         watchlist_id: str,
         rules: list[WatchlistRuleRecord],
+        *,
+        connection: sqlite3.Connection | None = None,
     ) -> None:
-        with self._lock:
-            conn = self._connect()
-            try:
-                begin_immediate_if_needed(conn)
+        with self.watchlist_transaction(connection=connection) as conn:
+            conn.execute(
+                "DELETE FROM monitoring_watchlist_rules WHERE watchlist_id = ?",
+                (str(watchlist_id),),
+            )
+            now = _utcnow_iso()
+            for rule in rules:
                 conn.execute(
-                    "DELETE FROM monitoring_watchlist_rules WHERE watchlist_id = ?",
-                    (str(watchlist_id),),
+                    """
+                    INSERT INTO monitoring_watchlist_rules (
+                        rule_id, watchlist_id, pattern, category, severity, note, tags, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        rule.rule_id,
+                        rule.watchlist_id,
+                        rule.pattern,
+                        rule.category,
+                        rule.severity,
+                        rule.note,
+                        self._serialize_tags(rule.tags),
+                        rule.created_at or now,
+                        rule.updated_at or now,
+                    ),
                 )
-                now = _utcnow_iso()
-                for rule in rules:
-                    conn.execute(
-                        """
-                        INSERT INTO monitoring_watchlist_rules (
-                            rule_id, watchlist_id, pattern, category, severity, note, tags, created_at, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            rule.rule_id,
-                            rule.watchlist_id,
-                            rule.pattern,
-                            rule.category,
-                            rule.severity,
-                            rule.note,
-                            self._serialize_tags(rule.tags),
-                            rule.created_at or now,
-                            rule.updated_at or now,
-                        ),
-                    )
-                conn.commit()
-            except Exception:
-                conn.rollback()
-                raise
-            finally:
-                conn.close()
 
     def insert_alert(self, alert: TopicAlert) -> int:
         with self._lock:

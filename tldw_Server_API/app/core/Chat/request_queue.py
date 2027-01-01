@@ -7,7 +7,7 @@ import contextlib
 import inspect
 import threading
 import time
-from collections import deque
+from collections import Counter, OrderedDict, deque
 from concurrent.futures import TimeoutError
 from dataclasses import dataclass, field
 from enum import IntEnum
@@ -372,6 +372,7 @@ class RequestPriority(IntEnum):
 class QueuedRequest:
     """Represents a queued request with priority."""
     priority: int
+    sequence: int = field(default=0, kw_only=True)
     timestamp: float = field(compare=False)
     request_id: str = field(compare=False)
     request_data: Any = field(compare=False)
@@ -468,6 +469,7 @@ class RequestQueue:
         self.timeout = timeout
 
         self.queue = []  # Priority queue
+        self._next_sequence = 0
         self.processing_count = 0
         self.total_processed = 0
         self.total_rejected = 0
@@ -481,6 +483,7 @@ class RequestQueue:
         # Lifecycle contract: queue instances are one-shot.
         # After stop(), create a fresh instance via initialize_request_queue().
         self._stopped = False
+        self._stop_task: asyncio.Task[None] | None = None
         # Rolling recent activity (last N jobs)
         self._recent_activity = deque(maxlen=200)
         # Event to wake workers when new items arrive (avoids polling delay)
@@ -494,7 +497,7 @@ class RequestQueue:
         """
         if self._running:
             return
-        if self._stopped:
+        if self._stop_task is not None:
             raise RuntimeError(
                 "RequestQueue cannot be restarted after stop(); "
                 "initialize a new queue instance instead."
@@ -513,16 +516,15 @@ class RequestQueue:
         """Stop the queue workers."""
         if self._stopped:
             return
-        self._running = False
+        if self._stop_task is None:
+            # Close admission before yielding to any enqueuer or concurrent lifecycle call.
+            self._running = False
+            self._stop_task = asyncio.create_task(self._stop_workers())
+        await asyncio.shield(self._stop_task)
 
-        async with self._lock:
-            pending_requests = list(self.queue)
-            self.queue.clear()
-            self._has_items.clear()
-            for request in pending_requests:
-                self._active_request_ids.discard(request.request_id)
-        for request in pending_requests:
-            await _terminalize_cancelled_request(request)
+    async def _stop_workers(self) -> None:
+        """Settle accepted work once, even if a caller stops waiting for shutdown."""
+        await self.clear_queue()
 
         # Cancel all workers
         for worker in self._workers:
@@ -534,6 +536,10 @@ class RequestQueue:
         self._stopped = True
 
         logger.info("Stopped queue workers")
+
+    def _check_admission_open(self) -> None:
+        if self._stop_task is not None:
+            raise RuntimeError("RequestQueue is shutting down or stopped.")
 
     def is_running(self) -> bool:
         """Return True if the queue has active worker tasks processing items."""
@@ -1065,9 +1071,11 @@ class RequestQueue:
             Future that will contain the result
 
         Raises:
+            RuntimeError: If shutdown has started.
             ValueError: If queue is full or request ID is duplicate
         """
         async with self._lock:
+            self._check_admission_open()
             # Check for duplicate request ID
             if request_id in self._active_request_ids:
                 raise ValueError(f"Duplicate request ID: {request_id}")
@@ -1086,6 +1094,7 @@ class RequestQueue:
                 processor_kwargs = {}
             request = QueuedRequest(
                 priority=priority.value,
+                sequence=self._next_sequence,
                 timestamp=time.time(),
                 request_id=request_id,
                 request_data=request_data,
@@ -1107,6 +1116,7 @@ class RequestQueue:
 
             # Add to priority queue
             heappush(self.queue, request)
+            self._next_sequence += 1
             # Signal workers that items are available
             self._has_items.set()
 
@@ -1125,11 +1135,14 @@ class RequestQueue:
         Returns:
             Dictionary with queue statistics
         """
+        capacity = self.max_concurrent
+        if self._running:
+            capacity = min(capacity, sum(not worker.done() for worker in self._workers))
         return {
             "queue_size": len(self.queue),
             "processing_count": self.processing_count,
             "max_queue_size": self.max_queue_size,
-            "max_concurrent": self.max_concurrent,
+            "max_concurrent": capacity,
             "total_processed": self.total_processed,
             "total_rejected": self.total_rejected,
             "is_running": self._running
@@ -1184,69 +1197,54 @@ class RateLimitedQueue(RequestQueue):
         self.global_rate_limit = global_rate_limit
         self.per_client_rate_limit = per_client_rate_limit
 
-        # Track request times for rate limiting
-        self.global_request_times = []
-        self.client_request_times = {}
-        # Lock for thread-safe rate limit state modifications
+        # Independent handles distinguish admissions at the same clock tick.
+        self._reservations: OrderedDict[object, tuple[float, str]] = OrderedDict()
+        self._client_counts: Counter[str] = Counter()
         self._rate_limit_lock = asyncio.Lock()
 
-    async def _reserve_rate_limit(self, client_id: str) -> Optional[float]:
-        """
-        Reserve a rate limit slot for this client.
+    @property
+    def global_request_times(self) -> list[float]:
+        """Return a diagnostic snapshot of retained monotonic admission times."""
+        return [stamp for stamp, _ in self._reservations.values()]
 
-        This method is thread-safe and uses locking to prevent race conditions.
-        It mutates the rate-limit state on success and returns the reservation
-        timestamp so callers can roll back if downstream admission fails.
+    @property
+    def client_request_times(self) -> dict[str, list[float]]:
+        """Group admission times on demand, outside the enqueue path."""
+        times: dict[str, list[float]] = {}
+        for stamp, owner in self._reservations.values():
+            times.setdefault(owner, []).append(stamp)
+        return times
 
-        Args:
-            client_id: Client identifier
+    def _discard_reservation(self, handle: object) -> None:
+        """Remove one active slot while holding the rate-limit lock."""
+        reservation = self._reservations.pop(handle, None)
+        if reservation is None:
+            return
+        _, owner = reservation
+        self._client_counts[owner] -= 1
+        if not self._client_counts[owner]:
+            del self._client_counts[owner]
 
-        Returns:
-            Reservation timestamp if within limits, None otherwise
-        """
-        current_time = time.time()
-        minute_ago = current_time - 60
-
+    async def _reserve_rate_limit(self, client_id: str) -> object | None:
+        """Expire the oldest slots and reserve one minute of capacity atomically."""
         async with self._rate_limit_lock:
-            # Clean old entries
-            self.global_request_times = [
-                t for t in self.global_request_times if t > minute_ago
-            ]
+            self._check_admission_open()
+            now = time.monotonic()
+            while self._reservations:
+                oldest = next(iter(self._reservations))
+                if self._reservations[oldest][0] > now - 60:
+                    break
+                self._discard_reservation(oldest)
 
-            if client_id in self.client_request_times:
-                self.client_request_times[client_id] = [
-                    t for t in self.client_request_times[client_id] if t > minute_ago
-                ]
-
-            # Check global rate limit
-            if len(self.global_request_times) >= self.global_rate_limit:
+            if len(self._reservations) >= self.global_rate_limit:
+                return None
+            if self._client_counts[client_id] >= self.per_client_rate_limit:
                 return None
 
-            # Check per-client rate limit
-            client_requests = self.client_request_times.get(client_id, [])
-            if len(client_requests) >= self.per_client_rate_limit:
-                return None
-
-            # Record request time
-            self.global_request_times.append(current_time)
-            if client_id not in self.client_request_times:
-                self.client_request_times[client_id] = []
-            self.client_request_times[client_id].append(current_time)
-
-            return current_time
-
-    async def _rollback_rate_limit(self, client_id: str, reservation_ts: float) -> None:
-        """Rollback a previously reserved rate-limit slot."""
-        async with self._rate_limit_lock:
-            with contextlib.suppress(ValueError):
-                self.global_request_times.remove(reservation_ts)
-            client_times = self.client_request_times.get(client_id, [])
-            with contextlib.suppress(ValueError):
-                client_times.remove(reservation_ts)
-            if client_times:
-                self.client_request_times[client_id] = client_times
-            else:
-                self.client_request_times.pop(client_id, None)
+            handle = object()
+            self._reservations[handle] = (now, client_id)
+            self._client_counts[client_id] += 1
+            return handle
 
     async def enqueue(
         self,
@@ -1282,6 +1280,7 @@ class RateLimitedQueue(RequestQueue):
             Future that will contain the result
 
         Raises:
+            RuntimeError: If shutdown has started.
             ValueError: If queue is full or rate limit exceeded
         """
         # Reserve rate limit capacity (async with locking)
@@ -1307,17 +1306,34 @@ class RateLimitedQueue(RequestQueue):
                 stream_channel=stream_channel,
                 stream_factory_timeout=stream_factory_timeout,
             )
-        except Exception:
-            await self._rollback_rate_limit(client_id, reservation)
+        except (Exception, asyncio.CancelledError):
+            async with self._rate_limit_lock:
+                self._discard_reservation(reservation)
             raise
 
 
 # Global queue instance
 _request_queue: Optional[RateLimitedQueue] = None
+_request_queue_lock = threading.Lock()
 
 def get_request_queue() -> Optional[RateLimitedQueue]:
     """Get the global request queue instance."""
     return _request_queue
+
+
+def _set_request_queue_locked(value: Optional[RateLimitedQueue]) -> None:
+    """Publish the startup owner while the caller holds the initialization lock."""
+    global _request_queue
+    _request_queue = value
+
+
+async def release_request_queue(queue: RateLimitedQueue, previous: Optional[RateLimitedQueue]) -> None:
+    """Roll back one startup replacement without displacing a later queue."""
+    with _request_queue_lock:
+        if _request_queue is queue:
+            _set_request_queue_locked(previous)
+    await queue.stop()
+
 
 def initialize_request_queue(
     max_queue_size: int = 100,
@@ -1337,11 +1353,12 @@ def initialize_request_queue(
     Returns:
         The initialized queue
     """
-    global _request_queue
-    _request_queue = RateLimitedQueue(
+    queue = RateLimitedQueue(
         max_queue_size=max_queue_size,
         max_concurrent=max_concurrent,
         global_rate_limit=global_rate_limit,
         per_client_rate_limit=per_client_rate_limit
     )
-    return _request_queue
+    with _request_queue_lock:
+        _set_request_queue_locked(queue)
+    return queue

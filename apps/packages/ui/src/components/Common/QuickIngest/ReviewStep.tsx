@@ -14,7 +14,7 @@ import {
 import React, { useCallback, useMemo } from "react"
 import { useTranslation } from "react-i18next"
 import { useIngestWizard } from "./IngestWizardContext"
-import { getEligibleQueueItems, getQueueItemExclusionReason } from "./queue-items"
+import { classifyQueueItems } from "./queue-items"
 import { getSavedMediaIds } from "./result-actions"
 import type { DetectedMediaType, IngestPreset, PresetConfig, WizardQueueItem } from "./types"
 // ---------------------------------------------------------------------------
@@ -109,10 +109,8 @@ export const ReviewStep: React.FC<ReviewStepProps> = ({
   )
 
   const { queueItems, selectedPreset, presetConfig, conferenceBatchMetadata } = state
-  const selectedQueueItems = useMemo(
-    () => processingItems ?? getEligibleQueueItems(queueItems),
-    [processingItems, queueItems]
-  )
+  const eligibility = useMemo(() => classifyQueueItems(queueItems), [queueItems])
+  const selectedQueueItems = processingItems ?? eligibility.eligible
 
   const savedItemIds = new Set(state.results.filter(result => getSavedMediaIds([result]).length > 0).map(result => result.id))
   const completedItems = new Map(state.results.filter(result => result.status === "ok").map(result => [result.id, result]))
@@ -237,7 +235,7 @@ export const ReviewStep: React.FC<ReviewStepProps> = ({
         >
           {queueItems.map((item) => {
             const IconComponent = TYPE_ICONS[item.detectedType] ?? File
-            const exclusion = getQueueItemExclusionReason(item, queueItems)
+            const exclusion = eligibility.reasons.get(item)
             const saved = savedItemIds.has(item.id)
             const selected = processingItemIds.has(item.id)
             const completed = completedItems.get(item.id)

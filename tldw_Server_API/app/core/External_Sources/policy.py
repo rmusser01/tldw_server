@@ -115,3 +115,18 @@ def is_file_type_allowed(*, name: str | None, mime: str | None, allowed: list[st
             candidates.add(mm.split("/")[0] + "/")
     # Match if any allowed token equals any candidate
     return any(a in candidates for a in allowed)
+
+
+def file_policy_skip_reason(
+    *, name: str | None, mime: str | None, size: Any, allowed_file_types: list[str] | None, max_bytes: int | None
+) -> str | None:
+    """Check the organization's allowed file types and declared size before download."""
+    if not is_file_type_allowed(name=name, mime=mime, allowed=allowed_file_types):
+        return "disallowed_file_type"
+    if max_bytes is not None and size is not None:
+        try:
+            if int(size) > max_bytes:
+                return "file_too_large"
+        except (TypeError, ValueError):
+            return None
+    return None

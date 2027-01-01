@@ -23,24 +23,26 @@ vi.mock('next/link', () => ({
 }));
 
 describe('ResearchersPage CTA routing', () => {
-  it('keeps docs CTAs in docs while sending the trial CTA to deep research', () => {
+  it('opens the published install guide and documentation from both sets of actions', () => {
     render(<ResearchersPage />);
+    const docs = 'https://www.tldwproject.com/server/docs/';
+    const setup = docs + 'Getting_Started/';
 
     expect(screen.getByRole('link', { name: 'Start Self-Hosting Free' })).toHaveAttribute(
       'href',
-      '/docs/self-hosting'
+      setup
     );
     expect(screen.getByRole('link', { name: 'View Documentation' })).toHaveAttribute(
       'href',
-      '/docs'
+      docs
     );
     expect(screen.getByRole('link', { name: 'Download Free' })).toHaveAttribute(
       'href',
-      '/docs/self-hosting'
+      setup
     );
     expect(screen.getByRole('link', { name: 'Read the Docs' })).toHaveAttribute(
       'href',
-      '/docs'
+      docs
     );
   });
 });

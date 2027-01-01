@@ -1,6 +1,5 @@
 import React from "react"
 import {
-  Alert,
   Button,
   Card,
   Checkbox,
@@ -30,6 +29,7 @@ import {
   useCreateQuizMutation,
   useCreateQuestionMutation
 } from "../hooks"
+import { Alert } from "@/components/ui/primitives"
 import type { QuestionType, QuestionCreate } from "@/services/quizzes"
 import type { TakeTabNavigationIntent } from "../navigation"
 import {
@@ -1093,33 +1093,33 @@ export const CreateTab: React.FC<CreateTabProps> = ({
 
       {pendingDraft && (
         <Alert
-          type="info"
-          showIcon
+          variant="info"
+          role="alert"
           title={t("option:quiz.draftRecoveryTitle", {
             defaultValue: "Saved draft found"
           })}
-          description={t("option:quiz.draftRecoveryDescription", {
+          action={{
+            label: t("common:restore", { defaultValue: "Restore" }),
+            onClick: restoreDraft,
+            variant: "primary"
+          }}
+          secondaryAction={{
+            label: t("common:discard", { defaultValue: "Discard" }),
+            onClick: discardDraft
+          }}
+        >
+          {t("option:quiz.draftRecoveryDescription", {
             defaultValue: "Restore your previous Create Quiz draft?"
           })}
-          action={(
-            <Space>
-              <Button size="small" onClick={discardDraft}>
-                {t("common:discard", { defaultValue: "Discard" })}
-              </Button>
-              <Button type="primary" size="small" onClick={restoreDraft}>
-                {t("common:restore", { defaultValue: "Restore" })}
-              </Button>
-            </Space>
-          )}
-        />
+        </Alert>
       )}
 
       {draftStorageUnavailable && !draftWarningDismissed && (
         <Alert
-          type="warning"
-          showIcon
-          closable
-          onClose={() => setDraftWarningDismissed(true)}
+          variant="warning"
+          dismissible
+          dismissLabel={t("common:close", { defaultValue: "Close" })}
+          onDismiss={() => setDraftWarningDismissed(true)}
           title={t("option:quiz.draftStorageUnavailable", {
             defaultValue:
               "Draft autosave unavailable: your progress will not be preserved if you leave."
@@ -1129,11 +1129,12 @@ export const CreateTab: React.FC<CreateTabProps> = ({
 
       {activityType === "questions" && !orientationDismissed && (
         <Alert
-          type="info"
-          showIcon
-          closable
+          variant="info"
+          role="alert"
+          dismissible
+          dismissLabel={t("common:close", { defaultValue: "Close" })}
           data-testid="quiz-create-orientation"
-          onClose={() => {
+          onDismiss={() => {
             setOrientationDismissed(true)
             try {
               window.localStorage.setItem(CREATE_ORIENTATION_DISMISSED_KEY, "1")
@@ -1141,14 +1142,15 @@ export const CreateTab: React.FC<CreateTabProps> = ({
               // localStorage unavailable — dismiss for this session only
             }
           }}
-          message={t("option:quiz.createOrientationTitle", {
+          title={t("option:quiz.createOrientationTitle", {
             defaultValue: "Create a Quiz"
           })}
-          description={t("option:quiz.createOrientationDescription", {
+        >
+          {t("option:quiz.createOrientationDescription", {
             defaultValue:
               "Name your quiz, add questions (multiple choice, true/false, fill-in-the-blank, matching, multi-select), set a passing score, and save. Tip: start with 5 to 10 questions."
           })}
-        />
+        </Alert>
       )}
 
       <div className="space-y-2">
@@ -1254,15 +1256,14 @@ export const CreateTab: React.FC<CreateTabProps> = ({
           </h3>
           {createdOsceQuizId != null ? (
             <Alert
-              type="info"
-              showIcon
+              variant="info"
+              role="alert"
               title={`Quiz shell #${createdOsceQuizId} created.`}
             />
           ) : null}
           {osceQuizCreationUncertain ? (
             <Alert
-              type="warning"
-              showIcon
+              variant="warning"
               title="Quiz creation status is unknown. Check Manage before trying again to avoid a duplicate quiz."
             />
           ) : null}

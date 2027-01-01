@@ -7,17 +7,24 @@ readiness polling, and command redaction for safer logging.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from contextlib import suppress
+from contextvars import copy_context
+from functools import partial
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+import anyio
 from loguru import logger
 
+from tldw_Server_API.app.core import http_client
 from tldw_Server_API.app.core.http_client import (
     RetryPolicy,
-    adownload,
     afetch,
     afetch_json,
+)
+from tldw_Server_API.app.core.http_client import (
+    adownload as adownload,  # Preserve this module's existing re-export.
 )
 from tldw_Server_API.app.core.http_client import (
     create_async_client as _create_async_client,
@@ -199,25 +206,29 @@ async def wait_for_http_ready(
     """
     # Callers supply the owned or server-configured local runtime origin (ADR-030).
     configured_endpoint = ConfiguredEndpointScope.from_url(base_url)
-    async with create_async_client(timeout=5.0) as client:
-        deadline = asyncio.get_event_loop().time() + timeout_total
-        while asyncio.get_event_loop().time() < deadline:
-            for path in paths:
-                url = base_url.rstrip("/") + "/" + path.lstrip("/")
-                try:
-                    resp = await afetch(method="GET", url=url, client=client, configured_endpoint=configured_endpoint)
-                    # Default: only accept 2xx success codes
-                    # Legacy mode: accept any non-5xx (for backward compatibility)
-                    if accept_any_non_5xx:
-                        if resp.status_code < 500:
-                            return True
-                    else:
-                        if 200 <= resp.status_code < 300:
-                            return True
-                except Exception as healthcheck_error:
-                    # Not ready yet
-                    logger.debug("Local LLM readiness probe failed; retrying", exc_info=healthcheck_error)
-            await asyncio.sleep(interval)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_total
+    try:
+        async with asyncio.timeout_at(deadline), create_async_client(timeout=5.0) as client:
+            while loop.time() < deadline:
+                for path in paths:
+                    if loop.time() >= deadline:
+                        return False
+                    url = base_url.rstrip("/") + "/" + path.lstrip("/")
+                    try:
+                        response = await afetch(
+                            method="GET", url=url, client=client, configured_endpoint=configured_endpoint,
+                            retry=RetryPolicy(attempts=1),
+                        )
+                    except Exception as healthcheck_error:
+                        logger.debug("Local LLM readiness probe failed; retrying", exc_info=healthcheck_error)
+                        continue
+                    status = response.status_code
+                    if 200 <= status < 300 or (accept_any_non_5xx and status < 500):
+                        return loop.time() < deadline
+                await asyncio.sleep(min(interval, max(0.0, deadline - loop.time())))
+    except TimeoutError:
+        return False
     return False
 
 
@@ -229,6 +240,23 @@ async def wait_for_ollama_ready(base_url: str, timeout_total: float = 30.0, inte
         timeout_total=timeout_total,
         interval=interval,
     )
+
+
+async def run_download_io(function: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
+    """Drain the actual disk worker before its caller may clean up the download."""
+    # Loop shutdown cancels all asyncio Tasks, including a shielded to_thread Task.
+    # An executor Future directly represents the worker, and retains its copied context.
+    work = asyncio.get_running_loop().run_in_executor(None, copy_context().run, partial(function, *args, **kwargs))
+    try:
+        await asyncio.shield(work)
+    except asyncio.CancelledError:
+        with anyio.CancelScope(shield=True):
+            while not work.done():
+                with suppress(asyncio.CancelledError):
+                    await asyncio.wait((work,))
+        if not work.cancelled():
+            work.exception()  # Observe a late I/O failure and preserve the original cancellation.
+        raise
 
 
 async def async_stream_download(
@@ -249,7 +277,7 @@ async def async_stream_download(
     backoff_ms = max(50, int(backoff * 1000))
     policy = RetryPolicy(attempts=attempts, backoff_base_ms=backoff_ms)
     try:
-        await adownload(url=url, dest=dest_path, retry=policy)
+        await run_download_io(http_client.download, url=url, dest=dest_path, retry=policy)
     except Exception as e:
         logger.error(f"Download failed for {redacted_url(url)}: {e}")
         raise

@@ -44,6 +44,10 @@ Non-goals:
 
 ### 4.1 Seven required contexts instead of one
 
+(2026-11-30, TASK-15788: dev now requires one context again, `All required checks pass (v1)`, which
+`required-checks.yml` reports for every former gate. The queue judges that one context from that one workflow; see
+`2026-11-30-single-required-check-design.md`, section 5. The seven below describe the queue as built.)
+
 | Context | Kind | Produced by | Queue dispatch |
 |---|---|---|---|
 | `backend-required` | check run | `backend-required.yml` | on the PR branch, input `base_sha` |

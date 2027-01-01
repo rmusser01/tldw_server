@@ -9,6 +9,8 @@ directly and cover the input shapes the surviving copy used to drop.
 
 from __future__ import annotations
 
+import json
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -21,11 +23,13 @@ def dispatched(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Capture the text analyze() hands to the provider."""
     seen: list[str] = []
 
-    def dispatch(text: str, *_args: Any, **_kwargs: Any) -> str:
-        seen.append(text)
-        return "summary"
+    def chat(request: dict, *, timeout=None) -> dict:
+        seen.append(request["messages"][0]["content"])
+        return {"choices": [{"message": {"content": "summary"}}]}
 
-    monkeypatch.setattr(sgl, "_dispatch_to_api", dispatch)
+    registry = {"openai": SimpleNamespace(chat=chat)}
+    monkeypatch.setattr(sgl, "get_registry", lambda: SimpleNamespace(get_adapter=registry.get))
+    monkeypatch.setattr(sgl, "load_and_log_configs", lambda: {"openai_api": {"model": "summary-test"}})
     return seen
 
 
@@ -77,3 +81,104 @@ def test_known_media_fields_are_still_labelled() -> None:
         {"title": "T", "description": "D", "transcription": [{"Text": "a"}, {"Text": "b"}]}
     )
     assert text == "Title: T\n\nDescription: D\n\nTranscription: a b"
+
+_SEGMENTS = [{"start": 0, "text": "First."}, {"start": 1, "Text": "Second."}]
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("  ordinary article\n", "  ordinary article\n"),
+        ('{"content": "Body"}', "Body"),
+        ('  { "figures": [1, false], "path": "\\u0061" }\n', '  { "figures": [1, false], "path": "\\u0061" }\n'),
+        (_SEGMENTS, "First. Second."),
+        ({"segments": _SEGMENTS}, "Segments: First. Second."),
+        (
+            json.dumps({"title": "T", "description": "D", "transcription": _SEGMENTS}),
+            "Title: T\n\nDescription: D\n\nTranscription: First. Second.",
+        ),
+        ({"transcription": "continuous text"}, "Transcription: continuous text"),
+        (json.dumps(_SEGMENTS), json.dumps(_SEGMENTS)),  # An encoded JSON array is literal source.
+    ],
+    ids=[
+        "text",
+        "encoded-content",
+        "json-source",
+        "segment-list",
+        "segments",
+        "transcription",
+        "transcript-string",
+        "json-array",
+    ],
+)
+def test_document_and_transcript_text_reaches_adapter(dispatched, source, expected):
+    assert sgl.analyze("openai", source, None) == "summary"
+    assert dispatched == [expected]
+
+
+@pytest.mark.parametrize("source", [{"counts": [3, False, None]}, [{"text": "ordinary data"}, {"count": 2}]])
+def test_unstructured_native_json_reaches_adapter_without_python_repr(dispatched, source):
+    assert sgl.analyze("openai", source, None) == "summary"
+    assert len(dispatched) == 1
+    assert json.loads(dispatched[0]) == source
+
+
+def test_literal_json_beyond_decoder_limits_is_still_document_text(dispatched):
+    raw = '{"values":' + "[" * 2000 + "0" + "]" * 2000 + "}"
+    assert sgl.analyze("openai", raw, None) == "summary"
+    assert dispatched == [raw]
+
+
+@pytest.mark.parametrize("kind", ["path", "json-document"])
+def test_reading_route_summarizes_the_saved_literal_text(dispatched, monkeypatch, tmp_path, kind):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from tldw_Server_API.app.api.v1.endpoints import reading
+    from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
+    path = tmp_path / "article.json"
+    path.write_text('{"content":"private file contents"}', encoding="utf-8")
+    text = str(path) if kind == "path" else '{"description":"manifest", "dependencies":{"lib":2}}'
+    api = FastAPI()
+    api.include_router(reading.router, prefix="/api/v1")
+    api.dependency_overrides[get_request_user] = lambda: User(id=17, username="reader", is_active=True)
+    with TestClient(api) as client:
+        saved = client.post("/api/v1/reading/save", json={"url": "https://example.test/text", "content": text})
+        assert saved.status_code == 200, saved.text
+        reply = client.post(f"/api/v1/reading/items/{saved.json()['id']}/summarize", json={"provider": "openai"})
+    assert reply.status_code == 200, reply.text
+    assert reply.json()["summary"] == "summary"
+    assert dispatched == [text]
+
+@pytest.mark.parametrize("kind", ["json", "pdf"])
+def test_ingestion_summarizes_the_json_document_content_as_converted(dispatched, tmp_path, kind):
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Plaintext.Plaintext_Files import process_document_content
+
+    source = '{"description":"manifest", "dependencies":{"lib":2}}'
+    if kind == "pdf":
+        import pymupdf
+
+        from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.PDF_Processing_Lib import process_pdf
+
+        with pymupdf.open() as document:
+            document.new_page().insert_text((72, 72), source)
+            data = document.tobytes()
+        result = process_pdf(
+            data,
+            "manifest.pdf",
+            parser="pymupdf",
+            perform_chunking=True,
+            chunk_options={"method": "paragraphs", "max_size": 1, "overlap": 0},
+            perform_analysis=True,
+            api_name="openai",
+        )
+    else:
+        path = tmp_path / "manifest.json"
+        path.write_text(source, encoding="utf-8")
+        result = process_document_content(path, False, None, True, False, "openai", None, None, None)
+
+    chunks = [chunk["text"] for chunk in result["chunks"]]
+    assert any(chunk.lstrip().startswith("{") and json.loads(chunk) == json.loads(source) for chunk in chunks)
+    assert dispatched == chunks

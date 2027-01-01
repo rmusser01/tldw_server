@@ -1273,5 +1273,1160 @@
   },
   "help_reload": {
     "message": "重新載入頁面"
+  },
+  "back": {
+    "message": "返回"
+  },
+  "clear": {
+    "message": "清除"
+  },
+  "disabled": {
+    "message": "已停用"
+  },
+  "enabled": {
+    "message": "已啟用"
+  },
+  "no": {
+    "message": "否"
+  },
+  "yes": {
+    "message": "是"
+  },
+  "pagination_itemsPerPage": {
+    "message": "{{count}} 條/頁"
+  },
+  "relativeTime_inMinutesShort": {
+    "message": "{{count}}分鐘後"
+  },
+  "relativeTime_inHoursShort": {
+    "message": "{{count}}小時後"
+  },
+  "relativeTime_inDaysShort": {
+    "message": "{{count}}天後"
+  },
+  "relativeTime_minutesAgo_one": {
+    "message": "{{count}}分鐘前"
+  },
+  "relativeTime_minutesAgo_other": {
+    "message": "{{count}}分鐘前"
+  },
+  "relativeTime_hoursAgo_one": {
+    "message": "{{count}}小時前"
+  },
+  "relativeTime_hoursAgo_other": {
+    "message": "{{count}}小時前"
+  },
+  "relativeTime_daysAgo_one": {
+    "message": "{{count}}天前"
+  },
+  "relativeTime_daysAgo_other": {
+    "message": "{{count}}天前"
+  },
+  "relativeTime_inMinutes_one": {
+    "message": "{{count}}分鐘後"
+  },
+  "relativeTime_inMinutes_other": {
+    "message": "{{count}}分鐘後"
+  },
+  "relativeTime_inHours_one": {
+    "message": "{{count}}小時後"
+  },
+  "relativeTime_inHours_other": {
+    "message": "{{count}}小時後"
+  },
+  "relativeTime_inDays_one": {
+    "message": "{{count}}天後"
+  },
+  "relativeTime_inDays_other": {
+    "message": "{{count}}天後"
+  },
+  "temporaryChatDiscardConfirmation": {
+    "message": "要捨棄這個臨時對話嗎？\n\n選擇「取消」會將它保留在這台裝置上，讓你可以先複製訊息再繼續。選擇「確定」則會捨棄其中的訊息。"
+  },
+  "modelSelect_saveFailed": {
+    "message": "已為此分頁選取這個模型，但無法儲存你的偏好設定。"
+  },
+  "modelSelect_retrySave": {
+    "message": "重試儲存模型"
+  },
+  "modelSelect_change": {
+    "message": "變更模型"
+  },
+  "modelSelect_choose": {
+    "message": "選擇模型"
+  },
+  "modelSelect_group_default": {
+    "message": "預設"
+  },
+  "modelSelect_group_local": {
+    "message": "本機"
+  },
+  "modelSelect_readiness_notChecked": {
+    "message": "未檢查"
+  },
+  "modelSelect_readiness_working": {
+    "message": "正常運作"
+  },
+  "modelSelect_readiness_unreachable": {
+    "message": "無法連線"
+  },
+  "requestDetails": {
+    "message": "請求詳細資料"
+  },
+  "diagnostics": {
+    "message": "診斷"
+  },
+  "storageQuota_exceededTitle": {
+    "message": "儲存空間即將用盡"
+  },
+  "storageQuota_exceededDescription": {
+    "message": "工作區儲存空間已使用 {{pct}}%（{{usedMB}}/{{budgetMB}} MB）。新資料可能無法儲存。請封存或刪除舊的工作區以釋放空間。"
+  },
+  "storageQuota_warningTitle": {
+    "message": "儲存空間快滿了"
+  },
+  "storageQuota_warningDescription": {
+    "message": "工作區儲存空間已使用 {{pct}}%（{{usedMB}}/{{budgetMB}} MB）。建議封存舊的工作區。"
+  },
+  "copyCode": {
+    "message": "複製程式碼"
+  },
+  "codeCopied": {
+    "message": "已複製"
+  },
+  "copyFailed": {
+    "message": "無法複製"
+  },
+  "copyFailedHint": {
+    "message": "請選取文字，再按 Ctrl+C（Mac 上為 ⌘C）複製。"
+  },
+  "table_scrollForMore": {
+    "message": "捲動以查看更多欄位 →"
+  },
+  "table_label": {
+    "message": "表格"
+  },
+  "table_labelWithColumns": {
+    "message": "表格：{{columns}}"
+  },
+  "deleteMessage_failed": {
+    "message": "我們無法確認是否已刪除。請重新載入此對話，檢查已儲存的訊息後再試一次。"
+  },
+  "deleteMessage_descendants": {
+    "message": "此訊息有回覆。請先刪除這些回覆（包括其他分支），然後再試一次。"
+  },
+  "deleteMessage_changed": {
+    "message": "已儲存的訊息已變更。請重新載入此對話，檢閱最新訊息後再刪除。"
+  },
+  "deleteMessage_busy": {
+    "message": "仍有回覆正在產生中。請等它完成後再刪除已儲存的訊息。"
+  },
+  "deleteMessage_scope": {
+    "message": "伺服器或登入的帳戶已變更。請回到原本的伺服器與帳戶，然後重新載入此對話。"
+  },
+  "deleteMessage_unsupported": {
+    "message": "此對話目前尚不支援在此檢視中刪除已儲存的訊息。"
+  },
+  "deleteMessage_sync": {
+    "message": "你的同步設定目前尚不支援在此檢視中刪除已儲存的訊息。"
+  },
+  "deleteMessage_unavailable": {
+    "message": "這則已儲存的訊息無法使用。請重新載入對話以檢閱目前的訊息。"
+  },
+  "deleteMessage_refreshFailed": {
+    "message": "訊息已刪除，但無法重新整理此檢視或其已儲存的副本。請先重新載入對話再繼續。"
+  },
+  "editMessage_label": {
+    "message": "編輯訊息"
+  },
+  "editMessage_failed": {
+    "message": "我們無法確認你的編輯是否已儲存。你編輯的文字已保留。請先複製，然後取消並重新載入此對話，檢查已儲存的訊息後再儲存一次。"
+  },
+  "editMessage_changed": {
+    "message": "已儲存的訊息已變更。你編輯的文字已保留。請先複製，然後取消並重新載入此對話以檢閱最新版本。"
+  },
+  "editMessage_busy": {
+    "message": "仍有回覆正在產生中。你編輯的文字已保留。請等它完成後再儲存你的編輯。"
+  },
+  "editMessage_scope": {
+    "message": "伺服器或登入的帳戶已變更。你編輯的文字已保留。請先複製，然後回到原本的伺服器與帳戶，並重新載入此對話。"
+  },
+  "editMessage_unsupported": {
+    "message": "此對話目前尚不支援這項編輯動作。你編輯的文字已保留。請在取消前先複製。"
+  },
+  "editMessage_payload": {
+    "message": "這裡只能儲存非空白的純文字訊息。你編輯的文字已保留。請在取消前先複製。"
+  },
+  "editMessage_sync": {
+    "message": "你的同步設定目前尚不支援編輯已儲存的訊息。你編輯的文字已保留。請在取消前先複製。"
+  },
+  "editMessage_retired": {
+    "message": "儲存期間對話或編輯的文字已變更。你編輯的文字已保留。請先檢閱目前的訊息再儲存一次。"
+  },
+  "editMessage_setup": {
+    "message": "你編輯的文字已保留。請檢查對話設定，然後再試一次「儲存並送出」。"
+  },
+  "editMessage_unavailable": {
+    "message": "此對話中已儲存的訊息無法使用。你編輯的文字已保留。請先複製，然後取消並重新載入此對話以檢閱目前的訊息。"
+  },
+  "editMessage_access": {
+    "message": "此帳戶或連線無法存取已儲存的訊息。你編輯的文字已保留。請先複製，然後檢查伺服器連線與登入狀態，並重新載入此對話。"
+  },
+  "editMessage_copy": {
+    "message": "複製編輯內容"
+  },
+  "editMessage_copied": {
+    "message": "已複製編輯內容"
+  },
+  "editMessage_copying": {
+    "message": "正在複製編輯內容…"
+  },
+  "editMessage_copyFailed": {
+    "message": "複製失敗。請選取你編輯的文字，並使用瀏覽器的複製指令。"
+  },
+  "artifactsActions": {
+    "message": "產物動作"
+  },
+  "modelSettings_samplingNotSupported": {
+    "message": "{{provider}} 不支援"
+  },
+  "modelSettings_samplingThisProvider": {
+    "message": "此提供者"
+  },
+  "modelSettings_samplingSupportUnknown": {
+    "message": "未傳送：伺服器未列出此模型是否接受此參數"
+  },
+  "reasoning_edit": {
+    "message": "編輯思考內容"
+  },
+  "reasoning_invalidEdit": {
+    "message": "請輸入思考內容，並確保思考標籤成對。"
+  },
+  "error_providerUnavailableSummary": {
+    "message": "無法連線到 {{model}}。"
+  },
+  "error_providerUnavailableSummaryGeneric": {
+    "message": "無法連線到此模型的提供者。"
+  },
+  "error_providerUnavailableHint": {
+    "message": "你的 tldw 伺服器運作正常，但此模型的提供者沒有回應。請啟動該提供者或切換模型。"
+  },
+  "error_gatewayUnavailableHint": {
+    "message": "模型的提供者，或你的 tldw 伺服器前方的代理伺服器沒有回應。請確認兩者都在執行，或切換模型。"
+  },
+  "error_switchModel": {
+    "message": "切換模型"
+  },
+  "error_imageArtifactsUnsupportedSummary": {
+    "message": "你的 tldw 伺服器尚不支援圖片生成。"
+  },
+  "error_imageArtifactsUnsupportedHint": {
+    "message": "請更新至已啟用檔案產物的 tldw_server2 版本，然後再試一次。"
+  },
+  "error_imageBackendUnavailableSummary": {
+    "message": "你的伺服器無法使用圖片生成。"
+  },
+  "error_imageBackendUnavailableHint": {
+    "message": "請在 tldw 伺服器設定中啟用圖片後端（例如 Flux-Klein 或 ZTurbo），然後再試一次。"
+  },
+  "commandPalette_loading": {
+    "message": "正在載入指令…"
+  },
+  "commandPalette_loadFailed": {
+    "message": "無法載入指令。請重新連線、儲存所有編輯，然後重新載入頁面。"
+  },
+  "commandPalette_goToKnowledge": {
+    "message": "前往知識"
+  },
+  "commandPalette_goToPrompts": {
+    "message": "前往提示詞"
+  },
+  "commandPalette_goToDocumentation": {
+    "message": "前往說明文件"
+  },
+  "commandPalette_toggleChatWithPage": {
+    "message": "切換與目前頁面聊天"
+  },
+  "commandPalette_toggleChatWithPageDesc": {
+    "message": "使用此瀏覽器分頁中開啟的頁面來回答"
+  },
+  "commandPalette_categoryChats": {
+    "message": "聊天"
+  },
+  "commandPalette_categoryNotes": {
+    "message": "筆記"
+  },
+  "commandPalette_searchingContent": {
+    "message": "正在搜尋聊天與筆記…"
+  },
+  "commandPalette_contentSearchFailed": {
+    "message": "無法搜尋聊天與筆記。"
+  },
+  "commandPalette_newNote": {
+    "message": "新增筆記"
+  },
+  "commandPalette_untitledChat": {
+    "message": "未命名聊天"
+  },
+  "commandPalette_untitledNote": {
+    "message": "未命名筆記"
+  },
+  "commandPalette_searchCommands": {
+    "message": "搜尋指令"
+  },
+  "commandPalette_open": {
+    "message": "搜尋指令"
+  },
+  "commandPalette_searchHistory": {
+    "message": "尋找對話"
+  },
+  "commandPalette_searchHistoryDesc": {
+    "message": "聚焦至對話歷史記錄搜尋"
+  },
+  "undo_action": {
+    "message": "復原"
+  },
+  "undo_dismiss": {
+    "message": "關閉"
+  },
+  "undo_failed": {
+    "message": "無法還原。請再試一次。"
+  },
+  "undo_restoredStatus": {
+    "message": "已還原。"
+  },
+  "chatSidebar_historyLandmark": {
+    "message": "聊天歷史記錄"
+  },
+  "chatSidebar_menuTitle": {
+    "message": "選單"
+  },
+  "chatSidebar_tabs_all": {
+    "message": "全部"
+  },
+  "chatSidebar_tabs_serverTotal": {
+    "message": "伺服器（共 {{count}} 個）"
+  },
+  "chatSidebar_tabs_foldersChats": {
+    "message": "資料夾（{count, plural, other {# 個聊天}}）"
+  },
+  "chatSidebar_local_search": {
+    "message": "搜尋本機聊天…"
+  },
+  "chatSidebar_local_help": {
+    "message": "儲存在這台裝置上的聊天。綁定帳戶的聊天會顯示在目前的帳戶下。"
+  },
+  "chatSidebar_local_temporaryHelp": {
+    "message": "你的臨時聊天會保持開啟。選取一個聊天以預覽其已儲存的訊息。"
+  },
+  "chatSidebar_local_readError": {
+    "message": "無法載入這台裝置上的聊天。"
+  },
+  "chatSidebar_local_noMatches": {
+    "message": "這台裝置上沒有符合的聊天。"
+  },
+  "chatSidebar_local_empty": {
+    "message": "這台裝置上沒有可用的聊天。"
+  },
+  "chatSidebar_local_previewAction": {
+    "message": "預覽聊天：{{title}}"
+  },
+  "chatSidebar_local_moreError": {
+    "message": "無法載入更多聊天。先前已載入的聊天仍可使用。"
+  },
+  "chatSidebar_local_previewError": {
+    "message": "無法使用訊息預覽。你仍然可以開啟聊天。"
+  },
+  "chatSidebar_local_openError": {
+    "message": "無法開啟此聊天。請再次選取以重試。"
+  },
+  "chatSidebar_local_previewTitle": {
+    "message": "{{title}} — 唯讀預覽"
+  },
+  "chatSidebar_local_closePreview": {
+    "message": "關閉預覽"
+  },
+  "chatSidebar_local_previewHelp": {
+    "message": "你的臨時聊天會保持開啟。以下是依時間排序的已儲存訊息，可能包含替代回覆與比較結果。"
+  },
+  "chatSidebar_local_previewReadError": {
+    "message": "無法讀取此聊天。"
+  },
+  "chatSidebar_local_unavailable": {
+    "message": "此聊天已無法在此檢視中使用。"
+  },
+  "chatSidebar_local_storedMessages": {
+    "message": "已儲存的訊息"
+  },
+  "chatSidebar_local_noMessages": {
+    "message": "此聊天中沒有已儲存的訊息。"
+  },
+  "chatSidebar_local_alternative": {
+    "message": "替代回覆 {{index}} / {{count}}"
+  },
+  "chatSidebar_local_comparison": {
+    "message": "比較結果"
+  },
+  "chatSidebar_local_comparisonPrompt": {
+    "message": "比較提示詞"
+  },
+  "chatSidebar_local_image": {
+    "message": "來自 {{speaker}} 的圖片 {{index}}"
+  },
+  "chatSidebar_local_roles_user": {
+    "message": "你"
+  },
+  "chatSidebar_local_roles_assistant": {
+    "message": "助理"
+  },
+  "chatSidebar_local_roles_system": {
+    "message": "系統"
+  },
+  "chatSidebar_local_roles_tool": {
+    "message": "工具"
+  },
+  "chatSidebar_local_cachedPreviewAction": {
+    "message": "預覽快取的伺服器聊天：{{title}} · {{id}}"
+  },
+  "chatSidebar_local_cachedOrigin": {
+    "message": "快取的伺服器副本 · 唯讀"
+  },
+  "chatSidebar_local_cachedWorkspace": {
+    "message": "工作區 {{id}}"
+  },
+  "chatSidebar_local_cachedUnknownScope": {
+    "message": "聊天範圍未知"
+  },
+  "chatSidebar_local_chatReference": {
+    "message": "聊天 {{id}}"
+  },
+  "chatSidebar_local_cachedPreviewHelp": {
+    "message": "這些是儲存在這台裝置上的訊息。此副本可能不完整或包含本機編輯。你開啟中的聊天不會變更；請重新連線並開啟「伺服器」歷史記錄以繼續。"
+  },
+  "chatSidebar_local_cachedVerifyError": {
+    "message": "無法驗證快取伺服器副本所屬的帳戶。個人檔案擁有的聊天仍可使用。"
+  },
+  "chatSidebar_local_cachedVerifying": {
+    "message": "正在驗證快取伺服器副本所屬的帳戶。個人檔案擁有的聊天仍可使用。"
+  },
+  "chatSidebar_local_retryAccount": {
+    "message": "重試帳戶驗證"
+  },
+  "chatSidebar_findConversations": {
+    "message": "尋找對話"
+  },
+  "chatSidebar_searchScope": {
+    "message": "搜尋 {{source}} 歷史記錄。"
+  },
+  "chatSidebar_searchFromFolders": {
+    "message": "輸入文字會搜尋「伺服器」與「本機」歷史記錄。"
+  },
+  "chatSidebar_discovery_allScope": {
+    "message": "搜尋「伺服器」與「本機」歷史記錄。"
+  },
+  "chatSidebar_discovery_serverGroup": {
+    "message": "伺服器結果"
+  },
+  "chatSidebar_discovery_deviceGroup": {
+    "message": "本機結果"
+  },
+  "chatSidebar_discovery_verifyError": {
+    "message": "無法驗證「伺服器」歷史記錄所屬的帳戶。"
+  },
+  "chatSidebar_discovery_verifying": {
+    "message": "正在驗證「伺服器」歷史記錄所屬的帳戶…"
+  },
+  "chatSidebar_discovery_offline": {
+    "message": "「伺服器」歷史記錄目前離線。你擁有的快取副本仍可在「本機」中使用。"
+  },
+  "chatSidebar_discovery_refreshError": {
+    "message": "無法重新整理「伺服器」歷史記錄。請再試一次；快取副本仍保留在「本機」中。"
+  },
+  "chatSidebar_discovery_noServerMatches": {
+    "message": "此伺服器頁面上沒有符合的聊天。"
+  },
+  "chatSidebar_discovery_foreignScope": {
+    "message": "部分伺服器結果因屬於不同的聊天範圍而被排除。"
+  },
+  "chatSidebar_discovery_page": {
+    "message": "第 {{page}} 頁"
+  },
+  "chatSidebar_folderConversationFallback": {
+    "message": "對話 {{id}}"
+  },
+  "chatSidebar_folderAccountError": {
+    "message": "無法驗證此帳戶。"
+  },
+  "chatSidebar_foldersUnavailable": {
+    "message": "此伺服器無法使用資料夾。"
+  },
+  "chatSidebar_folderLoadError": {
+    "message": "無法載入此帳戶的資料夾。"
+  },
+  "chatSidebar_folderReadOnly": {
+    "message": "臨時聊天可以預覽歷史記錄。切換到「歷史記錄」即可加以整理。"
+  },
+  "chatSidebar_folderTitlesLoading": {
+    "message": "正在載入對話詳細資料…"
+  },
+  "chatSidebar_folderTitlesPartial": {
+    "message": "部分對話詳細資料無法使用。資料夾連結仍會顯示。"
+  },
+  "chatSidebar_foldersEmpty": {
+    "message": "尚無資料夾。建立資料夾來整理你的聊天。"
+  },
+  "chatSidebar_folderCreated": {
+    "message": "已成功建立資料夾"
+  },
+  "chatSidebar_deletedDeviceCopyRetained": {
+    "message": "已從伺服器歷史記錄中移除。由於無法移除，這台裝置上仍保留一份快取副本。"
+  },
+  "chatSidebar_navigation": {
+    "message": "導覽"
+  },
+  "chatSidebar_state_inProgress": {
+    "message": "進行中"
+  },
+  "chatSidebar_state_resolved": {
+    "message": "已解決"
+  },
+  "chatSidebar_state_backlog": {
+    "message": "待辦"
+  },
+  "chatSidebar_state_nonViable": {
+    "message": "不可行"
+  },
+  "chatSidebar_groups_today": {
+    "message": "今天"
+  },
+  "chatSidebar_groups_thisWeek": {
+    "message": "本週"
+  },
+  "chatSidebar_groups_older": {
+    "message": "較早"
+  },
+  "chatSidebar_movedChatToTrash": {
+    "message": "已將「{{title}}」移至垃圾桶。"
+  },
+  "chatSidebar_movedChatsToTrash_one": {
+    "message": "已將 {{count}} 個聊天移至垃圾桶。"
+  },
+  "chatSidebar_movedChatsToTrash_other": {
+    "message": "已將 {{count}} 個聊天移至垃圾桶。"
+  },
+  "chatSidebar_undoPartialRestored": {
+    "message": "已還原 {{restored}} 個聊天（共 {{total}} 個）。"
+  },
+  "chatSidebar_stillInTrashNamed": {
+    "message": "「{{title}}」仍在垃圾桶中。"
+  },
+  "chatSidebar_stillInTrash_one": {
+    "message": "{{count}} 個聊天仍在垃圾桶中。"
+  },
+  "chatSidebar_stillInTrash_other": {
+    "message": "{{count}} 個聊天仍在垃圾桶中。"
+  },
+  "chatSidebar_viewTrash": {
+    "message": "檢視垃圾桶"
+  },
+  "chatSidebar_permanentlyDeleted": {
+    "message": "已永久刪除聊天。"
+  },
+  "chatSidebar_noSearchMatches": {
+    "message": "沒有符合「{{query}}」的聊天"
+  },
+  "chatSidebar_clearSearch": {
+    "message": "清除搜尋"
+  },
+  "chatSidebar_chatSettings": {
+    "message": "聊天設定"
+  },
+  "chatSidebar_addToFolder": {
+    "message": "加入資料夾…"
+  },
+  "chatSidebar_exportMarkdown": {
+    "message": "Markdown"
+  },
+  "chatSidebar_exportJson": {
+    "message": "JSON"
+  },
+  "chatSidebar_exportSuccess": {
+    "message": "已匯出聊天。"
+  },
+  "chatSidebar_exportFailed": {
+    "message": "無法匯出此聊天。請再試一次。"
+  },
+  "chatSidebar_exporting": {
+    "message": "正在匯出聊天…"
+  },
+  "chatSidebar_exportTooLarge": {
+    "message": "此聊天太大，無法在此匯出。請使用 Chatbooks 匯出。"
+  },
+  "knowledgeSidebar_title": {
+    "message": "知識歷史記錄"
+  },
+  "contextCopilotPopup": {
+    "message": "情境動作"
+  },
+  "contextCopilotPopupNoSelection": {
+    "message": "請先選取文字才能使用情境動作。"
+  },
+  "contextCopilotPopupNoTab": {
+    "message": "找不到可執行情境動作的作用中分頁。"
+  },
+  "contextCopilotPopupDeliveryFailed": {
+    "message": "無法開啟情境彈出視窗。請確認此網站允許使用 tldw，然後再試一次。"
+  },
+  "popupStop": {
+    "message": "停止"
+  },
+  "popupOpenSidepanel": {
+    "message": "開啟側邊面板"
+  },
+  "popupCopy": {
+    "message": "複製"
+  },
+  "popupReplace": {
+    "message": "取代選取內容"
+  },
+  "popupCancel": {
+    "message": "取消"
+  },
+  "popupClose": {
+    "message": "關閉"
+  },
+  "popupNoSelection": {
+    "message": "找不到選取內容。"
+  },
+  "popupNoModel": {
+    "message": "請選擇模型以繼續。"
+  },
+  "popupStreaming": {
+    "message": "串流中…"
+  },
+  "popupError": {
+    "message": "發生錯誤，請再試一次。"
+  },
+  "popupPreviewLabel": {
+    "message": "預覽"
+  },
+  "popupResponseLabel": {
+    "message": "回應"
+  },
+  "help_pageHelp": {
+    "message": "頁面說明"
+  },
+  "help_tutorials": {
+    "message": "教學"
+  },
+  "help_shortcuts": {
+    "message": "快速鍵"
+  },
+  "help_tutorialsHint": {
+    "message": "完成教學以熟悉介面"
+  },
+  "help_tutorialList": {
+    "message": "教學清單"
+  },
+  "help_shortcutList": {
+    "message": "快速鍵清單"
+  },
+  "shortcuts_title": {
+    "message": "鍵盤快速鍵"
+  },
+  "shortcuts_showHelp": {
+    "message": "顯示說明與教學"
+  },
+  "shortcuts_groups_general": {
+    "message": "一般"
+  },
+  "shortcuts_groups_chat": {
+    "message": "聊天"
+  },
+  "shortcuts_groups_navigation": {
+    "message": "導覽"
+  },
+  "shortcuts_groups_messageCards": {
+    "message": "訊息卡片"
+  },
+  "shortcuts_openCommandPalette": {
+    "message": "開啟指令面板"
+  },
+  "shortcuts_showKeyboardShortcuts": {
+    "message": "顯示鍵盤快速鍵"
+  },
+  "shortcuts_focusTextarea": {
+    "message": "聚焦訊息輸入框"
+  },
+  "shortcuts_newChat": {
+    "message": "開始新聊天"
+  },
+  "shortcuts_toggleChatMode": {
+    "message": "切換與目前頁面聊天"
+  },
+  "shortcuts_toggleWebSearch": {
+    "message": "切換網頁搜尋"
+  },
+  "shortcuts_toggleQuickChat": {
+    "message": "切換快速聊天小幫手"
+  },
+  "shortcuts_toggleSidebar": {
+    "message": "切換側邊欄"
+  },
+  "shortcuts_goToPlayground": {
+    "message": "前往遊樂場"
+  },
+  "shortcuts_goToMedia": {
+    "message": "前往媒體"
+  },
+  "shortcuts_goToKnowledge": {
+    "message": "前往知識"
+  },
+  "shortcuts_goToNotes": {
+    "message": "前往筆記"
+  },
+  "shortcuts_goToPrompts": {
+    "message": "前往提示詞"
+  },
+  "shortcuts_goToFlashcards": {
+    "message": "前往抽認卡"
+  },
+  "shortcuts_customizeHint": {
+    "message": "可在「設定」中自訂快速鍵"
+  },
+  "shortcuts_forCommands": {
+    "message": "開啟指令"
+  },
+  "shortcuts_goToChat": {
+    "message": "前往聊天"
+  },
+  "shortcuts_goToWorldBooks": {
+    "message": "前往世界書"
+  },
+  "shortcuts_goToDictionaries": {
+    "message": "前往字典"
+  },
+  "shortcuts_goToCharacters": {
+    "message": "前往角色"
+  },
+  "shortcuts_toggleChatWithPage": {
+    "message": "切換與目前頁面聊天"
+  },
+  "shortcuts_searchThread": {
+    "message": "搜尋此對話"
+  },
+  "shortcuts_switchModel": {
+    "message": "切換模型"
+  },
+  "shortcuts_toggleArtifacts": {
+    "message": "切換產物面板（可用時）"
+  },
+  "shortcuts_toggleCompare": {
+    "message": "切換比較模式（已啟用時）"
+  },
+  "shortcuts_toggleModes": {
+    "message": "開啟模式啟動器"
+  },
+  "shortcuts_variantSwitch": {
+    "message": "上一個／下一個回應版本（需聚焦於回覆）"
+  },
+  "shortcuts_branchMessage": {
+    "message": "從聚焦的訊息建立分支"
+  },
+  "shortcuts_regenerateLast": {
+    "message": "重新生成最後一則回覆（需聚焦於回覆）"
+  },
+  "promptAssist_trigger": {
+    "message": "改善提示詞"
+  },
+  "promptAssist_label": {
+    "message": "改善我的提示詞"
+  },
+  "promptAssist_menuLabel": {
+    "message": "提示詞改善動作"
+  },
+  "promptAssist_autoModel": {
+    "message": "自動"
+  },
+  "promptAssist_activeModel": {
+    "message": "目前模型：{{model}}"
+  },
+  "promptAssist_emptyDraft": {
+    "message": "撰寫草稿以啟用提示詞改善。"
+  },
+  "promptAssist_unsupported": {
+    "message": "提示詞改善需要較新的伺服器版本。"
+  },
+  "promptAssist_unknownCapability": {
+    "message": "請重新連線以檢查是否可使用提示詞改善。"
+  },
+  "promptAssist_selectModelRecovery": {
+    "message": "請選擇聊天模型來改善此草稿。"
+  },
+  "promptAssist_selectModel": {
+    "message": "選擇模型"
+  },
+  "promptAssist_improveNow": {
+    "message": "立即改善"
+  },
+  "promptAssist_improveNowHelp": {
+    "message": "檢查通過後即取代此草稿。"
+  },
+  "promptAssist_reviewChanges": {
+    "message": "檢閱變更"
+  },
+  "promptAssist_reviewChangesHelp": {
+    "message": "套用前先編輯並比較。"
+  },
+  "promptAssist_buildFromRecipe": {
+    "message": "從配方建立"
+  },
+  "promptAssist_buildFromRecipeHelp": {
+    "message": "在本機將結構化配方編譯到此草稿中。"
+  },
+  "promptAssist_recipeRegion": {
+    "message": "配方建構器"
+  },
+  "promptAssist_recipeLoading": {
+    "message": "正在載入配方建構器…"
+  },
+  "promptAssist_recipeTitle": {
+    "message": "從配方建立"
+  },
+  "promptAssist_recipeDescription": {
+    "message": "在本機編譯，套用時只會取代目前的草稿。"
+  },
+  "promptAssist_recipeApplied": {
+    "message": "已套用配方。"
+  },
+  "promptAssist_undoRecipe": {
+    "message": "復原配方"
+  },
+  "promptAssist_untitledRecipe": {
+    "message": "未命名配方"
+  },
+  "promptAssist_recipeOffline": {
+    "message": "離線時無法儲存配方。你仍可編輯、預覽並套用此本機草稿。"
+  },
+  "promptAssist_recipeChecking": {
+    "message": "正在檢查此伺服器是否支援儲存配方。你仍可編輯、預覽並套用。"
+  },
+  "promptAssist_recipeUnsupported": {
+    "message": "此伺服器尚不支援儲存配方。你仍可編輯、預覽並套用。"
+  },
+  "promptAssist_recipeUnknown": {
+    "message": "由於無法確認伺服器功能，因此無法儲存配方。你仍可編輯、預覽並套用。"
+  },
+  "promptAssist_recipePrivateMode": {
+    "message": "在無痕瀏覽模式中無法儲存配方。你仍可編輯、預覽並套用。"
+  },
+  "promptAssist_recipeAuthorizationDenied": {
+    "message": "此帳戶未獲授權，因此無法儲存或更新配方。你仍可編輯、預覽並套用。"
+  },
+  "promptAssist_recipeAuthorizationUnavailable": {
+    "message": "由於無法確認授權，因此無法儲存或更新配方。你仍可編輯、預覽並套用。"
+  },
+  "promptAssist_recipeSaveRollbackFailed": {
+    "message": "無法儲存配方，且其本機回復也失敗了。請先重新整理提示詞庫再重試。"
+  },
+  "promptAssist_recipeUpdateRollbackFailed": {
+    "message": "無法更新配方，且其本機回復也失敗了。請先重新整理提示詞庫再重試。"
+  },
+  "promptAssist_recipeSaveUnverified": {
+    "message": "配方已在本機儲存，但無法驗證伺服器端的結果。請先核對此配方，再重新儲存或更新。"
+  },
+  "promptAssist_recipeUpdateUnverified": {
+    "message": "配方已在本機更新，但無法驗證伺服器端的結果。請先核對此配方，再重新儲存或更新。"
+  },
+  "promptAssist_recipePersistenceUnverified": {
+    "message": "此配方存在於本機，但其伺服器端結果尚未驗證。請先核對，再重新儲存或更新。"
+  },
+  "promptAssist_recipeOwnerUnknown": {
+    "message": "伺服器端結果與負責的連線皆不明。所有連線的儲存與更新功能都已鎖定。你仍可編輯、預覽並套用。"
+  },
+  "promptAssist_recipeForgetOperation": {
+    "message": "忘記未解決的操作"
+  },
+  "promptAssist_recipeForgetRisk": {
+    "message": "伺服器可能已儲存此配方。忘記只會移除此本機警告；重試可能會建立重複項目。不會刪除任何伺服器資料。"
+  },
+  "promptAssist_recipeConfirmForget": {
+    "message": "確認忘記"
+  },
+  "promptAssist_recipeForgotten": {
+    "message": "已忘記未解決的操作。未變更任何伺服器資料。"
+  },
+  "promptAssist_recipeForgetFailed": {
+    "message": "無法忘記此操作。它仍處於鎖定狀態；請再試一次。"
+  },
+  "promptAssist_recipeSavedPending": {
+    "message": "配方已在本機儲存，將在伺服器可用時同步。"
+  },
+  "promptAssist_reviewTitle": {
+    "message": "檢閱改善後的提示詞"
+  },
+  "promptAssist_appliedChanges": {
+    "message": "已套用的變更"
+  },
+  "promptAssist_usedModel": {
+    "message": "使用 {{model}}（{{provider}}）"
+  },
+  "promptAssist_notice_draft_changed": {
+    "message": "此結果開啟期間草稿已變更。正常套用不會覆寫它。"
+  },
+  "promptAssist_notice_route_changed": {
+    "message": "此結果開啟期間目前模型已變更。請在套用前檢閱。"
+  },
+  "promptAssist_notice_review_required": {
+    "message": "請在套用前檢閱安全性通知。"
+  },
+  "promptAssist_reviewSafety": {
+    "message": "請在套用前檢閱安全性通知。"
+  },
+  "promptAssist_safetyNotices": {
+    "message": "安全性通知"
+  },
+  "promptAssist_observations": {
+    "message": "模型觀察"
+  },
+  "promptAssist_reviewViews": {
+    "message": "檢閱檢視"
+  },
+  "promptAssist_editTab": {
+    "message": "編輯"
+  },
+  "promptAssist_changesTab": {
+    "message": "變更"
+  },
+  "promptAssist_candidateLabel": {
+    "message": "改善後的提示詞候選"
+  },
+  "promptAssist_plainCandidateLabel": {
+    "message": "純文字改善提示詞候選"
+  },
+  "promptAssist_changesLabel": {
+    "message": "提示詞變更"
+  },
+  "promptAssist_removed": {
+    "message": "已移除"
+  },
+  "promptAssist_added": {
+    "message": "已新增"
+  },
+  "promptAssist_diffTooLarge": {
+    "message": "此比較內容過大，無法安全地標示差異。改為顯示純文字候選。"
+  },
+  "promptAssist_copy": {
+    "message": "複製"
+  },
+  "promptAssist_copied": {
+    "message": "已複製候選內容。"
+  },
+  "promptAssist_copyFailed": {
+    "message": "無法複製候選內容。"
+  },
+  "promptAssist_apply": {
+    "message": "套用到草稿"
+  },
+  "promptAssist_replaceCurrent": {
+    "message": "取代目前草稿"
+  },
+  "promptAssist_confirmReplaceQuestion": {
+    "message": "要以此候選內容取代目前的草稿嗎？"
+  },
+  "promptAssist_confirmReplace": {
+    "message": "確認取代"
+  },
+  "promptAssist_undo": {
+    "message": "復原改善"
+  },
+  "promptAssist_viewChanges": {
+    "message": "檢視變更"
+  },
+  "promptAssist_region": {
+    "message": "提示詞改善"
+  },
+  "promptAssist_analyzing": {
+    "message": "正在使用 {{model}} 分析"
+  },
+  "promptAssist_analyzingHelp": {
+    "message": "正在檢查清晰度、結構與受保護的內容。"
+  },
+  "promptAssist_applied": {
+    "message": "已套用改善。"
+  },
+  "promptAssist_undone": {
+    "message": "已復原改善。"
+  },
+  "promptAssist_noChange": {
+    "message": "未找到有用的改善。"
+  },
+  "promptAssist_modelRecovery": {
+    "message": "請選擇聊天模型後再試一次。"
+  },
+  "promptAssist_retryCountdown": {
+    "message": "{{count}} 秒後可重試。"
+  },
+  "promptAssist_errors_invalid_input": {
+    "message": "請檢查草稿後再試一次。"
+  },
+  "promptAssist_errors_missing_model": {
+    "message": "請選擇聊天模型後再試一次。"
+  },
+  "promptAssist_errors_unsupported_model": {
+    "message": "請選擇支援的聊天模型後再試一次。"
+  },
+  "promptAssist_errors_provider_not_configured": {
+    "message": "請設定所選的提供者後再試一次。"
+  },
+  "promptAssist_errors_draft_too_large": {
+    "message": "請縮短草稿後再試一次。"
+  },
+  "promptAssist_errors_provider_rate_limited": {
+    "message": "目前的提供者暫時受到速率限制。"
+  },
+  "promptAssist_errors_provider_timeout": {
+    "message": "提示詞改善請求逾時。"
+  },
+  "promptAssist_errors_provider_unavailable": {
+    "message": "提示詞改善服務無法使用。"
+  },
+  "promptAssist_errors_model_refusal": {
+    "message": "目前的模型拒絕改善此提示詞。"
+  },
+  "promptAssist_errors_invalid_model_output": {
+    "message": "模型傳回了無效的改善結果。"
+  },
+  "promptAssist_errors_preservation_failed": {
+    "message": "候選內容無法安全地保留受保護的內容。"
+  },
+  "promptAssist_errors_internal_error": {
+    "message": "提示詞改善失敗。"
+  },
+  "promptAssist_warnings_unstructured_output": {
+    "message": "模型傳回了未結構化的候選內容。"
+  },
+  "promptAssist_warnings_target_mismatch": {
+    "message": "回應目標與此草稿不符。"
+  },
+  "promptAssist_warnings_placeholder_mismatch": {
+    "message": "有一個或多個佔位符已變更。"
+  },
+  "promptAssist_warnings_url_mismatch": {
+    "message": "有一個或多個 URL 已變更。"
+  },
+  "promptAssist_warnings_protected_token_mismatch": {
+    "message": "受保護的提示詞內容已變更。"
+  },
+  "promptAssist_warnings_code_fence_mismatch": {
+    "message": "有一個或多個程式碼區塊標記已變更或不成對。"
+  },
+  "promptAssist_warnings_wrapper_mismatch": {
+    "message": "有一個或多個結構化區段邊界已變更。"
+  },
+  "promptAssist_warnings_large_rewrite": {
+    "message": "改寫幅度較大，需要檢閱。"
+  },
+  "promptAssist_warnings_unknown": {
+    "message": "提示詞安全性通知。"
+  },
+  "regenerateMessage_settings": {
+    "message": "無法驗證對話設定，因此未要求新的回覆。請重新載入此已儲存的聊天或再試一次；你原本的對話內容與草稿都已保留。"
+  },
+  "regenerateMessage_context": {
+    "message": "由於此已儲存的聊天使用了不支援的上下文，伺服器拒絕重新生成。請檢閱已儲存的設定或開始相容的聊天；你原本的對話內容與草稿都已保留。"
+  },
+  "regenerateMessage_changed": {
+    "message": "已儲存的訊息或對話已變更。你原本的對話內容與草稿都已保留。請先重新載入目標聊天，再重新生成。"
+  },
+  "regenerateMessage_scope": {
+    "message": "伺服器或登入的帳戶已變更。你原本的對話內容與草稿都已保留。請回到原本的伺服器與帳戶，並重新載入此聊天。"
+  },
+  "regenerateMessage_unsupported": {
+    "message": "此回覆或其目前的設定尚不支援重新生成。你原本的對話內容與草稿都已保留。請檢閱對話與回應設定，或開始相容的已儲存聊天。"
+  },
+  "regenerateMessage_failed": {
+    "message": "我們無法確認新的回覆。你原本的對話內容與草稿都已保留。請重新載入此聊天並檢閱復原選項，再重新生成。"
+  },
+  "continueMessage_settings": {
+    "message": "無法驗證對話設定，因此未繼續回覆。請重新載入此已儲存的聊天或再試一次；你原本的對話內容與草稿都已保留。"
+  },
+  "continueMessage_context": {
+    "message": "由於此已儲存的聊天使用了不支援的上下文，伺服器無法繼續此回覆。請檢閱已儲存的設定或開始相容的聊天；你原本的對話內容與草稿都已保留。"
+  },
+  "continueMessage_changed": {
+    "message": "已儲存的訊息或對話已變更。你原本的對話內容與草稿都已保留。請先重新載入聊天，再繼續回覆。"
+  },
+  "continueMessage_scope": {
+    "message": "伺服器或登入的帳戶已變更。你原本的對話內容與草稿都已保留。請回到原本的伺服器與帳戶，並重新載入此聊天。"
+  },
+  "continueMessage_unsupported": {
+    "message": "無法在此繼續此回覆。你原本的對話內容與草稿都已保留。若要繼續，請在此回覆上使用「新分支」，或傳送後續訊息。"
+  },
+  "continueMessage_failed": {
+    "message": "我們無法確認繼續的回覆。你原本的對話內容與草稿都已保留。請重新載入此聊天，確認是否有已儲存的回覆後再試一次。"
+  },
+  "saveToNotesUnavailable": {
+    "message": "此伺服器無法使用筆記。"
+  },
+  "openNote": {
+    "message": "開啟筆記"
+  },
+  "help_glossary": {
+    "message": "詞彙表"
+  },
+  "help_glossaryTerms_chat_label": {
+    "message": "聊天"
+  },
+  "help_glossaryTerms_chat_definition": {
+    "message": "你與模型之間的一系列訊息。"
+  },
+  "help_glossaryTerms_temporaryChat_label": {
+    "message": "臨時聊天"
+  },
+  "help_glossaryTerms_temporaryChat_definition": {
+    "message": "不會保留在聊天記錄中的聊天。"
+  },
+  "help_glossaryTerms_saved_label": {
+    "message": "已儲存"
+  },
+  "help_glossaryTerms_saved_definition": {
+    "message": "應用程式已將你的最新變更儲存到此裝置或伺服器。"
+  },
+  "help_glossaryTerms_tag_label": {
+    "message": "標籤"
+  },
+  "help_glossaryTerms_tag_definition": {
+    "message": "你新增的標記，方便尋找相關的筆記或聊天。"
+  },
+  "help_glossaryTerms_character_label": {
+    "message": "角色"
+  },
+  "help_glossaryTerms_character_definition": {
+    "message": "附有指示的角色，這些指示決定模型的回覆方式。"
+  },
+  "help_glossaryTerms_avatar_label": {
+    "message": "頭像"
+  },
+  "help_glossaryTerms_avatar_definition": {
+    "message": "為角色顯示的圖片。"
+  },
+  "help_glossaryTerms_knowledge_label": {
+    "message": "知識"
+  },
+  "help_glossaryTerms_knowledge_definition": {
+    "message": "可供搜尋並用來支撐回答的來源。"
+  },
+  "help_glossaryTerms_searchContext_label": {
+    "message": "搜尋與上下文"
+  },
+  "help_glossaryTerms_searchContext_definition": {
+    "message": "用來尋找來源並選擇模型在聊天中可讀取哪些內容的面板。"
+  },
+  "help_glossaryTerms_compareModels_label": {
+    "message": "比較模型"
+  },
+  "help_glossaryTerms_compareModels_definition": {
+    "message": "在完整聊天頁面中，將同一則訊息傳送給多個模型並比較它們的回覆。"
   }
 }

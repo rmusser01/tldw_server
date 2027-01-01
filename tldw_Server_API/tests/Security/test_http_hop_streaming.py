@@ -1060,7 +1060,7 @@ async def test_total_timeout_covers_resolution_before_connect() -> None:
     assert backend.connect_calls == []
 
 
-async def test_total_timeout_covers_body_and_cleanup() -> None:
+async def test_total_timeout_covers_body_and_cleanup(monkeypatch: pytest.MonkeyPatch) -> None:
     async def resolver(_host: str, _port: int, _timeout: float) -> tuple[str, ...]:
         return ("8.8.8.8",)
 
@@ -1068,20 +1068,25 @@ async def test_total_timeout_covers_body_and_cleanup() -> None:
     backend = RecordingBackend(stream)
     request = _request(
         limits=_limits(
-            read_timeout_seconds=1.0,
-            total_timeout_seconds=0.02,
+            read_timeout_seconds=60.0,
+            total_timeout_seconds=30.0,
         )
     )
-
-    with pytest.raises(http_hop.HTTPHopError) as exc:
-        await asyncio.wait_for(
-            http_hop._request_http_hop(
-                request,
-                resolver=resolver,
-                network_backend=backend,
-            ),
-            timeout=1.0,
+    loop = asyncio.get_running_loop()
+    real_time = loop.time
+    hop = asyncio.create_task(
+        http_hop._request_http_hop(
+            request,
+            resolver=resolver,
+            network_backend=backend,
         )
+    )
+    await asyncio.wait_for(stream.read_started.wait(), timeout=10.0)
+
+    # Only now move the clock past the total limit, so a slow machine cannot use it up before the read.
+    monkeypatch.setattr(loop, "time", lambda: real_time() + 30.0)
+    with pytest.raises(http_hop.HTTPHopError) as exc:
+        await asyncio.wait_for(hop, timeout=10.0)
 
     assert exc.value.code == "total_timeout"
     assert stream.read_started.is_set()

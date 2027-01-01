@@ -57,12 +57,8 @@ class PostgreSQLBackend(QueueBackend):
         self._listener_task: Optional[asyncio.Task] = None
         self._notifications: dict[str, asyncio.Queue] = {}
 
-        # Parse connection string
         self.dsn = config.database_url
-        if self.dsn.startswith('postgresql://'):
-            self.dsn = self.dsn.replace('postgresql://', '')
-        elif self.dsn.startswith('postgres://'):
-            self.dsn = self.dsn.replace('postgres://', '')
+        self._listener_connection: Optional[Connection] = None
 
     async def connect(self) -> None:
         """
@@ -84,14 +80,20 @@ class PostgreSQLBackend(QueueBackend):
             await self._initialize_schema()
 
             # Start listener for NOTIFY/LISTEN
-            self._listener_task = asyncio.create_task(self._listen_for_notifications())
+            self._listener_connection = await asyncpg.connect(self.dsn)
+            await self._listener_connection.add_listener('queue_update', self._handle_notification)
+            self._listener_task = asyncio.create_task(self._listen_for_notifications(self._listener_connection))
 
             logger.info(
                 f"PostgreSQL backend connected: pool={self.config.db_pool_min_size}-"
                 f"{self.config.db_pool_max_size}"
             )
 
+        except asyncio.CancelledError:
+            await self.disconnect()
+            raise
         except Exception as e:
+            await self.disconnect()
             logger.error(f"Failed to connect to PostgreSQL: {e}")
             raise BackendError(f"Connection failed: {e}") from e
 
@@ -103,6 +105,10 @@ class PostgreSQLBackend(QueueBackend):
             self._listener_task.cancel()
             with suppress(asyncio.CancelledError):
                 await self._listener_task
+            self._listener_task = None
+        if self._listener_connection is not None:
+            await self._listener_connection.close()
+            self._listener_connection = None
 
         if self.pool:
             await self.pool.close()
@@ -114,7 +120,8 @@ class PostgreSQLBackend(QueueBackend):
         """
         Create tables and indexes if they don't exist.
         """
-        async with self.pool.acquire() as conn:
+        async with self.pool.acquire() as conn, conn.transaction():
+            await conn.execute("SELECT pg_advisory_xact_lock(hashtext('tldw.scheduler.schema'))")
             await conn.execute("""
                 -- Tasks table with optimized indexes
                 CREATE TABLE IF NOT EXISTS tasks (
@@ -122,12 +129,12 @@ class PostgreSQLBackend(QueueBackend):
                     handler TEXT NOT NULL,
                     payload JSONB,
                     payload_ref TEXT,
-                    status TEXT NOT NULL DEFAULT 'pending',
+                    status TEXT NOT NULL DEFAULT 'queued',
                     priority INTEGER DEFAULT 0,
                     queue_name TEXT NOT NULL DEFAULT 'default',
                     scheduled_at TIMESTAMPTZ,
                     depends_on TEXT[],
-                    idempotency_key TEXT UNIQUE,
+                    idempotency_key TEXT,
                     max_retries INTEGER DEFAULT 3,
                     retry_count INTEGER DEFAULT 0,
                     retry_delay INTEGER DEFAULT 60,
@@ -144,10 +151,27 @@ class PostgreSQLBackend(QueueBackend):
                     metadata JSONB
                 );
 
+                CREATE TABLE IF NOT EXISTS recurring_task_receipts (task_id TEXT PRIMARY KEY);
+                CREATE OR REPLACE FUNCTION scheduler_reserve_recurring_task() RETURNS trigger
+                LANGUAGE plpgsql AS $$
+                BEGIN
+                    INSERT INTO recurring_task_receipts(task_id) VALUES (NEW.id);
+                    RETURN NEW;
+                END;
+                $$;
+                DO $$ BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_trigger WHERE tgrelid = 'tasks'::regclass AND tgname = 'reserve_recurring_task'
+                    ) THEN
+                        CREATE TRIGGER reserve_recurring_task BEFORE INSERT ON tasks
+                        FOR EACH ROW WHEN (NEW.id = NEW.metadata ->> 'recurring_task_id')
+                        EXECUTE FUNCTION scheduler_reserve_recurring_task();
+                    END IF;
+                END $$;
+
                 -- Partial indexes for efficient queries
                 CREATE INDEX IF NOT EXISTS idx_tasks_dequeue
-                ON tasks (queue_name, priority DESC, created_at)
-                WHERE status = 'queued' AND (scheduled_at IS NULL OR scheduled_at <= NOW());
+                ON tasks (queue_name, priority ASC, created_at) WHERE status = 'queued';
 
                 CREATE INDEX IF NOT EXISTS idx_tasks_status
                 ON tasks (status) WHERE status IN ('queued', 'running');
@@ -214,11 +238,34 @@ class PostgreSQLBackend(QueueBackend):
                 END;
                 $$ LANGUAGE plpgsql;
 
+                DROP TRIGGER IF EXISTS update_tasks_updated_at ON tasks;
                 CREATE TRIGGER update_tasks_updated_at
                 BEFORE UPDATE ON tasks
                 FOR EACH ROW
                 EXECUTE FUNCTION update_updated_at();
             """)
+            installed = await conn.fetchval("""
+                INSERT INTO schema_version (version) VALUES (2)
+                ON CONFLICT DO NOTHING RETURNING version
+            """)
+            if installed:
+                await conn.execute("""
+                    ALTER TABLE tasks ALTER COLUMN status SET DEFAULT 'queued';
+                    UPDATE tasks SET status = 'queued'
+                    WHERE status = 'pending' AND started_at IS NULL AND completed_at IS NULL
+                      AND worker_id IS NULL AND lease_id IS NULL;
+                """)
+
+            installed = await conn.fetchval("""
+                INSERT INTO schema_version (version) VALUES (3)
+                ON CONFLICT DO NOTHING RETURNING version
+            """)
+            if installed:
+                await conn.execute("""
+                    CREATE UNIQUE INDEX IF NOT EXISTS idx_task_owner_key
+                    ON tasks (idempotency_key, (COALESCE(metadata->>'user_id', '')));
+                    ALTER TABLE tasks DROP CONSTRAINT IF EXISTS tasks_idempotency_key_key;
+                """)
 
     async def create_schema(self) -> None:
         """Create database schema (idempotent)."""
@@ -240,93 +287,80 @@ class PostgreSQLBackend(QueueBackend):
         """
         Add task to queue with idempotency support.
         """
-        async with self.pool.acquire() as conn:
-            try:
-                # Handle large payload
-                payload_ref = None
-                payload_data = task.payload
-
-                if payload_data and len(json.dumps(payload_data)) > self.config.payload_threshold_bytes:
-                    payload_ref = await self._store_external_payload(conn, task.id, payload_data)
-                    payload_data = None
-
-                # Insert with ON CONFLICT for idempotency and return canonical ID
-                row = await conn.fetchrow("""
-                    INSERT INTO tasks (
-                        id, handler, payload, payload_ref, status, priority,
-                        queue_name, scheduled_at, depends_on, idempotency_key,
-                        max_retries, retry_delay, timeout, metadata
-                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-                    ON CONFLICT (idempotency_key)
-                    DO UPDATE SET idempotency_key = EXCLUDED.idempotency_key
-                    RETURNING id
-                """,
-                    task.id, task.handler, json.dumps(payload_data) if payload_data else None,
-                    payload_ref, TaskStatus.QUEUED.value, task.priority,
-                    task.queue_name or self.config.default_queue_name,
-                    task.scheduled_at, task.depends_on, task.idempotency_key,
-                    task.max_retries, task.retry_delay, task.timeout,
-                    json.dumps(task.metadata) if task.metadata else None
-                )
-
-                # Notify listeners
-                await self._notify_queue(conn, task.queue_name or self.config.default_queue_name)
-
-                # Return canonical ID (existing or newly inserted)
-                return row['id'] if row and 'id' in row else task.id
-
-            except Exception as e:
-                logger.error(f"Failed to enqueue task: {e}")
-                raise BackendError(f"Enqueue failed: {e}") from e
+        try:
+            canonical_ids = await self.bulk_enqueue([task])
+            return canonical_ids[0]
+        except Exception as exc:
+            raise BackendError(f"Enqueue failed: {exc}") from exc
 
     async def bulk_enqueue(self, tasks: list[Task]) -> list[str]:
-        """
-        Efficiently enqueue multiple tasks in a single transaction.
-        """
+        """Reserve canonical task rows and attach their external payloads in one transaction."""
         if not tasks:
             return []
 
+        values: list[tuple[
+            str, str, str | None, str | None, str, int, str, datetime | None, list[str],
+            str | None, int, int, int, str | None,
+        ]] = []
+        external = {}
+        keyed = [task for task in tasks if task.idempotency_key is not None]
+        # Concurrent batches must acquire overlapping unique keys in the same order.
+        # Keep unkeyed rows in their original slots and preserve first-wins for equal keys.
+        admission_order = iter(sorted(keyed, key=lambda task: (task.idempotency_key, task.idempotency_owner)))
+        external_task_ids = []
+        for proposed in tasks:
+            task = next(admission_order) if proposed.idempotency_key is not None else proposed
+            data = json.dumps(task.payload)
+            ref = None
+            if len(data) > self.config.payload_threshold_bytes:
+                ref = str(uuid.uuid4())
+                external[ref] = data.encode("utf-8")
+                external_task_ids.append(task.id)
+                data = None
+            values.append((
+                task.id, task.handler, data, ref, TaskStatus.QUEUED.value, task.priority,
+                task.queue_name or self.config.default_queue_name, task.scheduled_at, task.depends_on,
+                task.idempotency_key, task.max_retries, task.retry_delay, task.timeout,
+                json.dumps(task.metadata) if task.metadata else None,
+            ))
+
+        canonical = {}
         async with self.pool.acquire() as conn, conn.transaction():
-            task_ids = []
-
-            # Prepare data for bulk insert
-            values = []
-            for task in tasks:
-                # Handle large payloads
-                payload_ref = None
-                payload_data = task.payload
-
-                if payload_data and len(json.dumps(payload_data)) > self.config.payload_threshold_bytes:
-                    payload_ref = await self._store_external_payload(conn, task.id, payload_data)
-                    payload_data = None
-
-                values.append((
-                    task.id, task.handler,
-                    json.dumps(payload_data) if payload_data else None,
-                    payload_ref, TaskStatus.QUEUED.value, task.priority,
-                    task.queue_name or self.config.default_queue_name,
-                    task.scheduled_at, task.depends_on, task.idempotency_key,
-                    task.max_retries, task.retry_delay, task.timeout,
-                    json.dumps(task.metadata) if task.metadata else None
-                ))
-                task_ids.append(task.id)
-
-            # Bulk insert with ON CONFLICT
-            await conn.executemany("""
-                    INSERT INTO tasks (
-                        id, handler, payload, payload_ref, status, priority,
-                        queue_name, scheduled_at, depends_on, idempotency_key,
-                        max_retries, retry_delay, timeout, metadata
-                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-                    ON CONFLICT (idempotency_key) DO NOTHING
-                """, values)
-
-            # Notify all affected queues
-            queues = {t.queue_name or self.config.default_queue_name for t in tasks}
-            for queue in queues:
+            insert = """
+                INSERT INTO tasks (
+                    id, handler, payload, payload_ref, status, priority, queue_name, scheduled_at,
+                    depends_on, idempotency_key, max_retries, retry_delay, timeout, metadata
+                ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+            """
+            if keyed:
+                insert += " ON CONFLICT (idempotency_key, (COALESCE(metadata->>'user_id', ''))) DO NOTHING"
+            await conn.executemany(insert, values)
+            if keyed or external:
+                rows = await conn.fetch("""
+                    SELECT id, idempotency_key, COALESCE(metadata->>'user_id', '') AS owner, payload_ref FROM tasks
+                    WHERE id = ANY($1::text[])
+                    UNION
+                    SELECT t.id, t.idempotency_key, requested.owner, t.payload_ref
+                    FROM unnest($2::text[], $3::text[]) AS requested(key, owner)
+                    JOIN tasks t ON t.idempotency_key = requested.key
+                                AND COALESCE(t.metadata->>'user_id', '') = requested.owner
+                """, external_task_ids, [t.idempotency_key for t in keyed], [t.idempotency_owner for t in keyed])
+                for row in rows:
+                    if row["idempotency_key"] is not None:
+                        canonical[row["idempotency_key"], row["owner"]] = row["id"]
+                    # Only a newly inserted owner has this submission's fresh reference.
+                    ref = row["payload_ref"]
+                    if ref in external:
+                        await self._store_external_payload(conn, row["id"], ref, external[ref])
+            for queue in {task.queue_name or self.config.default_queue_name for task in tasks}:
                 await self._notify_queue(conn, queue)
+            return [
+                canonical[task.idempotency_key, task.idempotency_owner] if task.idempotency_key is not None else task.id
+                for task in tasks
+            ]
 
-            return task_ids
+    async def _has_occurrence_receipt(self, task_id: str) -> bool:
+        return bool(await self.fetchval("SELECT 1 FROM recurring_task_receipts WHERE task_id = $1", task_id))
 
     async def dequeue_atomic(self, queue_name: str, worker_id: str) -> Optional[Task]:
         """
@@ -395,7 +429,7 @@ class PostgreSQLBackend(QueueBackend):
                     lease_id = NULL,
                     lease_expires_at = NULL
                 WHERE id = $2 AND status = 'running'
-                  AND ($3::text IS NULL OR lease_id = $3)
+                  AND lease_id = $3
                   AND ($4::text IS NULL OR worker_id = $4)
             """, json.dumps(result) if result is not None else None, task_id, lease_id, worker_id)
 
@@ -418,7 +452,8 @@ class PostgreSQLBackend(QueueBackend):
                 UPDATE tasks
                 SET status = CASE
                         WHEN $3 = FALSE THEN 'failed'
-                        WHEN retry_count >= max_retries THEN 'failed'
+                        -- retry_count counts claims, including the initial attempt.
+                        WHEN retry_count > max_retries THEN 'failed'
                         ELSE 'queued'
                     END,
                     error = $1,
@@ -426,12 +461,12 @@ class PostgreSQLBackend(QueueBackend):
                     lease_expires_at = NULL,
                     worker_id = NULL,
                     scheduled_at = CASE
-                        WHEN $3 = TRUE AND retry_count < max_retries
+                        WHEN $3 = TRUE AND retry_count <= max_retries
                         THEN NOW() + INTERVAL '1 second' * retry_delay
                         ELSE NULL
                     END
                 WHERE id = $2 AND status = 'running'
-                  AND ($4::text IS NULL OR lease_id = $4)
+                  AND lease_id = $4
                   AND ($5::text IS NULL OR worker_id = $5)
                 RETURNING status, queue_name
             """, error, task_id, retry, lease_id, worker_id)
@@ -516,6 +551,12 @@ class PostgreSQLBackend(QueueBackend):
 
             return len(rows)
 
+    async def existing_task_ids(self, task_ids: list[str]) -> set[str]:
+        """Fetch only task IDs on ambiguous-commit and backup replay."""
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch("SELECT id FROM tasks WHERE id = ANY($1::text[])", task_ids)
+        return {row["id"] for row in rows}
+
     async def get_task(self, task_id: str) -> Optional[Task]:
         """
         Get task by ID.
@@ -526,13 +567,15 @@ class PostgreSQLBackend(QueueBackend):
                 return None
             return await self._row_to_task(conn, row)
 
-    async def get_task_by_idempotency_key(self, idempotency_key: str) -> Optional[str]:
-        """Get task ID by idempotency key."""
+    async def get_task_by_idempotency_key(self, idempotency_key: str, owner_id: Optional[str] = None) -> Optional[str]:
+        """Get the scoped task, or an unambiguous legacy lookup when the owner is omitted."""
         async with self.pool.acquire() as conn:
-            return await conn.fetchval(
-                "SELECT id FROM tasks WHERE idempotency_key = $1",
-                idempotency_key
-            )
+            if owner_id is not None:
+                return await conn.fetchval("""
+                    SELECT id FROM tasks WHERE idempotency_key = $1 AND COALESCE(metadata->>'user_id', '') = $2
+                """, idempotency_key, owner_id)
+            rows = await conn.fetch("SELECT id FROM tasks WHERE idempotency_key = $1 LIMIT 2", idempotency_key)
+            return rows[0]["id"] if len(rows) == 1 else None
 
     async def update_task(self, task: Task) -> bool:
         """Update task state."""
@@ -775,13 +818,8 @@ class PostgreSQLBackend(QueueBackend):
         async with self.pool.acquire() as conn, conn.transaction():
             yield conn
 
-    async def _store_external_payload(self, conn: Connection, task_id: str, payload: dict) -> str:
-        """
-        Store large payload externally.
-        """
-        payload_id = str(uuid.uuid4())
-        data = json.dumps(payload).encode('utf-8')
-
+    async def _store_external_payload(self, conn: Connection, task_id: str, payload_id: str, data: bytes) -> None:
+        """Attach serialized payload bytes to an admitted task."""
         # Optionally compress
         compressed = False
         if self.config.payload_compression and len(data) > 1024:
@@ -793,8 +831,6 @@ class PostgreSQLBackend(QueueBackend):
             INSERT INTO payloads (id, task_id, data, compressed)
             VALUES ($1, $2, $3, $4)
         """, payload_id, task_id, data, compressed)
-
-        return payload_id
 
     async def _load_external_payload(self, conn: Connection, payload_ref: str) -> Optional[dict]:
         """
@@ -880,26 +916,14 @@ class PostgreSQLBackend(QueueBackend):
         """
         await conn.execute("SELECT pg_notify('queue_update', $1)", queue_name)
 
-    async def _listen_for_notifications(self) -> None:
-        """
-        Background task to listen for NOTIFY events.
-        """
+    async def _listen_for_notifications(self, conn: Connection) -> None:
+        """Keep the dedicated LISTEN connection alive until disconnect."""
         try:
-            conn = await asyncpg.connect(self.dsn)
-            await conn.add_listener('queue_update', self._handle_notification)
-
-            # Keep connection alive
             while True:
                 await asyncio.sleep(30)
-                await conn.fetchval("SELECT 1")  # Heartbeat
-
-        except asyncio.CancelledError:
-            if conn:
-                await conn.remove_listener('queue_update', self._handle_notification)
-                await conn.close()
-            raise
-        except Exception as e:
-            logger.error(f"Notification listener error: {e}")
+                await conn.fetchval("SELECT 1")
+        except Exception as exc:
+            logger.error("Notification listener error: {}", exc)
 
     def _handle_notification(self, connection, pid, channel, payload):
         """

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from typing import Any, Protocol
 
+from tldw_Server_API.app.core.DB_Management.ingestion_sink_receipts import SINK_RECEIPT_DDL
 from tldw_Server_API.app.core.DB_Management.media_db.errors import SchemaError
+from tldw_Server_API.app.core.DB_Management.media_db.schema.claim_vector_work import CLAIM_VECTOR_WORK_DDL
 from tldw_Server_API.app.core.DB_Management.media_db.schema.document_workspace_schema import (
     ensure_postgres_document_workspace_schema,
 )
@@ -90,6 +92,33 @@ $function$;
 """
 
 
+_SAFE_METADATA_FIELD_SQL = """
+CREATE OR REPLACE FUNCTION public.tldw_safe_metadata_field(document TEXT, field TEXT)
+RETURNS TEXT
+LANGUAGE plpgsql
+IMMUTABLE STRICT
+SET search_path = pg_catalog
+AS $function$
+DECLARE
+    parsed JSON;
+    selected JSON;
+BEGIN
+    parsed := document::JSON;
+    IF json_typeof(parsed) <> 'object' THEN
+        RETURN NULL;
+    END IF;
+    selected := COALESCE(parsed -> field, parsed -> 'provider_ids' -> field);
+    IF json_typeof(selected) IN ('string', 'number', 'boolean') THEN
+        RETURN selected #>> '{}';
+    END IF;
+    RETURN NULL;
+EXCEPTION WHEN data_exception THEN
+    RETURN NULL;
+END;
+$function$;
+"""
+
+
 def _ensure_postgres_safe_transcript_extractor(
     db: SupportsPostgresPostCoreStructures,
     conn: Any,
@@ -115,6 +144,7 @@ def ensure_postgres_post_core_structures(
     db._ensure_postgres_audio_presets(conn)
     db._ensure_postgres_data_tables(conn)
     _ensure_postgres_safe_transcript_extractor(db, conn)
+    db.backend.execute(_SAFE_METADATA_FIELD_SQL, connection=conn)
     ensure_postgres_document_workspace_schema(conn)
     from tldw_Server_API.app.core.DB_Management.media_db.schema.postgres_runtime_validation import (
         validate_postgres_annotation_replay_index,
@@ -124,10 +154,16 @@ def ensure_postgres_post_core_structures(
     db._ensure_postgres_source_hash_column(conn)
     db._ensure_postgres_claims_extensions(conn)
     run_postgres_migrate_to_v27(db, conn)
+    db.backend.execute(SINK_RECEIPT_DDL, connection=conn)
+    for statement in CLAIM_VECTOR_WORK_DDL:
+        db.backend.execute(statement, connection=conn)
     db._ensure_postgres_email_schema(conn)
     # Sequence repair belongs to explicit migrations. A routine unscoped
     # handle may see no rows under forced RLS and must not rewind global IDs.
     ensure_postgres_policies(db, conn)
+    from ..postgres_managed_originals import install as install_managed_originals
+
+    install_managed_originals(db, conn)
     # Last: it locks keywords, and requests lock media (RLS) before keywords.
     ensure_postgres_keyword_identity(db, conn)
 
@@ -205,6 +241,9 @@ def bootstrap_postgres_schema(db: SupportsPostgresPostCoreStructures) -> None:
             except SchemaError:
                 logger.debug("PostgreSQL catalog validation requires schema-owner repair")
             else:
+                from ..postgres_managed_originals import install as install_managed_originals
+
+                install_managed_originals(db, conn)
                 ensure_postgres_email_acceleration_if_missing(db, conn)
                 return
 

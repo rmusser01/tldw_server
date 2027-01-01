@@ -177,7 +177,61 @@ export type ACPSessionState =
   | "connected"
   | "running"
   | "waiting_permission"
+  | "waiting_ask_user"
+  | "reconciling"
+  | "held"
   | "error"
+
+// -----------------------------------------------------------------------------
+// Horizon 3 Interactive Agent Control Types (A05-A16)
+// -----------------------------------------------------------------------------
+
+export type ACPPlanTaskStatus = "pending" | "in_progress" | "completed" | "blocked"
+
+export interface ACPPlanTaskItem {
+  id: string
+  title: string
+  status: ACPPlanTaskStatus
+  detail?: string | null
+}
+
+export interface ACPAskUserOption {
+  id: string
+  label: string
+  description?: string | null
+}
+
+export interface ACPPendingAskUser {
+  request_id: string
+  session_id: string
+  attempt_id?: string | null
+  generation?: number
+  question: string
+  options: ACPAskUserOption[]
+  allow_free_text: boolean
+  multi_select: boolean
+  timeout_seconds: number
+  expires_at?: string | null
+  requestedAt: Date
+}
+
+export interface ACPExtendedUsage {
+  input_tokens: number
+  output_tokens: number
+  cache_read_tokens: number
+  cache_write_tokens: number
+  child_tokens: number
+  total_tokens: number
+  estimated_cost_usd: number | null
+}
+
+export interface ACPActiveAttemptSnapshot {
+  attempt_id: string
+  generation: number
+  state: string
+  command_id?: string | null
+  started_at?: string | null
+}
 
 // -----------------------------------------------------------------------------
 // WebSocket Message Types (Server → Client)
@@ -187,6 +241,12 @@ export interface ACPWSConnectedMessage {
   type: "connected"
   session_id: string
   agent_capabilities?: Record<string, unknown>
+  active_attempt?: ACPActiveAttemptSnapshot | null
+  pending_permissions?: ACPWSPermissionRequestMessage[]
+  pending_ask_user?: ACPWSAskUserRequestMessage[]
+  plan?: { attempt_id?: string | null; generation?: number; tasks: ACPPlanTaskItem[] } | null
+  dispatch_hold?: { held: boolean; reason?: string | null } | null
+  last_sequence?: number
 }
 
 export interface ACPWSUpdateMessage {
@@ -195,6 +255,9 @@ export interface ACPWSUpdateMessage {
   update_type: string
   /** Server-computed RPC activity; absent on older servers. */
   prompt_active?: boolean
+  attempt_id?: string | null
+  generation?: number
+  sequence?: number
   data: Record<string, unknown>
 }
 
@@ -202,8 +265,11 @@ export interface ACPWSPermissionRequestMessage {
   type: "permission_request"
   request_id: string
   session_id: string
+  attempt_id?: string | null
+  generation?: number
   tool_name: string
   tool_arguments: Record<string, unknown>
+  tool_input_hash?: string | null
   tier: ACPPermissionTier
   approval_requirement?: string | null
   governance_reason?: string | null
@@ -212,6 +278,52 @@ export interface ACPWSPermissionRequestMessage {
   runtime_narrowing_reason?: string | null
   policy_snapshot_fingerprint?: string | null
   timeout_seconds: number
+  expires_at?: string | null
+}
+
+export interface ACPWSPlanUpdateMessage {
+  type: "plan_update"
+  session_id: string
+  attempt_id?: string | null
+  generation?: number
+  sequence?: number
+  tasks: ACPPlanTaskItem[]
+}
+
+export interface ACPWSAskUserRequestMessage {
+  type: "ask_user_request"
+  request_id: string
+  session_id: string
+  attempt_id?: string | null
+  generation?: number
+  question: string
+  options: ACPAskUserOption[]
+  allow_free_text: boolean
+  multi_select: boolean
+  timeout_seconds: number
+  expires_at?: string | null
+}
+
+export interface ACPWSDispatchHoldChangedMessage {
+  type: "dispatch_hold_changed"
+  session_id: string
+  held: boolean
+  reason?: string | null
+}
+
+export interface ACPWSUsageUpdateMessage {
+  type: "usage_update"
+  session_id: string
+  usage: ACPExtendedUsage
+}
+
+export interface ACPWSSupervisorWakeMessage {
+  type: "supervisor_wake"
+  session_id?: string
+  mailbox_id: string
+  child_id: string
+  event_type: string
+  payload: Record<string, unknown>
 }
 
 export interface ACPWSErrorMessage {
@@ -225,6 +337,8 @@ export interface ACPWSErrorMessage {
 export interface ACPWSPromptCompleteMessage {
   type: "prompt_complete"
   session_id: string
+  attempt_id?: string | null
+  generation?: number
   stop_reason?: string
   raw_result: Record<string, unknown>
   usage?: ACPTokenUsage | null
@@ -233,6 +347,8 @@ export interface ACPWSPromptCompleteMessage {
 export interface ACPWSPromptSettledMessage {
   type: "prompt_settled"
   session_id: string
+  attempt_id?: string | null
+  generation?: number
 }
 
 export interface ACPWSDoneMessage {
@@ -243,6 +359,11 @@ export type ACPWSServerMessage =
   | ACPWSConnectedMessage
   | ACPWSUpdateMessage
   | ACPWSPermissionRequestMessage
+  | ACPWSPlanUpdateMessage
+  | ACPWSAskUserRequestMessage
+  | ACPWSDispatchHoldChangedMessage
+  | ACPWSUsageUpdateMessage
+  | ACPWSSupervisorWakeMessage
   | ACPWSErrorMessage
   | ACPWSPromptCompleteMessage
   | ACPWSPromptSettledMessage
@@ -252,21 +373,63 @@ export type ACPWSServerMessage =
 // WebSocket Message Types (Client → Server)
 // -----------------------------------------------------------------------------
 
+export type ACPApprovalScope = "once" | "session_exact" | "tier"
+
 export interface ACPWSPermissionResponseMessage {
   type: "permission_response"
   request_id: string
   approved: boolean
+  scope?: ACPApprovalScope
   batch_approve_tier?: ACPPermissionTier
+  attempt_id?: string | null
+  generation?: number
+}
+
+export interface ACPWSAskUserResponseMessage {
+  type: "ask_user_response"
+  request_id: string
+  selected_option_ids?: string[]
+  free_text?: string | null
+  attempt_id?: string | null
+  generation?: number
+}
+
+export interface ACPWSSteerMessage {
+  type: "steer"
+  session_id: string
+  content: string
+  attempt_id?: string | null
+  generation?: number
+  command_id?: string
+}
+
+export interface ACPWSRedirectMessage {
+  type: "redirect"
+  session_id: string
+  content: string
+  attempt_id?: string | null
+  generation?: number
+  command_id?: string
+}
+
+export interface ACPWSDispatchHoldMessage {
+  type: "dispatch_hold"
+  session_id: string
+  held: boolean
+  reason?: string | null
 }
 
 export interface ACPWSCancelMessage {
   type: "cancel"
   session_id: string
+  attempt_id?: string | null
+  generation?: number
 }
 
 export interface ACPWSPromptMessage {
   type: "prompt"
   session_id: string
+  command_id?: string
   prompt: Array<{
     role: "system" | "user" | "assistant"
     content: string
@@ -275,6 +438,10 @@ export interface ACPWSPromptMessage {
 
 export type ACPWSClientMessage =
   | ACPWSPermissionResponseMessage
+  | ACPWSAskUserResponseMessage
+  | ACPWSSteerMessage
+  | ACPWSRedirectMessage
+  | ACPWSDispatchHoldMessage
   | ACPWSCancelMessage
   | ACPWSPromptMessage
 
@@ -491,8 +658,11 @@ export type ParsedUpdateMessage =
 
 export interface ACPPendingPermission {
   request_id: string
+  attempt_id?: string | null
+  generation?: number
   tool_name: string
   tool_arguments: Record<string, unknown>
+  tool_input_hash?: string | null
   tier: ACPPermissionTier
   approval_requirement?: string | null
   governance_reason?: string | null
@@ -501,6 +671,7 @@ export interface ACPPendingPermission {
   runtime_narrowing_reason?: string | null
   policy_snapshot_fingerprint?: string | null
   timeout_seconds: number
+  expires_at?: string | null
   requestedAt: Date
 }
 

@@ -6,6 +6,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.backends.query_utils import prepare_backend_statement
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 
 
@@ -90,7 +92,14 @@ def test_insert_visual_document_helper_path():
 
     assert isinstance(result, str)
     db._execute_with_connection.assert_called_once()
+    _conn, sql, params = db._execute_with_connection.call_args.args
+    assert _conn is conn
+    assert isinstance(params, tuple)
+    pg_sql, pg_params = prepare_backend_statement(BackendType.POSTGRESQL, sql, params)
+    assert pg_sql.count("%s") == len(pg_params) == len(params)
+    assert ":" not in pg_sql
     db._log_sync_event.assert_called_once()
+    assert isinstance(db._log_sync_event.call_args.args[5], dict)
 
 
 @pytest.mark.unit
@@ -154,7 +163,11 @@ def test_list_visual_documents_helper_path():
     _conn, sql, params = db._fetchall_with_connection.call_args.args
     assert _conn is conn
     assert "SELECT * FROM VisualDocuments" in sql
-    assert params == {"media_id": 11}
+    assert "media_id = ?" in sql
+    assert params == (11,)
+    pg_sql, pg_params = prepare_backend_statement(BackendType.POSTGRESQL, sql, params)
+    assert "media_id = %s" in pg_sql
+    assert pg_params == (11,)
 
 
 @pytest.mark.parametrize("hard_delete", [False, True])

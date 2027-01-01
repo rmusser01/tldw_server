@@ -259,7 +259,7 @@ def test_indexer_passes_foreground_bounds_to_resolver(
     )
 
     assert result.status == "complete"
-    assert captured["source_file_paths"] == {"app.py"}
+    assert captured["source_file_paths"] is None  # Full persisted workspace, including concurrent publications.
     assert captured["max_import_nodes"] > 0
     assert captured["max_refs"] > 0
     assert captured["deadline_monotonic"] == 25.0
@@ -490,7 +490,7 @@ def test_indexer_does_not_count_non_extractable_jvm_files_against_foreground_lim
         max_files=1,
     )
 
-    assert result.status == "complete"
+    assert result.status == "partial"
     assert result.counters["dependency_missing_language_skipped"] == 2
     assert [item.path for item in repo.list_files(limit=10)] == ["app.py"]
 
@@ -533,7 +533,7 @@ def test_indexer_does_not_count_non_extractable_csharp_files_against_foreground_
         max_files=1,
     )
 
-    assert result.status == "complete"
+    assert result.status == "partial"
     assert result.counters["dependency_missing_language_skipped"] == 2
     assert [item.path for item in repo.list_files(limit=10)] == ["app.py"]
 
@@ -577,7 +577,7 @@ def test_indexer_does_not_count_non_extractable_c_cpp_files_against_foreground_l
         max_files=1,
     )
 
-    assert result.status == "complete"
+    assert result.status == "partial"
     assert result.counters["dependency_missing_language_skipped"] == 2
     assert [item.path for item in repo.list_files(limit=10)] == ["app.py"]
 
@@ -799,7 +799,7 @@ def test_indexer_records_unreadable_files_without_aborting_run(tmp_path: Path) -
     )
     files = {item.path: item for item in repo.list_files(limit=10)}
 
-    assert result.status == "complete"
+    assert result.status == "partial"
     assert result.counters["errors"] == 1
     assert result.counters["files_skipped"] == 1
     assert result.counters["files_indexed"] == 1

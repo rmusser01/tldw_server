@@ -105,6 +105,21 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [toc, setToc] = useState<NavItem[]>([])
+  const [renditionGeneration, setRenditionGeneration] = useState(0)
+  const tocRef = useRef<NavItem[]>([])
+  const relocatedPageRef = useRef<number | null>(null)
+  const locationsReadyRef = useRef(false)
+  const mountedRef = useRef(true)
+  const onLocationChangeRef = useRef(onLocationChange)
+  onLocationChangeRef.current = onLocationChange
+  const renditionCleanupRef = useRef<(() => void) | null>(null)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   // Text selection state for popover
   const [selection, setSelection] = useState<{
@@ -112,6 +127,34 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
     cfi: string
     rect: DOMRect
   } | null>(null)
+  const clearSelection = useCallback(() => {
+    setSelection(null)
+    for (const frame of containerRef.current?.querySelectorAll("iframe") ?? []) {
+      frame.contentDocument?.getSelection()?.removeAllRanges()
+    }
+  }, [])
+  const dismissSelectionOnEscape = useCallback((event: KeyboardEvent) => {
+    if (event.key === "Escape") clearSelection()
+  }, [clearSelection])
+  const captureSelection = useCallback((rendition: Rendition, cfi: string) => {
+    if (renditionRef.current !== rendition) return
+    const range = rendition.getRange(cfi)
+    const text = range?.toString().trim()
+    if (!range || !text) return
+    const rect = range.getBoundingClientRect()
+    const frame = range.startContainer.ownerDocument?.defaultView?.frameElement
+    const frameRect = frame?.getBoundingClientRect()
+    setSelection({
+      text,
+      cfi,
+      rect: new DOMRect(
+        rect.left + (frameRect?.left ?? 0),
+        rect.top + (frameRect?.top ?? 0),
+        rect.width,
+        rect.height
+      )
+    })
+  }, [])
 
   // Store access
   const currentPage = useDocumentWorkspaceStore((s) => s.currentPage)
@@ -121,6 +164,8 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
   const setCurrentCfi = useDocumentWorkspaceStore((s) => s.setCurrentCfi)
   const setCurrentPercentage = useDocumentWorkspaceStore((s) => s.setCurrentPercentage)
   const setCurrentChapterTitle = useDocumentWorkspaceStore((s) => s.setCurrentChapterTitle)
+  const setCurrentChapterHref = useDocumentWorkspaceStore((s) => s.setCurrentChapterHref)
+  const setEpubTocForDocument = useDocumentWorkspaceStore((s) => s.setEpubTocForDocument)
   const annotations = useDocumentWorkspaceStore((s) => s.annotations)
   const epubTheme = useDocumentWorkspaceStore((s) => s.epubTheme)
   const epubScrollMode = useDocumentWorkspaceStore((s) => s.epubScrollMode)
@@ -128,6 +173,121 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
   const epubFontSize = useDocumentWorkspaceStore((s) => s.epubFontSize)
   const epubFontFamily = useDocumentWorkspaceStore((s) => s.epubFontFamily)
   const epubLineHeight = useDocumentWorkspaceStore((s) => s.epubLineHeight)
+
+  // Shared listener attachment used by both initial rendition creation and layout recreation
+  const attachRenditionListeners = useCallback(
+    (
+      rendition: Rendition,
+      book: Book,
+      tocItems: NavItem[]
+    ): (() => void) => {
+      const isCurrent = () => mountedRef.current && renditionRef.current === rendition
+
+      const findTocItem = (items: NavItem[], href?: string): NavItem | undefined => {
+        if (!href) return undefined
+        const normalizedHref = href.split("#")[0]
+        for (const item of items) {
+          if (item.href && normalizedHref.includes(item.href.split("#")[0])) {
+            return item
+          }
+          if (item.subitems) {
+            const found = findTocItem(item.subitems, href)
+            if (found) return found
+          }
+        }
+        return undefined
+      }
+
+      const handleRelocated = (location: any) => {
+        if (!isCurrent()) return
+
+        const store = useDocumentWorkspaceStore.getState()
+        const relocated = applyRelocatedLocation(book, location, {
+          setCurrentCfi: store.setCurrentCfi,
+          setCurrentPercentage: store.setCurrentPercentage,
+          setCurrentPage: (page) => {
+            relocatedPageRef.current = page
+            store.setCurrentPage(page)
+          }
+        })
+        if (!relocated) return
+        const { cfi, percentage } = relocated
+
+        let chapterTitle: string | undefined
+        let chapterIndex: number | undefined
+
+        const spine = book.spine as any
+        const href: string | undefined = location?.start?.href
+        const chapter = href ? spine?.get?.(href) : null
+        if (chapter) {
+          chapterIndex = chapter.index
+        }
+
+        const tocItem = findTocItem(tocItems, href)
+        if (tocItem) {
+          chapterTitle = tocItem.label.trim()
+        }
+
+        store.setCurrentChapterTitle(chapterTitle ?? null)
+        store.setCurrentChapterHref(href ?? null)
+
+        onLocationChangeRef.current?.({
+          cfi,
+          percentage: percentage * 100,
+          chapterIndex,
+          chapterTitle
+        })
+      }
+
+      const handleSelected = (cfiRange: string) => {
+        if (!isCurrent()) return
+        try {
+          captureSelection(rendition, cfiRange)
+        } catch (e) {
+          console.error("Selection error:", e)
+        }
+      }
+
+      const handleClick = () => {
+        if (!isCurrent()) return
+        setSelection(null)
+      }
+
+      const handleKeyDown = (event: KeyboardEvent) => {
+        if (!isCurrent()) return
+        dismissSelectionOnEscape(event)
+        if (isEditableTarget(document.activeElement)) return
+        switch (event.key) {
+          case "ArrowRight":
+          case "PageDown":
+            event.preventDefault()
+            rendition.next()
+            break
+          case "ArrowLeft":
+          case "PageUp":
+            event.preventDefault()
+            rendition.prev()
+            break
+        }
+      }
+
+      rendition.on("relocated", handleRelocated)
+      rendition.on("selected", handleSelected)
+      rendition.on("click", handleClick)
+      rendition.on("keydown", handleKeyDown)
+
+      return () => {
+        const off = (rendition as unknown as { off?: (event: string, listener: (...args: any[]) => void) => void }).off
+        if (typeof off === "function") {
+          off.call(rendition, "relocated", handleRelocated)
+          off.call(rendition, "selected", handleSelected)
+          off.call(rendition, "click", handleClick)
+          off.call(rendition, "keydown", handleKeyDown)
+        }
+      }
+    },
+    [captureSelection, dismissSelectionOnEscape]
+  )
 
   // Dispatch loading event when starting
   useEffect(() => {
@@ -154,21 +314,29 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
         // Dynamically import epub.js for SSR compatibility
         const ePubModule = await import("epubjs")
         const ePub = ePubModule.default
+        if (!mounted) return
 
         // Clean up previous book
         if (bookRef.current) {
           bookRef.current.destroy()
         }
 
-        const book = ePub(url)
-        bookRef.current = book
-
-        await book.ready
+        // EPUBs arrive as extensionless blob URLs. Keep the parser local until open settles.
+        const book = ePub()
+        try {
+          await book.open(url, "epub")
+          await book.ready
+        } catch (error) {
+          book.destroy()
+          throw error
+        }
 
         if (!mounted || !containerRef.current) {
           book.destroy()
           return
         }
+
+        bookRef.current = book
 
         // Get initial settings from store
         const initialState = useDocumentWorkspaceStore.getState()
@@ -178,6 +346,13 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
         const initialFontSize = initialState.epubFontSize
         const initialFontFamily = initialState.epubFontFamily
         const initialLineHeight = initialState.epubLineHeight
+        prevLayoutRef.current = {
+          epubScrollMode: initialScrollMode,
+          epubSpreadMode: initialSpreadMode,
+          epubFontSize: initialFontSize,
+          epubFontFamily: initialFontFamily,
+          epubLineHeight: initialLineHeight
+        }
 
         // Create rendition with current scroll mode and spread
         const rendition = book.renderTo(containerRef.current, {
@@ -187,125 +362,29 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
           flow: initialScrollMode === "continuous" ? "scrolled" : "paginated"
         })
 
+        renditionCleanupRef.current?.()
+        renditionCleanupRef.current = null
         renditionRef.current = rendition
 
         // Load navigation
         await book.loaded.navigation
+        if (!mounted) return
 
-        // Generate locations for percentage tracking (150 chars per location)
-        await book.locations.generate(150)
-
-        // Set total "pages" (actually locations for EPUB)
-        const totalLocations = book.locations.length()
-        setTotalPages(totalLocations)
-
-        // Extract TOC
+        // Extract TOC and store directly in Zustand + emit legacy event
         const navigation = book.navigation
-        setToc(navigation.toc)
+        const navToc = navigation?.toc ?? []
+        tocRef.current = navToc
+        setToc(navToc)
 
-        // Dispatch TOC ready event for TableOfContentsTab
-        const tocItems = convertNavToTocItems(navigation.toc)
+        const tocItems = convertNavToTocItems(navToc)
+        setEpubTocForDocument(documentId, tocItems)
         window.dispatchEvent(
           new CustomEvent("epub-outline-ready", {
             detail: { documentId, items: tocItems }
           })
         )
 
-        // Display the book - start from saved position if available
-        if (currentCfi) {
-          await rendition.display(currentCfi)
-        } else {
-          await rendition.display()
-        }
-
-        if (!mounted) {
-          rendition.destroy()
-          book.destroy()
-          return
-        }
-
-        // Set up location change handler
-        rendition.on("relocated", (location: any) => {
-          if (!mounted) return
-
-          const relocated = applyRelocatedLocation(book, location, {
-            setCurrentCfi,
-            setCurrentPercentage,
-            setCurrentPage
-          })
-          if (!relocated) return
-          const { cfi, percentage } = relocated
-
-          // Find chapter info
-          let chapterTitle: string | undefined
-          let chapterIndex: number | undefined
-
-          const spine = book.spine as any
-          const href = location?.start?.href
-          const chapter = href ? spine?.get?.(href) : null
-          if (chapter) {
-            chapterIndex = chapter.index
-          }
-
-          // Find chapter title from TOC
-          const findTocItem = (items: NavItem[]): NavItem | undefined => {
-            for (const item of items) {
-              if (item.href && location?.start?.href?.includes(item.href.split("#")[0])) {
-                return item
-              }
-              if (item.subitems) {
-                const found = findTocItem(item.subitems)
-                if (found) return found
-              }
-            }
-            return undefined
-          }
-          const tocItem = findTocItem(navigation.toc)
-          if (tocItem) {
-            chapterTitle = tocItem.label.trim()
-          }
-
-          // Update chapter title in store for annotation creation
-          setCurrentChapterTitle(chapterTitle ?? null)
-
-          onLocationChange?.({
-            cfi,
-            percentage: percentage * 100,
-            chapterIndex,
-            chapterTitle
-          })
-        })
-
-        // Set up text selection handler
-        rendition.on("selected", (cfiRange: string, contents: any) => {
-          if (!mounted) return
-
-          try {
-            const range = rendition.getRange(cfiRange)
-            if (!range) return
-
-            const text = range.toString().trim()
-            if (text.length === 0) return
-
-            // Get the bounding rect relative to viewport
-            const rect = range.getBoundingClientRect()
-
-            setSelection({
-              text,
-              cfi: cfiRange,
-              rect
-            })
-          } catch (e) {
-            console.error("Selection error:", e)
-          }
-        })
-
-        // Clear selection when clicking elsewhere
-        rendition.on("click", () => {
-          setSelection(null)
-        })
-
-        // Register all themes with typography overrides
+        // Register all themes with typography overrides before first paint
         const typographyOverrides = buildTypographyOverrides(initialFontFamily, initialFontSize, initialLineHeight)
         Object.entries(EPUB_THEMES).forEach(([name, styles]) => {
           rendition.themes.register(name, {
@@ -316,16 +395,63 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
             }
           })
         })
-
-        // Apply current theme
         rendition.themes.select(initialTheme)
 
+        // Attach event handlers before displaying
+        renditionCleanupRef.current = attachRenditionListeners(rendition, book, navToc)
+
+        // Display the book immediately without waiting for full-book locations indexing
+        const savedCfi = initialState.currentCfi
+        if (savedCfi) {
+          await rendition.display(savedCfi)
+        } else {
+          await rendition.display()
+        }
+
+        if (!mounted) {
+          renditionCleanupRef.current?.()
+          renditionCleanupRef.current = null
+          rendition.destroy()
+          book.destroy()
+          return
+        }
+
+        setRenditionGeneration((gen) => gen + 1)
         setIsLoading(false)
         const spineCount = (book.spine as any)?.length ?? 0
         onLoadSuccess?.({
           chapterCount: spineCount,
-          toc: navigation.toc
+          toc: navToc
         })
+
+        // Generate locations asynchronously after initial paint (1024 chars per location is ~6x faster than 150)
+        locationsReadyRef.current = false
+        if (typeof book.locations?.generate === "function") {
+          void Promise.resolve(book.locations.generate(1024))
+            .then(() => {
+              if (!mounted || bookRef.current !== book) return
+              locationsReadyRef.current = true
+              const totalLocations = book.locations.length()
+              if (totalLocations > 0) {
+                setTotalPages(totalLocations)
+              }
+              const loc = renditionRef.current?.currentLocation() as RelocatedLocation | undefined
+              if (loc?.start?.cfi) {
+                const store = useDocumentWorkspaceStore.getState()
+                applyRelocatedLocation(book, loc, {
+                  setCurrentCfi: store.setCurrentCfi,
+                  setCurrentPercentage: store.setCurrentPercentage,
+                  setCurrentPage: (page) => {
+                    relocatedPageRef.current = page
+                    store.setCurrentPage(page)
+                  }
+                })
+              }
+            })
+            .catch(() => {
+              // Locations indexing is optional; chapter navigation still works
+            })
+        }
       } catch (err) {
         if (mounted) {
           const error = err instanceof Error ? err : new Error("Failed to load EPUB")
@@ -340,6 +466,9 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
 
     return () => {
       mounted = false
+      locationsReadyRef.current = false
+      renditionCleanupRef.current?.()
+      renditionCleanupRef.current = null
       if (renditionRef.current) {
         renditionRef.current.destroy()
         renditionRef.current = null
@@ -349,7 +478,7 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
         bookRef.current = null
       }
     }
-  }, [url]) // Only re-init on URL change
+  }, [attachRenditionListeners, documentId, setEpubTocForDocument, setTotalPages, url])
 
   // Listen for navigation events from TOC (href-based)
   useEffect(() => {
@@ -387,18 +516,27 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
     }
   }, [documentId])
 
+  // Listen for step-page events from outer DocumentViewer keyboard & toolbar buttons
+  useEffect(() => {
+    const handleStepPage = (e: Event) => {
+      const direction = (e as CustomEvent<{ direction?: "next" | "prev" }>).detail?.direction
+      const rendition = renditionRef.current
+      if (!rendition || !direction) return
+      if (direction === "next") rendition.next()
+      else rendition.prev()
+    }
+    window.addEventListener("epub-step-page", handleStepPage)
+    return () => window.removeEventListener("epub-step-page", handleStepPage)
+  }, [])
+
   // Render highlights from annotations
-  // NOTE: epubScrollMode is included as a dependency because switching scroll modes
-  // destroys and recreates the rendition, so highlights need to be re-applied
+  // renditionGeneration increments on every rendition recreation (scroll, spread, font, line-height)
   useEffect(() => {
     const rendition = renditionRef.current
     if (!rendition || isLoading) return
 
-    // Clear existing highlights
-    // Note: epub.js doesn't have a clear all method, so we track added highlights
-    const highlightIds: string[] = []
+    const addedCfis: string[] = []
 
-    // Add highlights for EPUB annotations (those with CFI locations)
     annotations
       .filter((ann): ann is Annotation & { location: string } =>
         typeof ann.location === "string" &&
@@ -410,99 +548,97 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
           rendition.annotations.highlight(
             ann.location,
             { id: ann.id },
-            undefined, // onClick callback - optional
+            () => {
+              const store = useDocumentWorkspaceStore.getState()
+              store.setFocusedAnnotationId(ann.id)
+              store.setActiveRightTab("annotations")
+            },
             `highlight-${ann.color}`,
             { fill: HIGHLIGHT_COLORS[ann.color], "fill-opacity": "1" }
           )
-          highlightIds.push(ann.id)
+          addedCfis.push(ann.location)
         } catch (e) {
-          // Highlight CFI may not be valid for current view
           console.debug("Could not render highlight:", ann.id, e)
         }
       })
 
-    // Cleanup function to remove highlights
     return () => {
-      highlightIds.forEach((id) => {
+      addedCfis.forEach((cfi) => {
         try {
-          rendition.annotations.remove(annotations.find(a => a.id === id)?.location as string, "highlight")
-        } catch (e) {
+          rendition.annotations.remove(cfi, "highlight")
+        } catch {
           // Ignore cleanup errors
         }
       })
     }
-  }, [annotations, documentId, isLoading, epubScrollMode])
+  }, [annotations, documentId, isLoading, renditionGeneration])
 
-  // Handle navigation via store's currentPage (which maps to location index)
+  // Handle EXPLICIT navigation via store's currentPage (guarding against relocated feedback snap-back!)
   useEffect(() => {
+    if (relocatedPageRef.current === currentPage) {
+      relocatedPageRef.current = null
+      return
+    }
     const book = bookRef.current
     const rendition = renditionRef.current
+    if (!book || !rendition || isLoading || !locationsReadyRef.current) return
 
-    if (!book || !rendition || isLoading) return
-
-    // Convert page number to CFI and navigate
     const cfi = book.locations.cfiFromLocation(currentPage - 1)
     if (cfi) {
       rendition.display(cfi)
     }
   }, [currentPage, isLoading])
 
-  // Keyboard navigation
-  useEffect(() => {
-    const rendition = renditionRef.current
-    if (!rendition) return
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      // Don't handle if in input
-      if (isEditableTarget(document.activeElement)) {
-        return
-      }
-
-      switch (e.key) {
-        case "ArrowRight":
-        case "PageDown":
-          e.preventDefault()
-          rendition.next()
-          break
-        case "ArrowLeft":
-        case "PageUp":
-          e.preventDefault()
-          rendition.prev()
-          break
-      }
-    }
-
-    // Also handle rendition keyboard events
-    rendition.on("keydown", handleKeyDown)
-
-    return () => {
-      rendition.off("keydown", handleKeyDown)
-    }
-  }, [isLoading])
-
-  // Handle theme changes
+  // Handle theme changes without recreating the rendition or detaching listeners
   useEffect(() => {
     const rendition = renditionRef.current
     if (!rendition || isLoading) return
 
     rendition.themes.select(epubTheme)
-  }, [epubTheme, isLoading])
+  }, [epubTheme, isLoading, renditionGeneration])
+
+  // Track initial layout values to skip redundant recreation on initial mount
+  const prevLayoutRef = useRef({
+    epubScrollMode,
+    epubSpreadMode,
+    epubFontSize,
+    epubFontFamily,
+    epubLineHeight
+  })
 
   // Handle layout changes that require re-rendering the book
   // (scroll mode, spread mode, font size, font family, line height)
   useEffect(() => {
+    const prev = prevLayoutRef.current
+    const changed =
+      prev.epubScrollMode !== epubScrollMode ||
+      prev.epubSpreadMode !== epubSpreadMode ||
+      prev.epubFontSize !== epubFontSize ||
+      prev.epubFontFamily !== epubFontFamily ||
+      prev.epubLineHeight !== epubLineHeight
+    prevLayoutRef.current = {
+      epubScrollMode,
+      epubSpreadMode,
+      epubFontSize,
+      epubFontFamily,
+      epubLineHeight
+    }
+    if (!changed) return
+
     const book = bookRef.current
     const rendition = renditionRef.current
     if (!book || !rendition || isLoading || !containerRef.current) return
 
-    // Get current location before destroying rendition
+    let active = true
     const currentLocation = rendition.currentLocation()
-    const currentCfiFromStore = useDocumentWorkspaceStore.getState().currentCfi
+    const storeState = useDocumentWorkspaceStore.getState()
+    const currentCfiFromStore = storeState.currentCfi
+    const activeTheme = storeState.epubTheme
 
-    // Destroy current rendition
+    renditionCleanupRef.current?.()
+    renditionCleanupRef.current = null
     rendition.destroy()
 
-    // Create new rendition with updated settings
     const newRendition = book.renderTo(containerRef.current, {
       width: "100%",
       height: "100%",
@@ -512,8 +648,11 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
 
     renditionRef.current = newRendition
 
-    // Re-register themes with current typography
-    const typographyOverrides = buildTypographyOverrides(epubFontFamily, epubFontSize, epubLineHeight)
+    const typographyOverrides = buildTypographyOverrides(
+      epubFontFamily,
+      epubFontSize,
+      epubLineHeight
+    )
     Object.entries(EPUB_THEMES).forEach(([name, styles]) => {
       newRendition.themes.register(name, {
         ...styles,
@@ -524,50 +663,33 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
       })
     })
 
-    // Apply current theme
-    newRendition.themes.select(epubTheme)
+    newRendition.themes.select(activeTheme)
 
-    // Display at previous location
-    const targetCfi = currentCfiFromStore || ((currentLocation as any)?.start?.cfi)
-    if (targetCfi) {
-      newRendition.display(targetCfi)
-    } else {
-      newRendition.display()
-    }
+    // Re-attach FULL listener suite (including chapter title/href tracking + keyboard navigation)
+    renditionCleanupRef.current = attachRenditionListeners(newRendition, book, tocRef.current)
 
-    // Re-setup event handlers
-    newRendition.on("relocated", (location: any) => {
-      const store = useDocumentWorkspaceStore.getState()
-      applyRelocatedLocation(book, location, {
-        setCurrentCfi: store.setCurrentCfi,
-        setCurrentPercentage: store.setCurrentPercentage,
-        setCurrentPage: store.setCurrentPage
-      })
-    })
-
-    newRendition.on("selected", (cfiRange: string) => {
-      try {
-        const range = newRendition.getRange(cfiRange)
-        if (!range) return
-
-        const text = range.toString().trim()
-        if (text.length === 0) return
-
-        const rect = range.getBoundingClientRect()
-        setSelection({ text, cfi: cfiRange, rect })
-      } catch (e) {
-        console.error("Selection error:", e)
+    const targetCfi = currentCfiFromStore || (currentLocation as any)?.start?.cfi
+    const displayPromise = targetCfi
+      ? newRendition.display(targetCfi)
+      : newRendition.display()
+    void Promise.resolve(displayPromise).then(() => {
+      if (active && renditionRef.current === newRendition) {
+        setRenditionGeneration((gen) => gen + 1)
       }
     })
 
-    newRendition.on("click", () => {
-      setSelection(null)
-    })
-  }, [epubScrollMode, epubSpreadMode, epubFontSize, epubFontFamily, epubLineHeight])
-
-  const clearSelection = useCallback(() => {
-    setSelection(null)
-  }, [])
+    return () => {
+      active = false
+    }
+  }, [
+    attachRenditionListeners,
+    epubScrollMode,
+    epubSpreadMode,
+    epubFontSize,
+    epubFontFamily,
+    epubLineHeight,
+    isLoading
+  ])
 
   if (!url) {
     return (
@@ -615,9 +737,14 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
       {/* Search overlay */}
       <EpubSearch bookRef={bookRef} renditionRef={renditionRef} />
 
+      {/* epub.js needs an explicit container height. */}
+      <div ref={containerRef} className="h-full w-full" style={{ minHeight: "400px" }} />
+
       {/* Text Selection Popover */}
       {selection && selection.text.length > 0 && (
         <TextSelectionPopover
+          key={`${documentId}-${selection.cfi}`}
+          documentId={documentId}
           text={selection.text}
           position={{
             x: selection.rect.left + selection.rect.width / 2 - 80,
@@ -628,15 +755,6 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
         />
       )}
 
-      {/* EPUB container */}
-      <div
-        ref={containerRef}
-        className="h-full w-full"
-        style={{
-          // epub.js needs explicit dimensions
-          minHeight: "400px"
-        }}
-      />
     </div>
   )
 }

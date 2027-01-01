@@ -70,14 +70,15 @@ async function main() {
   // ---- Step 3: open an item -> detail/ContentViewer (count detail fetches) ----
   try {
     const before = { ...obs.apiCalls }
-    // click the first result row/link
-    const row = page.locator('[data-testid^="results-select-"], [data-testid="media-results-list"] a, [data-testid="media-review-results-list"] [role="button"]').first()
-    let clicked = false
-    if (await row.count()) { await row.click({ timeout: 5000 }).catch(() => {}); clicked = true }
-    else {
-      const anyItem = page.getByText(/research-workspace-uat|quick-ingest-sample|\.mp4|document/i).first()
-      if (await anyItem.count()) { await anyItem.click({ timeout: 5000 }).catch(() => {}); clicked = true }
+    // Results pane height: 0 means rows exist but cannot be seen or clicked (2026-12-11 review, F1).
+    obs.resultsPaneHeight = await page.getByTestId("media-results-list").first()
+      .evaluate((el) => Math.round(el.parentElement.getBoundingClientRect().height)).catch(() => -1)
+    note("results pane height", obs.resultsPaneHeight > 0 ? "ok" : "warn", `${obs.resultsPaneHeight}px`)
+    const row = page.locator('button[aria-label^="Select media:"]').first()
+    if (obs.resultsPaneHeight <= 0) {
+      await page.getByRole("button", { name: "Collapse find media panel" }).click().catch(() => {})
     }
+    const clicked = await row.click({ timeout: 5000 }).then(() => true, () => false)
     await page.waitForTimeout(2500)
     await shot(page, "03-item-detail")
     // how many media-detail fetches happened on this single open?
@@ -89,6 +90,7 @@ async function main() {
 
   // ---- Step 4: no-match search (empty-state ambiguity) ----
   try {
+    await page.getByRole("button", { name: "Expand find media panel" }).click({ timeout: 2000 }).catch(() => {})
     const si = page.getByTestId("media-search-input").first()
     if (await si.count()) {
       await si.click(); await si.fill("zzzqqq-no-such-media-xyz-123"); await page.keyboard.press("Enter")

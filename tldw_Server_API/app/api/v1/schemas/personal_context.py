@@ -68,6 +68,13 @@ class ExpectedVersionRequest(StrictRequest):
 
 class ProposalReviewRequest(StrictRequest):
     action: Literal["accept", "reject"]
+    payload: ProfilePayload | None = None
+
+    @model_validator(mode="after")
+    def validate_edited_payload(self):
+        if self.action == "reject" and self.payload is not None:
+            raise ValueError("payload edits are only permitted when accepting a proposal")
+        return self
 
 
 class RuntimeUpdateRequest(StrictRequest):
@@ -116,6 +123,26 @@ class ProposalListResponse(BaseModel):
 class ProposalReviewResponse(BaseModel):
     receipt: ProfileProposal
     record: ProfileRecord | None
+
+
+class PersonalContextSnapshotExcludedCounts(BaseModel):
+    user_only: int = Field(ge=0)
+    expired: int = Field(ge=0)
+    inactive_or_deleted: int = Field(ge=0)
+    other_scope: int = Field(ge=0)
+    runtime_disabled: int = Field(ge=0)
+
+
+class PersonalContextSnapshotResponse(BaseModel):
+    state: str
+    runtime_enabled: bool
+    runtime_policy_version: str | None = None
+    manifest_version: str | None = None
+    snapshot_version: str
+    workspace_id: str | None = None
+    pending_proposal_count: int = Field(ge=0)
+    excluded_counts: PersonalContextSnapshotExcludedCounts
+    items: tuple[ProfileRecord, ...]
 
 
 class ExportResponse(BaseModel):

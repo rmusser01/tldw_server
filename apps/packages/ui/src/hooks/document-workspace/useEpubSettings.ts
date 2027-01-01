@@ -10,25 +10,28 @@ export const EPUB_THEMES: Record<EpubTheme, Record<string, Record<string, string
   light: {
     body: {
       background: "#ffffff",
-      color: "#1a1a1a"
+      color: "#1f2328"
+    },
+    a: {
+      color: "#2f6fed"
     }
   },
   dark: {
     body: {
-      background: "#1a1a1a",
-      color: "#e5e5e5"
+      background: "#171a1f",
+      color: "#e7e9ee"
     },
     a: {
-      color: "#93c5fd"
+      color: "#5c8dff"
     }
   },
   sepia: {
     body: {
-      background: "#f4ecd8",
-      color: "#5b4636"
+      background: "#f4f2ee",
+      color: "#3d3228"
     },
     a: {
-      color: "#8b6914"
+      color: "#2456c7"
     }
   }
 }
@@ -40,17 +43,17 @@ export const THEME_INFO: Record<EpubTheme, { label: string; icon: string; previe
   light: {
     label: "Light",
     icon: "sun",
-    preview: { bg: "#ffffff", text: "#1a1a1a" }
+    preview: { bg: "#ffffff", text: "#1f2328" }
   },
   dark: {
     label: "Dark",
     icon: "moon",
-    preview: { bg: "#1a1a1a", text: "#e5e5e5" }
+    preview: { bg: "#171a1f", text: "#e7e9ee" }
   },
   sepia: {
     label: "Sepia",
     icon: "book",
-    preview: { bg: "#f4ecd8", text: "#5b4636" }
+    preview: { bg: "#f4f2ee", text: "#3d3228" }
   }
 }
 

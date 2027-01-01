@@ -283,7 +283,7 @@ class TestFastGroundednessGrader:
         )
 
         # Should return default on parse failure
-        assert result.is_grounded is True
+        assert result.is_grounded is False
         assert result.method == "error_fallback"
 
     @pytest.mark.asyncio
@@ -316,17 +316,17 @@ class TestFastGroundednessGrader:
         messages, sink_id = _capture_quality_grader_logs()
         try:
             grader = FastGroundednessGrader(analyze_fn=MagicMock())
-            with patch.object(quality_graders, "parse_structured_output", side_effect=failing_parser):
+            with patch.object(quality_graders, "parse_grader_object", side_effect=failing_parser):
                 result = grader._parse_groundedness_response("not json", latency_ms=7)
         finally:
             quality_graders.logger.remove(sink_id)
 
-        assert result.is_grounded is True
-        assert result.confidence == 0.5
+        assert result.is_grounded is False
+        assert result.confidence == 0.0
         assert result.rationale == "Could not parse LLM response"
         assert result.latency_ms == 7
         assert result.method == "error_fallback"
-        assert result.metadata == {"parse_error": True}
+        assert result.metadata == {"parse_error": True, "verification_available": False}
         _assert_sensitive_details_not_logged(messages)
 
     @pytest.mark.asyncio

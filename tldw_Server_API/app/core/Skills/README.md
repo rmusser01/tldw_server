@@ -20,6 +20,23 @@ Skills manages user-defined skill bundles stored as `SKILL.md` plus optional sup
 - Build skill context payloads for chat/persona consumers.
 - Substitute skill arguments and filter available tools before execution.
 
+## Skill bundle format
+
+Preview and import identify ZIP uploads by signature. The upload limit is 6 MiB.
+A bundle contains one UTF-8 `SKILL.md` of up to 500,000 characters and up to
+20 flat UTF-8 supporting files. Each supporting file may contain up to 500,000
+bytes, with 5 MiB total. Extensions are optional. ZIP files can contain up to
+100 entries. Nested supporting directories are ignored during import.
+
+The upload cap also applies to exported ZIP files. A mostly incompressible
+bundle with multibyte Markdown and near-limit supporting files can exceed
+6 MiB compressed. Export remains available. Reduce the bundle below the
+upload limit or use JSON import for those files.
+
+Invalid UTF-8 and duplicate ZIP member names in the selected bundle cause a
+validation error before publication. Files newly covered by integrity checks,
+such as `README` and `guide.csv`, can change the digest of an existing skill.
+
 ## Module Map
 
 - `skills_service.py` - filesystem-backed skill management plus registry persistence.
@@ -33,8 +50,23 @@ Skills manages user-defined skill bundles stored as `SKILL.md` plus optional sup
 
 - `app/api/v1/endpoints/skills.py` exposes the REST API for listing, reading, writing, importing, exporting, and executing skills.
 - `app/core/Chat/command_router.py` can execute skills from chat commands.
-- `app/api/v1/endpoints/chat.py` and `app/api/v1/endpoints/persona.py` use skill context integration when preparing chat/persona context.
+- `app/core/Chat/completion_admission.py` and `completion_preparation.py` (the `/chat/completions` use cases) and `app/core/Persona/live_stream_tools.py` (the persona live stream) use skill context integration when preparing chat/persona context.
 - ChaChaNotes stores registry metadata while the canonical editable content lives in per-user files.
+
+## Invocation and fork limits
+
+Model dispatch checks the verified skill file and the current registry revision
+before execution. A skill with `disable-model-invocation: true` stays out of
+model discovery. An authorized user may still invoke it by name with `/skill`
+when `user-invocable` is true.
+
+`RequestContext.max_tool_calls` limits tool attempts across the entire fork.
+The default is five. Failed attempts count, and zero permits only an answer
+without tools. At the limit the provider receives the completed results and a
+final chance to answer without tools. If it still requests tools, the command
+and persona handlers report `skill_tool_budget_exhausted` and REST execution
+returns HTTP 502 with that code. An empty final answer without a tool request
+remains a successful result.
 
 ## Extension Points
 

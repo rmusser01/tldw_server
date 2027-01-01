@@ -210,8 +210,7 @@ def client(
     app.dependency_overrides[notes_endpoint.get_request_user] = _user_override
     app.dependency_overrides[notes_endpoint.get_rate_limiter_dep] = lambda: _NoopRateLimiter()
     monkeypatch.setattr(
-        notes_endpoint,
-        "get_active_server_origin_sync_service_for_user",
+        "tldw_Server_API.app.core.Sync.v2.server_origin.get_active_server_origin_sync_service_for_user",
         lambda user_id: sync_service,
     )
     return TestClient(app)
@@ -472,6 +471,43 @@ def test_direct_note_and_conversation_keyword_links_use_sync_authority(
         ("tombstone", "conversation"),
     ]
     _assert_canonical_group_lineage(direct)
+
+
+def test_direct_note_keyword_link_and_unlink_leave_the_note_version_to_sync(
+    client: TestClient,
+    chacha_db: CharactersRAGDB,
+) -> None:
+    """Under Sync v2 a note's version is its notes.note revision. The single-tag routes
+    record a notes.keyword_link relationship instead, so they do not bump it (W5-6)."""
+    keyword = client.post(
+        "/api/v1/notes/keywords/",
+        headers={"Idempotency-Key": "version-keyword"},
+        json={"keyword": "Versioned"},
+    ).json()
+    note_id = "6f1c2d3e-4b5a-4c6d-8e7f-901a2b3c4d5e"
+    created = client.post(
+        "/api/v1/notes/",
+        headers={"Idempotency-Key": "version-note"},
+        json={"id": note_id, "title": "Versioned note", "content": "Body"},
+    )
+    assert created.status_code == 201, created.text
+    version = chacha_db.get_note_by_id(note_id)["version"]
+
+    linked = client.post(
+        f"/api/v1/notes/{note_id}/keywords/{keyword['id']}",
+        headers={"Idempotency-Key": "version-link"},
+    )
+    assert linked.status_code == 200, linked.text
+    assert [row["id"] for row in chacha_db.get_keywords_for_note(note_id)] == [keyword["id"]]
+    assert chacha_db.get_note_by_id(note_id)["version"] == version
+
+    unlinked = client.delete(
+        f"/api/v1/notes/{note_id}/keywords/{keyword['id']}",
+        headers={"Idempotency-Key": "version-unlink"},
+    )
+    assert unlinked.status_code == 200, unlinked.text
+    assert chacha_db.get_keywords_for_note(note_id) == []
+    assert chacha_db.get_note_by_id(note_id)["version"] == version
 
 
 def test_direct_collection_with_inline_keywords_is_one_complete_group(
@@ -883,8 +919,7 @@ def test_direct_inactive_sync_preserves_local_keyword_collection_and_folder_writ
     sync_service: SyncV2Service,
 ) -> None:
     monkeypatch.setattr(
-        notes_endpoint,
-        "get_active_server_origin_sync_service_for_user",
+        "tldw_Server_API.app.core.Sync.v2.server_origin.get_active_server_origin_sync_service_for_user",
         lambda user_id: None,
     )
 
@@ -1515,6 +1550,115 @@ def test_inline_note_create_captures_one_complete_ordered_group(
     stored_note = chacha_db.get_note_by_id(note["id"])
     assert stored_note is not None
     assert stored_note["version"] == 1
+    # The canonical Note has to prove its physical origin to a later Research
+    # placement even when its initial save also authored keywords or folders.
+    from tldw_Server_API.app.core.DB_Management.research_quick_note_exchange import _note_target
+
+    with chacha_db.transaction() as conn:
+        _note_target(sync_service, chacha_db, conn, group[0].dataset_id, note["id"])
+
+
+def _organization_labels(note: dict) -> tuple[list[str], list[str]]:
+    keywords = sorted(item["keyword"] for item in note.get("keywords") or [])
+    folders = sorted(item["path"] for item in note.get("folders") or [])
+    return keywords, folders
+
+
+@pytest.mark.parametrize("sync_active", [True, False], ids=["sync-v2", "local"])
+@pytest.mark.parametrize(
+    ("first_body", "stale_body"),
+    [
+        ({"keywords": ["Alpha"]}, {"keywords": ["Beta"]}),
+        ({"folder_paths": ["Work"]}, {"folder_paths": ["Home"]}),
+    ],
+    ids=["keywords", "folders"],
+)
+def test_organization_only_patch_bumps_version_so_a_stale_patch_conflicts(
+    monkeypatch: pytest.MonkeyPatch,
+    client: TestClient,
+    chacha_db: CharactersRAGDB,
+    sync_active: bool,
+    first_body: dict,
+    stale_body: dict,
+) -> None:
+    """Two clients that read the same version must not both win a tags-only edit (#3157)."""
+    if not sync_active:
+        monkeypatch.setattr(
+            "tldw_Server_API.app.core.Sync.v2.server_origin.get_active_server_origin_sync_service_for_user",
+            lambda user_id: None,
+        )
+    created = client.post("/api/v1/notes/", json={"title": "Tagged", "content": "Body"})
+    assert created.status_code == 201, created.text
+    note_id = created.json()["id"]
+    read_version = created.json()["version"]
+
+    first = client.patch(
+        f"/api/v1/notes/{note_id}",
+        headers={"expected-version": str(read_version)},
+        json=first_body,
+    )
+    assert first.status_code == 200, first.text
+    assert first.json()["version"] == read_version + 1
+
+    stale = client.patch(
+        f"/api/v1/notes/{note_id}",
+        headers={"expected-version": str(read_version)},
+        json=stale_body,
+    )
+    assert stale.status_code == 409, stale.text
+
+    stored = chacha_db.get_note_by_id(note_id)
+    assert stored is not None
+    assert stored["version"] == read_version + 1
+    reread = client.get(f"/api/v1/notes/{note_id}")
+    assert reread.status_code == 200, reread.text
+    assert _organization_labels(reread.json()) == _organization_labels(first.json())
+
+
+def test_local_patch_with_unchanged_keywords_keeps_version(
+    monkeypatch: pytest.MonkeyPatch,
+    client: TestClient,
+) -> None:
+    """Re-sending the same tags changes nothing, so other clients see no remote edit."""
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Sync.v2.server_origin.get_active_server_origin_sync_service_for_user",
+        lambda user_id: None,
+    )
+    created = client.post(
+        "/api/v1/notes/",
+        json={"title": "Tagged", "content": "Body", "keywords": ["Alpha"]},
+    )
+    assert created.status_code == 201, created.text
+    note_id = created.json()["id"]
+    read_version = created.json()["version"]
+
+    same = client.patch(
+        f"/api/v1/notes/{note_id}",
+        headers={"expected-version": str(read_version)},
+        json={"keywords": ["alpha"]},
+    )
+
+    assert same.status_code == 200, same.text
+    assert same.json()["version"] == read_version
+
+
+@pytest.mark.parametrize("method", ["put", "patch"])
+def test_first_compound_edit_preserves_existing_product_revision(method, chacha_db, client, sync_service):
+    """A legacy Note edited with a keyword keeps its real optimistic base."""
+    note_id = chacha_db.add_note("Existing", "Initial body")
+    chacha_db.update_note(note_id, {"content": "Second body"}, expected_version=1)
+    key = f"first-compound-{method}"
+    response = client.request(
+        method, f"/api/v1/notes/{note_id}",
+        headers={"expected-version": "2", "Idempotency-Key": key},
+        json={"content": "Third body", "keywords": ["Retained"]},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["version"] == 3
+    stored = chacha_db.get_note_by_id(note_id)
+    assert (stored["content"], stored["version"]) == ("Third body", 3)
+    [note_event] = [item for item in _notes_api_group(sync_service, key) if item.domain == "notes.note"]
+    assert (note_event.base_object_revision, note_event.object_revision) == (2, 3)
 
 
 @pytest.mark.parametrize(("method", "path"), [("put", ""), ("patch", "")])
@@ -1654,6 +1798,56 @@ def test_bulk_import_uses_one_group_per_note_and_isolates_invalid_items(
     assert [item.domain for item in first_group][0] == "notes.note"
 
 
+@pytest.mark.parametrize("wrapper", [None, "notes", "data", "items", "results"])
+@pytest.mark.parametrize("mixed", [True, False], ids=["mixed", "all-invalid"])
+def test_json_import_counts_every_source_row(
+    client: TestClient, chacha_db: CharactersRAGDB, wrapper: str | None, mixed: bool,
+) -> None:
+    """Report invalid entries by source position, including rows around a valid note."""
+    rows = [None, {"title": "Imported", "content": "Saved"} if mixed else 9, ["invalid"]]
+    content = rows if wrapper is None else {wrapper: rows}
+    response = client.post(
+        "/api/v1/notes/import",
+        json={"items": [{"format": "json", "content": json.dumps(content)}]},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    expected_errors = [1, 3] if mixed else [1, 2, 3]
+    for counts in (body, body["files"][0]):
+        assert counts["detected_notes"] == 3
+        assert counts["failed_count"] == len(expected_errors)
+        assert counts["created_count"] == int(mixed)
+    assert [error.partition(":")[0] for error in body["files"][0]["errors"]] == [
+        f"Row {position}" for position in expected_errors
+    ]
+    assert chacha_db.count_notes() == int(mixed)
+
+
+@pytest.mark.parametrize("tagged_first", [True, False])
+def test_ready_sync_imports_tagged_and_plain_files_in_either_order(
+    client: TestClient, chacha_db: CharactersRAGDB, sync_service: SyncV2Service, tagged_first: bool,
+) -> None:
+    """A ready dataset captures both files and replays the same import exactly once."""
+    tagged = {"title": "Tagged", "keywords": ["topic"]}
+    plain = {"title": "Plain"}
+    items = [
+        {"format": "json", "content": json.dumps(note)}
+        for note in ([tagged, plain] if tagged_first else [plain, tagged])
+    ]
+    dataset_id = sync_service.profile(user_id="user-1").active_dataset_id
+    for _ in range(2):
+        response = client.post(
+            "/api/v1/notes/import", headers={"Idempotency-Key": "two-file-import"}, json={"items": items},
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["created_count"] == 2
+        assert chacha_db.count_notes() == 2
+        envelopes = sync_service.store.list_envelopes_after(dataset_id, 0)
+        assert sorted(e.domain for e in envelopes) == [
+            "notes.keyword", "notes.keyword_link", "notes.note", "notes.note",
+        ]
+
+
 def test_literal_import_create_uses_one_compound_note_keyword_group(
     client: TestClient,
     chacha_db: CharactersRAGDB,
@@ -1721,7 +1915,7 @@ def test_active_import_create_copy_never_falls_back_to_direct_note_insert(
         raise ConflictError("injected canonical conflict", entity="notes")
 
     monkeypatch.setattr(chacha_db, "add_note", count_direct_add)
-    monkeypatch.setattr(notes_endpoint, "plan_compound_note", reject_canonical_capture)
+    monkeypatch.setattr("tldw_Server_API.app.core.Notes.organization_capture.plan_compound_note", reject_canonical_capture)
 
     response = client.post(
         "/api/v1/notes/import",
@@ -1910,6 +2104,15 @@ def test_literal_import_overwrite_replays_raw_request_before_mutable_lookup(
     assert strategy_drift.status_code == 409, strategy_drift.text
 
 
+def _forbid_replay_reconciliation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail if replay attempts to repeat the original write's task reconciliation."""
+    monkeypatch.setattr(
+        notes_endpoint,
+        "_reconcile_note_tasks_after_save",
+        lambda **_kwargs: pytest.fail("durable replay must not reconcile"),
+    )
+
+
 def test_literal_import_create_durable_replay_skips_stale_reconciliation(
     monkeypatch: pytest.MonkeyPatch,
     client: TestClient,
@@ -1941,11 +2144,7 @@ def test_literal_import_create_durable_replay_skips_stale_reconciliation(
     )
     assert deleted.status_code == 204, deleted.text
 
-    monkeypatch.setattr(
-        notes_endpoint,
-        "_reconcile_note_tasks_after_save",
-        lambda **_kwargs: pytest.fail("durable replay must not reconcile"),
-    )
+    _forbid_replay_reconciliation(monkeypatch)
     replay = client.post("/api/v1/notes/import", headers=headers, json=body)
 
     assert replay.status_code == 200, replay.text
@@ -2089,11 +2288,7 @@ def test_inline_durable_create_replays_after_later_note_deletion(
     assert deleted.status_code == 204, deleted.text
     assert chacha_db.get_note_by_id(note_id) is None
 
-    monkeypatch.setattr(
-        notes_endpoint,
-        "_reconcile_note_tasks_after_save",
-        lambda **_kwargs: pytest.fail("durable replay must not reconcile"),
-    )
+    _forbid_replay_reconciliation(monkeypatch)
     replay = client.post("/api/v1/notes/", headers=headers, json=payload)
 
     assert replay.status_code == 201, replay.text
@@ -2131,11 +2326,7 @@ def test_inline_durable_update_replays_after_later_note_deletion(
     assert deleted.status_code == 204, deleted.text
     assert chacha_db.get_note_by_id(note_id) is None
 
-    monkeypatch.setattr(
-        notes_endpoint,
-        "_reconcile_note_tasks_after_save",
-        lambda **_kwargs: pytest.fail("durable replay must not reconcile"),
-    )
+    _forbid_replay_reconciliation(monkeypatch)
     replay = client.put(f"/api/v1/notes/{note_id}", headers=headers, json=payload)
 
     assert replay.status_code == 200, replay.text
@@ -2221,7 +2412,7 @@ def test_inline_auto_title_replay_looks_up_manifest_before_generation(
         generated.append(title)
         return title
 
-    monkeypatch.setattr(notes_endpoint, "generate_note_title", _generate_title)
+    monkeypatch.setattr("tldw_Server_API.app.core.Writing.note_title.generate_note_title", _generate_title)
     payload = {
         "content": "Auto-title body",
         "auto_title": True,
@@ -2497,7 +2688,7 @@ def test_bulk_auto_title_replay_looks_up_manifest_before_generation(
         generated.append(title)
         return title
 
-    monkeypatch.setattr(notes_endpoint, "generate_note_title", _generate_title)
+    monkeypatch.setattr("tldw_Server_API.app.core.Writing.note_title.generate_note_title", _generate_title)
     headers = {"Idempotency-Key": "bulk-auto-title-replay"}
     payload = {
         "notes": [
@@ -2645,7 +2836,7 @@ def test_inline_manual_folder_intent_survives_final_source_removal(
     folder = chacha_db.get_note_folder_by_path("Sources/Shared")
     assert folder is not None
     chacha_db.sync_note_folders(note_id, [])
-    chacha_db.sync_note_source_folders(note_id, 41, [folder["path"]])
+    chacha_db.workspace_store.sync_note_source_folders(note_id, 41, [folder["path"]])
 
     saved = client.patch(
         f"/api/v1/notes/{note_id}",
@@ -2665,7 +2856,7 @@ def test_inline_manual_folder_intent_survives_final_source_removal(
         ).fetchone()[0]
     assert manual_count == 1
 
-    chacha_db.sync_note_source_folders(note_id, 41, [])
+    chacha_db.workspace_store.sync_note_source_folders(note_id, 41, [])
 
     assert [row["path"] for row in chacha_db.get_note_folders_for_note(note_id)] == [
         "Sources",
@@ -2913,7 +3104,7 @@ def test_merge_sync_rejects_dormant_flashcard_dependency_before_append(
     sync_service: SyncV2Service,
 ) -> None:
     source, target = _setup_sync_merge(chacha_db, sync_service, suffix="flashcard")
-    card_uuid = chacha_db.add_flashcard({"front": "Front", "back": "Back"})
+    card_uuid = chacha_db.flashcard_store.add_flashcard({"front": "Front", "back": "Back"})
     with chacha_db.transaction() as conn:
         card = conn.execute(
             "SELECT id FROM flashcards WHERE uuid = ?", (card_uuid,)

@@ -4,8 +4,10 @@ import asyncio
 import gc
 import inspect
 import json
+import threading
 import time
 from collections.abc import AsyncIterator, Iterable
+from io import StringIO
 from typing import Any
 
 import pytest
@@ -189,6 +191,19 @@ async def test_a_stream_closed_early_records_an_estimate(rows) -> None:
     (row,) = await _settled(rows)
     assert row["estimated"] is True and row["estimate_source"] == "stream_estimate"
     assert row["completion_tokens"] == 1 and row["prompt_tokens"] >= 1
+
+
+async def test_closing_before_first_item_releases_eager_source_without_recording(rows) -> None:
+    source = StringIO("unconsumed")
+
+    class EagerProvider(_FakeProvider):
+        def stream(self, request, *, timeout=None):
+            return source
+
+    with llm_call_context(user_id=7):
+        stream = EagerProvider().stream(REQUEST)
+    stream.close()
+    assert source.closed and not await _settled(rows)  # nosec B101
 
 
 async def test_an_abandoned_stream_still_records_and_never_raises(rows) -> None:
@@ -769,3 +784,49 @@ async def test_a_gemini_stream_is_recorded_from_the_usage_chunk_the_adapter_emit
         "cachedContentTokenCount": 50,
     }
     assert (row["estimated"], row["estimate_source"]) == (None, None)
+
+
+class _SlowCloseSource:
+    """A sync provider stream whose close() takes a while or never returns."""
+
+    def __init__(self, *, release: threading.Event | None = None) -> None:
+        self.closed = False
+        self._release = release
+
+    def __iter__(self):
+        return iter(())
+
+    def close(self) -> None:
+        if self._release is not None:
+            self._release.wait()
+            return
+        time.sleep(0.02)
+        self.closed = True
+
+
+async def test_eager_stream_close_finishes_before_aclose_returns(monkeypatch: pytest.MonkeyPatch) -> None:
+    """aclose() on an unstarted eager stream returns only after the provider close finished."""
+    from tldw_Server_API.app.core.LLM_Calls import gateway
+
+    # Widen the 50 ms bound so a loaded CI box cannot time out the 20 ms close;
+    # a fire-and-forget close still returns before the flag is set.
+    monkeypatch.setattr(gateway, "_EAGER_STREAM_CLOSE_TIMEOUT_SECONDS", 5.0)
+    source = _SlowCloseSource()
+    stream = await gateway._bridge_eager_sync_stream("openai", source)
+    await stream.aclose()
+    assert source.closed  # nosec B101
+
+
+async def test_eager_stream_close_that_never_returns_is_bounded() -> None:
+    """A close() that never returns cannot hold aclose() beyond its short bound."""
+    from tldw_Server_API.app.core.LLM_Calls import gateway
+
+    release = threading.Event()
+    source = _SlowCloseSource(release=release)
+    try:
+        stream = await gateway._bridge_eager_sync_stream("openai", source)
+        started = time.monotonic()
+        await stream.aclose()
+        assert time.monotonic() - started < 0.5  # nosec B101
+    finally:
+        release.set()

@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from datetime import datetime, timezone
 from typing import Any
 
@@ -23,6 +23,7 @@ from tldw_Server_API.app.core.Jobs.operations.contracts import (
 
 from ...resource_contracts import ResourceAdmission, ResourceAdmissionRequest
 from ...resource_policy import reject_resource_required, validate_resource_command
+from ...study_anchors import stored_anchor_key
 from ..resource import ResourceCreation, lookup_resource_admission
 from .resource import PostgresResourceAdmissionStore
 
@@ -257,17 +258,26 @@ def _insert_job(
 ) -> dict[str, Any] | None:
     if resource_creation is None:
         reject_resource_required(command.domain, command.job_type)
+    sql = (
+        "INSERT INTO jobs (uuid, domain, queue, job_type, owner_user_id, project_id, batch_group, idempotency_key, "
+        "payload, result, status, priority, max_retries, expired_lease_policy, quarantine_threshold, retry_count, "
+        "available_at, created_at, updated_at, request_id, trace_id, resource, resource_authority_uuid, "
+        "resource_generation, resource_settings_json, resource_settings_fingerprint) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, NULL, 'queued', %s, %s, %s, %s, 0, "
+        "%s, NOW(), NOW(), %s, %s, %s, %s, %s, %s, %s)"
+    )
     if idempotent_insert:
-        sql = (
-            "INSERT INTO jobs (uuid, domain, queue, job_type, owner_user_id, project_id, batch_group, idempotency_key, payload, result, status, priority, max_retries, expired_lease_policy, quarantine_threshold, retry_count, available_at, created_at, updated_at, request_id, trace_id, resource, resource_authority_uuid, resource_generation, resource_settings_json, resource_settings_fingerprint) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, NULL, 'queued', %s, %s, %s, %s, 0, %s, NOW(), NOW(), %s, %s, %s, %s, %s, %s, %s) "
-            "ON CONFLICT (domain, queue, job_type, idempotency_key) DO NOTHING RETURNING *"
-        )
-    else:
-        sql = (
-            "INSERT INTO jobs (uuid, domain, queue, job_type, owner_user_id, project_id, batch_group, idempotency_key, payload, result, status, priority, max_retries, expired_lease_policy, quarantine_threshold, retry_count, available_at, created_at, updated_at, request_id, trace_id, resource, resource_authority_uuid, resource_generation, resource_settings_json, resource_settings_fingerprint) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, NULL, 'queued', %s, %s, %s, %s, 0, %s, NOW(), NOW(), %s, %s, %s, %s, %s, %s, %s) RETURNING *"
-        )
+        if command.owner_user_id is None:
+            sql += (
+                " ON CONFLICT (domain, queue, job_type, idempotency_key) "
+                "WHERE owner_user_id IS NULL AND idempotency_key IS NOT NULL DO NOTHING"
+            )
+        else:
+            sql += (
+                " ON CONFLICT (domain, queue, job_type, idempotency_key, owner_user_id) "
+                "WHERE owner_user_id IS NOT NULL AND idempotency_key IS NOT NULL DO NOTHING"
+            )
+    sql += " RETURNING *"
     cur.execute(
         sql,
         (
@@ -291,7 +301,14 @@ def _insert_job(
         ),
     )
     row = cur.fetchone()
-    return _row_to_dict(row) if row else None
+    if row is None:
+        return None
+    job = _row_to_dict(row)
+    key = stored_anchor_key(command.domain, command.job_type, command.payload)
+    if key is not None:
+        cur.execute("UPDATE jobs SET study_anchor_key = %s WHERE id = %s", (key, job["id"]))
+        job["study_anchor_key"] = key
+    return job
 
 
 def _insert_or_lock_idempotent_job(
@@ -314,11 +331,12 @@ def _insert_or_lock_idempotent_job(
         if row is not None:
             return row, True
 
-        cur.execute(
-            "SELECT * FROM jobs WHERE domain = %s AND queue = %s AND job_type = %s "
-            "AND idempotency_key = %s FOR KEY SHARE",
-            (command.domain, command.queue, command.job_type, command.idempotency_key),
-        )
+        scope = (command.domain, command.queue, command.job_type, command.idempotency_key)
+        lookup = "SELECT * FROM jobs WHERE domain = %s AND queue = %s AND job_type = %s AND idempotency_key = %s"
+        if command.owner_user_id is None:
+            cur.execute(lookup + " AND owner_user_id IS NULL FOR KEY SHARE", scope)
+        else:
+            cur.execute(lookup + " AND owner_user_id = %s FOR KEY SHARE", (*scope, command.owner_user_id))
         row = _row_to_dict(cur.fetchone())
         if row:
             return row, False
@@ -336,7 +354,9 @@ def create_job_admission(
     max_queued_quota: int,
     submits_per_minute_quota: int,
     counters_enabled: bool,
+    join_transaction: bool = False,
     advisory_xact_lock_key: int | None = None,
+    replay_only_error: ValueError | None = None,
     pre_admission_lookup: Callable[[Any], dict[str, Any] | None] | None = None,
     resource_request: ResourceAdmissionRequest | None = None,
     prepare_command: Callable[[CreateJobCommand], CreateJobCommand | AdmissionResult] | None = None,
@@ -355,7 +375,8 @@ def create_job_admission(
     available_at = _future_available_at(command.available_at, now=now)
     quota_enabled = bool(command.owner_user_id and (max_queued_quota or submits_per_minute_quota))
 
-    with _read_committed_quota_transaction(conn, enabled=quota_enabled or resource_request is not None), conn:
+    transaction = nullcontext() if join_transaction else conn
+    with _read_committed_quota_transaction(conn, enabled=quota_enabled or resource_request is not None or replay_only_error is not None), transaction:
         with cursor_factory(conn) as cur:
             if resource_request is not None:
                 cur.execute("SAVEPOINT jobs_resource_admission")
@@ -383,14 +404,16 @@ def create_job_admission(
                 cur.execute("SELECT pg_advisory_xact_lock(%s)", (_quota_lock_key(command),))
 
             idempotent_replay = False
-            if quota_enabled and command.idempotency_key:
+            if (quota_enabled or replay_only_error is not None) and command.idempotency_key:
                 cur.execute(
-                    "SELECT 1 FROM jobs WHERE domain = %s AND queue = %s AND job_type = %s AND idempotency_key = %s FOR KEY SHARE",
-                    (command.domain, command.queue, command.job_type, command.idempotency_key),
+                    "SELECT 1 FROM jobs WHERE domain = %s AND queue = %s AND job_type = %s AND idempotency_key = %s AND owner_user_id = %s FOR KEY SHARE",
+                    (command.domain, command.queue, command.job_type, command.idempotency_key, command.owner_user_id),
                 )
                 idempotent_replay = cur.fetchone() is not None
 
             if not idempotent_replay:
+                if replay_only_error is not None:
+                    raise replay_only_error
                 quota_result = _quota_rejection(
                     cur,
                     command=command,

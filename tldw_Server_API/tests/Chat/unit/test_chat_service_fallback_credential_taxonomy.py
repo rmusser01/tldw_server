@@ -13,11 +13,14 @@ from typing import Any
 import pytest
 from starlette.responses import StreamingResponse
 
+import tldw_Server_API.app.core.Chat.request_queue as _request_queue
+import tldw_Server_API.app.core.LLM_Calls.gateway as _gateway
+import tldw_Server_API.app.core.Monitoring.topic_monitoring_service as _topic_monitoring_service
+import tldw_Server_API.app.core.Usage.usage_tracker as _usage_tracker
 from tldw_Server_API.app.core.AuthNZ.byok_runtime import ByokResolutionError
 from tldw_Server_API.app.core.AuthNZ.llm_provider_overrides import (
     ProviderOverridePolicyError,
 )
-from tldw_Server_API.app.core.Chat import chat_service
 from tldw_Server_API.app.core.Chat.Chat_Deps import (
     ChatProviderError,
     ProviderCredentialTerminalError,
@@ -346,7 +349,7 @@ async def test_nonstream_fallback_preserves_typed_credential_taxonomy(
 
     metrics = _Metrics()
     provider_manager = _ProviderManager()
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
 
     def refresh_provider(_provider: str) -> None:
         raise _credential_error(code)
@@ -389,7 +392,7 @@ async def test_queued_stream_fallback_preserves_typed_credential_taxonomy(
     metrics = _Metrics()
     provider_manager = _ProviderManager()
     client_id = f"queued-{code}"
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: queue)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: queue)
 
     def refresh_provider(_provider: str) -> None:
         raise _credential_error(code)
@@ -431,7 +434,7 @@ async def test_queued_stream_non_byok_refresh_failure_records_sanitized_health(
     queue = _InlineThreadQueue()
     provider_manager = _ProviderManager()
     client_id = "queued-non-byok-refresh"
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: queue)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: queue)
 
     def refresh_provider(_provider: str) -> None:
         raise ValueError(sentinel)
@@ -482,7 +485,7 @@ async def test_concurrent_queued_policy_rotation_keeps_codes_request_local(
         "policy-disabled": "provider_disabled",
         "policy-model": "model_not_allowed",
     }
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: queue)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: queue)
 
     async def invoke(client_id: str, code: str) -> tuple[str, str]:
         async def refresh_provider(_provider: str) -> None:
@@ -544,8 +547,8 @@ async def test_concurrent_policy_denials_do_not_poison_allowed_fallback_breaker(
     )
     denial_started = [asyncio.Event() for _ in range(denial_count)]
     release_denials = asyncio.Event()
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: queue)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: queue)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
 
     async def successful_fallback_call(**_kwargs: Any) -> dict[str, object]:
         return _successful_nonstream_response("allowed fallback")
@@ -554,11 +557,11 @@ async def test_concurrent_policy_denials_do_not_poison_allowed_fallback_breaker(
         return None
 
     monkeypatch.setattr(
-        chat_service,
+        _gateway,
         "perform_chat_api_call_async",
         successful_fallback_call,
     )
-    monkeypatch.setattr(chat_service, "log_llm_usage", noop_usage_log)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", noop_usage_log)
 
     async def invoke_denied(index: int) -> str:
         client_id = f"denied-model-{index}"
@@ -650,7 +653,7 @@ async def test_real_queue_terminalizes_trusted_credential_code_once(
     provider_manager = _ProviderManager()
     await queue.start(num_workers=1)
     monkeypatch.setenv("CHAT_STREAM_CHANNEL_MAXSIZE", "1")
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: queue)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: queue)
 
     def refresh_provider(_provider: str) -> None:
         error = _credential_error(code)
@@ -710,7 +713,7 @@ async def test_real_queue_non_byok_refresh_is_sanitized_and_recorded_once(
     provider_manager = _ProviderManager()
     await queue.start(num_workers=1)
     monkeypatch.setenv("CHAT_STREAM_CHANNEL_MAXSIZE", "1")
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: queue)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: queue)
 
     def refresh_provider(_provider: str) -> None:
         raise ValueError(sentinel)
@@ -777,8 +780,8 @@ async def test_real_queue_concurrent_policy_codes_and_breaker_health_are_isolate
     responses: dict[str, StreamingResponse] = {}
     await queue.start(num_workers=len(policy_codes))
     monkeypatch.setenv("CHAT_STREAM_CHANNEL_MAXSIZE", "1")
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: queue)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: queue)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
 
     async def successful_fallback_call(**_kwargs: Any) -> dict[str, object]:
         return _successful_nonstream_response("allowed fallback")
@@ -787,11 +790,11 @@ async def test_real_queue_concurrent_policy_codes_and_breaker_health_are_isolate
         return None
 
     monkeypatch.setattr(
-        chat_service,
+        _gateway,
         "perform_chat_api_call_async",
         successful_fallback_call,
     )
-    monkeypatch.setattr(chat_service, "log_llm_usage", noop_usage_log)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", noop_usage_log)
 
     def refresh_for(index: int, code: str) -> Callable[[str], Any]:
         async def refresh_provider(_provider: str) -> None:

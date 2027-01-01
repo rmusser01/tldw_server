@@ -14,10 +14,11 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { useDeleteOrganizations } from '../use-delete-organizations';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import {
-  ArrowLeft, Building2, Users, UserPlus, Mail, Trash2, Key, Shield, Copy, Plus, Eye, EyeOff, ListChecks, Pencil, Search
+  ArrowLeft, Building2, Users, UserPlus, Trash2, Key, Shield, Plus, Eye, EyeOff, ListChecks, Pencil
 } from 'lucide-react';
 import { api } from '@/lib/api-client';
 import { Organization, OrgMember, Team, ProviderSecret, User, WatchlistSettings, Subscription, OrgUsageSummary, Invoice } from '@/types';
@@ -32,18 +33,16 @@ import {
   isBillingEnabled,
   resolveOrganizationBillingSnapshot,
 } from '@/lib/billing';
-import { Pagination } from '@/components/ui/pagination';
+import { CreateOrgInviteDialog } from './CreateOrgInviteDialog';
 import { logger } from '@/lib/logger';
 
 const VALID_TABS = ['members', 'teams', 'keys', 'billing'] as const;
 type OrgTab = (typeof VALID_TABS)[number];
 
-function OrganizationDetailPageInner() {
-  const params = useParams();
+function OrganizationDetailPageInner({ orgId }: { orgId: string }) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const confirm = useConfirm();
-  const orgId = params.id as string;
 
   // Tab state from URL search param (?tab=members)
   const tabFromUrl = searchParams.get('tab') as OrgTab | null;
@@ -71,8 +70,8 @@ function OrganizationDetailPageInner() {
   const [byokKeys, setByokKeys] = useState<ProviderSecret[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [sectionErrors, setSectionErrors] = useState({ members: '', teams: '', keys: '', watchlist: '' });
   const [success, setSuccess] = useState('');
-  const successTimerRef = useRef<number | null>(null);
   const loadRequestRef = useRef(0);
 
   // Add member dialog
@@ -81,17 +80,13 @@ function OrganizationDetailPageInner() {
   const [newMemberRole, setNewMemberRole] = useState('member');
   const [selectedMember, setSelectedMember] = useState<User | null>(null);
 
-  // Invite dialog
-  const [showInvite, setShowInvite] = useState(false);
-  const [inviteEmail, setInviteEmail] = useState('');
-  const [inviteRole, setInviteRole] = useState('member');
-  const [inviteLink, setInviteLink] = useState('');
-
   // BYOK dialog
   const [showAddByok, setShowAddByok] = useState(false);
   const [byokProvider, setByokProvider] = useState('');
   const [byokApiKey, setByokApiKey] = useState('');
   const [showByokApiKey, setShowByokApiKey] = useState(false);
+  const [addingByok, setAddingByok] = useState(false);
+  const changingByok = useRef(false);
   const [deletingByokProvider, setDeletingByokProvider] = useState<string | null>(null);
 
   // Billing / Subscription
@@ -110,7 +105,7 @@ function OrganizationDetailPageInner() {
   const [editOrgSlug, setEditOrgSlug] = useState('');
   const [editOrgError, setEditOrgError] = useState('');
   const [updatingOrg, setUpdatingOrg] = useState(false);
-  const [deletingOrg, setDeletingOrg] = useState(false);
+  const deletion = useDeleteOrganizations();
 
   const loadData = useCallback(async () => {
     const requestId = loadRequestRef.current + 1;
@@ -119,6 +114,12 @@ function OrganizationDetailPageInner() {
 
     setLoading(true);
     setError('');
+    setOrg(null);
+    setMembers([]);
+    setTeams([]);
+    setByokKeys([]);
+    setMemberRoleSelections({});
+    setSectionErrors({ members: '', teams: '', keys: '', watchlist: '' });
     setSubscription(null);
     setUsageSummary(null);
     setInvoices([]);
@@ -140,8 +141,19 @@ function OrganizationDetailPageInner() {
       setEditOrgSlug(orgData.value.slug || '');
       setEditOrgError('');
     } else {
-      setError('Failed to load organization');
+      setError(orgData.reason instanceof Error ? orgData.reason.message : 'Failed to load organization');
+      setLoading(false);
+      return;
     }
+
+    const sectionError = (result: PromiseSettledResult<unknown>, fallback: string) =>
+      result.status === 'rejected' ? (result.reason instanceof Error ? result.reason.message : fallback) : '';
+    setSectionErrors({
+      members: sectionError(membersData, 'Failed to load members'),
+      teams: sectionError(teamsData, 'Failed to load teams'),
+      keys: sectionError(byokData, 'Failed to load provider keys'),
+      watchlist: '',
+    });
 
     if (membersData.status === 'fulfilled') {
       const nextMembers = Array.isArray(membersData.value) ? membersData.value : [];
@@ -174,11 +186,10 @@ function OrganizationDetailPageInner() {
       setEditWatchlistEnabled(settings?.watchlists_enabled ?? false);
       setEditWatchlistThreshold(settings?.default_threshold?.toString() || '100');
       setEditWatchlistAlertOnBreach(settings?.alert_on_breach ?? true);
-    } catch {
-      if (!isCurrentRequest()) {
-        return;
-      }
-      // Set defaults if endpoint unavailable
+    } catch (cause) {
+      if (!isCurrentRequest()) return;
+      setSectionErrors((current) => ({ ...current, watchlist: cause instanceof Error ? cause.message : 'Failed to load watchlist settings' }));
+      // Clear the previous form values until this section can be read.
       setEditWatchlistEnabled(false);
       setEditWatchlistThreshold('100');
       setEditWatchlistAlertOnBreach(true);
@@ -220,15 +231,6 @@ function OrganizationDetailPageInner() {
     };
   }, [loadData]);
 
-  useEffect(() => {
-    return () => {
-      if (successTimerRef.current !== null) {
-        window.clearTimeout(successTimerRef.current);
-        successTimerRef.current = null;
-      }
-    };
-  }, []);
-
   const handleAddMember = async () => {
     if (!newMemberUserId) {
       setError('Select a user to add');
@@ -259,6 +261,7 @@ function OrganizationDetailPageInner() {
   };
 
   const handleRemoveMember = async (userId: number, username?: string) => {
+    const generation = loadRequestRef.current;
     const confirmed = await confirm({
       title: 'Remove Member',
       message: `Remove ${username || `user ${userId}`} from this organization?`,
@@ -266,7 +269,7 @@ function OrganizationDetailPageInner() {
       variant: 'danger',
       icon: 'remove-user',
     });
-    if (!confirmed) return;
+    if (!confirmed || loadRequestRef.current !== generation) return;
 
     try {
       setError('');
@@ -293,79 +296,47 @@ function OrganizationDetailPageInner() {
     }
   };
 
-  const handleCreateInvite = async () => {
-    if (!inviteEmail) {
-      setError('Email is required');
-      return;
-    }
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(inviteEmail)) {
-      setError('Please enter a valid email address');
-      return;
-    }
-
-    try {
-      setError('');
-      const result = await api.createOrgInvite(orgId, {
-        email: inviteEmail,
-        role: inviteRole,
-      }) as { invite_url?: string; link?: string };
-      setInviteLink(result.invite_url || result.link || 'Invite created - check email');
-      setSuccess('Invite created successfully');
-      setInviteEmail('');
-      setInviteRole('member');
-    } catch (err: unknown) {
-      logger.error('Failed to create invite', { component: 'OrganizationDetailPage', error: err instanceof Error ? err.message : String(err) });
-      setError(err instanceof Error && err.message ? err.message : 'Failed to create invite');
-    }
-  };
-
   const handleAddByokKey = async () => {
-    if (!byokProvider || !byokApiKey) {
-      setError('Provider and API key are required');
-      return;
-    }
-
+    if (changingByok.current || sectionErrors.keys || !byokProvider.trim() || !byokApiKey.trim()) return;
+    changingByok.current = true;
+    setAddingByok(true);
     try {
       setError('');
-      await api.createOrgByokKey(orgId, {
-        provider: byokProvider,
-        api_key: byokApiKey,
-      });
-      setSuccess('Provider key added successfully');
-      setShowAddByok(false);
-      setByokProvider('');
+      await api.createOrgByokKey(orgId, { provider: byokProvider.trim(), api_key: byokApiKey.trim() });
       setByokApiKey('');
+      setByokProvider('');
       setShowByokApiKey(false);
+      setShowAddByok(false);
+      setSuccess('Provider key added successfully');
       void loadData();
-    } catch (err: unknown) {
-      logger.error('Failed to add BYOK key', { component: 'OrganizationDetailPage', error: err instanceof Error ? err.message : String(err) });
-      setError(err instanceof Error && err.message ? err.message : 'Failed to add provider key');
+    } catch {
+      setError('Could not save the provider key for this organization.');
+    } finally {
+      changingByok.current = false;
+      setAddingByok(false);
     }
   };
 
   const handleDeleteByokKey = async (provider: string) => {
-    if (deletingByokProvider === provider) return;
-    const confirmed = await confirm({
-      title: 'Remove API Key',
-      message: `Remove the API key for ${provider}?`,
-      confirmText: 'Remove',
-      variant: 'danger',
-      icon: 'key',
-    });
-    if (!confirmed) return;
-
+    if (changingByok.current || sectionErrors.keys) return;
+    changingByok.current = true;
+    const generation = loadRequestRef.current;
     try {
+      const confirmed = await confirm({
+        title: 'Remove API Key', message: `Remove ${provider} for ${org?.name} (#${orgId})?`,
+        confirmText: 'Remove', variant: 'danger', icon: 'key',
+      });
+      if (!confirmed || loadRequestRef.current !== generation) return;
       setError('');
       setDeletingByokProvider(provider);
       await api.deleteOrgByokKey(orgId, provider);
       setSuccess('Provider key removed');
       void loadData();
-    } catch (err: unknown) {
-      logger.error('Failed to delete BYOK key', { component: 'OrganizationDetailPage', error: err instanceof Error ? err.message : String(err) });
-      setError(err instanceof Error && err.message ? err.message : 'Failed to delete provider key');
+    } catch {
+      setError('Could not remove the provider key for this organization.');
     } finally {
-      setDeletingByokProvider((prev) => (prev === provider ? null : prev));
+      changingByok.current = false;
+      setDeletingByokProvider(null);
     }
   };
 
@@ -432,42 +403,10 @@ function OrganizationDetailPageInner() {
 
   const handleDeleteOrganization = async () => {
     if (!org) return;
-    const memberCount = members.length;
-    const confirmed = await confirm({
-      title: 'Delete Organization',
-      message: `Delete "${org.name}"? This organization has ${memberCount} member${memberCount === 1 ? '' : 's'}.`,
-      confirmText: 'Delete',
-      variant: 'danger',
-      icon: 'delete',
-    });
-    if (!confirmed) return;
-    try {
-      setDeletingOrg(true);
-      await api.deleteOrganization(orgId);
-      router.push('/organizations');
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to delete organization';
-      setError(message);
-    } finally {
-      setDeletingOrg(false);
-    }
-  };
-
-  const copyToClipboard = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setSuccess('Copied to clipboard!');
-      if (successTimerRef.current !== null) {
-        window.clearTimeout(successTimerRef.current);
-      }
-      successTimerRef.current = window.setTimeout(() => {
-        setSuccess('');
-        successTimerRef.current = null;
-      }, 2000);
-    } catch (err: unknown) {
-      logger.error('Failed to copy to clipboard', { component: 'OrganizationDetailPage', error: err instanceof Error ? err.message : String(err) });
-      setError('Failed to copy to clipboard');
-    }
+    const generation = loadRequestRef.current;
+    const result = await deletion.remove([org], () => loadRequestRef.current === generation);
+    if (result?.removed.length) router.push('/organizations');
+    if (result?.failed.length) setError(result.failed[0].message);
   };
 
   if (loading) {
@@ -488,8 +427,9 @@ function OrganizationDetailPageInner() {
         <ResponsiveLayout>
           <div className="p-4 lg:p-8">
             <Alert variant="destructive">
-              <AlertDescription>Organization not found</AlertDescription>
+              <AlertDescription>{error || 'Organization not found'}</AlertDescription>
             </Alert>
+            <Button onClick={loadData} className="mt-4">Retry organization</Button>
             <Button onClick={() => router.push('/organizations')} className="mt-4">
               <ArrowLeft className="mr-2 h-4 w-4" />
               Back to Organizations
@@ -547,8 +487,8 @@ function OrganizationDetailPageInner() {
                 <Button
                   variant="outline"
                   onClick={handleDeleteOrganization}
-                  disabled={deletingOrg}
-                  loading={deletingOrg}
+                  disabled={deletion.busy}
+                  loading={deletion.busy}
                   loadingText="Deleting..."
                 >
                   <Trash2 className="mr-2 h-4 w-4" />
@@ -644,7 +584,10 @@ function OrganizationDetailPageInner() {
 
               <TabsContent value="members">
               {/* Members Section */}
-              <Card>
+              {sectionErrors.members ? <Alert variant="destructive"><AlertDescription>
+                  {sectionErrors.members} <Button variant="outline" onClick={loadData}>Retry members</Button>
+                </AlertDescription></Alert> : (
+                <Card>
                 <CardHeader className="flex flex-row items-center justify-between">
                   <div>
                     <CardTitle className="flex items-center gap-2">
@@ -659,86 +602,14 @@ function OrganizationDetailPageInner() {
                     </Label>
                     <Input
                       id="member-search"
-                      placeholder="Search members..."
+                      placeholder="Search members by name or email..."
                       value={memberSearch}
                       onChange={(e) => setMemberSearch(e.target.value)}
                       className="mt-2 max-w-xs"
                     />
                   </div>
                   <div className="flex gap-2">
-                    <Dialog
-                      open={showInvite}
-                      onOpenChange={(nextOpen) => {
-                        setShowInvite(nextOpen);
-                        if (!nextOpen) {
-                          setInviteEmail('');
-                          setInviteRole('member');
-                          setInviteLink('');
-                        }
-                      }}
-                    >
-                      <DialogTrigger asChild>
-                        <Button variant="outline" size="sm">
-                          <Mail className="mr-2 h-4 w-4" />
-                          Invite
-                        </Button>
-                      </DialogTrigger>
-                      <DialogContent>
-                        <DialogHeader>
-                          <DialogTitle>Invite Member</DialogTitle>
-                          <DialogDescription>
-                            Send an email invitation to join this organization
-                          </DialogDescription>
-                        </DialogHeader>
-                        <div className="space-y-4 py-4">
-                          <div className="space-y-2">
-                            <Label htmlFor="inviteEmail">Email Address</Label>
-                            <Input
-                              id="inviteEmail"
-                              type="email"
-                              placeholder="user@example.com"
-                              value={inviteEmail}
-                              onChange={(e) => setInviteEmail(e.target.value)}
-                            />
-                          </div>
-                          <div className="space-y-2">
-                            <Label htmlFor="inviteRole">Role</Label>
-                            <Select
-                              id="inviteRole"
-                              value={inviteRole}
-                              onChange={(e) => setInviteRole(e.target.value)}
-                            >
-                              <option value="member">Member</option>
-                              <option value="admin">Admin</option>
-                            </Select>
-                          </div>
-                          {inviteLink && (
-                            <div className="space-y-2">
-                              <Label>Invite Link</Label>
-                              <div className="flex gap-2">
-                                <Input value={inviteLink} readOnly className="font-mono text-sm" />
-                                <Button
-                                  variant="outline"
-                                  size="icon"
-                                  onClick={() => copyToClipboard(inviteLink)}
-                                  aria-label="Copy invite link"
-                                  title="Copy invite link"
-                                >
-                                  <Copy className="h-4 w-4" />
-                                </Button>
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                        <DialogFooter>
-                          <Button variant="outline" onClick={() => setShowInvite(false)}>
-                            Close
-                          </Button>
-                          <Button onClick={handleCreateInvite}>Send Invite</Button>
-                        </DialogFooter>
-                      </DialogContent>
-                    </Dialog>
-
+                    <CreateOrgInviteDialog key={orgId} orgId={orgId} orgName={org.name} teams={teams} />
                     <Dialog open={showAddMember} onOpenChange={setShowAddMember}>
                       <DialogTrigger asChild>
                         <Button size="sm">
@@ -830,12 +701,14 @@ function OrganizationDetailPageInner() {
                                     [member.user_id]: newRole,
                                   }));
                                   const displayName = member.user?.username || `User ${member.user_id}`;
+                                  const generation = loadRequestRef.current;
                                   const confirmed = await confirm({
                                     title: 'Change Role',
                                     message: `Change role for ${displayName} to ${newRole}?`,
                                     confirmText: 'Change Role',
                                     variant: 'default',
                                   });
+                                  if (loadRequestRef.current !== generation) return;
                                   if (confirmed) {
                                     const updated = await handleUpdateMemberRole(member.user_id, newRole);
                                     if (!updated) {
@@ -879,10 +752,14 @@ function OrganizationDetailPageInner() {
                   )}
                 </CardContent>
               </Card>
+                )}
               </TabsContent>
 
               {/* Teams Tab */}
               <TabsContent value="teams">
+                {sectionErrors.teams ? <Alert variant="destructive"><AlertDescription>
+                  {sectionErrors.teams} <Button variant="outline" onClick={loadData}>Retry teams</Button>
+                </AlertDescription></Alert> : (
                 <Card>
                   <CardHeader className="flex flex-row items-center justify-between">
                     <div>
@@ -941,13 +818,17 @@ function OrganizationDetailPageInner() {
                     )}
                   </CardContent>
                 </Card>
+                )}
               </TabsContent>
 
               {/* Keys & Settings Tab */}
               <TabsContent value="keys">
                 <div className="space-y-6">
                   {/* BYOK Provider Keys Section */}
-                  <Card>
+                  {sectionErrors.keys ? <Alert variant="destructive"><AlertDescription>
+                  {sectionErrors.keys} <Button variant="outline" onClick={loadData}>Retry provider keys</Button>
+                </AlertDescription></Alert> : (
+                <Card>
                     <CardHeader className="flex flex-row items-center justify-between">
                       <div>
                         <CardTitle className="flex items-center gap-2">
@@ -1030,8 +911,8 @@ function OrganizationDetailPageInner() {
                             </div>
                           </div>
                           <DialogFooter>
-                            <Button variant="outline" onClick={() => setShowAddByok(false)}>Cancel</Button>
-                            <Button onClick={handleAddByokKey}>Add Key</Button>
+                            <DialogClose asChild><Button variant="outline">Cancel</Button></DialogClose>
+                            <Button onClick={handleAddByokKey} disabled={addingByok || !byokProvider.trim() || !byokApiKey.trim()}>Add Key</Button>
                           </DialogFooter>
                         </DialogContent>
                       </Dialog>
@@ -1046,8 +927,8 @@ function OrganizationDetailPageInner() {
                           <TableHeader>
                             <TableRow>
                               <TableHead>Provider</TableHead>
-                              <TableHead>Added</TableHead>
-                              <TableHead>Last Updated</TableHead>
+                              <TableHead>Key hint</TableHead>
+                              <TableHead>Last used</TableHead>
                               <TableHead className="text-right">Actions</TableHead>
                             </TableRow>
                           </TableHeader>
@@ -1062,10 +943,10 @@ function OrganizationDetailPageInner() {
                                   </Badge>
                                 </TableCell>
                                 <TableCell className="text-sm text-muted-foreground">
-                                  {new Date(key.created_at).toLocaleDateString()}
+                                  {key.key_hint || '—'}
                                 </TableCell>
                                 <TableCell className="text-sm text-muted-foreground">
-                                  {new Date(key.updated_at).toLocaleDateString()}
+                                  {key.last_used_at ? new Date(key.last_used_at).toLocaleDateString() : '—'}
                                 </TableCell>
                                 <TableCell className="text-right">
                                   <Button
@@ -1089,9 +970,13 @@ function OrganizationDetailPageInner() {
                       )}
                     </CardContent>
                   </Card>
+                )}
 
                   {/* Watchlist Settings */}
-                  <Card>
+                  {sectionErrors.watchlist ? <Alert variant="destructive"><AlertDescription>
+                  {sectionErrors.watchlist} <Button variant="outline" onClick={loadData}>Retry watchlist settings</Button>
+                </AlertDescription></Alert> : (
+                <Card>
                     <CardHeader>
                       <CardTitle className="flex items-center gap-2">
                         <ListChecks className="h-5 w-5" />
@@ -1150,6 +1035,7 @@ function OrganizationDetailPageInner() {
                       )}
                     </CardContent>
                   </Card>
+                )}
                 </div>
               </TabsContent>
 
@@ -1212,6 +1098,8 @@ function OrganizationDetailPageInner() {
 
 // Wrap with Suspense for useSearchParams
 export default function OrganizationDetailPage() {
+  const { id } = useParams();
+  const orgId = Array.isArray(id) ? id[0] : id;
   return (
     <Suspense fallback={
       <PermissionGuard variant="route" requireAuth role="admin">
@@ -1222,7 +1110,7 @@ export default function OrganizationDetailPage() {
         </ResponsiveLayout>
       </PermissionGuard>
     }>
-      <OrganizationDetailPageInner />
+      <OrganizationDetailPageInner key={orgId} orgId={orgId ?? ''} />
     </Suspense>
   );
 }

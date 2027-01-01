@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 from uuid import uuid4
 
@@ -74,6 +75,12 @@ def test_abtest_repository_crud_postgres(request: pytest.FixtureRequest) -> None
         metrics={"recall@1": 1.0},
         latency_ms=42.5,
     )
+    repo.record_result(result_id=result_id, test_id=test_id, arm_id=arm_id, query_id=query_id,
+                       ranked_ids=[], metrics={"recall@1": 0.0}, checkpoint=True)
+    measurements = repo.run_scores(test_id, result_id)
+    assert len(measurements) == 1
+    assert json.loads(measurements[0]["metrics_json"]) == {"recall@1": 1.0}
+    assert measurements[0]["latency_ms"] == 42.5
     repo.update_test_status(test_id=test_id, status="completed", stats={"tests_completed": 1})
 
     snapshot = repo.get_test_with_children(test_id)

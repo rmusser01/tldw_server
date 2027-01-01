@@ -825,11 +825,11 @@ def test_sqlite_identity_lookup_is_read_only_active_archived_missing_and_conflic
         ("domain", "other"),
         ("queue", "other"),
         ("job_type", "other"),
-        ("payload", json.dumps({"delivery_id": str(uuid4())})),
+        pytest.param("payload", json.dumps({"delivery_id": str(uuid4())}), id="payload"),
         ("owner_user_id", "owner-1"),
         ("project_id", 1),
         ("batch_group", "batch-1"),
-        ("idempotency_key", f"admin-webhook-delivery:{uuid4()}:suffix"),
+        pytest.param("idempotency_key", f"admin-webhook-delivery:{uuid4()}:suffix", id="idempotency_key"),
         ("priority", 4),
         ("max_retries", 2),
         ("expired_lease_policy", "consume_retry"),
@@ -853,6 +853,8 @@ def test_sqlite_locked_disposition_rejects_each_persisted_canonical_mismatch(
     finally:
         conn.close()
 
+    before = manager.get_job(int(job["id"]))
+    assert before["status"] == "processing"
     result = _apply(
         manager,
         job,
@@ -865,7 +867,7 @@ def test_sqlite_locked_disposition_rejects_each_persisted_canonical_mismatch(
     )
 
     assert result.outcome is OperationOutcome.BACKEND_CONFLICT
-    assert manager.get_job(int(job["id"]))["status"] == "processing"
+    assert manager.get_job(int(job["id"])) == before
 
 
 @pytest.mark.parametrize(

@@ -34,6 +34,7 @@ class TestParakeetONNX:
         # Mock inputs
         input1 = MagicMock()
         input1.name = "encoder_outputs"
+        input1.type = "tensor(float)"
         input1.shape = [1, None, 512]
 
         session.get_inputs.return_value = [input1]
@@ -41,6 +42,8 @@ class TestParakeetONNX:
         # Mock outputs
         output1 = MagicMock()
         output1.name = "logits"
+        output1.shape = [1, None, "vocabulary"]
+        output1.type = "tensor(float)"
 
         session.get_outputs.return_value = [output1]
 
@@ -272,12 +275,15 @@ class TestParakeetONNX:
         monkeypatch.setitem(sys.modules, "onnx_asr", types.SimpleNamespace(load_model=load_model))
         onnx_mod.unload_onnx_models()
 
-        def populate_missing_artifact(**kwargs) -> None:
+        def populate_missing_artifact(**kwargs) -> str:
+            if kwargs["local_files_only"]:
+                raise FileNotFoundError
             (model_dir / "config.json").write_text(
                 json.dumps({"model_type": "nemo-conformer-tdt", "features_size": 128}),
                 encoding="utf-8",
             )
             (model_dir / "encoder-model.int8.onnx").write_bytes(b"placeholder")
+            return str(model_dir)
 
         mock_download.side_effect = populate_missing_artifact
         encoder_input = types.SimpleNamespace(name="audio_signal", shape=[None, 128, None])
@@ -288,7 +294,7 @@ class TestParakeetONNX:
                 device="cpu",
             )
 
-        mock_download.assert_called_once()
+        assert sum(not call.kwargs["local_files_only"] for call in mock_download.call_args_list) == 1
         assert "config.json" in mock_download.call_args.kwargs["allow_patterns"]
         assert isinstance(session, onnx_mod.ParakeetOnnxAsrRuntime)
         assert tokenizer is not None
@@ -316,6 +322,7 @@ class TestParakeetONNX:
         model_id = "org/custom-parakeet-onnx"
         model_dir = tmp_path / ".cache" / "parakeet_onnx" / "org_custom-parakeet-onnx_default"
         model_dir.mkdir(parents=True)
+        mock_download.return_value = str(model_dir)
         for filename in ("decoder_joint-model.int8.onnx", "nemo128.onnx"):
             (model_dir / filename).write_bytes(b"placeholder")
         (model_dir / "vocab.txt").write_text("<unk> 0\n<blk> 1\n", encoding="utf-8")
@@ -338,7 +345,7 @@ class TestParakeetONNX:
 
         assert session is None
         assert tokenizer is None
-        mock_download.assert_called_once()
+        assert sum(not call.kwargs["local_files_only"] for call in mock_download.call_args_list) == 1
         mock_ort_session.assert_not_called()
 
     @patch(
@@ -363,6 +370,7 @@ class TestParakeetONNX:
         model_id = "org/custom-parakeet-onnx"
         model_dir = tmp_path / ".cache" / "parakeet_onnx" / "org_custom-parakeet-onnx_default"
         model_dir.mkdir(parents=True)
+        mock_download.return_value = str(model_dir)
         for filename in (
             "decoder_joint-model.int8.onnx",
             "encoder-model.int8.onnx",
@@ -400,7 +408,7 @@ class TestParakeetONNX:
 
         assert isinstance(session, onnx_mod.ParakeetOnnxAsrRuntime)
         assert tokenizer is not None
-        mock_download.assert_called_once()
+        assert sum(not call.kwargs["local_files_only"] for call in mock_download.call_args_list) == 1
         assert load_model.call_count == (1 if failure_site == "encoder" else 2)
 
     @patch(

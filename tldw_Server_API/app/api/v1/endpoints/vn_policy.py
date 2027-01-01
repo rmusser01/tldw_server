@@ -46,9 +46,7 @@ def _current_user_id(current_user: User) -> int:
 
 
 async def _profile_store(db_pool: DatabasePool = Depends(get_db_pool)) -> VNPolicyProfileStore:
-    store = VNPolicyProfileStore(db_pool)
-    await store.initialize()
-    return store
+    return await VNPolicyProfileStore.for_pool(db_pool)
 
 
 def _service(

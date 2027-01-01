@@ -1,12 +1,20 @@
 import { describe, expect, it } from "vitest"
 import { sha256 } from "@noble/hashes/sha2.js"
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js"
-import { getCurrentSectionArtifacts, buildSectionRenderRequest, getSpeechOptions, getCurrentSectionMix } from "../generationPayload"
+import { getCurrentSectionArtifacts, buildSectionRenderRequest, getSpeechOptions, getCurrentSectionMix, isReadySectionTake } from "../generationPayload"
 import type { AudioStudioProject } from "@/store/audio-studio"
 import type { AudioStudioArtifact } from "@/services/audio-studio"
 const project = { project_id: "p", title: "Two", workflow: "narration", status: "draft", current_revision_id: "r2", sections: [{ section_id: "s2", title: "Two", body_text: "Second", workflow: "narration", order: 0 }, { section_id: "s1", title: "One", body_text: "First", workflow: "narration", order: 1 }], tracks: [], clips: [], settings: { speech: { model: "pocket_tts", voice: "custom:reference", provider_hint: "pocket_tts", format: "wav" } } } satisfies AudioStudioProject
 const artifact = (section: string, text: string, id: string): AudioStudioArtifact => ({ artifact_id: id, artifact_type: "generated_audio", source_resource_kind: "section", source_resource_id: section, source_revision_id: "r1", mime_type: "audio/wav", metadata: { source_provider_hint: "pocket_tts", source_text_hash: bytesToHex(sha256(utf8ToBytes(text))), model: "pocket_tts", voice: "custom:reference" }, created_at: "2026-10-16T00:00:00Z" })
 describe("B06 saved speech output", () => {
+  it("offers legacy speech and excludes section music from Ready choices", () => {
+    const speech = { ...artifact("s1", "First", "speech"), size_bytes: 140, metadata: {} };
+    const aceStep = { ...speech, artifact_id: "ace-step", provider: "ace_step" };
+    const music = { ...speech, artifact_id: "music", metadata: { generation_kind: "music" } };
+    const choices = [speech, aceStep, music].filter((take) => isReadySectionTake(take, "s1"));
+    expect(choices.map((take) => take.artifact_id)).toEqual(["speech"]);
+  })
+
   it("retains unchanged audio after another section changes and renders the new order", () => {
     const outputs = [artifact("s1", "First", "a1"), artifact("s2", "Second", "a2")]
     expect(getCurrentSectionArtifacts(project, outputs).map((a) => a?.artifact_id)).toEqual(["a2", "a1"])

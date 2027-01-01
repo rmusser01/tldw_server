@@ -173,15 +173,8 @@ class TestMakeCacheKey:
             ({"radius": 2}, {}),
             ({"tag": "tag-2"}, {}),
             ({"source": "source-2"}, {}),
-            (
-                {
-                    "time_range": {
-                        "start": "2026-02-01T00:00:00Z",
-                        "end": None,
-                    }
-                },
-                {},
-            ),
+            ({"time_start": "2026-02-01T00:00:00Z"}, {}),
+            ({"time_end": "2026-03-01T00:00:00Z"}, {}),
             ({"time_range_field": "created_at"}, {}),
             ({"edge_types": [EdgeType.manual, EdgeType.semantic, EdgeType.wikilink]}, {}),
             ({}, {"max_nodes": 301}),
@@ -408,7 +401,7 @@ def _semantic_request(**updates: object) -> NoteGraphRequest:
         "edge_types": [EdgeType.manual, EdgeType.semantic],
         "tag": "tag-1",
         "source": "source-1",
-        "time_range": {"start": "2026-01-01T00:00:00Z", "end": None},
+        "time_start": "2026-01-01T00:00:00Z",
         "time_range_field": "updated_at",
     }
     values.update(updates)

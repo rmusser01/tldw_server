@@ -36,6 +36,19 @@ export const CORE_BLOCK_DEFINITIONS: ComposerBlockDefinition[] = [
   { type: "FinalFlowCheckBlock", label: "Final Flow Check" }
 ]
 
+export const COMPOSER_BLOCK_LABELS: Record<ComposerNodeType, string> = {
+  HeaderBlock: "Header",
+  IntroSummaryBlock: "Intro Summary",
+  ItemLoopBlock: "Item Loop",
+  GroupSectionBlock: "Group Section",
+  CtaFooterBlock: "CTA Footer",
+  FinalFlowCheckBlock: "Final Flow Check",
+  RawCodeBlock: "Raw Code"
+}
+
+export const getComposerBlockLabel = (type: ComposerNodeType): string =>
+  COMPOSER_BLOCK_LABELS[type] ?? type
+
 export const DEFAULT_BLOCK_SOURCE: Record<ComposerNodeType, string> = {
   HeaderBlock: "# {{ title }}",
   IntroSummaryBlock: "{% if has_briefing_summary %}\n{{ briefing_summary }}\n{% endif %}",
@@ -47,6 +60,24 @@ export const DEFAULT_BLOCK_SOURCE: Record<ComposerNodeType, string> = {
   FinalFlowCheckBlock: "{# final flow-check placeholder #}",
   RawCodeBlock: ""
 }
+
+export const DEFAULT_HTML_BLOCK_SOURCE: Record<ComposerNodeType, string> = {
+  HeaderBlock: "<header>\n  <h1>{{ title }}</h1>\n  <p>Generated: {{ generated_at }}</p>\n</header>",
+  IntroSummaryBlock:
+    "{% if has_briefing_summary %}\n<section class=\"intro\">\n  <p>{{ briefing_summary }}</p>\n</section>\n{% endif %}",
+  ItemLoopBlock:
+    "{% for item in items %}\n<article class=\"item\">\n  <h2><a href=\"{{ item.url }}\">{{ item.title }}</a></h2>\n  <p>{{ item.summary or item.llm_summary or '' }}</p>\n</article>\n{% endfor %}",
+  GroupSectionBlock:
+    "{% for group in groups %}\n<section class=\"group\">\n  <h2>{{ group.name }}</h2>\n  <ul>\n  {% for item in group.items %}\n    <li><a href=\"{{ item.url }}\">{{ item.title }}</a></li>\n  {% endfor %}\n  </ul>\n</section>\n{% endfor %}",
+  CtaFooterBlock: "<footer>\n  <p>For feedback or requests, reply to this briefing.</p>\n</footer>",
+  FinalFlowCheckBlock: "{# final flow-check placeholder #}",
+  RawCodeBlock: ""
+}
+
+export const getDefaultBlockSource = (
+  type: ComposerNodeType,
+  format: "md" | "html" = "md"
+): string => (format === "html" ? DEFAULT_HTML_BLOCK_SOURCE[type] : DEFAULT_BLOCK_SOURCE[type])
 
 const normalizeIdPrefix = (prefix: string): string => {
   const cleaned = String(prefix || "block")
@@ -80,11 +111,12 @@ export const createComposerNodeId = (prefix = "block", existingIds?: Iterable<st
 export const createComposerNode = (
   type: ComposerNodeType,
   source?: string,
-  existingIds?: Iterable<string>
+  existingIds?: Iterable<string>,
+  format: "md" | "html" = "md"
 ): ComposerNode => ({
   id: createComposerNodeId(type.replace(/Block$/, "").toLowerCase(), existingIds),
   type,
-  source: typeof source === "string" ? source : DEFAULT_BLOCK_SOURCE[type],
+  source: typeof source === "string" ? source : getDefaultBlockSource(type, format),
   enabled: true
 })
 

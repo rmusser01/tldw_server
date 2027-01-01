@@ -1,4 +1,3 @@
-import os
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -28,7 +27,7 @@ def _override_chat_deps(app, monkeypatch, chacha_db_path: Path):
     from tldw_Server_API.app.api.v1.API_Deps import ChaCha_Notes_DB_Deps as chacha_deps
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
-    monkeypatch.setattr(chat_endpoint, "perform_chat_api_call", lambda **kwargs: _chat_stub_response())
+    monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', lambda **kwargs: _chat_stub_response())
     monkeypatch.setattr(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test"}))
 
     async def _override_chacha_db_for_user(current_user=None):
@@ -38,12 +37,12 @@ def _override_chat_deps(app, monkeypatch, chacha_db_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_llm_budget_middleware_returns_402_on_overage(tmp_path, fresh_services):
+async def test_llm_budget_middleware_returns_402_on_overage(tmp_path, monkeypatch, fresh_services):
     # Configure SQLite for AuthNZ
-    os.environ['AUTH_MODE'] = 'multi_user'
-    os.environ['JWT_SECRET_KEY'] = 'test-secret-key-for-budget-402-12345678901234567890'
+    monkeypatch.setenv('AUTH_MODE', 'multi_user')
+    monkeypatch.setenv('JWT_SECRET_KEY', 'test-secret-key-for-budget-402-12345678901234567890')
     db_path = tmp_path / 'users.db'
-    os.environ['DATABASE_URL'] = f'sqlite:///{db_path}'
+    monkeypatch.setenv('DATABASE_URL', f'sqlite:///{db_path}')
 
     # Reset singletons and ensure schema
     from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
@@ -108,14 +107,36 @@ async def test_llm_budget_middleware_returns_402_on_overage(tmp_path, fresh_serv
         assert principal.get("user_id") == user_id
 
 
+def _record_budget_reads(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int]]:
+    """Count the real repository calls without replacing queries or their results."""
+    from tldw_Server_API.app.core.AuthNZ.repos.api_keys_repo import AuthnzApiKeysRepo
+    from tldw_Server_API.app.core.AuthNZ.repos.usage_repo import AuthnzUsageRepo
+
+    reads = []
+
+    def track(repo, name):
+        original = getattr(repo, name)
+
+        async def counted(self, *args, **kwargs):
+            reads.append((name, args[0] if args else kwargs["key_id"]))
+            return await original(self, *args, **kwargs)
+
+        monkeypatch.setattr(repo, name, counted)
+
+    track(AuthnzApiKeysRepo, "fetch_key_limits")
+    track(AuthnzUsageRepo, "summarize_key_day")
+    track(AuthnzUsageRepo, "summarize_key_rolling_window")
+    return reads
+
+
 @pytest.mark.asyncio
 async def test_llm_budget_allows_under_budget_chat_sqlite(tmp_path, monkeypatch, fresh_services):
-    os.environ["AUTH_MODE"] = "multi_user"
-    os.environ["JWT_SECRET_KEY"] = "test-secret-key-for-budget-200-12345678901234567890"
-    os.environ["DATABASE_URL"] = f"sqlite:///{tmp_path / 'users_under_budget.db'}"
-    os.environ["VIRTUAL_KEYS_ENABLED"] = "true"
-    os.environ["LLM_BUDGET_ENFORCE"] = "true"
-    os.environ["OPENAI_API_KEY"] = "test"
+    monkeypatch.setenv("AUTH_MODE", "multi_user")
+    monkeypatch.setenv("JWT_SECRET_KEY", "test-secret-key-for-budget-200-12345678901234567890")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'users_under_budget.db'}")
+    monkeypatch.setenv("VIRTUAL_KEYS_ENABLED", "true")
+    monkeypatch.setenv("LLM_BUDGET_ENFORCE", "true")
+    monkeypatch.setenv("OPENAI_API_KEY", "test")
 
     from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
     from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
@@ -146,6 +167,7 @@ async def test_llm_budget_allows_under_budget_chat_sqlite(tmp_path, monkeypatch,
 
     app_settings["CSRF_ENABLED"] = False
     _override_chat_deps(app, monkeypatch, tmp_path / "chacha_under_budget.db")
+    reads = _record_budget_reads(monkeypatch)
 
     try:
         with TestClient(app) as client:
@@ -156,16 +178,21 @@ async def test_llm_budget_allows_under_budget_chat_sqlite(tmp_path, monkeypatch,
             )
             assert r.status_code == 200, r.text
             assert r.json().get("choices")
+            assert reads == [
+                ("fetch_key_limits", vk["id"]),
+                ("summarize_key_day", vk["id"]),
+                ("summarize_key_rolling_window", vk["id"]),
+            ]
     finally:
         app.dependency_overrides.pop(chacha_deps.get_chacha_db_for_user, None)
 
 
 @pytest.mark.asyncio
-async def test_llm_budget_middleware_blocks_disallowed_endpoint_sqlite(tmp_path, fresh_services):
-    os.environ['AUTH_MODE'] = 'multi_user'
-    os.environ['JWT_SECRET_KEY'] = 'test-secret-key-for-endpoint-403-12345678901234567890'
+async def test_llm_budget_middleware_blocks_disallowed_endpoint_sqlite(tmp_path, monkeypatch, fresh_services):
+    monkeypatch.setenv('AUTH_MODE', 'multi_user')
+    monkeypatch.setenv('JWT_SECRET_KEY', 'test-secret-key-for-endpoint-403-12345678901234567890')
     db_path = tmp_path / 'users_endpoint.db'
-    os.environ['DATABASE_URL'] = f'sqlite:///{db_path}'
+    monkeypatch.setenv('DATABASE_URL', f'sqlite:///{db_path}')
 
     from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
     from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
@@ -205,11 +232,11 @@ async def test_llm_budget_middleware_blocks_disallowed_endpoint_sqlite(tmp_path,
 
 
 @pytest.mark.asyncio
-async def test_llm_budget_middleware_enforces_usd_budgets_sqlite(tmp_path, fresh_services):
-    os.environ['AUTH_MODE'] = 'multi_user'
-    os.environ['JWT_SECRET_KEY'] = 'test-secret-key-for-usd-402-12345678901234567890'
+async def test_llm_budget_middleware_enforces_usd_budgets_sqlite(tmp_path, monkeypatch, fresh_services):
+    monkeypatch.setenv('AUTH_MODE', 'multi_user')
+    monkeypatch.setenv('JWT_SECRET_KEY', 'test-secret-key-for-usd-402-12345678901234567890')
     db_path = tmp_path / 'users_usd.db'
-    os.environ['DATABASE_URL'] = f'sqlite:///{db_path}'
+    monkeypatch.setenv('DATABASE_URL', f'sqlite:///{db_path}')
 
     from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
     from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
@@ -305,11 +332,11 @@ async def test_llm_budget_middleware_enforces_usd_budgets_sqlite(tmp_path, fresh
 
 
 @pytest.mark.asyncio
-async def test_llm_budget_middleware_enforces_month_tokens_sqlite(tmp_path, fresh_services):
-    os.environ["AUTH_MODE"] = "multi_user"
-    os.environ["JWT_SECRET_KEY"] = "test-secret-key-for-month-tokens-12345678901234567890"
+async def test_llm_budget_middleware_enforces_month_tokens_sqlite(tmp_path, monkeypatch, fresh_services):
+    monkeypatch.setenv("AUTH_MODE", "multi_user")
+    monkeypatch.setenv("JWT_SECRET_KEY", "test-secret-key-for-month-tokens-12345678901234567890")
     db_path = tmp_path / "users_month_tokens.db"
-    os.environ["DATABASE_URL"] = f"sqlite:///{db_path}"
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_path}")
 
     from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
     from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
@@ -367,11 +394,11 @@ async def test_llm_budget_middleware_enforces_month_tokens_sqlite(tmp_path, fres
 
 
 @pytest.mark.asyncio
-async def test_llm_budget_middleware_returns_402_on_embeddings_overage(tmp_path, fresh_services):
-    os.environ['AUTH_MODE'] = 'multi_user'
-    os.environ['JWT_SECRET_KEY'] = 'test-secret-key-for-embeddings-402-12345678901234567890'
+async def test_llm_budget_middleware_returns_402_on_embeddings_overage(tmp_path, monkeypatch, fresh_services):
+    monkeypatch.setenv('AUTH_MODE', 'multi_user')
+    monkeypatch.setenv('JWT_SECRET_KEY', 'test-secret-key-for-embeddings-402-12345678901234567890')
     db_path = tmp_path / 'users_embeddings.db'
-    os.environ['DATABASE_URL'] = f'sqlite:///{db_path}'
+    monkeypatch.setenv('DATABASE_URL', f'sqlite:///{db_path}')
 
     from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
     from tldw_Server_API.app.core.AuthNZ.database import get_db_pool

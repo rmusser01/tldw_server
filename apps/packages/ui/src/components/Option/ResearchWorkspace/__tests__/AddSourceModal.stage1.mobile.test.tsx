@@ -83,7 +83,7 @@ describe("AddSourceModal Stage 1 mobile upload affordances", () => {
 
     const modal = document.querySelector(".ant-modal") as HTMLElement | null
     expect(modal).toBeTruthy()
-    expect(modal.style.width).toBe("600px")
+    expect(modal.style.width).toBe("740px")
   })
 
   it("uses touch copy and shows explicit browse button on mobile", () => {

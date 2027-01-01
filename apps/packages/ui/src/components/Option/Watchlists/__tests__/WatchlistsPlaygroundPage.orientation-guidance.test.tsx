@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
 import React from "react"
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react"
+import { render } from "@/components/Option/Watchlists/shared/__tests__/render-with-watchlists-query"
 import { MemoryRouter } from "react-router-dom"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { getTutorialById } from "@/tutorials/registry"
@@ -155,8 +156,21 @@ vi.mock("antd", async () => {
       ))}
     </select>
   )
+  const Popover = ({ open, onOpenChange, content, children }: any) => (
+    <div>
+      {React.isValidElement(children)
+        ? React.cloneElement(children as React.ReactElement<any>, {
+            onClick: (...args: any[]) => {
+              ;(children as any).props?.onClick?.(...args)
+              onOpenChange?.(!open)
+            }
+          })
+        : children}
+      {open ? <div>{content}</div> : null}
+    </div>
+  )
   const Tag = ({ children }: any) => <span>{children}</span>
-  return { ...actual, Alert, Tabs, Empty, Button, Modal, Drawer, Tooltip, Switch, Select, Tag }
+  return { ...actual, Alert, Tabs, Empty, Button, Modal, Drawer, Popover, Tooltip, Switch, Select, Tag }
 })
 
 vi.mock("@/components/Common/WorkspaceConnectionGate", () => ({
@@ -202,6 +216,10 @@ vi.mock("@/services/watchlists", () => ({
 vi.mock("@/utils/watchlists-onboarding-telemetry", () => ({
   trackWatchlistsOnboardingTelemetry: (...args: any[]) =>
     mocks.trackWatchlistsOnboardingTelemetryMock(...args)
+}))
+
+vi.mock("@/services/watchlists-overview", () => ({
+  fetchWatchlistsOverviewData: async () => ({ health: null })
 }))
 
 vi.mock("@/store/watchlists", () => ({
@@ -284,7 +302,6 @@ describe("WatchlistsPlaygroundPage orientation guidance", () => {
     ;(window as { __TLDW_WATCHLISTS_IA_EXPERIMENT__?: unknown }).__TLDW_WATCHLISTS_IA_EXPERIMENT__ = false
     localStorage.removeItem("watchlists:guided-tour:v1")
     localStorage.removeItem("watchlists:ia-experiment:v1")
-    localStorage.removeItem("watchlists:secondary-expanded:v1")
     localStorage.removeItem("watchlists:teach-points:v1")
   })
 
@@ -293,13 +310,12 @@ describe("WatchlistsPlaygroundPage orientation guidance", () => {
     delete (window as { __TLDW_WATCHLISTS_IA_EXPERIMENT__?: unknown }).__TLDW_WATCHLISTS_IA_EXPERIMENT__
     localStorage.removeItem("watchlists:guided-tour:v1")
     localStorage.removeItem("watchlists:ia-experiment:v1")
-    localStorage.removeItem("watchlists:secondary-expanded:v1")
     localStorage.removeItem("watchlists:teach-points:v1")
   })
 
   it("renders every Watchlists tutorial target on the default route", async () => {
     renderPage()
-    await screen.findByTestId("watchlists-outcome-first-region")
+    await screen.findByTestId("watchlists-container-shell")
 
     for (const step of getTutorialById("watchlists-basics")?.steps ?? []) {
       expect(document.querySelector(step.target), step.target).not.toBeNull()
@@ -328,15 +344,13 @@ describe("WatchlistsPlaygroundPage orientation guidance", () => {
     })
   })
 
-  it("uses the canonical alert for tab teach points", () => {
+  it("keeps tab help focused on contextual orientation without legacy teach-point alerts", () => {
     mocks.state.activeTab = "jobs"
     render(<WatchlistsPlaygroundPage />)
     fireEvent.click(screen.getByTestId("watchlists-help-icon"))
 
-    expect(screen.getByText("Monitor setup tip")).toBeInTheDocument()
-    expect(screen.getByTestId("watchlists-help-panel")).toContainElement(
-      screen.getByText("Monitor setup tip")
-    )
+    expect(screen.getByTestId("watchlists-orientation-title")).toHaveTextContent("Monitors")
+    expect(screen.queryByText("Monitor setup tip")).not.toBeInTheDocument()
   })
 
   it("supports the primary workflow journey from overview through reports", () => {
@@ -354,8 +368,7 @@ describe("WatchlistsPlaygroundPage orientation guidance", () => {
     )
     showTabGuidance()
     fireEvent.click(screen.getByTestId("watchlists-orientation-action-open-monitors"))
-    expect(mocks.state.setActiveTab).toHaveBeenCalledWith("sources")
-    expect(localStorage.getItem("watchlists:secondary-expanded:v1")).toContain("\"monitors\":true")
+    expect(mocks.state.setActiveTab).toHaveBeenCalledWith("jobs")
 
     mocks.state.activeTab = "jobs"
     rerender(
@@ -365,8 +378,7 @@ describe("WatchlistsPlaygroundPage orientation guidance", () => {
     )
     showTabGuidance()
     fireEvent.click(screen.getByTestId("watchlists-orientation-action-open-activity"))
-    expect(mocks.state.setActiveTab).toHaveBeenCalledWith("items")
-    expect(localStorage.getItem("watchlists:secondary-expanded:v1")).toContain("\"activity\":true")
+    expect(mocks.state.setActiveTab).toHaveBeenCalledWith("runs")
 
     mocks.state.activeTab = "runs"
     rerender(
@@ -379,12 +391,12 @@ describe("WatchlistsPlaygroundPage orientation guidance", () => {
     expect(mocks.state.setActiveTab).toHaveBeenCalledWith("outputs")
   })
 
-  it("keeps command palette reachable through Help without duplicate jump strips", () => {
+  it("keeps command palette reachable through workspace actions menu without duplicate jump strips", async () => {
     renderPage()
 
-    expect(screen.getByTestId("watchlists-health-bar")).toBeInTheDocument()
+    await screen.findByTestId("watchlists-container-shell")
     expect(screen.queryByTestId("watchlists-repeat-actions")).not.toBeInTheDocument()
-    fireEvent.click(screen.getByTestId("watchlists-help-icon"))
+    fireEvent.click(screen.getByTestId("watchlists-more-actions"))
     fireEvent.click(screen.getByTestId("watchlists-open-command-palette"))
     expect(screen.getByTestId("watchlists-command-palette-input")).toBeInTheDocument()
   })

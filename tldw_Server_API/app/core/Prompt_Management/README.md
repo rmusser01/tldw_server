@@ -67,7 +67,8 @@ Related Schemas
   - Prompts API typically guarded by token (`verify_token`) and per-user DB scoping.
   - Prompt Studio: `get_prompt_studio_user`, `require_project_access`, `require_project_write_access`, and `check_rate_limit` dependencies enforce access and quotas (see endpoint files at references above).
 - Exports
-  - CSV or Markdown via `db_export_prompts_formatted` (stream-safe for large outputs; base64 file content for HTTP responses).
+  - `GET /api/v1/prompts/export` returns base64-encoded CSV or a ZIP of Markdown files. Each ZIP member has a portable filename based on the prompt title. Titles that collide receive a numeric suffix, and long names are shortened to fit a filesystem component. The document contains the full title and UUID.
+  - `GET /api/v1/prompts/keywords/export-csv` returns a base64-encoded CSV of active keywords. Each HTTP export uses a private temporary file and removes it after reading. Direct callers of the database and interop exporters receive a completed path and own its cleanup.
 - Configuration
   - `USER_DB_BASE_DIR` (from `tldw_Server_API.app.core.config`): per-user DB root directory; defaults to `Databases/user_databases/` under the project root. Override via environment variable or `Config_Files/config.txt` as needed.
   - Prompt Studio backend can be selected in tests via `TLDW_PS_BACKEND` (see tests README).

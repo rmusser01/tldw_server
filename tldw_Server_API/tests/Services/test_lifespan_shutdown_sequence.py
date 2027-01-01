@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from threading import get_ident
 from types import SimpleNamespace
 
 import pytest
@@ -75,7 +76,15 @@ async def test_run_lifespan_shutdown_sequence_stops_lifecycle_phases_in_order(
         worker_lifecycle_session=worker_lifecycle_session,
     )
     calls: list[tuple[str, dict[str, object]]] = []
+    app.state.moderation_gateway_hooks_remover = lambda: calls.append(("moderation-remove", {}))
     recorded_totals: list[int] = []
+    lifespan_thread = get_ident()
+    def record_file_log_drain():
+        assert get_ident() != lifespan_thread
+        assert recorded_totals == [250]
+        calls.append(("file-log-drain", {}))
+
+    monkeypatch.setattr(lifespan_shutdown_sequence, "drain_system_log_on_shutdown", record_file_log_drain)
     monotonic_values = iter((10.0, 10.25))
 
     @contextmanager
@@ -173,7 +182,6 @@ async def test_run_lifespan_shutdown_sequence_stops_lifecycle_phases_in_order(
             app=app,
             worker_runtime=worker_runtime,
             readiness_state={"ready": True},
-            db_pool="db-pool",
             session_manager="session-manager",
             heavy_startup_handles="heavy-handles",
             build_legacy_shutdown_context=lambda **kwargs: kwargs,
@@ -203,6 +211,8 @@ async def test_run_lifespan_shutdown_sequence_stops_lifecycle_phases_in_order(
         "engine",
         "post-cleanup",
         "final",
+        "moderation-remove",  # after every worker-drain step, so draining workers' calls stay moderated
+        "file-log-drain",
     ]
     assert calls[0][1]["segment_name"] == "transition_handoff"
     assert calls[2][1]["worker_lifecycle_session"] is worker_lifecycle_session
@@ -226,10 +236,8 @@ async def test_run_lifespan_shutdown_sequence_stops_lifecycle_phases_in_order(
     assert "jobs_metrics_task" not in calls[9][1]
     assert "media_ingest_jobs_task" not in calls[9][1]
     assert "stopped_background_worker_names" not in calls[9][1]
-    assert calls[10][1]["db_pool"] == "db-pool"
     assert calls[10][1]["session_manager"] == "session-manager"
     assert calls[10][1]["heavy_startup_handles"] == "heavy-handles"
-    assert calls[10][1]["in_pytest_for_db_pool_shutdown"] is True
     assert calls[10][1]["in_pytest_for_tts_shutdown"] is True
     assert app.state._tldw_shutdown_quiesced_job_poller_names == ["core_jobs_task"]
     assert app.state._tldw_shutdown_stopped_background_worker_names == [
@@ -334,7 +342,6 @@ async def test_run_lifespan_shutdown_sequence_skips_managed_phase_stops_without_
         app=app,
         worker_runtime=LifespanWorkerRuntimeState(),
         readiness_state={},
-        db_pool=None,
         session_manager=None,
         heavy_startup_handles=None,
         build_legacy_shutdown_context=lambda **kwargs: kwargs,

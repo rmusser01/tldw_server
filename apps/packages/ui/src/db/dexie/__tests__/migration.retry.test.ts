@@ -2,7 +2,7 @@ import Dexie from "dexie"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { db } from "../schema"
 import { PageAssistDatabase } from "../chat"
-import { exportChatHistory } from "../helpers"
+import { deleteHistoriesByDateRange, exportChatHistory } from "../helpers"
 import { getLocalHistoryOwner } from "../history-selection"
 import { withLegacyChatStorageLock } from "../legacy-chat-storage"
 import { DatabaseMigration, getAllSessionIds, runAllMigrations } from "../migration"
@@ -186,6 +186,36 @@ it("does not erase a legacy chat that shares the ID of a scoped local row", asyn
   expect(source.old).toEqual([message])
   expect(source.session_files_old).toBeDefined()
   expect(await db.chatHistories.get("old")).toBeUndefined()
+})
+
+it("keeps the whole IndexedDB group available for retry when a later legacy erase fails", async () => {
+  const secondHistory = { ...history, id: "second", createdAt: 0 }
+  source.chatHistories = [history, secondHistory]
+  source.second = [{ ...message, id: "second-message", history_id: "second" }]
+  source.session_files_second = { sessionId: "second", files: [{ id: "second-file" }], retrievalEnabled: true }
+  expect((await new DatabaseMigration().migrateAllData()).errors).toEqual([])
+  const snapshot = () => Promise.all([
+    db.chatHistories.toArray(), db.messages.toArray(), db.searchTokens.toArray(), db.sessionFiles.toArray()
+  ])
+  const before = await snapshot()
+  const remove = chrome.storage.local.remove
+  const failure = vi.spyOn(chrome.storage.local, "remove").mockImplementation(((keys: string[], done: () => void) => {
+    if (keys.includes("second")) throw new Error("Second legacy erase failed")
+    remove(keys, done)
+  }) as typeof remove)
+
+  await expect(deleteHistoriesByDateRange("older")).rejects.toThrow("Second legacy erase failed")
+  expect(await snapshot()).toEqual(before)
+  expect(source.chatHistories).toEqual([secondHistory])
+  expect(source.session_files_old).toBeUndefined()
+  expect(source.session_files_second).toBeDefined()
+
+  failure.mockRestore()
+  await expect(deleteHistoriesByDateRange("older")).resolves.toEqual(["old", "second"])
+  expect(await snapshot()).toEqual([[], [], [], []])
+  expect(source.chatHistories).toEqual([])
+  expect(source.session_files_second).toBeUndefined()
+  expect(source.prompts).toBeDefined()
 })
 
 it("erases uncopied chats and orphan messages and files without removing other browser data", async () => {

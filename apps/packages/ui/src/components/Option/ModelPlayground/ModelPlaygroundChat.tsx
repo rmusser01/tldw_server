@@ -15,54 +15,12 @@ import { normalizeChatSubmitResult } from "@/hooks/chat/chat-action-utils"
 import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
 import { useMessageOption } from "@/hooks/useMessageOption"
 import { PlaygroundMessage } from "@/components/Common/Playground/Message"
+import { buildChatTimelineBlocks } from "../Playground/chat-timeline-blocks"
 import { PlaygroundEmpty } from "@/components/Option/Playground/PlaygroundEmpty"
 import { ProviderIcons } from "@/components/Common/ProviderIcon"
 import { MAX_COMPARE_MODELS } from "@/hooks/chat/compare-constants"
 import { useAntdNotification } from "@/hooks/useAntdNotification"
 import useDynamicTextareaSize from "@/hooks/useDynamicTextareaSize"
-
-type TimelineBlock =
-  | { kind: "single"; index: number }
-  | {
-      kind: "compare"
-      userIndex: number
-      assistantIndices: number[]
-      clusterId: string
-    }
-
-const buildBlocks = (
-  messages: { messageType?: string; clusterId?: string }[]
-): TimelineBlock[] => {
-  const blocks: TimelineBlock[] = []
-  const used = new Set<number>()
-
-  messages.forEach((msg, idx) => {
-    if (used.has(idx)) return
-
-    if (msg.messageType === "compare:user" && msg.clusterId) {
-      const assistants: number[] = []
-      messages.forEach((m, j) => {
-        if (j !== idx && m.clusterId === msg.clusterId) {
-          if (m.messageType === "compare:reply") {
-            assistants.push(j)
-          }
-          used.add(j)
-        }
-      })
-      used.add(idx)
-      blocks.push({
-        kind: "compare",
-        userIndex: idx,
-        assistantIndices: assistants,
-        clusterId: msg.clusterId
-      })
-    } else {
-      blocks.push({ kind: "single", index: idx })
-    }
-  })
-
-  return blocks
-}
 
 /**
  * ModelPlaygroundChat - Chat interface for Model Playground
@@ -103,7 +61,10 @@ export const ModelPlaygroundChat: React.FC = () => {
 
   const attachTextarea = useDynamicTextareaSize(textareaRef, message, 200)
 
-  const blocks = React.useMemo(() => buildBlocks(messages), [messages])
+  const blocks = React.useMemo(
+    () => buildChatTimelineBlocks(messages, "model-playground"),
+    [messages]
+  )
 
   // Ensure selected model is in compare list when compare mode is on
   React.useEffect(() => {

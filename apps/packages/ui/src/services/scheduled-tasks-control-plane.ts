@@ -373,6 +373,7 @@ export interface ScheduledTaskResultListParams {
   run_id?: string | null
   review_state?: ScheduledTaskReviewState | string | null
   kind?: ScheduledTaskResultKind | string | null
+  destination?: "home" | "results"
   limit?: number
   offset?: number
 }

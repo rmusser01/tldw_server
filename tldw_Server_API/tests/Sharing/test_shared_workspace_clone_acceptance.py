@@ -142,12 +142,12 @@ def clone_harness(request, monkeypatch: pytest.MonkeyPatch, tmp_path):
         str(tmp_path / "clone-target.db"),
         client_id="recipient-9",
     )
-    source.upsert_workspace(
+    source.workspace_store.upsert_workspace(
         _SOURCE_WORKSPACE_ID,
         "Evidence review",
         description="Review set",
     )
-    source.add_workspace_source(
+    source.workspace_store.add_workspace_source(
         _SOURCE_WORKSPACE_ID,
         {
             "id": "source-1",
@@ -156,11 +156,11 @@ def clone_harness(request, monkeypatch: pytest.MonkeyPatch, tmp_path):
             "position": 0,
         },
     )
-    source.add_workspace_note(
+    source.workspace_store.add_workspace_note(
         _SOURCE_WORKSPACE_ID,
         {"title": "Research note", "content": "Grounded observation"},
     )
-    source.add_workspace_artifact(
+    source.workspace_store.add_workspace_artifact(
         _SOURCE_WORKSPACE_ID,
         {
             "id": "artifact-1",
@@ -341,6 +341,111 @@ def _archive_job(harness: _Harness, operation_id: str) -> None:
 
 
 @pytest.mark.asyncio
+async def test_empty_clone_survives_worker_restart_with_default_name(
+    clone_harness: _Harness,
+) -> None:
+    """Reopen Jobs after acceptance and check publication from the recipient API."""
+    harness = clone_harness
+    source = harness.source.workspace_store
+    target = harness.target.workspace_store
+    source.delete_workspace_source(_SOURCE_WORKSPACE_ID, "source-1")
+    source.delete_workspace_artifact(_SOURCE_WORKSPACE_ID, "artifact-1")
+    (note,) = source.list_workspace_notes(_SOURCE_WORKSPACE_ID)
+    source.delete_workspace_note(_SOURCE_WORKSPACE_ID, note["id"])
+
+    def submit():
+        return harness.client.post(
+            "/api/v1/sharing/shared-with-me/42/clone",
+            headers={"Idempotency-Key": _IDEMPOTENCY_KEY},
+            json={},
+        )
+
+    response = submit()
+    assert response.status_code == 202
+    admitted = response.json()
+    workspace_id = admitted["workspace_id"]
+    assert target.get_workspace(workspace_id) is None
+    events = []
+
+    class Audit:
+        async def log(self, event_type: str, **fields: Any) -> None:
+            events.append((event_type, fields["metadata"], target.get_workspace(workspace_id)))
+
+    # The API retains its original manager. The worker only gets the durable store.
+    harness.jobs = (
+        JobManager(None, backend="postgres", db_url=harness.jobs_dsn)
+        if harness.jobs_dsn is not None
+        else JobManager(harness.jobs.db_path)
+    )
+    runtime = harness.runtime
+    harness.runtime = SharedWorkspaceCloneRuntime(
+        jobs=harness.jobs,
+        access_service=harness.access,
+        load_chacha_db=runtime.load_chacha_db,
+        media_session_factory=runtime.media_session_factory,
+        share_repo=runtime.share_repo,
+        audit_service=Audit(),
+    )
+    assert await _run_worker_once(harness) is CloneFinalizationOutcome.PUBLISHED
+    status = harness.client.get(admitted["poll_href"]).json()
+    assert status["status"] == "succeeded"
+    assert submit().json() == status
+    assert source.get_workspace(workspace_id) is None
+    assert target.get_workspace(_SOURCE_WORKSPACE_ID) is None
+    ((event, metadata, published),) = events
+    assert event == "share.cloned"
+    assert metadata["operation_id"] == admitted["operation_id"]
+    assert published["id"] == workspace_id
+    assert published["name"] == "Evidence review"
+    assert published["description"] == "Review set"
+    assert not any(status["result"]["counts"].values())
+
+
+@pytest.mark.asyncio
+async def test_partial_clone_replay_reports_only_committed_items(
+    clone_harness: _Harness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Replay must preserve the counts and the one successful write."""
+    harness = clone_harness
+    harness.source.workspace_store.add_workspace_note(
+        _SOURCE_WORKSPACE_ID,
+        {"title": "Keep", "content": "Second note"},
+    )
+    target = harness.target.workspace_store
+    add_note = target.add_workspace_note
+
+    def reject_write(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("target write failed")
+
+    def write_one_note(workspace_id: str, payload: dict[str, Any]):
+        if payload["title"] == "Keep":
+            return add_note(workspace_id, payload)
+        raise RuntimeError("target note failed")
+
+    with monkeypatch.context() as writes:
+        writes.setattr(target, "add_workspace_source", reject_write)
+        writes.setattr(target, "add_workspace_note", write_one_note)
+        writes.setattr(target, "add_workspace_artifact", reject_write)
+        admitted = _post(harness).json()
+        assert await _run_worker_once(harness) is CloneFinalizationOutcome.PUBLISHED
+
+    status = harness.client.get(admitted["poll_href"]).json()
+    assert status["status"] == "succeeded"
+    assert status["result"]["outcome"] == "partial"
+    assert _post(harness).json() == status
+    workspace_id = admitted["workspace_id"]
+    counts = status["result"]["counts"]
+    notes = target.list_workspace_notes(workspace_id)
+    assert [note["title"] for note in notes] == ["Keep"]
+    assert counts["notes_copied"] == len(notes)
+    assert counts["sources_copied"] == len(target.list_workspace_sources(workspace_id)) == 0
+    assert counts["artifacts_copied"] == len(target.list_workspace_artifacts(workspace_id)) == 0
+    for kind in ("sources", "notes", "artifacts"):
+        assert counts[f"{kind}_failed"] == 1
+
+
+@pytest.mark.asyncio
 async def test_api_worker_publication_and_archived_replay_are_one_durable_flow(
     clone_harness: _Harness,
 ) -> None:
@@ -361,12 +466,17 @@ async def test_api_worker_publication_and_archived_replay_are_one_durable_flow(
     assert status.json()["result"]["readiness"]["vector_search"] == (
         "needs_indexing"
     )
-    assert clone_harness.target.get_workspace(operation["workspace_id"])["id"] == (
-        operation["workspace_id"]
-    )
-    assert len(clone_harness.target.list_workspace_sources(operation["workspace_id"])) == 1
-    assert len(clone_harness.target.list_workspace_notes(operation["workspace_id"])) == 1
-    assert len(clone_harness.target.list_workspace_artifacts(operation["workspace_id"])) == 1
+    workspace = clone_harness.target.workspace_store.get_workspace(operation["workspace_id"])
+    assert workspace["id"] == operation["workspace_id"]
+    assert workspace["name"] == "Recipient evidence copy"
+    assert workspace["description"] == "Review set"
+    counts = status.json()["result"]["counts"]
+    for kind in ("sources", "notes", "artifacts"):
+        assert counts[f"{kind}_copied"] == 1
+        assert counts[f"{kind}_failed"] == 0
+    assert len(clone_harness.target.workspace_store.list_workspace_sources(operation["workspace_id"])) == 1
+    assert len(clone_harness.target.workspace_store.list_workspace_notes(operation["workspace_id"])) == 1
+    assert len(clone_harness.target.workspace_store.list_workspace_artifacts(operation["workspace_id"])) == 1
 
     _archive_job(clone_harness, operation["operation_id"])
     clone_harness.access.error = SharedWorkspaceNotFound()
@@ -417,7 +527,7 @@ async def test_hard_exit_reconciliation_keeps_target_hidden_until_publication(
     before = clone_harness.client.get(admitted["poll_href"])
     assert before.json()["status"] == "running"
     assert before.json()["progress"]["phase"] == "finalizing"
-    assert clone_harness.target.get_workspace(admitted["workspace_id"]) is None
+    assert clone_harness.target.workspace_store.get_workspace(admitted["workspace_id"]) is None
 
     summary = await reconcile_shared_workspace_clone_jobs(
         jobs=clone_harness.jobs,
@@ -428,7 +538,7 @@ async def test_hard_exit_reconciliation_keeps_target_hidden_until_publication(
 
     assert summary["published"] == 1
     assert after.json()["status"] == "succeeded"
-    assert clone_harness.target.get_workspace(admitted["workspace_id"])["id"] == (
+    assert clone_harness.target.workspace_store.get_workspace(admitted["workspace_id"])["id"] == (
         admitted["workspace_id"]
     )
 
@@ -451,7 +561,7 @@ async def test_revocation_before_execution_fails_without_leaving_a_target(
         "message": "Access to the shared workspace ended before the copy completed.",
         "cleanup_state": "complete",
     }
-    assert clone_harness.target.get_workspace(admitted["workspace_id"]) is None
+    assert clone_harness.target.workspace_store.get_workspace(admitted["workspace_id"]) is None
 
 
 @pytest.mark.asyncio
@@ -465,7 +575,7 @@ async def test_fatal_publication_failure_is_cleaned_and_bounded(
         raise RuntimeError("private publication database detail")
 
     monkeypatch.setattr(
-        clone_harness.target,
+        clone_harness.target.workspace_store,
         "publish_clone_target",
         _fail_publication,
     )
@@ -480,4 +590,4 @@ async def test_fatal_publication_failure_is_cleaned_and_bounded(
     )
     assert status.json()["error"]["cleanup_state"] == "complete"
     assert "private" not in str(status.json())
-    assert clone_harness.target.get_workspace(admitted["workspace_id"]) is None
+    assert clone_harness.target.workspace_store.get_workspace(admitted["workspace_id"]) is None

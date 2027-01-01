@@ -27,14 +27,18 @@ class NotesConfig(BaseAdapterConfig):
 class PromptsConfig(BaseAdapterConfig):
     """Config for prompts adapter."""
 
-    action: Literal["create", "read", "update", "delete", "list", "search"] = Field(
+    action: Literal["create", "read", "get", "update", "delete", "list", "search"] = Field(
         "create", description="Action to perform"
     )
-    prompt_id: str | None = Field(None, description="Prompt ID for read/update/delete")
+    prompt_id: int | str | None = Field(None, description="Prompt ID for read/update/delete")
     name: str | None = Field(None, description="Prompt name")
-    content: str | None = Field(None, description="Prompt content (templated)")
-    description: str | None = Field(None, description="Prompt description")
+    content: str | None = Field(None, description="User prompt text (templated); explicit user_prompt takes precedence")
+    description: str | None = Field(None, description="Prompt details (templated)")
     tags: list[str] | None = Field(None, description="Tags for the prompt")
+    user_prompt: str | None = Field(None, description="Explicit user prompt text (templated)")
+    uuid: str | None = Field(None, description="Prompt UUID for read/update/delete")
+    new_name: str | None = Field(None, description="New name for an existing prompt")
+    page: int = Field(1, ge=1, description="Requested list or search page")
     category: str | None = Field(None, description="Prompt category")
     query: str | None = Field(None, description="Search query (for search action)")
     limit: int = Field(20, ge=1, le=100, description="Maximum results for list/search")

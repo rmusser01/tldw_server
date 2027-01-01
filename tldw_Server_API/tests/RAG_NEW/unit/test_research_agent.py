@@ -515,7 +515,7 @@ async def test_default_registry_passes_runtime_to_local_database_action(monkeypa
     assert paths["characters"] == "characters.sqlite"
     assert paths["kanban"] == "kanban.sqlite"
     assert captured["media_kwargs"] == {  # nosec B101 -- Pytest asserts the updated real contract.
-        "config": None,
+        "config": captured["retrieval_config"],
         "user_id": "42",
         "media_db": media_adapter,
         "credential_runtime": runtime,
@@ -914,7 +914,7 @@ async def test_research_loop_normalizes_known_action_name_case(monkeypatch):
     "action_json",
     ['["provider-action-secret"]', '"provider-action-secret"'],
 )
-async def test_research_loop_maps_untrusted_action_names_to_safe_completion(
+async def test_research_loop_stops_on_an_invalid_action_without_reporting_a_step(
     monkeypatch,
     action_json,
 ):
@@ -922,16 +922,14 @@ async def test_research_loop_maps_untrusted_action_names_to_safe_completion(
 
     async def fake_chat_call_async(**_kwargs):
         return (
-            '{"reasoning":"stop safely","action":'
+            '{"reasoning":"private-provider-diagnostic","action":'
             f"{action_json}"
             ',"params":{}}'
         )
 
     monkeypatch.setattr(chat_service, "perform_chat_api_call_async", fake_chat_call_async)
-    classification = QueryClassification(
-        skip_search=False,
-        standalone_query="safe action normalization",
-    )
+    classification = QueryClassification(skip_search=False, standalone_query="safe action normalization")
+    events = []
 
     output = await ra.research_loop(
         query="safe action normalization",
@@ -939,10 +937,15 @@ async def test_research_loop_maps_untrusted_action_names_to_safe_completion(
         mode="speed",
         max_iterations=1,
         registry=ra.ActionRegistry(),
+        on_progress=events.append,
     )
 
-    assert output.steps[0].action_name == "done"
-    assert "provider-action-secret" not in str(output)
+    assert output.steps == []
+    assert output.total_iterations == 0
+    assert output.metadata["terminal_reason"] == "invalid_response"
+    assert [event.event_type for event in events] == ["research_complete"]
+    assert "provider-action-secret" not in str((output, events))
+    assert "private-provider-diagnostic" not in str((output, events))
 
 
 @pytest.mark.asyncio

@@ -894,12 +894,12 @@ export const RagSearchBar: React.FC<Props> = ({
           title={
             <div className="flex items-center gap-2">
               <span className="text-sm font-medium text-text">{title || t("sidepanel:rag.untitled", "Untitled")}</span>
-              {scoreLabel && <span className="text-[10px] text-text-muted">{scoreLabel}</span>}
+              {scoreLabel && <span className="text-caption text-text-muted">{scoreLabel}</span>}
             </div>
           }
           description={
             <div className="space-y-1">
-              {metaText && <div className="text-[10px] text-text-muted">{metaText}</div>}
+              {metaText && <div className="text-caption text-text-muted">{metaText}</div>}
               <div className="text-xs text-text-muted line-clamp-3">
                 {search.draftSettings.highlight_query_terms ? highlightText(snippet, search.resolvedQuery) : snippet}
               </div>
@@ -947,15 +947,15 @@ export const RagSearchBar: React.FC<Props> = ({
           <div className="flex flex-wrap items-center gap-2 mb-2">
             <span className="text-xs font-semibold text-text">{t("sidepanel:rag.title", "Search & Context")}</span>
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[11px] text-text-muted">{t("sidepanel:rag.preset", "Preset")}</span>
+              <span className="text-caption text-text-muted">{t("sidepanel:rag.preset", "Preset")}</span>
               <Select size="small" value={search.preset} onChange={(value) => search.applyPresetSelection(value as any)} options={[{ label: "Fast", value: "fast" }, { label: "Balanced", value: "balanced" }, { label: "Thorough", value: "thorough" }, { label: "Custom", value: "custom" }]} aria-label={t("sidepanel:rag.preset", "Preset")} className="min-w-28" />
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[11px] text-text-muted">{t("sidepanel:rag.strategy", "Strategy")}</span>
+              <span className="text-caption text-text-muted">{t("sidepanel:rag.strategy", "Strategy")}</span>
               <Select size="small" value={search.draftSettings.strategy} onChange={(value) => search.updateSetting("strategy", value as any)} options={STRATEGY_OPTIONS} aria-label={t("sidepanel:rag.strategy", "Strategy")} className="min-w-28" />
             </div>
             <div className="flex items-center gap-2">
-              <span className="text-[11px] text-text-muted">{t("sidepanel:rag.explainOnly", "Explain only")}</span>
+              <span className="text-caption text-text-muted">{t("sidepanel:rag.explainOnly", "Explain only")}</span>
               <Switch size="small" checked={search.draftSettings.explain_only} onChange={(checked) => search.updateSetting("explain_only", checked)} aria-label={t("sidepanel:rag.explainOnly", "Explain only")} />
             </div>
             <Button size="small" type="link" onClick={search.resetToBalanced}>
@@ -1192,7 +1192,7 @@ export const RagSearchBar: React.FC<Props> = ({
               {filter.advancedOpen && (
                 <div className="space-y-3">
                   <div className="flex flex-col gap-1">
-                    <span className="text-[11px] text-text-muted">{t("sidepanel:rag.searchAllSettings", "Search all settings")}</span>
+                    <span className="text-caption text-text-muted">{t("sidepanel:rag.searchAllSettings", "Search all settings")}</span>
                     <Input placeholder={t("sidepanel:rag.searchSettings", "Search settings")} value={filter.advancedSearch} aria-label={t("sidepanel:rag.searchAllSettings", "Search all settings")} onChange={(e) => filter.setAdvancedSearch(e.target.value)} />
                   </div>
                   {advancedItems.length === 0 ? (
@@ -1261,7 +1261,7 @@ export const RagSearchBar: React.FC<Props> = ({
                         <div key={tab.id} className="flex items-center justify-between gap-2 rounded border border-border bg-surface2 px-2 py-1">
                           <div className="min-w-0">
                             <div className="truncate text-xs text-text">{tab.title || tab.url}</div>
-                            <div className="truncate text-[10px] text-text-muted">{tab.url}</div>
+                            <div className="truncate text-caption text-text-muted">{tab.url}</div>
                           </div>
                           {onRemoveTab && <Button size="small" type="link" onClick={() => onRemoveTab(tab.id)}>{t("common:remove", "Remove")}</Button>}
                         </div>
@@ -1276,7 +1276,7 @@ export const RagSearchBar: React.FC<Props> = ({
                           <div key={tab.id} className="flex items-center justify-between gap-2 rounded border border-border bg-surface2 px-2 py-1">
                             <div className="min-w-0">
                               <div className="truncate text-xs text-text">{tab.title || tab.url}</div>
-                              <div className="truncate text-[10px] text-text-muted">{tab.url}</div>
+                              <div className="truncate text-caption text-text-muted">{tab.url}</div>
                             </div>
                             <Button size="small" type="link" onClick={() => onAddTab(tab)}>{t("common:add", "Add")}</Button>
                           </div>
@@ -1304,7 +1304,7 @@ export const RagSearchBar: React.FC<Props> = ({
                         <div key={file.id} className="flex items-center justify-between gap-2 rounded border border-border bg-surface2 px-2 py-1">
                           <div className="min-w-0">
                             <div className="truncate text-xs text-text">{file.filename}</div>
-                            <div className="text-[10px] text-text-muted">{formatFileSize(file.size)}</div>
+                            <div className="text-caption text-text-muted">{formatFileSize(file.size)}</div>
                           </div>
                           {onRemoveFile && <Button size="small" type="link" onClick={() => onRemoveFile(file.id)}>{t("common:remove", "Remove")}</Button>}
                         </div>

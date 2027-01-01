@@ -1,5 +1,8 @@
 import { useStorage } from "@plasmohq/storage/hook"
-import { DEFAULT_CHAT_SETTINGS } from "@/types/chat-settings"
+import {
+  DEFAULT_CHAT_SETTINGS,
+  MAX_TOOL_CALLS_PER_TURN_KEY
+} from "@/types/chat-settings"
 
 export const useChatSettings = () => {
   const [copilotResumeLastChat, setCopilotResumeLastChat] = useStorage(
@@ -159,6 +162,10 @@ export const useChatSettings = () => {
     "chatAssistantTextSize",
     DEFAULT_CHAT_SETTINGS.chatAssistantTextSize
   )
+  const [maxToolCallsPerTurn, setMaxToolCallsPerTurn] = useStorage(
+    MAX_TOOL_CALLS_PER_TURN_KEY,
+    DEFAULT_CHAT_SETTINGS.maxToolCallsPerTurn
+  )
 
   return {
     copilotResumeLastChat,
@@ -236,6 +243,8 @@ export const useChatSettings = () => {
     userTextSize,
     setUserTextSize,
     assistantTextSize,
-    setAssistantTextSize
+    setAssistantTextSize,
+    maxToolCallsPerTurn,
+    setMaxToolCallsPerTurn
   }
 }

@@ -55,36 +55,29 @@ def _ensure_sync_loop() -> asyncio.AbstractEventLoop | None:
     """Ensure a background event loop exists for sync/threadpool calls."""
     global _SYNC_LOOP, _SYNC_LOOP_THREAD
     with _SYNC_LOOP_LOCK:
-        if (
-            _SYNC_LOOP_THREAD
-            and _SYNC_LOOP_THREAD.is_alive()
-            and _SYNC_LOOP
-            and _SYNC_LOOP.is_running()
-        ):
-            return _SYNC_LOOP
-
-        _SYNC_LOOP = None
-        _SYNC_LOOP_READY.clear()
-
         def _run() -> None:
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
             global _SYNC_LOOP
-            _SYNC_LOOP = loop
-            _SYNC_LOOP_READY.set()
-            loop.run_forever()
-            loop.close()
+            # The runner cancels what is left and waits for it before closing the loop. A write
+            # cut off by the close would keep the audit database locked.
+            with asyncio.Runner() as runner:
+                _SYNC_LOOP = loop = runner.get_loop()
+                loop.call_soon(_SYNC_LOOP_READY.set)
+                loop.run_forever()
 
-        _SYNC_LOOP_THREAD = threading.Thread(
-            target=_run,
-            name="evaluations-audit-sync-loop",
-            daemon=True,
-        )
-        _SYNC_LOOP_THREAD.start()
+        if _SYNC_LOOP_THREAD is None or not _SYNC_LOOP_THREAD.is_alive():
+            _SYNC_LOOP = None
+            _SYNC_LOOP_READY.clear()
+            _SYNC_LOOP_THREAD = threading.Thread(
+                target=_run,
+                name="evaluations-audit-sync-loop",
+                daemon=True,
+            )
+            _SYNC_LOOP_THREAD.start()
 
-    if not _SYNC_LOOP_READY.wait(timeout=1.0):
-        return None
-    return _SYNC_LOOP
+        # Wait inside the lock for the loop to run, so a second caller finds it instead of starting another.
+        if not _SYNC_LOOP_READY.wait(timeout=1.0):
+            return None
+        return _SYNC_LOOP
 
 
 def _stop_sync_loop() -> None:

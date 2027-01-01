@@ -161,7 +161,9 @@ const buildChatSettingsState = () => ({
   userTextSize: "md" as const,
   setUserTextSize: vi.fn(),
   assistantTextSize: "md" as const,
-  setAssistantTextSize: vi.fn()
+  setAssistantTextSize: vi.fn(),
+  maxToolCallsPerTurn: 250,
+  setMaxToolCallsPerTurn: vi.fn()
 })
 
 describe("ChatSettings background image controls", () => {
@@ -420,6 +422,32 @@ describe("ChatSettings background image controls", () => {
   })
 })
 
+// CC-11 (#3112): '@' tab mentions read browser tabs, which only the extension
+// can do; in the web app the switch made '@' open an empty tab list.
+describe("ChatSettings tab mentions switch", () => {
+  const TAB_MENTIONS_LABEL = "generalSettings.settings.tabMentionsEnabled.label"
+
+  beforeEach(() => {
+    useChatSettingsMock.mockReturnValue(buildChatSettingsState())
+    useStorageMock.mockImplementation((_key: string, defaultValue: unknown) =>
+      [defaultValue, vi.fn(), { isLoading: false }] as const
+    )
+    useSettingMock.mockReturnValue([undefined, vi.fn(), { isLoading: false }])
+  })
+
+  it("offers tab mentions in the extension", () => {
+    runtime.extension = true
+    render(<ChatSettings />)
+    expect(screen.getByRole("switch", { name: TAB_MENTIONS_LABEL })).toBeInTheDocument()
+  })
+
+  it("leaves tab mentions out of the web app, which cannot read browser tabs", () => {
+    runtime.extension = false
+    render(<ChatSettings />)
+    expect(screen.queryByRole("switch", { name: TAB_MENTIONS_LABEL })).toBeNull()
+  })
+})
+
 describe("ChatSettings side panel pinned composer (XS-09)", () => {
   const SIDEPANEL_LABEL = "Keep the side panel chat input visible while scrolling"
   const setSidepanelSticky = vi.fn()
@@ -478,5 +506,44 @@ describe("ChatSettings side panel pinned composer (XS-09)", () => {
       .closest(".group") as HTMLElement
     fireEvent.click(within(row).getByRole("button", { name: "Reset to default" }))
     expect(setSidepanelSticky).toHaveBeenCalledWith(true)
+  })
+})
+
+describe("ChatSettings max tool calls per turn", () => {
+  beforeEach(() => {
+    useStorageMock.mockImplementation((_key: string, defaultValue: unknown) => [
+      defaultValue,
+      vi.fn(),
+      { isLoading: false }
+    ])
+    useSettingMock.mockReturnValue([undefined, vi.fn(), { isLoading: false }])
+  })
+
+  it("renders default 250 and persists positive integer updates", () => {
+    const state = buildChatSettingsState()
+    useChatSettingsMock.mockReturnValue(state)
+    render(<ChatSettings />)
+
+    const input = screen.getByRole("spinbutton", { name: "Max tool calls per turn" })
+    expect(input).toHaveValue(250)
+
+    fireEvent.change(input, { target: { value: "400" } })
+    expect(state.setMaxToolCallsPerTurn).toHaveBeenCalledWith(400)
+
+    fireEvent.change(input, { target: { value: "0" } })
+    expect(state.setMaxToolCallsPerTurn).toHaveBeenCalledTimes(1)
+  })
+
+  it("resets a custom tool call limit back to 250", () => {
+    const state = buildChatSettingsState()
+    state.maxToolCallsPerTurn = 500
+    useChatSettingsMock.mockReturnValue(state)
+    render(<ChatSettings />)
+
+    const row = screen
+      .getByRole("spinbutton", { name: "Max tool calls per turn" })
+      .closest(".group") as HTMLElement
+    fireEvent.click(within(row).getByRole("button", { name: "Reset to default" }))
+    expect(state.setMaxToolCallsPerTurn).toHaveBeenCalledWith(250)
   })
 })

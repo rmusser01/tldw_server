@@ -2,7 +2,7 @@ import React from "react"
 import { ConfigProvider } from "antd"
 import userEvent from "@testing-library/user-event"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import NotesManagerPage from "../NotesManagerPage"
 
@@ -159,6 +159,8 @@ describe("NotesManagerPage stage 40 advanced editing and navigation", () => {
     vi.clearAllMocks()
     capabilityState.hasNotes = true
     window.localStorage.clear()
+    // These tests read the Inspector: start with it open, as a user who opened it once (R2-WRI-04).
+    localStorage.setItem("notes-inspector-open", "true")
     mockConfirmDanger.mockResolvedValue(true)
     mockGetSetting.mockResolvedValue(null)
     mockSetSetting.mockResolvedValue(undefined)
@@ -365,12 +367,9 @@ describe("NotesManagerPage stage 40 advanced editing and navigation", () => {
   it("renders editor meta labels as small muted text", async () => {
     renderPage()
 
-    await screen.findByPlaceholderText("Write your note here... (Markdown supported)")
-    for (const label of ["Formatting", "Assist"]) {
-      const element = screen.getAllByText(label)[0]
-      expect(element, label).toHaveClass("text-[11px]", "text-text-muted")
-      expect(element.className, label).not.toMatch(/ant-typography/)
-    }
+    const textarea = await screen.findByPlaceholderText("Write your note here... (Markdown supported)")
+    fireEvent.change(textarea, { target: { value: "Some draft content" } })
+    // The toolbar's "Formatting" and "Assist" labels became an Assist menu (R2-WRI-02).
     // The editor hint under the content field; its wording depends on whether
     // a note is open (NO-04), its styling does not.
     const hint = document.getElementById("notes-editor-content-help")
@@ -427,6 +426,13 @@ describe("NotesManagerPage stage 40 advanced editing and navigation", () => {
     })
 
     expect(await screen.findByTestId("notes-toc-panel")).toBeInTheDocument()
+    // AX-14: the contents sit under the note title's h2.
+    expect(
+      within(screen.getByTestId("notes-toc-panel")).getByRole("heading", {
+        level: 3,
+        name: /^Table of contents/
+      })
+    ).toBeInTheDocument()
     fireEvent.click(screen.getByTestId("notes-toc-item-section-b"))
 
     await waitFor(() => {
@@ -518,12 +524,12 @@ describe("NotesManagerPage stage 40 advanced editing and navigation", () => {
       if (mode === "wysiwyg")
         fireEvent.click(screen.getByTestId("notes-input-mode-wysiwyg"))
       fireEvent.click(
-        screen.getByRole("button", { name: "Preview", exact: true })
+        screen.getByRole("button", { name: "Preview" })
       )
       fireEvent.click(screen.getByTestId("notes-toc-item-end"))
       await waitFor(() =>
         expect(
-          screen.getByRole("button", { name: "Split", exact: true })
+          screen.getByRole("button", { name: "Split" })
         ).toHaveAttribute("aria-pressed", "true")
       )
       await waitFor(() => {
@@ -605,7 +611,7 @@ describe("NotesManagerPage stage 40 advanced editing and navigation", () => {
       screen.getByPlaceholderText("Write your note here... (Markdown supported)"),
       { target: { value: source } }
     )
-    fireEvent.click(screen.getByRole("button", { name: "Split", exact: true }))
+    fireEvent.click(screen.getByRole("button", { name: "Split" }))
     const textarea = screen.getByPlaceholderText(
       "Write your note here... (Markdown supported)"
     ) as HTMLTextAreaElement

@@ -20,7 +20,7 @@ const RESPONSIVE_ROUTE_MATRIX: ResponsiveRouteMatrixEntry[] = [
   { path: '/mcp-hub', heading: /mcp hub/i },
   { path: '/stt', heading: /speech to text/i },
   { path: '/tts', heading: /text to speech/i },
-  { path: '/chat-workspace', heading: /chat workspace/i },
+  { path: '/chat-workspace', heading: /chat/i, allowRedirect: true },
 ];
 
 // Allows minor sub-pixel and scrollbar variance while still catching real page overflow.
@@ -249,7 +249,8 @@ test.describe('Chat mobile first action', () => {
                 stickyChatInput: true,
                 playgroundComposerOptionsExpanded: false,
                 playgroundChatLayoutMode: mode,
-                playgroundChatContextRailVisible: false,
+                // A saved rail preference shows the mobile controls without expanding either panel.
+                playgroundChatContextRailVisible: mode === 'cockpit',
                 playgroundChatRuntimeRailVisible: false,
                 playgroundChatMobileCockpitPanel: null,
                 selectedModel: 'tldw:openai/layout-chat',

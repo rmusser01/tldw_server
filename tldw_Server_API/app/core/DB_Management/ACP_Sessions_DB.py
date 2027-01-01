@@ -10,15 +10,38 @@ import json
 import os
 import sqlite3
 import threading
+import time
+import uuid
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from loguru import logger
-from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
-    configure_sqlite_connection,
-)
 
-_SCHEMA_VERSION = 16
+from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
+    execute_sqlite_schema,
+    open_versioned_sqlite_connection,
+    sqlite_schema_upgrade,
+)
+from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
+
+_SCHEMA_VERSION = 20
+_WEBHOOK_WINDOW_SECONDS = 60
+_WEBHOOK_RECEIPT_SECONDS = 300
+
+
+@dataclass(frozen=True)
+class WebhookAdmission:
+    """A delivery decision or a fenced right to submit one Scheduler task."""
+
+    status: str
+    handoff_key: str | None = None
+    claim_id: str | None = None
+    task_id: str | None = None
+
+
 
 _SCHEMA_SQL = """\
 CREATE TABLE IF NOT EXISTS sessions (
@@ -75,6 +98,13 @@ CREATE TABLE IF NOT EXISTS session_messages (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_session_idx
     ON session_messages(session_id, message_index);
+
+CREATE TABLE IF NOT EXISTS admin_agent_configs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    settings TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT
+);
 
 CREATE TABLE IF NOT EXISTS agent_registry (
     agent_type TEXT PRIMARY KEY,
@@ -165,6 +195,19 @@ CREATE TABLE IF NOT EXISTS webhook_triggers (
 CREATE INDEX IF NOT EXISTS idx_webhook_triggers_owner
     ON webhook_triggers(owner_user_id);
 
+CREATE TABLE IF NOT EXISTS webhook_deliveries (
+    trigger_id TEXT NOT NULL REFERENCES webhook_triggers(id) ON DELETE CASCADE,
+    delivery_hash TEXT NOT NULL,
+    handoff_key TEXT NOT NULL UNIQUE,
+    claim_id TEXT,
+    admitted_at REAL NOT NULL,
+    expires_at REAL NOT NULL,
+    task_id TEXT,
+    PRIMARY KEY (trigger_id, delivery_hash)
+);
+CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_expiry ON webhook_deliveries(expires_at);
+CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_window ON webhook_deliveries(trigger_id, admitted_at);
+
 CREATE TABLE IF NOT EXISTS config_templates (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
@@ -243,6 +286,124 @@ def _utcnow_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _reported_usage(result: dict[str, Any]) -> tuple[int, int, int]:
+    """Read provider counters, including an independently reported total."""
+    usage = result.get("usage")
+    usage = usage if isinstance(usage, dict) else {}
+
+    def reported_tokens(*names: str) -> int | None:
+        for name in names:
+            value = usage.get(name)
+            if type(value) is int and value >= 0:
+                return value
+        return None
+
+    p_tokens = reported_tokens("prompt_tokens", "input_tokens", "inputTokens") or 0
+    c_tokens = reported_tokens("completion_tokens", "output_tokens", "outputTokens") or 0
+    reported_total = reported_tokens("total_tokens", "totalTokens")
+    t_tokens = reported_total if reported_total is not None else p_tokens + c_tokens
+    return p_tokens, c_tokens, t_tokens
+
+
+def _add_daily_usage(
+    conn: sqlite3.Connection, session_id: str, day: str, prompt: int, completion: int, total: int,
+) -> None:
+    """Accumulate this session's UTC bucket in the same transaction as its lifetime counters."""
+    if prompt or completion or total:
+        conn.execute(
+            """INSERT INTO session_daily_usage (usage_day, session_id, prompt, completion, total)
+               VALUES (?, ?, ?, ?, ?)
+               ON CONFLICT (usage_day, session_id) DO UPDATE SET
+                   prompt = prompt + excluded.prompt, completion = completion + excluded.completion,
+                   total = total + excluded.total""",
+            (day, session_id, prompt, completion, total),
+        )
+
+
+def _backfill_current_day(conn: sqlite3.Connection) -> None:
+    """Recover v18 usage attributable to the current day at cutover."""
+    today = _utcnow_iso()[:10]
+
+    def utc_day(value: str | None) -> str | None:
+        stamp = parse_iso_utc(value)
+        return stamp.date().isoformat() if stamp is not None else None
+
+    conn.create_function("acp_migration_utc_day", 1, utc_day, deterministic=True)
+    try:
+        # A session wholly within this UTC day has exact counters, including
+        # legacy direct updates and excluding any inherited fork transcript.
+        conn.execute(
+            """INSERT INTO session_daily_usage (usage_day, session_id, prompt, completion, total)
+               SELECT ?, session_id, prompt_tokens, completion_tokens, total_tokens FROM sessions
+               WHERE acp_migration_utc_day(created_at) = ? AND acp_migration_utc_day(last_activity_at) = ?
+                 AND (prompt_tokens != 0 OR completion_tokens != 0 OR total_tokens != 0)""",
+            (today, today, today),
+        )
+        # The activity timestamp can move backwards when writers commit out of
+        # order. Attribute spanning sessions by retained provider responses.
+        rows = conn.execute(
+            """SELECT s.session_id, s.created_at, s.forked_from, m.timestamp, m.raw_data, EXISTS (
+                   SELECT 1 FROM session_messages AS following
+                   WHERE following.session_id = m.session_id AND following.message_index = m.message_index + 1
+                     AND following.timestamp = m.timestamp
+               ) AS followed_in_exchange
+               FROM session_messages AS m JOIN sessions AS s ON s.session_id = m.session_id
+               WHERE m.role = 'assistant' AND m.raw_data IS NOT NULL AND acp_migration_utc_day(m.timestamp) = ?
+                 AND NOT coalesce(acp_migration_utc_day(s.created_at) = ?
+                                  AND acp_migration_utc_day(s.last_activity_at) = ?, 0)
+                 AND (s.prompt_tokens != 0 OR s.completion_tokens != 0 OR s.total_tokens != 0)
+                 AND NOT EXISTS (
+                     SELECT 1 FROM session_messages AS parent
+                     WHERE parent.session_id = s.forked_from AND parent.message_index = m.message_index
+                       AND parent.timestamp = m.timestamp AND parent.raw_data = m.raw_data
+                 )""", (today, today, today),
+        )
+        for row in rows:
+            if row["forked_from"]:
+                created = parse_iso_utc(row["created_at"])
+                stamp = parse_iso_utc(row["timestamp"])
+                if created is None or stamp is None or stamp <= created:
+                    continue
+            try:
+                result = json.loads(row["raw_data"])
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(result, dict):
+                continue
+            # v18 had no exchange marker. An assistant-role object followed at
+            # the same timestamp may be caller-supplied prompt history.
+            if result.get("role") == "assistant" and row["followed_in_exchange"]:
+                continue
+            _add_daily_usage(conn, row["session_id"], today, *_reported_usage(result))
+    finally:
+        conn.create_function("acp_migration_utc_day", 1, None)
+
+
+def _session_expired(
+    created_at: str, last_activity_at: str | None, now_iso: str, ttl: int, max_duration: int,
+) -> bool:
+    """Check a candidate row with the full precision and formats of historical ACP timestamps."""
+    created = parse_iso_utc(created_at)
+    if created is None:
+        return False
+    now = datetime.fromisoformat(now_iso)
+    if (now - created).total_seconds() >= max_duration:
+        return True
+    last_active = parse_iso_utc(last_activity_at) or created
+    return (now - last_active).total_seconds() >= ttl
+
+
+def _message_dict(row: sqlite3.Row) -> dict[str, Any]:
+    """Decode stored message JSON, retaining non-JSON legacy values."""
+    message = dict(row)
+    if message.get("raw_data"):
+        try:
+            message["raw_data"] = json.loads(message["raw_data"])
+        except (json.JSONDecodeError, TypeError):
+            pass
+    return message
+
+
 def _ensure_column(
     conn: sqlite3.Connection,
     table_name: str,
@@ -312,12 +473,25 @@ class ACPSessionsDB:
         conn: sqlite3.Connection | None = getattr(self._conn_local, "conn", None)
         if conn is None:
             os.makedirs(os.path.dirname(self._db_path), exist_ok=True)
-            conn = sqlite3.connect(self._db_path, timeout=10)
-            conn.row_factory = sqlite3.Row
-            configure_sqlite_connection(conn)
+            conn = open_versioned_sqlite_connection(self._db_path, "ACP sessions", _SCHEMA_VERSION)
+            conn.create_function("acp_session_expired", 5, _session_expired, deterministic=True)
             self._conn_local.conn = conn
         self._ensure_schema()
         return conn
+
+    @contextmanager
+    def _transaction(self) -> Iterator[sqlite3.Connection]:
+        """Commit this operation on its own, or nest it in the caller's transaction."""
+        conn = self._get_conn()
+        conn.execute("SAVEPOINT acp_session_operation")
+        try:
+            yield conn
+            conn.execute("RELEASE acp_session_operation")
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK TO acp_session_operation")
+                conn.execute("RELEASE acp_session_operation")
+            raise
 
     def _ensure_schema(self) -> None:
         """Create tables if needed (idempotent, double-checked locking)."""
@@ -329,11 +503,19 @@ class ACPSessionsDB:
             conn: sqlite3.Connection | None = getattr(self._conn_local, "conn", None)
             if conn is None:
                 return  # _get_conn will call us again after creating conn
-            conn.executescript(_SCHEMA_SQL)
-            # Migrate schema forward as needed
-            current_version = conn.execute("PRAGMA user_version").fetchone()[0]
+            self._upgrade_schema(conn)
+            self._initialized = True
+            logger.debug("ACP Sessions DB schema initialized at {}", self._db_path)
+
+    @staticmethod
+    def _upgrade_schema(conn: sqlite3.Connection) -> None:
+        """Apply the base tables and migrations only for a supported, older schema."""
+        with sqlite_schema_upgrade(conn, "ACP sessions", _SCHEMA_VERSION) as current_version:
+            if current_version == _SCHEMA_VERSION:
+                return
+            execute_sqlite_schema(conn, _SCHEMA_SQL)
             if current_version < 2:
-                conn.executescript("""
+                execute_sqlite_schema(conn, """
                     CREATE TABLE IF NOT EXISTS agent_registry (
                         agent_type TEXT PRIMARY KEY,
                         name TEXT NOT NULL,
@@ -370,7 +552,7 @@ class ACPSessionsDB:
                     );
                 """)
             if current_version < 3:
-                conn.executescript("""
+                execute_sqlite_schema(conn, """
                     CREATE TABLE IF NOT EXISTS agent_health_history (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
                         agent_type TEXT NOT NULL,
@@ -489,7 +671,7 @@ class ACPSessionsDB:
                     "budget_exhausted INTEGER NOT NULL DEFAULT 0",
                 )
             if current_version < 8:
-                conn.executescript("""
+                execute_sqlite_schema(conn, """
                     CREATE TABLE IF NOT EXISTS permission_policies (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
                         name TEXT NOT NULL,
@@ -503,7 +685,7 @@ class ACPSessionsDB:
                     );
                 """)
             if current_version < 9:
-                conn.executescript("""
+                execute_sqlite_schema(conn, """
                     CREATE TABLE IF NOT EXISTS permission_decisions (
                         id TEXT PRIMARY KEY,
                         user_id INTEGER NOT NULL,
@@ -522,7 +704,7 @@ class ACPSessionsDB:
                         ON permission_decisions(tool_pattern);
                 """)
             if current_version < 10:
-                conn.executescript("""
+                execute_sqlite_schema(conn, """
                     CREATE TABLE IF NOT EXISTS webhook_triggers (
                         id TEXT PRIMARY KEY,
                         name TEXT NOT NULL,
@@ -539,7 +721,7 @@ class ACPSessionsDB:
                         ON webhook_triggers(owner_user_id);
                 """)
             if current_version < 11:
-                conn.executescript("""
+                execute_sqlite_schema(conn, """
                     CREATE TABLE IF NOT EXISTS config_templates (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
                         name TEXT NOT NULL,
@@ -647,25 +829,67 @@ class ACPSessionsDB:
                     "runtime_backend TEXT NOT NULL DEFAULT 'acp_downstream'",
                 )
             if current_version < 16:
-                _ensure_column(
-                    conn,
-                    "sessions",
-                    "sandbox_session_id",
-                    "sandbox_session_id TEXT",
-                )
-                _ensure_column(
-                    conn,
-                    "sessions",
-                    "sandbox_run_id",
-                    "sandbox_run_id TEXT",
-                )
-                conn.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON sessions(workspace_id)"
-                )
-            conn.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
-            conn.commit()
-            self._initialized = True
-            logger.debug("ACP Sessions DB schema initialized at {}", self._db_path)
+                ACPSessionsDB._upgrade_schema_v16(conn)
+            if current_version < 17:
+                ACPSessionsDB._upgrade_schema_v17(conn)
+            if current_version < 19:
+                execute_sqlite_schema(conn, """
+                    CREATE TABLE IF NOT EXISTS session_daily_usage (
+                        usage_day TEXT NOT NULL,
+                        session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+                        prompt INTEGER NOT NULL, completion INTEGER NOT NULL, total INTEGER NOT NULL,
+                        PRIMARY KEY (usage_day, session_id)
+                    ) WITHOUT ROWID;
+                    CREATE INDEX IF NOT EXISTS idx_daily_usage_session ON session_daily_usage(session_id);
+                    CREATE INDEX IF NOT EXISTS idx_sessions_active ON sessions(status) WHERE status = 'active';
+                """)
+                _backfill_current_day(conn)
+
+    @staticmethod
+    def _upgrade_schema_v16(conn: sqlite3.Connection) -> None:
+        _ensure_column(conn, "sessions", "sandbox_session_id", "sandbox_session_id TEXT")
+        _ensure_column(conn, "sessions", "sandbox_run_id", "sandbox_run_id TEXT")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON sessions(workspace_id)")
+
+    @staticmethod
+    def _upgrade_schema_v17(conn: sqlite3.Connection) -> None:
+        execute_sqlite_schema(
+            conn,
+            """
+            CREATE TABLE IF NOT EXISTS session_attempts (
+                attempt_id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                generation INTEGER NOT NULL,
+                command_id TEXT,
+                status TEXT NOT NULL DEFAULT 'running',
+                stop_reason TEXT,
+                started_at TEXT NOT NULL,
+                settled_at TEXT,
+                metadata_json TEXT NOT NULL DEFAULT '{}'
+            );
+            CREATE INDEX IF NOT EXISTS idx_attempts_session_gen
+                ON session_attempts(session_id, generation DESC);
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_attempts_session_command
+                ON session_attempts(session_id, command_id)
+                WHERE command_id IS NOT NULL;
+
+            CREATE TABLE IF NOT EXISTS session_pending_decisions (
+                request_id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                attempt_id TEXT,
+                generation INTEGER NOT NULL DEFAULT 0,
+                decision_kind TEXT NOT NULL DEFAULT 'permission',
+                tool_name TEXT,
+                payload_json TEXT NOT NULL DEFAULT '{}',
+                status TEXT NOT NULL DEFAULT 'pending',
+                expires_at TEXT,
+                created_at TEXT NOT NULL,
+                resolved_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_pending_decisions_session_status
+                ON session_pending_decisions(session_id, status);
+            """,
+        )
 
     # ------------------------------------------------------------------
     # Row conversion
@@ -837,12 +1061,11 @@ class ACPSessionsDB:
 
     def set_bootstrap_ready(self, session_id: str, ready: bool) -> None:
         """Set the bootstrap_ready flag for a session."""
-        conn = self._get_conn()
-        conn.execute(
-            "UPDATE sessions SET bootstrap_ready = ? WHERE session_id = ?",
-            (int(ready), session_id),
-        )
-        conn.commit()
+        with self._transaction() as conn:
+            conn.execute(
+                "UPDATE sessions SET bootstrap_ready = ? WHERE session_id = ?",
+                (int(ready), session_id),
+            )
 
     def clear_needs_bootstrap(self, session_id: str) -> None:
         """Clear the needs_bootstrap flag and update activity timestamp."""
@@ -889,7 +1112,7 @@ class ACPSessionsDB:
         where_sql = f" WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
         # Safe dynamic SQL: column names are fixed above; values remain bound parameters.
         count_query = f"SELECT COUNT(*) FROM sessions{where_sql}"  # nosec B608
-        rows_query = f"SELECT * FROM sessions{where_sql} ORDER BY created_at DESC LIMIT ? OFFSET ?"  # nosec B608
+        rows_query = f"SELECT * FROM sessions{where_sql} ORDER BY created_at DESC, session_id ASC LIMIT ? OFFSET ?"  # nosec B608
 
         count_row = conn.execute(count_query, filter_params).fetchone()
         total = count_row[0] if count_row else 0
@@ -974,12 +1197,13 @@ class ACPSessionsDB:
         ).fetchall()
         return [dict(r) for r in rows]
 
-    def get_agent_usage_stats(self, *, since_iso: str) -> list[dict[str, Any]]:
+    def get_agent_usage_stats(self, *, since_iso: str, by_model: bool = False) -> list[dict[str, Any]]:
         """Aggregate per-agent token usage for sessions created on or after *since_iso*."""
         conn = self._get_conn()
         query = (
             "SELECT "
-            "  agent_type, "
+            "  agent_type, CASE WHEN :by_model THEN model END AS cost_model, "
+            "  MAX(total_tokens != prompt_tokens + completion_tokens) AS incomplete_tokens, "
             "  COUNT(*) AS invocation_count, "
             "  COALESCE(SUM(total_tokens), 0) AS total_tokens, "
             "  COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens, "
@@ -990,12 +1214,16 @@ class ACPSessionsDB:
             "    ELSE 0 "
             "  END AS avg_tokens_per_session "
             "FROM sessions "
-            "WHERE created_at >= ? "
-            "GROUP BY agent_type "
+            "WHERE created_at >= :since "
+            "GROUP BY agent_type, cost_model "
             "ORDER BY total_tokens DESC"
         )
-        rows = conn.execute(query, [since_iso]).fetchall()
-        return [dict(r) for r in rows]
+        rows = conn.execute(query, {"since": since_iso, "by_model": by_model}).fetchall()
+        result = [dict(row) for row in rows]
+        if not by_model:
+            for row in result:
+                del row["cost_model"], row["incomplete_tokens"]
+        return result
 
     # ------------------------------------------------------------------
     # Run history queries (date-filtered)
@@ -1222,20 +1450,8 @@ class ACPSessionsDB:
             inserted += 1
 
             # Extract token usage
-            usage = result.get("usage")
-            usage = usage if isinstance(usage, dict) else {}
-
-            def reported_tokens(*names: str) -> int | None:
-                for name in names:
-                    value = usage.get(name)
-                    if type(value) is int and value >= 0:
-                        return value
-                return None
-
-            p_tokens = reported_tokens("prompt_tokens", "input_tokens", "inputTokens") or 0
-            c_tokens = reported_tokens("completion_tokens", "output_tokens", "outputTokens") or 0
-            reported_total = reported_tokens("total_tokens", "totalTokens")
-            t_tokens = reported_total if reported_total is not None else p_tokens + c_tokens
+            p_tokens, c_tokens, t_tokens = _reported_usage(result)
+            _add_daily_usage(conn, session_id, now[:10], p_tokens, c_tokens, t_tokens)
 
             # Update session counters
             conn.execute(
@@ -1282,17 +1498,8 @@ class ACPSessionsDB:
             sql += " LIMIT -1 OFFSET ?"
             params.append(offset)
 
-        rows = conn.execute(sql, params).fetchall()
-        results: list[dict[str, Any]] = []
-        for r in rows:
-            d = dict(r)
-            if d.get("raw_data"):
-                try:
-                    d["raw_data"] = json.loads(d["raw_data"])
-                except (json.JSONDecodeError, TypeError):
-                    pass
-            results.append(d)
-        return results
+        with closing(conn.execute(sql, params)) as rows:
+            return [_message_dict(row) for row in rows]
 
     def get_messages_for_sessions(
         self,
@@ -1304,43 +1511,25 @@ class ACPSessionsDB:
         if not session_ids:
             return {}
 
-        conn = self._get_conn()
         grouped: dict[str, list[dict[str, Any]]] = {
             session_id: [] for session_id in session_ids
         }
+        unique_ids = list(grouped)
         safe_chunk_size = max(1, int(chunk_size))
-        conn.execute(
-            "CREATE TEMP TABLE IF NOT EXISTS temp_acp_message_session_ids "
-            "(session_id TEXT PRIMARY KEY)"
-        )
-
-        for start in range(0, len(session_ids), safe_chunk_size):
-            chunk = session_ids[start:start + safe_chunk_size]
-            conn.execute("DELETE FROM temp_acp_message_session_ids")
-            conn.executemany(
-                "INSERT INTO temp_acp_message_session_ids(session_id) VALUES (?)",
-                [(session_id,) for session_id in chunk],
-            )
-            rows = conn.execute(
-                """
-                SELECT m.session_id, m.role, m.content, m.timestamp, m.raw_data
-                FROM session_messages AS m
-                JOIN temp_acp_message_session_ids AS ids
-                  ON ids.session_id = m.session_id
-                ORDER BY m.session_id, m.message_index
-                """
-            ).fetchall()
-            for row in rows:
-                d = dict(row)
-                session_id = str(d.pop("session_id"))
-                if d.get("raw_data"):
-                    try:
-                        d["raw_data"] = json.loads(d["raw_data"])
-                    except (json.JSONDecodeError, TypeError):
-                        pass
-                grouped.setdefault(session_id, []).append(d)
-
-        conn.execute("DELETE FROM temp_acp_message_session_ids")
+        sql = """
+            SELECT session_id, role, content, timestamp, raw_data
+            FROM session_messages
+            WHERE session_id IN (SELECT value FROM json_each(?))
+            ORDER BY session_id, message_index
+        """
+        # All batches share a read snapshot, including when an export spans a heartbeat or prompt.
+        with self._transaction() as conn:
+            for start in range(0, len(unique_ids), safe_chunk_size):
+                chunk = unique_ids[start:start + safe_chunk_size]
+                with closing(conn.execute(sql, (json.dumps(chunk),))) as rows:
+                    for row in rows:
+                        message = _message_dict(row)
+                        grouped[message.pop("session_id")].append(message)
         return grouped
 
     def update_token_usage(
@@ -1350,20 +1539,33 @@ class ACPSessionsDB:
         completion_tokens: int,
     ) -> None:
         """Directly increment token counters for a session."""
-        conn = self._get_conn()
         total = prompt_tokens + completion_tokens
-        conn.execute(
-            """
-            UPDATE sessions SET
-                prompt_tokens = prompt_tokens + ?,
-                completion_tokens = completion_tokens + ?,
-                total_tokens = total_tokens + ?,
-                last_activity_at = ?
-            WHERE session_id = ?
-            """,
-            (prompt_tokens, completion_tokens, total, _utcnow_iso(), session_id),
-        )
-        conn.commit()
+        now = _utcnow_iso()
+        with self._transaction() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE sessions SET
+                    prompt_tokens = prompt_tokens + ?,
+                    completion_tokens = completion_tokens + ?,
+                    total_tokens = total_tokens + ?,
+                    last_activity_at = ?
+                WHERE session_id = ?
+                """,
+                (prompt_tokens, completion_tokens, total, now, session_id),
+            )
+            if cursor.rowcount:
+                _add_daily_usage(conn, session_id, now[:10], prompt_tokens, completion_tokens, total)
+
+    def get_realtime_stats(self) -> dict[str, Any]:
+        """Read active sessions and today's UTC usage in one SQLite snapshot."""
+        row = self._get_conn().execute(
+            """SELECT (SELECT count(*) FROM sessions WHERE status = 'active') AS active_sessions,
+                      coalesce(sum(prompt), 0) AS prompt, coalesce(sum(completion), 0) AS completion,
+                      coalesce(sum(total), 0) AS total
+               FROM session_daily_usage WHERE usage_day = ?""", (_utcnow_iso()[:10],),
+        ).fetchone()
+        return {"active_sessions": row["active_sessions"],
+                "tokens_today": {name: row[name] for name in ("prompt", "completion", "total")}}
 
     def update_session_budget(
         self,
@@ -1450,54 +1652,55 @@ class ACPSessionsDB:
         Returns the new session dict, or None if the source does not exist
         or is not owned by *user_id*.
         """
-        source = self.get_session(source_session_id)
-        if source is None or source["user_id"] != user_id:
-            return None
+        with self.fork_session_transaction(
+            source_session_id, new_session_id, message_index, user_id, name,
+        ) as child:
+            return child
 
-        # Create new session copying key fields from source
-        self.register_session(
-            session_id=new_session_id,
-            user_id=user_id,
-            agent_type=source.get("agent_type", "custom"),
-            name=name or source.get("name", ""),
-            cwd=source.get("cwd", ""),
-            tags=source.get("tags"),
-            mcp_servers=source.get("mcp_servers"),
-            persona_id=source.get("persona_id"),
-            workspace_id=source.get("workspace_id"),
-            workspace_group_id=source.get("workspace_group_id"),
-            scope_snapshot_id=source.get("scope_snapshot_id"),
-            forked_from=source_session_id,
-            needs_bootstrap=True,
-            model=source.get("model"),
-        )
-
-        # Copy messages from source up to message_index (inclusive)
-        conn = self._get_conn()
-        rows = conn.execute(
-            "SELECT message_index, role, content, timestamp, raw_data"
-            " FROM session_messages WHERE session_id = ? AND message_index <= ?"
-            " ORDER BY message_index",
-            (source_session_id, message_index),
-        ).fetchall()
-
-        for r in rows:
-            conn.execute(
-                "INSERT INTO session_messages (session_id, message_index, role, content, timestamp, raw_data)"
-                " VALUES (?, ?, ?, ?, ?, ?)",
-                (new_session_id, r["message_index"], r["role"], r["content"],
-                 r["timestamp"], r["raw_data"]),
+    @contextmanager
+    def fork_session_transaction(
+        self,
+        source_session_id: str,
+        new_session_id: str,
+        message_index: int,
+        user_id: int,
+        name: str | None = None,
+    ) -> Iterator[dict[str, Any] | None]:
+        """Keep the child uncommitted while the caller loads its transcript and sets readiness."""
+        now = _utcnow_iso()
+        with self._transaction() as conn:
+            child = conn.execute(
+                """
+                INSERT INTO sessions (
+                    session_id, user_id, agent_type, name, cwd, created_at, last_activity_at,
+                    tags, mcp_servers, persona_id, workspace_id, workspace_group_id,
+                    scope_snapshot_id, forked_from, needs_bootstrap, model
+                )
+                SELECT ?, user_id, agent_type, COALESCE(?, name), cwd, ?, ?,
+                       tags, mcp_servers, persona_id, workspace_id, workspace_group_id,
+                       scope_snapshot_id, session_id, 1, model
+                FROM sessions WHERE session_id = ? AND user_id = ?
+                """,
+                (new_session_id, name or None, now, now, source_session_id, user_id),
             )
+            if not child.rowcount:
+                yield None
+                return
 
-        # Update message_count on the new session
-        if rows:
+            copied = conn.execute(
+                """
+                INSERT INTO session_messages (session_id, message_index, role, content, timestamp, raw_data)
+                SELECT ?, message_index, role, content, timestamp, raw_data
+                FROM session_messages WHERE session_id = ? AND message_index <= ?
+                ORDER BY message_index
+                """,
+                (new_session_id, source_session_id, message_index),
+            )
             conn.execute(
                 "UPDATE sessions SET message_count = ? WHERE session_id = ?",
-                (len(rows), new_session_id),
+                (copied.rowcount, new_session_id),
             )
-            conn.commit()
-
-        return self.get_session(new_session_id)
+            yield self.get_session(new_session_id)
 
     def get_fork_lineage(
         self,
@@ -1632,47 +1835,28 @@ class ACPSessionsDB:
         ttl = getattr(self, "_session_ttl_seconds", 86400)
         max_dur = getattr(self, "_max_session_duration_seconds", 14400)
 
-        conn = self._get_conn()
-        now = datetime.now(timezone.utc)
-
-        # Fetch active sessions and check expiry in Python
-        rows = conn.execute(
-            "SELECT session_id, created_at, last_activity_at FROM sessions WHERE status = 'active'"
-        ).fetchall()
-
-        expired_ids: list[str] = []
-        for r in rows:
-            try:
-                created = datetime.fromisoformat(r["created_at"])
-            except (ValueError, TypeError):
-                continue
-            # Check max duration (time since creation)
-            age = (now - created).total_seconds()
-            if age >= max_dur:
-                expired_ids.append(r["session_id"])
-                continue
-            # Check TTL (time since last activity, fall back to creation)
-            activity_ts = r["last_activity_at"] or r["created_at"]
-            try:
-                last_active = datetime.fromisoformat(activity_ts)
-            except (ValueError, TypeError):
-                last_active = created
-            idle = (now - last_active).total_seconds()
-            if idle >= ttl:
-                expired_ids.append(r["session_id"])
-
-        if not expired_ids:
-            return 0
-
-        now_iso = _utcnow_iso()
-        for sid in expired_ids:
-            conn.execute(
-                "UPDATE sessions SET status = 'closed', last_activity_at = ? WHERE session_id = ?",
-                (now_iso, sid),
+        with self._transaction() as conn:
+            # If activity is invalid, creation also controls idle expiry. Rule out
+            # fresh rows in SQLite, then confirm candidates at ISO microsecond precision.
+            cursor = conn.execute(
+                """
+                UPDATE sessions SET status = 'closed', last_activity_at = :now
+                WHERE status = 'active'
+                  AND (COALESCE(julianday(created_at) <= julianday(:now, :creation_window), 1)
+                       OR COALESCE(julianday(last_activity_at) <= julianday(:now, :idle_window), 1))
+                  AND acp_session_expired(created_at, last_activity_at, :now, :ttl, :max_duration)
+                """,
+                {
+                    "now": _utcnow_iso(),
+                    "creation_window": f"{-min(ttl, max_dur)} seconds",
+                    "idle_window": f"{-ttl} seconds",
+                    "ttl": ttl,
+                    "max_duration": max_dur,
+                },
             )
-        conn.commit()
-        logger.info("Evicted {} expired ACP sessions", len(expired_ids))
-        return len(expired_ids)
+        if cursor.rowcount:
+            logger.info("Evicted {} expired ACP sessions", cursor.rowcount)
+        return cursor.rowcount
 
     def purge_retained_sessions(
         self,
@@ -1887,6 +2071,65 @@ class ACPSessionsDB:
         return [dict(r) for r in rows]
 
     # ------------------------------------------------------------------
+    # Admin editor agent configurations (separate from the runtime registry)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _admin_agent_config(row: sqlite3.Row) -> dict[str, Any]:
+        """Restore JSON settings along with their database-owned identity and timestamps."""
+        return {
+            **json.loads(row["settings"]),
+            "id": row["id"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def create_admin_agent_config(self, settings: dict[str, Any], created_at: str) -> int:
+        """Allocate a stable ID in the shared database and persist the entire configuration."""
+        with self._transaction() as conn:
+            cursor = conn.execute(
+                "INSERT INTO admin_agent_configs (settings, created_at) VALUES (?, ?)",
+                (json.dumps(settings), created_at),
+            )
+            if cursor.lastrowid is None:
+                raise sqlite3.DatabaseError("Insert did not return a row ID")
+            return cursor.lastrowid
+
+    def get_admin_agent_config(self, config_id: int) -> dict[str, Any] | None:
+        """Fetch one editor configuration with its original settings."""
+        row = self._get_conn().execute("SELECT * FROM admin_agent_configs WHERE id = ?", (config_id,)).fetchone()
+        return self._admin_agent_config(row) if row is not None else None
+
+    def update_admin_agent_config(self, config_id: int, changes: dict[str, Any]) -> dict[str, Any] | None:
+        """Atomically replace supplied top-level settings, including explicit JSON nulls."""
+        now = _utcnow_iso()
+        with self._transaction() as conn:
+            conn.executemany(
+                "UPDATE admin_agent_configs SET settings = json_set(settings, ?, json(?)), updated_at = ? WHERE id = ?",
+                [(f"$.{key}", json.dumps(value), now, config_id) for key, value in changes.items()],
+            )
+            return self.get_admin_agent_config(config_id)
+
+    def delete_admin_agent_config(self, config_id: int) -> bool:
+        """Remove an editor configuration without touching runtime registry entries."""
+        with self._transaction() as conn:
+            return conn.execute("DELETE FROM admin_agent_configs WHERE id = ?", (config_id,)).rowcount > 0
+
+    def list_admin_agent_configs(
+        self, org_id: int | None, team_id: int | None, enabled_only: bool,
+    ) -> list[dict[str, Any]]:
+        """Return configurations visible to the requested scope, including unscoped defaults."""
+        rows = self._get_conn().execute(
+            """SELECT * FROM admin_agent_configs
+               WHERE (? IS NULL OR json_extract(settings, '$.org_id') IS NULL OR json_extract(settings, '$.org_id') = ?)
+                 AND (? IS NULL OR json_extract(settings, '$.team_id') IS NULL OR json_extract(settings, '$.team_id') = ?)
+                 AND (NOT ? OR COALESCE(json_extract(settings, '$.enabled'), 1))
+               ORDER BY id""",
+            (org_id, org_id, team_id, team_id, enabled_only),
+        )
+        return [self._admin_agent_config(row) for row in rows]
+
+    # ------------------------------------------------------------------
     # Permission Policy CRUD
     # ------------------------------------------------------------------
 
@@ -2089,6 +2332,69 @@ class ACPSessionsDB:
     # Webhook trigger CRUD
     # ------------------------------------------------------------------
 
+    def claim_webhook_delivery(
+        self,
+        trigger_id: str,
+        delivery_hash: str,
+        *,
+        max_per_minute: int,
+        now: float | None = None,
+    ) -> WebhookAdmission:
+        """Serialize duplicate checks and admission without holding a lock across submission."""
+        with self._transaction() as conn:
+            # Write first to serialize readers on other connections, even if nothing expired.
+            current = time.time() if now is None else now
+            conn.execute("DELETE FROM webhook_deliveries WHERE expires_at <= ?", (current,))
+            cutoff = current - _WEBHOOK_WINDOW_SECONDS
+            row = conn.execute(
+                "SELECT * FROM webhook_deliveries WHERE trigger_id = ? AND delivery_hash = ?",
+                (trigger_id, delivery_hash),
+            ).fetchone()
+            if row and row["task_id"] is not None:
+                return WebhookAdmission("accepted", task_id=row["task_id"])
+            if row and row["admitted_at"] > cutoff:
+                if row["claim_id"] is not None:
+                    return WebhookAdmission("pending")
+                # A known failure retries in the same rate slot, even at a limit of one.
+            else:
+                count = conn.execute(
+                    "SELECT COUNT(*) FROM webhook_deliveries WHERE trigger_id = ? AND admitted_at > ?",
+                    (trigger_id, cutoff),
+                ).fetchone()[0]
+                if count >= max_per_minute:
+                    return WebhookAdmission("limited")
+
+            handoff_key = row["handoff_key"] if row else f"acp-webhook:{uuid.uuid4().hex}"
+            claim_id = uuid.uuid4().hex
+            conn.execute(
+                """
+                INSERT INTO webhook_deliveries
+                    (trigger_id, delivery_hash, handoff_key, claim_id, admitted_at, expires_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(trigger_id, delivery_hash) DO UPDATE SET
+                    claim_id = excluded.claim_id,
+                    admitted_at = excluded.admitted_at,
+                    expires_at = excluded.expires_at
+                """,
+                (trigger_id, delivery_hash, handoff_key, claim_id, current, current + _WEBHOOK_RECEIPT_SECONDS),
+            )
+            return WebhookAdmission("claimed", handoff_key=handoff_key, claim_id=claim_id)
+
+    def finish_webhook_delivery(
+        self, claim: WebhookAdmission, *, task_id: str | None, now: float | None = None,
+    ) -> bool:
+        """Record acceptance or release a failed claim, retaining its retry key."""
+        current = time.time() if now is None else now
+        with self._transaction() as conn:
+            updated = conn.execute(
+                """
+                UPDATE webhook_deliveries SET task_id = ?, claim_id = NULL, expires_at = ?
+                WHERE handoff_key = ? AND claim_id = ?
+                """,
+                (task_id, current + _WEBHOOK_RECEIPT_SECONDS, claim.handoff_key, claim.claim_id),
+            )
+            return updated.rowcount == 1
+
     def create_webhook_trigger(
         self,
         trigger_id: str,
@@ -2192,24 +2498,23 @@ class ACPSessionsDB:
         config_json: str = "{}",
     ) -> int:
         """Insert a new config template. Returns the new row ID."""
-        conn = self._get_conn()
         now = _utcnow_iso()
         try:
-            cursor = conn.execute(
-                """
-                INSERT INTO config_templates
-                    (name, description, scope, scope_id, base_template_id,
-                     schema_version, config_json, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    name, description, scope, scope_id, base_template_id,
-                    schema_version, config_json, now, now,
-                ),
-            )
+            with self._transaction() as conn:
+                cursor = conn.execute(
+                    """
+                    INSERT INTO config_templates
+                        (name, description, scope, scope_id, base_template_id,
+                         schema_version, config_json, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        name, description, scope, scope_id, base_template_id,
+                        schema_version, config_json, now, now,
+                    ),
+                )
         except sqlite3.IntegrityError as exc:
             raise ValueError("Config template already exists for this scope") from exc
-        conn.commit()
         return cursor.lastrowid  # type: ignore[return-value]
 
     def get_config_template(self, template_id: int) -> dict[str, Any] | None:
@@ -2268,15 +2573,14 @@ class ACPSessionsDB:
         updates["updated_at"] = _utcnow_iso()
         set_clause = ", ".join(f"{col} = ?" for col in updates)
         values = list(updates.values()) + [template_id]
-        conn = self._get_conn()
         try:
-            cursor = conn.execute(
-                f"UPDATE config_templates SET {set_clause} WHERE id = ?",  # nosec B608
-                values,
-            )
+            with self._transaction() as conn:
+                cursor = conn.execute(
+                    f"UPDATE config_templates SET {set_clause} WHERE id = ?",  # nosec B608
+                    values,
+                )
         except sqlite3.IntegrityError as exc:
             raise ValueError("Config template already exists for this scope") from exc
-        conn.commit()
         return cursor.rowcount > 0
 
     def delete_config_template(self, template_id: int) -> bool:
@@ -2287,6 +2591,175 @@ class ACPSessionsDB:
         )
         conn.commit()
         return cursor.rowcount > 0
+
+    # ------------------------------------------------------------------
+    # Durable Attempts & Pending Decisions (D5 / Horizon 3)
+    # ------------------------------------------------------------------
+
+    def record_session_attempt(
+        self,
+        *,
+        attempt_id: str,
+        session_id: str,
+        generation: int,
+        command_id: str | None = None,
+        status: str = "running",
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Persist an accepted ACP prompt attempt before downstream dispatch."""
+        now = _utcnow_iso()
+        conn = self._get_conn()
+        if command_id:
+            existing = conn.execute(
+                "SELECT * FROM session_attempts WHERE session_id = ? AND command_id = ?",
+                (session_id, command_id),
+            ).fetchone()
+            if existing is not None:
+                return dict(existing)
+        conn.execute(
+            """
+            INSERT INTO session_attempts (
+                attempt_id, session_id, generation, command_id, status,
+                started_at, metadata_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                attempt_id,
+                session_id,
+                int(generation),
+                command_id,
+                status,
+                now,
+                json.dumps(metadata or {}, ensure_ascii=True),
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM session_attempts WHERE attempt_id = ?",
+            (attempt_id,),
+        ).fetchone()
+        return dict(row) if row is not None else {
+            "attempt_id": attempt_id,
+            "session_id": session_id,
+            "generation": int(generation),
+            "command_id": command_id,
+            "status": status,
+            "started_at": now,
+        }
+
+    def settle_session_attempt(
+        self,
+        attempt_id: str,
+        *,
+        status: str,
+        stop_reason: str | None = None,
+    ) -> bool:
+        """Record terminal settlement for a previously accepted attempt."""
+        now = _utcnow_iso()
+        conn = self._get_conn()
+        cursor = conn.execute(
+            """
+            UPDATE session_attempts
+               SET status = ?, stop_reason = ?, settled_at = ?
+             WHERE attempt_id = ?
+            """,
+            (status, stop_reason, now, attempt_id),
+        )
+        conn.commit()
+        return cursor.rowcount > 0
+
+    def get_attempt_by_command_id(self, session_id: str, command_id: str) -> dict[str, Any] | None:
+        conn = self._get_conn()
+        row = conn.execute(
+            "SELECT * FROM session_attempts WHERE session_id = ? AND command_id = ?",
+            (session_id, command_id),
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+    def get_latest_attempt(self, session_id: str) -> dict[str, Any] | None:
+        conn = self._get_conn()
+        row = conn.execute(
+            "SELECT * FROM session_attempts WHERE session_id = ? ORDER BY generation DESC, started_at DESC LIMIT 1",
+            (session_id,),
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+    def list_session_attempts(self, session_id: str, limit: int = 25) -> list[dict[str, Any]]:
+        conn = self._get_conn()
+        rows = conn.execute(
+            "SELECT * FROM session_attempts WHERE session_id = ? ORDER BY generation DESC, started_at DESC LIMIT ?",
+            (session_id, max(1, int(limit))),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def upsert_pending_decision(
+        self,
+        *,
+        request_id: str,
+        session_id: str,
+        attempt_id: str | None,
+        generation: int,
+        decision_kind: str = "permission",
+        tool_name: str | None = None,
+        payload: dict[str, Any] | None = None,
+        expires_at: str | None = None,
+    ) -> None:
+        now = _utcnow_iso()
+        conn = self._get_conn()
+        conn.execute(
+            """
+            INSERT INTO session_pending_decisions (
+                request_id, session_id, attempt_id, generation, decision_kind,
+                tool_name, payload_json, status, expires_at, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+            ON CONFLICT(request_id) DO UPDATE SET
+                payload_json = excluded.payload_json,
+                expires_at = excluded.expires_at,
+                status = 'pending'
+            """,
+            (
+                request_id,
+                session_id,
+                attempt_id,
+                int(generation),
+                decision_kind,
+                tool_name,
+                json.dumps(payload or {}, ensure_ascii=True, default=str),
+                expires_at,
+                now,
+            ),
+        )
+        conn.commit()
+
+    def resolve_pending_decision(self, request_id: str, *, status: str) -> bool:
+        now = _utcnow_iso()
+        conn = self._get_conn()
+        cursor = conn.execute(
+            """
+            UPDATE session_pending_decisions
+               SET status = ?, resolved_at = ?
+             WHERE request_id = ?
+            """,
+            (status, now, request_id),
+        )
+        conn.commit()
+        return cursor.rowcount > 0
+
+    def list_pending_decisions(self, session_id: str) -> list[dict[str, Any]]:
+        conn = self._get_conn()
+        rows = conn.execute(
+            "SELECT * FROM session_pending_decisions WHERE session_id = ? AND status = 'pending' ORDER BY created_at ASC",
+            (session_id,),
+        ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            item = dict(r)
+            try:
+                item["payload"] = json.loads(item.get("payload_json") or "{}")
+            except json.JSONDecodeError:
+                item["payload"] = {}
+            out.append(item)
+        return out
 
     # ------------------------------------------------------------------
     # Lifecycle

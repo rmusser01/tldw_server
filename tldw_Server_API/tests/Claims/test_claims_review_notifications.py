@@ -9,6 +9,13 @@ from tldw_Server_API.app.core.Claims_Extraction.claims_notifications import disp
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 
 
+class _FreshDeliveryReceipts:
+    def update_claims_delivery_receipts(self, *, ids, accepted, **kwargs):
+        if accepted is None:
+            return set(ids), set()
+        return set(), set(ids) if accepted else set()
+
+
 class _FakeEmailService:
     def __init__(self) -> None:
         self.sent = []
@@ -132,7 +139,7 @@ def test_claims_review_notifications_deliver_email(monkeypatch):
 
 
 def test_deliver_claim_review_notifications_now_returns_skipped_when_disabled(monkeypatch, tmp_path):
-    class _FakeDb:
+    class _FakeDb(_FreshDeliveryReceipts):
         def get_claims_monitoring_settings(self, user_id):
             assert user_id == "1"
             return {"enabled": False}
@@ -173,7 +180,7 @@ def test_deliver_claim_review_notifications_now_returns_failed_when_db_unavailab
 
 
 def test_deliver_claim_review_notifications_now_returns_success_contract(monkeypatch, tmp_path):
-    class _FakeDb:
+    class _FakeDb(_FreshDeliveryReceipts):
         def __init__(self) -> None:
             self.marked_ids: list[int] = []
 
@@ -242,7 +249,7 @@ def test_deliver_claim_review_notifications_now_returns_success_contract(monkeyp
 
     assert result == {"outcome": "ok", "notification_ids": [2, 7], "delivered": 2}
     assert fake_db.marked_ids == [2, 7]
-    assert email_calls and email_calls[0]["recipients"] == ["review@example.com"]
+    assert email_calls and email_calls[0]["recipient"] == "review@example.com"
     assert managed_calls == [
         {
             "client_id": claims_notifications.settings.get("SERVER_CLIENT_ID", "SERVER_API_V1"),
@@ -260,7 +267,7 @@ def test_deliver_claim_review_notifications_now_requires_all_configured_channels
     monkeypatch,
     tmp_path,
 ) -> None:
-    class _FakeDb:
+    class _FakeDb(_FreshDeliveryReceipts):
         def __init__(self) -> None:
             self.marked_ids: list[int] = []
 
@@ -311,7 +318,7 @@ def test_deliver_claim_review_notifications_now_requires_all_configured_channels
 
 
 def test_deliver_claim_review_notifications_now_marks_only_pending_notifications(monkeypatch, tmp_path):
-    class _FakeDb:
+    class _FakeDb(_FreshDeliveryReceipts):
         def __init__(self) -> None:
             self.marked_ids: list[int] = []
 
@@ -377,7 +384,7 @@ def test_deliver_claim_review_notifications_now_marks_only_pending_notifications
 
 
 def test_deliver_claim_review_notifications_now_skips_already_delivered(monkeypatch, tmp_path):
-    class _FakeDb:
+    class _FakeDb(_FreshDeliveryReceipts):
         def get_claims_monitoring_settings(self, user_id):
             assert user_id == "1"
             return {
@@ -425,7 +432,7 @@ def test_deliver_claim_review_notifications_now_skips_already_delivered(monkeypa
 
 
 def test_deliver_claim_review_notifications_now_filters_mixed_owner_rows(monkeypatch, tmp_path):
-    class _FakeDb:
+    class _FakeDb(_FreshDeliveryReceipts):
         def __init__(self) -> None:
             self.marked_ids: list[int] = []
 
@@ -490,7 +497,7 @@ def test_deliver_claim_review_notifications_now_filters_mixed_owner_rows(monkeyp
 
 
 def test_deliver_claim_review_notifications_now_skips_mismatched_owner_rows(monkeypatch, tmp_path):
-    class _FakeDb:
+    class _FakeDb(_FreshDeliveryReceipts):
         def get_claims_monitoring_settings(self, user_id):
             assert user_id == "1"
             return {
@@ -543,7 +550,7 @@ def test_deliver_claim_review_notifications_now_ignores_invalid_notification_ids
     def _fake_managed_media_database(*_args, **_kwargs):
         managed_calls.append({"called": True})
 
-        class _FakeDb:
+        class _FakeDb(_FreshDeliveryReceipts):
             def get_claims_monitoring_settings(self, user_id):
                 assert user_id == "1"
                 return {}
@@ -572,7 +579,7 @@ def test_deliver_claim_review_notifications_now_ignores_invalid_notification_ids
 
 
 def test_dispatch_claim_review_notifications_uses_managed_media_database(monkeypatch, tmp_path):
-    class _FakeDb:
+    class _FakeDb(_FreshDeliveryReceipts):
         def __init__(self) -> None:
             self.closed = False
             self.marked_ids: list[int] = []
@@ -720,3 +727,43 @@ def test_dispatch_claims_alert_notifications_uses_bounded_submission(monkeypatch
     assert submissions[0]["kwargs"]["channel"] == "slack"
     assert submissions[1]["fn"] is claims_alert_delivery.deliver_claims_alert_webhook
     assert submissions[1]["kwargs"]["channel"] == "webhook"
+
+
+def test_restart_retries_only_unsuccessful_review_destinations(monkeypatch):
+    from tldw_Server_API.app.core.AuthNZ import email_service
+
+    db, _, _ = _seed_review_notification_db()
+    addresses = ["first@example.test", "second@example.test"]
+    attempts = []
+    recovered = False
+
+    async def send_email(*, to_email, **kwargs):
+        attempts.append(to_email)
+        return recovered or to_email == addresses[0]
+
+    def webhook(*, channel, **kwargs):
+        attempts.append(channel)
+        return recovered or channel == "slack"
+
+    sender = _FakeEmailService()
+    monkeypatch.setattr(sender, "send_email", send_email)
+    monkeypatch.setattr(email_service, "get_email_service", lambda: sender)
+    monkeypatch.setattr(claims_notifications, "_deliver_review_webhook", webhook)
+    try:
+        db.upsert_claims_monitoring_settings(
+            user_id="1", threshold_ratio=0.2, baseline_ratio=0.1, enabled=True,
+            slack_webhook_url="https://slack.example.test/endpoint",
+            webhook_url="https://webhook.example.test/endpoint",
+            email_recipients=json.dumps(addresses + addresses[:1]),
+        )
+        row = db.insert_claim_notification(user_id="1", kind="review_update", payload_json="{}")
+        args = {"db_path": db.db_path_str, "owner_user_id": "1", "notification_ids": [row["id"]]}
+        assert claims_notifications.deliver_claim_review_notifications_now(**args)["outcome"] == "failed"
+        assert db.get_claim_notification(row["id"])["delivered_at"] is None
+        assert sorted(attempts) == sorted(["slack", "webhook", *addresses])
+        attempts.clear()
+        recovered = True
+        assert claims_notifications.deliver_claim_review_notifications_now(**args)["delivered"] == 1
+        assert sorted(attempts) == sorted(["webhook", addresses[1]])
+    finally:
+        db.close_connection()

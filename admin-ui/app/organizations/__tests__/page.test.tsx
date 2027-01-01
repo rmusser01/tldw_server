@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import OrganizationsPage from '../page';
 import { api } from '@/lib/api-client';
@@ -57,7 +57,7 @@ vi.mock('@/lib/use-url-state', () => ({
 
 vi.mock('@/lib/api-client', () => ({
   api: {
-    getOrganizations: vi.fn(),
+    getOrganizationsPage: vi.fn(),
     getSubscriptions: vi.fn(),
     createOrganization: vi.fn(),
     updateOrganization: vi.fn(),
@@ -67,7 +67,7 @@ vi.mock('@/lib/api-client', () => ({
 }));
 
 type ApiMock = {
-  getOrganizations: ReturnType<typeof vi.fn>;
+  getOrganizationsPage: ReturnType<typeof vi.fn>;
   getSubscriptions: ReturnType<typeof vi.fn>;
   createOrganization: ReturnType<typeof vi.fn>;
   updateOrganization: ReturnType<typeof vi.fn>;
@@ -78,12 +78,13 @@ type ApiMock = {
 const apiMock = api as unknown as ApiMock;
 
 beforeEach(() => {
+  document.cookie = 'admin_session=12345678-0000-4000-8000-000000000001; path=/';
   confirmMock.mockResolvedValue(true);
   privilegedActionMock.mockResolvedValue({ reason: 'test audit reason', adminPassword: '' });
   toastSuccessMock.mockClear();
   toastErrorMock.mockClear();
 
-  apiMock.getOrganizations.mockResolvedValue({
+  apiMock.getOrganizationsPage.mockResolvedValue({
     items: [
       {
         id: 1,
@@ -130,7 +131,7 @@ describe('OrganizationsPage critical CRUD controls', () => {
     expect(apiMock.updateOrganization).not.toHaveBeenCalled();
   });
 
-  it('acknowledges member count before delete and calls delete API', async () => {
+  it('names the organization and uses its owner-authorized DELETE', async () => {
     const user = userEvent.setup();
     render(<OrganizationsPage />);
 
@@ -141,10 +142,10 @@ describe('OrganizationsPage critical CRUD controls', () => {
     await user.click(within(row as HTMLElement).getByRole('button', { name: 'Delete' }));
 
     await waitFor(() => {
-      expect(privilegedActionMock).toHaveBeenCalledWith(
+      expect(confirmMock).toHaveBeenCalledWith(
         expect.objectContaining({
           title: 'Delete organization',
-          message: expect.stringContaining('This organization has 2 members'),
+          message: expect.stringContaining('Acme Inc (#1)'),
         })
       );
     });
@@ -152,5 +153,32 @@ describe('OrganizationsPage critical CRUD controls', () => {
     await waitFor(() => {
       expect(apiMock.deleteOrganization).toHaveBeenCalledWith('1');
     });
+  });
+  it('cancels and retries only the named failures after overlapping bulk activation', async () => {
+    const user = userEvent.setup();
+    const rows = [{ id: 1, name: 'Acme', slug: 'acme' }, { id: 2, name: 'Beta', slug: 'beta' }];
+    apiMock.getOrganizationsPage.mockImplementation(async () => ({ items: rows.slice(), total: rows.length }));
+    let approve!: (value: boolean) => void;
+    confirmMock.mockResolvedValueOnce(false).mockReturnValueOnce(new Promise<boolean>(resolve => { approve = resolve; }));
+    apiMock.deleteOrganization.mockImplementation(async (id: string) => {
+      if (id === '2') throw new Error('Cancel billing before deletion');
+      rows.splice(0, 1);
+    });
+    render(<OrganizationsPage />);
+    await screen.findByText('Beta');
+    await user.click(screen.getByRole('checkbox', { name: /select all/i }));
+    const button = () => screen.getAllByRole('button', { name: 'Delete', exact: true }).find(item => !item.closest('tr'))!;
+    await user.click(button());
+    expect(apiMock.deleteOrganization).not.toHaveBeenCalled();
+    const pending = button();
+    fireEvent.click(pending); fireEvent.click(pending);
+    expect(confirmMock).toHaveBeenCalledTimes(2);
+    expect(confirmMock.mock.calls[1][0].message).toMatch(/Acme \(#1\).*Beta \(#2\)/);
+    approve(true);
+    expect(await screen.findByText(/Beta \(#2\).*Cancel billing before deletion/)).toBeInTheDocument();
+    expect(apiMock.deleteOrganization.mock.calls).toEqual([['1'], ['2']]);
+    await user.click(button());
+    await waitFor(() => expect(apiMock.deleteOrganization.mock.calls).toEqual([['1'], ['2'], ['2']]));
+    expect(privilegedActionMock).not.toHaveBeenCalled();
   });
 });

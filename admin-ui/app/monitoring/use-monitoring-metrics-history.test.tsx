@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   useMonitoringMetricsHistory,
@@ -17,17 +17,16 @@ vi.mock('@/lib/use-url-state', async () => {
 
 type HarnessProps = {
   apiClient: MonitoringMetricsApiClient;
-  pollIntervalMs?: number;
   onManualRangeLoadSuccess?: () => void;
 };
 
 function Harness({
   apiClient,
-  pollIntervalMs = 1000,
   onManualRangeLoadSuccess,
 }: HarnessProps) {
   const {
     metricsHistory,
+    historyLoading,
     timeRange,
     customRangeStart,
     customRangeEnd,
@@ -38,12 +37,13 @@ function Harness({
     handleApplyCustomTimeRange,
   } = useMonitoringMetricsHistory({
     apiClient,
-    pollIntervalMs,
     onManualRangeLoadSuccess,
   });
 
   return (
     <div>
+      <div data-testid="history-cpu">{metricsHistory[0]?.cpu}</div>
+      <div data-testid="history-loading">{String(historyLoading)}</div>
       <div data-testid="history-count">{metricsHistory.length}</div>
       <div data-testid="time-range">{timeRange}</div>
       <div data-testid="range-error">{rangeValidationError}</div>
@@ -112,17 +112,17 @@ describe('useMonitoringMetricsHistory', () => {
     vi.resetAllMocks();
   });
 
-  it('loads on mount and refreshes on the polling interval', async () => {
+  it('loads once on mount and leaves polling to the page', async () => {
     vi.useFakeTimers();
     const apiClient = buildApiClient();
-    render(<Harness apiClient={apiClient} pollIntervalMs={1000} />);
+    render(<Harness apiClient={apiClient} />);
 
     await flushPromises();
     expect(apiClient.getMonitoringMetrics).toHaveBeenCalledTimes(1);
 
     await vi.advanceTimersByTimeAsync(1000);
     await flushPromises();
-    expect(apiClient.getMonitoringMetrics).toHaveBeenCalledTimes(2);
+    expect(apiClient.getMonitoringMetrics).toHaveBeenCalledTimes(1);
   });
 
   it('selects preset ranges, loads immediately, and notifies on success', async () => {
@@ -132,7 +132,6 @@ describe('useMonitoringMetricsHistory', () => {
       <Harness
         apiClient={apiClient}
         onManualRangeLoadSuccess={onManualRangeLoadSuccess}
-        pollIntervalMs={60_000}
       />
     );
 
@@ -150,6 +149,21 @@ describe('useMonitoringMetricsHistory', () => {
     expect(screen.getByTestId('time-range').textContent).toBe('1h');
   });
 
+  it('retains the current graph and loading state when an earlier range resolves late', async () => {
+    const apiClient = buildApiClient();
+    let resolveOld!: (value: unknown) => void;
+    apiClient.getMonitoringMetrics.mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve; }));
+    render(<Harness apiClient={apiClient} />);
+    await waitFor(() => expect(apiClient.getMonitoringMetrics).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole('button', { name: 'Select 1h' }));
+    await waitFor(() => expect(screen.getByTestId('history-cpu').textContent).toBe('12'));
+    expect(screen.getByTestId('history-loading').textContent).toBe('false');
+    await act(async () => resolveOld([{ timestamp: '2026-02-27T12:00:00Z', cpu: 99 }]));
+    expect(screen.getByTestId('history-cpu').textContent).toBe('12');
+    expect(screen.getByTestId('time-range').textContent).toBe('1h');
+    expect(apiClient.getMonitoringMetrics).toHaveBeenCalledTimes(2);
+  });
+
   it('validates invalid custom ranges without loading metrics', async () => {
     const apiClient = buildApiClient();
     const onManualRangeLoadSuccess = vi.fn();
@@ -157,7 +171,6 @@ describe('useMonitoringMetricsHistory', () => {
       <Harness
         apiClient={apiClient}
         onManualRangeLoadSuccess={onManualRangeLoadSuccess}
-        pollIntervalMs={60_000}
       />
     );
 
@@ -186,7 +199,7 @@ describe('useMonitoringMetricsHistory', () => {
     apiClient.getMonitoringMetrics.mockRejectedValue(new Error('monitoring down'));
     const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
-    render(<Harness apiClient={apiClient} pollIntervalMs={60_000} />);
+    render(<Harness apiClient={apiClient} />);
 
     await waitFor(() => {
       expect(apiClient.getMonitoringMetrics).toHaveBeenCalledTimes(1);

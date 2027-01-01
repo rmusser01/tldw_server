@@ -628,7 +628,7 @@ async def test_embed_adapter_test_mode(monkeypatch):
         def store_in_chroma(self, **kwargs):
             pass
 
-    import tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create as emb_module
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_module
     import tldw_Server_API.app.core.Embeddings.ChromaDB_Library as chroma_module
 
     monkeypatch.setattr(emb_module, "create_embeddings_batch_async", mock_embeddings)
@@ -683,7 +683,7 @@ async def test_embed_adapter_single_text(monkeypatch):
         def store_in_chroma(self, **kwargs):
             pass
 
-    import tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create as emb_module
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_module
     import tldw_Server_API.app.core.Embeddings.ChromaDB_Library as chroma_module
 
     monkeypatch.setattr(emb_module, "create_embeddings_batch_async", mock_embeddings)
@@ -710,7 +710,7 @@ async def test_embed_adapter_from_prev(monkeypatch):
         def store_in_chroma(self, **kwargs):
             pass
 
-    import tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create as emb_module
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_module
     import tldw_Server_API.app.core.Embeddings.ChromaDB_Library as chroma_module
 
     monkeypatch.setattr(emb_module, "create_embeddings_batch_async", mock_embeddings)
@@ -739,7 +739,7 @@ async def test_embed_adapter_default_collection(monkeypatch):
         def store_in_chroma(self, **kwargs):
             stored_params.update(kwargs)
 
-    import tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create as emb_module
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_module
     import tldw_Server_API.app.core.Embeddings.ChromaDB_Library as chroma_module
 
     monkeypatch.setattr(emb_module, "create_embeddings_batch_async", mock_embeddings)

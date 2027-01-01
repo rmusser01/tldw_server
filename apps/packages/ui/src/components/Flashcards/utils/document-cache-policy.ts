@@ -8,7 +8,7 @@ export interface DocumentQueryFilterContext {
   tag?: string | null
   tags?: string[]
   sortBy?: DocumentQuerySortBy
-  dueStatus?: "new" | "learning" | "due" | "all"
+  dueStatus?: "new" | "learning" | "due" | "suspended" | "all"
   workspaceId?: string | null
   includeWorkspaceItems?: boolean
 }

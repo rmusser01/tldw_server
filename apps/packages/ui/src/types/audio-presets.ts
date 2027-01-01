@@ -1,4 +1,4 @@
-export type AudioPresetKind = "tts" | "stt" | "speech"
+export type AudioPresetKind = "tts" | "stt" | "speech" | "voice_mix"
 
 export type AudioPreset = {
   id: string

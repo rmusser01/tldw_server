@@ -27,6 +27,8 @@ from typing import Any
 from defusedxml import ElementTree as DET
 from tldw_Server_API.app.core.http_client import fetch, fetch_json
 
+from ._publication_years import publication_year_bounds
+
 EUTILS_BASE = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
 
 
@@ -124,15 +126,13 @@ def search_pubmed(
             "retmax": str(max(1, min(int(limit), 200))),  # keep reasonable
             "sort": "relevance",
         }
-        if from_year or to_year:
-            # Use publication date limits
-            # PubMed expects YYYY; if only one bound, set both to that year for a single-year filter
-            fy = int(from_year) if from_year else int(to_year)  # type: ignore[arg-type]
-            ty = int(to_year) if to_year else int(from_year)   # type: ignore[arg-type]
+        start, end = publication_year_bounds(from_year, to_year, sort_reversed=False)
+        if start is not None or end is not None:
+            # ESearch requires both YYYY endpoints. Use its full date domain for an omitted side.
             esearch_params.update({
                 "datetype": "pdat",
-                "mindate": str(fy),
-                "maxdate": str(ty),
+                "mindate": f"{start:04d}" if start is not None else "0001",
+                "maxdate": f"{end:04d}" if end is not None else "9999",
             })
 
         esearch_url = f"{EUTILS_BASE}/esearch.fcgi"

@@ -21,6 +21,7 @@ Common usage
   - `ocr_output_format`: `text|markdown|json`
   - `ocr_prompt_preset`: `general|doc|table|spotting|json`
 - Parallelism: `OCR_PAGE_CONCURRENCY` controls the global per-page OCR concurrency cap (default 1). The PDF pipeline now uses `min(OCR_PAGE_CONCURRENCY, backend profile max_page_concurrency)`, so backend-local caps are respected too. Keep both values small for GPU-backed models unless you have validated higher throughput.
+- PDF ingestion and uploaded-PDF evaluation render pages on one thread per document and limit unfinished page images to the configured worker count. Ingestion uses its effective backend cap. A cancelled evaluation stops submitting more pages while already running provider calls finish.
 - Config override: `Config_Files/config.txt` supports `[OCR] backend_priority` (comma-separated list or JSON array) to control auto selection order.
 
 MinerU-specific notes
@@ -34,6 +35,7 @@ MinerU-specific notes
 Summary
 - Document-level CLI integration for PDF OCR and layout parsing.
 - Best fit when table fidelity and structured downstream payloads matter more than page-image OCR interchangeability.
+- The source PDF determines the number of pages, including empty pages. If its length is unavailable, MinerU results can describe up to 4096 pages. Content indices start at zero and table pages start at one. Missing, malformed and out-of-range markers are skipped and counted in `structured.meta.ignored_page_markers`.
 - Returns Markdown as the primary OCR content and stores normalized structured artifacts under `analysis_details.ocr.structured`.
 
 Environment
@@ -52,6 +54,18 @@ Behavior
 Notes
 - MinerU does not participate in generic image OCR flows in v1.
 - The CLI output directory may be nested; the adapter resolves the primary artifact directory automatically.
+
+## Managed server shutdown
+
+Use a private endpoint for each managed llama.cpp or ChatLLM server. The API
+process and standalone media ingest worker each own only the local children they
+launch. After workers stop, shutdown gives these children a shared five-second
+budget for termination and forced cleanup. On POSIX, launchers must keep children
+in the private process group so shutdown can reach them if the launcher exits.
+Windows cleanup targets the child and discoverable descendants.
+
+Remote profiles stay under operator control. Normal interpreter exit also tries
+to clean up owned children. A forced exit such as SIGKILL bypasses cleanup.
 
 ## Llama.cpp OCR (backend: `llamacpp`)
 
@@ -114,6 +128,16 @@ Notes
 - `chatllm` supports the existing OCR presets and structured output contract.
 - Managed mode should be used only in single-API-process deployments in v1.
 
+## Tesseract (backend `tesseract`)
+
+Install the `tesseract` executable on `PATH` and the required language data.
+`TESSERACT_OCR_TIMEOUT_SEC` sets the per-page deadline in seconds (default 60).
+A timed-out page returns empty text with a warning in the structured result.
+The worker continues processing other pages. Tesseract reports plain text even
+when a caller requests JSON, HTML or Markdown. The structured result records
+the requested format in `meta.output_format` and explains the fallback in
+`warnings`.
+
 ## dots.ocr (backend: `dots`)
 
 Quick setup
@@ -125,12 +149,14 @@ Quick setup
 
 Manual install
 - `dots.ocr` is not installed by a `tldw-server` package extra because PyPI rejects direct Git dependencies in package metadata.
-- Install it from the upstream repo before using `ocr_backend=dots`:
+- For Python module mode, install it from the upstream repository:
   - `git clone https://github.com/rednote-hilab/dots.ocr.git && cd dots.ocr`
   - `pip install -e .`
 
 Backend specifics
-- CLI mode: shells out to `python -m dots_ocr.parser <image.png>` per page (or use `DOTS_OCR_CMD` to specify an explicit command).
+- Dots tries configured vLLM first, then a valid `DOTS_OCR_CMD`, then the installed Python module. An external command works without installing `dots_ocr`. Discovery checks the executable without running it. An invalid override logs a warning and leaves the module fallback available.
+- The worker splits the override into arguments without a shell and appends the page path as one final argument. Quote paths containing spaces, for example `DOTS_OCR_CMD='"/opt/ocr tools/parser" --format json'`. Module mode runs `python -m dots_ocr.parser <image.png> --prompt <prompt>`.
+- `DOTS_OCR_TIMEOUT_SEC` sets the command deadline per page in seconds (default 60). A timed-out page yields empty text and a warning in the structured result.
 - vLLM mode: if `DOTS_VLLM_URL` is set, calls an OpenAI-compatible endpoint (`/v1/chat/completions`). Use `DOTS_VLLM_MODEL` (served-model-name), `DOTS_VLLM_TIMEOUT`, and `DOTS_VLLM_USE_DATA_URL` (default true) to control behavior.
 - Env: `DOTS_OCR_PROMPT` (default `prompt_ocr`); `DOTS_OCR_CMD` can point to a script for custom setups.
 
@@ -225,7 +251,8 @@ Docs
 Summary
 - Supports local Transformers inference (ByteDance/Dolphin-v2) and remote Dolphin servers.
 - Returns Markdown as-is; also captures JSON outputs inline when enabled.
-- Opt-in only (use `ocr_backend=dolphin` or include in `OCR.backend_priority`).
+- Both automatic modes skip Dolphin unless it appears in the configured priority. You can select it explicitly with `ocr_backend=dolphin` or include it in `[OCR]` using `backend_priority = ["dolphin", "tesseract"]` or `backend_priority = dolphin, tesseract`.
+- Discovery reports availability separately from automatic eligibility. A malformed JSON array does not opt in any provider. The llama.cpp and ChatLLM eligibility flags still apply to configured priorities.
 
 Environment
 - `DOLPHIN_MODE`: `auto` (default), `transformers`, `remote`.
@@ -281,3 +308,12 @@ Notes
 | chatllm   | Remote/Managed/CLI | Server-owned ChatLLM OCR          | Backend-local page concurrency cap 1 by default |
 
 Note: VCS installs (extras) require `git` and network. For airgapped deployments, install upstream repos manually, then install this project without the extras.
+
+## Nemotron Parse image sizing
+
+Local and remote inference use the same prepared image. The default
+`NEMOTRON_RESIZE_MODE=fit_max` shrinks pages to fit within 1648 × 2048
+pixels without enlarging smaller pages. `fit_range` also tries to reach
+1024 × 1280 pixels. When those ranges conflict, the maximum dimensions
+take priority. Both modes preserve aspect ratio to pixel rounding.
+`none` passes the original bytes through without resizing.

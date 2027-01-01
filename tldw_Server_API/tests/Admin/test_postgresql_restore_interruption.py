@@ -2,7 +2,9 @@
 
 import re
 import shutil
+from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -19,15 +21,37 @@ pytestmark = [pytest.mark.integration, pytest.mark.postgres]
 
 
 @pytest.fixture
-def separate_interruption_target(pg_secondary_database_config):
+def separate_restore_target(pg_secondary_database_config):
     yield from official_restricted.__wrapped__(pg_secondary_database_config)
 
 
 @pytest.mark.usefixtures("backup_workspace")
-def test_real_restore_timeout_rolls_back_then_accepts_legitimate_retry(
-    tmp_path, monkeypatch, pg_restricted_backend, separate_interruption_target
+def test_same_second_dumps_restore_distinct_versions_and_legacy_id(
+    tmp_path, monkeypatch, pg_restricted_backend, separate_restore_target
 ):
-    source, target = pg_restricted_backend, separate_interruption_target
+    from tldw_Server_API.app.core.DB_Management import DB_Backups
+
+    source, target = pg_restricted_backend, separate_restore_target
+    directory = tmp_path / "backups" / target.config.pg_database
+    monkeypatch.setattr(DB_Backups, "datetime", SimpleNamespace(now=lambda: datetime(2026, 1, 2, 3, 4, 5)))
+    source.execute("CREATE TABLE snapshot_marker (version int)")
+    source.execute("INSERT INTO snapshot_marker VALUES (1)")
+    first = Path(create_postgres_backup(source, str(directory), label="authnz"))
+    source.execute("UPDATE snapshot_marker SET version = 2")
+    second = Path(create_postgres_backup(source, str(directory), label="authnz"))
+    assert first.is_file() and second.is_file() and first != second
+    legacy = directory / "authnz_pgdump_20200101_010101.dump"
+    shutil.copyfile(first, legacy)
+    for name, version in [(str(first), 1), (str(second), 2), (legacy.name, 1)]:
+        assert restore_postgres_backup(target, name) == "ok"
+        assert target.execute("SELECT version FROM snapshot_marker").rows == [{"version": version}]
+
+
+@pytest.mark.usefixtures("backup_workspace")
+def test_real_restore_timeout_rolls_back_then_accepts_legitimate_retry(
+    tmp_path, monkeypatch, pg_restricted_backend, separate_restore_target
+):
+    source, target = pg_restricted_backend, separate_restore_target
     target_name = target.config.pg_database
     if not re.fullmatch(r"[a-zA-Z0-9_]+", target_name) or source.config.pg_database == target_name:
         pytest.fail("Distinct official database identifiers are required")

@@ -9,19 +9,21 @@ including media database, notes, prompts, and character cards.
 import asyncio
 import contextlib
 import copy
+import heapq
 import json
 import re
 import sqlite3
+import threading
 import time
 import urllib.parse as _urlparse
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Iterator
 from dataclasses import dataclass, replace
 from datetime import datetime
 from difflib import SequenceMatcher
-from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Optional
+from collections import OrderedDict
 
 from loguru import logger
 
@@ -34,10 +36,13 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import (
 from tldw_Server_API.app.core.Chat.knowledge_save import visible_knowledge_text
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.backends.fts_translator import FTSQueryTranslator
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_visibility import claim_visibility
+from tldw_Server_API.app.core.DB_Management.scope_context import get_scope
 from tldw_Server_API.app.core.DB_Management.chacha.chat_history_queries import (
     get_chat_history_metadata,
     search_chat_history,
 )
+from tldw_Server_API.app.core.DB_Management.chacha.selected_notes import NOTE_ID_BATCH_SIZE, read_selected_notes
 from tldw_Server_API.app.core.DB_Management.Kanban_DB import KanbanDB
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     create_media_database,
@@ -49,19 +54,17 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import (
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_search_repository import (
     append_sqlite_media_visibility,
 )
+from tldw_Server_API.app.core.Embeddings.provider_resolution import (
+    _embedding_model_from_config,
+    _embedding_model_spec_from_config,
+    _embedding_provider_from_config,
+)
 from tldw_Server_API.app.core.Kanban.vector_search import create_kanban_vector_search
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
 from tldw_Server_API.app.core.RAG.exceptions import RAGDatabaseError
 from tldw_Server_API.app.core.testing import is_production_like_env
 
-from .hyde import (
-    _embedding_model_from_config,
-    _embedding_provider_from_config,
-    _mark_runtime_used_for_embeddings,
-    _resolve_runtime_embedding_call,
-    _run_sync_embedding_call,
-    _runtime_local_embedding_call_kwargs,
-)
+from .hyde import _embed_texts_via_runtime
 from .retrieval_plan import RetrievalPlan
 from .types import DataSource, Document
 from .utils import get_float_env as _get_float_env, normalize_scores as _normalize_scores
@@ -72,6 +75,192 @@ from .vector_stores import (
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+
+
+# Late-chunking: one shared lazy Chunker (strategy registration is
+# construction work) and an env-capped document budget — re-chunking is CPU
+# work on the event loop otherwise.
+_LATE_CHUNKER: Any = None
+_LATE_CHUNKER_LOCK = __import__("threading").Lock()
+
+
+def _get_late_chunker():
+    global _LATE_CHUNKER
+    with _LATE_CHUNKER_LOCK:
+        if _LATE_CHUNKER is None:
+            from tldw_Server_API.app.core.Chunking.chunker import Chunker
+
+            _LATE_CHUNKER = Chunker()
+        return _LATE_CHUNKER
+
+
+def reset_late_chunker() -> None:
+    """Test hook."""
+    global _LATE_CHUNKER
+    with _LATE_CHUNKER_LOCK:
+        _LATE_CHUNKER = None
+
+
+# Query-embedding memoization: the same query text is embedded up to 4x per
+# pipeline run (main pass + expansion variants + follow-ups + HyDE) and repeats
+# across requests. Bounded, lock-guarded process LRU keyed on
+# (provider, model_id, base_url, dimension, text digest).
+_QUERY_EMBEDDING_CACHE: "OrderedDict[tuple[str, str, str, str, str], Any]" = OrderedDict()
+_QUERY_EMBEDDING_CACHE_LOCK = threading.Lock()
+_QUERY_EMBEDDING_CACHE_MAX = 128
+
+
+def _copy_query_embedding(vector: Any) -> Any:
+    """Return a defensive copy of a cached embedding vector."""
+    if hasattr(vector, "copy") and callable(vector.copy):
+        return vector.copy()
+    if isinstance(vector, tuple):
+        return tuple(vector)
+    try:
+        return list(vector)
+    except TypeError:
+        return vector
+
+
+def _query_embedding_cache_key(
+    text: str,
+    model_id: Any,
+    *,
+    provider: Any = None,
+    base_url: Any = None,
+    dimension: Any = None,
+) -> tuple[str, str, str, str, str]:
+    import hashlib
+
+    return (
+        str(provider or "").strip().lower(),
+        str(model_id or "").strip(),
+        str(base_url or "").strip(),
+        str(dimension if dimension is not None else "").strip(),
+        hashlib.sha256(text.encode("utf-8")).hexdigest(),
+    )
+
+
+def get_cached_query_embedding(
+    text: str,
+    model_id: Any,
+    *,
+    provider: Any = None,
+    base_url: Any = None,
+    dimension: Any = None,
+) -> Any | None:
+    key = _query_embedding_cache_key(
+        text,
+        model_id,
+        provider=provider,
+        base_url=base_url,
+        dimension=dimension,
+    )
+    with _QUERY_EMBEDDING_CACHE_LOCK:
+        if key in _QUERY_EMBEDDING_CACHE:
+            _QUERY_EMBEDDING_CACHE.move_to_end(key)
+            return _copy_query_embedding(_QUERY_EMBEDDING_CACHE[key])
+    return None
+
+
+def put_cached_query_embedding(
+    text: str,
+    model_id: Any,
+    vector: Any,
+    *,
+    provider: Any = None,
+    base_url: Any = None,
+    dimension: Any = None,
+) -> None:
+    key = _query_embedding_cache_key(
+        text,
+        model_id,
+        provider=provider,
+        base_url=base_url,
+        dimension=dimension,
+    )
+    stored = _copy_query_embedding(vector)
+    with _QUERY_EMBEDDING_CACHE_LOCK:
+        _QUERY_EMBEDDING_CACHE[key] = stored
+        _QUERY_EMBEDDING_CACHE.move_to_end(key)
+        while len(_QUERY_EMBEDDING_CACHE) > _QUERY_EMBEDDING_CACHE_MAX:
+            _QUERY_EMBEDDING_CACHE.popitem(last=False)
+
+
+def _effective_query_embedding_model(embedding_config: Any, model_id_override: Any) -> Any:
+    """Resolve the model identity that dimensions the query-embedding cache key.
+
+    ``get_embedding_config()`` returns ``{"embedding_config": {"default_model_id": ...}}``
+    (a dict-of-dict) — attribute access is always None, and a None override must
+    not collapse the key dimension or a global provider/model rotation would
+    serve stale-dimension vectors for repeated queries.
+    """
+    if model_id_override:
+        return model_id_override
+    if isinstance(embedding_config, dict):
+        inner = embedding_config.get("embedding_config")
+        if isinstance(inner, dict):
+            return inner.get("default_model_id") or inner.get("embedding_model")
+        return embedding_config.get("default_model_id")
+    return getattr(embedding_config, "default_model_id", None)
+
+
+def _resolve_query_embedding_cache_scope(
+    embedding_config: Any,
+    model_id_override: Any,
+    call_kwargs: Optional[dict[str, Any]] = None,
+) -> tuple[Optional[str], Any, Optional[str], Any]:
+    """Resolve (provider, model_id, base_url, dimension) for query-embedding cache scoping."""
+    model_id = _effective_query_embedding_model(embedding_config, model_id_override)
+    kwargs = call_kwargs if isinstance(call_kwargs, dict) else {}
+    provider: Optional[str] = None
+    model_spec: Any = None
+    inner: dict[str, Any] = {}
+    if isinstance(embedding_config, dict):
+        raw_inner = embedding_config.get("embedding_config") or embedding_config.get("EMBEDDING_CONFIG")
+        if isinstance(raw_inner, dict):
+            inner = raw_inner
+        provider = _embedding_provider_from_config(embedding_config, model_id_override)
+        model_spec = _embedding_model_spec_from_config(embedding_config, model_id_override)
+    else:
+        provider = getattr(embedding_config, "provider", None)
+
+    def _spec_field(spec: Any, *names: str) -> Any:
+        for name in names:
+            val = spec.get(name) if isinstance(spec, dict) else getattr(spec, name, None)
+            if val is not None and val != "":
+                return val
+        return None
+
+    base_url = (
+        kwargs.get("base_url_override")
+        or kwargs.get("api_url")
+        or _spec_field(model_spec, "api_url", "base_url")
+        or inner.get("api_url")
+        or inner.get("base_url")
+    )
+    dimension = (
+        kwargs.get("dimensions")
+        if kwargs.get("dimensions") is not None
+        else kwargs.get("dimension")
+    )
+    if dimension is None:
+        dimension = _spec_field(model_spec, "dimension", "dimensions", "embedding_dim")
+    if dimension is None:
+        dimension = inner.get("dimension") if inner.get("dimension") is not None else inner.get("embedding_dim")
+
+    return (
+        str(provider).strip().lower() if provider else None,
+        model_id,
+        str(base_url).strip() if base_url else None,
+        dimension,
+    )
+
+
+def clear_query_embedding_cache() -> None:
+    """Test/config-rotation hook."""
+    with _QUERY_EMBEDDING_CACHE_LOCK:
+        _QUERY_EMBEDDING_CACHE.clear()
 
 
 class DatabasePathError(ValueError):
@@ -423,6 +612,12 @@ def _get_metadata_value(metadata: dict[str, Any], *keys: str) -> Any:
     return None
 
 
+def _finalize_vector_documents(documents: list[Document]) -> list[Document]:
+    for doc in documents:
+        _apply_location_metadata(doc)
+    return documents
+
+
 def _apply_location_metadata(document: Document) -> None:
     metadata = document.metadata or {}
 
@@ -493,6 +688,9 @@ class RetrievalConfig:
     chunk_size: Optional[int] = None
     chunk_overlap: Optional[int] = None
     chunk_language: Optional[str] = None
+    require_existing_index: bool = False
+    hybrid_alpha: float = 0.7
+    query_vector: list[float] | None = None
 
 
 _SLIDES_SOURCE_TRUNCATED = "_standalone_source_projection_truncated"
@@ -1285,7 +1483,7 @@ class MediaDBRetriever(BaseRetriever):
                             apply_min_score=False,
                             **kwargs,
                         )
-                        late_chunk_documents = self._late_chunk_media_documents(
+                        late_chunk_documents = await self._late_chunk_media_documents(
                             query,
                             media_documents,
                             **kwargs,
@@ -1302,7 +1500,7 @@ class MediaDBRetriever(BaseRetriever):
                         apply_min_score=False,
                         **kwargs,
                     )
-                    late_chunk_documents = self._late_chunk_media_documents(
+                    late_chunk_documents = await self._late_chunk_media_documents(
                         query,
                         media_documents,
                         **kwargs,
@@ -1393,7 +1591,7 @@ class MediaDBRetriever(BaseRetriever):
 
         # Add ordering and limit (bm25: lower is better on SQLite)
         sql += " ORDER BY rank ASC LIMIT ?"
-        params.append(self.config.max_results)
+        params.append(kwargs.get("query_max_results", self.config.max_results))
 
         # Execute query and normalize scores to [0,1] (higher is better)
         rows = list(self._execute_query(sql, tuple(params)))
@@ -1433,19 +1631,13 @@ class MediaDBRetriever(BaseRetriever):
         documents, _raw_count = self._retrieve_chunk_fts_with_stats(query, media_type, **kwargs)
         return documents
 
-    def _late_chunk_media_documents(
+    async def _late_chunk_media_documents(
         self,
         query: str,
         media_documents: list[Document],
         **kwargs,
     ) -> list[Document]:
         if not media_documents:
-            return []
-
-        try:
-            from tldw_Server_API.app.core.Chunking.chunker import Chunker  # type: ignore
-        except ImportError:
-            logger.debug("Late chunk media retrieval skipped because Chunker is unavailable")
             return []
 
         chunk_method = str(kwargs.get("chunk_method") or getattr(self.config, "chunk_method", None) or "sentences")
@@ -1461,19 +1653,30 @@ class MediaDBRetriever(BaseRetriever):
         query_terms = _extract_media_query_terms(query)
 
         try:
-            chunker = Chunker()
+            chunker = _get_late_chunker()
+        except ImportError:
+            logger.debug("Late chunk media retrieval skipped because Chunker is unavailable")
+            return []
         except (AttributeError, RuntimeError, ValueError) as exc:
             logger.debug(f"Late chunk media retrieval skipped because Chunker could not initialize: {exc}")
             return []
 
+        try:
+            import os as _os
+
+            late_chunk_doc_cap = max(1, int(_os.getenv("RAG_LATE_CHUNK_MAX_DOCS", "5") or 5))
+        except (TypeError, ValueError):
+            late_chunk_doc_cap = 5
         late_chunk_docs: list[Document] = []
-        for parent_rank, media_doc in enumerate(media_documents[: max(1, self.config.max_results)]):
+        max_results = kwargs.get("query_max_results", self.config.max_results)
+        for parent_rank, media_doc in enumerate(media_documents[: max(1, min(max_results, late_chunk_doc_cap))]):
             parent_text = str(media_doc.content or "").strip()
             if not parent_text:
                 continue
 
             try:
-                flat_chunks = chunker.chunk_text_hierarchical_flat(
+                flat_chunks = await asyncio.to_thread(
+                    chunker.chunk_text_hierarchical_flat,
                     parent_text,
                     method=chunk_method,
                     max_size=chunk_size,
@@ -1554,7 +1757,7 @@ class MediaDBRetriever(BaseRetriever):
                 late_chunk_docs.append(doc)
 
         late_chunk_docs.sort(key=lambda item: float(getattr(item, "score", 0.0)), reverse=True)
-        return late_chunk_docs[: self.config.max_results]
+        return late_chunk_docs[:max_results]
 
     def _retrieve_chunk_fts_with_stats(
         self,
@@ -1667,7 +1870,7 @@ class MediaDBRetriever(BaseRetriever):
             sql += " ORDER BY rank ASC LIMIT ?"
         else:
             sql += " ORDER BY rank DESC LIMIT ?"
-        params.append(self.config.max_results)
+        params.append(kwargs.get("query_max_results", self.config.max_results))
 
         try:
             execute_query = getattr(self.media_db, "execute_query", None)
@@ -1866,7 +2069,7 @@ class MediaDBRetriever(BaseRetriever):
                 date_range=date_range,
                 media_ids_filter=list(allowed_media_ids) if allowed_media_ids else None,
                 sort_by=sort_by,
-                results_per_page=self.config.max_results,
+                results_per_page=kwargs.get("query_max_results", self.config.max_results),
                 page=1,
                 include_trash=False,
                 include_deleted=False,
@@ -2070,7 +2273,9 @@ class MediaDBRetriever(BaseRetriever):
             return None
 
         get_collection = getattr(manager, "get_collection", None)
-        get_or_create_collection = getattr(manager, "get_or_create_collection", None)
+        get_or_create_collection = (
+            None if self.config.require_existing_index else getattr(manager, "get_or_create_collection", None)
+        )
         if not callable(get_collection) and not callable(get_or_create_collection):
             return None
 
@@ -2155,30 +2360,85 @@ class MediaDBRetriever(BaseRetriever):
             )
         return None
 
-    async def _retrieve_vector(self, query: str, media_type: Optional[str] = None, **kwargs) -> list[Document]:
+    async def _memoized_query_embedding(
+        self,
+        query: str,
+        *,
+        user_app_config: Any,
+        model_id_override: Any,
+        credential_runtime: Any = None,
+    ) -> list[Any]:
+        """The query's embedding, served from the process-wide memo when it has one.
+
+        Only a miss calls the embedding provider; the vector it returns is then
+        recorded under the effective model, so a repeated query skips the provider.
+        A call made with the caller's own credentials bypasses the memo both
+        ways: the vector then depends on who is asking, and the provider call is
+        where those credentials are checked.
         """
-        Retrieve documents using vector search.
+
+        async def embed() -> list[Any]:
+            return await _embed_texts_via_runtime(
+                [query],
+                user_app_config,
+                credential_runtime=credential_runtime,
+                model_id_override=model_id_override,
+            )
+
+        if credential_runtime is not None:
+            return await embed()
+        provider, effective_model_id, base_url, dimension = _resolve_query_embedding_cache_scope(
+            user_app_config,
+            model_id_override,
+        )
+        cached_vector = get_cached_query_embedding(
+            query,
+            effective_model_id,
+            provider=provider,
+            base_url=base_url,
+            dimension=dimension,
+        )
+        if cached_vector is not None:
+            # The memo must not outlive an admin denial: check the policy the runtime would apply before its cache.
+            from tldw_Server_API.app.core.Embeddings.provider_runtime import _refuse_admin_denied_provider
+
+            if provider:
+                canonical = "local_api" if provider == "local" else provider
+                model = _embedding_model_from_config(user_app_config, model_id_override)
+                _refuse_admin_denied_provider(canonical, f"{canonical}:{model}" if model else None)
+            return [cached_vector]
+        embeddings = await embed()
+        if embeddings and embeddings[0]:
+            put_cached_query_embedding(
+                query,
+                effective_model_id,
+                embeddings[0],
+                provider=provider,
+                base_url=base_url,
+                dimension=dimension,
+            )
+        return embeddings
+
+    async def _retrieve_vector(self, query: str, media_type: Optional[str] = None, **kwargs) -> list[Document]:
+        """Retrieve documents using vector search without changing shared defaults.
 
         Args:
             query: Search query text
             media_type: Optional media type filter
+            query_max_results: Per-call limit, also forwarded to FTS fallback.
 
         Returns:
             List of documents from vector search
         """
+        allow_fts_fallback = kwargs.pop("allow_fts_fallback", True)
         vector_store = self.vector_store
         if vector_store is None:
             logger.warning("Vector store not initialized, falling back to FTS")
-            return await self._retrieve_fts(query, media_type, **kwargs)
-
-        def _finalize_docs(documents: list[Document]) -> list[Document]:
-            for doc in documents:
-                _apply_location_metadata(doc)
-            return documents
+            return await self._retrieve_fts(query, media_type, **kwargs) if allow_fts_fallback else []
 
         try:
             # Allow callers to provide a precomputed query vector (e.g., HyDE)
-            provided_vector = kwargs.get("query_vector")
+            provided_vector = kwargs.get("query_vector", self.config.query_vector)
             # Initialize vector store if needed
             if not vector_store._initialized:
                 await vector_store.initialize()
@@ -2210,7 +2470,6 @@ class MediaDBRetriever(BaseRetriever):
                     # Import only when we actually need to generate embeddings to avoid
                     # side effects (e.g., duplicate Prometheus collectors in tests)
                     from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import (
-                        create_embeddings_batch,
                         get_embedding_config,
                     )
 
@@ -2224,45 +2483,17 @@ class MediaDBRetriever(BaseRetriever):
                         model_id_override,
                     )
                     credential_runtime = getattr(self, "credential_runtime", None)
-                    handle = None
-                    call_kwargs: dict[str, Any] = {}
-                    if credential_runtime is not None:
-                        if provider == "openai":
-                            handle, call_kwargs = await _resolve_runtime_embedding_call(
-                                credential_runtime,
-                                provider,
-                                _embedding_model_from_config(
-                                    user_app_config,
-                                    model_id_override,
-                                ),
-                            )
-                        else:
-                            call_kwargs = _runtime_local_embedding_call_kwargs(
-                                user_app_config,
-                                provider,
-                                model_id_override,
-                            )
-                    embeddings = await _run_sync_embedding_call(
-                        partial(
-                            create_embeddings_batch,
-                            [query],
-                            user_app_config,
-                            model_id_override,
-                            **call_kwargs,
-                        ),
-                        on_success=(
-                            partial(
-                                _mark_runtime_used_for_embeddings,
-                                credential_runtime=credential_runtime,
-                                handle=handle,
-                            )
-                            if handle is not None
-                            else None
-                        ),
+                    embeddings = await self._memoized_query_embedding(
+                        query,
+                        user_app_config=user_app_config,
+                        model_id_override=model_id_override,
+                        credential_runtime=credential_runtime,
                     )
 
                     if not embeddings or not embeddings[0]:
-                        if handle is not None:
+                        if self.config.require_existing_index:
+                            raise ValueError("Fixed vector retrieval received no query embedding")
+                        if credential_runtime is not None and provider == "openai":  # ran on the caller's handle
                             raise ChatProviderError(
                                 "Embedding provider returned no query vector.",
                                 provider=provider,
@@ -2274,7 +2505,7 @@ class MediaDBRetriever(BaseRetriever):
                     if hasattr(query_vector, "tolist"):
                         query_vector = query_vector.tolist()
                 except (ByokResolutionError, ChatAPIError):
-                    if getattr(self, "credential_runtime", None) is not None:
+                    if self.config.require_existing_index or getattr(self, "credential_runtime", None) is not None:
                         raise
                     logger.error("Failed to generate query embedding")
                     return []
@@ -2288,6 +2519,8 @@ class MediaDBRetriever(BaseRetriever):
                     TypeError,
                     ValueError,
                 ) as exc:
+                    if self.config.require_existing_index:
+                        raise
                     from tldw_Server_API.app.core.Embeddings.async_embeddings import (
                         EmbeddingCredentialError,
                         EmbeddingEndpointError,
@@ -2377,7 +2610,7 @@ class MediaDBRetriever(BaseRetriever):
                 hyde_k_frac = 0.5
                 hyde_weight = 0.05
 
-            k = int(self.config.max_results or 10)
+            k = int(kwargs.get("query_max_results", self.config.max_results) or 10)
 
             async def _search_with_filter(kind_filter: Optional[str], k_: int):
                 # Merge kind filter with base_filter
@@ -2407,6 +2640,8 @@ class MediaDBRetriever(BaseRetriever):
                         include_metadata=True,
                     )
                 except (AttributeError, ConnectionError, OSError, RuntimeError, TypeError, ValueError) as exc:
+                    if self.config.require_existing_index:
+                        raise
                     logger.debug(f"Vector search with filter {f} failed, reason={exc}")
                     return []
 
@@ -2440,7 +2675,7 @@ class MediaDBRetriever(BaseRetriever):
                         )
                     )
                 logger.debug(f"Retrieved {len(documents)} documents from vector search (baseline)")
-                return _finalize_docs(documents)
+                return _finalize_vector_documents(documents)
 
             # 2) HYDE search on question vectors
             k_hyde = max(1, int(k * hyde_k_frac))
@@ -2512,7 +2747,7 @@ class MediaDBRetriever(BaseRetriever):
                 merged.sort(key=lambda d: d.score, reverse=True)
                 documents = merged[:k]
                 logger.debug(f"Retrieved {len(documents)} documents from vector search (HYDE merged, media-level)")
-                return _finalize_docs(documents)
+                return _finalize_vector_documents(documents)
 
             # Chunk-level merge (by parent_chunk_id)
             # Build best-per-parent maps for base and HYDE
@@ -2570,17 +2805,19 @@ class MediaDBRetriever(BaseRetriever):
             chunk_docs.sort(key=lambda d: d.score, reverse=True)
             documents = chunk_docs[:k]
             logger.debug(f"Retrieved {len(documents)} documents from vector search (HYDE merged, chunk-level)")
-            return _finalize_docs(documents)
+            return _finalize_vector_documents(documents)
 
         except (ByokResolutionError, ChatAPIError):
-            if getattr(self, "credential_runtime", None) is not None:
+            if self.config.require_existing_index or getattr(self, "credential_runtime", None) is not None:
                 raise
             logger.error("Vector search failed")
-            return await self._retrieve_fts(query, media_type, **kwargs)
+            return await self._retrieve_fts(query, media_type, **kwargs) if allow_fts_fallback else []
         except (AttributeError, ConnectionError, OSError, RuntimeError, TypeError, ValueError) as e:
+            if self.config.require_existing_index:
+                raise
             logger.error(f"Vector search failed: {e}")
             # Fallback to FTS
-            return await self._retrieve_fts(query, media_type, **kwargs)
+            return await self._retrieve_fts(query, media_type, **kwargs) if allow_fts_fallback else []
 
     async def retrieve_hybrid(
         self, query: str, media_type: Optional[str] = None, alpha: float = 0.7, **kwargs
@@ -2596,12 +2833,20 @@ class MediaDBRetriever(BaseRetriever):
         Returns:
             Merged and re-ranked documents
         """
+        if alpha == 0:
+            return self._reciprocal_rank_fusion(await self._retrieve_fts(query, media_type, **kwargs), [], alpha)
+        if alpha == 1:
+            vector_docs = await self._retrieve_vector(query, media_type, allow_fts_fallback=False, **kwargs)
+            return self._reciprocal_rank_fusion([], vector_docs, alpha)
+
         async def _read_component(
             search: Awaitable[list[Document]],
         ) -> list[Document] | RAGDatabaseError:
             try:
                 return await search
             except RAGDatabaseError as error:
+                if self.config.require_existing_index:
+                    raise
                 return error
 
         # Retain usable documents across database failures. Provider/credential
@@ -2660,9 +2905,8 @@ class MediaDBRetriever(BaseRetriever):
 
         # Combine scores with weighting
         final_scores = {}
-        all_doc_ids = set(fts_scores.keys()) | set(vector_scores.keys())
-
-        for doc_id in all_doc_ids:
+        # Stable sorting breaks ties by first appearance: FTS, then vector-only hits.
+        for doc_id in doc_map:
             fts_score = fts_scores.get(doc_id, 0)
             vector_score = vector_scores.get(doc_id, 0)
             # Weighted combination
@@ -2757,6 +3001,9 @@ class NotesDBRetriever(BaseRetriever):
         top_k: int,
     ) -> list[Document]:
         """Search owner-local note FTS while returning metadata only."""
+        from tldw_Server_API.app.core.DB_Management.notes_deletion_home import require_existing_product_owner
+
+        require_existing_product_owner(self.chacha_db)
         if self.chacha_db is None:
             raise RAGDatabaseError(
                 "The owner-local notes database is unavailable.",
@@ -3000,21 +3247,12 @@ class NotesDBRetriever(BaseRetriever):
 
     async def retrieve(self, query: str, notebook_id: Optional[int] = None, **kwargs) -> list[Document]:
         """Retrieve from notes database."""
+        from tldw_Server_API.app.core.DB_Management.notes_deletion_home import require_existing_product_owner
+
+        require_existing_product_owner(self.chacha_db)
         allowed_note_ids = self._normalize_allowed_note_ids(kwargs.get("allowed_note_ids"))
         if allowed_note_ids:
-            if self.chacha_db is not None:
-                return await asyncio.to_thread(
-                    self._retrieve_allowed_notes_via_chacha,
-                    allowed_note_ids,
-                    notebook_id,
-                    query,
-                )
-            return await asyncio.to_thread(
-                self._retrieve_allowed_notes_via_sql,
-                allowed_note_ids,
-                notebook_id,
-                query,
-            )
+            return await asyncio.to_thread(self._retrieve_allowed_notes, allowed_note_ids, notebook_id, query)
 
         if self.chacha_db is not None and not self.config.tags_filter:
             return await asyncio.to_thread(self._retrieve_via_chacha, query, notebook_id)
@@ -3059,85 +3297,32 @@ class NotesDBRetriever(BaseRetriever):
         """Normalize an explicit note ID restriction into a stable string list."""
         if not isinstance(value, (list, tuple)):
             return []
-        normalized: list[str] = []
-        for item in value:
-            text = str(item or "").strip()
-            if text and text not in normalized:
-                normalized.append(text)
-        return normalized
+        ids = (str(item or "").strip() for item in value)
+        return list(dict.fromkeys(note_id for note_id in ids if note_id))
 
-    def _retrieve_allowed_notes_via_chacha(
-        self,
-        allowed_note_ids: list[str],
-        notebook_id: Optional[int],
-        query: str = "",
+    def _retrieve_allowed_notes(
+        self, ids: list[str], notebook_id: Optional[int], query: str = ""
     ) -> list[Document]:
-        """Retrieve selected notes by ID without requiring a text-search match.
+        """Rank all eligible notes by relevance, breaking ties in selection order."""
 
-        No text match is REQUIRED -- the include list is the filter -- but the rows are
-        still scored against the query so the caller gets relevance order rather than
-        the order the ids happened to arrive in. See _retrieve_allowed_notes_via_sql.
-        """
-        documents: list[Document] = []
-        for note_id in allowed_note_ids[: int(self.config.max_results)]:
-            try:
-                row = self.chacha_db.get_note_by_id(note_id) if self.chacha_db else None
-            except (AttributeError, ConnectionError, OSError, RuntimeError, TypeError, ValueError) as exc:
-                logger.debug(f"Selected note lookup failed for {note_id}: {exc}")
-                continue
-            if not row:
-                continue
-            if notebook_id and row.get("notebook_id") != notebook_id:
-                continue
-            documents.append(
-                self._row_to_document(row, score=self._text_match_score(query, row))
-            )
-        documents.sort(key=lambda document: document.score, reverse=True)
-        return documents
+        def candidates() -> Iterator[Document]:
+            for start in range(0, len(ids), NOTE_ID_BATCH_SIZE):
+                batch = ids[start : start + NOTE_ID_BATCH_SIZE]
+                if self.chacha_db is not None:
+                    rows = self.chacha_db.get_notes_by_ids(batch, include_deleted=False)
+                    if notebook_id is not None:
+                        rows = [row for row in rows if row.get("notebook_id") == notebook_id]
+                else:
+                    rows = read_selected_notes(self._execute_query, batch, notebook_id)
+                by_id = {str(row["id"]): row for row in rows}
+                for note_id in batch:
+                    row = by_id.get(note_id)
+                    if row is not None:
+                        yield self._row_to_document(row, score=self._text_match_score(query, row))
 
-    def _retrieve_allowed_notes_via_sql(
-        self,
-        allowed_note_ids: list[str],
-        notebook_id: Optional[int],
-        query: str = "",
-    ) -> list[Document]:
-        """Retrieve selected notes by ID through the raw SQL fallback.
-
-        The include list decides WHICH notes come back; the query decides their order
-        and their score. This used to stamp score=1.0 on every row and return them in
-        last_modified order, so a caller asking for relevance got recency wearing a
-        perfect-relevance score. Cross-source fusion (ADR-053) stopped those rows
-        crowding out other sources, but within a single-source notes query nothing
-        rescued the ordering.
-        """
-        bounded_note_ids = allowed_note_ids[: int(self.config.max_results)]
-        if not bounded_note_ids:
-            return []
-        placeholders = ",".join(["?"] * len(bounded_note_ids))
-        sql = f"""
-            SELECT
-                n.id,
-                n.title,
-                n.content,
-                n.created_at,
-                n.last_modified AS updated_at
-            FROM notes n
-            WHERE n.deleted = 0 AND n.id IN ({placeholders})
-        """  # nosec B608 - placeholders are generated from the validated ID count.
-        params: list[Any] = list(bounded_note_ids)
-        if notebook_id is not None:
-            sql += " AND n.notebook_id = ?"
-            params.append(notebook_id)
-        # last_modified stays the TIE-BREAK, applied by the database; relevance is
-        # applied below, where the query text is available.
-        sql += " ORDER BY n.last_modified DESC LIMIT ?"
-        params.append(self.config.max_results)
-        documents = [
-            self._row_to_document(row, score=self._text_match_score(query, row))
-            for row in self._execute_query(sql, tuple(params))
-        ]
-        documents.sort(key=lambda document: document.score, reverse=True)
-        return documents
+        # Keep only K documents plus the current batch in memory. A later batch
+        # can still contain a better match even when the prefix already filled K.
+        return heapq.nlargest(int(self.config.max_results), candidates(), key=lambda doc: doc.score)
 
     @staticmethod
     def _text_match_score(query: str, row: dict[str, Any]) -> float:
@@ -3326,8 +3511,10 @@ class KanbanDBRetriever(BaseRetriever):
         db = self._get_db()
         limit = int(getattr(self.config, "max_results", 20) or 20)
 
+        # Vector and hybrid modes embed through the runtime's blocking bridge (TASK-13950.222): off the event loop.
         if getattr(self.config, "use_vector", False) and getattr(self.config, "use_fts", True):
-            cards = self._hybrid_search(
+            cards = await asyncio.to_thread(
+                self._hybrid_search,
                 db,
                 query=query,
                 board_id=board_id,
@@ -3337,7 +3524,8 @@ class KanbanDBRetriever(BaseRetriever):
                 limit=limit,
             )
         elif getattr(self.config, "use_vector", False):
-            cards = self._vector_search(
+            cards = await asyncio.to_thread(
+                self._vector_search,
                 db,
                 query=query,
                 board_id=board_id,
@@ -3414,7 +3602,7 @@ class KanbanDBRetriever(BaseRetriever):
         )
         if not results:
             return []
-        card_ids = [r.get("card_id") for r in results if r.get("card_id")]
+        card_ids = [r["card_id"] for r in results if r.get("card_id")]
         score_map = {r["card_id"]: r.get("relevance_score", 0.0) for r in results if r.get("card_id")}
         cards = db.get_cards_by_ids(
             card_ids=card_ids,
@@ -4669,15 +4857,18 @@ class SQLRetriever(BaseRetriever):
 
         target_id = str(kwargs.get("sql_target_id") or self.target_id)
         timeout_ms = kwargs.get("timeout_ms", self.timeout_ms)
-        max_rows = kwargs.get("max_rows", min(self.max_rows, int(self.config.max_results or self.max_rows)))
         try:
             timeout_ms = int(timeout_ms)
         except (TypeError, ValueError):
             timeout_ms = self.timeout_ms
         try:
-            max_rows = int(max_rows)
+            max_rows = int(kwargs.get("max_rows", self.max_rows))
         except (TypeError, ValueError):
-            max_rows = min(self.max_rows, int(self.config.max_results or self.max_rows))
+            max_rows = self.max_rows
+        if max_rows <= 0:
+            max_rows = self.max_rows
+        if self.config.max_results:
+            max_rows = min(max_rows, int(self.config.max_results))
 
         try:
             result = await service.generate_and_execute(
@@ -4779,9 +4970,16 @@ class MultiDatabaseRetriever:
                 credential_runtime=credential_runtime,
             )
 
-        if "notes_db" in db_paths:
+        if "notes_db" in db_paths or chacha_db is not None:
+            if chacha_db is None:
+                from tldw_Server_API.app.core.DB_Management.notes_deletion_home import require_owner_notes_reads
+                from tldw_Server_API.app.core.DB_Management.notes_purge_cleanup import _product_for
+
+                if require_owner_notes_reads(str(user_id)):
+                    # Use the recovered owner's open descriptor for every query.
+                    chacha_db = _product_for(str(user_id))
             self.retrievers[DataSource.NOTES] = NotesDBRetriever(
-                db_paths["notes_db"],
+                db_paths.get("notes_db"),
                 chacha_db=chacha_db,
             )
 
@@ -4792,7 +4990,7 @@ class MultiDatabaseRetriever:
             )
 
         character_db_path = db_paths.get("character_cards_db") or db_paths.get("notes_db")
-        if character_db_path:
+        if character_db_path or chacha_db is not None:
             self.retrievers[DataSource.CHARACTER_CARDS] = CharacterCardsRetriever(
                 character_db_path,
                 chacha_db=chacha_db,
@@ -4948,6 +5146,7 @@ class MultiDatabaseRetriever:
                         retr,
                         retr.retrieve_hybrid,
                         query=query,
+                        alpha=config.hybrid_alpha,
                         index_namespace=index_namespace,
                         allowed_media_ids=allowed_media_ids,
                     )
@@ -5034,14 +5233,19 @@ class MultiDatabaseRetriever:
         # Filter out failures, keeping each source's results in their own list. The
         # grouping is what makes rank-based fusion possible below; flattening first
         # throws away the only information that tells the two scales apart.
+        from tldw_Server_API.app.core.Embeddings.provider_runtime import is_embeddings_refusal
+
         per_source: list[list[Document]] = []
         for source, res in zip(task_sources, results):
             if (
                 getattr(self, "credential_runtime", None) is not None
                 and isinstance(res, (ByokResolutionError, ChatAPIError))
-            ):
+            ) or is_embeddings_refusal(res):
+                # An embeddings refusal (admin policy, bad configuration) is the request's answer, not a source outage.
                 raise res
             if isinstance(res, Exception):
+                if config is not None and config.require_existing_index:
+                    raise res
                 # Keep diagnostics useful without logging SQL, credentials, or queries
                 # carried in exception messages or traceback locals.
                 logger.bind(
@@ -5319,14 +5523,21 @@ class ClaimsRetriever(BaseRetriever):
             return self._retrieve_via_media_backend(query)
 
         documents: list[Document] = []
+        visible, filters = claim_visibility(get_scope())
+        like_sql = (
+            "SELECT c.id, c.media_id, c.chunk_index, c.claim_text "  # nosec B608
+            "FROM Claims c JOIN Media m ON m.id = c.media_id "
+            f"WHERE c.claim_text LIKE ? AND {visible} LIMIT ?"
+        )
         try:
             # Try FTS on claims_fts first
             sql = (
-                "SELECT c.id, c.media_id, c.chunk_index, c.claim_text "
+                "SELECT c.id, c.media_id, c.chunk_index, c.claim_text "  # nosec B608
                 "FROM claims_fts JOIN Claims c ON claims_fts.rowid = c.id "
-                "WHERE claims_fts MATCH ? AND c.deleted = 0 LIMIT ?"
+                "JOIN Media m ON m.id = c.media_id "
+                f"WHERE claims_fts MATCH ? AND {visible} LIMIT ?"
             )
-            params = (query, int(self.config.max_results))
+            params = (query, *filters, int(self.config.max_results))
             rows = self._execute_query(sql, params)
             for r in rows:
                 doc_id = f"claim_{r['id']}"
@@ -5346,11 +5557,8 @@ class ClaimsRetriever(BaseRetriever):
                 )
             if not documents:
                 # Fallback to LIKE if FTS returns no rows
-                sql = (
-                    "SELECT id, media_id, chunk_index, claim_text FROM Claims "
-                    "WHERE deleted = 0 AND claim_text LIKE ? LIMIT ?"
-                )
-                params = (f"%{query}%", int(self.config.max_results))
+                sql = like_sql
+                params = (f"%{query}%", *filters, int(self.config.max_results))
                 rows = self._execute_query(sql, params)
                 for r in rows:
                     doc_id = f"claim_{r['id']}"
@@ -5370,11 +5578,8 @@ class ClaimsRetriever(BaseRetriever):
                     )
         except (AttributeError, OSError, RuntimeError, TypeError, ValueError) as e:
             logger.debug(f"Claims FTS failed, fallback to LIKE: {e}")
-            sql = (
-                "SELECT id, media_id, chunk_index, claim_text FROM Claims "
-                "WHERE deleted = 0 AND claim_text LIKE ? LIMIT ?"
-            )
-            params = (f"%{query}%", int(self.config.max_results))
+            sql = like_sql
+            params = (f"%{query}%", *filters, int(self.config.max_results))
             rows = self._execute_query(sql, params)
             for r in rows:
                 doc_id = f"claim_{r['id']}"
@@ -5435,8 +5640,9 @@ class ClaimsRetriever(BaseRetriever):
     async def get_metadata(self, doc_id: str) -> dict[str, Any]:
         try:
             cid = doc_id.replace("claim_", "")
-            sql = "SELECT * FROM Claims WHERE id = ?"
-            rows = self._execute_query(sql, (cid,))
+            visible, filters = claim_visibility(get_scope())
+            sql = f"SELECT c.* FROM Claims c JOIN Media m ON m.id = c.media_id WHERE c.id = ? AND {visible}"  # nosec B608
+            rows = self._execute_query(sql, (cid, *filters))
             return dict(rows[0]) if rows else {}
         except (AttributeError, TypeError, ValueError):
             return {}

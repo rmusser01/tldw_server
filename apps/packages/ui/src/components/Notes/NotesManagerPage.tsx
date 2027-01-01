@@ -1,13 +1,23 @@
 import React from 'react'
+import { flushSync } from 'react-dom'
 import { Input, Typography, Button } from 'antd'
 import type { InputRef } from 'antd'
 import {
   ChevronLeft,
   ChevronRight,
 } from 'lucide-react'
+import { uploadNoteAttachment } from '@/services/notes-attachments'
 import { bgRequest } from '@/services/background-proxy'
+import {
+  deleteManualNoteLink,
+  emptyNotesTrash as emptyNotesTrashApi,
+  fetchGraphHubNoteId,
+  purgeDeletedNote as purgeDeletedNoteApi,
+  searchNotesByTitle
+} from '@/services/notes-workspace'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useServerOnline } from '@/hooks/useServerOnline'
+import { useDebounce } from '@/hooks/useDebounce'
 import { useConfirmDanger, type ConfirmDangerOptions } from '@/components/Common/confirm-danger'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
@@ -16,6 +26,7 @@ import { useServerCapabilities } from '@/hooks/useServerCapabilities'
 import { tldwClient } from '@/services/tldw/TldwApiClient'
 import { tldwAuth } from '@/services/tldw/TldwAuth'
 import { useAntdMessage } from '@/hooks/useAntdMessage'
+import { describeNotesAttachmentUploadFailures, describeUndoRequestError, formatServerRequestErrorToast, UndoOutcomeError } from '@/utils/server-error-message'
 import { useAntdModal } from '@/hooks/useAntdModal'
 import { useUndoNotification } from '@/hooks/useUndoNotification'
 import { useStoreMessageOption, type Message as ChatMessage } from "@/store/option"
@@ -31,8 +42,22 @@ import { usePlaygroundSessionStore } from "@/store/playground-session"
 import { loadServicePromptSnapshot, type ServicePromptSnapshot } from "@/services/service-prompts"
 import { watchServerChatLoadAuthority } from "@/services/server-chat-load-authority"
 import { fetchAllServerChatMessages, mapServerChatMessagesToPlaygroundMessages, resolveServerChatAssistantIdentity } from "@/hooks/chat/useServerChatLoader"
+import { serverChatActivePath } from "@/utils/newest-leaf-path"
 import NotesEditorPane from "@/components/Notes/NotesEditorPane"
-import NotesGraphWorkspace from "@/components/Notes/NotesGraphWorkspace"
+import { NotesAttachmentDialog } from "@/components/Notes/NotesAttachmentDialog"
+import { useNotesAttachments } from "@/components/Notes/hooks/useNotesAttachments"
+import NotesGraphWorkspace, { type NotesGraphPersistedState } from "@/components/Notes/NotesGraphWorkspace"
+import NotesTasksWorkspace from "@/components/Notes/NotesTasksWorkspace"
+import NotesAttachmentsPanel from "@/components/Notes/NotesAttachmentsPanel"
+import {
+  draftTitleFromText,
+  getPastedImageFiles,
+  makeUploadPlaceholder,
+  remapCaretAfterEdit,
+  replacePlaceholder,
+  replacePlaceholderInHtml,
+  screenshotFileName
+} from "@/components/Notes/notes-image-paste"
 import NotesStudioCreateModal from "@/components/Notes/NotesStudioCreateModal"
 import { promptBulkAddTags } from "@/components/Notes/NotesBulkAddTagsPrompt"
 import NotesSidebar from "@/components/Notes/NotesSidebar"
@@ -56,8 +81,11 @@ import type { NoteListItem } from "@/components/Notes/notes-manager-types"
 import { parseWikilinkHref } from "@/components/Notes/wikilinks"
 import { clearSetting, getSetting } from "@/services/settings/registry"
 import { useFlashcardsGenerateTransfer, useStudyPackTransfer } from "@/hooks/useFlashcardsGenerateTransfer"
+import { FlashcardsHandoffError } from "@/services/tldw/flashcards-generate-handoff"
+import { createServicePromptScopeChangedError, isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import { buildSourcesNewPath } from "@/routes/route-paths"
-import { deriveNoteStudio, getNoteStudioState, regenerateNoteStudio } from "@/services/notes-studio"
+import { deriveNoteStudio, getNoteStudioState, regenerateNoteStudio, updateNoteStudioDiagrams } from "@/services/notes-studio"
+import { reconcileNoteTasks } from "@/services/notes-tasks"
 import { useMobile } from "@/hooks/useMediaQuery"
 import {
   LAST_NOTE_ID_SETTING,
@@ -72,6 +100,7 @@ import type {
 } from './notes-manager-types'
 import type {
   NoteStudioState,
+  NotesStudioDiagramType,
   NotesStudioHandwritingMode,
   NotesStudioPaperSize,
   NotesStudioTemplateType,
@@ -80,7 +109,6 @@ import { getDefaultStudioPaperSizeFromLocale } from './export-utils'
 import {
   normalizeConversationId,
   toConversationLabel,
-  toAttachmentMarkdown,
   formatSourceNodeLabel,
   normalizeGraphNoteId,
   getNotesGraphEdgeLabel,
@@ -96,6 +124,7 @@ import {
   tagSetsMatch,
   toKeywordSyncWarning,
   markdownToWysiwygHtml,
+  richEditKeepsMarkdown,
   wysiwygHtmlToMarkdown,
   getEditableSelectionBlock,
   getEditableCaretOffset,
@@ -114,44 +143,28 @@ import {
   TRASH_LOOKUP_MAX_PAGES,
   sortNotesByPinnedIds,
   promptModal,
-  NOTES_TUTORIAL_SHOWN_STORAGE_KEY,
-  notesUiStorage,
   hasNotesGraphActiveNotes,
   resolveNotesGraphFocusNoteId,
+  toAttachmentMarkdown,
 } from './notes-manager-utils'
+import { collectConversationIdsToResolve } from './notes-conversation-labels'
+import { useNotesConversationLabels } from './hooks/useNotesConversationLabels'
+import { useNotesBulkRun } from './hooks/useNotesBulkRun'
+import { showNoteRestoredToast } from './notes-restore-toast'
 import { isEditableTarget } from "@/utils/editable-target"
 import { useConnectionsMemory } from './notes-connections'
 import { useNotesKeyboardNavigation } from "@/components/Notes/hooks/useNotesKeyboardNavigation"
+import { useRevealFirstSearchHit } from "@/components/Notes/hooks/useRevealFirstSearchHit"
 import { revealNotesListAndFocusSearch } from "@/components/Notes/hooks/useNotesOffCanvasList"
 import { focusActiveNotesListRow } from "@/components/Notes/notes-list-keyboard"
 import { buildNotesTimelineSections } from "@/components/Notes/notes-timeline"
 import { isNotesServerUnavailableError } from "@/components/Notes/notes-list-error"
-import { buildMoveToTrashConfirm, dismissNoteDeletedToast, findNoteTitleForConfirm, notesDeleteToastKey } from "@/components/Notes/notes-trash"
+import { buildMovedToTrashMessage, findNoteTitleForConfirm } from "@/components/Notes/notes-trash"
+import { InlineUndoBanner, useInlineUndo } from "@/components/Common/InlineUndo"
 import NotesTrashGuidance from "@/components/Notes/NotesTrashGuidance"
 import { useLatchedFlag } from "./hooks/useLatchedFlag"
 
 const LazyNotesManagerOverlays = React.lazy(() => import("./NotesManagerOverlays"))
-
-const isMissingConversationLookupError = (error: unknown): boolean => {
-  if (!error) return false
-  const status =
-    typeof error === 'object' && 'status' in error ? Number((error as { status?: unknown }).status) : Number.NaN
-  if (status === 404) return true
-  const code =
-    typeof error === 'object' && 'code' in error ? String((error as { code?: unknown }).code || '') : ''
-  if (code.toUpperCase() === 'NOT_FOUND') return true
-  const message = error instanceof Error ? error.message : String(error)
-  return /\b(not found|404)\b/i.test(message)
-}
-
-const UUID_LIKE_CONVERSATION_ID =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
-
-const shouldAutoResolveConversationLabel = (conversationId: string): boolean =>
-  !UUID_LIKE_CONVERSATION_ID.test(conversationId)
-
-const CONVERSATION_LABEL_MAX_RETRIES = 3
-const CONVERSATION_LABEL_RETRY_DELAY_MS = 1500
 
 // Display-only failure bubbles are not unsaved conversation work.
 const hasUnsavedChatWork = (row: ChatMessage): boolean => {
@@ -178,18 +191,30 @@ const notePath = (noteId: string): NotePath => `/api/v1/notes/${encodeURICompone
 const fetchNote = (noteId: string, ownedRequest: NotesOwnedRequestOptions) =>
   bgRequest<unknown>({ ...ownedRequest, path: notePath(noteId), method: 'GET' })
 
-/** Replace a note's tags, guarded by its version (the server returns 409 on mismatch). */
-const patchNoteTags = (noteId: string, expectedVersion: number, tags: string[], ownedRequest: NotesOwnedRequestOptions) =>
+/**
+ * Replace a note's tags, guarded by its version (the server returns 409 on mismatch).
+ * PUT, not PATCH: owner-checked requests may only PUT a note, and only the PUT
+ * route checks the expected user.
+ */
+const putNoteTags = (noteId: string, expectedVersion: number, tags: string[], ownedRequest: NotesOwnedRequestOptions) =>
   bgRequest<unknown>({
     ...ownedRequest,
-    path: `${notePath(noteId)}?expected_version=${expectedVersion}`,
-    method: 'PATCH',
+    path: notePath(noteId),
+    method: 'PUT',
     headers: {
       ...ownedRequest.headers,
       'Content-Type': 'application/json',
       'expected-version': String(expectedVersion)
     },
     body: { keywords: tags }
+  })
+
+/** Restore a trashed note, guarded by its deleted version. */
+const postNoteRestore = (noteId: string, expectedVersion: number, ownedRequest: NotesOwnedRequestOptions) =>
+  bgRequest<{ id?: string | number } | null>({
+    ...ownedRequest,
+    path: `${notePath(noteId)}/restore?expected_version=${encodeURIComponent(String(expectedVersion))}`,
+    method: 'POST'
   })
 
 const toBulkNoteLabel = (note: { id: string | number; title?: string }) =>
@@ -220,9 +245,25 @@ type NotesManagerPageProps = {
   LeaveGuard?: React.ComponentType<NotesLeaveGuardState>
   /** Told which note is open, so the route can keep its address in step (XP-05). */
   onNoteSelectionChange?: NotesSelectionListener
+  /** Set once per navigation that asks for a new note (/notes?new=<value>, ⌘K "New note", XP-06). */
+  newNoteRequestKey?: string | null
+  /** The new-note request was handled; `started` is false when no draft was started. */
+  onNewNoteRequestHandled?: (started: boolean) => void
+  /** Deep-linked view mode from the route, e.g. /notes?view=tasks (ADR-142). */
+  initialViewMode?: 'tasks' | null
+  /** Keep the route's ?view= parameter synchronized with the Tasks scope. */
+  onViewModeChange?: (viewMode: string) => void
 }
 
-const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null, LeaveGuard, onNoteSelectionChange }) => {
+const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
+  sourceNoteId = null,
+  LeaveGuard,
+  onNoteSelectionChange,
+  newNoteRequestKey = null,
+  onNewNoteRequestHandled,
+  initialViewMode = null,
+  onViewModeChange,
+}) => {
   const transferFlashcards = useFlashcardsGenerateTransfer()
   const transferStudyPack = useStudyPackTransfer()
   const { t } = useTranslation(['option', 'common'])
@@ -240,10 +281,36 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
   const notesGraphAuthorityScope = useNotesGraphAuthorityScope({
     config: canonicalConnectionConfig,
     loading: canonicalAuthorityLoading ?? canonicalConnectionLoading,
+    preserveScopeOnCookieResume: true,
   })
+  const saveUnavailable = !notesGraphAuthorityScope || !canonicalConnectionConfig
   const message = useAntdMessage()
+  const reportNotesRequestError = React.useCallback((error: unknown, key: string, defaultValue: string) => {
+    const summary = t(key, { defaultValue })
+    message.error(formatServerRequestErrorToast(error, summary, t))
+  }, [message, t])
+  const reportNotesTransferError = React.useCallback((error: unknown, key: string, summary: string) => {
+    if (error instanceof Error && error.name === "AbortError") return
+    if (error instanceof FlashcardsHandoffError) {
+      message.error(error.message)
+    } else {
+      reportNotesRequestError(error, key, summary)
+    }
+  }, [message, reportNotesRequestError])
   const modal = useAntdModal()
   const { showUndoNotification } = useUndoNotification()
+  const bulkRun = useNotesBulkRun(notesGraphAuthorityScope)
+  // One inline Undo for single and bulk Move to Trash (XP-17, AX-06; #3101).
+  const notesUndo = useInlineUndo()
+  const showNotesUndo = notesUndo.show
+  const dismissNotesUndo = notesUndo.dismiss
+  const currentNotesUndo = notesUndo.current
+  // The notes the shown bulk-delete offer puts back, so a Retry adds to it.
+  const bulkDeleteUndoRef = React.useRef<{ key: string; notes: NoteListItem[] } | null>(null)
+  // Another account's deleted notes are not this account's to restore.
+  React.useEffect(() => {
+    dismissNotesUndo()
+  }, [dismissNotesUndo, notesGraphAuthorityScope])
   const rawConfirmDanger = useConfirmDanger()
   const confirmDanger = React.useCallback((options: ConfirmDangerOptions) => {
     useTutorialStore.getState().endTutorial()
@@ -261,14 +328,6 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState(false)
   const desktopSidebarCollapsedRef = React.useRef(false)
   const wasMobileViewportRef = React.useRef(isMobileViewport)
-  const [conversationLabelById, setConversationLabelById] = React.useState<Record<string, string>>({})
-  const conversationLabelByIdRef = React.useRef<Record<string, string>>({})
-  conversationLabelByIdRef.current = conversationLabelById
-  const pendingConversationLabelRequestsRef = React.useRef<Set<string>>(new Set())
-  const missingConversationLabelIdsRef = React.useRef<Set<string>>(new Set())
-  const conversationLabelRetryAttemptsRef = React.useRef<Record<string, number>>({})
-  const conversationLabelRetryTimeoutRef = React.useRef<number | null>(null)
-  const [conversationLabelRetryTick, setConversationLabelRetryTick] = React.useState(0)
   const searchInputRef = React.useRef<InputRef | null>(null)
 
   // ---- Notebook keyword tokens (needed before list hook) ----
@@ -371,9 +430,12 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
     setKeywordSuggestionSelection: kw.setKeywordSuggestionSelection,
     editorDisabled,
     onNoteRenamed: (event) => noteRenamedRef.current(event),
+    // The draft stays queued and still syncs; it just doesn't replace what the address asked for.
+    skipInitialDraftRestore: sourceNoteId != null || Boolean(newNoteRequestKey),
   })
-  useNotesSelectionReport(onNoteSelectionChange, { selectedId: ed.selectedId, title: ed.title, authorityScope: notesGraphAuthorityScope, hasDraft: ed.isDirty })
   const [hasActiveDraft, setHasActiveDraft] = React.useState(false)
+  // A draft in progress, even an empty one, is not replaced by the last opened note.
+  useNotesSelectionReport(onNoteSelectionChange, { selectedId: ed.selectedId, title: ed.title, authorityScope: notesGraphAuthorityScope, hasDraft: ed.isDirty || hasActiveDraft })
   const [preparingDraft, setPreparingDraft] = React.useState(false)
   const preparingDraftRef = React.useRef<ReturnType<typeof ed.captureNoteMutation> | null>(null)
   const retireDraftTransition = React.useCallback(() => {
@@ -409,11 +471,10 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
     selectedAuthorityEvidenceRef.current.noteId === renderedSelectedId
       ? ed.selectedId
       : null
-  const lastVerifiedAuthorityScopeRef = React.useRef<string | null>(null)
-  React.useEffect(() => {
-    if (!notesGraphAuthorityScope) return
-    const previousAuthority = lastVerifiedAuthorityScopeRef.current
-    lastVerifiedAuthorityScopeRef.current = notesGraphAuthorityScope
+  const previousAuthorityScopeRef = React.useRef<string | null>(null)
+  React.useLayoutEffect(() => {
+    const previousAuthority = previousAuthorityScopeRef.current
+    previousAuthorityScopeRef.current = notesGraphAuthorityScope
     if (!previousAuthority || previousAuthority === notesGraphAuthorityScope) {
       return
     }
@@ -425,7 +486,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
       retireDraftTransition()
       if ((event as CustomEvent).detail?.kind !== 'logout') return
       selectedAuthorityEvidenceRef.current = null
-      lastVerifiedAuthorityScopeRef.current = null
+      previousAuthorityScopeRef.current = null
       resetEditorToEmptyState()
     }
     const retireOnConfigChange = (event: Event) => {
@@ -435,14 +496,14 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
     window.addEventListener('tldw:auth-principal-changed', resetOnLogout)
     window.addEventListener('tldw:config-updated', retireOnConfigChange)
     return () => {
-      preparingDraftRef.current = null
+      retireDraftTransition()
       window.removeEventListener('tldw:auth-principal-changed', resetOnLogout)
       window.removeEventListener('tldw:config-updated', retireOnConfigChange)
     }
   }, [resetEditorToEmptyState, retireDraftTransition])
   const startDraftSession = React.useCallback(() => {
     setHasActiveDraft(true)
-    ed.resetEditor()
+    ed.resetEditor({ startNewDraft: true })
   }, [ed.resetEditor])
   const focusSearchInput = React.useCallback(() => {
     revealNotesListAndFocusSearch({ isMobileViewport, mobileSidebarOpen, sidebarCollapsed, setMobileSidebarOpen, setSidebarCollapsed, focusSearch: () => searchInputRef.current?.focus() })
@@ -458,12 +519,19 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
   const [notesStudioCreateLoading, setNotesStudioCreateLoading] = React.useState(false)
   const [notesStudioMarkdownOnlyNoticeOpen, setNotesStudioMarkdownOnlyNoticeOpen] = React.useState(false)
   const [notesStudioExcerptText, setNotesStudioExcerptText] = React.useState('')
+  const [notesStudioSelectedExcerpt, setNotesStudioSelectedExcerpt] = React.useState('')
+  const [notesStudioSourceScope, setNotesStudioSourceScope] = React.useState<'selection' | 'full'>('selection')
   const [notesStudioTemplateType, setNotesStudioTemplateType] =
     React.useState<NotesStudioTemplateType>('lined')
   const [notesStudioHandwritingMode, setNotesStudioHandwritingMode] =
     React.useState<NotesStudioHandwritingMode>('accented')
   const [selectedStudioState, setSelectedStudioState] = React.useState<NoteStudioState | null>(null)
   const [notesStudioRegenerating, setNotesStudioRegenerating] = React.useState(false)
+  const [notesStudioDiagramGenerating, setNotesStudioDiagramGenerating] = React.useState(false)
+  const [tasksReconciling, setTasksReconciling] = React.useState(false)
+  const [manualLinkSearchQuery, setManualLinkSearchQuery] = React.useState('')
+  const debouncedManualLinkSearchQuery = useDebounce(manualLinkSearchQuery.trim(), 200)
+  const graphPersistedStateRef = React.useRef<NotesGraphPersistedState | null>(null)
   const defaultStudioPaperSize = React.useMemo(
     () => getDefaultStudioPaperSizeFromLocale(typeof navigator !== 'undefined' ? navigator.language : ''),
     []
@@ -487,14 +555,36 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
 
   const filteredCount = visibleNotes.length
   const listKeyboard = useNotesKeyboardNavigation({ visibleNotes, selectedId: ed.selectedId, selectNote: ed.handleSelectNote, richEditorRef: ed.richEditorRef, contentTextareaRef: ed.contentTextareaRef, editorRegionId: NOTES_EDITOR_REGION_ID, listMode: list.listMode })
+  useRevealFirstSearchHit({ selectedId: ed.selectedId, content: ed.content, query: list.query, textareaRef: ed.contentTextareaRef, enabled: ed.editorInputMode !== 'wysiwyg' && ed.editorMode !== 'preview' })
+  // With no note open, the Graph opens on the most-linked note; it waits for
+  // that answer rather than focusing a fallback first (R2-LNK-04).
+  const graphNeedsHub = Boolean(
+    isOnline &&
+    notesGraphAuthorityScope &&
+    list.listMode === 'active' &&
+    list.listViewMode === 'graph' &&
+    !normalizeGraphNoteId(authoritySelectedId)
+  )
+  const graphHub = useQuery({
+    queryKey: ['notes-graph-hub', notesGraphAuthorityScope],
+    enabled: graphNeedsHub,
+    retry: false,
+    refetchOnWindowFocus: false,
+    staleTime: 60_000,
+    queryFn: fetchGraphHubNoteId
+  })
+  const graphHubSettled = !graphNeedsHub || graphHub.isFetched
   const graphInitialFocusNoteId = React.useMemo(
     () =>
-      resolveNotesGraphFocusNoteId(
-        authoritySelectedId,
-        ed.recentNotes,
-        visibleNotes
-      ),
-    [authoritySelectedId, ed.recentNotes, visibleNotes]
+      graphHubSettled
+        ? resolveNotesGraphFocusNoteId(
+            authoritySelectedId,
+            ed.recentNotes,
+            visibleNotes,
+            graphNeedsHub ? graphHub.data ?? null : null
+          )
+        : null,
+    [authoritySelectedId, ed.recentNotes, graphHub.data, graphHubSettled, graphNeedsHub, visibleNotes]
   )
   const hasActiveNotes =
     list.listMode === 'active' &&
@@ -559,11 +649,15 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
   const noteNeighborsOwner = JSON.stringify([notesGraphAuthorityScope, authoritySelectedId])
   const noteNeighborsOwnerRef = React.useRef(noteNeighborsOwner)
   noteNeighborsOwnerRef.current = noteNeighborsOwner
-  const [neighborsIntent, setNeighborsIntent] = React.useState({ owner: noteNeighborsOwner, requested: false, denied: false })
+  const [neighborsIntent, setNeighborsIntent] = React.useState({ owner: noteNeighborsOwner, requested: false })
   if (neighborsIntent.owner !== noteNeighborsOwner) {
-    setNeighborsIntent({ owner: noteNeighborsOwner, requested: false, denied: false })
+    setNeighborsIntent({ owner: noteNeighborsOwner, requested: false })
   }
   const noteNeighborsRequested = neighborsIntent.owner === noteNeighborsOwner && neighborsIntent.requested
+  // The route needs an account permission (notes graph read), so one 403 answers
+  // for every note of the account: remember it per scope, not per note.
+  const [neighborsDeniedScope, setNeighborsDeniedScope] = React.useState<string | null>(null)
+  const neighborsDenied = notesGraphAuthorityScope != null && neighborsDeniedScope === notesGraphAuthorityScope
   const connectionsMemory = useConnectionsMemory()
   const {
     data: requestedNoteNeighborsData,
@@ -582,33 +676,42 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
     enabled:
       isOnline &&
       noteNeighborsRequested &&
-      !neighborsIntent.denied &&
+      !neighborsDenied &&
       notesGraphAuthorityScope != null &&
       authoritySelectedId != null,
     retry: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     refetchOnMount: false,
-    queryFn: async () => {
+    // Passing the signal lets React Query abort the request of a note the user left.
+    queryFn: async ({ signal }) => {
       const noteId = encodeURIComponent(String(authoritySelectedId))
+      const requestScope = notesGraphAuthorityScope
       try {
         const graph = await bgRequest<any>({
           path: `/api/v1/notes/${noteId}/neighbors?edge_types=manual,wikilink,backlink,source_membership&max_nodes=80&max_edges=200` as any,
-          method: 'GET' as any
+          method: 'GET' as any,
+          abortSignal: signal
         })
         return noteNeighborsOwnerRef.current === noteNeighborsOwner ? graph : null
       } catch (error) {
-        if (Number((error as { status?: number } | null)?.status) === 403) {
-          setNeighborsIntent((current) => current.owner === noteNeighborsOwner
-            ? { ...current, denied: true }
-            : current)
+        if (!signal.aborted && Number((error as { status?: number } | null)?.status) === 403) {
+          setNeighborsDeniedScope(requestScope)
         }
         throw error
       }
     }
   })
-  const noteNeighborsData = noteNeighborsRequested && noteNeighborsSuccess ? requestedNoteNeighborsData : null
-  const noteNeighborsUnavailable = Number((noteNeighborsFailure as { status?: number } | null)?.status) === 403
+  // A denied account shows no graph, not even one cached before the 403 arrived.
+  const noteNeighborsData =
+    noteNeighborsRequested && noteNeighborsSuccess && !neighborsDenied ? requestedNoteNeighborsData : null
+  const noteNeighborsUnavailable =
+    neighborsDenied || Number((noteNeighborsFailure as { status?: number } | null)?.status) === 403
+  // Only the user asks again: forgetting the denial re-enables the query, which then fetches once.
+  const recheckNeighborsAccess = React.useCallback(() => {
+    if (neighborsDenied) setNeighborsDeniedScope(null)
+    else void refetchNoteNeighbors()
+  }, [neighborsDenied, refetchNoteNeighbors])
   const noteNeighborsState = noteNeighborsError ? 'error'
     : noteNeighborsLoading ? 'loading'
     : noteNeighborsSuccess && noteNeighborsData != null ? 'success'
@@ -814,6 +917,28 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
     }
   }, [noteNeighborsData, ed.selectedId, t, unavailableStateLabel])
 
+  const { data: serverManualLinkCandidates } = useQuery({
+    queryKey: ['notes-manual-link-search', notesGraphAuthorityScope, debouncedManualLinkSearchQuery],
+    enabled: Boolean(
+      isOnline &&
+      notesGraphAuthorityScope &&
+      debouncedManualLinkSearchQuery.length > 0 &&
+      ed.selectedId != null
+    ),
+    retry: false,
+    refetchOnWindowFocus: false,
+    staleTime: 30_000,
+    queryFn: async () => {
+      const rows = await searchNotesByTitle(debouncedManualLinkSearchQuery, 20)
+      return rows
+        .map((row) => ({
+          id: normalizeGraphNoteId(row.id),
+          title: row.title
+        }))
+        .filter((row): row is { id: string; title: string } => Boolean(row.id))
+    }
+  })
+
   const manualLinkOptions = React.useMemo(() => {
     const selectedNormalized = normalizeGraphNoteId(ed.selectedId)
     const seen = new Set<string>()
@@ -827,6 +952,11 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         value: normalized,
         label: noteTitle || `Note ${normalized}`
       })
+    }
+    if (Array.isArray(serverManualLinkCandidates)) {
+      for (const item of serverManualLinkCandidates) {
+        append(item.id, item.title || `Note ${item.id}`)
+      }
     }
     if (Array.isArray(list.data)) {
       for (const item of list.data) {
@@ -842,7 +972,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
       append(item.id, item.title)
     }
     return options.sort((a, b) => a.label.localeCompare(b.label))
-  }, [list.data, noteRelations.backlinks, noteRelations.related, ed.selectedId])
+  }, [list.data, noteRelations.backlinks, noteRelations.related, ed.selectedId, serverManualLinkCandidates])
 
   // ---- Wikilinks hook ----
   const wikilinkCreateNoteLabel = React.useCallback(
@@ -933,146 +1063,35 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
 
   // ---- Remaining logic that stays in the component ----
 
-  // Conversation label resolution
+  // Conversation label resolution (titles belong to the current account)
+  const conversationIdsToResolve = React.useMemo(
+    () => collectConversationIdsToResolve(visibleNotes, ed.backlinkConversationId),
+    [ed.backlinkConversationId, visibleNotes]
+  )
+  const { conversationLabelById, rememberConversationLabel } = useNotesConversationLabels({
+    authorityScope: notesGraphAuthorityScope ?? null,
+    isOnline,
+    conversationIds: conversationIdsToResolve
+  })
   const backlinkConversationLabel = React.useMemo(() => {
     const id = normalizeConversationId(ed.backlinkConversationId)
     if (!id) return null
     return conversationLabelById[id] || null
   }, [ed.backlinkConversationId, conversationLabelById])
 
-  const conversationIdsToResolve = React.useMemo(() => {
-    const ids = new Set<string>()
-    const selectedConversationId = normalizeConversationId(ed.backlinkConversationId)
-    for (const note of visibleNotes) {
-      const normalized = normalizeConversationId(note?.conversation_id)
-      if (!normalized) continue
-      if (shouldAutoResolveConversationLabel(normalized)) {
-        ids.add(normalized)
-        continue
-      }
-      if (selectedConversationId && normalized === selectedConversationId) {
-        ids.add(normalized)
-      }
-    }
-    if (selectedConversationId) ids.add(selectedConversationId)
-    return Array.from(ids)
-  }, [ed.backlinkConversationId, visibleNotes])
-
-  const resolveConversationLabels = React.useCallback(
-    async (conversationIds: string[]) => {
-      const pending = conversationIds.filter((conversationId) => {
-        if (!conversationId) return false
-        if (conversationLabelByIdRef.current[conversationId]) return false
-        if (pendingConversationLabelRequestsRef.current.has(conversationId)) return false
-        if (missingConversationLabelIdsRef.current.has(conversationId)) return false
-        return true
-      })
-      if (pending.length === 0) return
-      pending.forEach((conversationId) =>
-        pendingConversationLabelRequestsRef.current.add(conversationId)
-      )
-      try {
-        await tldwClient.initialize().catch(() => null)
-        const settled = await Promise.allSettled(
-          pending.map(async (conversationId) => {
-            const chat = await tldwClient.getChat(conversationId)
-            const label = toConversationLabel(chat)
-            return { conversationId, label }
-          })
-        )
-        setConversationLabelById((current) => {
-          let next: Record<string, string> | null = null
-          for (const result of settled) {
-            if (result.status !== 'fulfilled') continue
-            const { conversationId, label } = result.value
-            if (!label) continue
-            missingConversationLabelIdsRef.current.delete(conversationId)
-            if (current[conversationId]) continue
-            if (next == null) next = { ...current }
-            next[conversationId] = label
-          }
-          return next ?? current
-        })
-        const retryableFailures: string[] = []
-        settled.forEach((result, index) => {
-          const conversationId = pending[index]
-          if (!conversationId) return
-          if (result.status === 'fulfilled') {
-            delete conversationLabelRetryAttemptsRef.current[conversationId]
-            return
-          }
-          if (isMissingConversationLookupError(result.reason)) {
-            missingConversationLabelIdsRef.current.add(conversationId)
-            delete conversationLabelRetryAttemptsRef.current[conversationId]
-            return
-          }
-          const nextAttempt =
-            (conversationLabelRetryAttemptsRef.current[conversationId] ?? 0) + 1
-          conversationLabelRetryAttemptsRef.current[conversationId] = nextAttempt
-          if (nextAttempt <= CONVERSATION_LABEL_MAX_RETRIES) {
-            retryableFailures.push(conversationId)
-          }
-        })
-        if (retryableFailures.length > 0) {
-          if (conversationLabelRetryTimeoutRef.current != null) {
-            window.clearTimeout(conversationLabelRetryTimeoutRef.current)
-          }
-          conversationLabelRetryTimeoutRef.current = window.setTimeout(() => {
-            conversationLabelRetryTimeoutRef.current = null
-            setConversationLabelRetryTick((current) => current + 1)
-          }, CONVERSATION_LABEL_RETRY_DELAY_MS)
-        }
-      } finally {
-        pending.forEach((conversationId) =>
-          pendingConversationLabelRequestsRef.current.delete(conversationId)
-        )
-      }
-    },
-    []
-  )
-
-  React.useEffect(
-    () => () => {
-      if (conversationLabelRetryTimeoutRef.current != null) {
-        window.clearTimeout(conversationLabelRetryTimeoutRef.current)
-      }
-    },
-    []
-  )
-
-  React.useEffect(() => {
-    const activeConversationIds = new Set(conversationIdsToResolve)
-    for (const conversationId of Object.keys(conversationLabelRetryAttemptsRef.current)) {
-      if (!activeConversationIds.has(conversationId)) {
-        delete conversationLabelRetryAttemptsRef.current[conversationId]
-      }
-    }
-    if (
-      activeConversationIds.size === 0 &&
-      conversationLabelRetryTimeoutRef.current != null
-    ) {
-      window.clearTimeout(conversationLabelRetryTimeoutRef.current)
-      conversationLabelRetryTimeoutRef.current = null
-    }
-  }, [conversationIdsToResolve])
-
-  React.useEffect(() => {
-    if (!isOnline) return
-    if (conversationIdsToResolve.length === 0) return
-    void resolveConversationLabels(conversationIdsToResolve)
-  }, [conversationIdsToResolve, conversationLabelRetryTick, isOnline, resolveConversationLabels])
-
   // ---- Handlers remaining in component ----
 
-  const handleNewNote = React.useCallback(async (templateId?: string) => {
-    if (preparingDraftRef.current) return
+  /** Start a new draft; resolves false when none was started (the user stayed, another was preparing). */
+  const startNewNote = React.useCallback(async (templateId?: string): Promise<boolean> => {
+    if (preparingDraftRef.current) return false
     const transition = ed.captureNoteMutation()
     preparingDraftRef.current = transition
     setPreparingDraft(true)
     try {
       const ok = await ed.confirmDiscardIfDirty()
-      if (!ok || preparingDraftRef.current !== transition || !transition.isOwnerCurrent()) return
+      if (!ok || preparingDraftRef.current !== transition || !transition.isOwnerCurrent()) return false
       if (list.listMode !== 'active') list.setListMode('active')
+      if (list.listViewMode === 'graph' || list.listViewMode === 'tasks') list.setListViewMode('list')
       if (isMobileViewport) setMobileSidebarOpen(false)
       startDraftSession()
       const template = NOTE_TEMPLATES.find((entry) => entry.id === templateId)
@@ -1086,6 +1105,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
       setTimeout(() => {
         ed.titleInputRef.current?.focus()
       }, 0)
+      return true
     } finally {
       if (preparingDraftRef.current === transition) retireDraftTransition()
     }
@@ -1100,10 +1120,15 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
     ed.titleInputRef,
     isMobileViewport,
     list.listMode,
+    list.listViewMode,
     list.setListMode,
+    list.setListViewMode,
     message,
     startDraftSession
   ])
+  const handleNewNote = React.useCallback(async (templateId?: string) => {
+    await startNewNote(templateId)
+  }, [startNewNote])
 
   const saveAndStartNew = React.useCallback(async () => {
     if (preparingDraftRef.current) return
@@ -1114,6 +1139,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
       const saved = await ed.saveNote()
       if (!saved || preparingDraftRef.current !== transition || !transition.isOwnerCurrent()) return
       if (list.listMode !== 'active') list.setListMode('active')
+      if (list.listViewMode === 'graph') list.setListViewMode('list')
       if (isMobileViewport) setMobileSidebarOpen(false)
       startDraftSession()
       window.setTimeout(() => {
@@ -1168,9 +1194,10 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
       await transferStudyPack(async snapshot => {
         const user = await tldwAuth.getCurrentUser()
         snapshot.scopeSignal.throwIfAborted()
-        if (!user?.is_active || user.id == null || !evidence || selectedAuthorityEvidenceRef.current !== evidence ||
+        if (selectedAuthorityEvidenceRef.current !== evidence) throw new DOMException("Source note changed", "AbortError")
+        if (!user?.is_active || user.id == null || !evidence ||
             evidence.authorityScope !== createNotesGraphAuthorityScope(snapshot.requestScope.config.serverUrl, user.id)) {
-          throw new Error("The source account changed. Reopen this note before transferring.")
+          throw createServicePromptScopeChangedError()
         }
         return {
           title: noteTitle,
@@ -1178,9 +1205,9 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         }
       }, { navigate })
     } catch (error) {
-      if (!(error instanceof Error && error.name === "AbortError")) message.error(error instanceof Error ? error.message : "The study pack transfer could not be opened. Your source is unchanged.")
+      reportNotesTransferError(error, "option:notesSearch.requestErrors.openStudyPack", "Could not open the study pack.")
     }
-  }, [authoritySelectedId, ed.isDirty, ed.title, message, navigate, t, transferStudyPack])
+  }, [authoritySelectedId, ed.isDirty, ed.title, message, navigate, reportNotesTransferError, t, transferStudyPack])
 
   const duplicateSelectedNote = React.useCallback(async () => {
     if (editorDisabled) return
@@ -1252,17 +1279,18 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
       message.success('Manual link created')
       ed.setManualLinkTargetId(null)
       ed.setGraphMutationTick((current) => current + 1)
-    } catch (error: any) {
-      const status = Number(error?.status ?? error?.response?.status)
+    } catch (error) {
+      const response = error as { status?: unknown; response?: { status?: unknown } } | null
+      const status = Number(response?.status ?? response?.response?.status)
       if (status === 409) {
         message.warning('Manual link already exists')
       } else {
-        message.error(String(error?.message || 'Could not create manual link'))
+        reportNotesRequestError(error, 'option:notesSearch.requestErrors.createManualLink', 'Could not create the manual link.')
       }
     } finally {
       ed.setManualLinkSaving(false)
     }
-  }, [ed, message])
+  }, [ed, message, reportNotesRequestError])
 
   const removeManualLink = React.useCallback(
     async (edgeId: string) => {
@@ -1276,29 +1304,28 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
       if (!ok) return
       ed.setManualLinkDeletingEdgeId(edgeId)
       try {
-        await bgRequest<any>({
-          path: `/api/v1/notes/links/${encodeURIComponent(edgeId)}` as any,
-          method: 'DELETE' as any
-        })
+        await deleteManualNoteLink(edgeId)
         message.success('Manual link removed')
         ed.setGraphMutationTick((current) => current + 1)
-      } catch (error: any) {
-        message.error(String(error?.message || 'Could not remove manual link'))
+      } catch (error) {
+        reportNotesRequestError(error, 'option:notesSearch.requestErrors.removeManualLink', 'Could not remove the manual link.')
       } finally {
         ed.setManualLinkDeletingEdgeId(null)
       }
     },
-    [confirmDanger, ed, message]
+    [confirmDanger, ed, message, reportNotesRequestError]
   )
 
   // Mutations and their retained Undo callbacks belong to the original owner.
   const latestEditorRef = React.useRef(ed)
   latestEditorRef.current = ed
+  const latestKeywordsRef = React.useRef(kw.editorKeywords)
+  latestKeywordsRef.current = kw.editorKeywords
   const captureNoteMutation = ed.captureNoteMutation
   type MutationOwner = ReturnType<typeof ed.captureNoteMutation> & { refetch: typeof list.refetch }
   const beginNoteMutation = React.useCallback((original?: MutationOwner) => {
     if (original && !original.isOwnerCurrent()) {
-      throw new Error('The note owner changed. Reopen the note and try again.')
+      throw createServicePromptScopeChangedError('The note owner changed. Reopen the note and try again.')
     }
     const captured = captureNoteMutation()
     const config = original?.config ?? captured.config
@@ -1308,7 +1335,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
     const isOwnerCurrent = () => captured.isOwnerCurrent() && (!original || original.isOwnerCurrent())
     const isCurrent = () => !controller.signal.aborted && isOwnerCurrent()
     const requireCurrent = () => {
-      if (!isCurrent()) throw new Error('The note owner changed. Reopen the note and try again.')
+      if (!isCurrent()) throw createServicePromptScopeChangedError('The note owner changed. Reopen the note and try again.')
     }
     return {
       ...captured, config, scope, isOwnerCurrent, isCurrent, requireCurrent,
@@ -1321,7 +1348,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         requireCurrent()
         if (!user?.is_active || user.id == null || createNotesGraphAuthorityScope(config.serverUrl, user.id) !== scope) {
           controller.abort()
-          throw new Error('The note owner changed. Reopen the note and try again.')
+          throw createServicePromptScopeChangedError('The note owner changed. Reopen the note and try again.')
         }
         return {
           servicePromptConfig: {
@@ -1340,18 +1367,24 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
   type NoteMutation = ReturnType<typeof beginNoteMutation>
 
   // Delete note
-  const lookupDeletedNoteVersion = React.useCallback(async (noteId: string, operation: NoteMutation, ownedRequest: NotesOwnedRequestOptions) => {
+  // Reads Trash once for every note in `noteIds`; a note it does not find is left out.
+  const lookupDeletedNoteVersions = React.useCallback(async (noteIds: readonly string[], operation: NoteMutation, ownedRequest: NotesOwnedRequestOptions) => {
     operation.requireCurrent()
+    const versions = new Map<string, number>()
+    const wanted = new Set(noteIds)
     if (list.listMode === 'trash' && Array.isArray(list.data)) {
-      const existing = list.data.find((note) => String(note.id) === noteId)
-      if (existing?.version != null) {
-        return Number(existing.version)
+      for (const note of list.data) {
+        const id = String(note.id)
+        if (wanted.has(id) && note.version != null) {
+          versions.set(id, Number(note.version))
+          wanted.delete(id)
+        }
       }
     }
     try {
       let offset = 0
       let pagesChecked = 0
-      while (pagesChecked < TRASH_LOOKUP_MAX_PAGES) {
+      while (wanted.size > 0 && pagesChecked < TRASH_LOOKUP_MAX_PAGES) {
         const res = await bgRequest<any>({
           ...ownedRequest,
           path: `/api/v1/notes/trash?limit=${TRASH_LOOKUP_PAGE_SIZE}&offset=${offset}` as any,
@@ -1359,10 +1392,15 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         })
         operation.requireCurrent()
         const items = Array.isArray(res?.items) ? res.items : Array.isArray(res) ? res : []
-        const match = items.find((item: any) => String(item?.id) === noteId)
-        const version = toNoteVersion(match)
-        if (version != null) return version
-        if (items.length === 0) break
+        for (const item of items) {
+          const id = String(item?.id)
+          const version = wanted.has(id) ? toNoteVersion(item) : null
+          if (version != null) {
+            versions.set(id, version)
+            wanted.delete(id)
+          }
+        }
+        if (wanted.size === 0 || items.length === 0) break
         const paginationTotalRaw =
           res && typeof res === 'object' ? Number((res as any)?.pagination?.total_items) : NaN
         const hasPaginationTotal = Number.isFinite(paginationTotalRaw)
@@ -1371,29 +1409,31 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         if (hasPaginationTotal && offset >= paginationTotalRaw) break
         if (items.length < TRASH_LOOKUP_PAGE_SIZE) break
       }
-      return null
     } catch {
       operation.requireCurrent()
-      return null
     }
+    return versions
   }, [list.data, list.listMode])
 
-  const showDeleteUndoToast = React.useCallback(
-    (noteId: string, original: MutationOwner) => {
-      const toastKey = notesDeleteToastKey(noteId)
-      const handleUndo = async () => {
-        if (!original.isOwnerCurrent()) return
+  const lookupDeletedNoteVersion = React.useCallback(
+    async (noteId: string, operation: NoteMutation, ownedRequest: NotesOwnedRequestOptions) =>
+      (await lookupDeletedNoteVersions([noteId], operation, ownedRequest)).get(noteId) ?? null,
+    [lookupDeletedNoteVersions]
+  )
+
+  const showDeleteUndo = React.useCallback(
+    (noteId: string, original: MutationOwner, offerMessage: string, initiator?: Element | null) => {
+      const restoredMessage = t('option:notesSearch.noteRestored', { defaultValue: 'Note restored' })
+      const handleUndo = async (): Promise<boolean> => {
+        if (!original.isOwnerCurrent()) return false
         const operation = beginNoteMutation(original)
-        if (typeof (message as any).destroy === 'function') {
-          ;(message as any).destroy(toastKey)
-        }
         try {
           const ownedRequest = await operation.requestOptions()
           const resolvedVersion = await lookupDeletedNoteVersion(noteId, operation, ownedRequest)
           operation.requireCurrent()
           if (resolvedVersion == null) {
             message.warning('Undo unavailable. Open Trash to restore this note.')
-            return
+            return false
           }
           await bgRequest<any>({
             ...ownedRequest,
@@ -1403,7 +1443,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
             method: 'POST' as any
           })
           operation.requireCurrent()
-          message.success('Note restored')
+          message.success(restoredMessage)
           list.setListMode('active')
           list.setPage(1)
           await operation.refetch()
@@ -1411,35 +1451,23 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
           if (operation.isEditorCurrent()) {
             await latestEditorRef.current.loadDetail(noteId, ownedRequest, operation.editRevision)
           }
+          return true
         } catch {
           if (operation.isCurrent()) message.warning('Undo failed. Open Trash to restore this note manually.')
+          return false
         } finally { operation.release() }
       }
 
-      if (typeof (message as any).open === 'function') {
-        ;(message as any).open({
-          key: toastKey,
-          duration: 10,
-          content: (
-            <span className="inline-flex items-center gap-2">
-              <span>Note deleted</span>
-              <Button
-                type="link"
-                size="small"
-                className="!px-0"
-                onClick={() => { void handleUndo() }}
-                data-testid={`notes-delete-undo-${noteId.replace(/[^a-z0-9_-]/gi, '_')}`}
-              >
-                Undo
-              </Button>
-            </span>
-          )
-        })
-        return
-      }
-      message.success('Note deleted')
+      showNotesUndo({
+        key: noteId,
+        message: offerMessage,
+        // The toast reports completion even if the offer was dismissed mid-restore.
+        restoredMessage: '',
+        onUndo: handleUndo,
+        initiator
+      })
     },
-    [beginNoteMutation, list, lookupDeletedNoteVersion, message]
+    [beginNoteMutation, list, lookupDeletedNoteVersion, message, showNotesUndo, t]
   )
 
   const countInboundDeleteReferences = React.useCallback(async (noteId: string, operation: NoteMutation, ownedRequest: NotesOwnedRequestOptions) => {
@@ -1473,20 +1501,32 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
   const deleteNote = async (id?: string | number | null) => {
     const target = id ?? ed.selectedId
     if (target == null) { message.warning('No note selected'); return }
+    if (bulkRun.isRunning) { notifyBulkRunBusy(); return }
     const targetId = String(target)
+    const initiator = typeof document === 'undefined' ? null : document.activeElement
     const operation = beginNoteMutation()
     try {
+      // Moving the open note to Trash doesn't ask first, so its unsaved edits
+      // are saved first; when they can't be, the user decides (XP-17 review).
+      let savedFirst = false
+      if (ed.selectedId != null && String(ed.selectedId) === targetId) {
+        const okToLeave = await ed.confirmDiscardIfDirty(() => {
+          savedFirst = true
+          operation.acceptSavedDraft()
+        })
+        if (!okToLeave || !operation.isCurrent()) return
+      }
       const ownedRequest = await operation.requestOptions()
       const inboundReferenceCount = await countInboundDeleteReferences(targetId, operation, ownedRequest)
       operation.requireCurrent()
       const noteTitle = findNoteTitleForConfirm(targetId, { selectedId: ed.selectedId, selectedTitle: ed.title, rows: list.data })
-      const ok = await confirmDanger(buildMoveToTrashConfirm(t, { noteTitle, inboundReferenceCount }))
-      if (!ok || !operation.isCurrent()) return
+      // A soft delete happens at once and offers Undo (XP-17; #3101 decision 8).
       let expectedVersion: number | null = null
-      if (ed.selectedId != null && String(ed.selectedId) === targetId) {
+      // A save just moved the version on; read it from the server below.
+      if (!savedFirst && ed.selectedId != null && String(ed.selectedId) === targetId) {
         expectedVersion = ed.selectedVersion
       }
-      if (expectedVersion == null && Array.isArray(list.data)) {
+      if (!savedFirst && expectedVersion == null && Array.isArray(list.data)) {
         const match = list.data.find((note) => String(note.id) === targetId)
         if (typeof match?.version === 'number') expectedVersion = match.version
       }
@@ -1495,8 +1535,10 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
           const detail = await fetchNote(targetId, ownedRequest)
           operation.requireCurrent()
           expectedVersion = toNoteVersion(detail)
-        } catch (e: any) {
-          if (operation.isCurrent()) message.error(e?.message || 'Could not verify note version')
+        } catch (error) {
+          if (operation.isCurrent()) {
+            reportNotesRequestError(error, 'option:notesSearch.requestErrors.verifyNoteVersion', 'Could not check whether the note changed.')
+          }
           return
         }
       }
@@ -1514,20 +1556,21 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
       })
       operation.requireCurrent()
       latestEditorRef.current.removeRecentNotes([targetId])
-      showDeleteUndoToast(targetId, operation)
+      showDeleteUndo(targetId, operation, buildMovedToTrashMessage(t, { noteTitle, inboundReferenceCount }), initiator)
       if (operation.isEditorCurrent() && ed.selectedId != null && String(ed.selectedId) === targetId) resetEditorToEmptyState()
       await operation.refetch()
-    } catch (e: any) {
+    } catch (error) {
       if (!operation.isCurrent()) return
-      if (ed.isVersionConflictError(e)) {
+      if (ed.isVersionConflictError(error)) {
         if (operation.isEditorCurrent()) ed.handleVersionConflict(target)
       } else {
-        message.error(String(e?.message || '') || 'Operation failed')
+        reportNotesRequestError(error, 'option:notesSearch.requestErrors.moveToTrash', 'Could not move the note to Trash.')
       }
     } finally { operation.release() }
   }
 
   const restoreNote = async (id: string | number, version?: number) => {
+    if (bulkRun.isRunning) { notifyBulkRunBusy(); return }
     const target = String(id)
     let expectedVersion: number | null =
       typeof version === 'number' && Number.isFinite(version) ? version : null
@@ -1542,59 +1585,273 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
     const operation = beginNoteMutation()
     try {
       const ownedRequest = await operation.requestOptions()
-      const restored = await bgRequest<any>({
-        ...ownedRequest,
-        path: `/api/v1/notes/${encodeURIComponent(target)}/restore?expected_version=${encodeURIComponent(
-          String(expectedVersion)
-        )}` as any,
-        method: 'POST' as any
-      })
+      const restored = await postNoteRestore(target, expectedVersion, ownedRequest)
       operation.requireCurrent()
-      dismissNoteDeletedToast(message, target)
-      message.success('Note restored')
-      list.setListMode('active')
-      list.setPage(1)
+      dismissNotesUndo(target)
+      // Stay in Trash so several notes can be restored in a row (NL-05).
       await operation.refetch()
       operation.requireCurrent()
       const restoredId = String(restored?.id || target)
-      if (operation.isEditorCurrent()) {
-        await latestEditorRef.current.loadDetail(restoredId, ownedRequest, operation.editRevision)
-      }
-    } catch (error: any) {
+      showNoteRestoredToast(message, {
+        noteId: restoredId,
+        label: t('option:notesSearch.noteRestored', { defaultValue: 'Note restored' }),
+        openLabel: t('option:notesSearch.restoredOpenNote', { defaultValue: 'Open note' }),
+        onOpen: () => { void openRestoredNote(restoredId, operation) }
+      })
+    } catch (error) {
       if (!operation.isCurrent()) return
       if (ed.isVersionConflictError(error)) {
         message.error('Restore conflict. Refresh trash and retry.')
       } else {
-        message.error(String(error?.message || 'Could not restore note'))
+        reportNotesRequestError(error, 'option:notesSearch.requestErrors.restoreNote', 'Could not restore the note.')
       }
     } finally { operation.release() }
   }
 
-  // Bulk operations
-  const deleteSelectedBulk = React.useCallback(async () => {
-    const targets = list.selectedBulkNotes.slice()
+  const purgeDeletedNote = async (id: string | number, version?: number) => {
+    if (bulkRun.isRunning) { notifyBulkRunBusy(); return }
+    const target = String(id)
+    let expectedVersion: number | null =
+      typeof version === 'number' && Number.isFinite(version) ? version : null
+    if (expectedVersion == null && Array.isArray(list.data)) {
+      const match = list.data.find((note) => String(note.id) === target)
+      if (typeof match?.version === 'number') expectedVersion = match.version
+    }
+    if (expectedVersion == null) {
+      message.error('Missing version; reload trash and try again')
+      return
+    }
+    const ok = await confirmDanger({
+      title: t('option:notesSearch.purgeNoteConfirmTitle', {
+        defaultValue: 'Delete note permanently?'
+      }),
+      content: t('option:notesSearch.purgeNoteConfirmBody', {
+        defaultValue:
+          "This permanently deletes the note. Synced devices remove their copies too. This can't be undone."
+      }),
+      okText: t('option:notesSearch.deletePermanentlyAction', {
+        defaultValue: 'Delete permanently'
+      }),
+      cancelText: t('common:cancel', { defaultValue: 'Cancel' }),
+    })
+    if (!ok) return
+    const operation = beginNoteMutation()
+    try {
+      const ownedRequest = await operation.requestOptions()
+      const res = await purgeDeletedNoteApi(target, expectedVersion, ownedRequest)
+      operation.requireCurrent()
+      dismissNotesUndo(target)
+      await operation.refetch()
+      operation.requireCurrent()
+      message.success(
+        res?.message ||
+          t('option:notesSearch.purgeNoteSuccess', { defaultValue: 'Note permanently deleted.' })
+      )
+    } catch (error: any) {
+      if (!operation.isCurrent()) return
+      if (ed.isVersionConflictError(error)) {
+        message.error('Permanent delete conflict. Refresh trash and retry.')
+      } else {
+        message.error(String(error?.message || 'Could not permanently delete note'))
+      }
+    } finally { operation.release() }
+  }
+
+  const emptyTrash = async () => {
+    if (bulkRun.isRunning) { notifyBulkRunBusy(); return }
+    const ok = await confirmDanger({
+      title: t('option:notesSearch.emptyTrashConfirmTitle', {
+        defaultValue: 'Empty Trash permanently?'
+      }),
+      // A Trash search narrows the list, not what Empty Trash deletes, so give a count only without one.
+      content: list.trashQuery
+        ? t('option:notesSearch.emptyTrashConfirmBody', {
+            defaultValue:
+              "Every note in Trash is permanently deleted. Synced devices remove their copies too. This can't be undone."
+          })
+        : t('option:notesSearch.emptyTrashConfirmBodyCount', {
+            defaultValue:
+              "All {{count}} notes in Trash are permanently deleted. Synced devices remove their copies too. This can't be undone.",
+            defaultValue_one:
+              "The note in Trash is permanently deleted. Synced devices remove their copies too. This can't be undone.",
+            count: list.total
+          }),
+      okText: t('option:notesSearch.emptyTrashAction', {
+        defaultValue: 'Empty Trash'
+      }),
+      cancelText: t('common:cancel', { defaultValue: 'Cancel' }),
+    })
+    if (!ok) return
+    const operation = beginNoteMutation()
+    try {
+      const ownedRequest = await operation.requestOptions()
+      const res = await emptyNotesTrashApi(ownedRequest)
+      operation.requireCurrent()
+      list.clearBulkSelection()
+      await operation.refetch()
+      operation.requireCurrent()
+      message.success(
+        res?.message ||
+          t('option:notesSearch.emptyTrashSuccess', { defaultValue: 'Trash emptied.' })
+      )
+    } catch (error: any) {
+      if (!operation.isCurrent()) return
+      message.error(String(error?.message || 'Could not empty Trash'))
+    } finally { operation.release() }
+  }
+
+  /** A single delete or restore waits for a running bulk action (NL-05). */
+  const notifyBulkRunBusy = () => {
+    message.info(t('option:notesSearch.bulkRunBusy', { defaultValue: 'Wait for the bulk action to finish.' }))
+  }
+
+  /** True when a note reads back as active: it already left Trash. */
+  const isNoteActive = async (noteId: string, ownedRequest: NotesOwnedRequestOptions) => {
+    try {
+      const detail = await fetchNote(noteId, ownedRequest)
+      return Boolean(detail) && (detail as { deleted?: unknown }).deleted !== true
+    } catch {
+      return false
+    }
+  }
+
+  /** "Open note" in the restore toast: leave Trash and open the restored note. */
+  const openRestoredNote = async (noteId: string, original: MutationOwner) => {
+    if (!original.isOwnerCurrent()) return
+    const editor = latestEditorRef.current
+    await editor.switchListMode('active')
+    if (!original.isOwnerCurrent()) return
+    await latestEditorRef.current.handleSelectNote(noteId)
+  }
+
+  // Restores notes from Trash, and is the bulk delete's Undo (NL-05, XP-17).
+  // Resolves how many notes came back, or null when no run started.
+  const restoreSelectedBulk = React.useCallback(async (
+    retryTargets?: NoteListItem[],
+    { action = 'restore', original }: { action?: 'restore' | 'undoDelete'; original?: MutationOwner } = {}
+  ): Promise<number | null> => {
+    const targets = (retryTargets ?? list.selectedBulkNotes).slice()
+    if (targets.length === 0) {
+      message.info('No selected notes to restore')
+      return null
+    }
+    if (original && !original.isOwnerCurrent()) return null
+    const run = bulkRun.begin(action)
+    if (!run) {
+      if (action === 'undoDelete') {
+        message.info(t('option:notesSearch.bulkRunBusy', { defaultValue: 'Wait for the bulk action to finish.' }))
+      }
+      return null
+    }
+    const failedNotes: NoteListItem[] = []
+    const operation = beginNoteMutation(original)
+    try {
+      const ownedRequest = await operation.requestOptions()
+      const restoredIds = new Set<string>()
+      run.start(targets.length)
+      const hasVersion = (note: NoteListItem) => typeof note.version === 'number' && Number.isFinite(note.version)
+      // One Trash read for every note that needs its deleted version.
+      const unknownIds = targets.filter((note) => !hasVersion(note)).map((note) => String(note.id))
+      const deletedVersions = unknownIds.length > 0
+        ? await lookupDeletedNoteVersions(unknownIds, operation, ownedRequest)
+        : new Map<string, number>()
+      for (const note of targets) {
+        if (run.isCancelled()) break
+        const noteId = String(note.id)
+        try {
+          operation.requireCurrent()
+          const version = hasVersion(note) ? Number(note.version) : deletedVersions.get(noteId) ?? null
+          if (version == null) {
+            // Not in Trash: restored elsewhere already, or gone for good.
+            if (await isNoteActive(noteId, ownedRequest)) restoredIds.add(noteId)
+            else failedNotes.push(note)
+            operation.requireCurrent()
+            continue
+          }
+          await postNoteRestore(noteId, version, ownedRequest)
+          operation.requireCurrent()
+          restoredIds.add(noteId)
+          dismissNotesUndo(noteId)
+        } catch (error) {
+          operation.requireCurrent()
+          // Restored elsewhere (a single Restore, another tab): that is what the user wanted.
+          if (await isNoteActive(noteId, ownedRequest)) {
+            operation.requireCurrent()
+            restoredIds.add(noteId)
+            continue
+          }
+          operation.requireCurrent()
+          // Retry keeps the version it had, unless that version was the problem.
+          failedNotes.push(ed.isVersionConflictError(error) ? { ...note, version: undefined } : note)
+        } finally {
+          run.step()
+        }
+      }
+      if (restoredIds.size > 0) {
+        const count = restoredIds.size
+        const restoredCopy = t('option:notesSearch.bulkRestoreSuccess', {
+          count,
+          defaultValue: count === 1 ? 'Restored {{count}} note' : 'Restored {{count}} notes'
+        }).replace('{{count}}', String(count))
+        if (action === 'undoDelete' && count < targets.length) {
+          const total = targets.length
+          const announcement = t('option:notesSearch.bulkRestorePartial', {
+            restored: count,
+            total,
+            defaultValue: 'Restored {{restored}} of {{total}} notes.'
+          }).replace('{{restored}}', String(count)).replace('{{total}}', String(total))
+          message.success({ content: restoredCopy, announcement })
+        } else {
+          message.success(restoredCopy)
+        }
+        list.setBulkSelectedIds((current) => current.filter((id) => !restoredIds.has(id)))
+        await operation.refetch()
+        operation.requireCurrent()
+      }
+      if (failedNotes.length > 0) {
+        const count = failedNotes.length
+        message.warning(t('option:notesSearch.bulkRestoreFailed', {
+          count,
+          defaultValue: count === 1 ? '{{count}} selected note could not be restored' : '{{count}} selected notes could not be restored'
+        }).replace('{{count}}', String(count)))
+      }
+      return restoredIds.size
+    } catch (error) {
+      if (operation.isCurrent()) {
+        reportNotesRequestError(error, 'option:notesSearch.requestErrors.restoreNotes', 'Could not finish restoring the notes.')
+      }
+      return null
+    } finally {
+      operation.release()
+      run.finish(failedNotes)
+    }
+  }, [beginNoteMutation, bulkRun, dismissNotesUndo, ed, list, lookupDeletedNoteVersions, message, reportNotesRequestError, t])
+
+  // Bulk operations: one run at a time, with n/N progress and Retry for failures (NL-05).
+  // Retry passes the failed notes back in and skips the confirm the user already gave.
+  const deleteSelectedBulk = React.useCallback(async (retryTargets?: NoteListItem[]) => {
+    const initiator = typeof document === 'undefined' ? null : document.activeElement
+    const targets = (retryTargets ?? list.selectedBulkNotes).slice()
     if (targets.length === 0) {
       message.info('No selected notes to delete')
       return
     }
+    const run = bulkRun.begin('delete')
+    if (!run) return
+    const failedNotes: NoteListItem[] = []
     const operation = beginNoteMutation()
     try {
       const okToLeave = await ed.confirmDiscardIfDirty(operation.acceptSavedDraft)
       if (!okToLeave || !operation.isCurrent() || !operation.isEditorCurrent()) return
-      const confirmed = await confirmDanger({
-        title: 'Delete selected notes?',
-        content: `Delete ${targets.length} selected notes? This moves them to trash.`,
-        okText: 'Delete selected',
-        cancelText: 'Cancel'
-      })
-      if (!confirmed || !operation.isCurrent()) return
+      // Moving notes to Trash happens at once and offers Undo (XP-17; #3101 decision 8).
       const ownedRequest = await operation.requestOptions()
 
       let deleted = 0
-      let failed = 0
       const deletedIds = new Set<string>()
+      run.start(targets.length)
 
       for (const note of targets) {
+        if (run.isCancelled()) break
         const noteId = String(note.id)
         try {
           operation.requireCurrent()
@@ -1609,7 +1866,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
             operation.requireCurrent()
             expectedVersion = toNoteVersion(detail)
           }
-          if (expectedVersion == null) { failed += 1; continue }
+          if (expectedVersion == null) { failedNotes.push(note); continue }
           await bgRequest<any>({
             ...ownedRequest,
             path: `/api/v1/notes/${encodeURIComponent(noteId)}?expected_version=${encodeURIComponent(
@@ -1623,12 +1880,39 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
           deletedIds.add(noteId)
         } catch {
           operation.requireCurrent()
-          failed += 1
+          // A retry reads the version again, in case a stale one caused the failure.
+          failedNotes.push({ ...note, version: undefined })
+        } finally {
+          run.step()
         }
       }
+      const failed = failedNotes.length
 
       if (deleted > 0) {
-        message.success(`Deleted ${deleted} selected note${deleted === 1 ? '' : 's'}`)
+        // Undo puts every deleted note back, through the same bulk run as
+        // Restore. A Retry that deletes more adds them to the offer on screen.
+        const previous = bulkDeleteUndoRef.current
+        const extending = retryTargets != null && previous != null && currentNotesUndo()?.key === previous.key
+        const deletedNow = targets.filter((note) => deletedIds.has(String(note.id)))
+        const offerNotes = extending
+          ? [...previous.notes.filter((note) => !deletedIds.has(String(note.id))), ...deletedNow]
+          : deletedNow
+        const total = offerNotes.length
+        const key = `bulk-delete:${offerNotes.map((note) => String(note.id)).join(',')}`
+        bulkDeleteUndoRef.current = { key, notes: offerNotes }
+        showNotesUndo({
+          key,
+          message: t('option:notesSearch.bulkMovedToTrash', {
+            count: total,
+            defaultValue: total === 1 ? 'Moved {{count}} note to Trash.' : 'Moved {{count}} notes to Trash.'
+          }).replace('{{count}}', String(total)),
+          initiator,
+          restoredMessage: '',
+          onUndo: async () => Boolean(await restoreSelectedBulk(
+            offerNotes.map((note) => ({ ...note, version: undefined })),
+            { action: 'undoDelete', original: operation }
+          ))
+        })
         const editor = latestEditorRef.current
         editor.removeRecentNotes(Array.from(deletedIds))
         if (operation.isEditorCurrent() && editor.selectedId != null && deletedIds.has(String(editor.selectedId))) {
@@ -1642,9 +1926,14 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         message.warning(`${failed} selected note${failed === 1 ? '' : 's'} failed to delete`)
       }
     } catch (error) {
-      if (operation.isCurrent()) message.error(error instanceof Error ? error.message : 'Operation failed')
-    } finally { operation.release() }
-  }, [beginNoteMutation, confirmDanger, ed, list, message, resetEditorToEmptyState])
+      if (operation.isCurrent()) {
+        reportNotesRequestError(error, 'option:notesSearch.requestErrors.moveNotesToTrash', 'Could not finish moving the notes to Trash.')
+      }
+    } finally {
+      operation.release()
+      run.finish(failedNotes)
+    }
+  }, [beginNoteMutation, bulkRun, currentNotesUndo, ed, list, message, reportNotesRequestError, resetEditorToEmptyState, restoreSelectedBulk, showNotesUndo, t])
 
   const refreshAfterBulkTagChange = React.useCallback(async (noteIds: readonly string[], operation: NoteMutation, ownedRequest: NotesOwnedRequestOptions) => {
     operation.requireCurrent()
@@ -1669,7 +1958,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         const ownedRequest = await operation.requestOptions()
         const restoredIds: string[] = []
         const skipped: string[] = []
-        const failed: string[] = []
+        const failed: Array<{ label: string; error: unknown }> = []
         for (const snapshot of snapshots) {
           operation.requireCurrent()
           const editor = latestEditorRef.current
@@ -1682,7 +1971,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
             const current = await fetchNote(snapshot.noteId, ownedRequest)
             operation.requireCurrent()
             const currentEditor = latestEditorRef.current
-            // Content edits bump the version; tag-only edits do not, so compare tags too.
+            // Content and tag edits bump the version (#3157); the tag check also covers older servers.
             if (
               (currentEditor.isDirty && currentEditor.selectedId != null && String(currentEditor.selectedId) === snapshot.noteId) ||
               toNoteVersion(current) !== snapshot.appliedVersion ||
@@ -1691,42 +1980,58 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
               skipped.push(snapshot.label)
               continue
             }
-            await patchNoteTags(snapshot.noteId, snapshot.appliedVersion, snapshot.previousTags, ownedRequest)
+            await putNoteTags(snapshot.noteId, snapshot.appliedVersion, snapshot.previousTags, ownedRequest)
             operation.requireCurrent()
             restoredIds.push(snapshot.noteId)
           } catch (error) {
             operation.requireCurrent()
+            if (isRequestConfigScopeChangedError(error)) throw error
             if (latestEditorRef.current.isVersionConflictError(error)) skipped.push(snapshot.label)
-            else failed.push(snapshot.label)
+            else failed.push({ label: snapshot.label, error })
           }
         }
         if (restoredIds.length > 0) await refreshAfterBulkTagChange(restoredIds, operation, ownedRequest)
         operation.requireCurrent()
         if (skipped.length > 0 || failed.length > 0) {
-          // useUndoNotification reports a thrown error as the undo outcome.
-          const parts = [`Restored tags on ${formatNoteCount(restoredIds.length)}.`]
+          const parts = [t('option:notesSearch.undoTagsRestored', {
+            defaultValue: restoredIds.length === 1 ? 'Restored tags on {{count}} note.' : 'Restored tags on {{count}} notes.',
+            count: restoredIds.length
+          })]
           if (skipped.length > 0) {
-            parts.push(`Skipped ${formatBulkNoteLabels(skipped)}: changed after the tags were added.`)
+            parts.push(t('option:notesSearch.undoTagsSkipped', {
+              defaultValue: 'Skipped {{notes}} because they changed after the tags were added.',
+              notes: formatBulkNoteLabels(skipped)
+            }))
           }
-          if (failed.length > 0) parts.push(`Could not restore ${formatBulkNoteLabels(failed)}.`)
-          throw new Error(parts.join(' '))
+          if (failed.length > 0) {
+            const summary = t('option:notesSearch.undoTagsUnconfirmed', {
+              defaultValue: 'Could not confirm the tag restore for {{notes}}.',
+              notes: formatBulkNoteLabels(failed.map(({ label }) => label))
+            })
+            parts.push(describeUndoRequestError(failed.length === 1 ? failed[0].error : undefined, t, summary))
+          }
+          throw new UndoOutcomeError(parts.join(' '), restoredIds.length > 0)
         }
       } finally { operation.release() }
     },
-    [beginNoteMutation, refreshAfterBulkTagChange]
+    [beginNoteMutation, refreshAfterBulkTagChange, t]
   )
 
-  const addTagsToSelectedBulk = React.useCallback(async () => {
-    const targets = list.selectedBulkNotes.slice()
+  const addTagsToSelectedBulk = React.useCallback(async (retry?: { notes: NoteListItem[]; tags: string[] }) => {
+    const targets = (retry?.notes ?? list.selectedBulkNotes).slice()
     if (targets.length === 0) {
       message.info('No selected notes to update')
       return
     }
+    const run = bulkRun.begin('addTags')
+    if (!run) return
+    const failedNotes: NoteListItem[] = []
+    let additions: string[] = []
     const operation = beginNoteMutation()
     try {
       const okToLeave = await ed.confirmDiscardIfDirty(operation.acceptSavedDraft)
       if (!okToLeave || !operation.isCurrent() || !operation.isEditorCurrent()) return
-      const picked = await promptBulkAddTags(modal, {
+      const picked = retry ? retry.tags : await promptBulkAddTags(modal, {
         noteCount: targets.length,
         suggestions: kw.availableKeywords,
         renderSuggestionLabel: (tag) =>
@@ -1737,7 +2042,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         t
       })
       if (picked == null || !operation.isCurrent()) return
-      const additions = normalizeTagList(picked)
+      additions = normalizeTagList(picked)
       if (additions.length === 0) {
         message.warning('Choose at least one tag to add')
         return
@@ -1749,18 +2054,21 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
       const failed: string[] = []
       const partiallyTagged: string[] = []
       const ownedRequest = await operation.requestOptions()
+      run.start(targets.length)
       for (const note of targets) {
+        if (run.isCancelled()) break
         const noteId = String(note.id)
         const label = toBulkNoteLabel(note)
         try {
           operation.requireCurrent()
-          // List rows can be stale and tag-only edits keep the note version, so
-          // merge with the server's current tags rather than the cached row.
+          // List rows can be stale (another tab may have changed the tags), so merge
+          // with the server's current tags and version rather than the cached row.
           const current = await fetchNote(noteId, ownedRequest)
           operation.requireCurrent()
           const version = toNoteVersion(current)
           if (version == null) {
             failed.push(label)
+            failedNotes.push(note)
             continue
           }
           const previousTags = normalizeTagList(extractKeywords(current))
@@ -1769,7 +2077,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
             alreadyTagged.push(label)
             continue
           }
-          const updated = await patchNoteTags(noteId, version, nextTags, ownedRequest)
+          const updated = await putNoteTags(noteId, version, nextTags, ownedRequest)
           operation.requireCurrent()
           snapshots.push({
             noteId,
@@ -1783,6 +2091,9 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
           operation.requireCurrent()
           if (ed.isVersionConflictError(error)) conflicted.push(label)
           else failed.push(label)
+          failedNotes.push(note)
+        } finally {
+          run.step()
         }
       }
 
@@ -1815,9 +2126,22 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
       }
       if (problems.length > 0) message.warning(problems.join(' '))
     } catch (error) {
-      if (operation.isCurrent()) message.error(error instanceof Error ? error.message : 'Operation failed')
-    } finally { operation.release() }
-  }, [beginNoteMutation, ed, kw, list, message, modal, refreshAfterBulkTagChange, showUndoNotification, t, undoBulkTagAdd])
+      if (operation.isCurrent()) {
+        reportNotesRequestError(error, 'option:notesSearch.requestErrors.addTagsToNotes', 'Could not finish adding tags to the selected notes.')
+      }
+    } finally {
+      operation.release()
+      run.finish(failedNotes, additions)
+    }
+  }, [beginNoteMutation, bulkRun, ed, kw, list, message, modal, refreshAfterBulkTagChange, reportNotesRequestError, showUndoNotification, t, undoBulkTagAdd])
+
+  const retryBulkFailures = () => {
+    const failures = bulkRun.failures
+    if (!failures || bulkRun.isRunning) return
+    if (failures.action === 'delete') void deleteSelectedBulk(failures.notes)
+    else if (failures.action === 'addTags') void addTagsToSelectedBulk({ notes: failures.notes, tags: failures.tags ?? [] })
+    else void restoreSelectedBulk(failures.notes, { action: failures.action })
+  }
 
   // Editor input handlers
   const handleEditorChange = React.useCallback(
@@ -2006,85 +2330,404 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
     [ed, editorDisabled]
   )
 
-  const openAttachmentPicker = React.useCallback(() => {
-    if (editorDisabled) return
-    if (ed.selectedId == null) {
-      message.warning(t('option:notesSearch.attachmentSaveFirstWarning', {
-        defaultValue: 'Save this note once before adding attachments.'
+  const editorInteractionDisabled = editorDisabled || ed.loadingSelection || preparingDraft
+  /**
+   * A new note has to be saved before it can take attachments. When that save
+   * cannot run (account not verified yet, or offline), say why and refuse up
+   * front instead of failing after the paste or file pick.
+   */
+  const refuseNewNoteAttachment = React.useCallback((): boolean => {
+    if (ed.selectedIdRef.current != null) return false
+    if (saveUnavailable) {
+      message.warning(t('option:notesSearch.saveOwnerUnverified', {
+        defaultValue: 'Saving is unavailable until your account is verified'
       }))
-      return
+      return true
     }
-    ed.attachmentInputRef.current?.click()
-  }, [ed, editorDisabled, message, t])
+    if (!isOnline || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      message.warning(t('option:notesSearch.attachmentNewNoteOffline', {
+        defaultValue: 'Connect to the server to add images to a new note.'
+      }))
+      return true
+    }
+    return false
+  }, [ed, isOnline, message, saveUnavailable, t])
 
-  const handleAttachmentInputChange = React.useCallback(
-    (event: React.ChangeEvent<HTMLInputElement>) => {
-      const files = event.target.files
-      if (!files || files.length === 0) return
-      const inputElement = event.target
-      if (ed.selectedId == null) { inputElement.value = ''; return }
-      const noteId = String(ed.selectedId)
-      const selectedFiles = Array.from(files)
-      void (async () => {
-        const uploadedMarkdown: string[] = []
-        let failedUploads = 0
-        for (const file of selectedFiles) {
-          const formData = new FormData()
-          formData.append('file', file)
-          try {
-            const result = await bgRequest<any>({
-              path: `/api/v1/notes/${encodeURIComponent(noteId)}/attachments` as any,
-              method: 'POST' as any,
-              body: formData
-            })
-            const attachmentUrl = String(result?.url || '').trim()
-            if (!attachmentUrl) { failedUploads += 1; continue }
-            const attachmentName = String(result?.file_name || file.name || '').trim() || file.name
-            const attachmentContentType = typeof result?.content_type === 'string' ? result.content_type : file.type
-            uploadedMarkdown.push(toAttachmentMarkdown(attachmentName, attachmentUrl, attachmentContentType))
-          } catch { failedUploads += 1 }
+  /**
+   * A paste into an empty new note created the note, then every upload failed.
+   * The server will not store an empty body, so move the note to Trash (where it
+   * can still be restored): a failed paste leaves nothing behind. Judged by the
+   * stored note, so one that has gained any text is 'kept'. Tried a few times,
+   * since a save landing in between makes the delete a version conflict.
+   */
+  const trashNoteCreatedForUpload = React.useCallback(async (
+    noteId: string,
+    withoutPlaceholders: (text: string) => string,
+    owner: ReturnType<typeof captureNoteMutation>
+  ): Promise<'trashed' | 'kept' | 'failed'> => {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 400))
+      if (!owner.isOwnerCurrent()) return 'failed'
+      const operation = beginNoteMutation()
+      try {
+        const ownedRequest = await operation.requestOptions()
+        const stored = await fetchNote(noteId, ownedRequest)
+        const version = toNoteVersion(stored)
+        if (withoutPlaceholders(String((stored as { content?: unknown })?.content ?? '')).trim()) return 'kept'
+        if (version == null) continue
+        operation.requireCurrent()
+        await bgRequest<unknown>({
+          ...ownedRequest,
+          path: `${notePath(noteId)}?expected_version=${version}`,
+          method: 'DELETE',
+          headers: { ...ownedRequest.headers, 'expected-version': String(version) }
+        })
+        operation.requireCurrent()
+        latestEditorRef.current.removeRecentNotes([noteId])
+        void operation.refetch()
+        return 'trashed'
+      } catch (error) {
+        console.warn('[NotesManagerPage] Could not move the note created for a failed paste to Trash:', error)
+      } finally {
+        operation.release()
+      }
+    }
+    return 'failed'
+  }, [beginNoteMutation])
+
+  /** Swap an upload placeholder in a note that is no longer open in the editor. */
+  const swapPlaceholderInStoredNote = React.useCallback(async (
+    noteId: string,
+    placeholder: string,
+    replacement: string
+  ): Promise<boolean> => {
+    const operation = beginNoteMutation()
+    try {
+      const ownedRequest = await operation.requestOptions()
+      const stored = await fetchNote(noteId, ownedRequest)
+      const version = toNoteVersion(stored)
+      const next = replacePlaceholder(String((stored as { content?: unknown })?.content ?? ''), placeholder, replacement)
+      // The server refuses a blank body; trashNoteCreatedForUpload handles that note.
+      if (version == null || !next?.trim()) return false
+      operation.requireCurrent()
+      await bgRequest<unknown>({
+        ...ownedRequest,
+        path: notePath(noteId),
+        method: 'PUT',
+        headers: { ...ownedRequest.headers, 'Content-Type': 'application/json', 'expected-version': String(version) },
+        body: { content: next }
+      })
+      void operation.refetch()
+      return true
+    } catch (error) {
+      console.warn('[NotesManagerPage] Could not update the note an image was uploaded to:', error)
+      return false
+    } finally {
+      operation.release()
+    }
+  }, [beginNoteMutation])
+
+  /**
+   * Upload files to the current note and insert them at the cursor. A
+   * placeholder goes in first and is swapped in the *latest* content after
+   * each upload, so text typed meanwhile survives. A never-saved note is
+   * saved first (with the placeholder, so it has content).
+   */
+  const insertAttachments = React.useCallback(
+    async (files: File[], source: 'picker' | 'paste') => {
+      if (editorDisabled || files.length === 0) return
+      if (refuseNewNoteAttachment()) return
+      // A note shows its text a moment before it can be edited. Wait for that,
+      // or the image is uploaded with nowhere to go.
+      const owner = captureNoteMutation()
+      const openedId = ed.selectedIdRef.current
+      for (let waited = 0; latestEditorRef.current.loadingSelection && waited < 5000; waited += 50) {
+        await new Promise((resolve) => setTimeout(resolve, 50))
+      }
+      if (!owner.isSelectionCurrent()) return
+      if (latestEditorRef.current.loadingSelection || ed.selectedIdRef.current !== openedId) {
+        message.warning(t('option:notesSearch.attachmentNoteStillOpening', {
+          defaultValue: 'The note was still opening, so the image was not added. Try again.'
+        }))
+        return
+      }
+      const wysiwyg = ed.editorInputMode === 'wysiwyg'
+      // The mode can be switched during an upload.
+      const inRichText = () => latestEditorRef.current.editorInputMode === 'wysiwyg'
+      const placeholders = files.map(() => makeUploadPlaceholder())
+      const block = placeholders.join('\n')
+      const now = new Date()
+      const uploadNames = files.map((file, index) =>
+        source === 'paste' ? screenshotFileName(file, now, index) : file.name
+      )
+
+      // `html` is the rich text to show when it is known exactly: converting
+      // from Markdown drops the space the user has just typed.
+      const writeContent = (next: string, html?: string | null) => {
+        ed.setContentDirty(next)
+        if (inRichText()) {
+          ed.replaceWysiwygHtml(html || markdownToWysiwygHtml(next))
+          ed.setWysiwygSessionDirty(true)
         }
-        if (uploadedMarkdown.length === 0) {
-          message.error(t('option:notesSearch.attachmentUploadFailed', { defaultValue: 'Attachment upload failed. Please try again.' }))
+      }
+
+      // Writing content from script moves the caret (to the end of a textarea;
+      // to a stale text offset in the rich editor). Put it where the user's
+      // typing left it, shifted past the swapped-in text.
+      const writeContentKeepingCaret = (next: string, write = () => writeContent(next)) => {
+        if (inRichText()) {
+          const root = ed.richEditorRef.current
+          const caret = root && document.activeElement === root ? getEditableCaretOffset(root) : null
+          const beforeText = root?.textContent ?? ''
+          flushSync(write)
+          const rendered = ed.richEditorRef.current
+          if (caret != null && rendered) {
+            setEditableCaretOffset(rendered, remapCaretAfterEdit(beforeText, rendered.textContent ?? '', caret))
+          }
           return
         }
-        const markdown = uploadedMarkdown.join('\n')
-        if (ed.editorInputMode === 'wysiwyg') {
-          const nextContent = ed.content.trim().length > 0 ? `${ed.content}\n${markdown}` : markdown
-          ed.setContentDirty(nextContent)
-          ed.replaceWysiwygHtml(markdownToWysiwygHtml(nextContent))
-          ed.setWysiwygSessionDirty(true)
-        } else {
-          const activeTextarea = ed.contentTextareaRef.current
-          if (!activeTextarea) return
-          activeTextarea.focus()
-          const start = activeTextarea.selectionStart ?? ed.content.length
-          const end = activeTextarea.selectionEnd ?? start
-          const nextContent = `${ed.content.slice(0, start)}${markdown}${ed.content.slice(end)}`
-          ed.setContentDirty(nextContent)
-          const cursor = start + markdown.length
-          window.requestAnimationFrame(() => {
-            const refreshedTextarea = ed.contentTextareaRef.current
-            if (!refreshedTextarea) return
-            refreshedTextarea.focus()
-            refreshedTextarea.setSelectionRange(cursor, cursor)
-            ed.setEditorCursorIndex(cursor)
-            ed.resizeEditorTextarea()
-          })
+        const latest = ed.contentRef.current
+        const textarea = ed.contentTextareaRef.current
+        const start = textarea?.selectionStart
+        const end = textarea?.selectionEnd
+        flushSync(write)
+        const current = ed.contentTextareaRef.current
+        if (!current || start == null || end == null) return
+        const nextEnd = remapCaretAfterEdit(latest, next, end)
+        current.setSelectionRange(remapCaretAfterEdit(latest, next, start), nextEnd)
+        if (document.activeElement === current) ed.setEditorCursorIndex(nextEnd)
+      }
+
+      // In the rich editor, insert at the caret only when it holds one: after
+      // the Attach dialog it may not, and focus() would put the caret at the
+      // top. Without a caret the images go at the end, as before.
+      const richEditor = ed.richEditorRef.current
+      const target = wysiwyg
+        ? (richEditor && getEditableCaretOffset(richEditor) != null ? richEditor : null)
+        : ed.contentTextareaRef.current
+      // flushSync: saveNote reads a render-time snapshot of the draft.
+      flushSync(() => {
+        if (target && typeof document.execCommand === 'function') {
+          target.focus()
+          // A pending attachment is an insertion. Replacing a selection now
+          // would lose it if the upload fails or the note is saved meanwhile.
+          if (target instanceof HTMLTextAreaElement) {
+            target.setSelectionRange(target.selectionEnd, target.selectionEnd)
+          } else {
+            const selection = target.ownerDocument.defaultView?.getSelection()
+            if (!selection?.rangeCount || !target.contains(selection.getRangeAt(0).endContainer)) return
+            selection.collapseToEnd()
+          }
+          document.execCommand('insertText', false, block)
         }
-        if (failedUploads > 0) {
-          message.warning(t('option:notesSearch.attachmentUploadPartial', {
-            defaultValue: 'Uploaded {{uploaded}} attachment(s); {{failed}} failed.',
-            uploaded: uploadedMarkdown.length, failed: failedUploads
-          }))
+      })
+      // Checked one by one: in a contentEditable, Chromium turns each '\n' of
+      // the block into a new paragraph, so the block itself never matches.
+      const missing = placeholders.filter((placeholder) => !ed.contentRef.current.includes(placeholder))
+      if (missing.length > 0) {
+        const latest = ed.contentRef.current
+        const missingBlock = missing.join('\n')
+        const textarea = wysiwyg ? null : ed.contentTextareaRef.current
+        if (textarea) {
+          const end = textarea.selectionEnd ?? latest.length
+          flushSync(() => writeContent(`${latest.slice(0, end)}${missingBlock}${latest.slice(end)}`))
+          const cursor = end + missingBlock.length
+          ed.contentTextareaRef.current?.setSelectionRange(cursor, cursor)
         } else {
-          message.success(t('option:notesSearch.attachmentUploadSuccess', {
-            defaultValue: 'Uploaded {{count}} attachment(s).', count: uploadedMarkdown.length
+          flushSync(() => writeContent(latest.trim().length > 0 ? `${latest}\n${missingBlock}` : missingBlock))
+        }
+      }
+
+      const richTextWithout = (removed: string[]): string | null =>
+        removed.reduce<string | null>(
+          (html, placeholder) => (html == null ? null : replacePlaceholderInHtml(html, placeholder, '') ?? html),
+          ed.richEditorRef.current?.innerHTML ?? null
+        )
+      const withoutPlaceholders = (text: string) =>
+        placeholders.reduce((rest, placeholder) => replacePlaceholder(rest, placeholder, '') ?? rest, text)
+
+      const titleBefore = ed.title
+      let autoTitle: string | null = null
+      // The title as the user has it now; one set below for them is undone.
+      const userTitle = () => {
+        const current = latestEditorRef.current.title
+        return current === autoTitle ? titleBefore : current
+      }
+      // Leave the note (or failed create) behind for a fresh draft. The waits
+      // before this are long enough to type in, so carry over what the editor
+      // holds now, never what it held before the paste.
+      const moveEditsToFreshDraft = () => {
+        const title = userTitle()
+        const keywords = [...latestKeywordsRef.current]
+        const content = withoutPlaceholders(ed.contentRef.current)
+        const html = richTextWithout(placeholders)
+        writeContentKeepingCaret(content, () => {
+          startDraftSession()
+          ed.setTitle(title)
+          kw.setEditorKeywords(keywords)
+          if (content.trim()) writeContent(content, html)
+          else if (title.trim() || keywords.length > 0) ed.setIsDirty(true)
+        })
+      }
+
+      // In the editor while the note is open there, else in the stored note.
+      // Leaving a note freezes the editor, then saves it, so allow for both.
+      const swapPlaceholder = async (noteId: string, placeholder: string, replacement: string): Promise<boolean> => {
+        for (let attempt = 0; attempt < 4; attempt += 1) {
+          if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 400))
+          if (!owner.isOwnerCurrent()) return false
+          if (String(ed.selectedIdRef.current) === noteId) {
+            const next = replacePlaceholder(ed.contentRef.current, placeholder, replacement)
+            if (next == null) return false
+            const html = replacePlaceholderInHtml(
+              ed.richEditorRef.current?.innerHTML ?? '',
+              placeholder,
+              replacement && markdownToWysiwygHtml(replacement).replace(/^<p>([\s\S]*)<\/p>$/, '$1')
+            )
+            writeContentKeepingCaret(next, () => writeContent(next, html))
+            if (!ed.contentRef.current.includes(placeholder)) return true
+          } else if (await swapPlaceholderInStoredNote(noteId, placeholder, replacement)) {
+            return true
+          }
+        }
+        return false
+      }
+
+      let createdForUpload = false
+      if (ed.selectedIdRef.current == null) {
+        const draftText = withoutPlaceholders(ed.contentRef.current)
+        if (!titleBefore.trim()) {
+          // Otherwise the server names the note after the placeholder.
+          const generated = draftTitleFromText(draftText) || uploadNames[0].replace(/\.[^.]+$/, '')
+          autoTitle = generated
+          flushSync(() => ed.setTitle(generated))
+        }
+        let saved = false
+        try {
+          saved = Boolean(await ed.saveNoteRef.current?.({ showSuccessMessage: false }))
+        } catch {
+          saved = false
+        }
+        if (!owner.isOwnerCurrent()) return
+        if (!saved || ed.selectedIdRef.current == null) {
+          if (!draftText.trim()) {
+            // The failed create carries the placeholder and a later save may
+            // replay it; a fresh draft never does.
+            moveEditsToFreshDraft()
+          } else {
+            // A replayed create is followed by a save of this newer text.
+            const title = userTitle()
+            const content = withoutPlaceholders(ed.contentRef.current)
+            const html = richTextWithout(placeholders)
+            writeContentKeepingCaret(content, () => {
+              ed.setTitle(title)
+              writeContent(content, html)
+            })
+          }
+          message.warning(t('option:notesSearch.attachmentSaveFirstWarning', {
+            defaultValue: 'Save this note once before adding attachments.'
+          }))
+          return
+        }
+        createdForUpload = true
+      }
+
+      const noteId = String(ed.selectedIdRef.current)
+      let inserted = 0
+      let notInserted = 0
+      let failed = 0
+      const failures: unknown[] = []
+      for (const [index, file] of files.entries()) {
+        if (!owner.isOwnerCurrent()) return
+        const placeholder = placeholders[index]
+        let markdown = ''
+        const operation = beginNoteMutation()
+        try {
+          const options = await operation.requestOptions()
+          const upload = source === 'paste' ? new File([file], uploadNames[index], { type: file.type }) : file
+          const link = await uploadNoteAttachment(noteId, upload, options)
+          markdown = toAttachmentMarkdown(link.name, link.url, link.contentType)
+        } catch (error) {
+          failures.push(error)
+        } finally {
+          operation.release()
+        }
+        if (!owner.isOwnerCurrent()) return
+        if (!markdown) failed += 1
+        const swapped = await swapPlaceholder(noteId, placeholder, markdown)
+        if (!owner.isOwnerCurrent()) return
+        if (markdown) {
+          if (swapped) inserted += 1
+          else notInserted += 1
+        }
+      }
+
+      if (createdForUpload && String(ed.selectedIdRef.current) === noteId && ed.contentRef.current.trim()) {
+        // The auto-save stored the placeholder; store what the editor holds now
+        // (the image links, or just the user's text if the uploads failed).
+        try {
+          await ed.saveNoteRef.current?.({ showSuccessMessage: false, trigger: 'auto' })
+        } catch {
+          // The note stays marked unsaved, as after any failed save.
+        }
+      } else if (createdForUpload && inserted + notInserted === 0) {
+        // Nothing of the user's is in the note's body: put it in Trash and carry
+        // on in a fresh draft.
+        const outcome = await trashNoteCreatedForUpload(noteId, withoutPlaceholders, owner)
+        if (!owner.isOwnerCurrent()) return
+        if (outcome === 'trashed' && String(ed.selectedIdRef.current) === noteId) {
+          moveEditsToFreshDraft()
+        } else if (outcome === 'failed') {
+          message.error(t('option:notesSearch.attachmentNoteNotTrashed', {
+            defaultValue: 'The new note made for this image could not be moved to Trash. Delete it, or add text to keep it.'
           }))
         }
-      })().finally(() => { inputElement.value = '' })
+      }
+
+      if (inserted + notInserted === 0) {
+        message.error(describeNotesAttachmentUploadFailures(failures, t))
+        return
+      }
+      if (notInserted > 0) {
+        message.info(t('option:notesSearch.attachmentUploadedNotInserted', {
+          defaultValue: "Uploaded {{count}} image(s) to this note's Attachments; the placeholder was removed so they were not inserted.",
+          count: notInserted
+        }))
+      }
+      if (failed > 0) {
+        message.warning(t('option:notesSearch.attachmentUploadPartial', {
+          defaultValue: 'Uploaded {{uploaded}} attachment(s); {{failed}} failed.',
+          uploaded: inserted + notInserted, failed
+        }))
+      } else if (inserted > 0) {
+        message.success(t('option:notesSearch.attachmentUploadSuccess', {
+          defaultValue: 'Uploaded {{count}} attachment(s).', count: inserted
+        }))
+      }
     },
-    [ed, message, t]
+    [beginNoteMutation, captureNoteMutation, ed, editorDisabled, kw, message, refuseNewNoteAttachment, startDraftSession, swapPlaceholderInStoredNote, t, trashNoteCreatedForUpload]
+  )
+
+  const attachments = useNotesAttachments({
+    editor: ed,
+    authorityScope: notesGraphAuthorityScope,
+    editorDisabled: editorInteractionDisabled,
+    refuseNewNoteAttachment,
+    insertDraftAttachments: insertAttachments,
+    beginNoteMutation,
+    message,
+    t
+  })
+
+  const handleMarkdownPaste = React.useCallback(
+    (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+      if (editorDisabled) return
+      const files = getPastedImageFiles(event.clipboardData)
+      if (files.length === 0) return
+      event.preventDefault()
+      void insertAttachments(files, 'paste')
+    },
+    [editorDisabled, insertAttachments]
   )
 
   // WYSIWYG handlers
@@ -2105,6 +2748,17 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
     ed.setEditorInputMode('markdown')
     ed.setWysiwygSessionDirty(false)
   }, [ed])
+
+  // ADR-031: a Rich edit would rewrite a note the bridge can't round-trip (tables, code fences),
+  // so such a note stays in Markdown, whether Rich was chosen for it or was on when it loaded.
+  React.useEffect(() => {
+    if (ed.editorInputMode !== 'wysiwyg' || ed.wysiwygSessionDirty) return
+    if (richEditKeepsMarkdown(ed.content)) return
+    exitWysiwygMode()
+    message.info(t('option:notesSearch.richEditWouldRewrite', {
+      defaultValue: 'This note stays in Markdown: Rich editing would change its tables, code blocks or line breaks.'
+    }))
+  }, [ed.content, ed.editorInputMode, ed.wysiwygSessionDirty, exitWysiwygMode, message, t])
 
   const handleEditorInputModeChange = React.useCallback(
     (nextMode: NotesInputMode) => {
@@ -2152,13 +2806,19 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
 
   const handleWysiwygPaste = React.useCallback((event: React.ClipboardEvent<HTMLDivElement>) => {
     if (editorDisabled) return
+    const imageFiles = getPastedImageFiles(event.clipboardData)
+    if (imageFiles.length > 0) {
+      event.preventDefault()
+      void insertAttachments(imageFiles, 'paste')
+      return
+    }
     const plain = event.clipboardData.getData('text/plain')
     if (!plain) return
     event.preventDefault()
     if (typeof document !== 'undefined' && typeof document.execCommand === 'function') {
       document.execCommand('insertText', false, plain)
     }
-  }, [editorDisabled])
+  }, [editorDisabled, insertAttachments])
 
   // TOC jump
   const tocContextRef = React.useRef({ selectedId: ed.selectedId, inputMode: ed.editorInputMode })
@@ -2211,6 +2871,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
       const ok = await ed.confirmDiscardIfDirty()
       if (!ok) return
       if (list.listMode !== 'active') list.setListMode('active')
+      if (list.listViewMode === 'graph') list.setListViewMode('list')
       if (isMobileViewport) setMobileSidebarOpen(false)
       startDraftSession()
       ed.setTitle(linkTitle)
@@ -2252,6 +2913,8 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
   const closeNotesStudioCreateModal = React.useCallback(() => {
     setNotesStudioCreateOpen(false)
     setNotesStudioExcerptText('')
+    setNotesStudioSelectedExcerpt('')
+    setNotesStudioSourceScope('selection')
     setNotesStudioTemplateType('lined')
     setNotesStudioHandwritingMode('accented')
   }, [])
@@ -2264,32 +2927,44 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
       }))
       return
     }
-    if (ed.editorInputMode !== 'markdown') {
-      setNotesStudioMarkdownOnlyNoticeOpen(true)
-      return
+    let selectedExcerpt = ''
+    if (ed.editorInputMode === 'markdown') {
+      const textarea = ed.contentTextareaRef.current
+      if (textarea) {
+        const start = textarea.selectionStart ?? 0
+        const end = textarea.selectionEnd ?? start
+        selectedExcerpt = ed.content.slice(start, end)
+      }
+    } else if (typeof window !== 'undefined') {
+      const domSelection = window.getSelection?.()?.toString() || ''
+      if (domSelection.trim().length > 0) {
+        selectedExcerpt = domSelection
+      }
     }
-    const textarea = ed.contentTextareaRef.current
-    if (!textarea) {
-      message.warning(t('option:notesSearch.notesStudioSelectionRequired', {
-        defaultValue: 'Select Markdown text before opening Notes Studio.'
-      }))
-      return
-    }
-    const start = textarea.selectionStart ?? 0
-    const end = textarea.selectionEnd ?? start
-    const excerptText = ed.content.slice(start, end)
-    if (excerptText.trim().length === 0) {
-      message.warning(t('option:notesSearch.notesStudioSelectionRequired', {
-        defaultValue: 'Select Markdown text before opening Notes Studio.'
+    const fullContent = ed.content
+    const hasSelection = selectedExcerpt.trim().length > 0
+    if (!hasSelection && fullContent.trim().length === 0) {
+      message.warning(t('option:notesSearch.notesStudioContentRequired', {
+        defaultValue: 'Add note content before opening Notes Studio.'
       }))
       return
     }
     setNotesStudioMarkdownOnlyNoticeOpen(false)
-    setNotesStudioExcerptText(excerptText)
+    setNotesStudioSelectedExcerpt(hasSelection ? selectedExcerpt : '')
+    setNotesStudioSourceScope(hasSelection ? 'selection' : 'full')
+    setNotesStudioExcerptText(hasSelection ? selectedExcerpt : fullContent)
     setNotesStudioTemplateType('lined')
     setNotesStudioHandwritingMode('accented')
     setNotesStudioCreateOpen(true)
   }, [ed, editorDisabled, message, t])
+
+  const handleNotesStudioScopeChange = React.useCallback(
+    (scope: 'selection' | 'full') => {
+      setNotesStudioSourceScope(scope)
+      setNotesStudioExcerptText(scope === 'selection' && notesStudioSelectedExcerpt.trim() ? notesStudioSelectedExcerpt : ed.content)
+    },
+    [ed.content, notesStudioSelectedExcerpt]
+  )
 
   const switchNotesStudioToMarkdown = React.useCallback(() => {
     setNotesStudioMarkdownOnlyNoticeOpen(false)
@@ -2299,6 +2974,10 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
   const handleCreateNotesStudio = React.useCallback(async () => {
     if (ed.selectedId == null || !notesStudioExcerptText.trim()) return
     setNotesStudioCreateLoading(true)
+    let created = false
+    const reportOpenFailure = () => message.warning(t('option:notesSearch.notesStudioCreatedOpenFailed', {
+      defaultValue: 'The Notes Studio note was created. Open it from the notes list or reload Notes.'
+    }))
     try {
       const studioState = await deriveNoteStudio({
         source_note_id: String(ed.selectedId),
@@ -2306,18 +2985,19 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         template_type: notesStudioTemplateType,
         handwriting_mode: notesStudioHandwritingMode,
       })
+      created = true
       closeNotesStudioCreateModal()
       await list.refetch()
       const opened = await ed.handleSelectNote(studioState.note.id)
-      if (!opened) return
+      if (!opened) {
+        reportOpenFailure()
+        return
+      }
       setSelectedStudioState(studioState)
       ed.setEditorMode('preview')
-    } catch (error: any) {
-      message.error(
-        error?.message || t('option:notesSearch.notesStudioCreateError', {
-          defaultValue: 'Failed to create Notes Studio note.'
-        })
-      )
+    } catch (error) {
+      if (created) reportOpenFailure()
+      else reportNotesRequestError(error, 'option:notesSearch.notesStudioCreateError', 'Failed to create Notes Studio note.')
     } finally {
       setNotesStudioCreateLoading(false)
     }
@@ -2329,6 +3009,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
     notesStudioExcerptText,
     notesStudioHandwritingMode,
     notesStudioTemplateType,
+    reportNotesRequestError,
     t,
   ])
 
@@ -2349,16 +3030,90 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
       }
       setSelectedStudioState(refreshed)
       ed.setEditorMode('preview')
-    } catch (error: any) {
-      message.error(
-        error?.message || t('option:notesSearch.notesStudioRegenerateError', {
-          defaultValue: 'Failed to regenerate Notes Studio view.'
-        })
-      )
+    } catch (error) {
+      reportNotesRequestError(error, 'option:notesSearch.notesStudioRegenerateError', 'Failed to regenerate Notes Studio view.')
     } finally {
       setNotesStudioRegenerating(false)
     }
-  }, [ed, message, t])
+  }, [ed, reportNotesRequestError])
+
+  const handleGenerateStudioDiagram = React.useCallback(
+    async (diagramType: NotesStudioDiagramType, sourceSectionIds: string[]) => {
+      if (ed.selectedId == null) return
+      setNotesStudioDiagramGenerating(true)
+      try {
+        await updateNoteStudioDiagrams(String(ed.selectedId), {
+          diagram_type: diagramType,
+          source_section_ids: sourceSectionIds
+        })
+        const refreshed = await getNoteStudioState(String(ed.selectedId))
+        setSelectedStudioState(refreshed)
+        message.success(
+          t('option:notesSearch.notesStudioDiagramUpdated', {
+            defaultValue: 'Updated Studio diagram.'
+          })
+        )
+      } catch (error: any) {
+        message.error(
+          error?.message ||
+            t('option:notesSearch.notesStudioDiagramUpdateError', {
+              defaultValue: 'Could not update Studio diagram.'
+            })
+        )
+      } finally {
+        setNotesStudioDiagramGenerating(false)
+      }
+    },
+    [ed.selectedId, message, t]
+  )
+
+  const handleReconcileTasks = React.useCallback(async () => {
+    if (ed.selectedId == null || tasksReconciling) return
+    setTasksReconciling(true)
+    try {
+      await reconcileNoteTasks(ed.selectedId)
+      await ed.loadDetail(ed.selectedId)
+      message.success(
+        t('option:notesSearch.taskReconciledSuccess', {
+          defaultValue: 'Note tasks reconciled.'
+        })
+      )
+    } catch (error: any) {
+      message.error(
+        error?.message ||
+          t('option:notesSearch.taskReconcileError', {
+            defaultValue: 'Could not reconcile note tasks.'
+          })
+      )
+    } finally {
+      setTasksReconciling(false)
+    }
+  }, [ed, message, t, tasksReconciling])
+
+  const dismissAllTaskActivity = React.useCallback(
+    async (eventIds: string[]) => {
+      for (const eventId of eventIds) {
+        await ed.dismissTaskActivity(eventId)
+      }
+    },
+    [ed]
+  )
+
+  const handleChatAboutNote = React.useCallback(() => {
+    const titlePart = ed.title.trim() ? `"${ed.title.trim()}"` : 'this note'
+    const params = new URLSearchParams()
+    if (ed.selectedId != null) params.set('noteId', String(ed.selectedId))
+    params.set('prompt', `Let's discuss ${titlePart}:\n\n${ed.content.slice(0, 1500)}`)
+    navigate(`/chat?${params.toString()}`)
+  }, [ed.content, ed.selectedId, ed.title, navigate])
+
+  const handleGenerateQuizFromNote = React.useCallback(() => {
+    const params = new URLSearchParams()
+    if (ed.selectedId != null) params.set('sourceId', String(ed.selectedId))
+    params.set('sourceType', 'note')
+    if (ed.title.trim()) params.set('sourceTitle', ed.title.trim())
+    navigate(`/quiz?${params.toString()}`)
+  }, [ed.selectedId, ed.title, navigate])
 
   // Flashcards
   const handleGenerateFlashcardsFromNote = React.useCallback(async () => {
@@ -2379,11 +3134,9 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         messageId: ed.backlinkMessageId || undefined
       }), { navigate })
     } catch (error) {
-      if (!(error instanceof Error && error.name === "AbortError")) {
-        message.error(error instanceof Error ? error.message : "The transfer could not be opened. Your note is unchanged.")
-      }
+      reportNotesTransferError(error, "option:notesSearch.requestErrors.openFlashcards", "Could not open Flashcards.")
     }
-  }, [ed, message, navigate, t, transferFlashcards])
+  }, [ed, message, navigate, reportNotesTransferError, t, transferFlashcards])
 
   // The source note and current authority own the entire handoff, including confirmation.
   const linkedChatSourceKey = JSON.stringify([notesGraphAuthorityScope, ed.selectedId, ed.backlinkConversationId, ed.title, ed.content])
@@ -2392,8 +3145,9 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
   const linkedChatRequestRef = React.useRef<AbortController | null>(null)
   React.useEffect(() => () => { linkedChatRequestRef.current?.abort() }, [linkedChatSourceKey])
 
-  const openLinkedConversation = async () => {
-    const conversationId = ed.backlinkConversationId
+  // A list row's "From chat" link names its own chat (NL-04); the editor opens the open note's.
+  const openLinkedConversation = async (rowConversationId?: string) => {
+    const conversationId = rowConversationId ?? ed.backlinkConversationId
     if (!conversationId) {
       message.warning(t("option:notesSearch.noLinkedConversation", { defaultValue: "No linked conversation to open." }))
       return
@@ -2437,7 +3191,8 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         kind: identity.assistantKind, id: assistantId, name: identity.assistantKind === "persona" ? "Persona" : "Assistant",
         metadata: { selectionMode: "tracked" }
       } : null
-      const mappedMessages = mapServerChatMessagesToPlaygroundMessages({ serverMessages: rows, assistantName: selection?.name || "Assistant", characterId: identity.characterId })
+      // CM-N2: open the chat on its newest path, as the chat page shows it.
+      const mappedMessages = mapServerChatMessagesToPlaygroundMessages({ serverMessages: serverChatActivePath(rows).messages, assistantName: selection?.name || "Assistant", characterId: identity.characterId })
       if (await setSelectedAssistant(selection, { isCurrent }) === false) return
       if (!isCurrent()) return
       stopWatchingChat()
@@ -2453,9 +3208,9 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
       useStoreMessageOption.getState().setHistory(mappedMessages.map(row => ({ role: row.role, content: row.message })))
       useStoreMessageOption.getState().setMessages(mappedMessages)
       const resolvedLabel = toConversationLabel(chat)
-      if (resolvedLabel) setConversationLabelById(current => ({ ...current, [conversationId]: resolvedLabel }))
+      if (resolvedLabel) rememberConversationLabel(conversationId, resolvedLabel)
     } catch (error) {
-      if (isCurrent()) message.error(error instanceof Error ? error.message : t("option:notesSearch.openConversationError", { defaultValue: "Failed to open linked conversation." }))
+      if (isCurrent()) reportNotesRequestError(error, "option:notesSearch.openConversationError", "Could not open the linked chat.")
     } finally {
       stopWatchingChat()
       stopWatchingAuthority?.()
@@ -2517,9 +3272,9 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
     if (!list.hasActiveFilters || list.listMode !== 'active') return null
     const effectiveQuery = list.query.trim() || list.queryInput.trim()
     const details: string[] = []
-    if (list.listViewMode === 'inbox') {
+    if (list.inboxScope) {
       details.push(
-        `${t('option:notesSearch.summaryViewLabel', { defaultValue: 'View' })}: ${t('option:notesSearch.viewModeInbox', { defaultValue: 'Inbox' })}`
+        `${t('option:notesSearch.summaryScopeLabel', { defaultValue: 'Scope' })}: ${t('option:notesSearch.viewModeInbox', { defaultValue: 'Inbox' })}`
       )
     }
     if (effectiveQuery) details.push(`${t('option:notesSearch.summaryQueryLabel', { defaultValue: 'Query' })}: "${effectiveQuery}"`)
@@ -2606,18 +3361,59 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
     return () => { cancelled = true }
   }, [sourceNoteId])
 
+  const openPendingNote = ed.handleSelectNote
+  const canOpenPendingNote = sourceNoteId == null && !newNoteRequestKey && isOnline &&
+    notesGraphAuthorityScope != null && list.listMode === 'active' && Array.isArray(list.data) &&
+    ed.selectedId == null && !hasActiveDraft
   React.useEffect(() => {
-    if (sourceNoteId != null || !isOnline || list.listMode !== 'active' || !pendingNoteId || !Array.isArray(list.data) || ed.selectedId != null) return
-    let cancelled = false
-    ;(async () => {
-      const opened = await ed.handleSelectNote(pendingNoteId)
-      if (cancelled) return
-      if (!opened) return
-      setPendingNoteId(null)
-      void clearSetting(LAST_NOTE_ID_SETTING)
+    if (!canOpenPendingNote || !pendingNoteId) return
+    // Consume the pending attempt before rendering the loading and error states.
+    setPendingNoteId(null)
+    void (async () => {
+      if (await openPendingNote(pendingNoteId)) void clearSetting(LAST_NOTE_ID_SETTING)
     })()
-    return () => { cancelled = true }
-  }, [list.data, ed, isOnline, list.listMode, pendingNoteId, sourceNoteId])
+  }, [canOpenPendingNote, openPendingNote, pendingNoteId])
+
+  // ⌘K "New note" (XP-06) opens /notes?new=1: start one draft per request once
+  // the Notes owner is known, then let the route drop the request.
+  const handledNewNoteRequestRef = React.useRef<string | null>(null)
+  const loadNewNoteRequestKeyRef = React.useRef<string | null>(newNoteRequestKey)
+  React.useEffect(() => {
+    if (!newNoteRequestKey) {
+      // The route dropped the request. The web build keys locations by
+      // address, so the next request may arrive with the same key.
+      handledNewNoteRequestRef.current = null
+      return
+    }
+    if (!notesGraphAuthorityScope || handledNewNoteRequestRef.current === newNoteRequestKey) return
+    handledNewNoteRequestRef.current = newNoteRequestKey
+    // The request in the address at load is handled once the owner is verified, which
+    // can be after the user started on the blank draft. That draft is the note asked
+    // for: starting another would save the text away or pull focus to the title
+    // mid-sentence (R2-WRI-10). Later requests always start a fresh note, and a
+    // restored offline draft is not dirty, so it does too.
+    const isLoadRequest = newNoteRequestKey === loadNewNoteRequestKeyRef.current
+    loadNewNoteRequestKeyRef.current = null
+    const focused = document.activeElement
+    const engaged =
+      ed.isDirty || (focused != null && (focused === ed.contentTextareaRef.current || focused === ed.titleInputRef.current?.input))
+    if (isLoadRequest && ed.selectedId == null && engaged) {
+      onNewNoteRequestHandled?.(true)
+      return
+    }
+    void startNewNote()
+      .catch(() => false)
+      .then((started) => onNewNoteRequestHandled?.(started))
+  }, [
+    ed.contentTextareaRef,
+    ed.isDirty,
+    ed.selectedId,
+    ed.titleInputRef,
+    newNoteRequestKey,
+    notesGraphAuthorityScope,
+    onNewNoteRequestHandled,
+    startNewNote
+  ])
 
   React.useEffect(() => {
     if (!isMobileViewport && !wasMobileViewportRef.current) {
@@ -2631,6 +3427,33 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
     setMobileSidebarOpen(false)
     setSidebarCollapsed(desktopSidebarCollapsedRef.current)
   }, [isMobileViewport])
+
+  // Keep /notes?view=tasks synchronized with the Tasks scope (ADR-142).
+  const prevInitialViewModeRef = React.useRef<string | null | undefined>(initialViewMode)
+  // Set while the route has asked for Tasks and the list has not switched yet, so the
+  // stale view is not reported back and stripped from the address (R2-TSK-01).
+  const routeTasksPendingRef = React.useRef(false)
+  React.useEffect(() => {
+    const prev = prevInitialViewModeRef.current
+    prevInitialViewModeRef.current = initialViewMode
+    if (initialViewMode === 'tasks' && list.listViewMode !== 'tasks') {
+      if (list.listMode !== 'active') {
+        void ed.switchListMode('active')
+      }
+      routeTasksPendingRef.current = true
+      list.setListViewMode('tasks')
+    } else if (prev === 'tasks' && initialViewMode == null && list.listViewMode === 'tasks') {
+      list.setListViewMode('list')
+    }
+  }, [initialViewMode]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  React.useEffect(() => {
+    if (routeTasksPendingRef.current) {
+      if (list.listViewMode !== 'tasks') return
+      routeTasksPendingRef.current = false
+    }
+    onViewModeChange?.(list.listMode === 'active' ? list.listViewMode : 'list')
+  }, [list.listMode, list.listViewMode, onViewModeChange])
 
   // Global keyboard shortcuts
   React.useEffect(() => {
@@ -2661,8 +3484,11 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         return
       }
 
-      // Ctrl/Cmd+K — focus search
-      if ((event.ctrlKey || event.metaKey) && event.key === 'k' && !event.shiftKey && !event.altKey) {
+      // Ctrl/Cmd+K or Ctrl/Cmd+Shift+F — focus search
+      if (
+        ((event.ctrlKey || event.metaKey) && event.key === 'k' && !event.shiftKey && !event.altKey) ||
+        ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && (event.key === 'f' || event.key === 'F'))
+      ) {
         if (isEditableTarget(event.target)) return
         event.preventDefault()
         focusSearchInput()
@@ -2701,56 +3527,6 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
     return () => window.removeEventListener('keydown', handler)
   }, [duplicateSelectedNote, ed.setEditorMode, focusSearchInput, handleNewNote])
 
-  // Auto-trigger notes tutorial on first visit
-  React.useEffect(() => {
-    if (typeof window === 'undefined') return
-    let cancelled = false
-    let timer: number | null = null
-    let userInteracted = false
-
-    function removeInteractionListeners() {
-      window.removeEventListener('pointerdown', handleUserInteraction, true)
-      window.removeEventListener('keydown', handleUserInteraction, true)
-    }
-
-    function handleUserInteraction() {
-      if (cancelled || userInteracted) return
-      userInteracted = true
-      if (timer != null) {
-        window.clearTimeout(timer)
-        timer = null
-      }
-      removeInteractionListeners()
-      void notesUiStorage
-        .set(NOTES_TUTORIAL_SHOWN_STORAGE_KEY, '1')
-        .catch(() => undefined)
-    }
-
-    window.addEventListener('pointerdown', handleUserInteraction, { capture: true, once: true })
-    window.addEventListener('keydown', handleUserInteraction, { capture: true, once: true })
-
-    void (async () => {
-      const alreadyShown = await notesUiStorage
-        .get<string | null>(NOTES_TUTORIAL_SHOWN_STORAGE_KEY)
-        .catch(() => null)
-      if (cancelled || alreadyShown || userInteracted) return
-      timer = window.setTimeout(() => {
-        if (cancelled || userInteracted) return
-        removeInteractionListeners()
-        void notesUiStorage
-          .set(NOTES_TUTORIAL_SHOWN_STORAGE_KEY, '1')
-          .catch(() => undefined)
-        useTutorialStore.getState().startTutorial('notes-basics')
-      }, 1000)
-    })()
-
-    return () => {
-      cancelled = true
-      if (timer != null) window.clearTimeout(timer)
-      removeInteractionListeners()
-    }
-  }, [])
-
   const clearSearchQueryTimeout = list.clearSearchQueryTimeout
   const keywordSearchTimeoutRef = kw.keywordSearchTimeoutRef
   const clearAutosaveTimeout = ed.clearAutosaveTimeout
@@ -2782,6 +3558,22 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
     [isMobileViewport, mobileSidebarOpen, sidebarCollapsed]
   )
 
+  // The Undo offer sits in the page flow, above the notes list where the
+  // notes were, or above the editor while the list is hidden (XP-17 review).
+  const notesListVisible = isMobileViewport ? mobileSidebarOpen : !sidebarCollapsed
+  const notesUndoBanner = (
+    <InlineUndoBanner
+      undo={notesUndo}
+      testId="notes-undo"
+      className="mx-3 my-2 flex-shrink-0"
+      onReturnFocus={() => {
+        const list = document.getElementById(NOTES_LIST_REGION_ID)
+        if (notesListVisible && list && !focusActiveNotesListRow(list)) list.focus()
+        else if (!notesListVisible) document.getElementById(NOTES_EDITOR_REGION_ID)?.focus()
+      }}
+    />
+  )
+
   return (
     <div className="relative flex h-full min-h-0 w-full flex-1 bg-bg p-2 sm:p-4" data-testid="notes-page-frame">
       <h1 className="sr-only">{t('option:notesSearch.headerLabel', { defaultValue: 'Notes' })}</h1>
@@ -2804,10 +3596,12 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         sidebarCollapsed={sidebarCollapsed}
         listMode={list.listMode}
         listViewMode={list.listViewMode}
+        inboxScope={list.inboxScope}
         page={list.page}
         pageSize={list.pageSize}
         total={list.total}
         sortOption={list.sortOption}
+        sortBestMatchAvailable={list.bestMatchAvailable}
         selectedId={ed.selectedId}
         visibleNotes={visibleNotes}
         filteredCount={filteredCount}
@@ -2822,7 +3616,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         keywordOptions={kw.keywordOptions}
         availableKeywords={kw.availableKeywords}
         tagMatch={list.tagMatch}
-        tagMatchApplies={list.effectiveKeywordTokens.length > 1}
+        tagMatchApplies={list.tagMatchApplies}
         onTagMatchChange={(match) => {
           list.setTagMatch(match)
           list.setPage(1)
@@ -2834,6 +3628,10 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         selectedMoodboardId={list.selectedMoodboardId}
         selectedMoodboard={list.selectedMoodboard}
         isMoodboardsFetching={list.isMoodboardsFetching}
+        moodboardListError={list.moodboardListError}
+        retryMoodboards={() => {
+          void list.refetchMoodboards()
+        }}
         moodboardTotalPages={list.moodboardTotalPages}
         moodboardCanGoPrev={list.moodboardCanGoPrev}
         moodboardCanGoNext={list.moodboardCanGoNext}
@@ -2844,6 +3642,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         query={list.query}
         isFetching={list.isFetching}
         isPlaceholderData={list.isPlaceholderData}
+        listLoaded={Array.isArray(list.data)}
         hasListError={list.isError}
         listErrorMessage={list.listErrorMessage}
         isStaleResults={list.isError && Array.isArray(list.data) && list.data.length > 0}
@@ -2859,6 +3658,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         cancelExport={exp.cancelExport}
         setMobileSidebarOpen={setMobileSidebarOpen}
         setListViewMode={list.setListViewMode}
+        setInboxScope={list.setInboxScope}
         setPage={list.setPage}
         setPageSize={list.setPageSize}
         setSortOption={list.setSortOption}
@@ -2879,22 +3679,41 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         handleClearFilters={list.handleClearFilters}
         handleKeywordFilterSearch={kw.handleKeywordFilterSearch}
         handleKeywordFilterChange={kw.handleKeywordFilterChange}
-        handleToggleBulkSelection={list.handleToggleBulkSelection}
+        handleToggleBulkSelection={(id, checked, shiftKey) => {
+          list.handleToggleBulkSelection(id, checked, shiftKey, orderedVisibleNoteIds)
+        }}
         clearSearchQueryTimeout={list.clearSearchQueryTimeout}
         setQuery={list.setQuery}
         openKeywordPicker={kw.openKeywordPicker}
         createNotebookFromCurrentKeywords={list.createNotebookFromCurrentKeywords}
         removeSelectedNotebook={list.removeSelectedNotebook}
+        migrateSelectedNotebookToMoodboard={list.migrateSelectedNotebookToMoodboard}
         createMoodboard={list.createMoodboard}
         renameMoodboard={list.renameMoodboard}
         deleteMoodboard={list.deleteMoodboard}
         addNoteToMoodboard={list.addNoteToMoodboard}
+        removeNoteFromMoodboard={list.removeNoteFromMoodboard}
+        updateMoodboardRules={list.updateMoodboardRules}
         clearBulkSelection={list.clearBulkSelection}
         exportSelectedBulk={exp.exportSelectedBulk}
         addTagsToSelectedBulk={addTagsToSelectedBulk}
         deleteSelectedBulk={deleteSelectedBulk}
         toggleNotePinned={ed.toggleNotePinned}
         restoreNote={restoreNote}
+        purgeNote={purgeDeletedNote}
+        emptyTrash={emptyTrash}
+        restoreSelectedBulk={restoreSelectedBulk}
+        trashQuery={list.trashQuery}
+        setTrashQuery={list.setTrashQuery}
+        openLinkedChat={(conversationId) => { void openLinkedConversation(conversationId) }}
+        bulkSelection={list.bulkSelectionControls}
+        bulkRun={{
+          progress: bulkRun.progress,
+          failures: bulkRun.failures,
+          onCancel: bulkRun.cancel,
+          onRetryFailures: retryBulkFailures,
+          onDismissFailures: bulkRun.dismissFailures
+        }}
         exportAll={exp.exportAll}
         exportAllCSV={exp.exportAllCSV}
         exportAllJSON={exp.exportAllJSON}
@@ -2904,6 +3723,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         renderKeywordLabelWithFrequency={kw.renderKeywordLabelWithFrequency}
         onOpenSettings={() => navigate('/settings/tldw')}
         onOpenHealth={() => navigate('/settings/health')}
+        undoBanner={notesListVisible ? notesUndoBanner : undefined}
       />
       {!isMobileViewport && (
         <button
@@ -2935,17 +3755,47 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
           hasActiveNotes={hasActiveNotes}
           isMobileViewport={isMobileViewport}
           onOpenSidebar={() => setMobileSidebarOpen(true)}
-          onSelectNote={(noteId) => {
-            void ed.handleSelectNote(noteId)
-          }}
+          onSelectNote={(noteId) => ed.handleSelectNote(noteId)}
           onCreateNote={() => {
             void handleNewNote()
           }}
+          notePreview={ed.selectedId == null ? null : { noteId: String(ed.selectedId), title: ed.title, content: ed.content, loading: ed.loadingDetail }}
+          onOpenInEditor={() => { list.setListViewMode('list'); listKeyboard.focusEditorSoon() }}
+          tagOptions={kw.availableKeywords}
+          persistedState={graphPersistedStateRef.current}
+          onPersistState={(nextState) => {
+            graphPersistedStateRef.current = nextState
+          }}
+        />
+      ) : list.listMode === 'active' && list.listViewMode === 'tasks' ? (
+        <NotesTasksWorkspace
+          isOnline={isOnline}
+          notes={visibleNotes}
+          selectedNoteId={ed.selectedId}
+          onSelectNote={(noteId) => {
+            list.setListViewMode('list')
+            return ed.handleSelectNote(noteId)
+          }}
+          onRefreshNotes={async (mutatedNoteId) => {
+            await list.refetch()
+            if (
+              ed.selectedId != null &&
+              !ed.isDirty &&
+              (mutatedNoteId == null || String(mutatedNoteId) === String(ed.selectedId))
+            ) {
+              await ed.loadDetail(ed.selectedId)
+            }
+          }}
+          onBackToNotes={() => {
+            list.setListViewMode('list')
+            listKeyboard.focusEditorSoon()
+          }}
         />
       ) : list.listMode === 'trash' && showEditorEmptyState ? (
-        <NotesTrashGuidance isMobileViewport={isMobileViewport} onShowTrashList={() => setMobileSidebarOpen(true)} onBackToNotes={() => { void ed.switchListMode('active') }} />
+        <NotesTrashGuidance isMobileViewport={isMobileViewport} retentionDays={list.trashRetentionDays} onShowTrashList={() => setMobileSidebarOpen(true)} onBackToNotes={() => { void ed.switchListMode('active') }} />
       ) : (
       <NotesEditorPane
+        undoBanner={notesListVisible ? undefined : notesUndoBanner}
         isMobileViewport={isMobileViewport}
         setMobileSidebarOpen={setMobileSidebarOpen}
         mobileSidebarOpen={mobileSidebarOpen}
@@ -2953,10 +3803,25 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         showEmptyState={showEditorEmptyState}
         title={ed.title}
         content={ed.content}
-        editorDisabled={editorDisabled || ed.loadingSelection || preparingDraft}
+        editorDisabled={editorInteractionDisabled}
+        saveUnavailableReason={saveUnavailable
+          ? t('option:notesSearch.saveOwnerUnverified', {
+              defaultValue: 'Saving is unavailable until your account is verified'
+            })
+          : null}
         isDirty={ed.isDirty}
         isOnline={isOnline}
         notesServerUnavailable={list.isError && isNotesServerUnavailableError(list.error)}
+        onRetryServerUnavailable={() => {
+          void list.refetch()
+        }}
+        onReloadNote={() => {
+          if (ed.selectedId != null) void ed.loadDetail(ed.selectedId)
+        }}
+        onReconcileTasks={() => {
+          void handleReconcileTasks()
+        }}
+        tasksReconciling={tasksReconciling}
         loadingDetail={ed.loadingDetail}
         saving={ed.saving}
         backlinkConversationId={ed.backlinkConversationId}
@@ -2973,6 +3838,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         onRetryNeighbors={noteNeighborsUnavailable ? undefined : () => {
           void refetchNoteNeighbors()
         }}
+        onRecheckNeighborsAccess={noteNeighborsUnavailable ? recheckNeighborsAccess : undefined}
         selectedNotePinned={ed.selectedNotePinned}
         editorMode={ed.editorMode}
         editorInputMode={ed.editorInputMode}
@@ -2980,6 +3846,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         editorKeywords={kw.editorKeywords}
         keywordOptions={kw.keywordOptions}
         saveIndicator={ed.saveIndicator}
+        announceSavedStatus={ed.announceSavedStatus}
         saveIssue={ed.saveIssue}
         saveStatusDetail={ed.saveStatusDetail}
         selectedLastSavedAt={ed.selectedLastSavedAt}
@@ -3006,6 +3873,10 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
           void handleRegenerateStudioView()
         }}
         studioRegenerating={notesStudioRegenerating}
+        onGenerateStudioDiagram={(diagramType, sourceSectionIds) => {
+          void handleGenerateStudioDiagram(diagramType, sourceSectionIds)
+        }}
+        studioDiagramGenerating={notesStudioDiagramGenerating}
         setTitleSuggestStrategy={ed.setTitleSuggestStrategy}
         manualLinkTargetId={ed.manualLinkTargetId}
         setManualLinkTargetId={ed.setManualLinkTargetId}
@@ -3024,13 +3895,37 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         wysiwygRevision={ed.wysiwygRevision}
         activeWikilinkQuery={wl.activeWikilinkQuery}
         wikilinkSuggestions={wl.wikilinkSuggestions}
+        wikilinkCandidates={wl.wikilinkCandidates}
+        wikilinkServerCandidates={wl.serverWikilinkCandidates}
+        onRichWikilinkQueryChange={wl.setRichWikilinkQueryText}
         wikilinkSuggestionDisplayCounts={wl.wikilinkSuggestionDisplayCounts}
         wikilinkSelectionIndex={wl.wikilinkSelectionIndex}
+        onCreateNoteFromWikilink={(noteTitle) => {
+          void handleCreateNoteFromWikilink(noteTitle)
+        }}
+        onSearchManualLinks={setManualLinkSearchQuery}
+        canSearchMoreNotes={list.total > 1}
+        onChatAboutNote={handleChatAboutNote}
+        onGenerateQuiz={handleGenerateQuizFromNote}
+        onOpenTasksWorkspace={() => {
+          list.setListViewMode('tasks')
+          list.setPage(1)
+        }}
+        attachmentsSlot={
+          ed.selectedId != null ? (
+            <NotesAttachmentsPanel
+              noteId={ed.selectedId}
+              isOnline={isOnline}
+              disabled={editorInteractionDisabled}
+              onUploadAttachment={attachments.openAttachmentPicker}
+            />
+          ) : null
+        }
         metricSummaryText={ed.metricSummaryText}
         provenanceSummaryText={ed.provenanceSummaryText}
         sourceHistory={ed.originalMetadata}
         onRestoreSourceHistory={ed.originalMetadata?.knowledge_provenance_state === 'deleted'
-          ? () => { void ed.saveNote({ restoreProvenance: true }) } : undefined}
+          ? () => { void ed.saveNote({ restoreProvenance: true, showSuccessMessage: true }) } : undefined}
         queuedOfflineDraftCount={ed.queuedOfflineDraftCount}
         titleInputRef={ed.titleInputRef}
         contentTextareaRef={ed.contentTextareaRef}
@@ -3043,6 +3938,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         toggleTaskCheckboxLocal={ed.toggleTaskCheckboxLocal}
         toggleTaskCheckboxStatus={ed.toggleTaskCheckboxStatus}
         dismissTaskActivity={ed.dismissTaskActivity}
+        dismissAllTaskActivity={dismissAllTaskActivity}
         inspectTaskActivity={ed.inspectTaskActivity}
         setEditorMode={ed.setEditorMode}
         setEditorKeywords={kw.setEditorKeywords}
@@ -3081,8 +3977,9 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         handleEditorInputModeChange={handleEditorInputModeChange}
         applyMarkdownToolbarAction={applyMarkdownToolbarAction}
         captureToolbarSelection={captureToolbarSelection}
-        openAttachmentPicker={openAttachmentPicker}
-        handleAttachmentInputChange={handleAttachmentInputChange}
+        openAttachmentPicker={attachments.openAttachmentPicker}
+        openUploadedAttachments={attachments.openUploadedAttachments}
+        handleAttachmentInputChange={attachments.handleAttachmentInputChange}
         runAssistAction={ed.runAssistAction}
         switchStudioNoticeToMarkdown={switchNotesStudioToMarkdown}
         dismissStudioMarkdownOnlyNotice={() => setNotesStudioMarkdownOnlyNoticeOpen(false)}
@@ -3091,21 +3988,27 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         handleWysiwygInput={handleWysiwygInput}
         handleWysiwygKeyDown={handleWysiwygKeyDown}
         handleWysiwygPaste={handleWysiwygPaste}
+        handleMarkdownPaste={handleMarkdownPaste}
         handleEditorChange={handleEditorChange}
         handleEditorKeyDown={handleMarkdownEditorKeyDown}
         handleEditorSelectionUpdate={handleEditorSelectionUpdate}
         applyWikilinkSuggestion={wl.applyWikilinkSuggestion}
       />
       )}
+      {attachments.attachmentDialog && <NotesAttachmentDialog {...attachments.attachmentDialog} />}
       <NotesStudioCreateModal
         open={notesStudioCreateOpen}
         excerptText={notesStudioExcerptText}
         templateType={notesStudioTemplateType}
         handwritingMode={notesStudioHandwritingMode}
+        sourceScope={notesStudioSourceScope}
+        hasSelection={notesStudioSelectedExcerpt.trim().length > 0}
         loading={notesStudioCreateLoading}
         onClose={closeNotesStudioCreateModal}
         onTemplateChange={setNotesStudioTemplateType}
         onHandwritingChange={setNotesStudioHandwritingMode}
+        onSourceScopeChange={handleNotesStudioScopeChange}
+        onExcerptChange={setNotesStudioExcerptText}
         onSubmit={() => {
           void handleCreateNotesStudio()
         }}

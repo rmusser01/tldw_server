@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PermissionGuard } from '@/components/PermissionGuard';
 import { ResponsiveLayout } from '@/components/ResponsiveLayout';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -21,45 +21,14 @@ import { ExportMenu } from '@/components/ui/export-menu';
 import { exportJobs, ExportFormat } from '@/lib/export';
 import { AccessibleIconButton } from '@/components/ui/accessible-icon-button';
 import { api, ApiError } from '@/lib/api-client';
-import { formatBytes, formatDateTime, formatDuration } from '@/lib/format';
+import { useResourceState, type LoadOptions } from '@/lib/use-resource-state';
+import { formatDateTime, formatDuration } from '@/lib/format';
 import {
   normalizeMonitoringMetricsPayload,
+  historyIssueForError,
 } from '@/lib/monitoring-metrics';
 
-interface SlaPolicy {
-  id: string;
-  name: string;
-  job_type?: string;
-  domain?: string;
-  queue?: string;
-  max_processing_time_seconds: number;
-  max_wait_time_seconds: number;
-  max_queue_latency_seconds?: number;
-  max_duration_seconds?: number;
-  priority_boost?: number;
-  enabled: boolean;
-}
-
-interface SlaBreach {
-  job_id: number;
-  domain: string;
-  queue: string;
-  job_type: string;
-  status: string;
-  breach_kinds: string[];
-  wait_seconds?: number;
-  max_wait_seconds?: number;
-  processing_seconds?: number;
-  max_processing_seconds?: number;
-}
-
-interface JobAttachment {
-  id: string;
-  name: string;
-  content_type: string;
-  size_bytes: number;
-  created_at?: string;
-}
+import type { JobSlaPolicy as SlaPolicy, JobSlaBreach as SlaBreach, JobAttachment } from '@/types';
 
 interface JobItem {
   id: number;
@@ -118,51 +87,10 @@ interface QueueDepthPoint {
   depth: number;
 }
 
-interface QueueThroughputSummary {
-  completedJobs24h: number;
-  jobsCompletedPerHour: number;
-  averageProcessingSeconds: number;
-}
-
 type JobRelationship = {
   parent: JobItem;
   child: JobItem;
   source: 'parent_ref' | 'child_ref';
-};
-
-const parseTimestampMs = (value?: string | null): number | null => {
-  if (!value) return null;
-  const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? parsed : null;
-};
-
-const buildQueueThroughputSummary = (
-  jobs: JobItem[],
-  now: Date = new Date(),
-): QueueThroughputSummary => {
-  const windowEnd = now.getTime();
-  const windowStart = windowEnd - (24 * 60 * 60 * 1000);
-  let completedJobs24h = 0;
-  let totalProcessingSeconds = 0;
-  let durationSamples = 0;
-
-  jobs.forEach((job) => {
-    const completedAtMs = parseTimestampMs(job.completed_at);
-    if (completedAtMs === null || completedAtMs < windowStart || completedAtMs > windowEnd) {
-      return;
-    }
-    completedJobs24h += 1;
-    const startedAtMs = parseTimestampMs(job.started_at);
-    if (startedAtMs === null || startedAtMs > completedAtMs) return;
-    totalProcessingSeconds += (completedAtMs - startedAtMs) / 1000;
-    durationSamples += 1;
-  });
-
-  return {
-    completedJobs24h,
-    jobsCompletedPerHour: completedJobs24h / 24,
-    averageProcessingSeconds: durationSamples > 0 ? totalProcessingSeconds / durationSamples : 0,
-  };
 };
 
 const formatJobDateTime = (value?: string | null) =>
@@ -266,28 +194,71 @@ const extractChildReferences = (job: Record<string, unknown>): string[] => {
   return [...refs];
 };
 
+const defaultFilters = { domain: '', queue: '', status: '', job_type: '', limit: '100' };
+
+function useJobRows<Row>(
+  read: (scope: Record<string, string>, signal?: AbortSignal) => Promise<unknown>,
+  scope: Record<string, string>,
+) {
+  const load = useCallback(async (options?: LoadOptions) => {
+    try {
+      const result = await read(scope, options?.signal);
+      if (Array.isArray(result)) return result as Row[];
+      if (result && typeof result === 'object') {
+        const record = result as Record<string, unknown>;
+        const rows = record.items;
+        if (Array.isArray(rows)) return rows as Row[];
+      }
+      throw new Error('Unexpected Jobs response.');
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) throw new Error('Jobs endpoint unavailable (404).');
+      throw err;
+    }
+  }, [read, scope]);
+  return useResourceState<Row[]>({ load, initialValue: [] });
+}
+
+async function loadQueueHistory(options?: LoadOptions): Promise<QueueDepthPoint[]> {
+  const end = new Date();
+  const start = new Date(end.getTime() - 24 * 60 * 60 * 1000);
+  try {
+    const result = await api.getMonitoringMetrics({
+      start: start.toISOString(), end: end.toISOString(), granularity: '1h', series: 'queue_depth',
+    }, options?.signal);
+    return normalizeMonitoringMetricsPayload(result).flatMap(point => point.queueDepth === null ? [] : [{
+      timestamp: point.timestamp, label: point.label, depth: point.queueDepth,
+    }]);
+  } catch (err) {
+    throw new Error(historyIssueForError(err) === 'unsupported'
+      ? 'Queue history is unsupported by this server.' : 'Queue depth history could not be loaded.');
+  }
+}
+
+function PanelFailure({ label, error, retry }: { label: string; error: string; retry: () => void }) {
+  return (
+    <div role="alert" className="space-y-2">
+      <p>{label} unavailable.</p>
+      <p className="text-sm text-muted-foreground">{error}</p>
+      <Button variant="outline" size="sm" onClick={retry}>Retry {label.toLowerCase()}</Button>
+    </div>
+  );
+}
+
 export default function JobsPage() {
+  return <PermissionGuard variant="route" requireAuth role="admin"><JobsContent /></PermissionGuard>;
+}
+
+function JobsContent() {
   const confirm = useConfirm();
-  const { success, error: showError } = useToast();
-  const [jobs, setJobs] = useState<JobItem[]>([]);
-  const [stats, setStats] = useState<QueueStats[]>([]);
-  const [staleGroups, setStaleGroups] = useState<StaleGroup[]>([]);
-  const [queueDepthHistory, setQueueDepthHistory] = useState<QueueDepthPoint[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const [routesUnavailable, setRoutesUnavailable] = useState(false);
+  const { success, info, error: showError } = useToast();
   const [selectedJob, setSelectedJob] = useState<JobItem | null>(null);
   const [jobDetail, setJobDetail] = useState<JobDetail | null>(null);
   const [jobDetailLoading, setJobDetailLoading] = useState(false);
   const [jobDetailError, setJobDetailError] = useState('');
 
   // SLA Policies
-  const [slaPolicies, setSlaPolicies] = useState<SlaPolicy[]>([]);
-  const [slaPoliciesLoading, setSlaPoliciesLoading] = useState(false);
-  const [slaPoliciesError, setSlaPoliciesError] = useState<string | null>(null);
   const [showSlaForm, setShowSlaForm] = useState(false);
   const [slaFormSaving, setSlaFormSaving] = useState(false);
-  const [slaFormName, setSlaFormName] = useState('');
   const [slaFormJobType, setSlaFormJobType] = useState('');
   const [slaFormMaxProcessing, setSlaFormMaxProcessing] = useState('3600');
   const [slaFormMaxWait, setSlaFormMaxWait] = useState('300');
@@ -295,152 +266,61 @@ export default function JobsPage() {
   const [slaFormDomain, setSlaFormDomain] = useState('');
   const [slaFormQueue, setSlaFormQueue] = useState('');
 
-  // SLA Breaches
-  const [slaBreaches, setSlaBreaches] = useState<SlaBreach[]>([]);
-
   // Job Attachments
   const [jobAttachments, setJobAttachments] = useState<JobAttachment[]>([]);
   const [attachmentsLoading, setAttachmentsLoading] = useState(false);
+  const [attachmentsError, setAttachmentsError] = useState('');
+  const detailRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => detailRequest.current?.abort(), []);
 
-  const [filters, setFilters] = useState({
-    domain: '',
-    queue: '',
-    status: '',
-    job_type: '',
-    limit: '100',
-  });
-  const clearJobFilters = useCallback(() => {
-    setFilters({
-      domain: '',
-      queue: '',
-      status: '',
-      job_type: '',
-      limit: '100',
-    });
-  }, []);
+  const [filters, setFilters] = useState(defaultFilters);
+  const [applied, setApplied] = useState(defaultFilters);
+  function clearJobFilters() {
+    setFilters(defaultFilters);
+    setApplied(defaultFilters);
+    handleCloseDetail();
+    setShowSlaForm(false);
+  }
 
   const statsParams = useMemo(() => {
     const params: Record<string, string> = {};
-    if (filters.domain) params.domain = filters.domain;
-    if (filters.queue) params.queue = filters.queue;
-    if (filters.job_type) params.job_type = filters.job_type;
+    if (applied.domain) params.domain = applied.domain;
+    if (applied.queue) params.queue = applied.queue;
+    if (applied.job_type) params.job_type = applied.job_type;
     return params;
-  }, [filters.domain, filters.queue, filters.job_type]);
+  }, [applied.domain, applied.queue, applied.job_type]);
 
   const listParams = useMemo(() => {
     const params: Record<string, string> = {};
-    if (filters.domain) params.domain = filters.domain;
-    if (filters.queue) params.queue = filters.queue;
-    if (filters.status) params.status = filters.status;
-    if (filters.job_type) params.job_type = filters.job_type;
-    const normalizedLimit = clampLimit(filters.limit);
+    if (applied.domain) params.domain = applied.domain;
+    if (applied.queue) params.queue = applied.queue;
+    if (applied.status) params.status = applied.status;
+    if (applied.job_type) params.job_type = applied.job_type;
+    const normalizedLimit = clampLimit(applied.limit);
     if (normalizedLimit) params.limit = normalizedLimit;
     return params;
-  }, [filters.domain, filters.queue, filters.status, filters.job_type, filters.limit]);
+  }, [applied.domain, applied.queue, applied.status, applied.job_type, applied.limit]);
 
-  const isNotFoundError = (err: unknown): boolean => {
-    if (err instanceof ApiError) {
-      return err.status === 404;
-    }
-    if (typeof err === 'object' && err !== null && 'status' in err) {
-      return (err as { status?: number }).status === 404;
-    }
-    if (err instanceof Error) {
-      return /not found|404/i.test(err.message);
-    }
-    return false;
-  };
-
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    setSlaPoliciesLoading(true);
-    setSlaPoliciesError(null);
-    setError('');
-    setRoutesUnavailable(false);
-
-    const queueHistoryEnd = new Date();
-    const queueHistoryStart = new Date(queueHistoryEnd.getTime() - (24 * 60 * 60 * 1000));
-    const queueHistoryParams = {
-      start: queueHistoryStart.toISOString(),
-      end: queueHistoryEnd.toISOString(),
-      granularity: '1h',
-    };
-
-    const [statsResult, jobsResult, staleResult, slaResult, queueHistoryResult, breachesResult] = await Promise.allSettled([
-      api.getJobsStats(statsParams),
-      api.getJobs(listParams),
-      api.getJobsStale(statsParams),
-      api.getJobSlaPolicies(),
-      api.getMonitoringMetrics(queueHistoryParams),
-      api.getJobSlaBreaches(statsParams),
-    ]);
-
-    const sawNotFound = [statsResult, jobsResult, staleResult].some(
-      (result) => result.status === 'rejected' && isNotFoundError(result.reason)
-    );
-    setRoutesUnavailable(sawNotFound);
-
-    if (statsResult.status === 'fulfilled') {
-      setStats(Array.isArray(statsResult.value) ? statsResult.value : []);
-    } else {
-      setStats([]);
-    }
-
-    if (jobsResult.status === 'fulfilled') {
-      setJobs(Array.isArray(jobsResult.value) ? jobsResult.value : []);
-    } else {
-      setJobs([]);
-    }
-
-    if (staleResult.status === 'fulfilled') {
-      setStaleGroups(Array.isArray(staleResult.value) ? staleResult.value : []);
-    } else {
-      setStaleGroups([]);
-    }
-
-    if (slaResult.status === 'fulfilled') {
-      const data = slaResult.value as { policies?: SlaPolicy[]; items?: SlaPolicy[] };
-      setSlaPolicies(
-        Array.isArray(data.policies) ? data.policies :
-        Array.isArray(data.items) ? data.items :
-        Array.isArray(data) ? data as SlaPolicy[] : []
-      );
-    } else {
-      setSlaPolicies([]);
-      setSlaPoliciesError(
-        isNotFoundError(slaResult.reason)
-          ? 'SLA policies endpoint is unavailable.'
-          : 'Failed to load SLA policies.'
-      );
-    }
-
-    if (breachesResult.status === 'fulfilled') {
-      setSlaBreaches(Array.isArray(breachesResult.value) ? breachesResult.value as SlaBreach[] : []);
-    } else {
-      setSlaBreaches([]);
-    }
-
-    let nextQueueHistory: QueueDepthPoint[] = [];
-    if (queueHistoryResult.status === 'fulfilled') {
-      nextQueueHistory = normalizeMonitoringMetricsPayload(
-        queueHistoryResult.value,
-        queueHistoryParams.end,
-      ).map((point) => ({
-        timestamp: point.timestamp,
-        label: point.label,
-        depth: point.queueDepth,
-      }));
-    }
-
-    setQueueDepthHistory(nextQueueHistory);
-
-    setSlaPoliciesLoading(false);
-    setLoading(false);
-  }, [listParams, statsParams]);
-
-  useEffect(() => {
-    void loadData();
-  }, [loadData]);
+  const jobsRead = useJobRows<JobItem>(api.getJobs, listParams);
+  const statsRead = useJobRows<QueueStats>(api.getJobsStats, statsParams);
+  const staleRead = useJobRows<StaleGroup>(api.getJobsStale, statsParams);
+  const policiesRead = useJobRows<SlaPolicy>(api.getJobSlaPolicies, statsParams);
+  const breachesRead = useJobRows<SlaBreach>(api.getJobSlaBreaches, statsParams);
+  const historyRead = useResourceState<QueueDepthPoint[]>({ load: loadQueueHistory, initialValue: [] });
+  const fetchThroughput = useCallback((options?: LoadOptions) => api.getJobsThroughput(statsParams, options?.signal), [statsParams]);
+  const throughput = useResourceState({ load: fetchThroughput, initialValue: null });
+  const { value: jobs } = jobsRead;
+  const { value: stats } = statsRead;
+  const { value: staleGroups } = staleRead;
+  const { value: slaPolicies, loading: slaPoliciesLoading, error: slaPoliciesError } = policiesRead;
+  const { value: slaBreaches } = breachesRead;
+  const { value: queueDepthHistory } = historyRead;
+  const routesUnavailable = [jobsRead, statsRead, staleRead].some(read => read.error.includes('(404)'));
+  const loading = jobsRead.loading || statsRead.loading || staleRead.loading;
+  async function loadData() {
+    await Promise.all([jobsRead.reload(), statsRead.reload(), staleRead.reload(), policiesRead.reload(),
+      breachesRead.reload(), historyRead.reload(), throughput.reload()]);
+  }
 
   const breachedJobIds = useMemo(() => {
     const ids = new Set<number>();
@@ -551,77 +431,57 @@ export default function JobsPage() {
     };
   }, [dependencyRelationships, jobDetail, jobLookupByRef, selectedJob]);
 
-  const handleReset = () => {
-    setFilters({
-      domain: '',
-      queue: '',
-      status: '',
-      job_type: '',
-      limit: '100',
-    });
-  };
-
   const handleOpenDetail = async (job: JobItem) => {
+    detailRequest.current?.abort();
+    const controller = new AbortController();
+    detailRequest.current = controller;
+    const { signal } = controller;
+    const scope = { domain: job.domain, ...(job.uuid ? { job_uuid: job.uuid } : {}) };
     setSelectedJob(job);
     setJobDetail(null);
     setJobDetailError('');
     setJobDetailLoading(true);
     setJobAttachments([]);
+    setAttachmentsError('');
     setAttachmentsLoading(true);
-    try {
-      const [detail, attachments] = await Promise.allSettled([
-        api.getJobDetail(job.id, { domain: job.domain }),
-        api.getJobAttachments(String(job.id), { domain: job.domain }),
-      ]);
-      if (detail.status === 'fulfilled') {
-        setJobDetail(detail.value as JobDetail);
-      } else {
-        const message = detail.reason instanceof Error ? detail.reason.message : 'Failed to load job detail';
-        setJobDetailError(message);
-      }
-      if (attachments.status === 'fulfilled') {
-        const data = attachments.value as { attachments?: JobAttachment[]; items?: JobAttachment[] };
-        setJobAttachments(
-          Array.isArray(data.attachments) ? data.attachments :
-          Array.isArray(data.items) ? data.items :
-          Array.isArray(data) ? data as JobAttachment[] : []
-        );
-      } else {
-        const message = attachments.reason instanceof Error
-          ? attachments.reason.message
-          : 'Failed to load attachments';
-        showError('Attachments unavailable', message);
-      }
-    } finally {
-      setJobDetailLoading(false);
-      setAttachmentsLoading(false);
-    }
+    await Promise.all([
+      api.getJobDetail(job.id, scope, signal).then((data) => {
+        if (!signal.aborted) setJobDetail(data as JobDetail);
+      }).catch((err: unknown) => {
+        if (!signal.aborted) setJobDetailError(err instanceof Error ? err.message : 'Failed to load job detail');
+      }).finally(() => {
+        if (!signal.aborted) setJobDetailLoading(false);
+      }),
+      api.getJobAttachments(job.id, scope, signal).then((data) => {
+        if (!Array.isArray(data)) throw new Error('Unexpected attachment response');
+        if (!signal.aborted) setJobAttachments(data);
+      }).catch((err: unknown) => {
+        if (!signal.aborted) setAttachmentsError(err instanceof Error ? err.message : 'Request failed');
+      }).finally(() => {
+        if (!signal.aborted) setAttachmentsLoading(false);
+      }),
+    ]);
   };
 
   const handleCreateSlaPolicy = async () => {
-    if (!slaFormName.trim()) {
-      showError('Name required', 'Please enter a policy name');
-      return;
-    }
     if (!slaFormJobType.trim()) {
       showError('Job type required', 'Please enter a backend job type');
       return;
     }
-    const maxProcessing = parseInt(slaFormMaxProcessing, 10);
-    const maxWait = parseInt(slaFormMaxWait, 10);
-    if (Number.isNaN(maxProcessing) || maxProcessing < 1) {
-      showError('Invalid value', 'Max processing time must be at least 1 second');
+    const maxProcessing = slaFormMaxProcessing.trim() ? Number(slaFormMaxProcessing) : null;
+    const maxWait = slaFormMaxWait.trim() ? Number(slaFormMaxWait) : null;
+    if (maxProcessing !== null && (!Number.isSafeInteger(maxProcessing) || maxProcessing < 0)) {
+      showError('Invalid value', 'Max processing time must be a non-negative whole number of seconds');
       return;
     }
-    if (Number.isNaN(maxWait) || maxWait < 1) {
-      showError('Invalid value', 'Max wait time must be at least 1 second');
+    if (maxWait !== null && (!Number.isSafeInteger(maxWait) || maxWait < 0)) {
+      showError('Invalid value', 'Max wait time must be a non-negative whole number of seconds');
       return;
     }
 
     try {
       setSlaFormSaving(true);
       await api.createJobSlaPolicy({
-        name: slaFormName.trim(),
         domain: slaFormDomain.trim() || 'default',
         queue: slaFormQueue.trim() || 'default',
         job_type: slaFormJobType.trim(),
@@ -629,9 +489,8 @@ export default function JobsPage() {
         max_duration_seconds: maxProcessing,
         enabled: slaFormEnabled,
       });
-      success('SLA policy created', `Policy "${slaFormName}" has been created`);
+      success('SLA policy saved', `Saved the policy for ${slaFormJobType.trim()}`);
       setShowSlaForm(false);
-      setSlaFormName('');
       setSlaFormJobType('');
       setSlaFormDomain('');
       setSlaFormQueue('');
@@ -648,9 +507,7 @@ export default function JobsPage() {
   };
 
   const handleDeleteSlaPolicy = async (policy: SlaPolicy) => {
-    const policyDomain = policy.domain || 'default';
-    const policyQueue = policy.queue || 'default';
-    const policyJobType = policy.job_type || policy.name || '';
+    const { domain: policyDomain, queue: policyQueue, job_type: policyJobType } = policy;
     const confirmed = await confirm({
       title: 'Delete SLA policy',
       message: `Delete SLA policy for ${policyJobType} (${policyDomain}/${policyQueue})?`,
@@ -675,16 +532,29 @@ export default function JobsPage() {
   };
 
   const handleCloseDetail = () => {
+    detailRequest.current?.abort();
     setSelectedJob(null);
     setJobDetail(null);
     setJobDetailError('');
     setJobDetailLoading(false);
   };
 
+  const finishJobAction = (affected: number, job: JobItem, title: string, message: string) => {
+    handleCloseDetail();
+    void loadData();
+    if (affected === 0) {
+      info('No change', `Job ${job.id} in ${job.domain} was no longer eligible.`);
+    } else if (affected === 1) {
+      success(title, message);
+    } else {
+      showError('Unexpected job result', `The server did not confirm a single change for job ${job.id}.`);
+    }
+  };
+
   const handleCancelJob = async (job: JobItem) => {
     const confirmed = await confirm({
       title: 'Cancel job',
-      message: `Cancel job ${job.id}? This stops any processing immediately.`,
+      message: `Cancel job ${job.id} in ${job.domain}? This stops any processing immediately.`,
       confirmText: 'Cancel job',
       variant: 'danger',
       icon: 'warning',
@@ -692,10 +562,8 @@ export default function JobsPage() {
     if (!confirmed) return;
 
     try {
-      await api.cancelJobs({ domain: job.domain, job_id: job.id, dry_run: false });
-      success('Job cancelled', `Job ${job.id} has been cancelled.`);
-      handleCloseDetail();
-      void loadData();
+      const result = await api.cancelJobs({ domain: job.domain, job_id: job.id, dry_run: false });
+      finishJobAction(result.affected, job, 'Job cancelled', `Job ${job.id} has been cancelled.`);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Failed to cancel job';
       showError('Cancel failed', message);
@@ -705,17 +573,15 @@ export default function JobsPage() {
   const handleRetryJob = async (job: JobItem) => {
     const confirmed = await confirm({
       title: 'Retry job',
-      message: `Retry job ${job.id}? The job will re-enter the queue immediately.`,
+      message: `Retry job ${job.id} in ${job.domain}? The job will re-enter the queue immediately.`,
       confirmText: 'Retry job',
       variant: 'default',
     });
     if (!confirmed) return;
 
     try {
-      await api.retryJobsNow({ domain: job.domain, job_id: job.id, only_failed: true, dry_run: false });
-      success('Job retried', `Job ${job.id} has been re-queued.`);
-      handleCloseDetail();
-      void loadData();
+      const result = await api.retryJobsNow({ domain: job.domain, job_id: job.id, only_failed: true, dry_run: false });
+      finishJobAction(result.affected, job, 'Job retried', `Job ${job.id} has been re-queued.`);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Failed to retry job';
       showError('Retry failed', message);
@@ -725,17 +591,15 @@ export default function JobsPage() {
   const handleRequeueJob = async (job: JobItem) => {
     const confirmed = await confirm({
       title: 'Requeue job',
-      message: `Requeue job ${job.id}? The job will move out of quarantine.`,
+      message: `Requeue job ${job.id} in ${job.domain}? The job will move out of quarantine.`,
       confirmText: 'Requeue job',
       variant: 'default',
     });
     if (!confirmed) return;
 
     try {
-      await api.requeueQuarantinedJobs({ domain: job.domain, job_id: job.id, dry_run: false });
-      success('Job requeued', `Job ${job.id} moved back to queued.`);
-      handleCloseDetail();
-      void loadData();
+      const result = await api.requeueQuarantinedJobs({ domain: job.domain, job_id: job.id, dry_run: false });
+      finishJobAction(result.affected, job, 'Job requeued', `Job ${job.id} moved back to queued.`);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Failed to requeue job';
       showError('Requeue failed', message);
@@ -759,10 +623,6 @@ export default function JobsPage() {
     || selectedJobRelationships.unresolvedParentRefs.length > 0
     || selectedJobRelationships.unresolvedChildRefs.length > 0;
 
-  const queueThroughputSummary = useMemo(
-    () => buildQueueThroughputSummary(jobs),
-    [jobs],
-  );
   const queueTotals = useMemo(
     () => stats.reduce(
       (acc, row) => ({
@@ -789,21 +649,22 @@ export default function JobsPage() {
   );
   const queueDepthCurrent = queueDepthHistory.length > 0
     ? queueDepthHistory[queueDepthHistory.length - 1].depth
-    : 0;
+    : null;
   const queueStatsLiveSummary = useMemo(() => {
-    if (loading) {
+    if (statsRead.loading) {
       return 'Queue statistics loading.';
     }
+    if (statsRead.error) return 'Queue statistics unavailable.';
     if (stats.length === 0) {
       return 'No queue statistics available.';
     }
     return `Queue statistics updated. ${queueTotals.queued} queued, ${queueTotals.processing} processing, ` +
-      `${queueTotals.quarantined} quarantined. Current queue depth ${queueDepthCurrent.toFixed(0)}.`;
-  }, [loading, queueDepthCurrent, queueTotals.processing, queueTotals.queued, queueTotals.quarantined, stats.length]);
+      `${queueTotals.quarantined} quarantined.` +
+      (queueDepthCurrent === null || historyRead.loading || historyRead.error ? '' : ` Latest observed queue depth ${queueDepthCurrent.toFixed(0)}.`);
+  }, [statsRead.loading, statsRead.error, historyRead.loading, historyRead.error, queueDepthCurrent, queueTotals.processing, queueTotals.queued, queueTotals.quarantined, stats.length]);
 
   return (
-    <PermissionGuard variant="route" requireAuth role="admin">
-      <ResponsiveLayout>
+    <ResponsiveLayout>
         <div className="p-4 lg:p-8">
           <div className="mb-8 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
@@ -813,7 +674,7 @@ export default function JobsPage() {
             <div className="flex flex-wrap gap-2">
               <ExportMenu
                 onExport={(format: ExportFormat) => exportJobs(jobs, format)}
-                disabled={jobs.length === 0}
+                disabled={jobsRead.loading || !!jobsRead.error || jobs.length === 0}
               />
               <Button variant="outline" onClick={loadData} disabled={loading}>
                 <RefreshCw className={`mr-2 h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
@@ -821,12 +682,6 @@ export default function JobsPage() {
               </Button>
             </div>
           </div>
-
-          {error && (
-            <Alert variant="destructive" className="mb-6">
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          )}
 
           {routesUnavailable && (
             <Alert className="mb-6 border-yellow-200 bg-yellow-50">
@@ -838,7 +693,7 @@ export default function JobsPage() {
             </Alert>
           )}
 
-          {staleGroups.length > 0 && (
+          {!staleRead.loading && !staleRead.error && staleGroups.length > 0 && (
             <Alert className="mb-6 bg-yellow-50 border-yellow-200">
               <AlertTriangle className="h-4 w-4 text-yellow-600" />
               <AlertDescription className="text-yellow-800">
@@ -919,10 +774,14 @@ export default function JobsPage() {
                 </div>
               </div>
               <div className="mt-4 flex flex-wrap gap-2">
-                <Button onClick={loadData} disabled={loading}>
+                <Button onClick={() => {
+                  handleCloseDetail();
+                  setShowSlaForm(false);
+                  setApplied({ ...filters, limit: clampLimit(filters.limit) });
+                }}>
                   Apply filters
                 </Button>
-                <Button variant="outline" onClick={handleReset} disabled={loading}>
+                <Button variant="outline" onClick={clearJobFilters}>
                   Reset
                 </Button>
               </div>
@@ -946,8 +805,10 @@ export default function JobsPage() {
                   data-testid="jobs-queue-stats-live-region"
                 >
                   <p className="sr-only">{queueStatsLiveSummary}</p>
-                  {loading ? (
+                  {statsRead.loading ? (
                     <div className="text-muted-foreground">Loading stats…</div>
+                  ) : statsRead.error ? (
+                    <PanelFailure label="Queue stats" error={statsRead.error} retry={statsRead.reload} />
                   ) : stats.length === 0 ? (
                     <div className="text-muted-foreground">No queue stats available.</div>
                   ) : (
@@ -988,8 +849,10 @@ export default function JobsPage() {
                 <CardDescription>Queues with expired leases.</CardDescription>
               </CardHeader>
               <CardContent>
-                {loading ? (
+                {staleRead.loading ? (
                   <div className="text-muted-foreground">Loading stale jobs…</div>
+                ) : staleRead.error ? (
+                  <PanelFailure label="Stale jobs" error={staleRead.error} retry={staleRead.reload} />
                 ) : staleGroups.length === 0 ? (
                   <div className="text-muted-foreground">No stale jobs detected.</div>
                 ) : (
@@ -1016,14 +879,16 @@ export default function JobsPage() {
               <CardHeader>
                 <CardTitle>Queue Depth (24h)</CardTitle>
                 <CardDescription>
-                  Time-series for queued and processing workload over the last 24 hours.
+                  Observed platform queue depth, including ready and scheduled jobs.
                 </CardDescription>
               </CardHeader>
               <CardContent>
-                {loading ? (
+                {historyRead.loading ? (
                   <div className="text-muted-foreground">Loading queue depth history…</div>
+                ) : historyRead.error ? (
+                  <PanelFailure label="Queue depth history" error={historyRead.error} retry={historyRead.reload} />
                 ) : queueDepthChartPoints.length === 0 ? (
-                  <div className="text-muted-foreground">Queue depth history unavailable.</div>
+                  <div className="text-muted-foreground">No queue depth samples in the last 24 hours.</div>
                 ) : (
                   <div className="space-y-3">
                     <div
@@ -1046,7 +911,7 @@ export default function JobsPage() {
                     <div className="grid gap-3 sm:grid-cols-3 text-sm">
                       <div>
                         <p className="text-muted-foreground">Current</p>
-                        <p className="font-semibold" data-testid="queue-depth-current">{queueDepthCurrent.toFixed(0)}</p>
+                        <p className="font-semibold" data-testid="queue-depth-current">{queueDepthCurrent?.toFixed(0) ?? '—'}</p>
                       </div>
                       <div>
                         <p className="text-muted-foreground">Peak</p>
@@ -1066,27 +931,28 @@ export default function JobsPage() {
               <CardHeader>
                 <CardTitle>Queue Throughput (24h)</CardTitle>
                 <CardDescription>
-                  Completed jobs per hour and average processing time for recent completed work.
+                  All completions in the selected domain, queue and job type over the last 24 hours, including archived jobs.
                 </CardDescription>
               </CardHeader>
               <CardContent>
+                {throughput.error && <PanelFailure label="Queue throughput" error={throughput.error} retry={throughput.reload} />}
                 <div className="grid gap-3 sm:grid-cols-3">
                   <div className="rounded-lg border p-3">
                     <p className="text-xs uppercase text-muted-foreground">Jobs/Hour</p>
                     <p className="text-xl font-semibold" data-testid="queue-throughput-jobs-per-hour">
-                      {queueThroughputSummary.jobsCompletedPerHour.toFixed(2)}
+                      {throughput.value && !throughput.loading ? (throughput.value.completed / 24).toFixed(2) : 'Unavailable'}
                     </p>
                   </div>
                   <div className="rounded-lg border p-3">
                     <p className="text-xs uppercase text-muted-foreground">Avg Processing</p>
                     <p className="text-xl font-semibold" data-testid="queue-throughput-avg-processing">
-                      {formatDurationDisplay(queueThroughputSummary.averageProcessingSeconds)}
+                      {throughput.loading || throughput.value?.average_processing_seconds == null ? 'Unavailable' : formatDurationDisplay(throughput.value.average_processing_seconds)}
                     </p>
                   </div>
                   <div className="rounded-lg border p-3">
                     <p className="text-xs uppercase text-muted-foreground">Completed (24h)</p>
                     <p className="text-xl font-semibold" data-testid="queue-throughput-completed">
-                      {queueThroughputSummary.completedJobs24h}
+                      {throughput.loading ? 'Unavailable' : throughput.value?.completed ?? 'Unavailable'}
                     </p>
                   </div>
                 </div>
@@ -1113,7 +979,15 @@ export default function JobsPage() {
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => setShowSlaForm(!showSlaForm)}
+                  disabled={Boolean(slaPoliciesError) || slaPoliciesLoading}
+                  onClick={() => {
+                    if (!showSlaForm) {
+                      setSlaFormDomain(statsParams.domain ?? '');
+                      setSlaFormQueue(statsParams.queue ?? '');
+                      setSlaFormJobType(statsParams.job_type ?? '');
+                    }
+                    setShowSlaForm(!showSlaForm);
+                  }}
                 >
                   {showSlaForm ? (
                     <>
@@ -1130,8 +1004,9 @@ export default function JobsPage() {
               </div>
             </CardHeader>
             <CardContent>
+              {breachesRead.error && <PanelFailure label="SLA breaches" error={breachesRead.error} retry={breachesRead.reload} />}
               {/* Create SLA Policy Form */}
-              {showSlaForm && (
+              {showSlaForm && !slaPoliciesError && (
                 <div className="mb-4 p-4 border rounded-lg space-y-4">
                   <div className="flex items-center justify-between">
                     <span className="font-medium">New SLA Policy</span>
@@ -1143,15 +1018,6 @@ export default function JobsPage() {
                     />
                   </div>
                   <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                    <div className="space-y-1">
-                      <Label htmlFor="sla-name">Policy Name</Label>
-                      <Input
-                        id="sla-name"
-                        placeholder="e.g., Standard Export"
-                        value={slaFormName}
-                        onChange={(e) => setSlaFormName(e.target.value)}
-                      />
-                    </div>
                     <div className="space-y-1">
                       <Label htmlFor="sla-domain">Domain</Label>
                       <Input
@@ -1184,7 +1050,7 @@ export default function JobsPage() {
                       <Input
                         id="sla-max-processing"
                         type="number"
-                        min="1"
+                        min="0"
                         value={slaFormMaxProcessing}
                         onChange={(e) => setSlaFormMaxProcessing(e.target.value)}
                       />
@@ -1194,7 +1060,7 @@ export default function JobsPage() {
                       <Input
                         id="sla-max-wait"
                         type="number"
-                        min="1"
+                        min="0"
                         value={slaFormMaxWait}
                         onChange={(e) => setSlaFormMaxWait(e.target.value)}
                       />
@@ -1219,7 +1085,7 @@ export default function JobsPage() {
               {/* SLA Policies List */}
               {slaPoliciesError ? (
                 <Alert variant="destructive" className="mb-4">
-                  <AlertDescription>{slaPoliciesError}</AlertDescription>
+                  <AlertDescription><PanelFailure label="SLA policies" error={slaPoliciesError} retry={policiesRead.reload} /></AlertDescription>
                 </Alert>
               ) : slaPoliciesLoading ? (
                 <div className="text-muted-foreground">Loading SLA policies...</div>
@@ -1241,16 +1107,16 @@ export default function JobsPage() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {slaPolicies.map((policy, idx) => (
-                      <TableRow key={policy.id || `sla-${idx}`}>
+                    {slaPolicies.map((policy) => (
+                      <TableRow key={JSON.stringify([policy.domain, policy.queue, policy.job_type])}>
                         <TableCell>{policy.domain || '—'}</TableCell>
                         <TableCell>{policy.queue || '—'}</TableCell>
-                        <TableCell className="font-medium">{policy.job_type || policy.name || 'All'}</TableCell>
+                        <TableCell className="font-medium">{policy.job_type}</TableCell>
                         <TableCell className="text-right">
-                          {formatDurationDisplay(policy.max_duration_seconds ?? policy.max_processing_time_seconds)}
+                          {formatDurationDisplay(policy.max_duration_seconds)}
                         </TableCell>
                         <TableCell className="text-right">
-                          {formatDurationDisplay(policy.max_queue_latency_seconds ?? policy.max_wait_time_seconds)}
+                          {formatDurationDisplay(policy.max_queue_latency_seconds)}
                         </TableCell>
                         <TableCell>
                           <Badge variant={policy.enabled ? 'default' : 'secondary'}>
@@ -1281,8 +1147,10 @@ export default function JobsPage() {
               </CardDescription>
             </CardHeader>
             <CardContent>
-              {loading ? (
+              {jobsRead.loading ? (
                 <div className="text-muted-foreground">Loading dependency graph…</div>
+              ) : jobsRead.error ? (
+                <p>Job dependencies unavailable.</p>
               ) : dependencyRelationships.length === 0 ? (
                 <div className="text-muted-foreground">
                   No related jobs found in the current result set.
@@ -1333,8 +1201,10 @@ export default function JobsPage() {
               <CardDescription>Latest jobs in the selected scope.</CardDescription>
             </CardHeader>
             <CardContent>
-              {loading ? (
+              {jobsRead.loading ? (
                 <div className="text-muted-foreground">Loading jobs…</div>
+              ) : jobsRead.error ? (
+                <PanelFailure label="Recent jobs" error={jobsRead.error} retry={jobsRead.reload} />
               ) : jobs.length === 0 ? (
                 <EmptyState
                   icon={Briefcase}
@@ -1373,33 +1243,6 @@ export default function JobsPage() {
                         const canRequeue = normalizedStatus === 'quarantined';
                         const isBreaching = breachedJobIds.has(job.id);
                         const breach = breachByJobId.get(job.id);
-
-                        // SLA breach detection
-                        const matchingSla =
-                          slaPolicies.find((policy) => policy.enabled && policy.job_type === job.job_type)
-                          ?? slaPolicies.find((policy) => policy.enabled && !policy.job_type);
-                        const nowMs = Date.now();
-                        const queuedAtMs = parseTimestampMs(job.available_at ?? job.created_at);
-                        const startedAtMs = parseTimestampMs(job.started_at);
-                        const completedAtMs = parseTimestampMs(job.completed_at);
-                        const processingDurationSec = startedAtMs !== null
-                          ? ((completedAtMs ?? nowMs) - startedAtMs) / 1000
-                          : null;
-                        const waitDurationSec = queuedAtMs !== null
-                          ? (((startedAtMs ?? completedAtMs) ?? nowMs) - queuedAtMs) / 1000
-                          : null;
-                        const isSlaBreach = Boolean(
-                          matchingSla && (
-                            (
-                              processingDurationSec !== null
-                              && processingDurationSec > matchingSla.max_processing_time_seconds
-                            )
-                            || (
-                              waitDurationSec !== null
-                              && waitDurationSec > matchingSla.max_wait_time_seconds
-                            )
-                          )
-                        );
 
                         return (
                           <TableRow key={job.id} className={isBreaching ? 'bg-red-50 dark:bg-red-950/30' : ''}>
@@ -1629,7 +1472,11 @@ export default function JobsPage() {
                   {/* Job Attachments */}
                   {attachmentsLoading ? (
                     <div className="text-sm text-muted-foreground">Loading attachments...</div>
-                  ) : jobAttachments.length > 0 && (
+                  ) : attachmentsError ? (
+                    <p role="status">Attachments unavailable. {attachmentsError}</p>
+                  ) : jobAttachments.length === 0 ? (
+                    <p className="text-sm text-muted-foreground">No attachments for this job.</p>
+                  ) : (
                     <div className="space-y-2">
                       <Label className="flex items-center gap-2">
                         <Paperclip className="h-4 w-4" />
@@ -1639,23 +1486,18 @@ export default function JobsPage() {
                         <Table caption={`Job attachments table with ${jobAttachments.length} rows.`}>
                           <TableHeader>
                             <TableRow>
-                              <TableHead>Name</TableHead>
-                              <TableHead>Type</TableHead>
-                              <TableHead className="text-right">Size</TableHead>
+                              <TableHead>Kind</TableHead>
+                              <TableHead>Content</TableHead>
+                              <TableHead>URL</TableHead>
                               <TableHead>Created</TableHead>
                             </TableRow>
                           </TableHeader>
                           <TableBody>
                             {jobAttachments.map((attachment) => (
                               <TableRow key={attachment.id}>
-                                <TableCell className="font-medium">{attachment.name}</TableCell>
-                                <TableCell className="text-muted-foreground">{attachment.content_type}</TableCell>
-                                <TableCell className="text-right">
-                                  {formatBytes(attachment.size_bytes, {
-                                    fallback: '—',
-                                    precision: attachment.size_bytes >= 1024 ? 1 : 0,
-                                  })}
-                                </TableCell>
+                                <TableCell className="font-medium">{attachment.kind}</TableCell>
+                                <TableCell className="whitespace-pre-wrap break-words">{attachment.content_text ?? '—'}</TableCell>
+                                <TableCell className="break-all">{attachment.url ?? '—'}</TableCell>
                                 <TableCell className="text-muted-foreground">
                                   {formatJobDateTime(attachment.created_at)}
                                 </TableCell>
@@ -1671,7 +1513,6 @@ export default function JobsPage() {
             </DialogContent>
           </Dialog>
         </div>
-      </ResponsiveLayout>
-    </PermissionGuard>
+    </ResponsiveLayout>
   );
 }

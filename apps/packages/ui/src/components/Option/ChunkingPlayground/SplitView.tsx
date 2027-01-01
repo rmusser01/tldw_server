@@ -1,5 +1,5 @@
 import React from "react"
-import { Alert } from "antd"
+import { Alert } from "@/components/ui/primitives/Alert"
 import { ChunkCardView } from "./ChunkCardView"
 import type { Chunk } from "@/services/chunking"
 
@@ -19,9 +19,8 @@ export const SplitView: React.FC<SplitViewProps> = ({
   if (!pdfUrl) {
     return (
       <Alert
-        type="error"
+        variant="error"
         title="PDF preview is required to use split view."
-        showIcon
       />
     )
   }

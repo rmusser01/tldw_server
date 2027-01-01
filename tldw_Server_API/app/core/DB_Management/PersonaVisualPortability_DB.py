@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import uuid
 from collections.abc import Mapping
 from typing import Any
 
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
-
-PERSONA_VISUAL_PORTABILITY_SCHEMA_SQL = """
+_TABLES_SQL = """
 CREATE TABLE IF NOT EXISTS persona_visual_pack_portability_jobs (
     id TEXT PRIMARY KEY,
     job_id TEXT NOT NULL UNIQUE,
@@ -60,33 +60,33 @@ CREATE TABLE IF NOT EXISTS persona_visual_pack_import_previews (
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE INDEX IF NOT EXISTS idx_persona_visual_portability_jobs_owner_user_id
-    ON persona_visual_pack_portability_jobs(owner_user_id);
-CREATE INDEX IF NOT EXISTS idx_persona_visual_portability_jobs_job_id
-    ON persona_visual_pack_portability_jobs(job_id);
-CREATE INDEX IF NOT EXISTS idx_persona_visual_portability_jobs_status
-    ON persona_visual_pack_portability_jobs(status);
-CREATE INDEX IF NOT EXISTS idx_persona_visual_portability_jobs_pack
-    ON persona_visual_pack_portability_jobs(owner_user_id, persona_id, pack_id);
-CREATE INDEX IF NOT EXISTS idx_persona_visual_portability_jobs_expires_at
-    ON persona_visual_pack_portability_jobs(expires_at);
-CREATE INDEX IF NOT EXISTS idx_persona_visual_portability_jobs_fingerprint
-    ON persona_visual_pack_portability_jobs(canonical_payload_fingerprint);
-
-CREATE INDEX IF NOT EXISTS idx_persona_visual_import_previews_owner_user_id
-    ON persona_visual_pack_import_previews(owner_user_id);
-CREATE INDEX IF NOT EXISTS idx_persona_visual_import_previews_job_id
-    ON persona_visual_pack_import_previews(job_id);
-CREATE INDEX IF NOT EXISTS idx_persona_visual_import_previews_status
-    ON persona_visual_pack_import_previews(status);
-CREATE INDEX IF NOT EXISTS idx_persona_visual_import_previews_target_persona
-    ON persona_visual_pack_import_previews(owner_user_id, target_persona_id);
-CREATE INDEX IF NOT EXISTS idx_persona_visual_import_previews_expires_at
-    ON persona_visual_pack_import_previews(expires_at);
-CREATE INDEX IF NOT EXISTS idx_persona_visual_import_previews_fingerprint
-    ON persona_visual_pack_import_previews(canonical_payload_fingerprint);
 """
-
+_INDEXES = {
+    "persona_visual_pack_portability_jobs": {
+        "idx_persona_visual_portability_jobs_owner_user_id": "owner_user_id",
+        "idx_persona_visual_portability_jobs_job_id": "job_id",
+        "idx_persona_visual_portability_jobs_status": "status",
+        "idx_persona_visual_portability_jobs_pack": "owner_user_id, persona_id, pack_id",
+        "idx_persona_visual_portability_jobs_expires_at": "expires_at",
+        "idx_persona_visual_portability_jobs_fingerprint": "canonical_payload_fingerprint",
+    },
+    "persona_visual_pack_import_previews": {
+        "idx_persona_visual_import_previews_owner_user_id": "owner_user_id",
+        "idx_persona_visual_import_previews_job_id": "job_id",
+        "idx_persona_visual_import_previews_status": "status",
+        "idx_persona_visual_import_previews_target_persona": "owner_user_id, target_persona_id",
+        "idx_persona_visual_import_previews_expires_at": "expires_at",
+        "idx_persona_visual_import_previews_fingerprint": "canonical_payload_fingerprint",
+    },
+}
+_REQUIRED_OBJECTS = {
+    (table, name) for table, indexes in _INDEXES.items() for name in (table, *indexes)
+}
+PERSONA_VISUAL_PORTABILITY_SCHEMA_SQL = _TABLES_SQL + "\n".join(
+    f"CREATE INDEX IF NOT EXISTS {name} ON {table}({columns});"
+    for table, indexes in _INDEXES.items()
+    for name, columns in indexes.items()
+)
 
 PERSONA_VISUAL_PORTABILITY_SCHEMA_STATEMENTS = tuple(
     statement.strip()
@@ -95,10 +95,24 @@ PERSONA_VISUAL_PORTABILITY_SCHEMA_STATEMENTS = tuple(
 )
 
 
+def _has_portability_schema(conn: sqlite3.Connection) -> bool:
+    """Check the physical database for both tables and all their required indexes."""
+    rows = conn.execute(
+        "SELECT tbl_name, name FROM main.sqlite_master WHERE tbl_name IN (?, ?) AND type IN ('table', 'index')",
+        tuple(_INDEXES),
+    )
+    return _REQUIRED_OBJECTS.issubset((row[0], row[1]) for row in rows)
+
+
 def ensure_persona_visual_portability_tables(db: CharactersRAGDB) -> None:
-    """Create persona visual portability tables in a ChaChaNotes database."""
+    """Initialize missing portability schema objects, taking a write lock only for repair."""
     _require_sqlite_chacha_db(db)
+    if _has_portability_schema(db.get_connection()):
+        return
     with db.transaction() as conn:
+        # Another connection can finish initialization while we wait for the write lock.
+        if _has_portability_schema(conn):
+            return
         for statement in PERSONA_VISUAL_PORTABILITY_SCHEMA_STATEMENTS:
             conn.execute(statement)
 

@@ -1,19 +1,25 @@
 import { useExplicitStopFocus } from "@/hooks/useExplicitStopFocus"
 import { resolveCharacterMessageType } from "@/utils/character-greetings"
 import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
+import { captureChatDraftSource } from "@/hooks/chat/chat-draft-transition"
+import { savedReplyActionAvailability, savedReplyRegenerateUnavailableReason, savedReplyStatusOffersActions } from "@/hooks/chat/saved-reply-actions"
+import { isReplyRequestPending } from "@/hooks/chat/pending-reply"
 import React from "react"
 import { useTranslation } from "react-i18next"
 import { PlaygroundMessage } from "~/components/Common/Playground/Message"
+import { ChatReplyAnnouncerProvider } from "~/components/Common/Playground/ChatReplyAnnouncer"
 import { useMessage } from "~/hooks/useMessage"
+import { usePageAssist } from "@/context"
 import { EmptySidePanel } from "../Chat/empty"
 import { useWebUI } from "@/store/webui"
 import { useUiModeStore } from "@/store/ui-mode"
 import { useVirtualizer } from "@tanstack/react-virtual"
 import { useStorage } from "@plasmohq/storage/hook"
 import { applyVariantToMessage } from "@/utils/message-variants"
+import { variantBranchCursor } from "@/utils/newest-leaf-path"
 import { generateID } from "@/db/dexie/helpers"
 import { useSelectedCharacter } from "@/hooks/useSelectedCharacter"
-import { useStoreMessageOption } from "@/store/option"
+import { useStoreMessageOption, type Message } from "@/store/option"
 import type { Character } from "@/types/character"
 import { characterToAssistantSelection, getAssistantSelectionMode, isProtectedTrackedPersonaUnavailable } from "@/types/assistant-selection"
 import {
@@ -27,9 +33,19 @@ type Props = {
   timelineAction?: TimelineActionDetail | null
   onTimelineActionHandled?: () => void
   inputRef?: React.RefObject<HTMLTextAreaElement>
+  onTranscriptNavigate?: () => void
 }
 
 const EMPTY_IMAGES: string[] = []
+const TRANSCRIPT_ARTICLE = ':is(article, [role="article"])'
+
+const transcriptMessageKey = (message: Message) =>
+  message.id ?? message.serverMessageId ?? message
+
+const mountedTranscriptMessage = (transcript: HTMLDivElement, index: number) => {
+  const row = transcript.querySelector<HTMLElement>(`:scope > [data-index="${index}"]`)
+  return row?.querySelector<HTMLElement>(`:scope > ${TRANSCRIPT_ARTICLE}[tabindex]`) ?? row
+}
 
 /**
  * Per-row handler interning: rows receive the SAME callback instance across
@@ -54,7 +70,8 @@ export const SidePanelBody = ({
   searchQuery,
   inputRef,
   timelineAction,
-  onTimelineActionHandled
+  onTimelineActionHandled,
+  onTranscriptNavigate
 }: Props) => {
   const historySelection = useHistorySelectionContext()
   const {
@@ -63,6 +80,7 @@ export const SidePanelBody = ({
     streaming,
     isProcessing,
     regenerateLastMessage,
+    continueLastMessage,
     effectiveAssistantState,
     editMessage,
     deleteMessage,
@@ -75,10 +93,18 @@ export const SidePanelBody = ({
     isEmbedding
   } = useMessage()
   const { t } = useTranslation(["option"])
+  // G19: the reply bubble a request is filling offers Stop before streaming starts.
+  const { controller: requestController } = usePageAssist()
+  const requestPending = isReplyRequestPending(requestController, messages)
   const regenerateDisabledReason = isProtectedTrackedPersonaUnavailable(
     Boolean(historySelection), effectiveAssistantState?.kind,
     effectiveAssistantState?.mode === "overlay" ? "overlay" : "tracked"
   ) ? t("assistant.trackedPersonaUnavailable", "Tracked persona chat is unavailable here. Use a persona prompt overlay in a regular chat, or choose a character for tracked chat.") : null
+  // CM-03: Continue and a saved reply's recorded-status actions follow the
+  // full page's rules: a saved server chat's reply continues through the
+  // server, and a reply the server refused to continue no longer offers it.
+  const savedReplyActions = savedReplyActionAvailability({ historySelection, messages, temporaryChat })
+  const savedStatusActions = savedReplyStatusOffersActions(historySelection, messages)
   const stopStreamingFromUi = useExplicitStopFocus(stopStreamingRequest)
   const { ttsEnabled } = useWebUI()
   const [openReasoning] = useStorage("openReasoning", false)
@@ -116,7 +142,8 @@ export const SidePanelBody = ({
         const variants = message?.variants || []
         const currentIndex = message?.activeVariantIndex ?? variants.length - 1
         const candidate = variants[currentIndex + (direction === "prev" ? -1 : 1)]
-        if (candidate?.id) void historySelection.choose({ kind: "after_message", message_id: candidate.id })
+        // CM-N2: show the rest of that alternative's branch, not just the reply.
+        if (candidate?.id) void historySelection.choose(variantBranchCursor(historySelection, candidate.id))
         return
       }
       setMessages((prev) =>
@@ -154,6 +181,7 @@ export const SidePanelBody = ({
     createChatBranch,
     handleVariantSwipe,
     regenerateLastMessage,
+    continueLastMessage,
     stopStreaming: stopStreamingFromUi
   })
   latestRowHandlers.current = {
@@ -162,6 +190,7 @@ export const SidePanelBody = ({
     createChatBranch,
     handleVariantSwipe,
     regenerateLastMessage,
+    continueLastMessage,
     stopStreaming: stopStreamingFromUi
   }
   const handleRegenerateRow = React.useCallback(
@@ -169,6 +198,9 @@ export const SidePanelBody = ({
       latestRowHandlers.current.regenerateLastMessage(...args),
     []
   )
+  const handleContinueRow = React.useCallback(() => {
+    void latestRowHandlers.current.continueLastMessage()
+  }, [])
   const handleStopStreamingRow = React.useCallback(
     (...args: Parameters<typeof stopStreamingFromUi>) => {
       latestRowHandlers.current.stopStreaming(...args)
@@ -363,6 +395,79 @@ export const SidePanelBody = ({
     measureElement: (el) => el?.getBoundingClientRect().height || 120
   })
 
+  const transcriptRef = React.useRef<HTMLDivElement>(null)
+  const pendingTranscriptFocus = React.useRef<{
+    index: number
+    messageKey: ReturnType<typeof transcriptMessageKey>
+    origin: HTMLElement
+    isCurrent: () => boolean
+  } | null>(null)
+
+  React.useLayoutEffect(() => {
+    pendingTranscriptFocus.current = null
+  }, [conversationInstanceId, historyId, serverChatId])
+
+  React.useLayoutEffect(() => {
+    const request = pendingTranscriptFocus.current
+    const transcript = transcriptRef.current
+    if (!request || !transcript) return
+
+    const message = messages[request.index]
+    const { activeElement, body } = transcript.ownerDocument
+    // Virtual scrolling can remove the focused article before the next one mounts.
+    const stillReading = activeElement === request.origin ||
+      (!request.origin.isConnected && activeElement === body)
+    if (!stillReading || !request.isCurrent() ||
+      !message || transcriptMessageKey(message) !== request.messageKey) {
+      pendingTranscriptFocus.current = null
+      return
+    }
+
+    const target = mountedTranscriptMessage(transcript, request.index)
+    if (!target) return
+    pendingTranscriptFocus.current = null
+    target.focus()
+  })
+
+  const handleTranscriptKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (
+      event.defaultPrevented || !event.altKey ||
+      event.shiftKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing ||
+      (event.key !== "ArrowUp" && event.key !== "ArrowDown")
+    ) return
+
+    const transcript = event.currentTarget
+    const origin = event.target
+    if (!(origin instanceof HTMLElement)) return
+    const row = origin.matches(TRANSCRIPT_ARTICLE) ? origin.parentElement : origin
+    if (origin !== transcript && (row?.parentElement !== transcript || !row.hasAttribute("data-index"))) return
+
+    event.preventDefault()
+    event.stopPropagation()
+    pendingTranscriptFocus.current = null
+    const direction = event.key === "ArrowUp" ? -1 : 1
+    const index = origin === transcript
+      ? direction === 1 ? 0 : messages.length - 1
+      : Number(row?.dataset.index) + direction
+    const message = messages[index]
+    if (!message) return
+
+    onTranscriptNavigate?.()
+    const target = mountedTranscriptMessage(transcript, index)
+    if (target) {
+      target.focus()
+      return
+    }
+
+    pendingTranscriptFocus.current = {
+      index,
+      messageKey: transcriptMessageKey(message),
+      origin,
+      isCurrent: captureChatDraftSource(historySelection?.fence()).isCurrent
+    }
+    rowVirtualizer.scrollToIndex(index, { align: "center" })
+  }
+
   const messagesRef = React.useRef(messages)
   React.useEffect(() => {
     messagesRef.current = messages
@@ -466,20 +571,30 @@ export const SidePanelBody = ({
   }, [selectedCharacter?.id, serverChatCharacterId, serverChatId])
 
   return (
-    <>
+    <ChatReplyAnnouncerProvider>
       <div
-        role="log"
-        aria-live="polite"
         className={`relative flex w-full flex-col items-center ${topPaddingClass} pb-4`}
       >
         {messages.length === 0 && !(selectedCharacter && getAssistantSelectionMode(characterToAssistantSelection(selectedCharacter)) === "tracked" && !historyId && !serverChatId) && <EmptySidePanel inputRef={inputRef} />}
-        <div style={{ height: rowVirtualizer.getTotalSize(), width: '100%', position: 'relative' }}>
+        {/* The side panel's one log: only the message rows, busy from send until the reply settles (AX-11). */}
+        <div
+          ref={transcriptRef}
+          role="log"
+          aria-label={t("playground:aria.chatTranscript", "Chat messages")}
+          aria-live="polite"
+          aria-relevant="additions"
+          aria-busy={streaming || requestPending || undefined}
+          aria-keyshortcuts={messages.length > 0 ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
+          tabIndex={messages.length > 0 ? 0 : undefined}
+          onKeyDown={handleTranscriptKeyDown}
+          className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus"
+          style={{ height: rowVirtualizer.getTotalSize(), width: '100%', position: 'relative' }}>
           {rowVirtualizer.getVirtualItems().map((vr) => {
             const index = vr.index
             const message = messages[index]
             const previousUserMessage = previousUserMessageByIndex.get(index) ?? null
             return (
-              <div key={vr.key} ref={rowVirtualizer.measureElement} data-index={index} style={{ position: 'absolute', top: 0, left: 0, transform: `translateY(${vr.start}px)`, width: '100%' }}>
+              <div key={vr.key} ref={rowVirtualizer.measureElement} data-index={index} tabIndex={-1} style={{ position: 'absolute', top: 0, left: 0, transform: `translateY(${vr.start}px)`, width: '100%' }}>
                 <PlaygroundMessage
                   isBot={message.isBot}
                   message={message.message}
@@ -489,7 +604,10 @@ export const SidePanelBody = ({
                   currentMessageIndex={index}
                   totalMessages={messages.length}
                   onRegenerate={handleRegenerateRow}
-                  regenerateDisabledReason={regenerateDisabledReason}
+                  regenerateDisabledReason={regenerateDisabledReason ?? savedReplyRegenerateUnavailableReason(savedReplyActions.regenerate, t)}
+                  onContinue={savedReplyActions.continue ? undefined : handleContinueRow}
+                  continueDisabledReason={regenerateDisabledReason}
+                  savedStatusActions={savedStatusActions && index === messages.length - 1}
                   message_type={resolveCharacterMessageType(message, index, Boolean(serverChatId && characterIdentityEnabled))}
                   isProcessing={isProcessing}
                   isSearchingInternet={isSearchingInternet}
@@ -502,6 +620,7 @@ export const SidePanelBody = ({
                   toolCalls={message?.toolCalls}
                   toolResults={message?.toolResults}
                   isStreaming={streaming && index === messages.length - 1}
+                  isPending={requestPending && index === messages.length - 1}
                   reasoningTimeTaken={message?.reasoning_time_taken}
                   openReasoning={openReasoning}
                   modelImage={message?.modelImage}
@@ -510,7 +629,8 @@ export const SidePanelBody = ({
                   temporaryChat={temporaryChat}
                   onStopStreaming={handleStopStreamingRow}
                   serverChatId={serverChatId}
-                  serverMessageId={message.serverMessageId}
+                  savedChatFiles={message.savedChatFiles}
+                serverMessageId={message.serverMessageId}
                   messageId={message.id}
                   discoSkillComment={message.discoSkillComment}
                   historyId={stableHistoryId ?? undefined}
@@ -537,7 +657,6 @@ export const SidePanelBody = ({
           })}
         </div>
       </div>
-
-    </>
+    </ChatReplyAnnouncerProvider>
   )
 }

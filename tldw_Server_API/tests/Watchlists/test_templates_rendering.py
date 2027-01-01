@@ -113,3 +113,55 @@ def test_watchlists_template_versions_and_render_selection(client_with_user: Tes
     assert output["metadata"]["template_source"] == "watchlists_templates"
     assert output["metadata"]["template_version"] == 1
     assert output["content"].startswith("V1")
+
+
+@pytest.mark.parametrize("content", ["{{ 1 / 0 }}", "{% for item in items %}", "{{ title() }}"])
+def test_failed_template_warns_in_preview_and_never_creates_an_output(client_with_user, content):
+    run_id = _create_run(client_with_user)
+    preview = client_with_user.post(
+        "/api/v1/watchlists/templates/preview", json={"run_id": run_id, "format": "md", "content": content},
+    )
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["warnings"] == ["Template rendering failed"]
+    assert preview.json()["rendered"] == ""
+
+    saved = client_with_user.post(
+        "/api/v1/watchlists/templates", json={"name": "broken", "format": "md", "content": content},
+    )
+    assert saved.status_code == 200, saved.text
+    output = client_with_user.post(
+        "/api/v1/watchlists/outputs", json={"run_id": run_id, "template_name": "broken"},
+    )
+    assert output.status_code == 400, output.text
+    assert output.json()["detail"] == "template_render_failed"
+    listing = client_with_user.get("/api/v1/watchlists/outputs")
+    assert listing.status_code == 200, listing.text
+    assert listing.json()["items"] == []
+
+
+def test_generated_summaries_reach_grouped_items(client_with_user, monkeypatch):
+    async def summarize(items, **kwargs):
+        return [dict(item, llm_summary="Generated digest") for item in items]
+
+    async def allow_quota(*args, **kwargs):
+        return None
+
+    from tldw_Server_API.app.api.v1.endpoints import watchlists
+
+    monkeypatch.setattr(watchlists, "enforce_llm_quota_on_own_key", allow_quota)
+    monkeypatch.setattr(watchlists._outputs_service, "summarize_items_for_output", summarize)
+    run_id = _create_run(client_with_user)
+    content = '{% for group in groups %}{% for item in group["items"] %}{{ item.llm_summary }}{% endfor %}{% endfor %}'
+    saved = client_with_user.post(
+        "/api/v1/watchlists/templates", json={"name": "grouped", "format": "md", "content": content},
+    )
+    assert saved.status_code == 200, saved.text
+    output = client_with_user.post(
+        "/api/v1/watchlists/outputs",
+        json={
+            "run_id": run_id, "template_name": "grouped", "grouping": {"group_by": "source"},
+            "summarize": True, "llm_provider": "openai",
+        },
+    )
+    assert output.status_code == 200, output.text
+    assert "Generated digest" in output.json()["content"]

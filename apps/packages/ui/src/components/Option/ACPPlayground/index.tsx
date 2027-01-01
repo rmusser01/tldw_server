@@ -4,12 +4,13 @@ import { useQuery } from "@tanstack/react-query"
 import { useStorage } from "@plasmohq/storage/hook"
 import { Drawer, Tabs } from "antd"
 import { Bot, MessageSquare, Wrench, Terminal } from "lucide-react"
+import { useVerifiedChatOwner } from "@/hooks/useChatDraftOwner"
 import { useCanonicalConnectionConfig } from "@/hooks/useCanonicalConnectionConfig"
 import { useMobile, useDesktop } from "@/hooks/useMediaQuery"
 import { useACPSession } from "@/hooks/useACPSession"
 import { ACPRestClient, fetchACPRequest } from "@/services/acp/client"
-import { buildACPClientConfig } from "@/services/acp/connection"
-import { useACPSessionsStore } from "@/store/acp-sessions"
+import { acpOwnerMatchesConnection, buildACPClientConfig } from "@/services/acp/connection"
+import { ACPSessionsStoreContext, createACPSessionsStore, useACPSessionsStore } from "@/store/acp-sessions"
 import type { ACPPermissionTier } from "@/services/acp/types"
 import { ACPPlaygroundHeader } from "./ACPPlaygroundHeader"
 import { ACPChatPanel } from "./ACPChatPanel"
@@ -67,7 +68,7 @@ const normalizeQueryValue = (value: string | null): string | null => {
  * - Center: Agent chat/conversation view
  * - Right pane: Tools and capabilities display
  */
-export const ACPPlayground: React.FC = () => {
+export const ACPPlaygroundContent: React.FC = () => {
   const { t } = useTranslation(["playground", "option", "common"])
   const isMobile = useMobile()
   const isDesktop = useDesktop()
@@ -708,6 +709,43 @@ export const ACPPlayground: React.FC = () => {
       {hasPendingPermissions && renderAcpPermissionModal()}
     </div>
   )
+}
+
+export const ACPPlayground: React.FC = () => {
+  const { t } = useTranslation(["playground", "common"])
+  const { config, authorityLoading } = useCanonicalConnectionConfig()
+  const { requestScope, ownerKey, isCurrent, verificationState, retryVerification } = useVerifiedChatOwner({ verifyBrowserPrincipal: true })
+  const ready = !authorityLoading && acpOwnerMatchesConnection(config, requestScope)
+  const sequence = React.useRef(0)
+  const view = React.useMemo(() => {
+    if (!ready || !ownerKey) return null
+    // An earlier visit's requests or socket may settle after the same owner returns.
+    const lifetime = { active: true }
+    const store = createACPSessionsStore(ownerKey, () => lifetime.active && isCurrent())
+    return { store, lifetime, id: ++sequence.current }
+  }, [ready, ownerKey, isCurrent])
+
+  React.useLayoutEffect(() => {
+    if (!view) return
+    view.lifetime.active = true
+    return () => { view.lifetime.active = false }
+  }, [view])
+
+  if (!view) {
+    const checking = verificationState !== "error" && (authorityLoading || verificationState === "pending")
+    return <div className="flex flex-col items-start gap-3 p-4">
+      <p role="status">{checking
+        ? t("playground:acp.verifyingOwner", "Verifying your server account…")
+        : t("playground:acp.ownerUnavailable", "Connect to your server account to open its agent sessions.")}</p>
+      {!checking && <button type="button" className="rounded border border-border px-3 py-1.5" onClick={retryVerification}>
+        {t("common:retry", "Retry")}
+      </button>}
+    </div>
+  }
+
+  return <ACPSessionsStoreContext.Provider key={view.id} value={view.store}>
+    <ACPPlaygroundContent />
+  </ACPSessionsStoreContext.Provider>
 }
 
 export default ACPPlayground

@@ -286,6 +286,12 @@ test.describe('responsive route governance', () => {
     expect(getSidepanelMetadataProblems()).toEqual([]);
   });
 
+  test('a web-only settings page cannot stand in for a sidepanel surface', () => {
+    const path = '/settings/model';
+    expect(getMetadataProblem(path, getRouteMetadata(path), 'extension_sidepanel'))
+      .toBe(`${path} metadata does not include extension_sidepanel availability`);
+  });
+
   for (const route of responsiveRoutes) {
     test(`${route.path} (${route.label}) has no page-level overflow at 390px`, async ({
       page,

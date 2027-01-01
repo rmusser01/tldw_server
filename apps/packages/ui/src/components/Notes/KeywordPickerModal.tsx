@@ -198,7 +198,7 @@ const KeywordPickerModal: React.FC<KeywordPickerModalProps> = ({
           className="rounded-lg border border-border bg-surface px-2 py-2"
           data-testid="notes-keyword-picker-recent-section"
         >
-          <Typography.Text type="secondary" className="block text-[11px] text-text-muted">
+          <Typography.Text type="secondary" className="block text-caption text-text-muted">
             {t('option:notesSearch.keywordPickerRecentHeading', {
               defaultValue: 'Recently used'
             })}

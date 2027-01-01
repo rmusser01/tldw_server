@@ -24,6 +24,7 @@ from mcp_unified.federation.resource_payloads import (
     normalize_external_resource_list,
     normalize_external_resource_read,
 )
+from mcp_unified.federation.tool_discovery import discover_tools
 from mcp_unified.storage.models import ExternalServerDefinition
 
 _MCP_PROTOCOL_VERSION = "2024-11-05"
@@ -88,50 +89,6 @@ def _reason_code_for_transport_error(exc: httpx.HTTPError) -> str:
     if isinstance(exc, httpx.TimeoutException):
         return "request_timeout"
     return "connection_closed"
-
-
-def _normalize_tool_definitions(result: Any) -> list[ExternalToolDefinition]:
-    """Normalize a ``tools/list`` result into external tool definitions.
-
-    Args:
-        result: The raw ``result`` member of a ``tools/list`` JSON-RPC response.
-
-    Returns:
-        Valid tool definitions; rows without a usable name are dropped, and
-        malformed descriptions, schemas, and metadata fall back to safe defaults.
-    """
-    if isinstance(result, dict):
-        raw_tools = result.get("tools") or []
-    elif isinstance(result, list):
-        raw_tools = result
-    else:
-        raw_tools = []
-
-    tools: list[ExternalToolDefinition] = []
-    for item in raw_tools:
-        if not isinstance(item, dict):
-            continue
-        name = item.get("name")
-        if not isinstance(name, str) or not name.strip():
-            continue
-        description = item.get("description")
-        if not isinstance(description, str):
-            description = ""
-        input_schema = item.get("inputSchema")
-        if not isinstance(input_schema, dict):
-            input_schema = {"type": "object"}
-        metadata = item.get("metadata")
-        if not isinstance(metadata, dict):
-            metadata = {}
-        tools.append(
-            ExternalToolDefinition(
-                name=name,
-                description=description,
-                input_schema=deepcopy(input_schema),
-                metadata=deepcopy(metadata),
-            )
-        )
-    return tools
 
 
 async def _iter_sse_events(lines: AsyncIterator[str]) -> AsyncIterator[tuple[str, str]]:
@@ -418,8 +375,8 @@ class StreamableHttpExternalTransport(_HttpExternalTransportBase):
                 if isinstance(negotiated, str) and negotiated.strip():
                     self._protocol_version = negotiated.strip()
                 await self._notify("notifications/initialized", {})
-            except Exception:
-                await self._close_client()
+            except (Exception, asyncio.CancelledError):
+                await asyncio.shield(self._close_client())
                 raise
             self._initialized = True
 
@@ -456,8 +413,7 @@ class StreamableHttpExternalTransport(_HttpExternalTransportBase):
         """Discover and normalize upstream MCP tool definitions."""
         async with self._request_lock:
             await self._ensure_connected()
-            response = await self._request("tools/list", {})
-        return _normalize_tool_definitions(response.get("result"))
+            return await discover_tools(self._request)
 
     async def list_resources(self) -> list[dict[str, Any]]:
         """Discover and normalize upstream MCP resource descriptors."""
@@ -747,6 +703,14 @@ class SseExternalTransport(_HttpExternalTransportBase):
         self._endpoint_url: str | None = None
         self._pending: dict[int, asyncio.Future[dict[str, Any]]] = {}
 
+    async def _open_sse_stream(self, client: httpx.AsyncClient) -> httpx.Response:
+        request = client.build_request(
+            "GET",
+            self._url,
+            headers={**self._static_headers, "accept": "text/event-stream"},
+        )
+        return await client.send(request, stream=True)
+
     async def connect(self) -> None:
         """Open the SSE stream, resolve the message endpoint, and initialize."""
         if self._initialized and self._reader_alive():
@@ -763,13 +727,8 @@ class SseExternalTransport(_HttpExternalTransportBase):
                 )
             )
             try:
-                request = self._client.build_request(
-                    "GET",
-                    self._url,
-                    headers={**self._static_headers, "accept": "text/event-stream"},
-                )
                 try:
-                    response = await self._client.send(request, stream=True)
+                    response = await self._open_sse_stream(self._client)
                 except httpx.HTTPError as exc:
                     raise self._transport_error(exc, "connect") from exc
                 if response.status_code >= 400:
@@ -817,8 +776,8 @@ class SseExternalTransport(_HttpExternalTransportBase):
             except httpx.HTTPError as exc:
                 await self._teardown()
                 raise self._transport_error(exc, "connect") from exc
-            except Exception:
-                await self._teardown()
+            except (Exception, asyncio.CancelledError):
+                await asyncio.shield(self._teardown())
                 raise
             self._initialized = True
 
@@ -856,8 +815,7 @@ class SseExternalTransport(_HttpExternalTransportBase):
         """Discover and normalize upstream MCP tool definitions."""
         async with self._request_lock:
             await self._ensure_connected()
-            response = await self._request("tools/list", {})
-        return _normalize_tool_definitions(response.get("result"))
+            return await discover_tools(self._request)
 
     async def list_resources(self) -> list[dict[str, Any]]:
         """Discover and normalize upstream MCP resource descriptors."""

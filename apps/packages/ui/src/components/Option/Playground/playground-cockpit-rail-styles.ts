@@ -33,9 +33,9 @@ export const cockpitRailDisabledActionClass = `${cockpitRailStyles.action} disab
 
 export const cockpitRailToneClass = (tone: CockpitRailTone): string => {
   if (tone === "success") return "border-success/40 bg-success/10 text-text";
-  if (tone === "warning") return "border-warning/40 bg-warning/10 text-text";
+  if (tone === "warning") return "border-warn/40 bg-warn/10 text-text";
   if (tone === "danger") return "border-danger/40 bg-danger/10 text-text";
-  if (tone === "info") return "border-info/40 bg-info/10 text-text";
+  if (tone === "info") return "border-primary/40 bg-primary/10 text-text";
   if (tone === "focus") return "border-focus/40 bg-focus/10 text-text";
   return "border-border bg-surface2 text-text-muted";
 };

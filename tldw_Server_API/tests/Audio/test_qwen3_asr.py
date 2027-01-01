@@ -560,12 +560,369 @@ def _vllm_settings(base_url: str) -> dict:
     return {"vllm_base_url": base_url, "request_model": "Qwen/Qwen3-ASR-1.7B", "sample_rate": 16000}
 
 
-def _no_duration(monkeypatch, qwen3) -> None:
+@pytest.mark.parametrize("channels,extension,configured,override,reported", [
+    (1, "wav", "", None, None),
+    (2, "flac", "served-stereo", None, None),
+    (1, "wav", "served-mono", "qwen3-asr", 0.75),
+    (2, "flac", "served-stereo", "Qwen/override", 0.875),
+])
+def test_remote_adapter_uploads_original_file_with_resolved_model_and_duration(
+    tmp_path, monkeypatch, vllm_egress, channels, extension, configured, override, reported,
+):
+    import httpx
     import numpy as np
+    import soundfile as sf
 
-    monkeypatch.setattr(
-        qwen3, "_load_audio", lambda *_args, **_kwargs: (np.zeros(16000, dtype="float32"), 16000, 1.0)
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import stt_provider_adapter as spa
+
+    qwen = _import_module()
+    seen, _, dns, responses = vllm_egress
+    dns["localhost"] = "127.0.0.1"
+    config = {
+        "qwen3_asr_enabled": True, "qwen3_asr_backend": "vllm",
+        "qwen3_asr_vllm_base_url": "http://localhost:8000/private-base",
+        "qwen3_asr_vllm_model_id": configured, "qwen3_asr_model_path": "/local/weights",
+    }
+    monkeypatch.setattr(qwen, "get_stt_config", lambda: config)
+    monkeypatch.setattr(spa, "get_stt_config", lambda: config)
+    registry = spa.SttProviderRegistry()
+    alias = registry.resolve_provider_for_model("qwen3-asr")
+    assert alias == ("qwen3-asr", configured or "qwen3-asr", None)
+    if configured:
+        assert registry.resolve_provider_for_model(f"qwen3-asr:{configured}") == ("qwen3-asr", configured, None)
+    path = tmp_path / f"original.{extension}"
+    sf.write(path, np.zeros((6000, channels), dtype="int16"), 12000)
+    original = path.read_bytes()
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("remote upload decoded, resampled or converted the source")
+
+    monkeypatch.setattr(qwen, "_load_audio", forbidden)
+    monkeypatch.setattr(qwen, "_maybe_resample", forbidden)
+    monkeypatch.setattr(spa, "_canonicalize_wav_for_soundfile_adapter", forbidden)
+    if reported is not None:
+        monkeypatch.setattr(sf, "info", forbidden)
+    body = {"text": "hello"}
+    if reported is not None:
+        body["duration"] = reported
+    responses.append(httpx.Response(200, json=body))
+    result = spa.Qwen3ASRAdapter().transcribe_batch(str(path), model=override, base_dir=tmp_path)
+    model = "Qwen/override" if override == "Qwen/override" else configured or "qwen3-asr"
+    assert result["metadata"] == {"provider": "qwen3-asr", "model": model, "source": "vllm_http"}
+    assert result["usage"]["duration_ms"] == int((reported or 0.5) * 1000)
+    request, = seen
+    assert f'name="model"\r\n\r\n{model}\r\n'.encode() in request.content
+    assert f'filename="{path.name}"'.encode() in request.content
+    assert original in request.content
+
+
+@pytest.mark.parametrize("frames,reported,expected_ms", [
+    (None, "unavailable", None),
+    (48_000 * 3600 * 24, 1e308, 86_400_000),
+])
+def test_remote_duration_fallback_reads_only_header(monkeypatch, tmp_path, vllm_egress, frames, reported, expected_ms):
+    import httpx
+
+    qwen = _import_module()
+    _, _, dns, responses = vllm_egress
+    dns["localhost"] = "127.0.0.1"
+    path = tmp_path / "opaque.flac"
+    path.write_bytes(b"provider-recognized input")
+
+    def header(source):
+        assert str(source) == str(path)
+        if frames is None:
+            raise RuntimeError("unsupported local header")
+        return types.SimpleNamespace(frames=frames, samplerate=48000)
+
+    monkeypatch.setattr(qwen.sf, "info", header)
+    monkeypatch.setattr(qwen, "_load_audio", lambda *a, **kw: pytest.fail("decoded upload"))
+    responses.append(httpx.Response(200, json={"text": "ok", "duration": reported}))
+    result = qwen._transcribe_vllm_http(path, _vllm_settings("http://localhost:8000"), None, None)
+    assert result["text"] == "ok"
+    assert result["usage"]["duration_ms"] == expected_ms
+
+
+@pytest.mark.parametrize("selector,expected", [
+    (None, "deployment"), ("qwen3-asr", "deployment"),
+    ("qwen3-asr:qwen3-asr", "qwen3-asr"), ("qwen3-asr:vendor/custom", "vendor/custom"),
+])
+def test_planned_qwen_upload_uses_frozen_served_model(monkeypatch, tmp_path, vllm_egress, selector, expected):
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import stt_provider_adapter as spa
+
+    qwen = _import_module()
+    cfg = {"qwen3_asr_enabled": True, "qwen3_asr_backend": "vllm",
+           "qwen3_asr_vllm_base_url": "http://localhost:8000", "qwen3_asr_vllm_model_id": "deployment"}
+    monkeypatch.setattr(qwen, "get_stt_config", lambda: cfg)
+    adapter = spa.Qwen3ASRAdapter()
+    plan = adapter.plan_batch_execution(model=selector, language="en", task="transcribe", word_timestamps=False,
+                                        prompt=None, hotwords=(), diarization=False, mode="production-v1")
+    cfg.update(qwen3_asr_vllm_model_id="changed", qwen3_asr_vllm_base_url="http://changed.invalid")
+    seen, _, dns, _ = vllm_egress
+    dns["localhost"] = "127.0.0.1"
+    source = tmp_path / "audio.wav"
+    source.write_bytes(b"original content")
+
+    result = adapter.transcribe_batch(str(source), model=selector, language="en", base_dir=tmp_path, execution_plan=plan)
+    assert result["actual_execution"]["model_label"] == expected
+    assert result["actual_execution"]["source"] == "vllm_http"
+    assert "localhost" not in str(result)
+    request, = seen
+    assert f'name="model"\r\n\r\n{expected}\r\n'.encode() in request.content
+    assert source.read_bytes() in request.content
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("planned_selector", "request_selector", "configured_model"),
+    [
+        ("qwen3-asr", "qwen3-asr:qwen3-asr", "deployment"),
+        ("qwen3_asr", "qwen3-asr:qwen3-asr", "deployment"),
+        ("qwen3-asr:", "qwen3-asr:qwen3-asr", "deployment"),
+        ("qwen3-asr", "qwen3-asr:qwen3-asr", "qwen3-asr"),
+        ("qwen3-asr:qwen3-asr", "qwen3-asr", "deployment"),
+        ("qwen3-asr:qwen3-asr", "qwen3_asr", "deployment"),
+        ("qwen3-asr:qwen3-asr", "qwen3-asr:", "deployment"),
+        ("qwen3-asr:qwen3-asr", "qwen3-asr", "qwen3-asr"),
+    ],
+)
+def test_planned_qwen_rejects_default_vs_explicit_selector_mismatch(
+    monkeypatch, tmp_path, vllm_egress, planned_selector, request_selector, configured_model,
+):
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import stt_provider_adapter as spa
+
+    qwen = _import_module()
+    cfg = {
+        "qwen3_asr_enabled": True,
+        "qwen3_asr_backend": "vllm",
+        "qwen3_asr_vllm_base_url": "http://localhost:8000",
+        "qwen3_asr_vllm_model_id": configured_model,
+    }
+    monkeypatch.setattr(qwen, "get_stt_config", lambda: cfg)
+    adapter = spa.Qwen3ASRAdapter()
+    plan = adapter.plan_batch_execution(
+        model=planned_selector,
+        language="en",
+        task="transcribe",
+        word_timestamps=False,
+        prompt=None,
+        hotwords=(),
+        diarization=False,
+        mode="production-v1",
     )
+    seen, _, dns, _ = vllm_egress
+    dns["localhost"] = "127.0.0.1"
+    source = tmp_path / "audio.wav"
+    source.write_bytes(b"original content")
+
+    with pytest.raises(spa.STTExecutionPlanError, match="model"):
+        adapter.transcribe_batch(
+            str(source),
+            model=request_selector,
+            language="en",
+            base_dir=tmp_path,
+            execution_plan=plan,
+        )
+    assert seen == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("selector", "expected_model"),
+    [
+        ("qwen3-asr", "deployed-asr"),
+        ("qwen3_asr", "deployed-asr"),
+        ("qwen3-asr:", "deployed-asr"),
+        ("qwen3-asr:alternate", "alternate"),
+        ("qwen3-asr:qwen3-asr", "qwen3-asr"),
+        ("Qwen/Qwen3-ASR-1.7B", "Qwen/Qwen3-ASR-1.7B"),
+    ],
+)
+def test_parse_transcription_model_qwen3_vllm_returns_served_model(monkeypatch, selector, expected_model):
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Transcription_Lib as atlib
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import stt_provider_adapter as spa
+
+    cfg = {
+        "qwen3_asr_enabled": True,
+        "qwen3_asr_backend": "vllm",
+        "qwen3_asr_vllm_base_url": "http://localhost:8000",
+        "qwen3_asr_vllm_model_id": "deployed-asr",
+        "qwen3_asr_model_path": "./models/qwen3_asr/1.7B",
+    }
+    monkeypatch.setattr(atlib, "get_stt_config", lambda: cfg)
+    monkeypatch.setattr(spa, "get_stt_config", lambda: cfg)
+    registry = spa.SttProviderRegistry()
+
+    assert atlib.parse_transcription_model(selector) == ("qwen3-asr", expected_model, None)
+    assert spa._fallback_parse_transcription_model(selector) == ("qwen3-asr", expected_model, None)
+    assert registry.resolve_provider_for_model(selector) == ("qwen3-asr", expected_model, None)
+    assert registry.resolve_provider_for_model("external:qwen3-asr") == ("external", "external:qwen3-asr", None)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("selector", "expected_model"),
+    [
+        ("qwen3-asr", "deployed-asr"),
+        ("qwen3-asr:alternate", "alternate"),
+        ("qwen3-asr:qwen3-asr", "qwen3-asr"),
+        ("Qwen/Qwen3-ASR-1.7B", "Qwen/Qwen3-ASR-1.7B"),
+    ],
+)
+def test_speech_to_text_qwen3_vllm_dispatches_served_model(
+    monkeypatch, tmp_path, vllm_egress, selector, expected_model,
+):
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Transcription_Lib as atlib
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import stt_provider_adapter as spa
+
+    qwen = _import_module()
+    cfg = {
+        "qwen3_asr_enabled": True,
+        "qwen3_asr_backend": "vllm",
+        "qwen3_asr_vllm_base_url": "http://localhost:8000",
+        "qwen3_asr_vllm_model_id": "deployed-asr",
+        "qwen3_asr_model_path": "./models/qwen3_asr/1.7B",
+    }
+    seen, _, dns, _ = vllm_egress
+    dns["localhost"] = "127.0.0.1"
+    monkeypatch.setattr(qwen, "get_stt_config", lambda: cfg)
+    monkeypatch.setattr(atlib, "get_stt_config", lambda: cfg)
+    monkeypatch.setattr(spa, "get_stt_config", lambda: cfg)
+    source = tmp_path / "sample.wav"
+    source.write_bytes(b"RIFF-audio")
+
+    segments = atlib.speech_to_text(str(source), whisper_model=selector, base_dir=tmp_path)
+
+    assert len(segments) == 1
+    assert segments[0]["Text"] == "Hello world"
+    request, = seen
+    assert f'name="model"\r\n\r\n{expected_model}\r\n'.encode() in request.content
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("configured_model", "expected_selector", "expected_served"),
+    [
+        ("deployed-asr", "qwen3-asr:deployed-asr", "deployed-asr"),
+        ("", "qwen3-asr", "qwen3-asr"),
+    ],
+)
+def test_resolve_default_transcription_model_qwen3_vllm_preserves_provider_round_trip(
+    monkeypatch, configured_model, expected_selector, expected_served,
+):
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Transcription_Lib as atlib
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import stt_provider_adapter as spa
+
+    cfg = {
+        "default_stt_provider": "qwen3-asr",
+        "default_transcriber": "qwen3-asr",
+        "qwen3_asr_enabled": True,
+        "qwen3_asr_backend": "vllm",
+        "qwen3_asr_vllm_base_url": "http://localhost:8000",
+        "qwen3_asr_vllm_model_id": configured_model,
+    }
+    monkeypatch.setattr(atlib, "get_stt_config", lambda: cfg)
+    monkeypatch.setattr(spa, "get_stt_config", lambda: cfg)
+    registry = spa.SttProviderRegistry()
+
+    default_model = spa.resolve_default_transcription_model("whisper-1")
+    assert default_model == expected_selector
+    assert atlib.parse_transcription_model(default_model) == ("qwen3-asr", expected_served, None)
+    assert spa._fallback_parse_transcription_model(default_model) == ("qwen3-asr", expected_served, None)
+    assert registry.resolve_provider_for_model(default_model) == ("qwen3-asr", expected_served, None)
+    assert registry.resolve_provider_for_model(None) == ("qwen3-asr", expected_served, None)
+
+
+def test_configured_qwen_uses_real_stt_export(monkeypatch):
+    from copy import deepcopy
+
+    from tldw_Server_API.app.core import config
+
+    parser = deepcopy(config.load_comprehensive_config())
+    parser.set("STT-Settings", "qwen3_asr_enabled", "true")
+    parser.set("STT-Settings", "qwen3_asr_backend", "vllm")
+    parser.set("STT-Settings", "qwen3_asr_vllm_base_url", "http://localhost:8000")
+    parser.set("STT-Settings", "qwen3_asr_vllm_model_id", "reader-production")
+    monkeypatch.setattr(config, "load_comprehensive_config", lambda: parser)
+    loaded = config.load_and_log_configs()
+    monkeypatch.setattr(config, "loaded_config_data", loaded)
+    settings = _import_module()._resolve_settings()
+    assert settings["enabled"] is True
+    assert settings["backend"] == "vllm"
+    assert settings["vllm_base_url"] == "http://localhost:8000"
+    assert settings["request_model"] == "reader-production"
+    assert loaded["STT-Settings"]["qwen3_asr_vllm_model_id"] == "reader-production"
+
+
+@pytest.mark.parametrize(
+    "selector,expected",
+    [(None, "deployed-asr"), ("qwen3-asr", "deployed-asr"), ("qwen3-asr:alternate", "alternate")],
+)
+def test_mounted_qwen_selector_dispatches_to_served_model(monkeypatch, vllm_egress, bypass_api_limits, selector, expected):
+    from unittest.mock import AsyncMock
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from tldw_Server_API.app.api.v1.endpoints.audio.audio import router
+    from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Transcription_Lib as atlib
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import stt_provider_adapter as spa
+    from tldw_Server_API.app.core.Usage import audio_quota
+    from tldw_Server_API.tests.Audio.test_audio_transcriptions_adapter_path import TEST_API_KEY, _make_wav_bytes
+
+    cfg = {
+        "default_stt_provider": "qwen3-asr",
+        "default_transcriber": "qwen3-asr",
+        "qwen3_asr_enabled": True,
+        "qwen3_asr_backend": "vllm",
+        "qwen3_asr_vllm_base_url": "http://localhost:8000",
+        "qwen3_asr_vllm_model_id": "deployed-asr",
+    }
+    seen, _, dns, _ = vllm_egress
+    dns["localhost"] = "127.0.0.1"
+    monkeypatch.setattr(_import_module(), "get_stt_config", lambda: cfg)
+    monkeypatch.setattr(atlib, "get_stt_config", lambda: cfg)
+    monkeypatch.setattr(spa, "get_stt_config", lambda: cfg)
+    for name in ("can_start_job", "consume_daily_minutes"):
+        monkeypatch.setattr(audio_quota, name, AsyncMock(return_value=(True, None)))
+    for name in ("increment_jobs_started", "finish_job"):
+        monkeypatch.setattr(audio_quota, name, AsyncMock())
+    app = FastAPI()
+    app.dependency_overrides[get_request_user] = lambda: User(id=1, username="reader")
+    app.include_router(router, prefix="/api/v1/audio")
+    form_data = {"response_format": "json"}
+    if selector is not None:
+        form_data["model"] = selector
+    with bypass_api_limits(app), TestClient(app) as client:
+        response = client.post("/api/v1/audio/transcriptions", headers={"X-API-KEY": TEST_API_KEY},
+                               files={"file": ("recording.wav", _make_wav_bytes(), "audio/wav")},
+                               data=form_data)
+    assert response.status_code == 200, response.text
+    assert response.json()["text"] == "Hello world"
+    request, = seen
+    assert f'name="model"\r\n\r\n{expected}\r\n'.encode() in request.content
+
+
+def test_qwen_served_alias_does_not_redirect_other_providers(monkeypatch):
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import stt_provider_adapter as spa
+
+    def unavailable():
+        raise RuntimeError("unavailable STT config")
+
+    registry = spa.SttProviderRegistry()
+    monkeypatch.setattr(spa, "get_stt_config", unavailable)
+    assert registry.resolve_provider_for_model("external:fixture") == ("external", "external:fixture", None)
+    assert registry.resolve_provider_for_model("qwen3-asr")[0] == "qwen3-asr"
+    monkeypatch.setattr(spa, "get_stt_config", lambda: {
+        "qwen3_asr_backend": "vllm", "qwen3_asr_vllm_base_url": "http://localhost:8000",
+        "qwen3_asr_vllm_model_id": "external:fixture",
+    })
+    assert registry.resolve_provider_for_model("external:fixture") == ("external", "external:fixture", None)
+
+
+def _no_duration(monkeypatch, qwen3) -> None:
+    monkeypatch.setattr(qwen3, "_load_audio", lambda *a, **kw: pytest.fail("remote upload decoded locally"))
 
 
 @pytest.mark.unit
@@ -584,7 +941,7 @@ def test_transcribe_vllm_http_success(monkeypatch, tmp_path, vllm_egress):
 
     assert result["text"] == "Hello world"
     assert result["language"] == "en"
-    assert result["metadata"]["model"] == ("vllm:http://localhost:8000/proxy?legacy=value")
+    assert result["metadata"] == {"provider": "qwen3-asr", "model": "Qwen/Qwen3-ASR-1.7B", "source": "vllm_http"}
     assert result["usage"]["duration_ms"] == 2500
     [request] = seen
     assert request.method == "POST"

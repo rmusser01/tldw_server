@@ -36,7 +36,8 @@ All paths under `tldw_Server_API/` unless noted.
 | Case | Behavior |
 | --- | --- |
 | Over foreground caps / over time budget | Typed too-large / timed-out statuses (partial inventory kept) |
-| Oversized/binary/unreadable file | Skipped with counters |
+| Oversized or binary source | File status records the reason and the file graph is cleared atomically. |
+| Incomplete discovery, unavailable grammar or unreadable source | Run reports `partial` and retains the last known graph for affected paths. Incomplete discovery defers pruning. |
 | Untrusted workspace / Jobs path mismatch | Refusal; no writes |
 | Absent index on reads | `index_present:false`, empty results, no auto-create |
 | Missing tree-sitter | Languages reported unavailable; Python unaffected |

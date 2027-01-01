@@ -191,3 +191,31 @@ def test_csharp_extractor_uses_deterministic_node_ids() -> None:
     )
 
     assert [node.id for node in first.nodes] == [node.id for node in second.nodes]
+
+
+def test_expression_bodies_keep_unknown_calls_and_bodyless_members_distinct() -> None:
+    """Traverse the callable body while leaving members and overloaded names unresolved."""
+    result = CSharpTreeSitterExtractor().extract(
+        workspace_key="ws",
+        file_path="Service.cs",
+        source=b"""interface IResult { int Read(); }
+abstract class Service {
+    public abstract int Load();
+    int Eval(string input) => input.CompareTo(Overload());
+    int Overload() => 1;
+    int Overload(int value) => value;
+}
+""",
+    )
+
+    assert not result.errors
+    names = {node.id: node.qualified_name for node in result.nodes}
+    assert {"IResult.Read", "Service.Load"} <= set(names.values())
+    assert not result.edges
+    assert {
+        (names[ref.from_node_id], ref.reference_name, ref.line, ref.column)
+        for ref in result.unresolved_refs
+    } == {
+        ("Service.Eval", "input.CompareTo", 4, 31),
+        ("Service.Eval", "Overload", 4, 47),
+    }

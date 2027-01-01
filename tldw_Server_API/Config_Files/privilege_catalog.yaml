@@ -1,6 +1,33 @@
 version: 1.0.0
 updated_at: 2026-06-09T00:00:00Z
 scopes:
+  - id: calendar.read
+    description: Read authorized calendars, items, and bounded calendar views.
+    resource_tags: [calendar, read]
+    sensitivity_tier: moderate
+    rate_limit_class: standard
+    default_roles: [admin, user, viewer]
+    feature_flag_id: null
+    ownership_predicates: []
+    doc_url: null
+  - id: calendar.write
+    description: Manage authorized local calendar items and user-owned context.
+    resource_tags: [calendar, write]
+    sensitivity_tier: high
+    rate_limit_class: admin
+    default_roles: [admin, user]
+    feature_flag_id: null
+    ownership_predicates: []
+    doc_url: null
+  - id: calendar.sync
+    description: Manage authorized external accounts and read-only synchronization.
+    resource_tags: [calendar, synchronization]
+    sensitivity_tier: high
+    rate_limit_class: admin
+    default_roles: [admin, user]
+    feature_flag_id: null
+    ownership_predicates: []
+    doc_url: null
   - id: media.ingest
     description: Ingest new media assets via upload, URL fetch, or pipeline triggers.
     resource_tags:
@@ -65,6 +92,21 @@ scopes:
     resource_tags:
       - vn_assets
       - discovery
+    sensitivity_tier: low
+    rate_limit_class: standard
+    default_roles:
+      - admin
+      - analyst
+      - developer
+      - user
+    feature_flag_id: null
+    ownership_predicates: []
+    doc_url: https://github.com/rmusser01/tldw_server/blob/dev/Docs/API-related/VN_ASSET_PACKS_API.md
+  - id: vn_assets.cleanup_history
+    description: Read owner-scoped VN asset cleanup history entries for a pack.
+    resource_tags:
+      - vn_assets
+      - audit
     sensitivity_tier: low
     rate_limit_class: standard
     default_roles:
@@ -443,6 +485,21 @@ scopes:
     ownership_predicates:
       - same_org
     doc_url: https://docs.example.com/privileges/chat-completions
+  - id: media.analysis
+    description: Analyze text from a saved media item owned by the caller.
+    resource_tags:
+      - media
+      - read
+      - llm
+    sensitivity_tier: high
+    rate_limit_class: elevated
+    default_roles:
+      - admin
+      - analyst
+      - developer
+    feature_flag_id: null
+    ownership_predicates: []
+    doc_url: https://docs.example.com/privileges/media-analysis
   - id: chat.commands.list
     description: List available chat slash commands and brief descriptions.
     resource_tags:

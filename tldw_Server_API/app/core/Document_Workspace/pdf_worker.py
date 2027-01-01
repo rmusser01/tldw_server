@@ -111,6 +111,25 @@ def annotate(work: AnnotateWork) -> bytes:
             if item.page > document.page_count:
                 raise PdfFailure("invalid_annotation")
             page = document[item.page - 1]
+            # Use native PDF highlight annotation when normalized rects are present.
+            if item.kind == "highlight" and item.rects:
+                pw = float(page.rect.width)
+                ph = float(page.rect.height)
+                pdf_rects = []
+                for rect in item.rects:
+                    x0 = max(0.0, min(pw, rect.x * pw))
+                    y0 = max(0.0, min(ph, rect.y * ph))
+                    x1 = max(x0, min(pw, (rect.x + rect.width) * pw))
+                    y1 = max(y0, min(ph, (rect.y + rect.height) * ph))
+                    if x1 - x0 > 0.5 and y1 - y0 > 0.5:
+                        pdf_rects.append(fitz.Rect(x0, y0, x1, y1))
+                if pdf_rects:
+                    annot = page.add_highlight_annot(pdf_rects)
+                    content = f"Selected text:\n{item.text}\n\nNote:\n{item.note}" if item.note else f"Selected text:\n{item.text}"
+                    annot.set_info(title="tldw", subject=f"{item.kind} ({item.color})", content=content)
+                    annot.set_colors(stroke=colors[item.color])
+                    annot.update()
+                    continue
             count = counts.get(item.page, 0)
             counts[item.page] = count + 1
             columns = max(1, int(page.rect.width // 18) - 2)

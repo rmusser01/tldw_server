@@ -6,26 +6,32 @@ Also includes provider status and validation endpoints for first-run UX.
 """
 
 import asyncio
-import configparser
 import os
 import shutil
 import time
 from collections import defaultdict
-from pathlib import Path
-from typing import Optional
+from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import HTMLResponse, RedirectResponse
 from loguru import logger
 from pydantic import BaseModel, Field
 
+import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
+import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
+import tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides as _llm_provider_overrides
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequirePermission,
     RequireRole,
     get_auth_principal,
     require_expected_user,
 )
+from tldw_Server_API.app.api.v1.API_Deps.provider_credentials_deps import (
+    require_provider_override_snapshot,
+)
+from tldw_Server_API.app.api.v1.utils.flashcards_import_transport import flashcards_import_max_body_bytes
 from tldw_Server_API.app.core import config as config_mod
+from tldw_Server_API.app.core.AuthNZ import settings as auth_settings
 from tldw_Server_API.app.core.AuthNZ.permissions import SYSTEM_CONFIGURE
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.Character_Chat.roleplay_resume_contract import (
@@ -35,6 +41,7 @@ from tldw_Server_API.app.core.Character_Chat.roleplay_resume_contract import (
 from tldw_Server_API.app.core.Chat.streaming_utils import (
     PROVIDER_STREAM_ERROR_MESSAGES,
 )
+from tldw_Server_API.app.core.config_paths import resolve_config_file
 from tldw_Server_API.app.core.custom_openai_providers import (
     custom_openai_api_key_env_keys,
     custom_openai_provider_number,
@@ -44,6 +51,9 @@ from tldw_Server_API.app.core.custom_openai_providers import (
 from tldw_Server_API.app.core.LLM_Calls.adapter_registry import (
     canonical_builtin_llm_provider_name,
 )
+from tldw_Server_API.app.core.LLM_Calls.provider_config_resolution import (
+    valid_provider_api_key,
+)
 from tldw_Server_API.app.core.LLM_Calls.provider_metadata import (
     provider_requires_api_key,
 )
@@ -51,10 +61,9 @@ from tldw_Server_API.app.core.Provider_Credentials.byok_config import (
     PROVIDER_APP_CONFIG_KEYS,
     is_runtime_base_url_override,
 )
-from tldw_Server_API.app.core.Provider_Credentials.byok_helpers import (
-    load_server_config_snapshot,
-)
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
+    ByokResolutionError,
+    ServerFallbackCredentials,
     merge_server_fallback_snapshot,
     resolve_static_server_fallback_from_snapshot,
 )
@@ -72,93 +81,77 @@ from tldw_Server_API.app.services.worker_startup_policy import should_start_inpr
 router = APIRouter()
 _DOCS_API_KEY_PLACEHOLDER = "YOUR_API_KEY"
 _SHIPPED_CAPABILITIES = {"hasReadingSnapshotPagesV1": True}
+_DOCS_PROVIDER_NAMES = (
+    "OpenAI",
+    "Anthropic",
+    "Groq",
+    "Google",
+    "Cohere",
+    "Mistral",
+    "DeepSeek",
+    "HuggingFace",
+    "OpenRouter",
+    "Novita",
+    "Poe",
+    "Together",
+)
 
 
-def get_config_path() -> Path:
-    """Get the path to the config file."""
-    # Try environment variable first
-    config_path = os.getenv("TLDW_CONFIG_PATH")
-    if config_path:
-        return Path(config_path)
-
-    # Default location
-    current_dir = os.path.dirname(os.path.abspath(__file__))
-    project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(current_dir))))
-    return Path(project_root) / "Config_Files" / "config.txt"
+def _docs_configured_providers() -> list[str]:
+    """Project only public display names from one server credential snapshot."""
+    snapshot = _byok_helpers.load_server_config_snapshot()
+    configured = []
+    for name in _DOCS_PROVIDER_NAMES:
+        provider = name.lower()
+        key = _byok_helpers.resolve_server_default_key_from_snapshot(provider, snapshot)
+        # The provider listing also supports these legacy INI-only settings,
+        # which have no assembled provider section in the server snapshot.
+        if not key and provider in {"novita", "poe", "together"}:
+            key = config_mod.get_config_value("API", f"{provider}_api_key")
+        if valid_provider_api_key(key):
+            configured.append(name)
+    return configured
 
 
 def load_safe_config() -> dict:
-    """
-    Load configuration that is safe to expose for documentation.
-    Excludes sensitive information like actual API keys.
-    """
-    config_path = get_config_path()
+    """Expose runtime status for docs without returning credentials or key hints."""
+    try:
+        configured = resolve_config_file().is_file()
+        auth = auth_settings.get_settings()
+        key = (auth.SINGLE_USER_API_KEY or "").strip()
+        safe_config: dict[str, object] = {
+            "configured": configured,
+            "auth_mode": auth.AUTH_MODE,
+            "api_key_configured": (
+                auth.AUTH_MODE == "single_user"
+                and key not in auth_settings.SINGLE_USER_API_KEY_PLACEHOLDERS
+                and key != "test-api-key-12345"
+                and bool(valid_provider_api_key(key))
+            ),
+            "api_key_for_docs": "",
+            "configured_llm_providers": _docs_configured_providers(),
+        }
+        if configured:
+            port = config_mod.get_config_value("Server", "port", default="8000")
+            if port is None:
+                raise ValueError("Missing server port")
+            safe_config["server"] = {
+                "host": config_mod.get_config_value("Server", "host", default="127.0.0.1"),
+                "port": int(port),
+            }
+    except Exception:
+        # Configuration errors may include validation inputs. Keep details private.
+        logger.warning("Documentation configuration unavailable")
+        raise HTTPException(status_code=503, detail="Documentation configuration unavailable") from None
 
-    if not config_path.exists():
+    if not configured:
         logger.warning("Config file not found")
-        return {
-            "configured": False,
-            "message": "Configuration file not found",
-            "capabilities": dict(_SHIPPED_CAPABILITIES),
-            "supported_features": dict(_SHIPPED_CAPABILITIES),
-        }
-
-    config = configparser.ConfigParser()
-    config.read(config_path)
-
-    # Get authentication mode
-    auth_mode = config.get('Authentication', 'auth_mode', fallback='single_user')
-
-    # Determine what to expose based on auth mode
-    safe_config = {
-        "configured": True,
-        "auth_mode": auth_mode,
-        "server": {
-            "host": config.get('Server', 'host', fallback='127.0.0.1'),
-            "port": config.getint('Server', 'port', fallback=8000)
-        }
-    }
-
-    # Never expose a real API key via docs-info.
-    if auth_mode == 'single_user':
-        api_key = config.get('Authentication', 'single_user_api_key', fallback='').strip()
-        placeholders = {
-            "",
-            "your_api_key_here",
-            "YOUR_API_KEY_HERE",
-            "change-me-in-production",
-            "CHANGE_ME_TO_SECURE_API_KEY",
-            "test-api-key-12345",
-        }
-        safe_config["api_key_configured"] = bool(api_key and api_key not in placeholders)
-    else:
-        safe_config["api_key_configured"] = False
-    safe_config["api_key_for_docs"] = ""
-
-    # Check which LLM providers are configured (without exposing keys)
-    configured_providers = []
-    if config.has_section('API'):
-        provider_keys = {
-            'openai_api_key': 'OpenAI',
-            'anthropic_api_key': 'Anthropic',
-            'groq_api_key': 'Groq',
-            'google_api_key': 'Google',
-            'cohere_api_key': 'Cohere',
-            'mistral_api_key': 'Mistral',
-            'deepseek_api_key': 'DeepSeek',
-            'huggingface_api_key': 'HuggingFace',
-            'openrouter_api_key': 'OpenRouter',
-            'novita_api_key': 'Novita',
-            'poe_api_key': 'Poe',
-            'together_api_key': 'Together',
-        }
-
-        for key_name, provider_name in provider_keys.items():
-            value = config.get('API', key_name, fallback='')
-            if value and value not in ['', 'your_api_key_here', 'YOUR_API_KEY_HERE']:
-                configured_providers.append(provider_name)
-
-    safe_config["configured_llm_providers"] = configured_providers
+        safe_config.update(
+            message="Configuration file not found",
+            capabilities=dict(_SHIPPED_CAPABILITIES),
+            supported_features=dict(_SHIPPED_CAPABILITIES),
+        )
+        return safe_config
 
     # FFmpeg availability (needed by clients to gate video/audio ingestion UX)
     safe_config["ffmpeg_available"] = shutil.which("ffmpeg") is not None
@@ -239,14 +232,14 @@ async def get_documentation_config(request: Request = None, response: Response =
     Returns:
         Dict with configuration information safe for documentation
     """
-    config = load_safe_config()
+    config = await asyncio.to_thread(load_safe_config)
     caps = dict(config.get("capabilities", config.get("supported_features", {})))
     if response is not None:
         response.headers["Cache-Control"] = "no-store"
     if request is not None:
         principal = None
         try:
-            principal = await get_auth_principal(request)
+            principal = await _auth_deps.get_auth_principal(request)
         except HTTPException as exc:
             if exc.status_code != 401 or "authorization" in request.headers or "x-api-key" in request.headers:
                 raise
@@ -327,6 +320,7 @@ async def get_flashcards_import_limits():
             return default
 
     return {
+        "max_body_bytes": flashcards_import_max_body_bytes(),
         "max_lines": _int_env('FLASHCARDS_IMPORT_MAX_LINES', 10000),
         "max_line_length": _int_env('FLASHCARDS_IMPORT_MAX_LINE_LENGTH', 32768),
         "max_field_length": _int_env('FLASHCARDS_IMPORT_MAX_FIELD_LENGTH', 8192),
@@ -431,8 +425,8 @@ class TokenizerUpdate(BaseModel):
 
 @router.get("/config/tokenizer", response_model=TokenizerConfig)
 async def get_tokenizer_config() -> TokenizerConfig:
-    mode = str(global_settings.get("TOKEN_ESTIMATOR_MODE", "whitespace")).lower()
-    divisor = int(global_settings.get("TOKEN_CHAR_APPROX_DIVISOR", 4))
+    mode = str(config_mod.settings.get("TOKEN_ESTIMATOR_MODE", "whitespace")).lower()
+    divisor = int(config_mod.settings.get("TOKEN_CHAR_APPROX_DIVISOR", 4))
     return TokenizerConfig(mode=mode, divisor=divisor)
 
 
@@ -449,8 +443,10 @@ async def update_tokenizer_config(update: TokenizerUpdate) -> TokenizerConfig:
     # Process-global and shared by every user: token estimation feeds quota
     # and cost accounting, so a wide divisor makes everyone's requests look
     # small. Admin-only. Non-persistent across restarts.
-    global_settings["TOKEN_ESTIMATOR_MODE"] = update.mode
-    global_settings["TOKEN_CHAR_APPROX_DIVISOR"] = int(update.divisor)
+    config_mod.settings.update(
+        TOKEN_ESTIMATOR_MODE=update.mode,
+        TOKEN_CHAR_APPROX_DIVISOR=update.divisor,
+    )
     return TokenizerConfig(mode=update.mode, divisor=int(update.divisor))
 
 
@@ -743,7 +739,12 @@ class ProviderValidateResponse(BaseModel):
 
 
 @router.get("/config/providers", response_model=ProvidersStatusResponse)
-async def list_configured_providers() -> ProvidersStatusResponse:
+async def list_configured_providers(
+    provider_overrides: Annotated[
+        dict[str, _llm_provider_overrides.LLMProviderOverride],
+        Depends(require_provider_override_snapshot),
+    ],
+) -> ProvidersStatusResponse:
     """List all supported LLM providers and their configuration status.
 
     Returns which providers have API keys set (from environment variables or
@@ -775,13 +776,35 @@ async def list_configured_providers() -> ProvidersStatusResponse:
     for name in cloud_providers + local_providers + custom_providers:
         requires_key = PROVIDER_REQUIRES_KEY.get(name, True)
         api_key = _resolve_provider_key(name) if requires_key else None
+        override = None
+        override_disabled = False
+        if name in cloud_providers:
+            override = provider_overrides.get(name)
+            snapshot = _llm_provider_overrides.ProviderOverrideCallSnapshot(name, override)
+            try:
+                fallback = snapshot.server_fallback(
+                    ServerFallbackCredentials(api_key=api_key, credential_fields={})
+                )
+            except ByokResolutionError as error:
+                if error.code != "invalid_provider_credentials":
+                    raise HTTPException(
+                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        detail="Provider configuration unavailable",
+                    ) from None
+                api_key = None
+            else:
+                if fallback is not None:
+                    api_key = valid_provider_api_key(fallback.api_key)
+            override_disabled = snapshot.policy_error(None) is not None
 
-        configured = bool(api_key) if requires_key else True
-        hint = _key_hint(api_key) if api_key else None
+        configured = not override_disabled and (bool(api_key) if requires_key else True)
+        # Setup status must not reveal hints or sources for encrypted overrides.
+        hint_key = api_key if override is None and configured else None
+        hint = _key_hint(hint_key) if hint_key else None
 
         # Determine source
         key_source: Optional[str] = None
-        if api_key:
+        if hint_key:
             env_var = _PROVIDER_ENV_KEY_MAP.get(name)
             custom_number = custom_openai_provider_number(name)
             has_custom_env_key = (
@@ -857,7 +880,7 @@ async def validate_provider_key(body: ProviderValidateRequest, request: Request)
         )
 
     try:
-        server_config_snapshot = load_server_config_snapshot()
+        server_config_snapshot = _byok_helpers.load_server_config_snapshot()
         server_fallback = resolve_static_server_fallback_from_snapshot(
             provider,
             server_config_snapshot,

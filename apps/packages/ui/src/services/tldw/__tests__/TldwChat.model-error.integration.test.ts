@@ -40,6 +40,49 @@ describe("ordinary chat unavailable-model recovery through browser transport", (
 
   afterEach(() => { vi.unstubAllGlobals() })
 
+  it.each([
+    [502, "provider_authentication_failed", "The provider rejected the credentials for claude (Anthropic)."],
+    [403, "invalid_provider_credentials", "The provider rejected the credentials for claude (Anthropic)."],
+    [429, "provider_rate_limited", "The provider reached a rate limit or quota for claude (Anthropic)."],
+  ] as const)("identifies %s %s through the ordinary HTTP transport", async (status, code, summary) => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(
+      JSON.stringify({ detail: { error_code: code, message: "private-upstream-diagnostic" } }),
+      { status, headers: { "content-type": "application/json" } }
+    )))
+    let error: unknown
+    try {
+      for await (const _ of new TldwChatService().streamMessage([{ role: "user", content: "Hello" }], {
+        model: "claude", apiProvider: "anthropic"
+      })) { /* consume the browser transport */ }
+    } catch (caught) { error = caught }
+    const bubble = decodeChatErrorPayload(buildAssistantErrorContent("", error, { modelLabel: "claude (Anthropic)" }))
+    expect(bubble?.summary).toBe(summary)
+    expect(bubble?.hint).toMatch(/provider/i)
+    expect(JSON.stringify(bubble)).not.toMatch(/private-upstream-diagnostic|Health & diagnostics/)
+  })
+
+  it("keeps the partial answer and surfaces a provider limit from the terminal SSE frame", async () => {
+    const events = [
+      { choices: [{ delta: { content: "Partial answer" } }] },
+      { error: { code: "provider_rate_limited", message: "private-upstream-diagnostic" } }
+    ].map(event => "data: " + JSON.stringify(event) + "\n\n").join("")
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(events + "data: [DONE]\n\n", {
+      headers: { "content-type": "text/event-stream" }
+    })))
+    let answer = ""
+    let error: unknown
+    try {
+      for await (const token of new TldwChatService().streamMessage([{ role: "user", content: "Hello" }], {
+        model: "claude", apiProvider: "anthropic"
+      })) answer += token
+    } catch (caught) { error = caught }
+    expect(answer).toBe("Partial answer")
+    expect(error).toBeInstanceOf(Error)
+    const bubble = decodeChatErrorPayload(buildAssistantErrorContent("", error, { modelLabel: "claude (Anthropic)" }))
+    expect(bubble?.summary).toBe("The provider reached a rate limit or quota for claude (Anthropic).")
+    expect(JSON.stringify(bubble)).not.toContain("private-upstream-diagnostic")
+  })
+
   it("sends the composed Clipper analysis through the real preset adapter and SSE transport", async () => {
     storage.set("copilotCustomPrompt", "An unrelated custom preset")
     const clip = "Analyze captured Vega page. Inspection: 24 November 2026."

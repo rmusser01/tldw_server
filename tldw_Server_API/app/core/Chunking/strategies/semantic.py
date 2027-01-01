@@ -5,13 +5,15 @@ Groups text based on semantic similarity using TF-IDF vectors and cosine similar
 """
 
 import importlib
+import re
 import threading
-from collections.abc import Generator
+from collections.abc import Callable, Generator, Iterator
 
 from loguru import logger
 
 from ..base import BaseChunkingStrategy, ChunkMetadata, ChunkResult
-from ..exceptions import ChunkingError
+from ..exceptions import ChunkingError, TokenizerError
+from .tokens import FallbackTokenizer, TokenizerProtocol, resolve_tokenizer
 
 
 class SemanticChunkingStrategy(BaseChunkingStrategy):
@@ -36,10 +38,8 @@ class SemanticChunkingStrategy(BaseChunkingStrategy):
         self._vectorizer = None
         self._sklearn_available = None
         self._nltk_available = None
-        self._tokenizer = None
-        self._tokenizer_name = "gpt2"
-        self._tokenizer_type = None
-        self._tokenizer_failed_names = set()
+        self._tokenizer: TokenizerProtocol | None = None
+        self._tokenizer_name: str | None = None
         self._tokenizer_lock = threading.Lock()
 
         # Check dependencies
@@ -99,26 +99,6 @@ class SemanticChunkingStrategy(BaseChunkingStrategy):
         Returns:
             List of text chunks grouped by semantic similarity
         """
-        if not self.validate_parameters(text, max_size, overlap):
-            return []
-
-        # Check dependencies
-        if not self._sklearn_available:
-            raise ChunkingError(
-                "scikit-learn not installed. Cannot use semantic chunking. "
-                "Install with: pip install scikit-learn"
-            )
-
-        # Import here to avoid import errors if not available
-
-        # Get options
-        options.get('unit', 'words')
-        tokenizer_name = options.get('tokenizer_name_or_path') or options.get('tokenizer_name')
-        if isinstance(tokenizer_name, str) and tokenizer_name.strip():
-            self._tokenizer_name = tokenizer_name.strip()
-        options.get('similarity_threshold', self.similarity_threshold)
-        options.get('min_chunk_size', max_size // 2)
-
         chunk_spans = self._chunk_text_with_spans(text, max_size, overlap, **options)
         return [chunk for chunk, _start, _end in chunk_spans]
 
@@ -144,115 +124,149 @@ class SemanticChunkingStrategy(BaseChunkingStrategy):
         from sklearn.feature_extraction.text import TfidfVectorizer
         from sklearn.metrics.pairwise import cosine_similarity
 
-        # Get options
         unit = options.get('unit', 'words')
-        tokenizer_name = options.get('tokenizer_name_or_path') or options.get('tokenizer_name')
-        if isinstance(tokenizer_name, str) and tokenizer_name.strip():
-            self._tokenizer_name = tokenizer_name.strip()
+        if unit not in ('words', 'characters', 'tokens'):
+            logger.warning("Unknown unit type '{}'. Using word count.", unit)
+            unit = 'words'
+        tokenizer_name = options.get('tokenizer_name') or options.get('tokenizer_name_or_path') or 'gpt2'
         similarity_threshold = options.get('similarity_threshold', self.similarity_threshold)
         min_chunk_size = options.get('min_chunk_size', max_size // 2)
+        overlap = min(overlap, max_size - 1)
 
-        # Split into sentences with source spans
-        sentences_with_spans = self._split_sentences_with_spans(text)
-        if not sentences_with_spans:
+        sentences = self._split_sentences_with_spans(text)
+        if not sentences:
             return []
 
-        # Filter out empty sentences while preserving spans
-        valid = [(s, start, end) for s, start, end in sentences_with_spans if s and s.strip()]
-        if not valid:
-            return []
+        sentence_vectors = None
+        if len(sentences) > 1:
+            try:
+                sentence_vectors = TfidfVectorizer().fit_transform(
+                    [sentence for sentence, _, _ in sentences]
+                )
+            except ValueError as exc:
+                logger.warning("TF-IDF vectorization failed, using size limits alone: {}", exc)
 
-        # Single sentence edge case
-        if len(valid) == 1:
-            s, start, end = valid[0]
-            return [(text[start:end], start, end)]
+        def size_of(start: int, end: int) -> int:
+            if unit == 'characters':
+                return end - start
+            return self._count_units(text[start:end], unit, tokenizer_name)
 
-        # Vectorize sentences
-        try:
-            vectorizer = TfidfVectorizer()
-            valid_sentences = [s for s, _start, _end in valid]
-            sentence_vectors = vectorizer.fit_transform(valid_sentences)
-        except ValueError as e:
-            # Can happen if all words are stop words or text is too short
-            logger.warning(
-                f"TF-IDF vectorization failed (possibly all stop words): {e}. "
-                "Returning single chunk."
-            )
-            chunk_text = text.strip()
-            if not chunk_text:
-                return []
-            start = text.find(chunk_text)
-            if start == -1:
-                start = 0
-            end = start + len(chunk_text)
-            return [(chunk_text, start, end)]
-
-        # Build chunks based on semantic similarity with exact offsets
         chunks: list[tuple[str, int, int]] = []
-        current_chunk: list[tuple[str, int, int]] = []
-        current_size = 0
+        pending: list[tuple[int, int]] = []
+        topic_break = False
 
-        def _emit_chunk(block: list[tuple[str, int, int]]) -> None:
-            if not block:
-                return
-            start = block[0][1]
-            end = block[-1][2]
-            if end < start:
-                end = start
-            chunk_text = text[start:end]
-            chunks.append((chunk_text, start, end))
+        def emit(start: int, end: int) -> None:
+            part = text[start:end]
+            if part.strip():
+                chunks.append((part, start, end))
 
-        for i, (sentence, start, end) in enumerate(valid):
-            sentence_size = self._count_units(sentence, unit)
+        for index, (_, start, end) in enumerate(sentences):
+            sentence_size = size_of(start, end)
+            if sentence_size > max_size:
+                if pending:
+                    emit(pending[0][0], pending[-1][1])
+                    pending.clear()
+                for part_start, part_end in self._split_oversized_span(
+                    text, start, end, max_size, unit, size_of, options
+                ):
+                    emit(part_start, part_end)
+                topic_break = False
+                continue
 
-            # Check if adding sentence exceeds max size
-            if current_size + sentence_size > max_size and current_chunk:
-                _emit_chunk(current_chunk)
+            # Measure the original slice, including separators between sentences.
+            size = size_of(pending[0][0], end) if pending else sentence_size
+            if pending and (topic_break or size > max_size):
+                emit(pending[0][0], pending[-1][1])
+                first = max(1, len(pending) - overlap)
+                size = sentence_size
+                while first < len(pending):
+                    candidate_size = size_of(pending[first][0], end)
+                    if candidate_size <= max_size:
+                        size = candidate_size
+                        break
+                    first += 1
+                pending = pending[first:]
+            pending.append((start, end))
 
-                # Handle overlap
-                if overlap > 0 and len(current_chunk) > overlap:
-                    current_chunk = current_chunk[-overlap:]
-                    current_size = sum(self._count_units(s, unit) for s, _s0, _e0 in current_chunk)
-                else:
-                    current_chunk = []
-                    current_size = 0
-
-            # Add sentence to current chunk
-            current_chunk.append((sentence, start, end))
-            current_size += sentence_size
-
-            # Check semantic similarity with next sentence
-            if i + 1 < len(valid):
-                # Calculate cosine similarity
-                current_vector = sentence_vectors[i:i + 1]
-                next_vector = sentence_vectors[i + 1:i + 2]
-
+            topic_break = False
+            if sentence_vectors is not None and size >= min_chunk_size and index + 1 < len(sentences):
                 try:
-                    similarity = cosine_similarity(current_vector, next_vector)[0, 0]
-                except (IndexError, ValueError) as e:
-                    logger.warning(f"Could not compute similarity at index {i}: {e}")
-                    similarity = 1.0  # Assume high similarity on error
+                    similarity = cosine_similarity(
+                        sentence_vectors[index:index + 1], sentence_vectors[index + 1:index + 2]
+                    )[0, 0]
+                    topic_break = similarity < similarity_threshold
+                except (IndexError, ValueError) as exc:
+                    logger.warning("Could not compute similarity at index {}: {}", index, exc)
 
-                # Break if similarity is low and chunk is large enough
-                if (similarity < similarity_threshold and
-                        current_size >= min_chunk_size and
-                        current_chunk):
-
-                    _emit_chunk(current_chunk)
-
-                    # Handle overlap
-                    if overlap > 0 and len(current_chunk) > overlap:
-                        current_chunk = current_chunk[-overlap:]
-                        current_size = sum(self._count_units(s, unit) for s, _s0, _e0 in current_chunk)
-                    else:
-                        current_chunk = []
-                        current_size = 0
-
-        # Add remaining sentences
-        if current_chunk:
-            _emit_chunk(current_chunk)
-
+        if pending:
+            emit(pending[0][0], pending[-1][1])
         return chunks
+
+    def _split_oversized_span(
+        self,
+        text: str,
+        start: int,
+        stop: int,
+        max_size: int,
+        unit: str,
+        size_of: Callable[[int, int], int],
+        options: dict,
+    ) -> Iterator[tuple[int, int]]:
+        """Split an oversized sentence at original word or character offsets."""
+        if unit == 'words':
+            part_end = start
+            for index, match in enumerate(re.compile(r"\S+").finditer(text, start, stop)):
+                if index % max_size == 0:
+                    if part_end > start:
+                        yield start, part_end
+                    start = match.start()
+                part_end = match.end()
+            if part_end > start:
+                yield start, part_end
+            return
+
+        ascii_span = text[start:stop].isascii()
+        strict_graphemes = not ascii_span and self._strict_grapheme_mode(options)
+        grapheme_options = {'strict_grapheme_end_expansion': strict_graphemes}
+        expanded_from = expanded_to = start
+
+        def boundary(end: int) -> int:
+            nonlocal expanded_from, expanded_to
+            if ascii_span or end == stop:
+                return end
+            if expanded_from <= end < expanded_to:
+                return expanded_to
+            # A checked prefix can end immediately after a joiner.
+            probe = end - 1 if strict_graphemes and text[end - 1] == '\u200d' else end
+            expanded = min(stop, self._expand_end_to_grapheme_boundary(text, probe, options=grapheme_options))
+            if expanded > probe:
+                expanded_from, expanded_to = probe, expanded
+            return expanded
+
+        while start < stop:
+            width = min(max_size, stop - start)
+            end = boundary(start + width)
+            size = size_of(start, end)
+            # A token count depends on the exact substring, so check each candidate.
+            while size > max_size and width > 1:
+                width //= 2
+                end = boundary(start + width)
+                size = size_of(start, end)
+            if size > max_size:
+                # The leading grapheme exceeds the budget. Try one source character.
+                end = start + 1
+                size = size_of(start, end)
+                if size > max_size:
+                    raise ChunkingError(f"Cannot split source at character {start} within max_size={max_size} tokens")
+
+            while unit == 'tokens' and size < max_size and end < stop:
+                candidate = boundary(min(stop, start + 2 * (end - start)))
+                candidate_size = size_of(start, candidate)
+                if candidate_size > max_size:
+                    break
+                end, size = candidate, candidate_size
+            yield start, end
+            start = end
 
     def _split_sentences(self, text: str) -> list[str]:
         """
@@ -314,8 +328,6 @@ class SemanticChunkingStrategy(BaseChunkingStrategy):
                 logger.error(f"NLTK sentence tokenization failed: {e}")
 
         # Fallback: regex-based sentence splitting with spans
-        import re
-
         sentence_pattern = r'(?<=[.!?])\s+(?=[A-Z])'
         spans: list[tuple[str, int, int]] = []
         pos = 0
@@ -360,7 +372,7 @@ class SemanticChunkingStrategy(BaseChunkingStrategy):
                 spans.append((text[start_idx:end_idx], start_idx, end_idx))
         return spans
 
-    def _count_units(self, text: str, unit: str) -> int:
+    def _count_units(self, text: str, unit: str, tokenizer_name: str = "gpt2") -> int:
         """
         Count units in text.
 
@@ -376,66 +388,29 @@ class SemanticChunkingStrategy(BaseChunkingStrategy):
         elif unit == 'characters':
             return len(text)
         elif unit == 'tokens':
-            # Try to use a tokenizer if available
-            try:
-                tokenizer_name = self._tokenizer_name or "gpt2"
-                tokenizer = self._get_tokenizer(tokenizer_name)
-                if tokenizer is None:
-                    raise RuntimeError("Tokenizer unavailable")
-                return len(tokenizer.encode(text))
-            except Exception:
-                # Fallback to word count * 1.3 (approximate)
-                return int(len(text.split()) * 1.3)
+            count, _approximate = self._token_count(text, tokenizer_name)
+            return count
         else:
             logger.warning(f"Unknown unit type '{unit}'. Using word count.")
             return len(text.split())
 
-    def _get_tokenizer(self, tokenizer_name: str):
-        """Load and cache a tokenizer for token unit counting.
+    def _token_count(self, text: str, tokenizer_name: str) -> tuple[int, bool]:
+        """Retain the word estimate when the selected model rejects this input."""
+        tokenizer = self._get_tokenizer(tokenizer_name)
+        try:
+            return tokenizer.count_tokens(text), isinstance(tokenizer, FallbackTokenizer)
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError, TokenizerError) as exc:
+            logger.debug("Estimating semantic token count after {}", type(exc).__name__)
+            return int(len(text.split()) * 1.3), True
 
-        Prefers tiktoken when available, otherwise falls back to transformers.
-        Uses local-only loading to avoid network calls in restricted environments.
-        """
-        name = str(tokenizer_name or "gpt2")
-        if name in self._tokenizer_failed_names:
-            return None
-        if self._tokenizer is not None and self._tokenizer_name == name:
-            return self._tokenizer
+    def _get_tokenizer(self, tokenizer_name: str) -> TokenizerProtocol:
+        """Keep the last model for repeated sentence counts, using local Transformers files."""
+        tokenizer_name = (tokenizer_name.strip() if isinstance(tokenizer_name, str) else "") or "gpt2"
         with self._tokenizer_lock:
-            if self._tokenizer is not None and self._tokenizer_name == name:
-                return self._tokenizer
-            if name in self._tokenizer_failed_names:
-                return None
-            # Reset cache if switching names
-            if self._tokenizer_name != name:
-                self._tokenizer = None
-                self._tokenizer_type = None
-            self._tokenizer_name = name
-            # Prefer tiktoken when available
-            try:
-                import tiktoken  # type: ignore
-                try:
-                    enc = tiktoken.encoding_for_model(name)
-                except Exception:
-                    enc = tiktoken.get_encoding("cl100k_base")
-                self._tokenizer = enc
-                self._tokenizer_type = "tiktoken"
-                return self._tokenizer
-            except Exception as tiktoken_error:
-                logger.debug("Semantic chunker tiktoken initialization failed; trying transformers fallback", exc_info=tiktoken_error)
-            # Fallback to transformers (local-only)
-            try:
-                from transformers import AutoTokenizer  # type: ignore
-                tok = AutoTokenizer.from_pretrained(name, local_files_only=True)  # nosec B615
-                self._tokenizer = tok
-                self._tokenizer_type = "transformers"
-                return self._tokenizer
-            except Exception as e:
-                logger.debug(f"Tokenizer load failed for '{name}', using fallback approximation: {e}")
-                self._tokenizer_failed_names.add(name)
-                self._tokenizer = None
-                self._tokenizer_type = None
-                return None
+            if self._tokenizer is None or self._tokenizer_name != tokenizer_name:
+                self._tokenizer = resolve_tokenizer(tokenizer_name, local_files_only=True)
+                self._tokenizer_name = tokenizer_name
+            return self._tokenizer
 
     def chunk_generator(self,
                        text: str,
@@ -497,6 +472,12 @@ class SemanticChunkingStrategy(BaseChunkingStrategy):
                     'overlap': overlap
                 }
             )
+
+            if options.get("unit") == "tokens":
+                name = options.get("tokenizer_name") or options.get("tokenizer_name_or_path") or "gpt2"
+                metadata.token_count, approximate = self._token_count(chunk_text, name)
+                if approximate and metadata.options is not None:
+                    metadata.options["approximate"] = True
 
             results.append(ChunkResult(
                 text=chunk_text,

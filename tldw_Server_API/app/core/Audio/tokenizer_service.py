@@ -1,9 +1,15 @@
+import asyncio
 import base64
 import binascii
 import importlib
 import io
+import threading
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
+from functools import lru_cache
 from inspect import Parameter, signature
-from typing import Any, Optional
+from typing import Any, Optional, TypeVar
 
 import numpy as np
 import soundfile as sf
@@ -11,7 +17,35 @@ from fastapi import HTTPException
 from starlette import status
 
 from tldw_Server_API.app.core.Audio.error_payloads import _http_error_detail
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.TTS.tts_config import get_tts_config_manager
+
+_Result = TypeVar("_Result")
+# One worker owns every adapter call, including construction. Bound queued payloads as well.
+_TOKENIZER_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="audio-tokenizer")
+_TOKENIZER_ADMISSION = threading.BoundedSemaphore(4)
+
+
+async def run_tokenizer_work(work: Callable[..., _Result], *args: Any, request_id: str) -> _Result:
+    """Pass the request ID to a synchronous job and hold its slot until the job exits."""
+    if not _TOKENIZER_ADMISSION.acquire(blocking=False):
+        raise HTTPException(
+            status_code=503,
+            detail=_http_error_detail("Audio tokenizer is busy", request_id),
+        )
+    try:
+        future = asyncio.get_running_loop().run_in_executor(
+            _TOKENIZER_EXECUTOR, copy_context().run, work, request_id, *args,
+        )
+        return await await_owned_worker(future)
+    finally:
+        _TOKENIZER_ADMISSION.release()
+
+
+@lru_cache(maxsize=2)
+def _cached_qwen3_tokenizer(model_id: str, allow_download: bool) -> Any:
+    """Reuse the two most recent model/policy pairs on the single inference worker."""
+    return _load_qwen3_tokenizer(model_id, allow_download)
 
 
 def _coerce_int(value: Any, default: int) -> int:
@@ -49,30 +83,19 @@ def _get_qwen3_tokenizer_settings() -> dict[str, Any]:
 
 
 def _decode_base64_payload(raw: str, request_id: Optional[str] = None) -> bytes:
-    payload = raw
-    if "," in payload:
-        payload = payload.split(",", 1)[1]
+    """Decode strict base64, optionally prefixed by a base64 data URI header."""
     try:
+        payload = raw
+        if raw[:5].lower() == "data:":
+            header, separator, payload = raw.partition(",")
+            if not separator or not header.lower().endswith(";base64"):
+                raise ValueError("Expected a base64 data URI")
         return base64.b64decode(payload, validate=True)
     except (binascii.Error, TypeError, ValueError) as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=_http_error_detail("Invalid base64 payload", request_id, exc=exc),
         ) from exc
-
-
-def _enforce_payload_limit(payload_bytes: bytes, max_payload_mb: int, request_id: Optional[str]) -> None:
-    if max_payload_mb <= 0:
-        return
-    max_bytes = max_payload_mb * 1024 * 1024
-    if len(payload_bytes) > max_bytes:
-        raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=_http_error_detail(
-                f"Payload too large ({len(payload_bytes)} bytes, max {max_bytes})",
-                request_id,
-            ),
-        )
 
 
 def _enforce_payload_size(size_bytes: int, max_payload_mb: int, request_id: Optional[str]) -> None:
@@ -107,7 +130,7 @@ def _read_audio_from_bytes(
             ) from None
         try:
             sample_rate = int(sample_rate_hint)
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, OverflowError) as exc:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=_http_error_detail("Invalid sample_rate for raw PCM", request_id, exc=exc),
@@ -135,7 +158,8 @@ def _read_audio_from_bytes(
         audio_data = np.mean(audio_data, axis=1)
     try:
         sample_rate_int = int(sample_rate)
-    except (TypeError, ValueError) as exc:
+        rate_for_duration = float(sample_rate_int)
+    except (TypeError, ValueError, OverflowError) as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=_http_error_detail("Decoded audio sample rate is invalid", request_id, exc=exc),
@@ -145,7 +169,7 @@ def _read_audio_from_bytes(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=_http_error_detail("Decoded audio sample rate must be positive", request_id),
         )
-    duration_seconds = float(len(audio_data)) / float(sample_rate_int)
+    duration_seconds = len(audio_data) / rate_for_duration
     return audio_data, sample_rate_int, duration_seconds
 
 
@@ -242,11 +266,20 @@ def _load_qwen3_tokenizer(model_id: str, allow_download: bool) -> Any:
     )
 
 
+def _first_adapter_value(result: dict[str, Any], *keys: str) -> Any:
+    """Return the first supplied value, including empty arrays and numeric zero."""
+    for key in keys:
+        value = result.get(key)
+        if value is not None:
+            return value
+    return None
+
+
 def _normalize_tokens(tokens: Any) -> tuple[list[int], Optional[float]]:
     frame_rate = None
     if isinstance(tokens, dict):
-        frame_rate = tokens.get("frame_rate") or tokens.get("tps")
-        tokens = tokens.get("tokens") or tokens.get("codes") or tokens.get("ids")
+        frame_rate = _first_adapter_value(tokens, "frame_rate", "tps")
+        tokens = _first_adapter_value(tokens, "tokens", "codes", "ids")
     if isinstance(tokens, tuple) and len(tokens) == 2:
         tokens, frame_rate = tokens
     if isinstance(tokens, np.ndarray):
@@ -263,16 +296,61 @@ def _serialize_tokens(tokens: list[int], token_format: str) -> Any:
     return tokens
 
 
-def _coerce_tokens_payload(payload: Any) -> list[int]:
-    if isinstance(payload, list):
-        return [int(tok) for tok in payload]
+def _enforce_token_count(count: int, max_tokens: int, request_id: str | None) -> None:
+    """Apply the configured token budget to either direction of the adapter."""
+    if max_tokens > 0 and count > max_tokens:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=_http_error_detail(
+                f"Token payload too large ({count} tokens, max {max_tokens})", request_id,
+            ),
+        )
+
+
+def _token_int32(value: Any) -> int:
+    """Keep integer-like strings compatible without truncating fractional tokens."""
+    if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
+        raise ValueError("Expected an integer token")
+    token = int(value)
+    if not -(2**31) <= token < 2**31:
+        raise ValueError("Token outside int32 range")
+    return token
+
+
+def _coerce_tokens_payload(
+    payload: Any,
+    *,
+    max_tokens: int,
+    max_payload_mb: int,
+    request_id: str | None,
+) -> list[int]:
+    """Check byte and token counts before building a Python list for inference."""
+    width = np.dtype(np.int32).itemsize
     if isinstance(payload, str):
-        data = _decode_base64_payload(payload)
-        tokens = np.frombuffer(data, dtype=np.int32).tolist()
-        return [int(tok) for tok in tokens]
+        data = _decode_base64_payload(payload, request_id)
+        _enforce_payload_size(len(data), max_payload_mb, request_id)
+        count, remainder = divmod(len(data), width)
+        if remainder:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=_http_error_detail("Token payload length must be a multiple of 4 bytes", request_id),
+            )
+        _enforce_token_count(count, max_tokens, request_id)
+        tokens: list[int] = np.frombuffer(data, dtype=np.int32).tolist()
+        return tokens
+    if isinstance(payload, list):
+        _enforce_payload_size(len(payload) * width, max_payload_mb, request_id)
+        _enforce_token_count(len(payload), max_tokens, request_id)
+        try:
+            return [_token_int32(value) for value in payload]
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=_http_error_detail("tokens must contain signed 32-bit integers", request_id),
+            ) from exc
     raise HTTPException(
         status_code=status.HTTP_400_BAD_REQUEST,
-        detail="tokens must be a list of ints or base64-encoded bytes",
+        detail=_http_error_detail("tokens must be list[int] or base64 string", request_id),
     )
 
 
@@ -281,11 +359,12 @@ def _serialize_audio_output(audio: Any, sample_rate: int, response_format: str) 
         return bytes(audio)
 
     audio_np = np.asarray(audio)
+    is_pcm16 = audio_np.dtype == np.int16
     if audio_np.ndim > 1:
         audio_np = np.mean(audio_np, axis=1)
-    if audio_np.dtype != np.int16:
-        audio_np = np.clip(audio_np, -1.0, 1.0)
-        audio_np = (audio_np * 32767.0).astype(np.int16)
+    if not is_pcm16:
+        audio_np = np.clip(audio_np, -1.0, 1.0) * 32767.0
+    audio_np = audio_np.astype(np.int16, copy=False)
     if response_format == "pcm":
         return audio_np.tobytes()
     buffer = io.BytesIO()

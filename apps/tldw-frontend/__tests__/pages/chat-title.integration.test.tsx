@@ -108,6 +108,8 @@ vi.mock('@/db/dexie/chat-persistence-transaction', () => ({
 }));
 vi.mock('@/services/service-prompts', () => ({
   loadServicePromptSnapshot: (...args: unknown[]) => fixture.snapshot(...args),
+  // Keep share-link ownership pending so snapshot calls belong to title saves only.
+  resolveServicePromptScope: () => new Promise(() => undefined),
 }));
 vi.mock('@/services/tldw/TldwApiClient', () => ({
   tldwClient: {
@@ -455,7 +457,6 @@ describe('active Chat title ownership', () => {
   });
 
   it('keeps the last saved title when the server rejects rename, and permits retry', async () => {
-    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     fixture.updateChat.mockRejectedValueOnce(new Error('Save failed'));
     change({ serverChatId: 'server-a', serverChatTitle: 'Cedar' });
     render(<Header />);
@@ -466,14 +467,15 @@ describe('active Chat title ownership', () => {
       fireEvent.keyDown(input, { key: 'Enter' });
     };
     await rename();
-    await waitFor(() => expect(error).toHaveBeenCalledTimes(1));
+    await screen.findByRole('alert');
+    expect(fixture.updateChat).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('button', { name: 'Cedar', exact: true })).toBeInTheDocument();
     expect(fixture.rows.get('local-a')).toBe('Local Cedar');
     fireEvent.click(await screen.findByRole('button', { name: 'Retry rename', exact: true }));
     const retryInput = screen.getByRole('textbox', { name: 'Rename conversation' });
     expect(retryInput).toHaveValue('Retry title');
     fireEvent.keyDown(retryInput, { key: 'Enter' });
     await screen.findByRole('button', { name: 'Retry title', exact: true });
-    error.mockRestore();
   });
 
   it("never paints the previous conversation's edit draft during a selection switch", async () => {

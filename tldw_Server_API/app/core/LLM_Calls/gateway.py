@@ -8,12 +8,13 @@ import copy
 import inspect
 import json as _json
 import os
+import threading
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
-from dataclasses import dataclass, replace
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping
+from dataclasses import dataclass, field, replace
 from functools import lru_cache, partial
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from fastapi import HTTPException
 from loguru import logger
@@ -31,6 +32,7 @@ from tldw_Server_API.app.core.exceptions import (
     raise_detached_error,
 )
 from tldw_Server_API.app.core.LLM_Calls import adapter_registry as _adapter_registry
+from tldw_Server_API.app.core.LLM_Calls import bounded_daemon
 from tldw_Server_API.app.core.LLM_Calls.anthropic_model_ids import canonical_anthropic_model_id
 from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import (
     SYNC_ADAPTER_CALL_POOL,
@@ -52,9 +54,14 @@ from tldw_Server_API.app.core.LLM_Calls.provider_model_inventory import (
     resolve_provider_models_base_url,
 )
 from tldw_Server_API.app.core.LLM_Calls.provider_readiness import normalize_catalog_provider_for_chat
-from tldw_Server_API.app.core.LLM_Calls.provider_results import sanitized_provider_stream_exception
+from tldw_Server_API.app.core.LLM_Calls.provider_results import (
+    MOONSHOT_REASONING_KEY,
+    bounded_moonshot_reasoning,
+    sanitized_provider_stream_exception,
+)
 from tldw_Server_API.app.core.LLM_Calls.routing.models import RoutingDecision
-from tldw_Server_API.app.core.LLM_Calls.streaming import wrap_sync_stream
+from tldw_Server_API.app.core.LLM_Calls.streaming import close_before_first_read, wrap_sync_stream
+from tldw_Server_API.app.core.LLM_Calls.usage_accounting import refuse_admin_disabled
 from tldw_Server_API.app.core.testing import is_truthy as _shared_is_truthy
 from tldw_Server_API.app.core.Usage.llm_call_context import (
     call_credential_source,
@@ -87,6 +94,22 @@ _INLINE_MODEL_PROVIDER_NAMES = frozenset(
     for provider_name in _adapter_registry.ChatProviderRegistry.DEFAULT_ADAPTERS
 )
 _NAMESPACED_MODEL_PROVIDERS = {"openrouter", "huggingface", "novita", "poe", "together"}
+# Same budget as the Chat stream cleanup timeout; aclose() waits at most this long on an unstarted close.
+_EAGER_STREAM_CLOSE_TIMEOUT_SECONDS = 0.05
+# Mirrors the Chat module's non-critical stream exceptions without importing Chat.
+_EAGER_STREAM_CLOSE_NONCRITICAL_EXCEPTIONS = (
+    ChatAPIError,
+    OSError,
+    ValueError,
+    TypeError,
+    KeyError,
+    RuntimeError,
+    AttributeError,
+    ConnectionError,
+    TimeoutError,
+    asyncio.TimeoutError,
+    _json.JSONDecodeError,
+)
 
 
 def resolve_provider_api_key(
@@ -738,6 +761,26 @@ def _resolve_base_url_override(provider: str, chat_args: dict[str, Any]) -> str 
         raise ChatBadRequestError(provider=provider_key or None, message=str(exc)) from exc
 
 
+def official_moonshot_chat_base_url(provider: str, chat_args: dict[str, Any]) -> str | None:
+    """Return the official endpoint for the same credential scope used for dispatch."""
+    if provider != "moonshot":
+        return None
+    from tldw_Server_API.app.core.LLM_Calls.adapter_utils import bind_provider_call_credentials
+    from tldw_Server_API.app.core.LLM_Calls.providers.moonshot_adapter import (
+        _moonshot_api_config,
+        _moonshot_base_url,
+        is_official_moonshot_endpoint,
+    )
+
+    try:
+        bound_args, credentials = bind_provider_call_credentials(provider, chat_args, consume=False)
+        config = _moonshot_api_config(bound_args.get("app_config"), credentials is not None)
+        base = _moonshot_base_url(config, _resolve_base_url_override(provider, bound_args))
+        return base if is_official_moonshot_endpoint(base) else None
+    except (ChatBadRequestError, ChatConfigurationError, OSError, RuntimeError, ValueError):
+        return None
+
+
 def _resolve_chat_provider_name(provider: str | None) -> str:
     """Return the canonical chat provider key used for adapter dispatch."""
     provider_key = (provider or "").strip().lower()
@@ -891,6 +934,20 @@ def _build_adapter_request_from_chat_args(chat_args: dict[str, Any]) -> tuple[st
     if base_url_override:
         request["base_url"] = base_url_override
 
+    if any(isinstance(message, dict) and MOONSHOT_REASONING_KEY in message for message in messages_payload):
+        replay_base_url = official_moonshot_chat_base_url(provider, chat_args)
+        messages_payload = list(messages_payload)
+        for index, message in enumerate(messages_payload):
+            if not isinstance(message, dict) or MOONSHOT_REASONING_KEY not in message:
+                continue
+            message = dict(message)
+            reasoning = bounded_moonshot_reasoning(message.pop(MOONSHOT_REASONING_KEY))
+            if replay_base_url and message.get("role") == "assistant" and reasoning is not None:
+                request["base_url"] = replay_base_url
+                message.setdefault("reasoning_content", reasoning)
+            messages_payload[index] = message
+        request["messages"] = messages_payload
+
     stream_value = chat_args.get("stream")
     if stream_value is None:
         stream_value = chat_args.get("streaming")
@@ -937,6 +994,14 @@ def _build_adapter_request_from_chat_args(chat_args: dict[str, Any]) -> tuple[st
         if key not in request:
             request[key] = value
 
+    if request.get("max_completion_tokens") is not None:
+        from tldw_Server_API.app.core.LLM_Calls.commercial_model_defaults import NATIVE_COMPLETION_TOKEN_PROVIDERS
+
+        if provider in NATIVE_COMPLETION_TOKEN_PROVIDERS or custom_openai_provider_number(provider) is not None:
+            request.pop("max_tokens", None)
+        else:
+            request["max_tokens"] = request.pop("max_completion_tokens")
+
     provenance = chat_args.get("_endpoint_provenance")
     if (
         custom_openai_provider_number(provider) is not None
@@ -957,6 +1022,11 @@ def _attach_internal_http_hooks(adapter: Any, request: dict[str, Any], internal:
 def _get_llm_registry():
     """Resolve the adapter registry at call time to honor test monkeypatching."""
     return _adapter_registry.get_registry()
+
+
+def has_provider_adapter(provider: str) -> bool:
+    """Return whether the active LLM adapter registry provides an adapter for ``provider``."""
+    return _get_llm_registry().get_adapter(provider) is not None
 
 
 def _map_provider_egress_error(
@@ -994,6 +1064,65 @@ async def _map_async_stream_egress_errors(
             yield item
     except EgressPolicyError as exc:
         raise _map_provider_egress_error(provider, exc) from exc
+    finally:
+        close = getattr(stream, "aclose", None)
+        if callable(close):
+            with contextlib.suppress(Exception):
+                await close()
+
+
+async def _close_unstarted_source_bounded(source: Any) -> None:
+    """Close an unstarted sync provider stream off-loop, waiting at most the bounded timeout."""
+    close_fn = getattr(source, "close", None)
+    if not callable(close_fn):
+        return
+    deadline = time.monotonic() + _EAGER_STREAM_CLOSE_TIMEOUT_SECONDS
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            logger.warning("Unstarted sync stream close skipped: daemon capacity remained exhausted")
+            return
+        try:
+            await bounded_daemon.await_bounded_daemon_with_timeout(
+                close_fn,
+                pool=bounded_daemon.STREAM_CLEANUP_DAEMON_POOL,
+                name="llm-gateway-eager-stream-admission-close",
+                timeout_seconds=remaining,
+                timeout_message="Unstarted sync stream close exceeded bounded timeout",
+            )
+            return
+        except DaemonCapacityError:
+            await asyncio.sleep(0)
+        except TimeoutError:
+            logger.debug("Unstarted sync stream close exceeded bounded timeout")
+            return
+        except _EAGER_STREAM_CLOSE_NONCRITICAL_EXCEPTIONS as close_error:
+            logger.debug(
+                "Unstarted sync stream close failed stream_type={} error_type={}",
+                type(source).__name__,
+                type(close_error).__name__,
+            )
+            return
+
+
+async def _bridge_eager_sync_stream(provider: str, source: Iterable[Any]) -> AsyncIterator[Any]:
+    """Give the async caller ownership of an already-open synchronous provider stream."""
+    async def owned() -> AsyncIterator[Any]:
+        try:
+            yield None
+        except BaseException:
+            await _close_unstarted_source_bounded(source)
+            raise
+        bridge = wrap_sync_stream(source)
+        try:
+            async for item in _map_async_stream_egress_errors(provider, bridge):
+                yield item
+        finally:
+            await bridge.aclose()
+
+    stream = owned()
+    await stream.__anext__()  # Arm aclose() without starting a worker or pulling a provider frame.
+    return stream
 
 
 def _privacy_safe_provider_errors_enabled(request: dict[str, Any]) -> bool:
@@ -1103,7 +1232,7 @@ def _raise_inventory_failure(provider: str, status: str, *, refreshable_oauth: b
     raise ChatConfigurationError(provider=provider, message="Provider model inventory is not supported.")
 
 
-def _validate_provider_model_selection(
+def validate_provider_model_selection(
     provider: str, request: dict[str, Any], *, refreshable_oauth: bool | None = None,
 ) -> None:
     """Authorize current IDs, confirmed aliases and explicit router fallback IDs."""
@@ -1165,6 +1294,9 @@ def _validate_provider_model_selection(
         request["extra_body"] = {**(extra_body or {}), "models": fallback_models}
 
 
+_validate_provider_model_selection = validate_provider_model_selection
+
+
 def _call_policy_after_model_discovery(
     provider: str, request: dict[str, Any], started_at: float,
 ) -> ProviderCallPolicy | None:
@@ -1179,19 +1311,21 @@ def _call_policy_after_model_discovery(
     return remaining_policy
 
 
-CHAT_COMPLETIONS_SURFACE = "chat.completions"
-
-
 @dataclass
 class GatewayCall:
     """One provider call as the policy hooks see it."""
 
-    surface: str | None  # the caller's llm_surface kwarg; "chat.completions" for /chat/completions, else None until .27
+    surface: str | None  # the caller's llm_surface kwarg; None when the call named none (moderated as "unclassified")
     provider: str
     # the adapter request (messages, system_message, model, stream, ...); a pre-call hook may replace values
     request: dict[str, Any]
     stream: bool
     user_id: int | None  # current_llm_user_id() when the gateway was entered; never the client's OpenAI "user" field
+    is_async: bool = False  # gateway entry mode, independent of the provider transport
+    _split_hooks: tuple[_HookPair, ...] | None = field(default=None, init=False, repr=False, compare=False)
+    if TYPE_CHECKING:
+        # Absence at runtime tells the hooks to resolve the policy on the first call.
+        _moderation_policy: object = field(init=False, repr=False, compare=False)
 
 
 PreCallHook = Callable[[GatewayCall], Any]
@@ -1199,6 +1333,7 @@ PostCallHook = Callable[[GatewayCall, Any], Any]
 
 _HookPair = tuple[PreCallHook | None, PostCallHook | None]
 _POLICY_HOOKS: list[_HookPair] = []
+_HOOK_WRITE_LOCK = threading.RLock()
 
 
 def add_policy_hooks(
@@ -1243,11 +1378,30 @@ def add_policy_hooks(
     - ``llm_surface`` is read from the call's kwargs and is never part of the adapter request.
     """
     entry = (pre_call, post_call)
-    _POLICY_HOOKS.append(entry)
+    with _HOOK_WRITE_LOCK:
+        _POLICY_HOOKS.append(entry)
+    return _hook_remover(entry)
+
+
+def replace_policy_hooks(
+    previous: _HookPair, *, pre_call: PreCallHook | None = None, post_call: PostCallHook | None = None
+) -> Callable[[], None]:
+    """Replace one pair in registration order without a gap in gateway snapshots."""
+    entry = (pre_call, post_call)
+    with _HOOK_WRITE_LOCK:
+        _POLICY_HOOKS[_POLICY_HOOKS.index(previous)] = entry
+    return _hook_remover(entry)
+
+
+def _hook_remover(entry: _HookPair) -> Callable[[], None]:
+    """A stale remover must not remove a later registration of the same hooks."""
 
     def remove() -> None:
-        with contextlib.suppress(ValueError):
-            _POLICY_HOOKS.remove(entry)
+        with _HOOK_WRITE_LOCK:
+            for index, current in enumerate(_POLICY_HOOKS):
+                if current is entry:
+                    del _POLICY_HOOKS[index]
+                    break
 
     return remove
 
@@ -1262,13 +1416,16 @@ def _post_call_hooks(hooks: tuple[_HookPair, ...]) -> list[PostCallHook]:
     return [post_call for _, post_call in hooks if post_call is not None]
 
 
-def _gateway_call(kwargs: dict[str, Any], provider: str, request: dict[str, Any]) -> GatewayCall:
+def _gateway_call(
+    kwargs: dict[str, Any], provider: str, request: dict[str, Any], *, is_async: bool = False
+) -> GatewayCall:
     return GatewayCall(
         surface=kwargs.get("llm_surface"),
         provider=provider,
         request=request,
         stream=bool(request.get("stream")),
         user_id=current_llm_user_id(),
+        is_async=is_async,
     )
 
 
@@ -1284,6 +1441,22 @@ def _sync_hook_value(hook: Callable[..., Any], value: Any) -> Any:
 
 async def _async_hook_value(value: Any) -> Any:
     return await value if inspect.isawaitable(value) else value
+
+
+def run_policy_pre_hooks(call: GatewayCall) -> None:
+    """Run the registered pre-call hooks on ``call`` (sync), for a caller outside the gateway entries."""
+    call._split_hooks = tuple(_POLICY_HOOKS)
+    for pre_call in _pre_call_hooks(call._split_hooks):
+        _sync_hook_value(pre_call, pre_call(call))
+
+
+def run_policy_post_hooks(call: GatewayCall, result: Any) -> Any:
+    """Run the registered post-call hooks on ``result`` (sync) and return the last value."""
+    hooks = call._split_hooks if call._split_hooks is not None else tuple(_POLICY_HOOKS)
+    call._split_hooks = None  # A later post-only invocation takes a fresh snapshot.
+    for post_call in _post_call_hooks(hooks):
+        result = _sync_hook_value(post_call, post_call(call, result))
+    return result
 
 
 def perform_chat_api_call(**kwargs: Any) -> Any:
@@ -1318,16 +1491,16 @@ def _call_adapter(
     admitted = llm_call_context(prechecked=True) if checked else contextlib.nullcontext()
     try:
         with provider_error_privacy_scope(privacy_safe_errors), admitted:
+            # The admin override first: a disabled provider gets no model-list request (TASK-15582).
+            refuse_admin_disabled(adapter, request)
             call_started = time.monotonic()
             _validate_audited_call_policy_transport(registry, provider, request)
             _validate_provider_model_selection(provider, request)
             if has_model_listing(provider):
                 _call_policy_after_model_discovery(provider, request, call_started)
             if request.get("stream"):
-                return _map_sync_stream_egress_errors(
-                    provider,
-                    adapter.stream(request, **timeout_kwargs),
-                )
+                stream = adapter.stream(request, **timeout_kwargs)
+                return close_before_first_read(_map_sync_stream_egress_errors(provider, stream), stream)
             return adapter.chat(request, **timeout_kwargs)
     except EgressPolicyError as exc:
         raise _map_provider_egress_error(provider, exc) from exc
@@ -1348,7 +1521,7 @@ async def perform_chat_api_call_async(**kwargs: Any) -> Any:
     adapter = registry.get_adapter(provider)
     if adapter is None:
         raise ChatConfigurationError(provider=provider, message="LLM adapter unavailable.")
-    call = _gateway_call(kwargs, provider, request)
+    call = _gateway_call(kwargs, provider, request, is_async=True)
     for pre_call in _pre_call_hooks(hooks):
         await _async_hook_value(pre_call(call))
     result = await _call_adapter_async(registry, adapter, provider, call.request, internal)
@@ -1368,6 +1541,8 @@ async def _call_adapter_async(
 
     try:
         with provider_error_privacy_scope(privacy_safe_errors), llm_call_context(prechecked=True):
+            # The admin override first: a disabled provider gets no model-list request (TASK-15582).
+            refuse_admin_disabled(adapter, request)
             call_started = time.monotonic()
             strict_policy = _validate_audited_call_policy_transport(
                 registry, provider, request
@@ -1387,10 +1562,7 @@ async def _call_adapter_async(
                     return _map_async_stream_egress_errors(provider, stream_iter)
                 except NotImplementedError:
                     stream_iter = adapter.stream(request, **timeout_kwargs)
-                    return _map_async_stream_egress_errors(
-                        provider,
-                        wrap_sync_stream(stream_iter),
-                    )
+                    return await _bridge_eager_sync_stream(provider, stream_iter)
 
             strict_native = strict_policy is not None and getattr(adapter, "strict_async_chat_is_native", None) is True
             if getattr(adapter, "async_chat_is_native", None) is True or strict_native:

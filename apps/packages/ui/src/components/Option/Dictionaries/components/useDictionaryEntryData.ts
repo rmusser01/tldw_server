@@ -2,9 +2,12 @@ import React from "react"
 import { useQuery } from "@tanstack/react-query"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import {
+  type DictionaryEntryListItem,
   buildDictionaryEntryGroupOptions,
   filterDictionaryEntriesBySearchAndGroup,
 } from "../entryListUtils"
+
+const EMPTY_ENTRIES: DictionaryEntryListItem[] = []
 
 type UseDictionaryEntryDataParams = {
   dictionaryId: number
@@ -14,7 +17,7 @@ type UseDictionaryEntryDataParams = {
 
 type DictionaryEntryDataState = {
   normalizedEntryGroupFilter?: string
-  entriesQueryKey: readonly [string, number, string]
+  entriesQueryKey: readonly [string, number] | readonly [string, number, string]
   allEntriesQueryKey: readonly [string, number]
   entriesStatus: "pending" | "success" | "error" | string
   entriesError: unknown
@@ -42,48 +45,35 @@ export function useDictionaryEntryData({
     return trimmed.length > 0 ? trimmed : undefined
   }, [entryGroupFilter])
 
-  const entriesQueryKey = React.useMemo(
-    () =>
-      [
-        "tldw:listDictionaryEntries",
-        dictionaryId,
-        normalizedEntryGroupFilter ?? "__all__",
-      ] as const,
-    [dictionaryId, normalizedEntryGroupFilter]
-  )
   const allEntriesQueryKey = React.useMemo(
-    () => ["tldw:listDictionaryEntriesAll", dictionaryId] as const,
+    () => ["tldw:listDictionaryEntries", dictionaryId] as const,
     [dictionaryId]
   )
-
-  const {
-    data: entriesData,
-    status: entriesStatus,
-    error: entriesError,
-    refetch: refetchEntries,
-  } = useQuery({
-    queryKey: entriesQueryKey,
-    queryFn: async () => {
-      await tldwClient.initialize()
-      const response = await tldwClient.listDictionaryEntries(
-        dictionaryId,
-        normalizedEntryGroupFilter
-      )
-      return response?.entries || []
-    },
-  })
-
-  const { data: allEntriesData } = useQuery({
+  const entriesQueryKey = React.useMemo(
+    () => normalizedEntryGroupFilter
+      ? [...allEntriesQueryKey, normalizedEntryGroupFilter] as const
+      : allEntriesQueryKey,
+    [allEntriesQueryKey, normalizedEntryGroupFilter]
+  )
+  const fetchEntries = async (group?: string) => {
+    await tldwClient.initialize()
+    const response = await tldwClient.listDictionaryEntries(dictionaryId, group)
+    return response?.entries || []
+  }
+  const allEntriesQuery = useQuery({
     queryKey: allEntriesQueryKey,
-    queryFn: async () => {
-      await tldwClient.initialize()
-      const response = await tldwClient.listDictionaryEntries(dictionaryId)
-      return response?.entries || []
-    },
+    queryFn: () => fetchEntries(),
   })
-
-  const entries = Array.isArray(entriesData) ? entriesData : []
-  const allEntries = Array.isArray(allEntriesData) ? allEntriesData : entries
+  const groupQuery = useQuery({
+    queryKey: entriesQueryKey,
+    queryFn: () => fetchEntries(normalizedEntryGroupFilter),
+    enabled: Boolean(normalizedEntryGroupFilter),
+  })
+  const {
+    data: entriesData, status: entriesStatus, error: entriesError, refetch: refetchEntries,
+  } = normalizedEntryGroupFilter ? groupQuery : allEntriesQuery
+  const entries = Array.isArray(entriesData) ? entriesData : EMPTY_ENTRIES
+  const allEntries = Array.isArray(allEntriesQuery.data) ? allEntriesQuery.data : entries
 
   const entryGroupOptions = React.useMemo(
     () => buildDictionaryEntryGroupOptions(allEntries),

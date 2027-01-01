@@ -22,7 +22,14 @@ def test_provider_endpoint_modules_import_without_cross_domain_cycle() -> None:
     environment.update(
         {
             "PYTHONDONTWRITEBYTECODE": "1",
-            "PYTHONPATH": str(repository_root),
+            "PYTHONPATH": os.pathsep.join(
+                str(path)
+                for path in (
+                    repository_root,
+                    repository_root / "packages/tldw_profile_core/src",
+                    repository_root / "apps/mcp-unified/src",
+                )
+            ),
             "TEST_MODE": "1",
             "TLDW_TEST_MODE": "1",
         }

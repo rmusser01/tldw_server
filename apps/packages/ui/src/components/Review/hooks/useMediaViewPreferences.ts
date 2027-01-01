@@ -26,6 +26,7 @@ const MEDIA_NAVIGATION_GENERATED_FALLBACK_STORAGE_KEY =
   'media:navigation:includeGeneratedFallback'
 const MEDIA_SIDEBAR_COLLAPSED_STORAGE_KEY = 'media:sidebar:collapsed'
 const MEDIA_LIBRARY_TOOLS_COLLAPSED_STORAGE_KEY = 'media:tools:collapsed'
+const MEDIA_FILTERS_COLLAPSED_STORAGE_KEY = 'media:filters:collapsed'
 const MEDIA_RESULTS_MIN_VISIBLE_ROWS = 5
 const MEDIA_RESULTS_MAX_VISIBLE_ROWS = 20
 const MEDIA_RESULTS_ROW_HEIGHT_STANDARD_PX = 68
@@ -53,6 +54,10 @@ export function useMediaViewPreferences() {
   )
   const [libraryToolsCollapsed, setLibraryToolsCollapsed] = useStorage<boolean>(
     MEDIA_LIBRARY_TOOLS_COLLAPSED_STORAGE_KEY,
+    true
+  )
+  const [filtersCollapsed, setFiltersCollapsed] = useStorage<boolean>(
+    MEDIA_FILTERS_COLLAPSED_STORAGE_KEY,
     true
   )
   const [navigationPanelVisible, setNavigationPanelVisible] = useStorage<boolean>(
@@ -88,6 +93,7 @@ export function useMediaViewPreferences() {
 
   const sidebarCollapsedValue = sidebarCollapsed === true
   const libraryToolsCollapsedValue = libraryToolsCollapsed !== false
+  const filtersCollapsedValue = filtersCollapsed !== false
   const navigationPanelVisibleValue = navigationPanelVisible !== false
   const includeGeneratedFallbackValue = includeGeneratedFallback !== false
 
@@ -278,6 +284,7 @@ export function useMediaViewPreferences() {
     sidebarCollapsedValue,
     libraryToolsCollapsed, setLibraryToolsCollapsed,
     libraryToolsCollapsedValue,
+    filtersCollapsedValue, setFiltersCollapsed,
     // Navigation panel
     navigationPanelVisible, setNavigationPanelVisible,
     navigationPanelVisibleValue,

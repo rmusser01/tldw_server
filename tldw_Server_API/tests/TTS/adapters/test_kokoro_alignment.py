@@ -69,6 +69,7 @@ async def test_generate_includes_alignment_metadata_for_pytorch(monkeypatch):
     adapter = KokoroAdapter({"kokoro_use_onnx": False})
     adapter.use_onnx = False
     adapter._deferred_model_load = False
+    adapter.kokoro_pt_model = object()
     adapter.ensure_initialized = AsyncMock(return_value=True)
 
     monkeypatch.setattr(

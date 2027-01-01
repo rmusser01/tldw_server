@@ -72,16 +72,6 @@ export const IngestWizardStepper: React.FC = () => {
     [currentStep, queueItems.length, selectedPreset, qi]
   )
 
-  const handleStepClick = useCallback(
-    (step: WizardStep) => {
-      // Only allow clicking on completed steps (backward navigation)
-      if (step < currentStep && step <= highestStep) {
-        goToStep(step)
-      }
-    },
-    [currentStep, highestStep, goToStep]
-  )
-
   return (
     <nav
       aria-label={qi("wizard.stepper.ariaLabel", "Ingest wizard progress")}
@@ -92,7 +82,7 @@ export const IngestWizardStepper: React.FC = () => {
           const isCompleted = meta.step < currentStep
           const isCurrent = meta.step === currentStep
           const isFuture = meta.step > currentStep
-          const isClickable = isCompleted && meta.step <= highestStep
+          const isClickable = processingState.status !== "running" && isCompleted && meta.step <= highestStep
           const isProcessingStep = meta.step === 4 && isCurrent && processingState.status === "running"
           const summary = getSummary(meta.step)
 
@@ -111,7 +101,7 @@ export const IngestWizardStepper: React.FC = () => {
               <li className="flex items-center">
                 <button
                   type="button"
-                  onClick={() => handleStepClick(meta.step)}
+                  onClick={() => goToStep(meta.step)}
                   disabled={!isClickable}
                   aria-current={isCurrent ? "step" : undefined}
                   aria-label={

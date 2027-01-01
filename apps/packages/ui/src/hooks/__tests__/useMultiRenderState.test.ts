@@ -40,6 +40,15 @@ describe("useMultiRenderState", () => {
     expect(result.current.playingId).toBeNull()
   })
 
+  it("sends a legacy render strip down the legacy backend instead of using the active gateway", async () => {
+    const { result } = renderHook(() => useMultiRenderState())
+    act(() => { result.current.addRender({ provider: "tldw", model: "kokoro", voice: "af_heart" }) })
+    await act(async () => { await result.current.generateRender(result.current.renders[0].id, "text") })
+    expect(resolveTtsProviderContext).toHaveBeenCalledWith("text", expect.objectContaining({
+      tldwBackend: "", tldwModel: "kokoro", tldwVoice: "af_heart"
+    }))
+  })
+
   it("addRender creates a new entry with idle state", () => {
     const { result } = renderHook(() => useMultiRenderState())
     let id: string

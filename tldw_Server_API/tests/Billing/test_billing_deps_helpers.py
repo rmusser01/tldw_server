@@ -190,3 +190,15 @@ class TestAddBillingHeaders:
         assert sensitive_detail not in rendered
         assert "super-secret" not in rendered
         assert "/private/plans.db" not in rendered
+
+
+def test_propagate_billing_headers_copies_only_present_meter_headers():
+    source = Response(headers={"X-Billing-Usage": "9", "X-Private-Source": "private"})
+    target = Response(headers={"X-Request-Id": "request-id"})
+
+    billing_deps.propagate_billing_headers(source, target)
+
+    assert target.headers["X-Billing-Usage"] == "9"
+    assert target.headers["X-Request-Id"] == "request-id"
+    assert "X-Billing-Limit" not in target.headers
+    assert "X-Private-Source" not in target.headers

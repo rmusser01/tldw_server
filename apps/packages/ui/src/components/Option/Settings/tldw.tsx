@@ -1,6 +1,7 @@
 import type { InitialChatSetupAttempt } from "@/utils/settings-return"
+import { useMfaLoginPrompt } from "@/components/Common/useMfaLoginPrompt"
+import { Alert } from "@/components/ui/primitives/Alert"
 import {
-  Alert,
   Form,
   Modal,
   Spin,
@@ -15,6 +16,7 @@ import { connectionAuthoritiesMatch } from "@/services/chat-surface-scope"
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
 import { assertAuthConnectionAttempt, type AuthConnectionAttempt } from "@/services/tldw/auth-connection-target"
 import { createServicePromptScopeChangedError, isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
+import { isForeignQuickstartCredential } from "@/services/tldw/single-user-credential"
 import { tldwAuth } from "@/services/tldw/TldwAuth"
 import { SettingsSkeleton } from "@/components/Common/Settings/SettingsSkeleton"
 import { DEFAULT_TLDW_API_KEY } from "@/services/tldw-server"
@@ -107,6 +109,7 @@ export const TldwSettings = ({ onDirtyChange, onSavingChange, onOpenDiagnostics,
   const [rememberApiKey, setRememberApiKey] = useState(true)
   const { isLoggedIn, setIsLoggedIn, loggedInUsername, signInTargetSaved, refreshLoginStatus } = useSettingsLoginStatus(form, !initializing)
   const authAttempt = useRef<AbortController | null>(null)
+  const { confirmMfa, mfaPrompt } = useMfaLoginPrompt()
   const saveAttempt = useRef<AbortController | null>(null)
   const initialSave = useRef<InitialChatSetupAttempt | null>(null)
   const authBoundaryRevision = useRef(0)
@@ -114,7 +117,14 @@ export const TldwSettings = ({ onDirtyChange, onSavingChange, onOpenDiagnostics,
     const unwatch = watchChatAccountChanges(invalidated => {
       if (invalidated) authBoundaryRevision.current += 1
     })
-    return () => { authAttempt.current?.abort(); saveAttempt.current?.abort(); initialSave.current?.cancel(); unwatch() }
+    return () => {
+      authAttempt.current?.abort()
+      authAttempt.current = null
+      saveAttempt.current?.abort()
+      saveAttempt.current = null
+      initialSave.current?.cancel()
+      unwatch()
+    }
   }, [])
   const beginAuthAttempt = (): AuthConnectionAttempt => {
     authAttempt.current?.abort()
@@ -135,6 +145,7 @@ export const TldwSettings = ({ onDirtyChange, onSavingChange, onOpenDiagnostics,
     assertAuthConnectionAttempt(attempt, form.getFieldsValue())
   }
   const showChangedAuthTarget = (error: unknown): boolean => {
+    if (!authAttempt.current) return true
     if (!isRequestConfigScopeChangedError(error)) return false
     message.warning(t('settings:tldw.login.saveFirst', 'Save connection settings before signing in.'))
     return true
@@ -222,6 +233,10 @@ export const TldwSettings = ({ onDirtyChange, onSavingChange, onOpenDiagnostics,
     setInitializingError(null)
     try {
       const config = await tldwClient.getConfig()
+      // getConfig withholds a key saved for a server other than a quickstart WebUI.
+      const apiKey = isForeignQuickstartCredential(config)
+        ? (await tldwClient.hydrateManualSingleUserCredential())?.apiKey
+        : config?.apiKey
       if (generation !== configLoadGeneration.current) return
       if (config) {
         setAuthMode(config.authMode)
@@ -249,7 +264,7 @@ export const TldwSettings = ({ onDirtyChange, onSavingChange, onOpenDiagnostics,
         setTimeoutPreset(determinePreset(nextTimeouts))
         setLoadedFormValues({
           serverUrl: config.serverUrl,
-          apiKey: config.apiKey,
+          apiKey,
           authMode: config.authMode,
           rememberApiKey: config.apiKeyPersistence !== 'session'
         })
@@ -475,6 +490,7 @@ export const TldwSettings = ({ onDirtyChange, onSavingChange, onOpenDiagnostics,
       }
     } catch (error) {
       initialSetup?.cancel()
+      if (saveAttempt.current !== attempt) return
       // Ant Design displays field validation failures beside the inputs.
       if (error && typeof error === 'object' && 'errorFields' in error) return
       const apiKeyRejected = error instanceof Error &&
@@ -816,10 +832,15 @@ export const TldwSettings = ({ onDirtyChange, onSavingChange, onOpenDiagnostics,
       await checkAuthAttempt(attempt)
       setLoading(true)
 
-      await tldwAuth.login({
+      const result = await tldwAuth.login({
         username: values.username,
         password: values.password
       }, attempt)
+      if (result?.mfa_required) {
+        form.setFieldValue('password', '')
+        setLoading(false)
+        if (!await confirmMfa(result)) return
+      }
 
       await refreshLoginStatus()
       message.success(t('settings:tldw.login.success', 'Login successful!'))
@@ -903,14 +924,20 @@ export const TldwSettings = ({ onDirtyChange, onSavingChange, onOpenDiagnostics,
       setConnectionDetail("");
       setCoreStatus("unknown");
       setRagStatus("unknown");
-      if (outcome === "unconfirmed") {
+      if (outcome === "unconfirmed" || (typeof outcome === "object" && !outcome.remoteLogoutConfirmed)) {
         message.warning(
           t(
             "settings:tldw.logout.unconfirmed",
             "The server did not confirm sign-out. This session may still be active.",
           ),
         );
-      } else {
+      }
+      if (typeof outcome === "object") {
+        message.warning(t(
+          "settings:tldw.logout.speechPreferencesRetained",
+          "Signed out locally, but this browser could not clear your saved speech preferences. Sign in to the same account and try again.",
+        ));
+      } else if (!outcome) {
         message.success(
           t("settings:tldw.logout.success", "Logged out successfully"),
         );
@@ -1074,37 +1101,40 @@ export const TldwSettings = ({ onDirtyChange, onSavingChange, onOpenDiagnostics,
       spinning={loading}
       tip={loading ? t('common:saving', 'Saving...') : undefined}>
       <div className="max-w-2xl">
+        {mfaPrompt}
         <RouteLeavePrompt
           when={connectionDirty}
           message={t('settings:tldw.unsaved.leave', 'You have unsaved connection settings. Leave this page and discard these changes?')}
         />
         {initializingError && (
           <Alert
-            type="error"
-            showIcon
-            closable
+            variant="error"
+            dismissible
+            dismissLabel={t('common:dismiss', 'Dismiss')}
             className="mb-4"
             title={t('settings:tldw.loadError', 'Unable to load tldw settings')}
-            description={initializingError}
-            onClose={() => setInitializingError(null)}
-          />
+            onDismiss={() => setInitializingError(null)}
+          >
+            {initializingError}
+          </Alert>
         )}
         {showDefaultKeyWarning && authMode === 'single-user' && (
           <Alert
-            type="warning"
-            showIcon
-            closable
+            variant="warning"
+            dismissible
+            dismissLabel={t('common:dismiss', 'Dismiss')}
             className="mb-4"
             title={t(
               'settings:tldw.defaultKeyWarning.title',
               'Default demo API key in use'
             )}
-            description={t(
+            onDismiss={() => setShowDefaultKeyWarning(false)}
+          >
+            {t(
               'settings:tldw.defaultKeyWarning.body',
               'You are using the default demo API key for tldw_server. For production or shared deployments, rotate the key on your server and update it here. Continue at your own risk.'
             )}
-            onClose={() => setShowDefaultKeyWarning(false)}
-          />
+          </Alert>
         )}
         <div className="mb-4 rounded-lg bg-surface2 p-4">
           <h3 className="mb-2 font-semibold">
@@ -1138,9 +1168,15 @@ export const TldwSettings = ({ onDirtyChange, onSavingChange, onOpenDiagnostics,
           </Space>
         </div>
         <TldwSettingsTabs authMode={authMode} isLoggedIn={isLoggedIn} billingAvailable={billingAvailable} />
-        {connectionDirty && <Alert className="mb-4" type="warning" showIcon
-          title={t('settings:tldw.unsaved.title', 'Unsaved connection settings')}
-          description={t('settings:tldw.unsaved.guidance', 'Save your connection settings before leaving this page, or cancel navigation to keep editing.')} />}
+        {connectionDirty && (
+          <Alert
+            className="mb-4"
+            variant="warning"
+            title={t('settings:tldw.unsaved.title', 'Unsaved connection settings')}
+          >
+            {t('settings:tldw.unsaved.guidance', 'Save your connection settings before leaving this page, or cancel navigation to keep editing.')}
+          </Alert>
+        )}
         <h2
           id="tldw-settings-connection"
           className="mb-4 scroll-mt-24 text-base font-semibold text-text">

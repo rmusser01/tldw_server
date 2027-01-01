@@ -28,10 +28,8 @@ async def test_shutdown_final_cleanup_tail_runs_helpers_in_order_and_returns_han
 
     handles = await shutdown_tail.shutdown_final_cleanup_tail(
         app="app",
-        db_pool="db-pool",
         session_manager="session-manager",
         heavy_startup_handles="heavy-startup",
-        in_pytest_for_db_pool_shutdown=True,
         in_pytest_for_tts_shutdown=True,
         import_exceptions=(ImportError,),
         startup_guard_exceptions=(RuntimeError,),
@@ -40,7 +38,6 @@ async def test_shutdown_final_cleanup_tail_runs_helpers_in_order_and_returns_han
     )
 
     assert [name for name, _ in calls] == ["cleanup", "post_runtime"]
-    assert calls[0][1]["db_pool"] == "db-pool"
     assert calls[0][1]["session_manager"] == "session-manager"
     assert calls[0][1]["heavy_startup_handles"] == "heavy-startup"
     assert calls[0][1]["timed_shutdown_segment"] is not None

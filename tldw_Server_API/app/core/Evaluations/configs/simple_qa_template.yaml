@@ -16,7 +16,7 @@ field_mappings:
 
 # Evaluation parameters
 evaluation_params:
-  # Scoring method: exact_match, contains, semantic, llm_judge
+  # Scoring method: exact_match, contains, similarity, llm_judge
   scoring_method: llm_judge
 
   # For exact_match scoring
@@ -26,7 +26,7 @@ evaluation_params:
   # For contains scoring
   required_keywords: []  # List of keywords that must appear
 
-  # For semantic scoring (requires embeddings)
+  # Similarity returns a string-similarity score. Add meets_threshold to output_fields to report this cutoff.
   similarity_threshold: 0.85
 
   # For LLM judge scoring
@@ -39,14 +39,14 @@ evaluation_params:
     Evaluate if the model answer is correct and complete.
     Consider factual accuracy and coverage of key points.
 
-    Score from 0.0 to 1.0 where:
-    - 1.0 = Perfectly correct and complete
-    - 0.75 = Mostly correct with minor issues
-    - 0.5 = Partially correct
-    - 0.25 = Mostly incorrect but has some correct elements
-    - 0.0 = Completely incorrect
+    Score from 1 (worst) to 10 (best) where:
+    - 10 = Perfectly correct and complete
+    - 7 = Mostly correct with minor issues
+    - 5 = Partially correct
+    - 3 = Mostly incorrect but has some correct elements
+    - 1 = Completely incorrect
 
-    Respond with: SCORE: X.X EXPLANATION: [brief explanation]
+    Respond with: SCORE: N EXPLANATION: [explanation], with N from 1 (worst) to 10 (best)
 
 # Categories to evaluate (optional - leave empty to test all)
 categories_to_test: []
@@ -75,7 +75,7 @@ sampling:
 
   # Stratified sampling by category
   stratified: false
-  questions_per_category: 10
+  questions_per_category: null  # Optional per-category cap, with or without stratification
 
 # Model generation parameters
 generation_params:
@@ -126,7 +126,7 @@ metadata:
     2. Update the dataset_source path
     3. Adjust field_mappings to match your data structure
     4. Choose appropriate scoring method
-    5. Run with: tldw-evals run my_qa_benchmark
+    5. Run with: tldw-evals benchmark run --config-file path/to/your_benchmark.yaml
 
   question_format_example:
     question: "What is the capital of France?"

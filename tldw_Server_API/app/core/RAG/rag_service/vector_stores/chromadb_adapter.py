@@ -6,18 +6,23 @@ the existing ChromaDBManager functionality.
 """
 
 import asyncio
-from collections.abc import Sequence
-from typing import Any, Literal, Optional, cast
+from collections.abc import Sequence, Sized
+from typing import Any, Literal, Optional, TypedDict, cast
 
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.Embeddings.chroma_results import embedding_rows, vector_page_items
 
 # Import existing ChromaDB implementation
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
 from tldw_Server_API.app.core.Metrics.traces import get_tracing_manager
 
 from .base import VectorSearchResult, VectorStoreAdapter, VectorStoreConfig
+
+
+class _GetOptions(TypedDict, total=False):
+    where: dict[str, Any]
 
 
 class ChromaDBNotInitializedError(RuntimeError):
@@ -51,6 +56,7 @@ class ChromaDBAdapter(VectorStoreAdapter):
         """
         super().__init__(config)
         self.manager: Optional[ChromaDBManager] = None
+        self._require_existing = False
         self._loop: Optional[asyncio.AbstractEventLoop] = None
 
     def _require_manager(self) -> ChromaDBManager:
@@ -305,33 +311,18 @@ class ChromaDBAdapter(VectorStoreAdapter):
             total = int(collection.count())
         except Exception:  # noqa: BLE001 - count best-effort
             total = 0
-        try:
-            data = collection.get(limit=limit, offset=offset, include=["embeddings", "documents", "metadatas"], where=filter)
-        except Exception:  # noqa: BLE001 - fallback when where unsupported
-            data = collection.get(limit=limit, offset=offset, include=["embeddings", "documents", "metadatas"])
-        items = []
-        data_dict = cast(dict[str, Any], data) if isinstance(data, dict) else {}
-        if data_dict.get('ids'):
-            embs = data_dict.get('embeddings') or []
-            # Convert numpy arrays to lists if needed
+        options: _GetOptions = {"where": filter} if filter is not None else {}
+        data = collection.get(limit=limit, offset=offset, include=["embeddings", "documents", "metadatas"], **options)
+        rows = embedding_rows(data)
+        if not isinstance(rows, Sized):
+            # Legacy conversion-only containers kept document/ID lookup available on failure.
             try:
-                if hasattr(embs, 'tolist'):
-                    embs = embs.tolist()
-            except Exception:  # noqa: BLE001 - best-effort conversion
+                rows = rows.tolist()
+            except (AttributeError, TypeError, ValueError, RuntimeError):
                 logger.debug("Chroma adapter failed to convert embeddings to list")
-            for i, vid in enumerate(data_dict['ids']):
-                vec: list[float] = []
-                try:
-                    vec = list(embs[i]) if isinstance(embs[i], (list, tuple)) else (embs[i].tolist() if hasattr(embs[i], 'tolist') else [])
-                except Exception:  # noqa: BLE001 - best-effort conversion
-                    vec = []
-                items.append({
-                    'id': vid,
-                    'vector': vec,
-                    'content': (data_dict.get('documents') or [""])[i] if data_dict.get('documents') else "",
-                    'metadata': (data_dict.get('metadatas') or [{}])[i] if data_dict.get('metadatas') else {},
-                })
-        return {'items': items, 'total': total}
+                rows = [[] for _ in data["ids"]]
+            data = {**data, "embeddings": rows}
+        return {"items": vector_page_items(data), "total": total}
 
     async def search(
         self,
@@ -359,7 +350,8 @@ class ChromaDBAdapter(VectorStoreAdapter):
 
         try:
             manager = self._require_manager()
-            collection = manager.get_or_create_collection(collection_name)
+            collection = (manager.get_collection(collection_name) if self._require_existing
+                          else manager.get_or_create_collection(collection_name))
 
             # Prepare include fields
             IncludeField = Literal["documents", "embeddings", "metadatas", "distances", "uris", "data"]
@@ -468,6 +460,16 @@ class ChromaDBAdapter(VectorStoreAdapter):
         except Exception:  # noqa: BLE001 - surface as adapter error
             logger.error("Failed to perform ChromaDB multi-search")
             raise
+
+    async def verify_existing_collection(self, collection_name: str) -> None:
+        """Switch this evaluation reader to get-only lookups before accessing an existing collection."""
+        root = DatabasePaths.resolve_user_chroma_directory(self.config.user_id)
+        if not (root / "chroma.sqlite3").is_file():
+            raise ValueError("The owner has no persistent Media vector index")
+        self._require_existing = True
+        if not self._initialized:
+            await self.initialize()
+        self._require_manager().get_collection(collection_name)
 
     async def get_collection_stats(self, collection_name: str) -> dict[str, Any]:
         """

@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import ast
 import builtins
+import os
 import sys
 from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
 from typing import Callable
@@ -264,6 +266,7 @@ MINIMAL_TAIL_ROUTER_DEFINITION_DATA = (
         "/api/v1",
         ("agent-orchestration",),
         "/agent-orchestration",
+        "",
     ),
     (
         "tldw_Server_API.app.api.v1.endpoints.setup",
@@ -271,6 +274,7 @@ MINIMAL_TAIL_ROUTER_DEFINITION_DATA = (
         "/api/v1",
         ("setup",),
         "/setup/status",
+        "setup",
     ),
     (
         "tldw_Server_API.app.api.v1.endpoints.metrics",
@@ -278,6 +282,7 @@ MINIMAL_TAIL_ROUTER_DEFINITION_DATA = (
         "/api/v1",
         ("metrics",),
         "/metrics/text",
+        "",
     ),
     (
         "tldw_Server_API.app.api.v1.endpoints.authnz_debug",
@@ -285,8 +290,27 @@ MINIMAL_TAIL_ROUTER_DEFINITION_DATA = (
         "/api/v1",
         ("authnz-debug",),
         "/authnz-debug/status",
+        "",
     ),
 )
+
+
+@pytest.fixture
+def enabled_media_audio_routes(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Keep resolution contracts independent of other suites' route disables."""
+    from tldw_Server_API.app.core.config import _route_toggle_policy
+
+    enabled_routes = os.environ.get("ROUTES_ENABLE", "")
+    try:
+        with monkeypatch.context() as route_env:
+            route_env.setenv(
+                "ROUTES_ENABLE",
+                ",".join((enabled_routes, "media", "audio", "audio-websocket")),
+            )
+            _route_toggle_policy.cache_clear()
+            yield
+    finally:
+        _route_toggle_policy.cache_clear()
 
 
 def _main_source_text() -> str:
@@ -1712,6 +1736,11 @@ def test_iter_core_router_specs_populates_expected_specs(monkeypatch: pytest.Mon
     )
     _install_fake_router_module(
         monkeypatch,
+        "tldw_Server_API.app.api.v1.endpoints.sync_chat_h4",
+        path="/sync/v2/chat/consent",
+    )
+    _install_fake_router_module(
+        monkeypatch,
         "tldw_Server_API.app.api.v1.endpoints.tools",
         path="/tools",
     )
@@ -1832,8 +1861,13 @@ def test_iter_core_router_specs_populates_expected_specs(monkeypatch: pytest.Mon
     assert by_key["consent"].tags == ("consent",)
     assert by_key["setup"].prefix == "/api/v1"
     assert by_key["setup"].tags == ("setup",)
-    assert by_key["sync"].prefix == "/api/v1/sync"
-    assert by_key["sync"].tags == ("sync",)
+    # Both routers share the sync toggle and mount at different prefixes.
+    assert by_first_path["/send"].prefix == "/api/v1/sync"
+    assert by_first_path["/send"].tags == ("sync",)
+    assert by_first_path["/send"].route_key == "sync"
+    assert by_first_path["/sync/v2/chat/consent"].prefix == "/api/v1"
+    assert by_first_path["/sync/v2/chat/consent"].tags == ("sync-v2-chat-h4",)
+    assert by_first_path["/sync/v2/chat/consent"].route_key == "sync"
     assert by_key["tools"].prefix == "/api/v1"
     assert by_key["tools"].tags == ("tools",)
     assert by_key["tools"].default_stable is False
@@ -4426,6 +4460,15 @@ def test_minimal_test_router_specs_participate_in_route_policy(
     assert set(actual_counts) - set(expected_counts) == set()
 
 
+def test_minimal_optional_setup_router_participates_in_route_policy() -> None:
+    """Verify setup API routes can be disabled by generated runtime configs."""
+    from tldw_Server_API.app.api.v1.router_groups.minimal import iter_minimal_optional_router_specs
+
+    setup_spec = next(spec for spec in iter_minimal_optional_router_specs() if spec.name == "setup")
+
+    assert setup_spec.route_key == "setup"
+
+
 def test_minimal_source_delegates_always_included_routers_to_imported_specs() -> None:
     """Verify minimal always-included router specs no longer direct-import endpoints."""
     source = _minimal_group_source_text()
@@ -6108,6 +6151,7 @@ def test_iter_minimal_optional_router_specs_defers_media_attr_lookup(
     assert access_count == {f"{module_name}.router": 1}
 
 
+@pytest.mark.usefixtures("enabled_media_audio_routes")
 def test_iter_minimal_optional_router_specs_skips_media_missing_import_failures(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -6152,6 +6196,7 @@ def test_iter_minimal_optional_router_specs_skips_media_missing_import_failures(
     assert "missing during import" in skip_message
 
 
+@pytest.mark.usefixtures("enabled_media_audio_routes")
 def test_iter_minimal_optional_router_specs_skips_media_missing_attribute_failures(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -6179,6 +6224,7 @@ def test_iter_minimal_optional_router_specs_skips_media_missing_attribute_failur
     assert f"{module_name}.router" in skip_message
 
 
+@pytest.mark.usefixtures("enabled_media_audio_routes")
 @pytest.mark.parametrize(
     ("exception_type", "message"),
     (
@@ -8628,8 +8674,9 @@ def test_iter_minimal_optional_router_specs_defers_tail_attr_lookup(
             "prefix": prefix,
             "tags": tags,
             "path": path,
+            "route_key": route_key,
         }
-        for module_name, expected_name, prefix, tags, path in MINIMAL_TAIL_ROUTER_DEFINITION_DATA
+        for module_name, expected_name, prefix, tags, path, route_key in MINIMAL_TAIL_ROUTER_DEFINITION_DATA
     }
     router_definitions = tuple(definitions_by_module.values())
     access_count = {
@@ -8738,7 +8785,7 @@ def test_iter_minimal_optional_router_specs_defers_tail_attr_lookup(
         spec = selected_specs[str(definition["expected_name"])]
         assert spec.prefix == definition["prefix"]
         assert spec.tags == definition["tags"]
-        assert spec.route_key == ""
+        assert spec.route_key == definition["route_key"]
         assert spec.skip_context == "in minimal test app"
         assert spec.default_stable is True
         assert [exc.__name__ for exc in spec.skip_exceptions] == [
@@ -8769,11 +8816,11 @@ def test_iter_minimal_optional_router_specs_skips_tail_missing_import_failures(
 
     tail_modules = {
         module_name
-        for module_name, _expected_name, _prefix, _tags, _path in MINIMAL_TAIL_ROUTER_DEFINITION_DATA
+        for module_name, _expected_name, _prefix, _tags, _path, _route_key in MINIMAL_TAIL_ROUTER_DEFINITION_DATA
     }
     expected_names = {
         expected_name
-        for _module_name, expected_name, _prefix, _tags, _path in MINIMAL_TAIL_ROUTER_DEFINITION_DATA
+        for _module_name, expected_name, _prefix, _tags, _path, _route_key in MINIMAL_TAIL_ROUTER_DEFINITION_DATA
     }
 
     specs = list(iter_minimal_optional_router_specs())
@@ -8804,7 +8851,7 @@ def test_iter_minimal_optional_router_specs_skips_tail_missing_import_failures(
     assert debug_messages == [
         f"Skipping {expected_name} router in minimal test app: "
         f"{module_name} missing during import"
-        for module_name, expected_name, _prefix, _tags, _path in MINIMAL_TAIL_ROUTER_DEFINITION_DATA
+        for module_name, expected_name, _prefix, _tags, _path, _route_key in MINIMAL_TAIL_ROUTER_DEFINITION_DATA
     ]
 
 
@@ -10335,7 +10382,7 @@ def test_iter_minimal_optional_router_specs_populates_llm_specs(monkeypatch: pyt
     assert by_first_path["/agent-orchestration"].route_key == ""
     assert by_first_path["/setup/status"].prefix == "/api/v1"
     assert by_first_path["/setup/status"].tags == ("setup",)
-    assert by_first_path["/setup/status"].route_key == ""
+    assert by_first_path["/setup/status"].route_key == "setup"
     assert by_first_path["/metrics/text"].prefix == "/api/v1"
     assert by_first_path["/metrics/text"].tags == ("metrics",)
     assert by_first_path["/metrics/text"].route_key == ""
@@ -10753,6 +10800,7 @@ def test_iter_minimal_optional_router_specs_defers_audio_router_attr_lookup(
     }
 
 
+@pytest.mark.usefixtures("enabled_media_audio_routes")
 def test_iter_minimal_optional_router_specs_skips_audio_router_missing_import_failures(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -10810,6 +10858,7 @@ def test_iter_minimal_optional_router_specs_skips_audio_router_missing_import_fa
     )
 
 
+@pytest.mark.usefixtures("enabled_media_audio_routes")
 def test_iter_minimal_optional_router_specs_skips_audio_router_missing_attribute_failures(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -10849,6 +10898,7 @@ def test_iter_minimal_optional_router_specs_skips_audio_router_missing_attribute
     )
 
 
+@pytest.mark.usefixtures("enabled_media_audio_routes")
 @pytest.mark.parametrize(
     ("exception_type", "message"),
     (

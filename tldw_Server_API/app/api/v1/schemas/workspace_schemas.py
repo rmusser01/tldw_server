@@ -16,6 +16,7 @@ from pydantic import (
     StrictBool,
     StrictInt,
     StrictStr,
+    TypeAdapter,
     field_validator,
     model_validator,
 )
@@ -470,6 +471,7 @@ def _validate_json_size(value: Any, *, field_name: str, max_bytes: int) -> Any:
 
 class WorkspaceUpsertRequest(BaseModel):
     name: str
+    description: str | None = None
     archived: bool = False
     study_materials_policy: Literal["general", "workspace"] = "general"
     workspace_profile: WorkspaceProfile = "research"
@@ -485,6 +487,7 @@ class WorkspaceUpsertRequest(BaseModel):
 
 class WorkspacePatchRequest(BaseModel):
     name: str | None = None
+    description: str | None = None
     archived: bool | None = None
     study_materials_policy: Literal["general", "workspace"] | None = None
     workspace_profile: WorkspaceProfile | None = None
@@ -524,7 +527,10 @@ class WorkspacePatchRequest(BaseModel):
 
 class WorkspaceResponse(BaseModel):
     id: str
+    source_selection_explicit: bool = False
+    source_revision: str | None = None
     name: str | None = None
+    description: str | None = None
     archived: bool = False
     study_materials_policy: Literal["general", "workspace"] = "general"
     workspace_profile: WorkspaceProfile = "research"
@@ -761,7 +767,10 @@ class WorkspaceSourceCreateRequest(BaseModel):
     source_type: str
     url: str | None = None
     position: int = 0
-    selected: bool = True
+    selected: bool | None = Field(
+        default=None,
+        description="Omit or send null to inherit workspace selection. A new source is selected in implicit-all mode.",
+    )
     review_state: WorkspaceSourceCreateReviewState = "unset"
 
 
@@ -806,7 +815,14 @@ class WorkspaceSourceResponse(BaseModel):
 
 
 class WorkspaceSourceSelectionRequest(BaseModel):
-    selected_ids: list[str]
+    selected_ids: list[str] | None
+    expected_revision: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+class WorkspaceSourceLayoutRequest(BaseModel):
+    expected_revision: str = Field(min_length=1, max_length=128)
+    ordered_ids: list[str] = Field(max_length=4096)
+    remove_ids: list[str] = Field(max_length=4096)
 
 
 class WorkspaceSourceReorderRequest(BaseModel):
@@ -863,6 +879,7 @@ class WorkspaceSourceStatusResponse(BaseModel):
     id: str
     workspace_id: str
     media_id: int | None = None
+    catalog_item_version: int | None = Field(default=None, ge=1)
     title: str
     source_type: str
     url: str | None = None
@@ -1209,6 +1226,7 @@ class WorkspaceSandboxRootProvisionResponse(BaseModel):
 
 
 class WorkspaceCapabilitiesResponse(BaseModel):
+    versioned_quick_note_unlink: bool = True
     workspace_id: str
     workspace_profile: WorkspaceProfile = "research"
     workspace_kind: WorkspaceKind = "research_workspace"
@@ -1543,14 +1561,30 @@ class WorkspaceNoteCreateRequest(BaseModel):
     keywords: list[str] = Field(default_factory=list)
 
 
-class WorkspaceNoteUpdateRequest(BaseModel):
-    title: str | None = None
-    content: str | None = None
-    keywords_json: str | None = None
+_WORKSPACE_NOTE_KEYWORDS = TypeAdapter(list[str])
+
+
+class WorkspaceNoteUpdateRequest(WorkspaceNoteCreateRequest):
+    """Edit the supplied fields at the given version. Omitted fields retain their values."""
+
+    keywords_json: str = Field(
+        default="[]",
+        description="Legacy JSON-encoded string list. If keywords is also supplied, both lists must match.",
+    )
     version: int = Field(..., description="Current version for optimistic locking")
+
+    @model_validator(mode="after")
+    def validate_keyword_representations(self) -> WorkspaceNoteUpdateRequest:
+        if "keywords_json" in self.model_fields_set:
+            legacy_keywords = _WORKSPACE_NOTE_KEYWORDS.validate_json(self.keywords_json)
+            if "keywords" in self.model_fields_set and self.keywords != legacy_keywords:
+                raise ValueError("keywords and keywords_json must contain the same list")
+        return self
 
 
 class WorkspaceNoteResponse(BaseModel):
+    canonical_note_id: str | None = None
+    canonical_version: int | None = None
     id: int
     workspace_id: str
     title: str

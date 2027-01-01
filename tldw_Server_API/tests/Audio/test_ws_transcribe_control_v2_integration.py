@@ -5,6 +5,7 @@ import base64
 from collections import deque
 import json
 import struct
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -51,6 +52,50 @@ def _audio_frame(sample: int) -> dict[str, Any]:
         "type": "audio",
         "data": base64.b64encode(raw).decode("ascii"),
     }
+
+
+@pytest.mark.asyncio
+async def test_parakeet_websocket_emits_each_due_window_and_one_commit_tail(monkeypatch):
+    import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified as unified
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Parakeet_Core_Streaming import transcriber as core
+
+    monkeypatch.setattr(core, "_variant_decode_fn", lambda *_: lambda audio, rate: f"samples-{len(audio)}")
+    source = struct.pack("<h", 123) * 36000
+    ws = _DummyWebSocket([
+        {**_strict_config(), "model": "parakeet", "chunk_duration": 1.0, "enable_partial": False},
+        {"type": "audio", "data": base64.b64encode(source).decode("ascii")},
+        {"type": "commit"}, {"type": "commit"}, {"type": "stop"},
+    ])
+
+    await unified.handle_unified_websocket(ws, unified.UnifiedStreamingConfig(overlap_duration=0.5, enable_vad=False))
+
+    finals = [f for f in ws.sent if f.get("type") == "final"]
+    assert [f["text"] for f in finals] == ["samples-16000"] * 3 + ["samples-12000"]
+    assert [f["chunk_end"] for f in finals] == pytest.approx([1, 1.5, 2, 2.25])
+    assert all("_audio_chunk" not in f for f in finals)
+    assert [f["text"] for f in ws.sent if f.get("type") == "full_transcript"] == [
+        "samples-16000 samples-16000 samples-16000 samples-12000"
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("auto_commit", [False, True])
+async def test_parakeet_tail_error_ends_stream_before_another_commit(monkeypatch, auto_commit):
+    import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified as unified
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Parakeet_Core_Streaming import transcriber as core
+
+    monkeypatch.setattr(core, "_variant_decode_fn", lambda *_: lambda *_args: "[Transcription error] decoder failed")
+    monkeypatch.setattr(unified, "SileroTurnDetector", lambda **kw: SimpleNamespace(
+        available=True, observe=lambda _audio: True, last_trigger_at=0,
+    ))
+    ws = _DummyWebSocket([
+        {**_strict_config(), "model": "parakeet", "enable_partial": False, "enable_vad": auto_commit},
+        _audio_frame(123), {"type": "commit"}, {"type": "stop"},
+    ])
+
+    await unified.handle_unified_websocket(ws, unified.UnifiedStreamingConfig())
+    assert [frame.get("code") for frame in ws.sent if frame["type"] == "error"] == ["provider_error"]
+    assert not any(frame["type"] in {"final", "full_transcript"} for frame in ws.sent)
 
 
 def test_drop_oldest_buffered_audio_rounds_up_to_preserve_frame_alignment() -> None:

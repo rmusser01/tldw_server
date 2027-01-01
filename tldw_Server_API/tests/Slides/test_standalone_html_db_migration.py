@@ -136,14 +136,67 @@ def _create_incomplete_v2_version_metadata_database(db_path) -> None:
                 conn.execute(f"ALTER TABLE presentations_versions DROP COLUMN {column}")
 
 
-def test_new_database_is_created_at_schema_v2(tmp_path):
+def test_existing_visual_slides_become_searchable_without_editing_snapshots(tmp_path):
+    db_path = tmp_path / "Slides.db"
+    original = SlidesDatabase(db_path=db_path, client_id="old")
+    slide = {
+        "order": 0,
+        "layout": "content",
+        "content": "Authored",
+        "metadata": {"visual_blocks": [{"type": "stat_group", "items": [{"label": "Revisions", "value": 0}]}]},
+    }
+    created = original.create_presentation(
+        presentation_id="legacy",
+        title="Measurements",
+        description=None,
+        theme="black",
+        marp_theme=None,
+        settings=None,
+        studio_data=None,
+        slides=json.dumps([slide]),
+        slides_text="Authored",
+        source_type="manual",
+        source_ref=None,
+        source_query=None,
+        custom_css=None,
+    )
+    original.close_connection()
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("UPDATE schema_version SET version = 2")
+        # A pre-existing HTML document has its own search projection.
+        conn.execute(
+            "INSERT INTO presentations(id, title, slides, slides_text, content_kind, html_document, "
+            "created_at, last_modified, client_id) VALUES ('html', 'HTML', ?, 'HTML text', "
+            "'standalone_html', '<h1>HTML</h1>', '', '', 'old')",
+            (created.slides,),
+        )
+        before = conn.execute("SELECT payload_json FROM presentations_versions").fetchall()
+    for _ in range(2):
+        db = SlidesDatabase(db_path=db_path, client_id="reader")
+        hits, total = db.search_presentations(query="Revisions", limit=10, offset=0, include_deleted=False)
+        assert total == 1
+        assert hits[0].slides_text.splitlines().count("- Revisions: 0") == 1
+        assert "Authored" in hits[0].slides_text
+        assert (hits[0].slides, hits[0].version, hits[0].last_modified) == (
+            created.slides,
+            created.version,
+            created.last_modified,
+        )
+        assert db.get_presentation_by_id("html").html_document == "<h1>HTML</h1>"
+        assert db.get_presentation_by_id("html").slides_text == "HTML text"
+        db.close_connection()
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT payload_json FROM presentations_versions").fetchall() == before
+
+
+def test_new_database_is_created_at_current_schema(tmp_path):
     db_path = tmp_path / "Slides.db"
     db = SlidesDatabase(db_path=db_path, client_id="tester")
     db.close_connection()
 
     versions, columns, tables, indexes = _schema_snapshot(db_path)
 
-    assert versions == [2]
+    assert versions == [slides_migrations.SLIDES_SCHEMA_VERSION]
     assert {
         "content_kind",
         "html_document",
@@ -165,7 +218,7 @@ def test_future_schema_is_rejected_without_structural_mutation(tmp_path):
     db_path = tmp_path / "Slides.db"
     with sqlite3.connect(db_path) as conn:
         conn.execute("CREATE TABLE schema_version (version INTEGER PRIMARY KEY NOT NULL)")
-        conn.execute("INSERT INTO schema_version (version) VALUES (3)")
+        conn.execute("INSERT INTO schema_version (version) VALUES (?)", (slides_migrations.SLIDES_SCHEMA_VERSION + 1,))
         conn.execute(
             """
             CREATE TABLE presentations (
@@ -209,7 +262,7 @@ def test_legacy_schema_upgrades_and_backfills_structured_rows(tmp_path, schema_v
     assert row.html_document is None
     assert row.generation_job_uuid is None
     assert fts_counts == (1, 1)
-    assert _schema_snapshot(db_path)[0] == [2]
+    assert _schema_snapshot(db_path)[0] == [slides_migrations.SLIDES_SCHEMA_VERSION]
 
 
 @pytest.mark.parametrize("version_rows", [(), (0, 1)])
@@ -220,10 +273,10 @@ def test_migration_normalizes_empty_or_multiple_version_rows(tmp_path, version_r
     db = SlidesDatabase(db_path=db_path, client_id="tester")
     db.close_connection()
 
-    assert _schema_snapshot(db_path)[0] == [2]
+    assert _schema_snapshot(db_path)[0] == [slides_migrations.SLIDES_SCHEMA_VERSION]
 
 
-def test_schema_v2_reopen_is_idempotent(tmp_path):
+def test_current_schema_reopen_is_idempotent(tmp_path):
     db_path = tmp_path / "Slides.db"
     first = SlidesDatabase(db_path=db_path, client_id="first")
     first.close_connection()
@@ -232,7 +285,7 @@ def test_schema_v2_reopen_is_idempotent(tmp_path):
     second.close_connection()
 
     versions, columns, tables, _ = _schema_snapshot(db_path)
-    assert versions == [2]
+    assert versions == [slides_migrations.SLIDES_SCHEMA_VERSION]
     assert len(columns) == len(set(columns))
     assert {"slides_generation_receipts", "slides_generation_inputs"}.issubset(tables)
     assert {"title", "deleted"}.issubset(_version_columns(db_path))
@@ -361,7 +414,7 @@ def test_concurrent_connections_complete_incomplete_v2_version_metadata(tmp_path
     assert {"title", "deleted"}.issubset(_version_columns(db_path))
 
 
-def test_complete_v2_reopen_is_read_only_under_competing_writer(tmp_path):
+def test_current_schema_reopen_is_read_only_under_competing_writer(tmp_path):
     db_path = tmp_path / "Slides.db"
     first = SlidesDatabase(db_path=db_path, client_id="first")
     first.close_connection()
@@ -374,7 +427,7 @@ def test_complete_v2_reopen_is_read_only_under_competing_writer(tmp_path):
         try:
             reopened = SlidesDatabase(db_path=db_path, client_id="second")
         except SchemaError as exc:
-            pytest.fail(f"normalized v2 reopen attempted a write lock: {exc}")
+            pytest.fail(f"current schema reopen attempted a write lock: {exc}")
         reopened.close_connection()
         after_data_version = int(observer.execute("PRAGMA data_version").fetchone()[0])
     finally:
@@ -440,7 +493,7 @@ def test_concurrent_connections_can_migrate_the_same_database(tmp_path):
 
     assert all(not thread.is_alive() for thread in threads)
     assert errors == []
-    assert _schema_snapshot(db_path)[0] == [2]
+    assert _schema_snapshot(db_path)[0] == [slides_migrations.SLIDES_SCHEMA_VERSION]
 
 
 def test_migration_runner_never_uses_executescript(tmp_path):
@@ -458,4 +511,4 @@ def test_migration_runner_never_uses_executescript(tmp_path):
     finally:
         conn.close()
 
-    assert _schema_snapshot(db_path)[0] == [2]
+    assert _schema_snapshot(db_path)[0] == [slides_migrations.SLIDES_SCHEMA_VERSION]

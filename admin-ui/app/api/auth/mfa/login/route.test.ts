@@ -27,6 +27,21 @@ describe('POST /api/auth/mfa/login', () => {
     vi.useRealTimers();
   });
 
+  it('forwards the cookie and browser header independently, excluding unrelated cookies', async () => {
+    const upstream = vi.fn().mockResolvedValue(Response.json({ detail: 'Invalid code' }, { status: 401 }));
+    vi.stubGlobal('fetch', upstream);
+    const { POST } = await import('./route');
+    const response = await POST(new NextRequest('http://localhost/api/auth/mfa/login', {
+      method: 'POST',
+      headers: { cookie: 'other=unused; admin_mfa_csrf=challenge', 'X-CSRF-Token': 'submitted' },
+    }));
+    const headers = new Headers(upstream.mock.calls[0][1].headers);
+    expect(headers.get('cookie')).toBe('csrf_token=challenge');
+    expect(headers.get('X-CSRF-Token')).toBe('submitted');
+    expect(response.status).toBe(401);
+    expect(response.cookies.has('admin_mfa_csrf')).toBe(false);
+  });
+
   it('returns 504 when the upstream MFA login request times out', async () => {
     vi.useFakeTimers();
     vi.stubGlobal('fetch', vi.fn().mockImplementation((_url: string, init?: RequestInit) => {

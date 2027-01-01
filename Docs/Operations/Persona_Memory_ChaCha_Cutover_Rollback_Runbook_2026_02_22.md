@@ -59,9 +59,9 @@ while True:
 PY
 ```
 
-Notes:
-- Re-running is safe; deterministic IDs skip duplicates.
-- Persist `next_checkpoint` if you need to resume after interruption.
+Save the entire `next_checkpoint` for this user and persona after each successful batch. Each stream records its last source timestamp and ID, so deleting an earlier row during a repair cannot skip a later one. The offset fields count processed rows. Older checkpoints containing only offsets safely replay from the beginning. A storage error raises and stops the loop. Fix the error and retry from the last saved checkpoint. Rows already committed by the interrupted batch keep their deterministic IDs. Resuming from `None` also works if the checkpoint was lost or if historical rows were added behind the saved position.
+
+If you ran an earlier cutover, repeat it from `checkpoint = None` for each migrated user and persona before relying on `chacha_only` reads. The replay archives existing copies of hidden legacy memories and preserves destination content, previously archived memories, and deletions. Newly migrated hidden memories enter ChaCha archived. Users who opted out stay excluded.
 
 ## Validation
 Run Stage 0 regression checks:
@@ -69,6 +69,7 @@ Run Stage 0 regression checks:
 ```bash
 source .venv/bin/activate
 python -m pytest -q \
+  tldw_Server_API/tests/Persona/test_persona_memory_cutover.py \
   tldw_Server_API/tests/Persona/test_persona_memory_integration.py \
   tldw_Server_API/tests/Persona/test_persona_ws.py \
   tldw_Server_API/tests/Persona/test_ws_metrics_persona.py \

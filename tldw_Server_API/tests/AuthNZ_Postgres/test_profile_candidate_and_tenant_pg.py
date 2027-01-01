@@ -103,7 +103,7 @@ async def test_postgres_tenant_provisioning_uses_real_defaults_and_rolls_back(
             _principal(actor_user_id),
         )
 
-    assert raised.value.status_code == 500
+    assert raised.value.status_code == 409
     assert (
         await test_db_pool.fetchval(
             "SELECT COUNT(*) FROM public.users WHERE username = $1",
@@ -193,3 +193,16 @@ async def test_postgres_core_startup_repairs_legacy_candidate_timestamps(
         "AND column_name = 'updated_at'"
     )
     assert data_type == "timestamp with time zone"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["username", "email", "org_name", "user_write", "org_write", "membership_write", "unrelated_unique"])
+async def test_native_tenant_provisioning_contract(test_db_pool, monkeypatch, scenario):
+    from tldw_Server_API.tests.helpers.authnz_seed import ensure_test_user
+    from tldw_Server_API.tests.helpers.tenant_provisioning import check_tenant_provisioning
+
+    token = uuid.uuid4().hex[:12]
+    actor = await ensure_test_user(
+        test_db_pool, username=f"admin_{token}", email=f"admin_{token}@example.test", role="admin",
+    )
+    await check_tenant_provisioning(test_db_pool, _principal(actor), monkeypatch, scenario)

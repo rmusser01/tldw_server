@@ -275,8 +275,9 @@ async def test_reciprocal_admin_bulk_membership_updates_lock_users_without_deadl
         pool = test_db_pool.pool
 
         @asynccontextmanager
-        async def transaction(self, *, acquire_timeout_seconds: float | None = None):
+        async def transaction(self, *, acquire_timeout_seconds: float | None = None, read_only: bool = False):
             async with test_db_pool.transaction(
+                read_only=read_only,
                 acquire_timeout_seconds=(
                     5.0 if acquire_timeout_seconds is None else acquire_timeout_seconds
                 ),
@@ -303,7 +304,7 @@ async def test_reciprocal_admin_bulk_membership_updates_lock_users_without_deadl
         return object()
 
     async def _before_values(**_kwargs):
-        return {}
+        return admin_profiles_service.BulkProfileSnapshot()
 
     monkeypatch.setattr(admin_profiles_service, "get_db_pool", _get_pool)
     monkeypatch.setattr(
@@ -376,3 +377,57 @@ async def test_reciprocal_admin_bulk_membership_updates_lock_users_without_deadl
     ]
     expected_lock_order = tuple(sorted((first_id, second_id)))
     assert profile_service.lock_calls == [expected_lock_order, expected_lock_order]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_bulk_receipt_uses_native_revision_and_inherited_values(test_db_pool, monkeypatch, dry_run):
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.core.UserProfiles.overrides_repo import OrgProfileOverridesRepo
+
+    pool = test_db_pool
+    suffix = uuid.uuid4().hex[:8]
+    actor = await _create_user(pool, "bulk_admin_" + suffix, role="admin")
+    target = await _create_user(pool, "bulk_user_" + suffix, role="user")
+    key = "limits.storage_quota_mb"
+    groups = AuthnzOrgsTeamsRepo(pool)
+    org = await groups.create_organization_with_owner_membership(
+        name="Bulk quota " + suffix,
+        owner_user_id=actor,
+        context=_BOOTSTRAP,
+    )
+    org_id = int(org["id"])
+    await groups.add_org_member(org_id=org_id, user_id=target, role="member", context=_BOOTSTRAP)
+    await OrgProfileOverridesRepo(pool).upsert_override(org_id=org_id, key=key, value=128, updated_by=actor)
+    before = await UserProfileService(pool).get_profile_version(user_id=target)
+    monkeypatch.setattr(admin_profiles_service, "get_db_pool", AsyncMock(return_value=pool))
+    monkeypatch.setattr(admin_profiles_service, "_load_bulk_user_candidates", AsyncMock(return_value=[target]))
+    monkeypatch.setattr(admin_profiles_service.admin_scope_service, "enforce_admin_user_scope", AsyncMock())
+    address = f"CHANGED-{suffix}@EXAMPLE.COM"
+    response, audit = await admin_profiles_service.bulk_update_user_profiles(
+        payload=UserProfileBulkUpdateRequest(
+            user_ids=[target],
+            dry_run=dry_run,
+            confirm=True,
+            updates=[
+                UserProfileUpdateEntry(key=k, value=v)
+                for k, v in [(key, 256), (key, "invalid"), (key, None), (key, 512), ("identity.email", address)]
+            ],
+        ),
+        principal=AuthPrincipal(kind="user", user_id=actor, roles=["admin", "user"], is_admin=True),
+    )
+    receipt = response.results[0]
+    assert [(d.before, d.after) for d in receipt.diffs] == [
+        (128, 256),
+        (256, 128),
+        (128, 512),
+        (f"bulk_user_{suffix}@example.com", address.lower()),
+    ]
+    assert receipt.applied == [key, key, key, "identity.email"]
+    assert [(e.key, e.message) for e in receipt.skipped] == [(key, "type_mismatch")]
+    assert (audit["metadata"]["updated"], audit["metadata"]["failed"]) == (1, 0)
+    assert receipt.profile_version == await UserProfileService(pool).get_profile_version(user_id=target)
+    assert (receipt.profile_version == before) == dry_run
+    stored = await pool.fetchone("SELECT email FROM users WHERE id = ?", target)
+    assert stored["email"] == (f"bulk_user_{suffix}@example.com" if dry_run else address.lower())

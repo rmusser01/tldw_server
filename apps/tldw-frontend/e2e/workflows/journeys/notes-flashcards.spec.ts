@@ -62,7 +62,7 @@ test.describe('Notes -> Flashcards journey', () => {
     const captureWrite = (response: Response) => {
       if (
         response.request().method() === 'POST' &&
-        /\/api\/v1\/flashcards(?:\/generate|\/review)?$/.test(new URL(response.url()).pathname)
+        /\/api\/v1\/flashcards(?:\/(?:generate|bulk|review))?$/.test(new URL(response.url()).pathname)
       ) {
         writes.push(response);
       }
@@ -95,11 +95,13 @@ test.describe('Notes -> Flashcards journey', () => {
       });
 
       await test.step('Generate exactly five distinct supported drafts through the Note handoff', async () => {
-        await notes.overflowMenuButton.click();
+        await notes.studyMenuButton.click();
         const handoff = page.getByRole('menuitem', { name: /^Generate flashcards$/i });
         await expect(handoff).toBeVisible();
         await handoff.click();
         await expect(page).toHaveURL(/\/flashcards\?/);
+        await expect(page).not.toHaveURL(/[?&]generate_handoff=/);
+        await expect(page.getByRole('tab', { name: 'Create', exact: true })).toHaveAttribute('aria-selected', 'true');
         await expect(flashcards.generateTextarea).toBeVisible();
         await expect(flashcards.generateTextarea).toHaveValue(BIOLOGY_NOTE_CONTENT);
         await expect(page.getByTestId('flashcards-generate-source-context')).toContainText(
@@ -194,24 +196,32 @@ test.describe('Notes -> Flashcards journey', () => {
         );
         await expect(save).toBeHidden();
         const saves = writes.filter((response) =>
-          /\/api\/v1\/flashcards$/.test(new URL(response.url()).pathname)
+          /\/api\/v1\/flashcards(?:\/bulk)?$/.test(new URL(response.url()).pathname)
         );
-        expect(saves).toHaveLength(5);
-        for (const response of saves) {
-          expect(response.ok()).toBe(true);
-          expect(response.request().postDataJSON()).toMatchObject({
+        expect(saves).toHaveLength(1);
+        const [bulkSave] = saves;
+        expect(new URL(bulkSave.url()).pathname).toBe('/api/v1/flashcards/bulk');
+        expect(bulkSave.ok()).toBe(true);
+        const payload = bulkSave.request().postDataJSON();
+        expect(payload).toHaveLength(5);
+        expect(payload).toMatchObject(
+          expectedDrafts.map((draft) => ({
+            ...draft,
             deck_id: deck.id,
             source_ref_type: 'note',
             source_ref_id: noteId,
-          });
-        }
-        savedCards = (await Promise.all(saves.map((response) => response.json()))) as Flashcard[];
+          }))
+        );
+        const bulkResult = (await bulkSave.json()) as Pick<FlashcardListResponse, 'items' | 'count'>;
+        expect(bulkResult.count).toBe(5);
+        expect(bulkResult.items).toHaveLength(5);
+        savedCards = bulkResult.items;
         expect(new Set(savedCards.map((card) => card.uuid)).size).toBe(5);
         expect(savedCards.map(({ front, back }) => ({ front, back }))).toEqual(expectedDrafts);
         evidence.savedCards = savedCards;
         await page.goto(`/flashcards?tab=manage&deck_id=${deck.id}`);
         await flashcards.assertPageReady();
-        await flashcards.switchToTab('manage');
+        await expect(page.getByRole('tab', { name: 'Library', exact: true })).toHaveAttribute('aria-selected', 'true');
         await flashcards.selectManageDeckByName(deckName);
         const stored = await readApi<FlashcardListResponse>(
           `/api/v1/flashcards?deck_id=${deck.id}&due_status=all&limit=100`
@@ -270,21 +280,22 @@ test.describe('Notes -> Flashcards journey', () => {
           });
           await expect(sourceLink).toHaveAttribute(
             'href',
-            `/notes?source_ref_id=${encodeURIComponent(noteId)}`
+            `/notes?note=${encodeURIComponent(noteId)}`
           );
           if (index === 0) {
             await sourceLink.click();
             await expect(page).toHaveURL(
-              new RegExp(`/notes\\?source_ref_id=${encodeURIComponent(noteId)}$`)
+              new RegExp(`/notes\\?note=${encodeURIComponent(noteId)}$`)
             );
             await notes.assertPageReady();
             await expect(notes.titleInput).toHaveValue(noteTitle);
             await notes.ensureMarkdownMode();
             await expect(notes.contentTextarea).toHaveValue(BIOLOGY_NOTE_CONTENT);
             await page.goBack();
-            await flashcards.assertPageReady();
-            await flashcards.switchToTab('study');
-            await flashcards.selectReviewDeckByName(deckName);
+            // Returning to an active card restores focus mode, which hides the tab strip and deck selector.
+            const focusHeader = page.getByTestId('flashcards-focus-header');
+            await expect(focusHeader.getByText(deckName, { exact: true })).toBeVisible();
+            await expect(focusHeader.getByRole('radio', { name: 'Due only', exact: true })).toBeChecked();
             await expect(flashcards.reviewActiveCard).toContainText(card.front);
           }
           await flashcards.reviewShowAnswerButton.click();
@@ -405,7 +416,7 @@ test.describe('Notes -> Flashcards journey', () => {
         expect(
           writes.filter((response) => new URL(response.url()).pathname.endsWith('/review'))
         ).toHaveLength(5);
-        // Reopen the saved source URL already asserted on all five review cards.
+        // Verify the legacy source link still opens the note after all five reviews.
         await page.goto(`/notes?source_ref_id=${encodeURIComponent(noteId)}`);
         await notes.assertPageReady();
         await expect(notes.titleInput).toHaveValue(noteTitle);

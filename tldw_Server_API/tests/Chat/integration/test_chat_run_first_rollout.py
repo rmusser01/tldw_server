@@ -6,19 +6,16 @@ import pytest
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
-from tldw_Server_API.app.main import app
-from tldw_Server_API.app.core import config_llm_providers
 from tldw_Server_API.app.core.Chat.chat_metrics import ChatMetricsCollector
 from tldw_Server_API.app.core.Chat.prompt_template_manager import DEFAULT_RAW_PASSTHROUGH_TEMPLATE
-from tldw_Server_API.tests.helpers.provider_keys import api_keys_source
-
+from tldw_Server_API.app.core.Provider_Credentials import provider_credential_runtime
+from tldw_Server_API.app.main import app
 
 pytestmark = pytest.mark.integration
 
 
-@patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test_key"}))
-@patch("tldw_Server_API.app.api.v1.endpoints.chat.perform_chat_api_call")
-@patch("tldw_Server_API.app.api.v1.endpoints.chat.load_template")
+@patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call')
+@patch("tldw_Server_API.app.core.Chat.chat_service.load_template")
 def test_chat_endpoint_records_run_first_rollout_labels(
     mock_load_template,
     mock_chat_api_call,
@@ -30,6 +27,11 @@ def test_chat_endpoint_records_run_first_rollout_labels(
 ) -> None:
     from tldw_Server_API.app.core.Chat import chat_service
 
+    monkeypatch.setattr(
+        provider_credential_runtime,
+        "load_server_config_snapshot",
+        lambda: {"openai_api": {"api_key": "sk-test-key"}},
+    )
     mock_load_template.return_value = DEFAULT_RAW_PASSTHROUGH_TEMPLATE
     mock_chat_api_call.return_value = {
         "id": "chatcmpl-run-first",
@@ -61,7 +63,7 @@ def test_chat_endpoint_records_run_first_rollout_labels(
     collector.track_run_first_fallback_after_run = MagicMock()
     collector.track_run_first_completion_proxy = MagicMock()
 
-    monkeypatch.setattr("tldw_Server_API.app.api.v1.endpoints.chat.get_chat_metrics", lambda: collector)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_metrics.get_chat_metrics", lambda: collector)
     monkeypatch.setattr(chat_service, "resolve_chat_run_first_rollout_mode", lambda raw_mode=None, default="off": "default_on")
     monkeypatch.setattr(
         chat_service,
@@ -113,6 +115,7 @@ def test_chat_endpoint_records_run_first_rollout_labels(
         )
 
         assert response.status_code == 200, response.text
+        mock_load_template.assert_called_once_with(DEFAULT_RAW_PASSTHROUGH_TEMPLATE.name)
         called_kwargs = mock_chat_api_call.call_args.kwargs
         assert [tool["function"]["name"] for tool in called_kwargs["tools"]] == ["run", "notes_search"]
         assert "run(command)" in called_kwargs["system_message"]

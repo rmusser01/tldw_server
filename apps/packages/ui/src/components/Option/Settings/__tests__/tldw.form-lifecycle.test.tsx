@@ -14,18 +14,19 @@ vi.mock("@plasmohq/storage", async () =>
   import("../../../../../../../tldw-frontend/extension/shims/plasmo-storage")
 )
 
-const mocks = vi.hoisted(() => ({ getConfig: vi.fn(), logout: vi.fn(), bgRequest: vi.fn(), testApiKey: vi.fn(), saveManualSingleUserCredential: vi.fn() }))
+const mocks = vi.hoisted(() => ({ getConfig: vi.fn(), hydrateManualSingleUserCredential: vi.fn(), logout: vi.fn(), bgRequest: vi.fn(), testApiKey: vi.fn(), saveManualSingleUserCredential: vi.fn() }))
 vi.mock("@/services/background-proxy", () => ({ bgRequest: mocks.bgRequest }))
 vi.mock("@/services/tldw/TldwApiClient", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/services/tldw/TldwApiClient")>(),
   tldwClient: {
   getConfig: mocks.getConfig,
+  hydrateManualSingleUserCredential: mocks.hydrateManualSingleUserCredential,
   initialize: vi.fn(), updateConfig: vi.fn(), ragHealth: vi.fn(), saveManualSingleUserCredential: mocks.saveManualSingleUserCredential
 } }))
 vi.mock("@/services/tldw/TldwAuth", () => ({ tldwAuth: { logout: mocks.logout, testApiKey: mocks.testApiKey } }))
 vi.mock("@/services/tldw-server", () => ({ DEFAULT_TLDW_API_KEY: "default-key" }))
 vi.mock("@/services/api-send", () => ({ apiSend: vi.fn() }))
-vi.mock("@/store/connection", () => ({ useConnectionStore: { getState: () => ({ checkOnce: vi.fn() }) } }))
+vi.mock("@/store/connection", () => ({ useConnectionStore: Object.assign(() => false, { getState: () => ({ checkOnce: vi.fn() }) }) }))
 vi.mock("@/components/Common/ServerOverviewHint", () => ({ ServerOverviewHint: () => null }))
 vi.mock("../server-health-probe", () => ({ probeServerHealth: vi.fn() }))
 vi.mock("react-i18next", () => ({ useTranslation: () => ({
@@ -34,6 +35,7 @@ vi.mock("react-i18next", () => ({ useTranslation: () => ({
 
 
 import { TldwSettings } from "../tldw"
+import { probeServerHealth } from "../server-health-probe"
 
 const target: TldwConfig = { serverUrl: "https://settings.example.test", authMode: "multi-user", authSource: "manual" }
 const signedIn: TldwConfig = { ...target, accessToken: "alice-access", refreshToken: "alice-refresh" }
@@ -104,6 +106,27 @@ it("prefills a fresh URL hint while keeping credentials absent", async () => {
   expect(localStorage.getItem("tldwConfig")).toBeNull()
 })
 
+it("fills in the withheld key saved for another server so it can still be checked", async () => {
+  vi.stubEnv("NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE", "quickstart")
+  const withheld: TldwConfig = {
+    serverUrl: "https://remote.example.test", authMode: "single-user", authSource: "manual",
+    credentialSource: "manual", apiKeyPersistence: "device", apiKeyServerOrigin: "https://remote.example.test"
+  }
+  mocks.getConfig.mockResolvedValue(withheld)
+  mocks.hydrateManualSingleUserCredential.mockResolvedValue({ ...withheld, apiKey: "remote-key" })
+  vi.mocked(probeServerHealth).mockResolvedValue({ ok: true, status: 200 })
+  try {
+    mount()
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Server URL" })).toHaveValue(withheld.serverUrl))
+    fireEvent.click(screen.getAllByRole("button", { name: /^(Recheck|Test Connection)$/ })[0])
+    await waitFor(() => expect(probeServerHealth).toHaveBeenCalledWith({
+      serverUrl: withheld.serverUrl, authMode: "single-user", apiKey: "remote-key"
+    }))
+  } finally {
+    vi.unstubAllEnvs()
+  }
+})
+
 it("loads the actual form before applying async configuration values", async () => {
   const errors = vi.spyOn(console, "error").mockImplementation(() => {})
   let resolve!: (config: TldwConfig) => void
@@ -118,6 +141,37 @@ it("loads the actual form before applying async configuration values", async () 
   await screen.findByText("Logged In", { exact: true })
   expect(screen.getByRole("textbox", { name: "Server URL" })).toHaveValue(target.serverUrl)
   expect(formErrors(errors)).toEqual([])
+})
+
+it("shows and dismisses the shared configuration load alert", async () => {
+  mocks.getConfig.mockRejectedValueOnce(new Error("Configuration storage unavailable"))
+  mount()
+
+  const notice = await screen.findByRole("alert")
+  expect(notice).toHaveAttribute("data-ds-component", "Alert")
+  expect(notice).toHaveTextContent("Unable to load tldw settings")
+  expect(notice).toHaveTextContent("Configuration storage unavailable")
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss" }))
+  expect(screen.queryByText("Configuration storage unavailable")).not.toBeInTheDocument()
+})
+
+it("shows and dismisses the shared demo key warning after a successful Recheck", async () => {
+  const localConfig: TldwConfig = {
+    ...target, authMode: "single-user", apiKey: "default-key"
+  }
+  await storage.set("tldwConfig", localConfig)
+  mocks.getConfig.mockResolvedValue(localConfig)
+  vi.mocked(probeServerHealth).mockResolvedValueOnce({ ok: true, status: 200 })
+  mount()
+  const serverUrl = await screen.findByRole("textbox", { name: "Server URL" })
+  await waitFor(() => expect(serverUrl).toHaveValue(target.serverUrl))
+  fireEvent.click(screen.getByRole("button", { name: "Recheck" }))
+
+  const warning = await screen.findByRole("alert")
+  expect(warning).toHaveAttribute("data-ds-component", "Alert")
+  expect(warning).toHaveTextContent("Default demo API key in use")
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss" }))
+  expect(screen.queryByText("Default demo API key in use")).not.toBeInTheDocument()
 })
 
 it("normal logout reaches the actual login form without a disconnected-form warning", async () => {
@@ -177,7 +231,9 @@ it('warns and keeps an unsaved Server URL when leaving Settings is cancelled', a
   await screen.findByText('Logged In', { exact: true })
   const input = screen.getByRole('textbox', { name: 'Server URL' })
   fireEvent.change(input, { target: { value: 'https://unsaved.example.test' } })
-  expect(screen.getByText(/unsaved connection settings/i)).toBeInTheDocument()
+  const warning = screen.getByRole('alert')
+  expect(warning).toHaveAttribute('data-ds-component', 'Alert')
+  expect(warning).toHaveTextContent('Unsaved connection settings')
   await navigateSettings('/settings/preferences')
   await waitFor(() => expect(confirm).toHaveBeenCalled())
   expect(input).toHaveValue('https://unsaved.example.test')
@@ -285,16 +341,17 @@ it("keeps both diagnostics actions within an embedded settings destination", asy
   const diagnostics = vi.fn()
   mount({ onOpenDiagnostics: diagnostics })
   await screen.findByText("Logged In", { exact: true })
-  fireEvent.click(screen.getByRole("button", { name: "Recheck", exact: true }))
-  fireEvent.click(await screen.findByRole("button", { name: "Health & diagnostics", exact: true }))
+  fireEvent.click(screen.getByRole("button", { name: "Recheck" }))
+  fireEvent.click(await screen.findByRole("button", { name: "Health & diagnostics" }))
   expect(diagnostics).toHaveBeenCalledOnce()
-  fireEvent.click(screen.getByRole("button", { name: "Health", exact: true }))
+  fireEvent.click(screen.getByRole("button", { name: "Health" }))
   expect(diagnostics).toHaveBeenCalledTimes(2)
   expect(router.state.location.pathname).toBe("/")
   expect(screen.getByRole("textbox", { name: "Server URL" })).toHaveValue(target.serverUrl)
 })
 
 it.each(["unmount", "foreign account ABA", "edited key"])("does not commit a visible Save after %s during held validation", async (boundary) => {
+  const reportError = vi.spyOn(console, "error").mockImplementation(() => {})
   const config: TldwConfig = { serverUrl: target.serverUrl, authMode: "single-user", apiKey: "synthetic-old-key", authSource: "manual" }
   await storage.set("tldwConfig", config)
   mocks.getConfig.mockResolvedValue(config)
@@ -304,7 +361,7 @@ it.each(["unmount", "foreign account ABA", "edited key"])("does not commit a vis
   const view = mount({ onSavingChange: saving })
   const key = await screen.findByLabelText("API Key")
   fireEvent.change(key, { target: { value: "synthetic-new-key" } })
-  fireEvent.click(screen.getByRole("button", { name: "common:save", exact: true }))
+  fireEvent.click(screen.getByRole("button", { name: "common:save" }))
   await waitFor(() => expect(mocks.testApiKey).toHaveBeenCalled())
   if (boundary === "unmount") view.unmount()
   else if (boundary === "edited key") fireEvent.change(key, { target: { value: "newer-edited-key" } })
@@ -318,6 +375,9 @@ it.each(["unmount", "foreign account ABA", "edited key"])("does not commit a vis
   await act(async () => { release(true) })
   expect(mocks.saveManualSingleUserCredential).not.toHaveBeenCalled()
   await waitFor(() => expect(saving).toHaveBeenLastCalledWith(false))
+  if (boundary === "unmount") {
+    expect(reportError).not.toHaveBeenCalledWith("Failed to save config:", expect.anything())
+  }
 })
 
 it.each([
@@ -327,12 +387,12 @@ it.each([
   mount()
   await screen.findByText("Logged In", { exact: true })
   vi.mocked(apiSend).mockResolvedValue({ ok: true, status: 200 })
-  fireEvent.click(screen.getByRole("button", { name: "Test Connection", exact: true }))
+  fireEvent.click(screen.getByRole("button", { name: "Test Connection" }))
   await screen.findByText("Core: reachable", { exact: true })
   vi.mocked(apiSend).mockClear()
   vi.mocked(tldwClient.updateConfig).mockClear()
   fireEvent.change(screen.getByLabelText("Server URL", { exact: true }), { target: { value: url } })
-  fireEvent.click(screen.getByRole("button", { name: "Test Connection", exact: true }))
+  fireEvent.click(screen.getByRole("button", { name: "Test Connection" }))
   await screen.findByText(validation, { exact: true })
   await waitFor(() => expect(screen.queryByText("Checking connection and RAG health…")).not.toBeInTheDocument())
   expect(screen.queryByText("Core: checking…")).not.toBeInTheDocument()

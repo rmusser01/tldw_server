@@ -4,6 +4,8 @@ Unified audit shutdown helpers extracted from the application lifespan.
 
 from __future__ import annotations
 
+import sqlite3
+
 from loguru import logger
 
 
@@ -28,6 +30,13 @@ async def shutdown_unified_audit_services(
         )
     except import_exceptions as exc:
         logger.exception(f"App Shutdown: Error stopping unified audit services: {exc}")
+    finally:
+        try:
+            from tldw_Server_API.app.core.DB_Management.ACP_Audit_DB import shutdown_acp_audit_db
+
+            shutdown_acp_audit_db()
+        except (ImportError, OSError, sqlite3.Error) as exc:
+            logger.error("App Shutdown: Could not persist pending ACP audit events ({})", type(exc).__name__)
 
 
 async def _shutdown_cached_audit_services() -> None:

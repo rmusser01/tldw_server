@@ -42,6 +42,9 @@ CREATE TABLE IF NOT EXISTS document_annotations (
     annotation_type TEXT NOT NULL DEFAULT 'highlight',
     chapter_title TEXT,
     percentage REAL,
+    rects_json TEXT,
+    quote_prefix TEXT,
+    quote_suffix TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     deleted INTEGER NOT NULL DEFAULT 0,
@@ -91,6 +94,9 @@ POSTGRES_DOCUMENT_WORKSPACE_STATEMENTS = (
         annotation_type TEXT NOT NULL DEFAULT 'highlight',
         chapter_title TEXT,
         percentage DOUBLE PRECISION,
+        rects_json TEXT,
+        quote_prefix TEXT,
+        quote_suffix TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         deleted INTEGER NOT NULL DEFAULT 0,
@@ -121,6 +127,9 @@ POSTGRES_DOCUMENT_WORKSPACE_STATEMENTS = (
     "ALTER TABLE document_reading_progress ADD COLUMN IF NOT EXISTS percentage DOUBLE PRECISION",
     "ALTER TABLE document_annotations ADD COLUMN IF NOT EXISTS chapter_title TEXT",
     "ALTER TABLE document_annotations ADD COLUMN IF NOT EXISTS percentage DOUBLE PRECISION",
+    "ALTER TABLE document_annotations ADD COLUMN IF NOT EXISTS rects_json TEXT",
+    "ALTER TABLE document_annotations ADD COLUMN IF NOT EXISTS quote_prefix TEXT",
+    "ALTER TABLE document_annotations ADD COLUMN IF NOT EXISTS quote_suffix TEXT",
     "ALTER TABLE document_annotations ADD COLUMN IF NOT EXISTS client_id TEXT",
     ANNOTATION_CLIENT_ID_INDEX_SQL,
 )
@@ -160,6 +169,15 @@ def ensure_sqlite_document_workspace_schema(conn: Any) -> None:
     if "client_id" not in annotation_columns:
         conn.execute(f"ALTER TABLE {DOCUMENT_ANNOTATIONS_TABLE} ADD COLUMN client_id TEXT")  # nosec B608
         logger.info("Added client_id column to annotations table")
+    if "rects_json" not in annotation_columns:
+        conn.execute(f"ALTER TABLE {DOCUMENT_ANNOTATIONS_TABLE} ADD COLUMN rects_json TEXT")  # nosec B608
+        logger.info("Added rects_json column to annotations table")
+    if "quote_prefix" not in annotation_columns:
+        conn.execute(f"ALTER TABLE {DOCUMENT_ANNOTATIONS_TABLE} ADD COLUMN quote_prefix TEXT")  # nosec B608
+        logger.info("Added quote_prefix column to annotations table")
+    if "quote_suffix" not in annotation_columns:
+        conn.execute(f"ALTER TABLE {DOCUMENT_ANNOTATIONS_TABLE} ADD COLUMN quote_suffix TEXT")  # nosec B608
+        logger.info("Added quote_suffix column to annotations table")
     conn.execute(ANNOTATION_CLIENT_ID_INDEX_SQL)
 
 

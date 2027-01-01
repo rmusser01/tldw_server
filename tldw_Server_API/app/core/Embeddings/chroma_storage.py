@@ -15,6 +15,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from chromadb.api.models.Collection import Collection
 from chromadb.api.types import validate_ids
@@ -56,6 +57,7 @@ class StorageSession:
         self._stop = None
         self._mode: bool | None = None
         self._shutdown_failed = False
+        self.media_recovery_required = False
 
     def __enter__(self) -> StorageSession:
         self.check_process()
@@ -68,6 +70,11 @@ class StorageSession:
         if self._depth:
             self._depth += 1
             return self
+        # SDK shutdown can trigger a finalizer on this thread. At depth
+        # zero the outer call still owns the descriptor until cleanup ends.
+        if self._fd is not None:
+            self._thread_lock.release()
+            raise ChromaStorageError("vector_busy", retryable=True)
         try:
             # The parent must already exist; readers never mkdir, even for locks.
             flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
@@ -100,29 +107,48 @@ class StorageSession:
         self._depth -= 1
         try:
             if not self._depth:
-                stopped = False
-                try:
-                    if self._stop is not None:
-                        self._stop()
-                    # RustBindingsAPI.stop() drops Bindings; raw Bindings uses
-                    # that same destructor. Drop it before unlocking the store.
-                    self.sdk = None
-                    stopped = True
-                finally:
-                    if not stopped:
-                        self._shutdown_failed = True
-                        _FAILED_SHUTDOWNS[str(self.path)] = self
-                    else:
-                        self._stop = None
-                        self._mode = None
-                        if self._fd is not None:
-                            try:
-                                _release_platform_file_lock(self._fd)
-                            finally:
-                                os.close(self._fd)
-                                self._fd = None
+                self._stop_sdk()
+                self.media_recovery_required = False
+                self._mode = None
+                if self._fd is not None:
+                    try:
+                        _release_platform_file_lock(self._fd)
+                    finally:
+                        os.close(self._fd)
+                        self._fd = None
         finally:
             self._thread_lock.release()
+
+    def _stop_sdk(self) -> None:
+        """Drop the SDK, or keep it and the native lock if its shutdown is unproven."""
+        if self._shutdown_failed:
+            raise ChromaStorageError("vector_shutdown", retryable=True)
+        stopped = False
+        try:
+            if self._stop is not None:
+                self._stop()
+            # RustBindingsAPI.stop() drops Bindings; raw Bindings uses
+            # that same destructor. Drop it before unlocking the store.
+            self.sdk = self._stop = None
+            stopped = True
+        finally:
+            if not stopped:
+                self._shutdown_failed = True
+                _FAILED_SHUTDOWNS[str(self.path)] = self
+
+    def reopen(self) -> None:
+        """Stop the writable SDK without unlocking; the next call opens a fresh one.
+
+        Not for use while a media publication is pending in this session: opening
+        an SDK rolls that publication back.
+        """
+        self.require_mode(False)
+        # As in __exit__, depth zero refuses finalizers that re-enter during shutdown.
+        depth, self._depth = self._depth, 0
+        try:
+            self._stop_sdk()
+        finally:
+            self._depth = depth
 
     def client(self, factory, *, existing_only: bool):
         """Lazily open an SDK only inside the coordinated lifetime."""
@@ -130,11 +156,20 @@ class StorageSession:
         if not self._depth:
             raise RuntimeError("Chroma SDK access requires a storage session")
         self.require_mode(existing_only)
+        if self.media_recovery_required:
+            raise ChromaStorageError("media_vector_recovery_required", retryable=True)
         if self.sdk is None:
             self.sdk = factory() if existing_only else self._open_persistent(factory)
             self._mode = existing_only
             if not existing_only:
                 self._stop = lambda: _stop_client(self.sdk)
+                from tldw_Server_API.app.core.DB_Management.media_vector_publication import recover_media_publication
+
+                try:
+                    recover_media_publication(self.path, self.sdk)
+                except BaseException:
+                    self.media_recovery_required = True
+                    raise
         return self.sdk
 
     def check_process(self) -> None:
@@ -255,6 +290,11 @@ class GuardedCollection:
 
         return invoke
 
+    def reopen_storage(self) -> None:
+        """Give a held writable session a fresh SDK, see StorageSession.reopen."""
+        with self._guard.session as session:
+            session.reopen()
+
     def _resolve(self):
         collection = self._guard._sdk().get_collection(
             name=self.name, embedding_function=self._embedding_function, data_loader=self._data_loader
@@ -286,6 +326,9 @@ class ExistingClient:
             raise RuntimeError("Existing validation requires a held storage session")
         self.session.require_mode(True)
         if self._snapshot_epoch != self.session.epoch:
+            from tldw_Server_API.app.core.DB_Management.media_vector_publication import recover_media_publication
+
+            recover_media_publication(self.session.path)
             self._snapshot = preflight_existing_chroma(self.session.path, limits=self.limits)
             self._snapshot_epoch = self.session.epoch
         self._snapshot.check_identity()
@@ -307,7 +350,8 @@ class ExistingClient:
             sqlite_db_config=bindings.SqliteDBConfig(
                 hash_type=bindings.MigrationHash.MD5,
                 migration_mode=bindings.MigrationMode.Validate,
-                url=(self.session.path / "chroma.sqlite3").as_uri() + "?mode=rw",
+                # Chroma mkdirs this URL's filesystem parent before SQLite parses it.
+                url="file:" + quote(str(self.session.path / "chroma.sqlite3"), safe="") + "?mode=rw",
             ),
             hnsw_cache_size=5,
             persist_path=str(self.session.path),

@@ -11,6 +11,8 @@ export type MediaChatHandoffPayload = {
   title?: string
   content?: string
   mode?: MediaChatHandoffMode
+  personaId?: string
+  personaName?: string
 }
 
 const toNonEmptyString = (value: unknown): string | undefined => {
@@ -49,6 +51,10 @@ export const normalizeMediaChatHandoffPayload = (
   if (payload.mode === "normal" || payload.mode === "rag_media") {
     result.mode = payload.mode
   }
+  const personaId = toNonEmptyString(payload.personaId)
+  if (personaId) result.personaId = personaId
+  const personaName = toNonEmptyString(payload.personaName)
+  if (personaName) result.personaName = personaName
   return Object.keys(result).length > 0 ? result : undefined
 }
 
@@ -76,6 +82,9 @@ export const buildDiscussMediaHint = (
       payload.title || payload.mediaId
     }`.trim()
     return `${header}\n\n${payload.content}`
+  }
+  if (payload.content) {
+    return payload.content
   }
   if (payload.url) {
     return `Let's talk about the media I just ingested: ${payload.url}`

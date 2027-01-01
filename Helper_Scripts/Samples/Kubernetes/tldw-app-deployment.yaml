@@ -25,6 +25,8 @@ spec:
       labels:
         app: tldw-app
     spec:
+      # Open requests get 30 s, then the server saves audit events and waits for AI calls that still run.
+      terminationGracePeriodSeconds: 120
       containers:
         - name: app
           # Replace with your published image (e.g., ghcr.io/your-org/tldw-server:prod)

@@ -3,11 +3,14 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import sqlite3
 from datetime import datetime
-from typing import Any
+from typing import Any, TypedDict
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.jobs_exception_policy import _PG_ERRORS
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.quota_config import (
     apply_prompt_studio_quota_defaults,
@@ -15,6 +18,18 @@ from tldw_Server_API.app.core.Prompt_Management.prompt_studio.quota_config impor
 
 _PROMPT_STUDIO_DOMAIN = "prompt_studio"
 _ENTITY_LOOKUP_PAGE_SIZE = 100
+
+
+class _JobCursor(TypedDict, total=False):
+    created_after: datetime | str | None
+    after_id: int | None
+    created_before: datetime | str | None
+    before_id: int | None
+
+
+class _JobOptions(TypedDict, total=False):
+    idempotency_key: str
+    job_uuid: UUID
 
 
 def _jobs_backend() -> str:
@@ -76,13 +91,14 @@ def _format_datetime(value: Any) -> str | None:
     return str(value)
 
 
-def _cursor_datetime(value: Any) -> datetime:
+def _cursor_timestamp(value: Any) -> datetime | str:
     """Return a Jobs cursor timestamp or fail instead of truncating the lookup."""
     if isinstance(value, datetime):
         return value
     if isinstance(value, str):
         try:
-            return datetime.fromisoformat(value.replace("Z", "+00:00"))
+            datetime.fromisoformat(value.replace("Z", "+00:00"))
+            return value
         except ValueError as exc:
             raise RuntimeError("Prompt Studio job lookup returned an invalid cursor") from exc
     raise RuntimeError("Prompt Studio job lookup returned an invalid cursor")
@@ -200,20 +216,24 @@ class PromptStudioJobsAdapter:
                 return []
 
             matched: list[dict[str, Any]] = []
-            created_before: datetime | None = None
-            before_id: int | None = None
+            cursor_time: datetime | str | None = None
+            cursor_id: int | None = None
             while len(matched) < requested_limit:
+                cursor: _JobCursor = (
+                    {"created_after": cursor_time, "after_id": cursor_id}
+                    if ascending
+                    else {"created_before": cursor_time, "before_id": cursor_id}
+                )
                 raw_jobs = self._jm.list_jobs(
                     domain=_PROMPT_STUDIO_DOMAIN,
                     queue=None,
                     status=None,
                     owner_user_id=owner_id,
                     job_type=job_type,
-                    created_before=created_before,
-                    before_id=before_id,
+                    **cursor,
                     limit=_ENTITY_LOOKUP_PAGE_SIZE,
                     sort_by="created_at",
-                    sort_order="desc",
+                    sort_order="asc" if ascending else "desc",
                 )
                 for job in raw_jobs:
                     if not self._matches(
@@ -233,17 +253,14 @@ class PromptStudioJobsAdapter:
 
                 cursor_job = raw_jobs[-1]
                 try:
-                    next_before_id = int(cursor_job["id"])
+                    next_id = int(cursor_job["id"])
                 except (KeyError, TypeError, ValueError) as exc:
-                    raise RuntimeError(
-                        "Prompt Studio job lookup returned an invalid cursor"
-                    ) from exc
-                next_created_before = _cursor_datetime(cursor_job.get("created_at"))
-                if (next_created_before, next_before_id) == (created_before, before_id):
+                    raise RuntimeError("Prompt Studio job lookup returned an invalid cursor") from exc
+                next_time = _cursor_timestamp(cursor_job.get("created_at"))
+                if (next_time, next_id) == (cursor_time, cursor_id):
                     raise RuntimeError("Prompt Studio job lookup did not advance")
-                created_before, before_id = next_created_before, next_before_id
+                cursor_time, cursor_id = next_time, next_id
 
-            matched.sort(key=lambda row: _format_datetime(row.get("created_at")) or "", reverse=not ascending)
             return [self._format_job(job) for job in matched]
         return []
 
@@ -259,6 +276,7 @@ class PromptStudioJobsAdapter:
         max_retries: int = 3,
         request_id: str | None = None,
         trace_id: str | None = None,
+        idempotency_key: str | None = None,
     ) -> dict[str, Any]:
         owner_id = _require_user_id(user_id)
         payload_dict: dict[str, Any] = dict(payload or {})
@@ -275,18 +293,57 @@ class PromptStudioJobsAdapter:
                 payload_dict.setdefault("entity_id", int(entity_id))
             except (TypeError, ValueError):
                 payload_dict.setdefault("entity_id", entity_id)
-        return self._jm.create_job(
-            domain=_PROMPT_STUDIO_DOMAIN,
-            queue=_jobs_queue(),
-            job_type=str(job_type),
-            payload=payload_dict,
-            owner_user_id=owner_id,
-            project_id=project_id,
-            priority=priority,
-            max_retries=max_retries,
-            request_id=request_id,
-            trace_id=trace_id,
-        )
+        options: _JobOptions = {}
+        queue = _jobs_queue()
+
+        def submit() -> dict[str, Any]:
+            return self._jm.create_job(
+                domain=_PROMPT_STUDIO_DOMAIN, queue=queue, job_type=str(job_type), payload=payload_dict,
+                owner_user_id=owner_id, project_id=project_id, priority=priority, max_retries=max_retries,
+                request_id=request_id, trace_id=trace_id, **options,
+            )
+
+        if idempotency_key is not None:
+            options["idempotency_key"] = idempotency_key
+        if normalized_job_type != "optimization" or not idempotency_key or not idempotency_key.startswith("studio-bootstrap:"):
+            return submit()
+
+        if idempotency_key != "studio-bootstrap:" + payload_dict["optimization_uuid"]:
+            raise ValueError("Bootstrap dispatch identity conflict")
+
+        def validate(row: dict[str, Any]) -> dict[str, Any]:
+            stored = _normalize_payload(row.get("payload"))
+            if (
+                not self._matches(row, user_id=owner_id, job_type=normalized_job_type)
+                or row.get("idempotency_key") != idempotency_key
+                or str(row.get("project_id")) != str(project_id)
+                or stored.get("optimization_id") != entity_id
+                or stored.get("optimization_uuid") != payload_dict["optimization_uuid"]
+            ):
+                raise ValueError("Bootstrap dispatch identity conflict")
+            return row
+
+        def recover() -> dict[str, Any] | None:
+            # Search across queues and archives before running mutable admission policy.
+            return self._jm.get_job_or_archived_by_idempotency_key(
+                idempotency_key=idempotency_key, domain=_PROMPT_STUDIO_DOMAIN, queue=None,
+                job_type=normalized_job_type, owner_user_id=owner_id,
+            )
+
+        existing = recover()
+        if existing is not None:
+            return validate(existing)
+        # The normal Jobs key is queue-scoped. A stable UUID also fences simultaneous dispatchers
+        # configured for different queues, even when both find an empty receipt.
+        options["job_uuid"] = uuid5(NAMESPACE_URL, json.dumps([_PROMPT_STUDIO_DOMAIN, owner_id, idempotency_key]))
+        try:
+            job = submit()
+        except ((RuntimeError, ValueError, sqlite3.Error) + _PG_ERRORS):
+            existing = recover()
+            if existing is None:
+                raise
+            job = existing
+        return validate(job)
 
     def cancel_job(
         self,
@@ -308,18 +365,15 @@ class PromptStudioJobsAdapter:
         resolved_job_type = str(job.get("job_type") or "").strip()
         if not job_uuid or not resolved_job_type:
             return False
-        try:
-            return bool(
-                self._jm.cancel_job(
-                    int(job["id"]),
-                    reason=reason,
-                    expected_uuid=job_uuid,
-                    expected_domain=_PROMPT_STUDIO_DOMAIN,
-                    expected_job_type=resolved_job_type,
-                )
+        return bool(
+            self._jm.cancel_job(
+                int(job["id"]),
+                reason=reason,
+                expected_uuid=job_uuid,
+                expected_domain=_PROMPT_STUDIO_DOMAIN,
+                expected_job_type=resolved_job_type,
             )
-        except Exception:
-            return False
+        )
 
     def _lookup_core_job(
         self,
@@ -329,38 +383,13 @@ class PromptStudioJobsAdapter:
         job_type: str | None,
     ) -> dict[str, Any] | None:
         owner_id = _require_user_id(user_id)
-        job = None
-        if job_id:
-            try:
-                job = self._jm.get_job_by_uuid(str(job_id))
-            except Exception:
-                job = None
+        if not job_id:
+            return None
+        job = self._jm.get_job_by_uuid(str(job_id))
         if job is None and str(job_id).isdigit():
-            try:
-                job = self._jm.get_job(int(job_id))
-            except Exception:
-                job = None
+            job = self._jm.get_job(int(job_id))
         if job and self._matches(job, user_id=owner_id, job_type=job_type):
             return job
-
-        try:
-            jobs = self._jm.list_jobs(
-                domain=_PROMPT_STUDIO_DOMAIN,
-                queue=None,
-                status=None,
-                owner_user_id=owner_id,
-                job_type=job_type,
-                limit=200,
-            )
-        except Exception as exc:
-            logger.debug(f"Prompt studio jobs adapter list failed: {exc}")
-            return None
-
-        for candidate in jobs:
-            if self._matches(candidate, user_id=owner_id, job_type=job_type):
-                cid = candidate.get("uuid") or candidate.get("id")
-                if cid and str(cid) == str(job_id):
-                    return candidate
         return None
 
     def _matches(self, job: dict[str, Any], *, user_id: str | None, job_type: str | None) -> bool:

@@ -24,6 +24,10 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Requ
 from loguru import logger
 from pydantic import ValidationError
 
+import tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps as _prompt_studio_deps
+import tldw_Server_API.app.api.v1.utils.prompt_studio_resource_binding as _prompt_studio_resource_binding
+import tldw_Server_API.app.core.DB_Management.PromptStudioDatabase as _PromptStudioDatabase
+import tldw_Server_API.app.core.Prompt_Management.structured_prompts as _structured_prompts
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import require_expected_user_if_present
 from tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps import (
     PromptStudioDatabase,
@@ -32,19 +36,16 @@ from tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps import (
     get_prompt_studio_user,
     get_security_config,
     require_project_access,
-    require_project_write_access,
-)
-from tldw_Server_API.app.api.v1.endpoints._pagination_utils import build_page_pagination_meta
-from tldw_Server_API.app.api.v1.endpoints.prompt_studio.resource_binding import (
-    authoritative_prompt_project,
 )
 
 # Local imports
 from tldw_Server_API.app.api.v1.schemas.prompt_studio_base import (
     PageListResponse,
+    PaginationMetadata,
     StandardResponse,
 )
 from tldw_Server_API.app.api.v1.schemas.prompt_studio_project import (
+    LineageResponse,
     PromptCreate,
     PromptResponse,
     PromptUpdate,
@@ -56,6 +57,7 @@ from tldw_Server_API.app.api.v1.schemas.prompt_studio_project import (
 )
 from tldw_Server_API.app.api.v1.schemas.prompt_studio_schemas import ExecutePromptSimpleRequest
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
 from tldw_Server_API.app.core.Chat.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.DB_Management.prompts_db_helpers import (
     parse_stored_prompt_definition,
@@ -65,7 +67,6 @@ from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import (
     ConflictError,
     DatabaseError,
     InputError,
-    _prepare_prompt_record_fields,
 )
 from tldw_Server_API.app.core.exceptions import raise_detached_error
 from tldw_Server_API.app.core.LLM_Calls.adapter_registry import (
@@ -73,12 +74,11 @@ from tldw_Server_API.app.core.LLM_Calls.adapter_registry import (
 )
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import provider_auth_is_resolved
 from tldw_Server_API.app.core.LLM_Calls.provider_metadata import provider_requires_api_key
+from tldw_Server_API.app.core.LLM_Calls.provider_results import ADMIN_POLICY_CODES
 from tldw_Server_API.app.core.Prompt_Management.structured_prompts import (
     PromptDefinition,
     SingleTextRecipeDefinitionV2,
     StructuredPromptAssemblyError,
-    assemble_prompt_definition,
-    convert_legacy_prompt_to_definition,
     extract_legacy_prompt_variables,
     render_legacy_snapshot,
 )
@@ -145,12 +145,7 @@ def _credential_http_exception(exc: ByokResolutionError) -> HTTPException:
     return HTTPException(
         status_code=(
             status.HTTP_403_FORBIDDEN
-            if code
-            in {
-                "credential_scope_revoked",
-                "model_not_allowed",
-                "provider_disabled",
-            }
+            if code in ADMIN_POLICY_CODES | {"credential_scope_revoked"}
             else status.HTTP_503_SERVICE_UNAVAILABLE
         ),
         detail={
@@ -269,7 +264,7 @@ def _validate_total_message_length(
         status_code=status.HTTP_400_BAD_REQUEST,
         detail=(
             "Structured prompt exceeds maximum total length of "
-            f"{PromptExecutor.MAX_TOTAL_PROMPT_LENGTH} and would be truncated during execution"
+            f"{PromptExecutor.MAX_TOTAL_PROMPT_LENGTH} characters"
         ),
     )
 
@@ -333,7 +328,7 @@ def _validate_prompt_content(
     validation_definition = definition.model_copy(
         update={"variables": [variable.model_copy(update={"required": False}) for variable in definition.variables]}
     )
-    assembly = assemble_prompt_definition(
+    assembly = _structured_prompts.assemble_prompt_definition(
         validation_definition,
         _validation_variables(validation_definition),
         extras=extras,
@@ -370,7 +365,7 @@ def _coerce_preview_definition(
         )
         return definition, "structured", definition_schema_version
 
-    definition = convert_legacy_prompt_to_definition(
+    definition = _structured_prompts.convert_legacy_prompt_to_definition(
         system_prompt=system_prompt,
         user_prompt=user_prompt,
     )
@@ -469,7 +464,7 @@ async def create_prompt(
     try:
         if not isinstance(idempotency_key, str):
             idempotency_key = None
-        normalized_prompt_fields = _prepare_prompt_record_fields(
+        normalized_prompt_fields = _PromptStudioDatabase._prepare_prompt_record_fields(
             prompt_format=prompt_data.prompt_format,
             prompt_schema_version=prompt_data.prompt_schema_version,
             prompt_definition=prompt_data.prompt_definition,
@@ -483,7 +478,7 @@ async def create_prompt(
         )
 
         # Ensure write access to the project
-        await require_project_write_access(prompt_data.project_id, user_context=user_context, db=db)
+        await _prompt_studio_deps.require_project_write_access(prompt_data.project_id, user_context=user_context, db=db)
         signature = _get_signature_for_project(
             db=db,
             project_id=prompt_data.project_id,
@@ -508,7 +503,7 @@ async def create_prompt(
                 schema_version=normalized_prompt_fields["prompt_schema_version"],
             )
         else:
-            definition = convert_legacy_prompt_to_definition(
+            definition = _structured_prompts.convert_legacy_prompt_to_definition(
                 system_prompt=normalized_prompt_fields["system_prompt"],
                 user_prompt=normalized_prompt_fields["user_prompt"],
             )
@@ -659,17 +654,17 @@ async def list_prompts(
         pagination_data = result.get("pagination") or {}
         page_value = int(pagination_data.get("page") or page)
         per_page_value = int(pagination_data.get("per_page") or pagination_data.get("limit") or per_page)
-        total_value = int(pagination_data.get("total") if pagination_data.get("total") is not None else len(prompts))
+        total_value = int(pagination_data["total"] if pagination_data.get("total") is not None else len(prompts))
         total_pages_value = pagination_data.get("total_pages")
         if total_pages_value is None:
             total_pages_value = (total_value + per_page_value - 1) // per_page_value if total_value else 0
         total_pages_value = int(total_pages_value)
-        metadata = {
-            "page": page_value,
-            "per_page": per_page_value,
-            "total": total_value,
-            "total_pages": total_pages_value,
-        }
+        metadata = PaginationMetadata(
+            page=page_value,
+            per_page=per_page_value,
+            total=total_value,
+            total_pages=total_pages_value,
+        )
 
         return PageListResponse(
             success=True,
@@ -722,8 +717,8 @@ async def execute_prompt_simple(
     from tldw_Server_API.app.core.Prompt_Management.prompt_studio.prompt_executor import PromptExecutor
 
     prompt_id = int(payload.prompt_id)
-    _, project_id = authoritative_prompt_project(db, prompt_id)
-    await require_project_access(project_id, user_context=user_context, db=db)
+    _, project_id = _prompt_studio_resource_binding.authoritative_prompt_project(db, prompt_id)
+    await _prompt_studio_deps.require_project_access(project_id, user_context=user_context, db=db)
 
     try:
         normalized_payload = ExecutePromptSimpleRequest.model_validate(
@@ -770,7 +765,9 @@ async def execute_prompt_simple(
         )
     if runtime_user_id is None:
         try:
-            runtime_user_id = int(user_context.get("user_id"))
+            raw_user_id = user_context.get("user_id")
+            if raw_user_id is not None:
+                runtime_user_id = int(raw_user_id)
         except (AttributeError, TypeError, ValueError):
             runtime_user_id = None
 
@@ -864,31 +861,32 @@ async def execute_prompt_simple(
         import inspect as _inspect
 
         result = await maybe if _inspect.isawaitable(maybe) else maybe
-        if (isinstance(result, dict) and result.get("success") is False
-                and result.get("error_code") == "missing_required_variable"):
-            raise_detached_error(
-                HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail={
-                        "error_code": "missing_required_variable",
-                        "message": "Required prompt inputs are missing.",
-                    },
-                )
-            )
         if not isinstance(result, dict) or result.get("success") is False:
+            code = result.get("error_code") if isinstance(result, dict) else None
+            if code in ("missing_required_variable", "prompt_length_limit"):
+                message = (
+                    "Required prompt inputs are missing."
+                    if code == "missing_required_variable"
+                    else "Prompt exceeds the maximum total length."
+                )
+                raise_detached_error(
+                    HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST, detail={"error_code": code, "message": message}
+                    )
+                )
             raise_detached_error(
                 HTTPException(
                     status_code=status.HTTP_502_BAD_GATEWAY,
                     detail="Upstream provider request failed.",
                 )
             )
+        output = result.get("output")
+        if output is None:
+            output = result.get("raw_output")
+        if output is None:
+            output = result.get("parsed_output")
         return {
-            "output": (
-                result.get("output")
-                or result.get("raw_output")
-                or result.get("parsed_output")
-                or ""
-            ),
+            "output": "" if output is None else output,
             "tokens_used": result.get("tokens_used", 0),
             "execution_time": result.get("execution_time_ms", 0) / 1000.0,
         }
@@ -906,7 +904,7 @@ async def preview_prompt(
     from tldw_Server_API.app.core.Prompt_Management.prompt_studio.prompt_executor import PromptExecutor
 
     try:
-        await require_project_access(payload.project_id, user_context=user_context, db=db)
+        await _prompt_studio_deps.require_project_access(payload.project_id, user_context=user_context, db=db)
         definition, prompt_format, prompt_schema_version = _coerce_preview_definition(
             prompt_format=payload.prompt_format,
             prompt_schema_version=payload.prompt_schema_version,
@@ -919,7 +917,7 @@ async def preview_prompt(
             "few_shot_examples": [model_dump_compat(example) for example in (payload.few_shot_examples or [])],
             "modules_config": [model_dump_compat(module) for module in (payload.modules_config or [])],
         }
-        assembly = assemble_prompt_definition(definition, payload.variables, extras=extras)
+        assembly = _structured_prompts.assemble_prompt_definition(definition, payload.variables, extras=extras)
         if isinstance(assembly, SingleTextRecipeRenderResult):
             messages: list[dict[str, str]] = []
             legacy = assembly.legacy
@@ -980,8 +978,8 @@ async def convert_prompt(
     db: PromptStudioDatabase = Depends(get_prompt_studio_db),
     user_context: dict = Depends(get_prompt_studio_user),
 ) -> StandardResponse:
-    await require_project_access(payload.project_id, user_context=user_context, db=db)
-    definition = convert_legacy_prompt_to_definition(
+    await _prompt_studio_deps.require_project_access(payload.project_id, user_context=user_context, db=db)
+    definition = _structured_prompts.convert_legacy_prompt_to_definition(
         system_prompt=payload.system_prompt,
         user_prompt=payload.user_prompt,
     )
@@ -1137,7 +1135,7 @@ async def update_prompt(
             signature_id=current_prompt.get("signature_id"),
         )
 
-        normalized_prompt_fields = _prepare_prompt_record_fields(
+        normalized_prompt_fields = _PromptStudioDatabase._prepare_prompt_record_fields(
             prompt_format=updates.prompt_format,
             prompt_schema_version=updates.prompt_schema_version,
             prompt_definition=updates.prompt_definition,
@@ -1154,15 +1152,36 @@ async def update_prompt(
         # Create new version
         few_shot_payload = None
         if updates.few_shot_examples is not None:
-            few_shot_payload = [model_dump_compat(ex) for ex in updates.few_shot_examples]
+            # Public examples omit server-owned training digests and variant identity.
+            # Recover them only from this saved parent for unchanged examples.
+            measured = {
+                item["source_case_id"]: item
+                for item in current_prompt.get("few_shot_examples") or []
+                if isinstance(item, dict)
+                and type(item.get("source_case_id")) is int
+                and ("source_task_digest" in item or "source_task_digests" in item)
+            }
+            few_shot_payload = []
+            for example in updates.few_shot_examples:
+                saved = measured.get(example.source_case_id) if example.source_case_id is not None else None
+                if saved and saved.get("inputs") == example.inputs and saved.get("outputs") == example.outputs:
+                    # Explanations are editable notes and do not enter the rendered request.
+                    if saved.get("explanation") != example.explanation:
+                        saved = {**saved, "explanation": example.explanation}
+                    few_shot_payload.append(saved)
+                else:
+                    few_shot_payload.append(model_dump_compat(example))
 
         modules_payload = None
         if updates.modules_config is not None:
             modules_payload = [model_dump_compat(mod) for mod in updates.modules_config]
 
+        # The version store inherits omitted extras and clears explicit empty lists.
         extras = {
-            "few_shot_examples": few_shot_payload or [],
-            "modules_config": modules_payload or [],
+            "few_shot_examples": few_shot_payload
+            if few_shot_payload is not None
+            else current_prompt.get("few_shot_examples"),
+            "modules_config": modules_payload if modules_payload is not None else current_prompt.get("modules_config"),
         }
         if normalized_prompt_fields["prompt_format"] == "structured":
             definition = parse_stored_prompt_definition(
@@ -1170,7 +1189,7 @@ async def update_prompt(
                 schema_version=normalized_prompt_fields["prompt_schema_version"],
             )
         else:
-            definition = convert_legacy_prompt_to_definition(
+            definition = _structured_prompts.convert_legacy_prompt_to_definition(
                 system_prompt=normalized_prompt_fields["system_prompt"],
                 user_prompt=normalized_prompt_fields["user_prompt"],
             )
@@ -1223,6 +1242,37 @@ async def update_prompt(
             input_detail_attr="safe_message",
         ) from e
 
+@router.get("/{prompt_id}/lineage", response_model=LineageResponse, response_model_exclude_unset=True)
+async def get_prompt_lineage(
+    prompt_id: int = Path(..., gt=0),
+    page: int = Query(1, ge=1),
+    per_page: int = Query(20, ge=1, le=100),
+    db: PromptStudioDatabase = Depends(get_prompt_studio_db),
+    user_context: dict = Depends(get_prompt_studio_user),
+) -> LineageResponse:
+    """Return live prompt relatives after checking access to the source project."""
+    try:
+        prompt, project_id = _prompt_studio_resource_binding.authoritative_prompt_project(db, prompt_id)
+        await _prompt_studio_deps.require_project_access(project_id, user_context=user_context, db=db)
+        family = prompt.get("family_uuid")
+        if not family:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={"code": "lineage_unavailable", "reason": prompt.get("lineage_error") or "unverified"},
+            )
+        rows, total = db.list_prompt_family(project_id, family, page=page, per_page=per_page)
+    except (DatabaseError, InputError) as exc:
+        raise map_db_error_to_http(exc, default_detail="Failed to read prompt lineage") from exc
+
+    pagination = {"page": page, "per_page": per_page, "total": total, "total_pages": (total + per_page - 1) // per_page}
+    return LineageResponse(
+        success=True,
+        data=rows,
+        metadata={**pagination, "family_uuid": family, "reviewed_case_capture_v1": True},
+        pagination=build_page_pagination_meta(**pagination),
+    )
+
+
 @router.get("/history/{prompt_id}", response_model=StandardResponse, openapi_extra={
     "responses": {"200": {"description": "History", "content": {"application/json": {"examples": {"history": {"summary": "Versions", "value": {"success": True, "data": [{"id": 12, "version_number": 1}, {"id": 13, "version_number": 2}]}}}}}}}
 })
@@ -1249,7 +1299,7 @@ async def get_prompt_history(
                 detail=f"Prompt {prompt_id} not found"
             )
         project_id = prompt["project_id"]
-        await require_project_access(project_id, user_context=user_context, db=db)
+        await _prompt_studio_deps.require_project_access(project_id, user_context=user_context, db=db)
 
         versions = [
             PromptVersion(**version)
@@ -1306,7 +1356,7 @@ async def revert_prompt(
                 detail=f"Prompt {prompt_id} not found"
             )
         project_id = current_prompt["project_id"]
-        await require_project_write_access(project_id, user_context=user_context, db=db)
+        await _prompt_studio_deps.require_project_write_access(project_id, user_context=user_context, db=db)
 
         new_prompt = db.revert_prompt_to_version(
             prompt_id,
@@ -1339,5 +1389,46 @@ async def revert_prompt(
         raise map_db_error_to_http(
             e,
             default_detail="Failed to revert prompt",
+            input_detail_attr="safe_message",
+        ) from e
+
+
+@router.delete("/delete/{prompt_id}", response_model=StandardResponse)
+async def delete_prompt(
+    prompt_id: int = Path(..., description="Prompt ID"),
+    permanent: bool = Query(False, description="Permanently delete instead of soft delete"),
+    db: PromptStudioDatabase = Depends(get_prompt_studio_db),
+    user_context: dict = Depends(get_prompt_studio_user),
+) -> StandardResponse:
+    """Soft-delete or permanently delete a Prompt Studio prompt."""
+    try:
+        current_prompt = db.get_prompt_with_project(prompt_id, include_deleted=permanent)
+        if not current_prompt:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Prompt {prompt_id} not found",
+            )
+        await _prompt_studio_deps.require_project_write_access(
+            current_prompt["project_id"],
+            user_context=user_context,
+            db=db,
+        )
+        deleted = db.delete_prompt(prompt_id, hard_delete=permanent)
+        if not deleted:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Prompt {prompt_id} not found",
+            )
+        return StandardResponse(
+            success=True,
+            data={"id": prompt_id, "deleted": True, "permanent": permanent},
+        )
+    except HTTPException:
+        raise
+    except (DatabaseError, InputError) as e:
+        logger.exception("Prompt studio storage error deleting prompt {}", prompt_id)
+        raise map_db_error_to_http(
+            e,
+            default_detail="Failed to delete prompt",
             input_detail_attr="safe_message",
         ) from e

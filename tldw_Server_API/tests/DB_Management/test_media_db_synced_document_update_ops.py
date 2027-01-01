@@ -138,7 +138,7 @@ def test_apply_synced_document_content_update_updates_media_creates_version_logs
 
     def _fetchone(conn, query, params):
         normalized = " ".join(query.split())
-        if normalized.startswith("SELECT uuid, version, title, content FROM Media"):
+        if normalized.startswith("SELECT uuid, version, title FROM Media"):
             events.append(("fetch_media", params))
         else:
             events.append(("fetch_updated_media", params))
@@ -146,7 +146,7 @@ def test_apply_synced_document_content_update_updates_media_creates_version_logs
 
     execute_calls: list[tuple[str, tuple[object, ...]]] = []
     sync_payloads: list[dict[str, object]] = []
-    fts_calls: list[tuple[object, int, str, str, str | None, str | None]] = []
+    fts_calls: list[tuple[object, int, str, str]] = []
     collection_calls: list[tuple[int, str]] = []
     vector_calls: list[str] = []
 
@@ -163,9 +163,9 @@ def test_apply_synced_document_content_update_updates_media_creates_version_logs
         events.append(("log_sync_event", version))
         sync_payloads.append(payload)
 
-    def _update_fts_media(conn, media_id, title, content, *, old_title=None, old_content=None):
+    def _update_fts_media(conn, media_id, title, content):
         events.append(("update_fts_media", media_id))
-        fts_calls.append((conn, media_id, title, content, old_title, old_content))
+        fts_calls.append((conn, media_id, title, content))
 
     class _FakeCollectionsDatabase:
         @classmethod
@@ -204,6 +204,7 @@ def test_apply_synced_document_content_update_updates_media_creates_version_logs
         client_id="sync-client",
         backend=object(),
         transaction=lambda: _Txn(),
+        _get_txn_conn=lambda: None,
         _get_current_utc_timestamp_str=lambda: "2026-03-22T20:00:00Z",
         _fetchone_with_connection=_fetchone,
         _execute_with_connection=_execute,
@@ -257,7 +258,7 @@ def test_apply_synced_document_content_update_updates_media_creates_version_logs
         }
     ]
     assert fts_calls == [
-        ("conn", 9, "Current Title", "updated body", "Current Title", "old body")
+        ("conn", 9, "Current Title", "updated body")
     ]
     assert collection_calls == [(9, expected_hash)]
     assert vector_calls == ["9"]
@@ -296,11 +297,14 @@ def test_apply_synced_document_content_update_swallows_best_effort_post_commit_h
     def _fetchone(_conn, _query, _params):
         return fetch_rows.pop(0)
 
+    attempted = []
+
     class _BrokenCollectionsDatabase:
         @classmethod
         def from_backend(cls, *, user_id, backend):
             class _Instance:
                 def mark_highlights_stale_if_content_changed(self, media_id, content_hash):
+                    attempted.append(media_id)
                     raise RuntimeError("collections hook failed")
 
             return _Instance()
@@ -329,6 +333,7 @@ def test_apply_synced_document_content_update_swallows_best_effort_post_commit_h
         client_id="sync-client",
         backend=object(),
         transaction=lambda: _Txn(),
+        _get_txn_conn=lambda: None,
         _get_current_utc_timestamp_str=lambda: "2026-03-22T20:00:00Z",
         _fetchone_with_connection=_fetchone,
         _execute_with_connection=lambda *_args, **_kwargs: SimpleNamespace(rowcount=1),
@@ -347,6 +352,8 @@ def test_apply_synced_document_content_update_swallows_best_effort_post_commit_h
     )
 
     assert result["document_version_number"] == 4
+    if attempted != [9]:
+        pytest.fail(f"Expected a collections update for media 9, got {attempted}")
 
 
 def test_apply_synced_document_content_update_wraps_sqlite_errors() -> None:

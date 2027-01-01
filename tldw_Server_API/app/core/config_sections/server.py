@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from tldw_Server_API.app.core.testing import is_truthy
 
+from .precedence import resolve
 from .types import ConfigParserLike
 
 _FALSE_VALUES = {"0", "false", "no", "n", "off"}
@@ -25,11 +26,8 @@ def _get_raw(
     default: str,
 ) -> str:
     """Return an environment override, parser value, or default for a server option."""
-    raw = env_map.get(env_key)
-    if raw is None or str(raw).strip() == "":
-        raw = config_parser.get("Server", option, fallback=default)
-    text = str(raw).strip()
-    return text or default
+    resolved = resolve((env_key,), (("Server", option),), config_parser=config_parser, env=env_map, default=default)
+    return str(resolved.value).strip() or default
 
 
 def _parse_bool(raw: object, default: bool) -> bool:
@@ -66,3 +64,17 @@ def load_server_config(
             False,
         ),
     )
+
+
+def stream_queue_maxsize() -> int:
+    value = resolve(("STREAM_QUEUE_MAXSIZE",), blank_env=True).value
+    return max(1, int(value)) if value is not None else 256
+
+
+def resource_governor_policy_store_env() -> str | None:
+    return resolve(("RG_POLICY_STORE",), blank_env=True).value
+
+
+def recovery_directory_env() -> str | None:
+    """Keep an explicitly empty directory distinct from an unconfigured fence."""
+    return resolve(("TLDW_RECOVERY_DIR",), blank_env=True).value

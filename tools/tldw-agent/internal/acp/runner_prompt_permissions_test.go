@@ -16,6 +16,7 @@ import (
 
 type promptPermissionWire struct {
 	client      *Conn
+	agent       *Conn
 	root        string
 	permissions chan *RPCMessage
 	decisions   chan string
@@ -23,21 +24,25 @@ type promptPermissionWire struct {
 	cancelled   chan struct{}
 	settle      chan struct{}
 	settleOnce  sync.Once
+	initialize  json.RawMessage
 }
 
-func newPromptPermissionWire(t *testing.T, holdSettlement bool) *promptPermissionWire {
+func newPromptPermissionWire(t *testing.T, holdSettlement bool, cfg *config.Config) *promptPermissionWire {
 	t.Helper()
 	wire := &promptPermissionWire{root: t.TempDir(), permissions: make(chan *RPCMessage, 2), decisions: make(chan string, 2), answered: make(chan struct{}, 2), cancelled: make(chan struct{}, 2), settle: make(chan struct{})}
 	if !holdSettlement {
 		wire.settleOnce.Do(func() { close(wire.settle) })
 	}
-	cfg := config.Default()
-	cfg.Agent.Command = "controlled-wire-agent"
+	if cfg == nil {
+		cfg = config.Default()
+		cfg.Agent.Command = "controlled-wire-agent"
+	}
 	runner := NewRunner(cfg)
 	a, b := net.Pipe()
 	c, d := net.Pipe()
 	wire.client = NewConn(a, a)
 	peer := NewConn(d, d)
+	wire.agent = peer
 	peer.SetNotificationHandler(func(msg *RPCMessage) {
 		if msg.Method == "session/cancel" {
 			wire.cancelled <- struct{}{}
@@ -46,6 +51,7 @@ func newPromptPermissionWire(t *testing.T, holdSettlement bool) *promptPermissio
 	peer.SetHandler(func(msg *RPCMessage) (*RPCResponse, error) {
 		switch msg.Method {
 		case "initialize":
+			wire.initialize = msg.Params
 			return NewResultResponse(msg.ID, map[string]interface{}{"protocolVersion": 1}), nil
 		case "session/new":
 			return NewResultResponse(msg.ID, map[string]interface{}{"sessionId": "wire-owned-session"}), nil
@@ -113,7 +119,7 @@ func startWirePrompt(wire *promptPermissionWire) <-chan *RPCMessage {
 }
 
 func TestRunnerPromptPermissionCanCompleteOnNormalWire(t *testing.T) {
-	wire := newPromptPermissionWire(t, false)
+	wire := newPromptPermissionWire(t, false, nil)
 	result := startWirePrompt(wire)
 	select {
 	case request := <-wire.permissions:
@@ -135,7 +141,7 @@ func TestRunnerPromptPermissionCanCompleteOnNormalWire(t *testing.T) {
 }
 
 func TestRunnerPromptStopRetiresPermissionUntilSettlement(t *testing.T) {
-	wire := newPromptPermissionWire(t, true)
+	wire := newPromptPermissionWire(t, true, nil)
 	result := startWirePrompt(wire)
 	select {
 	case <-wire.permissions:

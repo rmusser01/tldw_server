@@ -24,7 +24,7 @@ vi.mock("@/services/tldw/TldwAuth", () => ({
 import {
   categorizeConnectionError,
   commitManualServerTransition,
-  validateApiKey
+  validateApiKey, validateMultiUserAuth
 } from "../validation"
 
 describe("onboarding validation error classification", () => {
@@ -34,6 +34,16 @@ describe("onboarding validation error classification", () => {
     mocks.login.mockReset()
     mocks.verifyMagicLink.mockReset()
     mocks.saveManualSingleUserCredential.mockResolvedValue("device")
+  })
+
+  it("requires completion of the password challenge before advancing onboarding", async () => {
+    const challenge = { mfa_required: true, verify: vi.fn() }
+    mocks.login.mockResolvedValue(challenge)
+    const complete = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    const translate = ((key: string) => key) as Parameters<typeof validateMultiUserAuth>[2]
+    expect(await validateMultiUserAuth("enrolled", "fixture-password", translate, complete)).toMatchObject({ success: false })
+    expect(await validateMultiUserAuth("enrolled", "fixture-password", translate, complete)).toMatchObject({ success: true })
+    expect(complete).toHaveBeenCalledWith(challenge)
   })
 
   it("classifies browser fetch network errors as cors/network blocked", () => {

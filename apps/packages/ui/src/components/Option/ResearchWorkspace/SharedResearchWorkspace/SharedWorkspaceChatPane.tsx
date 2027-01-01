@@ -233,11 +233,12 @@ export const SharedWorkspaceChatPane: React.FC<
       (state.sourceSummary?.queryable ?? 0) > 500)
   const submitting = state.pendingSubmission?.status === "submitting"
   const rateLimited = state.rateLimitRemainingMs > 0
+  const hasSelectedModel = Boolean(state.provider && state.model && selectedModel)
   const canSubmit =
     Boolean(state.draft.trim()) &&
     state.allowedActions.ask_grounded_questions.allowed &&
-    generationDefault?.ready === true &&
-    Boolean(state.provider && state.model && selectedModel) &&
+    (generationDefault?.ready === true || hasSelectedModel) &&
+    hasSelectedModel &&
     !invalidScope &&
     !state.selectionMaterializing &&
     !submitting &&
@@ -478,7 +479,7 @@ export const SharedWorkspaceChatPane: React.FC<
 
       <div className="shrink-0 border-t border-border bg-surface px-3 py-3 sm:px-5">
         <div className="mx-auto w-full max-w-3xl space-y-2">
-          {!generationDefault?.ready ? (
+          {!generationDefault?.ready && !hasSelectedModel ? (
             <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-warn">
               <span>
                 {t(
@@ -487,7 +488,7 @@ export const SharedWorkspaceChatPane: React.FC<
                 )}
               </span>
               <Link
-                to="/settings/tldw"
+                to="/settings/model"
                 className="rounded-md px-2 py-1 font-medium text-primary outline-none focus-visible:ring-2 focus-visible:ring-focus"
               >
                 {t(
@@ -571,7 +572,7 @@ export const SharedWorkspaceChatPane: React.FC<
               className="inline-flex h-11 w-11 items-center justify-center rounded-md bg-primary text-white outline-none transition-colors hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-40"
             >
               {submitting ? (
-                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
               ) : (
                 <Send className="h-4 w-4" aria-hidden="true" />
               )}

@@ -5,6 +5,9 @@ import { Folder, Plus } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { shallow } from "zustand/shallow"
 import { useFolderStore, type FolderTreeNode, type FolderOperation } from "@/store/folder"
+import { describeChatFolderCreateRequestError, describeChatOrganizationLoadError, describeChatOrganizationRequestErrors, getOrganizationRequestFailures } from "@/utils/server-error-message"
+import { useFolderPickerRead } from "./useFolderPickerRead"
+import { isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 
 type BulkFolderPickerModalProps = {
   open: boolean
@@ -65,12 +68,10 @@ export const BulkFolderPickerModal: React.FC<BulkFolderPickerModalProps> = ({
     shallow
   )
 
-  React.useEffect(() => {
-    if (open && isCurrent()) void refreshFromServer(scopedOperation)
-  }, [open, scopedOperation, refreshFromServer, isCurrent])
+  const { refresh, scopeRefusal } = useFolderPickerRead({ open, operation: scopedOperation, isCurrent, refreshFromServer })
 
   const ready = !scopedOperation || (serverDataScope === scopedOperation &&
-    isCurrent() && !isLoading && !error && folderApiAvailable === true)
+    isCurrent() && !isLoading && !error && !scopeRefusal && folderApiAvailable === true)
 
   React.useEffect(() => {
     setIsSaving(false)
@@ -116,19 +117,23 @@ export const BulkFolderPickerModal: React.FC<BulkFolderPickerModalProps> = ({
   const handleCreateFolder = async () => {
     if (!isCurrent() || !ready || isCreating || !newFolderName.trim()) return
     setIsCreating(true)
+    let failure: unknown
     try {
       const created = await createFolder(newFolderName.trim(), undefined, scopedOperation)
       if (isCurrent() && created) {
         setNewFolderName("")
         setSelectedFolderIds((prev) => [...prev, created.id])
-      } else if (isCurrent()) {
-        message.error(t("sidepanel:folderPicker.createError", "Unable to create the folder. Try again."))
+        return
       }
-    } catch {
-      if (isCurrent()) message.error(t("sidepanel:folderPicker.createError", "Unable to create the folder. Try again."))
+    } catch (error) {
+      failure = error
     } finally {
       if (isCurrent()) setIsCreating(false)
     }
+    if (!isCurrent()) return
+    const feedback = describeChatFolderCreateRequestError(failure, t)
+    message.error(feedback.copy)
+    if (feedback.checkList) void refresh()
   }
 
   const handleClose = () => {
@@ -141,70 +146,49 @@ export const BulkFolderPickerModal: React.FC<BulkFolderPickerModalProps> = ({
     if (!isCurrent() || !ready || isSaving) return
     if (conversationIds.length === 0 || selectedFolderIds.length === 0) return
     setIsSaving(true)
+    const tasks = conversationIds.flatMap((conversationId) => selectedFolderIds.map((folderId) => ({ conversationId, folderId })))
+    const results: PromiseSettledResult<boolean>[] = []
     try {
-      const tasks = conversationIds.flatMap((conversationId) =>
-        selectedFolderIds.map((folderId) => ({
-          conversationId,
-          folderId
-        }))
-      )
-      const results: PromiseSettledResult<{
-        ok: boolean
-        conversationId: string
-        folderId: number
-      }>[] = []
       // Limit concurrent requests to avoid large bursts on bulk apply.
       const maxConcurrentRequests = 12
 
       for (let i = 0; i < tasks.length; i += maxConcurrentRequests) {
         if (!isCurrent()) return
-        const chunk = tasks.slice(i, i + maxConcurrentRequests).map(async (task) => {
-          if (!isCurrent()) return { ok: false, conversationId: task.conversationId, folderId: task.folderId }
-          const ok = await addConversationToFolder(
-            task.conversationId,
-            task.folderId,
-            scopedOperation
-          )
-          return { ok, conversationId: task.conversationId, folderId: task.folderId }
+        const chunk = tasks.slice(i, i + maxConcurrentRequests).map(async ({ conversationId, folderId }) => {
+          if (!isCurrent()) return false
+          return addConversationToFolder(conversationId, folderId, scopedOperation)
         })
-        results.push(...(await Promise.allSettled(chunk)))
+        const settled = await Promise.allSettled(chunk)
+        results.push(...settled)
+        if (settled.some((result) => result.status === "rejected" && isRequestConfigScopeChangedError(result.reason))) break
       }
-      const failures = results.filter(
-        (result) => result.status === "fulfilled" && !result.value.ok
-      ).length +
-        results.filter((result) => result.status === "rejected").length
-
-      if (!isCurrent()) return
-      if (failures > 0) {
-        message.error(
-          t("sidepanel:multiSelect.folderApplyPartialError", "Some chats could not be added to folders. Your selection is kept so you can try again.")
-        )
-        return
-      } else {
-        message.success(
-          t("sidepanel:multiSelect.folderApplySuccess", "Folders applied to selected chats.")
-        )
-      }
-
-      onSuccess?.()
-      if (isCurrent()) handleClose()
-    } catch {
-      if (isCurrent()) message.error(t("sidepanel:multiSelect.folderApplyPartialError", "Some chats could not be added to folders. Your selection is kept so you can try again."))
     } finally {
       if (isCurrent()) setIsSaving(false)
     }
+    if (!isCurrent()) return
+    const failures = getOrganizationRequestFailures(results)
+    if (failures.length > 0) {
+      const feedback = describeChatOrganizationRequestErrors(failures, t, "folders", { saved: results.length - failures.length, total: tasks.length })
+      message.error(feedback.copy)
+      if (feedback.checkList) void refresh()
+      return
+    }
+    message.success(t("sidepanel:multiSelect.folderApplySuccess", "Folders applied to selected chats."))
+    onSuccess?.()
+    if (isCurrent()) handleClose()
   }
 
   const renderContent = () => {
     if (scopedOperation && !ready && !(serverDataScope === scopedOperation && folderApiAvailable === false)) {
-      if (isLoading) return <div className="flex items-center justify-center py-8"><Spin /></div>
+      if (serverDataScope === scopedOperation && isLoading) return <div className="flex items-center justify-center py-8"><Spin /></div>
+      const readError = scopeRefusal ?? (serverDataScope === scopedOperation ? error : null)
       return <div role="status" className="space-y-3">
-        <p>{error
-          ? t("sidepanel:multiSelect.organizationLoadError", "Unable to load folders and tags for this account.")
+        <p>{readError
+          ? describeChatOrganizationLoadError(readError, t, "folders")
           : t("sidepanel:multiSelect.organizationRefreshRequired", "Refresh folders and tags for this account.")}</p>
-        <Button onClick={() => { if (isCurrent()) void refreshFromServer(scopedOperation) }}>
+        {!scopeRefusal && <Button onClick={() => void refresh()}>
           {t("common:retry", "Retry")}
-        </Button>
+        </Button>}
       </div>
     }
     if (folderApiAvailable === false) {

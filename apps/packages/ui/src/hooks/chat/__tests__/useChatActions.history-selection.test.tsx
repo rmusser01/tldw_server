@@ -6,11 +6,17 @@ import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { useChatActions } from "../useChatActions"
+import { getChatSubmitIssueMessage, type ChatSubmitResult } from "../chat-action-utils"
+import type { HistorySendTurn } from "@/types/chat-modes"
+import { historyDurableRequestDigest } from "@/services/history-durable-turn"
+import { historyAdmissionReference } from "@/services/chat-history-selection"
+import type { ChatCompletionRequest } from "@/services/tldw/TldwApiClient"
+import { usePlaygroundSessionStore } from "@/store/playground-session"
 import { protectedEditRequestSchema } from "@/services/__tests__/history-edit-fixture"
 import { roleplayDetail, roleplayAppend, roleplayCompletion, captureRoleplayFixtureRows } from "./roleplay-resume-fixture"
 import { captureChatDraftSource, chatDraftAddressForReceipt } from "../chat-draft-transition"
-import type { HistoryLoadReceipt } from "../useHistorySelection"
-import type { HistoryViewSelectionV1 } from "@/types/history-selection"
+import type { HistoryLoadReceipt, HistorySelectionController } from "../useHistorySelection"
+import type { ForkRequestV1, HistoryViewSelectionV1 } from "@/types/history-selection"
 import { captureActorSceneSend, captureActorSceneSendForTarget } from "../actor-scene-source"
 import { captureActorSettingsTarget } from "@/utils/actor-settings-target"
 import { PageAssistProvider } from "@/components/Common/PageAssistProvider"
@@ -21,6 +27,8 @@ import { tldwModels, type ModelInfo } from "@/services/tldw/TldwModels"
 import type { HistorySelectedContentV1 } from "@/types/history-selection"
 import { HistorySelectionReview } from "@/components/Common/Playground/HistorySelectionReview"
 import type { HistoryTurnRecoveryEntry } from "@/services/history-turn-keep"
+import type { TFunction } from "i18next"
+import type { Message } from "@/store/option"
 import { OUTPUT_FORMATTING_GUIDE_SYSTEM_PROMPT_SUFFIX } from "@/utils/output-formatting-guide"
 
 const {
@@ -30,6 +38,7 @@ const {
   streamCharacterChatCompletionMock,
   persistCharacterCompletionMock,
   normalChatModeMock,
+  ragModeMock,
   resolveVisualIdentityBindingMock
 } = vi.hoisted(() => ({
   addChatMessageMock: vi.fn<(...args: any[]) => Promise<any>>(async () => ({
@@ -44,6 +53,7 @@ const {
     version: 1
   })),
   normalChatModeMock: vi.fn(),
+  ragModeMock: vi.fn(),
   resolveVisualIdentityBindingMock: vi.fn(async () => ({
     actor_kind: "character",
     actor_id: 12,
@@ -62,7 +72,7 @@ const {
 
 const messageStoreState = vi.hoisted(() => ({
   draftFields: null as (() => Record<string, unknown>) | null,
-  editRows: null as (() => unknown[]) | null,
+  editRows: null as (() => Message[]) | null,
   value: {
     selectedModel: "deepseek-chat" as string | null,
     toolChoice: "auto" as "auto" | "none" | "required",
@@ -83,7 +93,7 @@ vi.mock("@/hooks/chat-modes/continueChatMode", () => ({
 }))
 
 vi.mock("@/hooks/chat-modes/ragMode", () => ({
-  ragMode: vi.fn()
+  ragMode: (...args: any[]) => ragModeMock(...args)
 }))
 
 vi.mock("@/hooks/chat-modes/tabChatMode", () => ({
@@ -115,6 +125,9 @@ vi.mock("@/db/dexie/helpers", async (original) => ({
   saveMessage: vi.fn(),
   updateHistory: vi.fn(),
   updateMessage: vi.fn(),
+  updateLastUsedModel: vi.fn(),
+  updateLastUsedPrompt: vi.fn(),
+  updateChatHistoryCreatedAt: vi.fn(),
   updateMessageMedia: vi.fn(async () => null),
   removeMessageByIndex: vi.fn(),
   removeMessageById: vi.fn(),
@@ -127,6 +140,7 @@ vi.mock("@/db/dexie/helpers", async (original) => ({
 
 vi.mock("@/db/dexie/server-chat-mirror", async (original) => ({
   ...(await original<any>()),
+  linkServerChatMirror: (...args: any[]) => h1.mirror(...args),
   removeAcknowledgedServerMirrorMessage: vi.fn(async () => undefined)
 }))
 
@@ -134,6 +148,7 @@ vi.mock("@/db/dexie/nickname", () => ({
   getModelNicknameByID: vi.fn(async () => null)
 }))
 
+vi.mock("@/services/title", () => ({ generateTitle: vi.fn(async () => "First question") }))
 vi.mock("@/services/actor-settings", async original => {
   const actual = await original<typeof import("@/services/actor-settings")>()
   return {
@@ -214,7 +229,8 @@ vi.mock('@/store/option', async (original) => {
 
 vi.mock("@/services/tldw/server-capabilities", async original => ({
   ...(await original<typeof import("@/services/tldw/server-capabilities")>()),
-  getServerCapabilities: vi.fn(async () => ({ hasChatSaveToDb: false, hasRoleplayResumeV1: h1.roleplayEnabled }))
+  getServerCapabilities: vi.fn(async () => ({ hasChatSaveToDb: false, hasRoleplayResumeV1: h1.roleplayEnabled })),
+  getSelectedDurableTurnSupport: vi.fn(async () => true)
 }))
 
 vi.mock("@/services/tldw/TldwApiClient", () => ({
@@ -223,10 +239,10 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
     streamCharacterChatCompletion: streamCharacterChatCompletionMock,
     persistCharacterCompletion: persistCharacterCompletionMock,
     addChatMessage: addChatMessageMock,
-    getChat: vi.fn(async (id: string, options?: { requireRoleplayResume?: boolean }) => options?.requireRoleplayResume ? { ...roleplayDetail(id, h1.roleplayState.get(id)!.tail), history_version: h1.roleplayState.get(id)!.historyVersion } : { id, title: "Actual owned chat", character_id: "12" }),
+    getChat: vi.fn(async (id: string, options?: { requireRoleplayResume?: boolean }) => options?.requireRoleplayResume ? { ...roleplayDetail(String(id), h1.roleplayState.get(String(id))!.tail), history_version: h1.roleplayState.get(String(id))!.historyVersion } : { id: String(id), title: "Actual owned chat", character_id: "12", created_at: "2026-10-07T00:00:00Z" }),
     appendRoleplayResumeInput: (...args: unknown[]) => h1.roleplayAppend(...args),
     completeCharacterChatTurn: (...args: unknown[]) => h1.roleplayComplete(...args),
-    getChatSettings: vi.fn(async (id: string) => ({ conversation_id: id, settings: {} })),
+    getChatSettings: vi.fn(async (id: string) => ({ conversation_id: String(id), settings: {}, last_modified: "2026-10-07T00:00:00Z" })),
     initialize: vi.fn(async () => null),
     getOpenAPISpec: (...args: unknown[]) => h1.spec(...args),
     getCharacter: h1.live,
@@ -268,12 +284,15 @@ const creationReviewIdentity = async (
 }
 
 const createHookOptions = () => ({
-  t: (_key: string, fallback?: string) => fallback || _key,
+  t: ((_key: string, fallback?: string | { defaultValue?: string }) =>
+    typeof fallback === "string" ? fallback : fallback?.defaultValue ?? _key) as TFunction,
   notification: {
     error: vi.fn(),
     warning: vi.fn(),
     info: vi.fn(),
-    success: vi.fn()
+    success: vi.fn(),
+    open: vi.fn(),
+    destroy: vi.fn()
   },
   abortController: null,
   setAbortController: vi.fn(),
@@ -382,6 +401,7 @@ const h1 = vi.hoisted(() => ({
   recover: vi.fn(),
   dismiss: vi.fn(),
   saveHistory: vi.fn(),
+  mirror: vi.fn(),
   localCapture: vi.fn(),
   localAppend: vi.fn(),
   localSettle: vi.fn(),
@@ -434,10 +454,16 @@ vi.mock("@/services/tldw-server", async (original) => ({
   systemPromptForNonRagOption: async () => "system",
   getWebSearchPrompt: vi.fn()
 }))
-vi.mock("@/utils/human-message", async () => {
+vi.mock("@/utils/human-message", async (importOriginal) => {
   const { HumanMessage } = await import("@/types/messages")
+  const { humanMessageFormatter } = await importOriginal<typeof import("@/utils/human-message")>()
   return {
-    humanMessageFormatter: async ({ content }: any) => new HumanMessage({ content }),
+    humanMessageFormatter: async (input: Parameters<typeof humanMessageFormatter>[0]) => {
+      const { content } = input
+      if (Array.isArray(content) && content.length === 1 && content[0]?.type === "text")
+        return humanMessageFormatter(input)
+      return new HumanMessage({ content })
+    },
   };
 });
 vi.mock('@/utils/actor', async (original) => ({
@@ -446,11 +472,13 @@ vi.mock('@/utils/actor', async (original) => ({
 }));
 vi.mock('@/models', async () => {
   const { ChatTldw } = await import('@/models/ChatTldw');
+  const { resolveChatToolRequest } = await import("@/utils/chat-tools")
   return {
     pageAssistModel: async (options: any) => {
       await h1.beforeModel()
       return new ChatTldw({
         ...options,
+        toolChoice: resolveChatToolRequest({ tools: [], toolChoice: options.toolChoice }).toolChoice,
         temperature: 0.23,
         supportsMultimodal: true,
         slashCommandInjectionMode: (
@@ -696,8 +724,8 @@ beforeEach(async () => {
   h1.lookupAdmission.mockReset()
   vi.clearAllMocks()
   const api = (await import("@/services/tldw/TldwApiClient")).tldwClient
-  vi.mocked(api.getChat).mockReset().mockImplementation(async (id, options) => options?.requireRoleplayResume ? { ...roleplayDetail(id, h1.roleplayState.get(id)!.tail), history_version: h1.roleplayState.get(id)!.historyVersion } : { id, title: "Actual owned chat", character_id: "12" })
-  vi.mocked(api.getChatSettings).mockReset().mockImplementation(async id => ({ conversation_id: id, settings: {} }))
+  vi.mocked(api.getChat).mockReset().mockImplementation(async (id, options) => options?.requireRoleplayResume ? { ...roleplayDetail(String(id), h1.roleplayState.get(String(id))!.tail), history_version: h1.roleplayState.get(String(id))!.historyVersion } : { id: String(id), title: "Actual owned chat", character_id: "12", created_at: "2026-10-07T00:00:00Z" })
+  vi.mocked(api.getChatSettings).mockReset().mockImplementation(async id => ({ conversation_id: String(id), settings: {}, last_modified: "2026-10-07T00:00:00Z" }))
   localStorage.clear()
   sessionStorage.clear()
   const lockTails = new Map<string, Promise<unknown>>()
@@ -725,9 +753,11 @@ beforeEach(async () => {
   h1.beforeModel.mockReset()
   messageStoreState.value.selectedModel = "deepseek-chat"
   messageStoreState.value.toolChoice = "auto"
+  usePlaygroundSessionStore.getState().clearSession()
   h1.greetingSettings = {}
   h1.live.mockReset().mockRejectedValue(new Error("live card deleted"))
   h1.auth = new AbortController()
+  h1.mirror.mockImplementation((await vi.importActual<any>("@/db/dexie/server-chat-mirror")).linkServerChatMirror)
   const actual = await vi.importActual<any>("@/hooks/chat-modes/normalChatMode")
   normalChatModeMock.mockImplementation(actual.normalChatMode)
   h1.controller = makeController()
@@ -756,20 +786,272 @@ beforeEach(async () => {
     yield { choices: [{ delta: { content: "new answer" } }] }
   })
 })
+
+it.each([
+  { rag: false, receipt: "current" }, { rag: true, receipt: "current" },
+  { rag: false, receipt: "retired" }, { rag: true, receipt: "retired" },
+  { rag: false, receipt: "foreign" }
+])("first nested workspace send verifies its owner before real mirror linking (RAG=$rag, receipt=$receipt)", async ({ rag, receipt }) => {
+  installFreshSource()
+  const { useServerChatHistoryId } = await import("../useServerChatHistoryId")
+  const { captureNormalHistoryTurn } = await vi.importActual<typeof import("@/hooks/chat-modes/normalChatMode")>("@/hooks/chat-modes/normalChatMode")
+  const workspace = { type: "workspace" as const, workspaceId: "workspace-first" }
+  const ready = makeController().getCurrent()
+  ready.owner.scope = workspace
+  if (receipt === "foreign") ready.owner.request_scope.userId = "different-account"
+  ready.view.cursor = { kind: "empty" }
+  ready.capture = captureFor(ready.view)
+  let current: ReturnType<ReturnType<typeof makeController>["getCurrent"]> = { status: "idle", owner: null, view: null }
+  let epoch = 0
+  const load = vi.fn(async (_target, _reference, onLoaded) => {
+    epoch++
+    current = ready
+    onLoaded({ owner: ready.owner, view: ready.view })
+    if (receipt === "retired") queueMicrotask(() => { epoch++ })
+    return true
+  })
+  h1.controller = { getCurrent: () => current, draftAccount: declaredDraftAccount(), recoveries: [], loadConversation: load,
+    fence: () => { const captured = epoch; return () => captured === epoch }, refreshRecovery: vi.fn() }
+  const options = { ...ordinaryOptions(), messages: [], history: [], historyId: null as string | null,
+    serverChatId: null, scope: workspace, ragMediaIds: rag ? [1] : null }
+  options.setHistoryId.mockImplementation((id, opts) => {
+    options.historyId = id
+    actualDraftStore.getState().setHistoryId(id, opts)
+  })
+  createChatMock.mockResolvedValue({ id: "tracked-chat-1" })
+  h1.mirror.mockResolvedValue("history-first")
+  const mirror = renderHook(() => useServerChatHistoryId({ serverChatId: null, historyId: null,
+    setHistoryId: options.setHistoryId, temporaryChat: false, t: options.t }))
+  options.ensureServerChatHistoryId = mirror.result.current.ensureServerChatHistoryId
+  let turn: HistorySendTurn | undefined
+  const mode = vi.fn(async (...[message, _image, _regen, _messages, _history, signal, params]: Parameters<typeof import("@/hooks/chat-modes/normalChatMode").normalChatMode>) => {
+    turn = await captureNormalHistoryTurn(params, message, params.servicePromptSnapshot!, signal)
+    return { status: "submitted" as const }
+  })
+  normalChatModeMock.mockImplementation(mode)
+  ragModeMock.mockImplementation(mode)
+  const { result } = renderHook(() => useChatActions(options as unknown as Parameters<typeof useChatActions>[0]))
+  const uuid = crypto.randomUUID()
+  let outcome: Awaited<ReturnType<typeof result.current.onSubmit>> | undefined
+  await act(async () => { outcome = await result.current.onSubmit({ message: "first", image: "",
+    requestOverrides: { tldwTurn: { user_message_id: uuid } } }) })
+  expect(load).toHaveBeenCalledOnce()
+  expect(createChatMock).toHaveBeenCalledOnce()
+  if (receipt !== "current") {
+    expect(outcome).toEqual({
+      status: "failed",
+      errorMessage: "stale_selection",
+      recoveryMessage: "The selected chat changed. Reopen the intended chat and review your draft before trying again."
+    })
+    expect(h1.mirror).not.toHaveBeenCalled()
+    expect(options.setServerChatId).not.toHaveBeenCalled()
+    expect(mode).not.toHaveBeenCalled()
+    expect(options.notification.error).not.toHaveBeenCalled()
+    return
+  }
+  expect(outcome).toEqual({ status: "submitted" })
+  expect(h1.mirror).toHaveBeenCalledOnce()
+  expect(mode).toHaveBeenCalledOnce()
+  expect(mode.mock.calls[0][6].tldwTurn!.user_message_id).toBe(uuid)
+  expect(turn?.serverOwned).toBe(true)
+  expect(turn?.capture.rows).toEqual([])
+  expect(options.notification.error).not.toHaveBeenCalled()
+  expect(addChatMessageMock).not.toHaveBeenCalled()
+})
+
+it.each(["image", "files", "document", "persona", "continue"])("idle nested workspace excludes %s before alternate side effects", async excluded => {
+  h1.controller = { getCurrent: () => ({ status: "idle", owner: null, view: null }), fence: () => () => true }
+  const options = { ...ordinaryOptions(), messages: [], history: [], historyId: null,
+    serverChatId: null, scope: { type: "workspace", workspaceId: "workspace-first" },
+    contextFiles: excluded === "files" ? [{ id: "file", filename: "x.txt" }] : [],
+    documentContext: excluded === "document" ? [{ id: "doc", title: "Document" }] : null,
+    selectedAssistant: excluded === "persona" ? { kind: "persona", id: "7", metadata: { selectionMode: "tracked" } } : null }
+  const { result } = renderHook(() => useChatActions(options as unknown as Parameters<typeof useChatActions>[0]))
+  normalChatModeMock.mockClear()
+  ragModeMock.mockClear()
+  await act(async () => { await result.current.onSubmit({ message: "excluded", image: "",
+    imageBackendOverride: excluded === "image" ? "comfyui" : undefined,
+    isContinue: excluded === "continue", requestOverrides: { tldwTurn: { user_message_id: crypto.randomUUID() } } }) })
+  expect(options.notification.error).toHaveBeenCalled()
+  expect(createChatMock).not.toHaveBeenCalled()
+  expect(normalChatModeMock).not.toHaveBeenCalled()
+  expect(ragModeMock).not.toHaveBeenCalled()
+  expect(addChatMessageMock).not.toHaveBeenCalled()
+})
 const ordinaryOptions = () => ({
   ...createHookOptions(),
   selectedCharacter: null,
   serverChatCharacterId: null,
   serverChatAssistantKind: null,
   messages: [
-    { id: "u-old", isBot: false, message: "old question", sources: [] },
-    { id: "a2", isBot: true, message: "wrong latest", sources: [] }
+    { id: "u-old", isBot: false, name: "You", message: "old question", sources: [] },
+    { id: "a2", isBot: true, name: "Assistant", message: "wrong latest", sources: [] }
   ],
   history: [
     { role: "user", content: "old question" },
     { role: "assistant", content: "wrong latest" }
   ]
 })
+
+it("reports a saved Continue refusal before dispatch without starting an ordinary Continue", async () => {
+  const current = h1.controller.getCurrent()
+  current.capture.snapshot.owner_key = "mismatched-owner"
+  const options = {
+    ...ordinaryOptions(),
+    messages: [
+      { id: "u-old", isBot: false, name: "You", message: "old question", sources: [] },
+      { id: "a1", isBot: true, name: "Assistant", message: "same answer", sources: [] }
+    ]
+  }
+  messageStoreState.editRows = () => options.messages
+  const { result } = renderHook(() => useChatActions(options as Parameters<typeof useChatActions>[0]))
+  const description = "The server or signed-in account changed. Your original exchange and draft are kept. Return to the intended server and account and reload this chat."
+  await act(async () => {
+    await expect(result.current.onSubmit({ message: "", image: "", isContinue: true })).resolves.toEqual({
+      status: "failed", errorMessage: "owner_conversation_mismatch", recoveryMessage: description
+    })
+  })
+  expect(options.notification.error).toHaveBeenCalledExactlyOnceWith({ message: "Error", description })
+  const { continueChatMode } = await import("@/hooks/chat-modes/continueChatMode")
+  expect(continueChatMode).not.toHaveBeenCalled()
+  expect(h1.wire).not.toHaveBeenCalled()
+})
+
+it.each(["stay", "navigation", "aba", "persistence-navigation", "selection-intent", "same-selection-intent", "unmount", "mirror-creation", "preparation-intent"] as const)(
+  "first selected durable completion retains its persistence owner across %s",
+  async boundary => {
+    installFreshSource()
+    const helpers = await import("@/db/dexie/helpers")
+    const options = {
+      ...ordinaryOptions(), messages: [], history: [], historyId: null,
+      serverChatId: null, scope: { type: "workspace" as const, workspaceId: "workspace-first" },
+      ensureServerChatHistoryId: vi.fn<Parameters<typeof useChatActions>[0]["ensureServerChatHistoryId"]>()
+    }
+    const ready = makeController().getCurrent()
+    ready.owner.scope = options.scope
+    ready.view.cursor = { kind: "empty" }
+    ready.capture = captureFor(ready.view)
+    let current = { status: "idle", owner: null, view: null } as ReturnType<HistorySelectionController["getCurrent"]>
+    let mounted = true
+    let unmount = () => {}
+    h1.controller = {
+      getCurrent: () => current,
+      draftAccount: declaredDraftAccount(),
+      fence: () => { const origin = current; return () => mounted && current === origin },
+      loadConversation: vi.fn(async (_target, _reference, onLoaded) => {
+        current = ready
+        onLoaded({ owner: ready.owner, view: ready.view })
+        return true
+      }),
+      recoveries: [], refreshRecovery: vi.fn(), followResult: vi.fn(async () => true)
+    }
+    createChatMock.mockResolvedValue({ id: "tracked-chat-1" })
+    if (boundary === "mirror-creation") {
+      const { useServerChatHistoryId } = await import("../useServerChatHistoryId")
+      h1.mirror.mockResolvedValue("history-first")
+      const mirror = renderHook(() => useServerChatHistoryId({ serverChatId: null, historyId: null,
+        setHistoryId: options.setHistoryId, temporaryChat: false, t: options.t }))
+      options.ensureServerChatHistoryId.mockImplementation(mirror.result.current.ensureServerChatHistoryId)
+    } else {
+      options.ensureServerChatHistoryId.mockImplementation(async (_id, _title, _signal, _snapshot, scene) => {
+        if (!scene?.acceptHistoryMirror?.("history-first")) throw new Error("fixture mirror lost its source")
+        options.setHistoryId("history-first", { preserveServerChatId: true })
+        return "history-first"
+      })
+    }
+    const navigate = () => {
+      current = { ...ready, view: { ...ready.view, conversation_id: "other", view_session_id: "other" } }
+      actualDraftStore.getState().setServerChatId("other")
+      if (boundary === "aba") {
+        current = { ...ready, view: { ...ready.view, view_session_id: "new-origin" } }
+        actualDraftStore.getState().setServerChatId("tracked-chat-1")
+      }
+      options.setMessages.mockClear()
+      options.setHistory.mockClear()
+    }
+    const inputId = crypto.randomUUID(), resultId = crypto.randomUUID()
+    if (boundary === "preparation-intent") h1.recover.mockImplementationOnce(async () => {
+      actualDraftStore.getState().setServerChatId("other")
+      usePlaygroundSessionStore.getState().cancelPendingRestore()
+      usePlaygroundSessionStore.getState().requestServerChatSelection("other")
+      options.setMessages.mockClear()
+      options.setHistory.mockClear()
+    })
+    h1.wire.mockImplementation(async function* (request: ChatCompletionRequest, transport: { onDispatch?: () => void }) {
+      transport.onDispatch?.()
+      expect(request).toMatchObject({ conversation_id: "tracked-chat-1", save_to_db: true })
+      const envelope = request.tldw_turn!.history_v1!
+      if (envelope.kind !== "selection") throw new Error("Expected selected history")
+      const admission = {
+        version: 1 as const, owner_key: "native-key", conversation_id: "tracked-chat-1",
+        input_message_id: inputId, input_message_revision: "1", selection_digest: envelope.selection.selection_digest,
+        messages: envelope.selection.messages, originating_selection_revision: envelope.selection.selection_revision
+      }
+      yield { tldw_conversation_id: "tracked-chat-1", tldw_user_message_id: inputId,
+        tldw_history_admission_v1: admission, choices: [{ delta: { content: "original answer" } }] }
+      options.setServerChatId.mockClear()
+      options.invalidateServerChatHistory.mockClear()
+      if (boundary === "navigation" || boundary === "aba") navigate()
+      if (boundary === "selection-intent" || boundary === "same-selection-intent") {
+        const id = boundary === "selection-intent" ? "other" : "tracked-chat-1"
+        actualDraftStore.getState().setServerChatId(id)
+        usePlaygroundSessionStore.getState().cancelPendingRestore()
+        usePlaygroundSessionStore.getState().requestServerChatSelection(id)
+        options.setMessages.mockClear()
+        options.setHistory.mockClear()
+      }
+      if (boundary === "unmount") {
+        mounted = false
+        unmount()
+        options.setMessages.mockClear()
+        options.setHistory.mockClear()
+      }
+      if (boundary === "persistence-navigation") vi.mocked(helpers.saveMessage).mockImplementationOnce(async () => { navigate() })
+      yield { tldw_conversation_id: "tracked-chat-1", tldw_user_message_id: inputId, tldw_message_id: resultId,
+        tldw_history_result_v1: { version: 1, result_message_id: resultId, result_message_revision: "1",
+          admission: historyAdmissionReference(admission), request_context_digest: historyDurableRequestDigest(request), sources: [] } }
+    })
+    const hook = renderHook(() => useChatActions(options as unknown as Parameters<typeof useChatActions>[0]))
+    unmount = hook.unmount
+    let result: Awaited<ReturnType<typeof hook.result.current.onSubmit>>
+    await act(async () => {
+      result = await hook.result.current.onSubmit({ message: "first", image: "",
+        requestOverrides: { tldwTurn: { user_message_id: inputId } } })
+    })
+    if (boundary === "preparation-intent") {
+      expect(result!).toEqual({ status: "skipped", reason: "Conversation changed" })
+      expect(h1.wire).not.toHaveBeenCalled()
+      expect(helpers.saveMessage).not.toHaveBeenCalled()
+      expect(h1.controller.followResult).not.toHaveBeenCalled()
+      expect(actualDraftStore.getState().serverChatId).toBe("other")
+      expect(options.setMessages).not.toHaveBeenCalled()
+      expect(options.setHistory).not.toHaveBeenCalled()
+      hook.unmount()
+      return
+    }
+    expect(result!).toEqual({ status: "submitted" })
+    expect(createChatMock).toHaveBeenCalledOnce()
+    expect(h1.wire).toHaveBeenCalledOnce()
+    expect(addChatMessageMock).not.toHaveBeenCalled()
+    expect(helpers.saveMessage).toHaveBeenCalledTimes(2)
+    expect(helpers.saveMessage).toHaveBeenCalledWith(expect.objectContaining({ history_id: "history-first", role: "user", serverMessageId: inputId }))
+    expect(helpers.saveMessage).toHaveBeenCalledWith(expect.objectContaining({ history_id: "history-first", role: "assistant", serverMessageId: resultId, content: "original answer" }))
+    expect(h1.dismiss).toHaveBeenCalledWith(expect.anything(), ready.view, expect.any(String), "completed")
+    expect(h1.recover.mock.calls.map((call) => call[2].state)).toEqual([
+      "dispatching", "accepted_unsent", "accepted_unsent"
+    ])
+    expect(options.setServerChatId).not.toHaveBeenCalled()
+    expect(options.invalidateServerChatHistory).toHaveBeenCalledTimes(boundary === "stay" || boundary === "mirror-creation" ? 1 : 0)
+    expect(h1.controller.followResult).toHaveBeenCalledTimes(boundary === "stay" || boundary === "mirror-creation" ? 1 : 0)
+    expect(actualDraftStore.getState().serverChatId).toBe(boundary === "navigation" || boundary === "persistence-navigation" || boundary === "selection-intent" ? "other" : "tracked-chat-1")
+    if (boundary === "mirror-creation") expect(options.setHistoryId).toHaveBeenCalledWith("history-first", { preserveServerChatId: true })
+    if (["navigation", "aba", "selection-intent", "same-selection-intent", "unmount"].includes(boundary)) {
+      expect(options.setMessages).not.toHaveBeenCalled()
+      expect(options.setHistory).not.toHaveBeenCalled()
+    }
+    hook.unmount()
+  }
+)
 
 it.each(["unchanged", "Prompt edit", "Formatting guide", "Prompt whitespace", "guide change"])("mounted WebUI accepted unanswered recovery binds reviewed Pirate instructions (%s)", async contextCase => {
   const helpers = await import("@/db/dexie/helpers")
@@ -818,7 +1100,7 @@ it.each(["unchanged", "Prompt edit", "Formatting guide", "Prompt whitespace", "g
   } } as HistoryTurnRecoveryEntry
   h1.lookupRecoveries.mockResolvedValue([entry])
   messageStoreState.value.selectedModel = "qwen"
-  const options = { ...ordinaryOptions(), selectedModel: "qwen", selectedSystemPrompt: "pirate", messages: [{ id: "u-old", isBot: false, message: "old question", sources: [] }], history: [{ role: "user", content: "old question" }] }
+  const options = { ...ordinaryOptions(), selectedModel: "qwen", selectedSystemPrompt: "pirate", messages: [{ id: "u-old", isBot: false, name: "You", message: "old question", sources: [] }], history: [{ role: "user", content: "old question" }] }
   const { result, rerender } = renderHook(() => useChatActions(options as unknown as Parameters<typeof useChatActions>[0]))
   render(<HistorySelectionReview selection={{ ...h1.controller, ...current, recoveries: [entry] }} getRetryContext={result.current.getRecoveryRetryContext} onRetryRecovery={result.current.retryRecoveredHistoryTurn} />)
   fireEvent.click(screen.getByText(/Earlier messages to review \(1\)/))
@@ -861,7 +1143,7 @@ it("edits an ordinary local message while the mounted history controller is idle
     ...ordinaryOptions(),
     serverChatId: null,
     messages: [
-      { id: "plain-message", isBot: false, message: "old", sources: [] }
+      { id: "plain-message", isBot: false, name: "You", message: "old", sources: [] }
     ]
   }
   messageStoreState.editRows = () => options.messages
@@ -896,7 +1178,7 @@ it("deletes an ordinary local message while the mounted history controller is id
   const options = {
     ...ordinaryOptions(),
     serverChatId: null,
-    messages: [{ id: "plain-message", isBot: false, message: "old", sources: [] }]
+    messages: [{ id: "plain-message", isBot: false, name: "You", message: "old", sources: [] }]
   }
   messageStoreState.editRows = () => options.messages
   const { result } = renderHook(() => useChatActions(options as any))
@@ -908,20 +1190,28 @@ it("deletes an ordinary local message while the mounted history controller is id
   )
 })
 
-it("refuses legacy server deletion without canonical owner authority", async () => {
+it.each(["missing owner", "uncaptured owner"])("refuses legacy server deletion without canonical owner authority (%s)", async (authority) => {
   const helpers = await import("@/db/dexie/helpers")
   const mirror = await import("@/db/dexie/server-chat-mirror")
   const api = (await import("@/services/tldw/TldwApiClient")).tldwClient
   const current = h1.controller.getCurrent()
   current.capture = null
-  current.owner = null
+  if (authority === "missing owner") current.owner = null
   const options = { ...ordinaryOptions(), serverChatId: nativeChatId,
     messages: [{ id: "local-message", serverMessageId: "server-message", serverMessageVersion: 1, isBot: true, message: "answer", sources: [] }] }
+  messageStoreState.editRows = () => options.messages
   const { result } = renderHook(() => useChatActions(options as any))
+  const edit = result.current.editMessage(0, "bad", false, false)
+  if (authority === "missing owner")
+    await expect(edit).rejects.toThrow("native_history_mutation_unavailable")
+  else
+    await expect(edit).resolves.toEqual({ status: "skipped", reason: "stale_selection" })
   await expect(result.current.deleteMessage(0)).rejects.toThrow("native_history_mutation_unavailable")
   expect(api.getMessage).not.toHaveBeenCalled()
+  expect(api.editMessage).not.toHaveBeenCalled()
   expect(api.deleteMessage).not.toHaveBeenCalled()
   expect(mirror.removeAcknowledgedServerMirrorMessage).not.toHaveBeenCalled()
+  expect(helpers.updateMessageById).not.toHaveBeenCalled()
   expect(helpers.removeMessageById).not.toHaveBeenCalled()
   expect(options.setMessages).not.toHaveBeenCalled()
 })
@@ -959,6 +1249,142 @@ it("routes ordinary regeneration while the mounted history controller is idle", 
   })
   expect(options.notification.error).not.toHaveBeenCalled()
   expect(normalChatModeMock).toHaveBeenCalled()
+})
+
+describe("interrupted ordinary Retry recovery lifetime", () => {
+  it.each(["journal-aba", "journal-intent", "choose-intent"])("does not resume abandoned Retry after %s", async boundary => {
+    const journal = await import("@/db/dexie/history-selection")
+    const current = h1.controller.getCurrent()
+    const abandon = () => {
+      if (boundary === "journal-aba") {
+        h1.controller.navigate()
+        h1.controller.getCurrent().view.conversation_id = current.view.conversation_id
+      } else {
+        usePlaygroundSessionStore.getState().cancelPendingRestore()
+        usePlaygroundSessionStore.getState().requestServerChatSelection("other")
+      }
+    }
+    const load = vi.spyOn(journal, "loadHistoryTurnRecoveries").mockImplementationOnce(async () => {
+      if (boundary !== "choose-intent") abandon()
+      return []
+    })
+    const choose = vi.fn(async (_cursor, isCurrentLoad?: () => boolean) => {
+      if (boundary === "choose-intent") abandon()
+      return isCurrentLoad?.() ?? true
+    })
+    h1.controller.choose = choose
+    const options = {
+      ...ordinaryOptions(),
+      messages: [
+        { id: "question", isBot: false, message: "Retry question", sources: [] },
+        { id: "partial", isBot: true, message: "Retained text", sources: [], generationInfo: { interrupted: true } }
+      ]
+    }
+    const hook = renderHook(() => useChatActions(options as Parameters<typeof useChatActions>[0]))
+    try {
+      let result: unknown
+      await act(async () => { result = await hook.result.current.regenerateLastMessage() })
+      expect(result).toEqual({ status: "skipped", reason: "Retry source changed" })
+      expect(normalChatModeMock).not.toHaveBeenCalled()
+      if (boundary !== "choose-intent") expect(choose).not.toHaveBeenCalled()
+    } finally {
+      hook.unmount()
+      load.mockRestore()
+    }
+  })
+
+  it.each(["failed", "skipped", "submitted"] as const)(
+    "retains the original partial reply through %s replacement preparation",
+    async status => {
+      const journal = await import("@/db/dexie/history-selection")
+      const current = h1.controller.getCurrent()
+      const entry: HistoryTurnRecoveryEntry = {
+        scope: current.bookmarkScope,
+        turn: {
+          operation_id: "original-partial",
+          origin_view: current.view,
+          created_at: 1,
+          input_text: "old question",
+          input_images: [],
+          state: "generated_unsaved",
+          selection_digest: "original-selection",
+          request_context_digest: "request",
+          owner_key: current.view.owner_key,
+          conversation_id: current.view.conversation_id,
+          input_id: "u-old",
+          assistant_id: "partial",
+          result_text: "The only retained partial reply",
+          outcome: "interrupted",
+          admission: {
+            version: 1,
+            owner_key: current.view.owner_key,
+            conversation_id: current.view.conversation_id,
+            input_message_id: "u-old",
+            input_message_revision: "r1",
+            selection_digest: "original-selection"
+          }
+        }
+      }
+      let records = [entry]
+      const load = vi.spyOn(journal, "loadHistoryTurnRecoveries").mockImplementation(async () => records)
+      h1.controller.choose = vi.fn(async (cursor: Parameters<HistorySelectionController["choose"]>[0]) => {
+        current.view = { ...current.view, cursor, selection_revision: 2 }
+        current.capture = captureFor(current.view)
+        return true
+      })
+      h1.controller.dismissRecovery = vi.fn()
+      h1.dismiss.mockImplementation(async (_scope, _view, id) => {
+        records = records.filter(record => record.turn.operation_id !== id)
+        return true
+      })
+      h1.capture.mockImplementation(async (_id, request) => ({
+        ...captureFor(request.view),
+        ...(request.accepted_input_admission ? {
+          validated_admission: { admission: request.accepted_input_admission, input_revision: "r1" }
+        } : {})
+      }))
+      let recordsAtPreparation: typeof records = []
+      let liveAtPreparation = false
+      let autoKeepableAtPreparation = true
+      const { normalChatMode } = await vi.importActual<typeof import("@/hooks/chat-modes/normalChatMode")>("@/hooks/chat-modes/normalChatMode")
+      normalChatModeMock.mockImplementation(async (...args: Parameters<typeof normalChatMode>) => {
+        recordsAtPreparation = [...records]
+        const { isHistoryTurnLive, isRetainedPartialReply } = await import("@/services/history-turn-keep")
+        liveAtPreparation = isHistoryTurnLive(entry.turn.operation_id)
+        autoKeepableAtPreparation = isRetainedPartialReply(entry.turn, "native")
+        return status === "failed"
+          ? { status, errorMessage: "capability_unavailable" }
+          : status === "skipped"
+            ? { status, reason: "Request scope changed" }
+            : normalChatMode(...args)
+      })
+      const options = {
+        ...ordinaryOptions(),
+        messages: [
+          { id: "u-old", isBot: false, message: "old question", sources: [] },
+          { id: "partial", isBot: true, message: entry.turn.result_text, sources: [], generationInfo: { interrupted: true } }
+        ]
+      }
+      const hook = renderHook(() => useChatActions(options as Parameters<typeof useChatActions>[0]))
+      try {
+        let result: unknown
+        await act(async () => { result = await hook.result.current.regenerateLastMessage() })
+        expect(result).toMatchObject({ status })
+        expect(recordsAtPreparation).toEqual([entry])
+        expect(liveAtPreparation).toBe(true)
+        expect(autoKeepableAtPreparation).toBe(false)
+        expect(records).toEqual(status === "submitted" ? [] : [entry])
+        expect(h1.controller.dismissRecovery).not.toHaveBeenCalled()
+        expect(h1.dismiss.mock.calls.filter(call => call[2] === entry.turn.operation_id))
+          .toHaveLength(status === "submitted" ? 1 : 0)
+        const { isHistoryTurnLive } = await import("@/services/history-turn-keep")
+        expect(isHistoryTurnLive(entry.turn.operation_id)).toBe(false)
+      } finally {
+        hook.unmount()
+        load.mockRestore()
+      }
+    }
+  )
 })
 
 it("useChatActions forwards local Regenerate's selected question and revision to normal history mode", async () => {
@@ -1054,7 +1480,7 @@ it.each([
   { label: "no override", saved: {}, omitTemperature: false, omitTopP: false }
 ])("native sampler uses the saved chat independently of model defaults: $label", async ({ saved, omitTemperature, omitTopP }) => {
   const api = (await import("@/services/tldw/TldwApiClient")).tldwClient
-  vi.mocked(api.getChatSettings).mockResolvedValueOnce({ conversation_id: nativeChatId, settings: saved })
+  vi.mocked(api.getChatSettings).mockResolvedValueOnce({ conversation_id: nativeChatId, settings: saved, last_modified: "2026-10-07T00:00:00Z" })
   const options = { ...createHookOptions(), currentChatModelSettings: { apiProvider: "openai", temperature: 0.23, topP: 0.9 } }
   h1.controller.getCurrent().owner.scope = { type: "workspace", workspaceId: "workspace-a" }
   installAcceptedSource(h1.controller.getCurrent())
@@ -1101,7 +1527,7 @@ it.each(["view", "account", "owner lease"])("native sampler does not continue a 
   const api = (await import("@/services/tldw/TldwApiClient")).tldwClient
   let release!: () => void
   vi.mocked(api.getChatSettings).mockImplementationOnce(() => new Promise(resolve => {
-    release = () => resolve({ conversation_id: nativeChatId, settings: { chatGenerationOverride: { temperature: 0 } } })
+    release = () => resolve({ conversation_id: nativeChatId, settings: { chatGenerationOverride: { temperature: 0 } }, last_modified: "2026-10-07T00:00:00Z" })
   }))
   const options = createHookOptions()
   let ownerLive = true
@@ -1200,7 +1626,8 @@ it("mounted native character sends A1 selection and only new input, following th
   ).toEqual(["u-old", "a1"])
   expect(h1.controller.followResult).toHaveBeenCalledWith(
     expect.objectContaining({ view_session_id: "origin" }),
-    "native-result"
+    "native-result",
+    expect.any(Function)
   )
   expect(createChatMock).not.toHaveBeenCalled()
   expect(addChatMessageMock).not.toHaveBeenCalled()
@@ -1284,7 +1711,11 @@ it.each(["direct", "clear cached target"])("connected fresh saved normal send ad
   h1.connected = true
   installFreshSource()
   const options = { ...ordinaryOptions(), historyId: target === "clear cached target" ? "cached-history" : null, serverChatId: null, messages: [], history: [] }
-  let current: any = { owner: null, view: null, status: "idle" }
+  let current: ReturnType<HistorySelectionController["getCurrent"]> = {
+    settingsQualified: false, forkCandidate: null, forkSettings: null,
+    owner: null, bookmarkScope: null, view: null, capture: null,
+    status: "idle", error: null, pending: null
+  }
   h1.controller = {
     draftAccount: declaredDraftAccount(),
     getCurrent: () => current,
@@ -1293,6 +1724,7 @@ it.each(["direct", "clear cached target"])("connected fresh saved normal send ad
       expect(target).toMatchObject({ serverChatId: nativeChatId })
       expect(options.setServerChatId).not.toHaveBeenCalled()
       current = makeController().getCurrent()
+      if (!current.view || !current.owner) throw new Error("Expected native adoption")
       current.view = { ...current.view, cursor: { kind: "empty" } }
       current.capture = captureFor(current.view)
       onLoaded({ owner: current.owner, view: current.view })
@@ -1302,7 +1734,7 @@ it.each(["direct", "clear cached target"])("connected fresh saved normal send ad
   }
   createChatMock.mockImplementation(createdNativeChat)
   options.setServerChatId.mockImplementation(() => {
-    expect(current.owner.kind).toBe("native")
+    expect(current.owner?.kind).toBe("native")
     actualDraftStore.getState().setServerChatId(nativeChatId)
   })
   h1.wire.mockImplementation(async function* (request) {
@@ -1310,7 +1742,7 @@ it.each(["direct", "clear cached target"])("connected fresh saved normal send ad
     expect(request.save_to_db).toBe(false)
     yield { choices: [{ delta: { content: "new answer" } }] }
   })
-  const hook = renderHook(() => useChatActions(options as any))
+  const hook = renderHook(() => useChatActions(options as Parameters<typeof useChatActions>[0]))
   await act(async () => { expect(await hook.result.current.onSubmit({ message: "first", image: "", ...(target === "clear cached target" ? { requestOverrides: { historyId: null, serverChatId: null } } : {}) })).toEqual({ status: "submitted" }) })
   const draftStore = (await vi.importActual<typeof import("@/store/option")>("@/store/option")).useStoreMessageOption
   expect(draftStore.getState().chatDraftAddress).toMatchObject({ kind: "native", id: nativeChatId })
@@ -1451,7 +1883,7 @@ it("first durable ordinary send creates its local owner and admits before infere
   })
   const { result } = renderHook(() => useChatActions(options as any))
   await act(async () => {
-    await result.current.onSubmit({ message: "first", image: "" })
+    expect(await result.current.onSubmit({ message: "first", image: "" })).toEqual({ status: "submitted" })
   })
   expect(h1.localSettle).toHaveBeenCalledOnce()
   expect(h1.localSettle.mock.calls[0][2]).toMatchObject({
@@ -2232,7 +2664,7 @@ it("binds Auto native character Playground sends to the current exact catalog pr
     })
     expect(catalog).toHaveBeenCalledWith(true, { requireFresh: true })
     expect(h1.wire.mock.calls[0][0].tldw_history_selection_v1.messages.map((row: { id: string }) => row.id)).toEqual(["u-old", "a1"])
-    expect(h1.controller.followResult).toHaveBeenCalledWith(expect.objectContaining({ view_session_id: "origin" }), "native-result")
+    expect(h1.controller.followResult).toHaveBeenCalledWith(expect.objectContaining({ view_session_id: "origin" }), "native-result", expect.any(Function))
     expect(createChatMock).not.toHaveBeenCalled()
     expect(addChatMessageMock).not.toHaveBeenCalled()
   } finally {
@@ -2565,7 +2997,8 @@ it("a disconnect after the native owner ACK preserves the completed outcome", as
   )
   expect(h1.controller.followResult).toHaveBeenCalledWith(
     expect.anything(),
-    "owner-result"
+    "owner-result",
+    expect.any(Function)
   )
   expect(addChatMessageMock).not.toHaveBeenCalled()
   expect(streamCharacterChatCompletionMock).not.toHaveBeenCalled()
@@ -2600,15 +3033,24 @@ it.each(["asset", "temporary", "local-owner"])(
 )
 
 it.each([
-  { navigate: false, model: "deepseek-chat", provider: "openai", modelId: "deepseek-chat", defaults: false },
-  { navigate: true, model: "deepseek-chat", provider: "openai", modelId: "deepseek-chat", defaults: false },
-  { navigate: false, model: "ollama:gemma3:4b", provider: "ollama", modelId: "gemma3:4b", defaults: true }
+  { workspace: false, navigate: false, model: "deepseek-chat", provider: "openai", modelId: "deepseek-chat", defaults: false },
+  { workspace: false, navigate: true, model: "deepseek-chat", provider: "openai", modelId: "deepseek-chat", defaults: false },
+  { workspace: false, navigate: false, model: "ollama:gemma3:4b", provider: "ollama", modelId: "gemma3:4b", defaults: true },
+  { workspace: true, navigate: false, model: "deepseek-chat", provider: "openai", modelId: "deepseek-chat", defaults: false },
+  { workspace: true, navigate: true, model: "deepseek-chat", provider: "openai", modelId: "deepseek-chat", defaults: false }
 ])(
-  "native first creation captures setup and fences its ACK (model=$model, navigation=$navigate)",
-  async ({ navigate, model, provider, modelId, defaults }) => {
+  "native first creation captures setup and fences its ACK (workspace=$workspace, model=$model, navigation=$navigate)",
+  async ({ workspace, navigate, model, provider, modelId, defaults }) => {
     installFreshSource(model)
+    const scope = workspace ? { type: "workspace" as const, workspaceId: "bound-workspace" } : undefined
+    if (scope) {
+      const draft = actualDraftStore.getState()
+      if (draft.chatDraftAddress?.kind !== "fresh") throw new Error("expected fresh draft")
+      draft.setChatDraftAddress({ ...draft.chatDraftAddress, scope })
+    }
     const options = {
       ...createHookOptions(),
+      scope,
       historyId: null,
       serverChatId: null,
       serverChatCharacterId: null,
@@ -2625,6 +3067,7 @@ it.each([
     let current: any = { owner: null, view: null, status: "idle" }
     const load = vi.fn(async (_target, _reference, onLoaded) => {
       const ready = makeController().getCurrent()
+      ready.owner.scope = scope
       ready.view.cursor = { kind: "empty" }
       ready.capture = captureFor(ready.view)
       current = ready
@@ -2665,6 +3108,13 @@ it.each([
       expect(h1.wire).not.toHaveBeenCalled()
       expect(load).not.toHaveBeenCalled()
       expect(options.setServerChatId).not.toHaveBeenCalled()
+    } else if (workspace) {
+      expect(h1.wire).toHaveBeenCalledOnce()
+      expect(h1.wire.mock.calls[0][0].tldw_history_selection_v1.messages).toEqual([])
+      expect(h1.wire.mock.calls[0][1].scope).toEqual(scope)
+      expect(h1.roleplayAppend).not.toHaveBeenCalled()
+      expect(h1.roleplayComplete).not.toHaveBeenCalled()
+      expect(options.setServerChatId).toHaveBeenCalledWith(nativeChatId)
     } else {
       expect(h1.roleplayAppend).toHaveBeenCalledWith(nativeChatId, expect.objectContaining({ content: "next", expected: expect.objectContaining({ tail: { message_id: null, message_version: null } }) }), expect.objectContaining({ requestScope: expect.objectContaining({ userId: "alice" }) }))
       expect(h1.roleplayComplete).toHaveBeenCalledOnce()
@@ -2935,8 +3385,8 @@ it("deleting the selected local leaf follows only its captured parent", async ()
   localMutationController()
   const helpers = await import("@/db/dexie/helpers")
   const visible = [
-    { id: "u-old", isBot: false, message: "question", sources: [] },
-    { id: "a1", isBot: true, message: "same", sources: [] }
+    { id: "u-old", isBot: false, name: "You", message: "question", sources: [] },
+    { id: "a1", isBot: true, name: "Assistant", message: "same", sources: [] }
   ]
   const choose = vi.fn(async () => true)
   h1.controller.choose = choose
@@ -2964,7 +3414,7 @@ it("deleting the selected local leaf follows only its captured parent", async ()
 it("late leaf deletion retains its storage result without moving a new view", async () => {
   localMutationController()
   const helpers = await import("@/db/dexie/helpers")
-  const visible = [{ id: "a1", isBot: true, message: "same", sources: [] }]
+  const visible = [{ id: "a1", isBot: true, name: "Assistant", message: "same", sources: [] }]
   const choose = vi.fn(async () => true)
   h1.controller.choose = choose
   let current = true
@@ -3001,6 +3451,7 @@ it("unqualified native edits and unsupported deletes cannot mutate or change the
       id: "a1",
       serverMessageId: "a1",
       isBot: true,
+      name: "Assistant",
       message: "same",
       sources: []
     }
@@ -3028,13 +3479,13 @@ const localForks = vi.hoisted(() => ({
   capture: vi.fn(),
   prepare: vi.fn(),
   commit: vi.fn(),
-  digest: (_request: any) => "fork-digest"
+  digest: (_request: ForkRequestV1): string => "fork-digest"
 }))
 vi.mock("@/db/dexie/branch", () => ({
   captureLocalForkSelection: localForks.capture,
   prepareLocalFork: localForks.prepare,
   commitLocalFork: localForks.commit,
-  forkRequestDigest: (request: any) => localForks.digest(request)
+  forkRequestDigest: (request: ForkRequestV1) => localForks.digest(request)
 }))
 it("mounted branch action captures a stable boundary and returns the committed owner result", async () => {
   const {historyDigest} = await vi.importActual<any>("@/db/dexie/history-selection")
@@ -3096,6 +3547,257 @@ it("mounted branch action captures a stable boundary and returns the committed o
 vi.mock("@/db/dexie/schema", async () => ({
   db: (await import("@/hooks/chat/__tests__/local-history-fixture")).memory
 }))
+
+it.each(["stay", "select", "aba", "clear", "account", "unmount", "select-error", "current-error"])(
+  "real H1 result follow keeps delayed capture bound to navigation (%s)",
+  async (navigation) => {
+    const { seedLocalFork } = await import("./local-history-fixture")
+    await seedLocalFork(false)
+    const { useHistorySelection } = await import("../useHistorySelection")
+    const { captureNormalHistoryTurn } = await vi.importActual<
+      typeof import("@/hooks/chat-modes/normalChatMode")
+    >("@/hooks/chat-modes/normalChatMode")
+    const onCapture = vi.fn()
+    const mounted = renderHook(() => useHistorySelection({ onCapture }))
+    h1.capture.mockImplementation(async (_id, request) => captureFor({ ...request.view, owner_key: "native-key" }))
+    await act(async () => {
+      expect(await mounted.result.current.loadConversation({ serverChatId: "tracked-chat-1" })).toBe(true)
+    })
+    const { loadServicePromptSnapshot } = await import("@/services/service-prompts")
+    const followResult = vi.spyOn(mounted.result.current, "followResult")
+    const turn = await captureNormalHistoryTurn({
+      ...createHookOptions(),
+      tldwTurn: { user_message_id: crypto.randomUUID() },
+      historySelection: {
+        controller: mounted.result.current,
+        originIsCurrent: () => true,
+        temporary: false
+      }
+    }, "next", await loadServicePromptSnapshot([]), new AbortController().signal)
+    expect(turn.serverOwned).toBe(true)
+    onCapture.mockClear()
+    const before = h1.capture.mock.calls.length
+    let release!: () => void
+    const pendingCapture = new Promise<void>((resolve) => { release = resolve })
+    h1.capture.mockImplementationOnce(async (_id, request) => {
+      await pendingCapture
+      if (navigation.endsWith("-error")) throw new Error("late-capture-error")
+      return captureFor(request.view)
+    })
+    let follow!: Promise<void>
+    act(() => { follow = turn.followResult!("a1") })
+    await waitFor(() => expect(h1.capture).toHaveBeenCalledTimes(before + 1))
+    if (navigation === "select" || navigation === "aba" || navigation === "select-error") {
+      usePlaygroundSessionStore.getState().requestServerChatSelection("B")
+      if (navigation === "aba")
+        usePlaygroundSessionStore.getState().requestServerChatSelection("tracked-chat-1")
+    } else if (navigation === "clear") {
+      usePlaygroundSessionStore.getState().clearSession()
+    } else if (navigation === "account") {
+      h1.auth.abort()
+      window.dispatchEvent(new Event("tldw:auth-principal-changed"))
+    } else if (navigation === "unmount") {
+      mounted.unmount()
+    }
+    await act(async () => { release(); await follow })
+    expect(followResult).toHaveBeenCalledWith(
+      expect.objectContaining({ conversation_id: "tracked-chat-1" }),
+      "a1",
+      expect.any(Function)
+    )
+    expect(onCapture).toHaveBeenCalledTimes(navigation === "stay" ? 1 : 0)
+    if (navigation === "stay") {
+      expect(mounted.result.current.getCurrent().status).toBe("ready")
+      expect(mounted.result.current.getCurrent().view?.cursor).toEqual({
+        kind: "after_message", message_id: "a1"
+      })
+    }
+    expect(mounted.result.current.getCurrent().error).toBe(
+      navigation === "current-error" ? "late-capture-error" :
+      navigation === "account" ? "request_config_scope_changed" : null
+    )
+    expect(h1.wire).not.toHaveBeenCalled()
+    expect(addChatMessageMock).not.toHaveBeenCalled()
+  }
+)
+
+it.each(["completed", "disconnect"].flatMap(outcome =>
+  ["stay", "select", "aba", "clear", "account", "unmount", "select-error", "current-error"].map(navigation => [outcome, navigation])
+))(
+  "real H1 result follow keeps Character %s ACK bound to navigation (%s)",
+  async (outcome, navigation) => {
+    const { seedLocalFork } = await import("./local-history-fixture")
+    await seedLocalFork(false)
+    const { useHistorySelection } = await import("../useHistorySelection")
+    const { sendNativeHistoryCharacter } = await import("../native-history-character-send")
+    const onCapture = vi.fn()
+    const mounted = renderHook(() => useHistorySelection({ onCapture }))
+    await act(async () => {
+      expect(await mounted.result.current.open({
+        kind: "native", owner_key: "native-key", conversation_id: "tracked-chat-1",
+        request_scope: {
+          config: { serverUrl: "https://server.test", authMode: "multi-user" }, userId: "alice"
+        },
+        validate_lease: () => !h1.auth.signal.aborted
+      })).toBe(true)
+    })
+    onCapture.mockClear()
+    let release!: () => void
+    let following = false
+    const pendingCapture = new Promise<void>((resolve) => { release = resolve })
+    h1.wire.mockImplementation(async function* (request) {
+      yield { tldw_history_admission_v1: nativeAdmission(request) }
+      yield { tldw_message_id: "a1", tldw_conversation_id: "tracked-chat-1" }
+      h1.capture.mockImplementationOnce(async (_id, request) => {
+        following = true
+        await pendingCapture
+        if (navigation.endsWith("-error")) throw new Error("late-capture-error")
+        return captureFor(request.view)
+      })
+      if (outcome === "disconnect") throw new Error("late disconnect")
+    })
+    const options = createHookOptions()
+    let sent!: Promise<void>
+    act(() => {
+      sent = sendNativeHistoryCharacter({
+        controller: mounted.result.current,
+        originIsCurrent: mounted.result.current.fence(),
+        signal: new AbortController().signal, temporary: false,
+        historyId: options.historyId, serverChatId: options.serverChatId,
+        characterId: options.serverChatCharacterId,
+        model: options.selectedModel, settings: { apiProvider: "openai" },
+        message: "next", image: "",
+        t: options.t as Parameters<typeof sendNativeHistoryCharacter>[0]["t"],
+        setServerChatId: options.setServerChatId, setMessages: options.setMessages,
+        releaseActivity: vi.fn()
+      })
+    })
+    await waitFor(() => expect(following).toBe(true))
+    if (navigation === "select" || navigation === "aba" || navigation === "select-error") {
+      usePlaygroundSessionStore.getState().requestServerChatSelection("B")
+      if (navigation === "aba")
+        usePlaygroundSessionStore.getState().requestServerChatSelection("tracked-chat-1")
+    } else if (navigation === "clear") {
+      usePlaygroundSessionStore.getState().clearSession()
+    } else if (navigation === "account") {
+      h1.auth.abort()
+    } else if (navigation === "unmount") {
+      mounted.unmount()
+    }
+    await act(async () => { release(); await sent })
+    expect(onCapture).toHaveBeenCalledTimes(navigation === "stay" ? 1 : 0)
+    expect(mounted.result.current.getCurrent().error).toBe(
+      navigation === "current-error" ? "late-capture-error" :
+      navigation === "account" ? "request_config_scope_changed" : null
+    )
+    expect(h1.dismiss).toHaveBeenCalledWith(
+      expect.anything(), expect.anything(), expect.any(String), "completed"
+    )
+    expect(h1.wire).toHaveBeenCalledOnce()
+    expect(addChatMessageMock).not.toHaveBeenCalled()
+    expect(options.setMessages).not.toHaveBeenCalled()
+  }
+)
+
+it.each([
+  ["adopted", "temperature"], ["adopted", "tools"], ["adopted", "abort"],
+  ["adopted", "stay"], ["adopted", "account"], ["adopted", "config"],
+  ["pending", "temperature"], ["pending", "abort"], ["pending", "select"],
+  ["pending", "account"], ["pending", "unmount"]
+])("real H1 result follow keeps Character owner lease valid (%s, %s)", async (phase, change) => {
+  const { seedLocalFork } = await import("./local-history-fixture")
+  await seedLocalFork(false)
+  const prompts = await import("@/services/service-prompts")
+  const scope = vi.spyOn(prompts, "resolveServicePromptScope").mockResolvedValue({
+    config: { serverUrl: "https://server.test", authMode: "multi-user" },
+    userId: "alice", scopeKey: "scope", clientPrincipalVerified: true
+  })
+  const { useStoreChatModelSettings } = await import("@/store/model")
+  const { useMcpToolsStore } = await import("@/store/mcp-tools")
+  const previousSettings = useStoreChatModelSettings.getState()
+  const previousTools = useMcpToolsStore.getState()
+  const { useHistorySelection } = await import("../useHistorySelection")
+  const { sendNativeHistoryCharacter } = await import("../native-history-character-send")
+  const actorScene = captureActorSceneSend(h1.controller)
+  if (!actorScene) throw new Error("expected qualified Actor source")
+  const actorSceneSend = await actorScene.read()
+  const mounted = renderHook(() => useHistorySelection())
+  const firstSignal = new AbortController()
+  let release!: () => void
+  let loading = false
+  const pendingCapture = new Promise<void>(resolve => { release = resolve })
+  h1.capture.mockImplementation(async (_id, request) => {
+    if (phase === "pending" && !loading) {
+      loading = true
+      await pendingCapture
+    }
+    return captureFor({ ...request.view, owner_key: "native-key" })
+  })
+  h1.wire.mockImplementation(async function* (request) {
+    yield { tldw_history_admission_v1: nativeAdmission(request) }
+    yield { tldw_message_id: "a1", tldw_conversation_id: "tracked-chat-1" }
+  })
+  const options = createHookOptions()
+  const send = (signal: AbortSignal) => sendNativeHistoryCharacter({
+    controller: { ...mounted.result.current, draftAccount: declaredDraftAccount() },
+    originIsCurrent: mounted.result.current.fence(),
+    actorSceneSend,
+    signal, temporary: false, historyId: null, serverChatId: "tracked-chat-1",
+    model: options.selectedModel, settings: { apiProvider: "openai" },
+    message: "next", image: "", t: options.t as Parameters<typeof sendNativeHistoryCharacter>[0]["t"],
+    setServerChatId: options.setServerChatId, setMessages: options.setMessages,
+    releaseActivity: vi.fn()
+  })
+  const mutate = () => {
+    if (change === "temperature") useStoreChatModelSettings.setState({ temperature: 0.37 })
+    if (change === "tools") useMcpToolsStore.setState({ ...previousTools })
+    if (change === "abort") firstSignal.abort()
+    if (change === "select") usePlaygroundSessionStore.getState().requestServerChatSelection("B")
+    if (change === "account") {
+      h1.auth.abort()
+      window.dispatchEvent(new Event("tldw:auth-principal-changed"))
+    }
+    if (change === "config") window.dispatchEvent(new CustomEvent("tldw:config-updated", { detail: { authorityChanged: true } }))
+    if (change === "unmount") mounted.unmount()
+  }
+  try {
+    if (phase === "pending") {
+      let outcome!: Promise<unknown>
+      act(() => { outcome = send(firstSignal.signal).catch(error => error) })
+      await waitFor(() => expect(loading).toBe(true))
+      await act(async () => { mutate(); release(); expect(await outcome).toBeInstanceOf(Error) })
+      expect(h1.wire).not.toHaveBeenCalled()
+      expect(options.setServerChatId).not.toHaveBeenCalled()
+      const owner = mounted.result.current.getCurrent().owner
+      expect(owner?.kind === "native" && owner.validate_lease()).toBeFalsy()
+    } else {
+      await act(async () => { await send(firstSignal.signal) })
+      expect(h1.wire).toHaveBeenCalledOnce()
+      installAcceptedSource(mounted.result.current.getCurrent() as HistoryLoadReceipt)
+      await act(async () => { mutate() })
+      const owner = mounted.result.current.getCurrent().owner
+      if (owner?.kind !== "native") throw new Error("Expected native owner")
+      if (change === "account" || change === "config") {
+        expect(owner.validate_lease()).toBe(false)
+        expect(mounted.result.current.getCurrent().error).toBe("request_config_scope_changed")
+        await act(async () => { await expect(send(new AbortController().signal)).rejects.toThrow("actor_settings_scope_changed") })
+        expect(h1.wire).toHaveBeenCalledOnce()
+      } else {
+        expect(owner.validate_lease()).toBe(true)
+        await act(async () => { await send(new AbortController().signal) })
+        expect(h1.wire).toHaveBeenCalledTimes(2)
+        expect(mounted.result.current.getCurrent().status).toBe("ready")
+      }
+    }
+    expect(createChatMock).not.toHaveBeenCalled()
+    expect(addChatMessageMock).not.toHaveBeenCalled()
+  } finally {
+    mounted.unmount()
+    scope.mockRestore()
+    useStoreChatModelSettings.setState(previousSettings)
+    useMcpToolsStore.setState(previousTools)
+  }
+})
 
 it.each(["normal", "bubble", "cluster"])(
   "real controller fork -> immediate send -> reopen keeps source unchanged (entry=%s)",
@@ -3507,6 +4209,58 @@ it.each(["current", "retired scene", "retired history", "retired account", "reti
   }
 })
 
+it.each(["current", "retired", "stopped"] as const)("handles an interrupted saved roleplay settings read in its %s view", async boundary => {
+  createdNativeChat({ id: nativeChatId, character_id: 12 })
+  const current = h1.controller.getCurrent()
+  const state = h1.roleplayState.get(nativeChatId)!
+  current.capture.snapshot.fences.history = String(state.historyVersion)
+  installAcceptedSource(current, null)
+  actualDraftStore.setState({ serverChatCharacterId: "12", serverChatAssistantKind: "character" })
+  messageStoreState.value.serverChatCharacterId = "12"
+  messageStoreState.value.serverChatAssistantKind = "character"
+  const api = (await import("@/services/tldw/TldwApiClient")).tldwClient
+  let rejectRead!: (error: Error) => void
+  vi.mocked(api.getChat).mockImplementationOnce(() => new Promise((_, reject) => { rejectRead = reject }))
+  const options = { ...createHookOptions(), historyId: null, serverChatCharacterId: "12",
+    selectedCharacter: { id: "12", name: "Saved" },
+    selectedAssistant: { kind: "character", id: "12", name: "Saved", metadata: { selectionMode: "tracked" } } }
+  const { result } = renderHook(() => useChatActions(options as unknown as Parameters<typeof useChatActions>[0]))
+  const controller = new AbortController()
+  let pending!: ReturnType<typeof result.current.onSubmit>
+
+  await act(async () => {
+    pending = result.current.onSubmit({ message: "Keep the original question", image: "", controller })
+    await waitFor(() => expect(rejectRead).toBeTypeOf("function"))
+  })
+  if (boundary === "retired") h1.controller.retireSameTuple()
+  let outcome!: ChatSubmitResult
+  await act(async () => {
+    if (boundary === "stopped") controller.abort()
+    rejectRead(boundary === "stopped" ? new DOMException("Stopped", "AbortError") : new Error("settings_get_failed"))
+    outcome = await pending
+  })
+
+  expect(h1.roleplayAppend).not.toHaveBeenCalled()
+  expect(h1.recover).not.toHaveBeenCalled()
+  if (boundary === "stopped") {
+    expect(outcome).toEqual({ status: "skipped", reason: "Request cancelled" })
+    expect(options.notification.error).not.toHaveBeenCalled()
+    return
+  }
+  expect(outcome).toMatchObject({ status: "failed", errorMessage: "native_history_settings_unverified" })
+  if (boundary === "current") {
+    expect(getChatSubmitIssueMessage(outcome)).toContain("Your message has not been sent")
+    expect(outcome).toMatchObject({ restoreDraft: true })
+    const sourceIsCurrent = outcome.status === "failed" ? outcome.restoreDraftIsCurrent : undefined
+    expect(sourceIsCurrent?.()).toBe(true)
+    h1.controller.retireSameTuple()
+    expect(sourceIsCurrent?.()).toBe(false)
+  } else {
+    expect(options.notification.error).not.toHaveBeenCalled()
+    expect(outcome).not.toHaveProperty("restoreDraft")
+  }
+})
+
 it("native sampler retires an actual same-ID H1 read without recapture or dispatch", async () => {
   const mounted = await mountedNativeOpening()
   const { sendNativeHistoryCharacter } = await import("../native-history-character-send")
@@ -3516,7 +4270,7 @@ it("native sampler retires an actual same-ID H1 read without recapture or dispat
   const api = (await import("@/services/tldw/TldwApiClient")).tldwClient
   let release!: () => void
   vi.mocked(api.getChatSettings).mockImplementationOnce(() => new Promise(resolve => {
-    release = () => resolve({ conversation_id: nativeChatId, settings: { chatGenerationOverride: { temperature: 0 } } })
+    release = () => resolve({ conversation_id: nativeChatId, settings: { chatGenerationOverride: { temperature: 0 } }, last_modified: "2026-10-07T00:00:00Z" })
   }))
   h1.capture.mockClear(); h1.wire.mockClear(); h1.recover.mockClear()
   let sending!: Promise<unknown>
@@ -3759,7 +4513,7 @@ it("native first-create does not adopt a newer cancelled load epoch during bound
   })
   await act(async () => { release(); await pending })
   expect(h1.wire).not.toHaveBeenCalled()
-  expect(mounted.selection.result.current.getCurrent().owner?.conversation_id).toBe(nativeChatId)
+  expect(mounted.selection.result.current.getCurrent().owner).toMatchObject({ conversation_id: nativeChatId })
   write.mockRestore(); mounted.hook.unmount(); mounted.selection.unmount()
 })
 
@@ -4061,7 +4815,7 @@ it.each(["owned", "outside"])("assistant-only bind respects %s keyboard focus", 
   document.body.append(button, textarea, other); button.focus()
   const focusComposer = vi.fn(() => textarea.focus())
   const starter = renderHook(() => {
-    const form = useSimpleForm({ initialValues: { message: "UNSENT", image: "" } })
+    const form = useSimpleForm({ initialValues: { message: "UNSENT", image: "", imageFilename: "" } })
     return useCharacterGreetingStart({ form, retainCurrentDraft: async () => true,
       submit: async input => {
         if (focus === "outside") other.focus()
@@ -4350,10 +5104,11 @@ const mountInterruptedRetry = async (local = false, invalidCompare = false) => {
       : {}),
     ...(local ? { serverChatId: null, historyId: 'history-1' } : {}),
     messages: [
-      { id: 'u-old', isBot: false, message: 'old question', sources: [] },
+      { id: 'u-old', isBot: false, name: 'You', message: 'old question', sources: [] },
       {
         id: 'interrupted-device-reply',
         isBot: true,
+        name: 'Assistant',
         message: 'partial',
         generationInfo: { interrupted: true },
         sources: [],
@@ -4418,7 +5173,7 @@ it("current interrupted retry reuses its existing admission and submits once", a
   let outcome: unknown
   await act(async () => { outcome = await mounted.hook.result.current.regenerateLastMessage() })
   expect(outcome).toMatchObject({ status: "submitted" })
-  expect(mounted.choose).toHaveBeenCalledExactlyOnceWith({ kind: "before_message", message_id: "u-old" })
+  expect(mounted.choose).toHaveBeenCalledExactlyOnceWith({ kind: "before_message", message_id: "u-old" }, expect.any(Function))
   expect(mounted.dismiss).not.toHaveBeenCalled()
   expect(normalChatModeMock.mock.calls[0][6].historySelection.retryRecoveries).toEqual([mounted.entry])
   expect(normalChatModeMock).toHaveBeenCalledOnce()
@@ -4727,14 +5482,19 @@ const mountClientUUIDRecovery = async (workspace = false) => {
   const { usePlaygroundSessionStore: sessions } =
     await import("@/store/playground-session")
   sessions.setState({ serverChatSelectionIntent: null })
-  if (workspace)
+  if (workspace) {
+    const address = mounted.sourceDraft
+    if (address?.kind !== "fresh") throw new Error("Missing fresh draft for workspace fixture")
     mounted.draftStore.getState().setChatDraftAddress({
-      ...mounted.sourceDraft!,
+      ...address,
       scope: { type: "workspace", workspaceId: "owned-workspace" }
     })
+  }
   const snapshot = await loadServicePromptSnapshot([])
+  const address = mounted.draftStore.getState().chatDraftAddress
+  if (address?.kind !== "fresh") throw new Error("Missing original fresh draft")
   const handle = {
-    address: mounted.draftStore.getState().chatDraftAddress!,
+    address,
     ownerHash: chatDraftOwnerKey(snapshot.requestScope)
   }
   const operationId = "6b0f8c1e-2d4a-4f3b-9a71-5c2e8d9f0a14"
@@ -4938,9 +5698,7 @@ it.each([
   if (["copy", "copy-failed"].includes(boundary))
     expect(copyInput).toHaveBeenCalledOnce()
   if (boundary === "newer-H1")
-    expect(
-      mounted.selection.result.current.getCurrent().owner?.conversation_id
-    ).toBe("newer-chat")
+    expect(mounted.selection.result.current.getCurrent().owner).toMatchObject({ conversation_id: "newer-chat" })
   mounted.snapshot.release()
   mounted.hook.unmount()
   mounted.selection.unmount()
@@ -5232,7 +5990,7 @@ it.each(["current", "newer edit", "Cancel", "interrupted"])(
         sources: [],
         metadataExtra: { sender_role: "user" }
       },
-      { id: "a1", isBot: true, message: "same answer", sources: [] }
+      { id: "a1", isBot: true, name: "Assistant", message: "same answer", sources: [] }
     ] as any
     messageStoreState.editRows = () => options.messages
     const original = structuredClone(options.messages)
@@ -5384,8 +6142,8 @@ it.each([false, true])(
     const store = (await import("@/store/option")).useStoreMessageOption
     const options = createHookOptions()
     options.messages = [
-      { id: "u-old", isBot: false, message: "old question", sources: [] },
-      { id: "a1", isBot: true, message: "same answer", sources: [] }
+      { id: "u-old", isBot: false, name: "You", message: "old question", sources: [] },
+      { id: "a1", isBot: true, name: "Assistant", message: "same answer", sources: [] }
     ] as any
     messageStoreState.editRows = () => options.messages
     let release!: () => void
@@ -5525,7 +6283,9 @@ const mountNativePlainSave = async (
       })
     ).toBe(true)
   })
-  const origin = selection.result.current.getCurrent().capture!
+  const { owner, capture: origin } = selection.result.current.getCurrent()
+  if (owner?.kind !== "native" || origin?.status !== "captured")
+    throw new Error("Missing native Save fixture capture")
   installAcceptedSource(selection.result.current.getCurrent() as HistoryLoadReceipt)
   const api = (await import("@/services/tldw/TldwApiClient")).tldwClient
   const read = vi.mocked(api.getMessage),
@@ -5566,7 +6326,7 @@ const mountNativePlainSave = async (
     selection,
     publish,
     origin,
-    owner: selection.result.current.getCurrent().owner!,
+    owner,
     server,
     read,
     write,
@@ -6242,6 +7002,8 @@ it.each([false, true])(
   "native leaf Delete recaptures its parent and keeps the other branch character=%s",
   async (character) => {
     const mounted = await mountNativeLeafDelete(character)
+    const { removeAcknowledgedServerMirrorMessage, serverChatMirrorOwnerKey } = await import("@/db/dexie/server-chat-mirror")
+    const { removeMessageById } = await import("@/db/dexie/helpers")
     try {
       let result: unknown
       await act(async () => {
@@ -6259,6 +7021,16 @@ it.each([false, true])(
           signal: expect.any(AbortSignal)
         })
       )
+      expect(removeAcknowledgedServerMirrorMessage).toHaveBeenCalledExactlyOnceWith({
+        historyId: mounted.options.historyId,
+        chatId: nativeChatId,
+        serverMessageId: "a1",
+        ownerKey: serverChatMirrorOwnerKey({ requestScope: mounted.owner.request_scope }),
+        scope: { type: "global" },
+        signal: expect.any(AbortSignal),
+        validate_lease: expect.any(Function)
+      })
+      expect(removeMessageById).not.toHaveBeenCalled()
       expect(mounted.selection.result.current.view?.cursor).toEqual({
         kind: "after_message",
         message_id: "u-old"
@@ -6361,6 +7133,7 @@ it("a late acknowledged Delete preserves a newer draft and publishes no old capt
           id: "newer",
           message: "Keep my newer draft",
           isBot: false,
+          name: "You",
           sources: []
         }
       ]
@@ -6548,6 +7321,7 @@ describe("rendered Delete ownership", () => {
         {
           id: "local-leaf",
           isBot: true,
+          name: "Assistant",
           message: "saved answer",
           sources: [],
           serverMessageId: undefined as string | undefined
@@ -6754,6 +7528,7 @@ describe("rendered Delete ownership", () => {
       const rows = [
         {
           id: "question-1",
+          name: "You",
           isBot: false,
           message: "First question",
           sources: [],
@@ -6761,6 +7536,7 @@ describe("rendered Delete ownership", () => {
         },
         {
           id: "answer-1",
+          name: "Assistant",
           isBot: true,
           message: "Sure.",
           sources: [],
@@ -6768,6 +7544,7 @@ describe("rendered Delete ownership", () => {
         },
         {
           id: "question-2",
+          name: "You",
           isBot: false,
           message: "Second question",
           sources: [],
@@ -6775,6 +7552,7 @@ describe("rendered Delete ownership", () => {
         },
         {
           id: "answer-2",
+          name: "Assistant",
           isBot: true,
           message: "Sure.",
           sources: [],
@@ -6848,6 +7626,7 @@ describe("rendered Delete ownership", () => {
         },
         {
           id: "other-leaf",
+          name: "Assistant",
           isBot: true,
           message: "original sibling",
           sources: [],
@@ -7113,7 +7892,8 @@ it("an acknowledged workspace character creation keeps its existing native path"
     type: "workspace" as const,
     workspaceId: "owned-workspace"
   }
-  const address = mounted.draftStore.getState().chatDraftAddress!
+  const address = mounted.draftStore.getState().chatDraftAddress
+  if (address?.kind !== "fresh") throw new Error("Missing fresh draft for workspace fixture")
   expect(
     mounted.draftStore
       .getState()
@@ -7148,9 +7928,9 @@ it("an acknowledged workspace character creation keeps its existing native path"
       })
     })
     expect(createChatMock).toHaveBeenCalledOnce()
-    expect(mounted.selection.result.current.getCurrent().owner?.scope).toEqual(
-      workspace
-    )
+    const owner = mounted.selection.result.current.getCurrent().owner
+    if (owner?.kind !== "native") throw new Error("Missing accepted native owner")
+    expect(owner.scope).toEqual(workspace)
     expect(send).not.toHaveBeenCalled()
   } finally {
     mounted.hook.unmount()
@@ -7249,7 +8029,7 @@ it.each(["supported", "old-server", "stale-question", "answered", "stale-review"
     expect(h1.wire.mock.calls[0][0].tldw_history_selection_v1).toBeUndefined()
     expect(h1.wire.mock.calls[0][0].tldw_history_server_existing_input_v1.messages).toEqual([{id: "u-old", revision: "r1"}])
     expect(h1.capture.mock.calls[0][1].required_capability).toBe("tldw_history_server_existing_input_v1")
-    expect(h1.controller.followResult).toHaveBeenCalledWith(expect.objectContaining({view_session_id: "origin"}), "saved-result")
+    expect(h1.controller.followResult).toHaveBeenCalledWith(expect.objectContaining({view_session_id: "origin"}), "saved-result", expect.any(Function))
     expect(h1.recover.mock.calls[0][2]).toMatchObject({input_id: "u-old", existing_selection: expect.any(Object)})
   } else {
     expect(h1.wire).not.toHaveBeenCalled()
@@ -7259,6 +8039,105 @@ it.each(["supported", "old-server", "stale-question", "answered", "stale-review"
   expect(h1.dismiss.mock.calls.every(call => call[2] !== "old-unknown-operation")).toBe(true)
 })
 
+
+/** A plain chat whose saved question "u-old" has no reply; captures advertise `native`. */
+const installPlainSavedQuestion = (native: Record<string, unknown> | null) => {
+  const current = h1.controller.getCurrent()
+  current.settingsQualified = true
+  current.view = {...current.view, cursor: {kind: "after_message", message_id: "u-old"}}
+  const captured = (view: any) => {
+    const result: any = captureFor(view)
+    result.snapshot.nodes = result.snapshot.nodes.filter((row: any) => row.id === "u-old")
+    result.rows = result.snapshot.nodes
+    result.selected_content = [{id: "u-old", revision: "r1", message: "saved question", images: []}]
+    return result
+  }
+  current.capture = captured(current.view)
+  h1.capture.mockImplementation(async (_id, request) => ({...captured(request.view), acknowledged_capability: request.required_capability,
+    ...(native ? {native_completion_v1: {policy: "selected_history_v1", storage_context_digest: "storage", ...native}} : {})}))
+  h1.wire.mockImplementation(async function* () {
+    yield {choices: [{delta: {content: "saved answer"}}]}
+    yield {tldw_message_id: "saved-result", tldw_conversation_id: nativeChatId}
+  })
+}
+
+it.each([
+  {mode: "instructions carried", native: {supported: true, existing_input_system_messages_supported: true}, instructions: ["system"], sent: [{role: "system", content: "system"}]},
+  {mode: "no instruction on an older server", native: {supported: true}, instructions: [], sent: []},
+  {mode: "instruction refused by an older server", native: {supported: true}, instructions: ["system"], sent: null},
+  {mode: "Sync v2 owner stays client-managed", native: {supported: false, existing_input_system_messages_supported: true}, instructions: [], sent: null},
+  {mode: "server without native completion", native: null, instructions: [], sent: null}
+])("8B plain saved-question Retry: $mode", async ({native, instructions, sent}) => {
+  const options = ordinaryOptions()
+  installPlainSavedQuestion(native)
+  const {result} = renderHook(() => useChatActions(options as any))
+  let outcome: unknown
+  await act(async () => { outcome = await result.current.onSubmit({message: "saved question", image: "",
+    historyServerExistingInput: {id: "u-old", revision: "r1", isCurrent: () => true, instructions}} as any) })
+  if (sent) {
+    expect(outcome).toEqual({status: "submitted"})
+    expect(h1.wire).toHaveBeenCalledOnce()
+    const wire = h1.wire.mock.calls[0][0]
+    expect(wire.messages).toEqual(sent)
+    expect(wire.tldw_history_selection_v1).toBeUndefined()
+    expect(wire.tldw_history_server_existing_input_v1.messages).toEqual([{id: "u-old", revision: "r1"}])
+    expect(h1.capture.mock.calls[0][1].required_capability).toBe("tldw_history_server_existing_input_v1")
+    expect(h1.controller.followResult).toHaveBeenCalledWith(
+      expect.objectContaining({view_session_id: "origin"}), "saved-result", expect.any(Function)
+    )
+  } else {
+    expect(outcome).toMatchObject({status: "failed"})
+    expect(h1.wire).not.toHaveBeenCalled()
+  }
+  expect(normalChatModeMock).not.toHaveBeenCalled()
+  expect(addChatMessageMock).not.toHaveBeenCalled()
+})
+
+it("8B plain saved-question Retry refused by a model setting explains it in plain-chat words", async () => {
+  installPlainSavedQuestion({supported: true, existing_input_system_messages_supported: true})
+  const options = ordinaryOptions()
+  options.currentChatModelSettings = {...options.currentChatModelSettings, topK: 40} as typeof options.currentChatModelSettings
+  const {result} = renderHook(() => useChatActions(options as any))
+  let outcome: unknown
+  await act(async () => { outcome = await result.current.onSubmit({message: "saved question", image: "",
+    historyServerExistingInput: {id: "u-old", revision: "r1", isCurrent: () => true, instructions: []}} as any) })
+  expect(outcome).toMatchObject({status: "failed", errorMessage: "native_history_setting_unsupported:topK"})
+  expect(h1.wire).not.toHaveBeenCalled()
+  const description = String(options.notification.error.mock.calls.at(-1)?.[0]?.description)
+  expect(description).toContain("The topK setting can't be used when retrying a saved question")
+  expect(description).not.toMatch(/character/i)
+})
+
+it("8B plain saved-question Retry refuses a character review and a plain review in a character chat", async () => {
+  installPlainSavedQuestion({supported: true, existing_input_system_messages_supported: true})
+  const plain = renderHook(() => useChatActions(ordinaryOptions() as any))
+  await act(async () => { await plain.result.current.onSubmit({message: "saved question", image: "",
+    historyServerExistingInput: {id: "u-old", revision: "r1", isCurrent: () => true}} as any) })
+  plain.unmount()
+  const character = renderHook(() => useChatActions(createHookOptions() as any))
+  await act(async () => { await character.result.current.onSubmit({message: "saved question", image: "",
+    historyServerExistingInput: {id: "u-old", revision: "r1", isCurrent: () => true, instructions: []}} as any) })
+  expect(h1.wire).not.toHaveBeenCalled()
+  expect(addChatMessageMock).not.toHaveBeenCalled()
+})
+
+it.each([
+  {label: "reviewed instructions still current", instructions: ["system"], submitted: true},
+  {label: "instructions changed after the review", instructions: ["Answer like a pirate."], submitted: false}
+])("8B retrySavedQuestion checks the reviewed instructions: $label", async ({instructions, submitted}) => {
+  installPlainSavedQuestion({supported: true, existing_input_system_messages_supported: true})
+  const {result} = renderHook(() => useChatActions(ordinaryOptions() as any))
+  let outcome: unknown
+  await act(async () => { outcome = await result.current.retrySavedQuestion({id: "u-old", revision: "r1", text: "saved question",
+    model: "deepseek-chat", isCurrent: () => true, instructions, instructionsSupported: true}) })
+  if (submitted) {
+    expect(outcome).toEqual({status: "submitted"})
+    expect(h1.wire.mock.calls[0][0].messages).toEqual([{role: "system", content: "system"}])
+  } else {
+    expect(outcome).toEqual({status: "failed", errorMessage: "retry_context_changed"})
+    expect(h1.wire).not.toHaveBeenCalled()
+  }
+})
 
 it("B02 saved-question completion refuses Compare before creating any fresh turn", async () => {
   const options = {...createHookOptions(), compareModeActive: true, compareSelectedModels: ["qwen", "deepseek-chat"], compareFeatureEnabled: true}

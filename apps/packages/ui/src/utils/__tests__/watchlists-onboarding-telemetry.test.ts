@@ -293,4 +293,47 @@ describe("watchlists-onboarding-telemetry", () => {
     expect(snapshot.failures.source_create).toBe(1)
     expect(snapshot.preview.no_run_context).toBe(1)
   })
+
+  it("records starter_pack_applied event with details and forwards to backend telemetry", async () => {
+    const telemetry = await import("@/utils/watchlists-onboarding-telemetry")
+
+    await telemetry.trackWatchlistsOnboardingTelemetry({
+      type: "starter_pack_applied",
+      packId: "world-news",
+      createdWatchlist: true,
+      sourcesCreated: 7,
+      createMonitor: true
+    })
+
+    const state = await telemetry.getWatchlistsOnboardingTelemetryState()
+    expect(state.counters.starter_pack_applied).toBe(1)
+    expect(state.starter_packs).toEqual({
+      applied: 1,
+      created_watchlists: 1,
+      sources_created: 7,
+      monitors_created: 1,
+      applied_by_pack: { "world-news": 1 }
+    })
+    expect(state.recent_events).toHaveLength(1)
+    expect(state.recent_events[0]).toMatchObject({
+      type: "starter_pack_applied",
+      details: {
+        packId: "world-news",
+        createdWatchlist: true,
+        sourcesCreated: 7,
+        createMonitor: true
+      }
+    })
+    expect(recordOnboardingTelemetryMock).toHaveBeenCalledWith({
+      session_id: state.session_id,
+      event_type: "starter_pack_applied",
+      event_at: expect.any(String),
+      details: {
+        packId: "world-news",
+        createdWatchlist: true,
+        sourcesCreated: 7,
+        createMonitor: true
+      }
+    })
+  })
 })

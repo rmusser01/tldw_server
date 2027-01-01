@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 from tldw_Server_API.app.core.testing import is_truthy
 
+from .precedence import resolve
 from .types import ConfigParserLike
 
 
@@ -32,6 +33,19 @@ class DatabaseConfig:
     prompts_db_path: str
 
 
+def database_url_env(env: Mapping[str, str] | None = None) -> str | None:
+    """The content-backend override: the live ``DATABASE_URL`` text, blank kept, ``None`` when unset.
+
+    Environment only. AuthNZ's users DB has its own rule, ``auth.resolve_database_url``.
+    """
+    return resolve(("DATABASE_URL",), env=env, blank_env=True).value
+
+
+def content_db_backend_env(env: Mapping[str, str] | None = None) -> str | None:
+    """Return the live ``TLDW_CONTENT_DB_BACKEND`` override text, blank kept, ``None`` when unset."""
+    return resolve(("TLDW_CONTENT_DB_BACKEND",), env=env, blank_env=True).value
+
+
 def _get_raw(
     config_parser: ConfigParserLike,
     env_map: Mapping[str, str],
@@ -39,11 +53,10 @@ def _get_raw(
     default: str,
 ) -> str:
     """Return an environment override, parser value, or default for a database option."""
-    raw = env_map.get(f"DB_{option.upper()}")
-    if raw is None or str(raw).strip() == "":
-        raw = config_parser.get("Database", option, fallback=default)
-    text = str(raw).strip()
-    return text or default
+    resolved = resolve(
+        (f"DB_{option.upper()}",), (("Database", option),), config_parser=config_parser, env=env_map, default=default
+    )
+    return str(resolved.value).strip() or default
 
 
 def _parse_bool(raw: object, default: bool) -> bool:
@@ -104,3 +117,29 @@ def load_database_config(
         chroma_db_path=_get_raw(config_parser, env_map, "chroma_db_path", "Databases/chroma_db"),
         prompts_db_path=_get_raw(config_parser, env_map, "prompts_db_path", "Databases/prompts.db"),
     )
+
+
+def workflow_artifact_retention_days() -> int | None:
+    """Only parse retention when artifact collection is enabled."""
+    if not is_truthy(resolve(("WORKFLOWS_ARTIFACT_GC_ENABLED",)).value):
+        return None
+    raw = resolve(("WORKFLOWS_ARTIFACT_RETENTION_DAYS",), blank_env=True).value
+    return int(raw) if raw is not None else 30
+
+
+def file_storage_path_env() -> str:
+    """Resolve the live storage override, treating whitespace as no override."""
+    return (resolve(("FILE_STORAGE_PATH",)).value or "").strip()
+
+
+def sync_database_url() -> str:
+    return (resolve(("SYNC_V2_DATABASE_URL",)).value or "").strip()
+
+
+def sync_sqlite_path() -> str:
+    return (resolve(("SYNC_V2_SQLITE_PATH",)).value or "").strip()
+
+
+def sync_notes_deletion_bindings_env() -> str | None:
+    """Return live operator pins, retaining malformed blank input for validation."""
+    return resolve(("SYNC_V2_NOTES_DELETION_BINDINGS",), blank_env=True).value

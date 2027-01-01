@@ -14,11 +14,12 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from loguru import logger
 
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
+    User,
+    get_request_user,
+    require_expected_user,
+)
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
-
-#
-# Local Imports
-from tldw_Server_API.app.api.v1.endpoints._pagination_utils import build_page_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.research_schemas import (
     ArxivPaper,
     ArxivSearchRequestForm,
@@ -32,16 +33,12 @@ from tldw_Server_API.app.api.v1.schemas.websearch_schemas import (
     WebSearchRawResponse,
     WebSearchRequest,
 )
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
-    get_request_user,
-    require_expected_user,
-    User,
-)
+
+#
+# Local Imports
+from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
 from tldw_Server_API.app.core.Chat.Chat_Deps import ChatConfigurationError
-from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_repository
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
-from tldw_Server_API.app.core.Third_Party.Arxiv import convert_xml_to_markdown, fetch_arxiv_xml, search_arxiv_custom_api
-from tldw_Server_API.app.core.Third_Party.Semantic_Scholar import search_papers_semantic_scholar
 from tldw_Server_API.app.core.Usage.llm_call_context import capture_llm_call_state, run_with_llm_call_state
 from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs
 
@@ -103,6 +100,9 @@ def _get_phase1_fatal_error(phase1: dict[str, Any]) -> HTTPException | None:
     if not error_message:
         return None
 
+    if web_results.get("error_type") == "validation_error":
+        return HTTPException(status_code=422, detail=str(error_message))
+
     return HTTPException(status_code=502, detail="Websearch failed")
 
 #
@@ -144,7 +144,7 @@ async def arxiv_search_endpoint(
         # search_arxiv_custom_api now returns: papers_list, total_results_from_api, error_message
         papers_list, total_results_from_api, error_message = await loop.run_in_executor(
             None,
-            search_arxiv_custom_api,
+            _Arxiv.search_arxiv_custom_api,
             search_params.query,
             search_params.author,
             search_params.year,
@@ -200,8 +200,8 @@ async def arxiv_search_endpoint(
 # FIXME - This needs to be updated/Integrated
 def process_and_ingest_arxiv_paper(paper_id, additional_keywords):
     try:
-        xml_content = fetch_arxiv_xml(paper_id)
-        markdown, title, authors, categories = convert_xml_to_markdown(xml_content)
+        xml_content = _Arxiv.fetch_arxiv_xml(paper_id)
+        markdown, title, authors, categories = _Arxiv.convert_xml_to_markdown(xml_content)
 
         keywords = f"arxiv,{','.join(categories)}"
         if additional_keywords:
@@ -212,7 +212,7 @@ def process_and_ingest_arxiv_paper(paper_id, additional_keywords):
             client_id="research_ingest",
             initialize=False,
         ) as db_instance:
-            get_media_repository(db_instance).add_media_with_keywords(
+            _api.get_media_repository(db_instance).add_media_with_keywords(
                 url=f"https://arxiv.org/abs/{paper_id}",
                 title=title,
                 media_type='document',
@@ -263,7 +263,7 @@ async def semantic_scholar_search_endpoint(
         # Call the modified search function from your library
         api_response_data, error_message = await loop.run_in_executor(
             None,
-            search_papers_semantic_scholar,  # Use the renamed function
+            _Semantic_Scholar.search_papers_semantic_scholar,  # Use the renamed function
             search_params.query,
             offset,
             search_params.results_per_page,
@@ -357,6 +357,10 @@ async def semantic_scholar_search_endpoint(
 
 from typing import Union
 
+import tldw_Server_API.app.core.DB_Management.media_db.api as _api
+import tldw_Server_API.app.core.Third_Party.Arxiv as _Arxiv
+import tldw_Server_API.app.core.Third_Party.Semantic_Scholar as _Semantic_Scholar
+
 
 @router.post(
     "/websearch",
@@ -405,6 +409,7 @@ async def websearch_endpoint(
             "searx_url": payload.searx_url,
             "searx_json_mode": payload.searx_json_mode,
             "google_domain": payload.google_domain,
+            "deepseek_need_content": payload.deepseek_need_content,
             "boards": payload.boards,
             "max_threads_per_board": payload.max_threads_per_board,
             "max_archived_threads_per_board": payload.max_archived_threads_per_board,
@@ -452,13 +457,18 @@ async def websearch_endpoint(
                     logger.debug("Research request disconnect monitor failed; stopping monitor task", exc_info=monitor_error)
 
             monitor = asyncio.create_task(_watch_disconnect())
-            aggregated = await analyze_and_aggregate(
-                phase1["web_search_results_dict"],
-                phase1["sub_query_dict"],
-                search_params,
-                cancel_event=cancel_event,
-            )
-            monitor.cancel()
+            try:
+                aggregated = await analyze_and_aggregate(
+                    phase1["web_search_results_dict"],
+                    phase1["sub_query_dict"],
+                    search_params,
+                    cancel_event=cancel_event,
+                )
+            finally:
+                cancel_event.set()
+                monitor.cancel()
+                # Drain the watcher without masking the caller's result or cancellation.
+                await asyncio.gather(monitor, return_exceptions=True)
             # Merge in sub_query_dict for completeness
             aggregated["sub_query_dict"] = phase1["sub_query_dict"]
             return aggregated

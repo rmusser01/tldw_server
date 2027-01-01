@@ -126,7 +126,7 @@ def test_service_rejects_foreign_owner_checkpoint_approval(tmp_path):
     assert jobs.created_jobs == []
 
 
-def test_checkpoint_approval_rejects_resolved_stale_and_wrong_phase_checkpoints(tmp_path):
+def test_checkpoint_approval_replays_current_and_rejects_stale_and_wrong_phase_checkpoints(tmp_path):
     service, db, _store, jobs = _service_bundle(tmp_path)
     session = _create_session(db, phase="awaiting_plan_review", status="waiting_human")
     approved = db.create_checkpoint(
@@ -140,10 +140,8 @@ def test_checkpoint_approval_rejects_resolved_stale_and_wrong_phase_checkpoints(
             "stop_criteria": {"min_cited_sections": 1},
         },
     )
-    service.approve_checkpoint(owner_user_id="1", session_id=session.id, checkpoint_id=approved.id)
-
-    with pytest.raises(ValueError, match="checkpoint"):
-        service.approve_checkpoint(owner_user_id="1", session_id=session.id, checkpoint_id=approved.id)
+    first = service.approve_checkpoint(owner_user_id="1", session_id=session.id, checkpoint_id=approved.id)
+    assert service.approve_checkpoint(owner_user_id="1", session_id=session.id, checkpoint_id=approved.id) == first
 
     wrong_phase = _create_session(db, phase="awaiting_source_review", status="waiting_human")
     wrong_phase_checkpoint = db.create_checkpoint(

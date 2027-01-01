@@ -1,4 +1,5 @@
 import React from "react"
+import { smoothScrollBehavior } from "@/utils/reduced-motion"
 import { useQueryClient } from "@tanstack/react-query"
 import {
   Button,
@@ -18,6 +19,7 @@ import { useTranslation } from "react-i18next"
 import { Alert } from "@/components/ui/primitives"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
 import { useUndoNotification } from "@/hooks/useUndoNotification"
+import { UndoOutcomeError } from "@/utils/server-error-message"
 import { processInChunks } from "@/utils/chunk-processing"
 import {
   deleteFlashcard,
@@ -284,7 +286,7 @@ export const ImportPanel: React.FC<TransferActionReporterProps> = ({ onTransferA
         : (cb: FrameRequestCallback) => window.setTimeout(cb, 0)
     schedule(() => {
       const target = document.getElementById(anchorId)
-      target?.scrollIntoView({ behavior: "smooth", block: "center" })
+      target?.scrollIntoView({ behavior: smoothScrollBehavior(), block: "center" })
     })
   }, [])
 
@@ -657,10 +659,11 @@ export const ImportPanel: React.FC<TransferActionReporterProps> = ({ onTransferA
             })
             await invalidateFlashcardQueries()
             if (failedRollbacks > 0) {
-              throw new Error(
+              throw new UndoOutcomeError(
                 t("option:flashcards.importUndoPartialFailure", {
                   defaultValue: "Some imported cards could not be rolled back."
-                })
+                }),
+                failedRollbacks < createdItems.length
               )
             }
           }
@@ -802,10 +805,11 @@ export const ImportPanel: React.FC<TransferActionReporterProps> = ({ onTransferA
             })
             await invalidateFlashcardQueries()
             if (failedRollbacks > 0) {
-              throw new Error(
+              throw new UndoOutcomeError(
                 t("option:flashcards.importUndoPartialFailure", {
                   defaultValue: "Some imported cards could not be rolled back."
-                })
+                }),
+                failedRollbacks < importedItems.length
               )
             }
           }
@@ -943,7 +947,8 @@ export const ImportPanel: React.FC<TransferActionReporterProps> = ({ onTransferA
         </pre>
         <Collapse
           size="small"
-          className="mt-2"
+          ghost
+          className="mt-2 rounded-lg border border-border bg-surface2/40 [&_.ant-collapse-header]:!text-text [&_.ant-collapse-expand-icon]:!text-text-muted"
           activeKey={importHelpActiveKeys}
           onChange={(nextKeys) =>
             setImportHelpActiveKeys(
@@ -955,9 +960,13 @@ export const ImportPanel: React.FC<TransferActionReporterProps> = ({ onTransferA
               ? [
                   {
                     key: "columns",
-                    label: t("option:flashcards.importHelpColumnsTitle", {
-                      defaultValue: "Accepted columns and field rules"
-                    }),
+                    label: (
+                      <span className="text-text">
+                        {t("option:flashcards.importHelpColumnsTitle", {
+                          defaultValue: "Accepted columns and field rules"
+                        })}
+                      </span>
+                    ),
                     children: (
                       <div
                         id={IMPORT_HELP_ANCHORS.columns}
@@ -1002,9 +1011,13 @@ export const ImportPanel: React.FC<TransferActionReporterProps> = ({ onTransferA
                   },
                   {
                     key: "delimiter",
-                    label: t("option:flashcards.importHelpDelimiterTitle", {
-                      defaultValue: "Delimiter troubleshooting"
-                    }),
+                    label: (
+                      <span className="text-text">
+                        {t("option:flashcards.importHelpDelimiterTitle", {
+                          defaultValue: "Delimiter troubleshooting"
+                        })}
+                      </span>
+                    ),
                     children: (
                       <div
                         id={IMPORT_HELP_ANCHORS.delimiter}
@@ -1024,9 +1037,13 @@ export const ImportPanel: React.FC<TransferActionReporterProps> = ({ onTransferA
                 ? [
                     {
                       key: "json",
-                      label: t("option:flashcards.importHelpJsonTitle", {
-                        defaultValue: "JSON field mapping"
-                      }),
+                      label: (
+                        <span className="text-text">
+                          {t("option:flashcards.importHelpJsonTitle", {
+                            defaultValue: "JSON field mapping"
+                          })}
+                        </span>
+                      ),
                       children: (
                         <div
                           id={IMPORT_HELP_ANCHORS.json}
@@ -1046,9 +1063,13 @@ export const ImportPanel: React.FC<TransferActionReporterProps> = ({ onTransferA
                 ? [
                     {
                       key: "structured",
-                      label: t("option:flashcards.importHelpStructuredTitle", {
-                        defaultValue: "Structured preview rules"
-                      }),
+                      label: (
+                        <span className="text-text">
+                          {t("option:flashcards.importHelpStructuredTitle", {
+                            defaultValue: "Structured preview rules"
+                          })}
+                        </span>
+                      ),
                       children: (
                         <div data-testid="flashcards-import-help-structured">
                           <Text type="secondary" className="block text-xs">
@@ -1064,9 +1085,13 @@ export const ImportPanel: React.FC<TransferActionReporterProps> = ({ onTransferA
               : [
                   {
                     key: "apkg",
-                    label: t("option:flashcards.importHelpApkgTitle", {
-                      defaultValue: "APKG import notes"
-                    }),
+                    label: (
+                      <span className="text-text">
+                        {t("option:flashcards.importHelpApkgTitle", {
+                          defaultValue: "APKG import notes"
+                        })}
+                      </span>
+                    ),
                     children: (
                       <div
                         data-testid="flashcards-import-help-apkg"
@@ -1241,16 +1266,17 @@ export const ImportPanel: React.FC<TransferActionReporterProps> = ({ onTransferA
           )}
         </>
       ) : (
-        <div className="space-y-2 rounded border border-dashed border-border p-4">
-          <input
-            type="file"
+        <div className="space-y-2">
+          <FileDropZone
             accept=".apkg"
-            onChange={(event) => {
-              const selected = event.target.files?.[0] ?? null
-              setApkgFile(selected)
-            }}
-            data-testid="flashcards-import-apkg-input"
-            className="block w-full text-sm"
+            maxSizeBytes={50 * 1024 * 1024}
+            selectedFileName={apkgFile?.name ?? null}
+            onFileSelect={(file) => setApkgFile(file)}
+            onError={(error) => message.error(error)}
+            inputTestId="flashcards-import-apkg-input"
+            promptText={t("option:flashcards.importApkgDropHint", {
+              defaultValue: "Drag and drop an Anki .apkg file here, or"
+            })}
           />
           <Text type="secondary" className="text-xs block">
             {apkgFile
@@ -1463,20 +1489,36 @@ export const ImportPanel: React.FC<TransferActionReporterProps> = ({ onTransferA
                     })}
                   </span>
                 </label>
-                <Input.TextArea
-                  value={draft.front}
-                  rows={2}
-                  onChange={(event) =>
-                    updateStructuredDraft(draft.id, { front: event.target.value })
-                  }
-                />
-                <Input.TextArea
-                  value={draft.back}
-                  rows={3}
-                  onChange={(event) =>
-                    updateStructuredDraft(draft.id, { back: event.target.value })
-                  }
-                />
+                <label className="block text-xs font-medium text-text-muted">
+                  {t("option:flashcards.front", { defaultValue: "Front" })}
+                  <Input.TextArea
+                    className="mt-1"
+                    value={draft.front}
+                    rows={2}
+                    placeholder={t("option:flashcards.frontPlaceholder", {
+                      defaultValue: "Question or prompt..."
+                    })}
+                    aria-label={`${t("option:flashcards.front", { defaultValue: "Front" })} — Card ${index + 1}`}
+                    onChange={(event) =>
+                      updateStructuredDraft(draft.id, { front: event.target.value })
+                    }
+                  />
+                </label>
+                <label className="block text-xs font-medium text-text-muted">
+                  {t("option:flashcards.back", { defaultValue: "Back" })}
+                  <Input.TextArea
+                    className="mt-1"
+                    value={draft.back}
+                    rows={3}
+                    placeholder={t("option:flashcards.backPlaceholder", {
+                      defaultValue: "Answer..."
+                    })}
+                    aria-label={`${t("option:flashcards.back", { defaultValue: "Back" })} — Card ${index + 1}`}
+                    onChange={(event) =>
+                      updateStructuredDraft(draft.id, { back: event.target.value })
+                    }
+                  />
+                </label>
               </Space>
             </Card>
           ))}

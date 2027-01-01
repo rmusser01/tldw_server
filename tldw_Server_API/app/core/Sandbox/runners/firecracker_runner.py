@@ -2,18 +2,22 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import http.client
+import io
 import json
 import os
 import re
 import shutil
 import socket
-import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from collections.abc import Buffer
 from datetime import datetime
 from pathlib import Path
+from typing import cast
 
 from loguru import logger
 
@@ -21,6 +25,7 @@ from tldw_Server_API.app.core.testing import is_truthy
 
 from ..models import RunPhase, RunSpec, RunStatus
 from ..streams import get_hub
+from .guest_entry import STATUS_FILE, read_guest_exit_code, write_guest_entry
 from .resource_limits import collect_runner_artifacts, log_limit_counters
 
 _FIRECRACKER_RUNNER_NONCRITICAL_EXCEPTIONS = (
@@ -35,7 +40,6 @@ _FIRECRACKER_RUNNER_NONCRITICAL_EXCEPTIONS = (
     subprocess.SubprocessError,
 )
 
-_OWNER_EXEC_ONLY_FILE_MODE = stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
@@ -67,7 +71,8 @@ def _virtiofsd_bin() -> str:
 
 
 def _preflight_errors() -> list[str]:
-    errors: list[str] = []
+    # A binary (including an operator wrapper) is not evidence of host containment.
+    errors: list[str] = ["firecracker_host_containment_not_implemented"]
     if not sys.platform.startswith("linux"):
         errors.append("linux_required")
     if not os.path.exists("/dev/kvm"):
@@ -117,74 +122,124 @@ def _sha256_file(path: str) -> str:
     return h.hexdigest()
 
 
+_FC_RESPONSE_LIMIT = 64 * 1024
+
+
+def _fc_remaining(deadline: float) -> float:
+    """Keep connect, send and each socket read on one three-second budget."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("firecracker API deadline exceeded")
+    return remaining
+
+
+class _FirecrackerReader(io.BufferedReader):
+    """Require complete HTTP lines and strict status codes on the control socket."""
+
+    def readline(self, size: int | None = -1) -> bytes:
+        """HTTPResponse accepts nonnumeric HTTP/1.x versions and padded status codes."""
+        line = super().readline(-1 if size is None else size)
+        if not line.endswith(b"\r\n"):
+            raise http.client.HTTPException("incomplete HTTP line")
+        if line.lstrip().startswith(b"HTTP/") and not re.match(rb"HTTP/1\.[01] [0-9]{3}(?: |\r\n)", line):
+            raise http.client.HTTPException("invalid HTTP status line")
+        return line
+
+
+class _FirecrackerReply(io.RawIOBase):
+    """Limit the total bytes and elapsed time used by the HTTPResponse parser."""
+
+    def __init__(self, sock: socket.socket, deadline: float) -> None:
+        super().__init__()
+        self.sock = sock
+        self.deadline = deadline
+        self.remaining = _FC_RESPONSE_LIMIT
+        self.allow_eof = False
+
+    def makefile(self, mode: str) -> io.BufferedReader:
+        """Provide the buffered input stream expected by HTTPResponse."""
+        return _FirecrackerReader(self)
+
+    def readable(self) -> bool:
+        """Allow the HTTP parser to buffer reads from this stream."""
+        return True
+
+    def readinto(self, buffer: Buffer) -> int:
+        """Limit raw receives, including headers, chunk framing and trailers."""
+        with memoryview(buffer).cast("B") as view:
+            if view.readonly:
+                raise TypeError("readinto requires a writable buffer")
+            if not view:
+                return 0
+            self.sock.settimeout(_fc_remaining(self.deadline))
+            data = self.sock.recv(min(len(view), self.remaining + 1))
+            _fc_remaining(self.deadline)
+            if len(data) > self.remaining:
+                raise http.client.HTTPException("response too large")
+            # HTTPResponse otherwise accepts EOF in place of the header/trailer terminator.
+            if not data and not self.allow_eof:
+                raise http.client.IncompleteRead(b"")
+            self.remaining -= len(data)
+            view[: len(data)] = data
+            return len(data)
+
+
+def _fc_read_response(sock: socket.socket, method: str, path: str, deadline: float) -> None:
+    """Require an unambiguous, complete 2xx reply without echoing guest-provided data."""
+    stream = _FirecrackerReply(sock, deadline)
+    context = f"firecracker API {method[:12]} {path[:80]}"
+    try:
+        # HTTPResponse only needs makefile("rb") here. The adapter enforces the wire budget.
+        with http.client.HTTPResponse(cast("socket.socket", stream), method=method) as response:
+            response.begin()
+            if not 200 <= response.status < 300:
+                raise RuntimeError(f"{context}: HTTP {response.status}")
+            lengths = response.headers.get_all("Content-Length", [])
+            encodings = response.headers.get_all("Transfer-Encoding", [])
+            if response.headers.defects or len(lengths) > 1 or len(encodings) > 1:
+                raise RuntimeError(f"{context}: invalid headers")
+            if encodings and (lengths or not response.chunked or response.status == 204):
+                raise RuntimeError(f"{context}: invalid transfer encoding")
+            if lengths:
+                value = lengths[0].strip()
+                if not value.isascii() or not value.isdigit() or int(value) != response.length:
+                    raise RuntimeError(f"{context}: invalid content length")
+                if response.length > _FC_RESPONSE_LIMIT:
+                    raise RuntimeError(f"{context}: response too large")
+            stream.allow_eof = response.length is None and not response.chunked
+            response.read(_FC_RESPONSE_LIMIT + 1)
+            _fc_remaining(deadline)
+    except (http.client.HTTPException, ValueError) as exc:
+        raise RuntimeError(f"{context}: invalid response ({type(exc).__name__})") from None
+
+
 def _fc_api_request(sock_path: str, method: str, path: str, payload: dict | None = None) -> None:
+    """Send one Firecracker setup request on a dedicated Unix socket."""
     body = json.dumps(payload or {}, ensure_ascii=False).encode("utf-8")
     req = (
         f"{method} {path} HTTP/1.1\r\n"
         f"Host: localhost\r\n"
+        f"Connection: close\r\n"
         f"Content-Type: application/json\r\n"
         f"Content-Length: {len(body)}\r\n"
         f"\r\n"
     ).encode() + body
+    deadline = time.monotonic() + 3.0
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
-        sock.settimeout(3)
+        sock.settimeout(_fc_remaining(deadline))
         sock.connect(sock_path)
+        sock.settimeout(_fc_remaining(deadline))
         sock.sendall(req)
-        chunks: list[bytes] = []
-        while True:
-            data = sock.recv(4096)
-            if not data:
-                break
-            chunks.append(data)
-        raw = b"".join(chunks)
-        if not raw:
-            return
-        # Parse status line
-        try:
-            line = raw.split(b"\r\n", 1)[0].decode("utf-8", "ignore")
-            parts = line.split()
-            if len(parts) >= 2:
-                code = int(parts[1])
-                if code >= 300:
-                    raise RuntimeError(f"firecracker API error: {line}")
-        except _FIRECRACKER_RUNNER_NONCRITICAL_EXCEPTIONS as e:
-            raise RuntimeError(f"firecracker API parse failed: {e}") from e
+        _fc_read_response(sock, method, path, deadline)
     finally:
         with contextlib.suppress(_FIRECRACKER_RUNNER_NONCRITICAL_EXCEPTIONS):
             sock.close()
 
 
 def _write_entry_script(workspace: str, command: list[str]) -> None:
-    import shlex
-
-    log_path = "/workspace/run.log"
-    status_path = "/workspace/.sandbox_status.json"
-    user_cmd = " ".join(shlex.quote(x) for x in command)
-    script = f"""#!/bin/sh
-set -e
-if [ -f /workspace/.env ]; then
-  . /workspace/.env
-fi
-start_ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-start_ms=$(date +%s%3N 2>/dev/null || date +%s)
-# Run command, capture stdout/stderr
-set +e
-/bin/sh -lc "{user_cmd}" > {log_path} 2>&1
-exit_code=$?
-set -e
-end_ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-end_ms=$(date +%s%3N 2>/dev/null || date +%s)
-duration_ms=$((end_ms - start_ms))
-cat > {status_path} <<EOF_STATUS
-{{\"exit_code\": $exit_code, \"reason\": \"exit\", \"duration_ms\": $duration_ms, \"timestamp\": \"$end_ts\"}}
-EOF_STATUS
-sync {status_path} 2>/dev/null || true
-exit $exit_code
-    """
-    entry = Path(workspace) / "entry.sh"
-    entry.write_text(script, encoding="utf-8")
-    os.chmod(entry, _OWNER_EXEC_ONLY_FILE_MODE)
+    """Write the guest init script with direct log output."""
+    write_guest_entry(workspace, command)
 
 
 def _write_env_file(workspace: str, env: dict[str, str]) -> None:
@@ -217,9 +272,9 @@ def _copy_tree(src: str, dst: str) -> None:
                 shutil.copy2(s, t)
 
 
-def _terminate_process(proc: subprocess.Popen | None, name: str) -> None:
+def _terminate_process(proc: subprocess.Popen | None, name: str) -> bool:
     if proc is None:
-        return
+        return True
     try:
         proc.terminate()
         try:
@@ -228,8 +283,10 @@ def _terminate_process(proc: subprocess.Popen | None, name: str) -> None:
             logger.warning(f"Firecracker cleanup timed out waiting for {name}; killing process")
             proc.kill()
             proc.wait(timeout=5)
+        return True
     except _FIRECRACKER_RUNNER_NONCRITICAL_EXCEPTIONS as e:
         logger.warning(f"Firecracker cleanup failed for {name}: {e}")
+        return False
 
 
 def _tail_log(run_id: str, log_path: str, stop_flag: dict[str, bool]) -> None:
@@ -261,6 +318,24 @@ class FirecrackerRunner:
 
     def __init__(self) -> None:
         pass
+
+    _active_lock = threading.RLock()
+    _active_processes: dict[str, list[subprocess.Popen]] = {}
+    _cancelled: set[str] = set()
+
+    @classmethod
+    def cancel_run(cls, run_id: str) -> bool:
+        """Confirm termination of every host process before acknowledging cancel."""
+        with cls._active_lock:
+            processes = list(cls._active_processes.get(run_id, []))
+        if not processes:
+            return False
+        results = [_terminate_process(proc, "firecracker workload") for proc in processes]
+        if not all(results):
+            return False
+        with cls._active_lock:
+            cls._cancelled.add(run_id)
+        return True
 
     def start_run(self, run_id: str, spec: RunSpec, session_workspace: str | None = None) -> RunStatus:
         if _truthy(os.getenv("TLDW_SANDBOX_FIRECRACKER_FAKE_EXEC")) or not _real_enabled():
@@ -321,6 +396,8 @@ class FirecrackerRunner:
                 "--api-sock",
                 api_sock,
             ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=run_dir)
+            with self._active_lock:
+                self._active_processes[run_id] = [fc_proc]
 
             # Wait for socket
             deadline = time.time() + 3.0
@@ -357,6 +434,8 @@ class FirecrackerRunner:
                     "--socket-path", vfs_sock,
                     "-o", f"source={workspace}",
                 ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                with self._active_lock:
+                    self._active_processes[run_id].append(virtiofs_proc)
                 _fc_api_request(api_sock, "PUT", "/fs", {
                     "mount_tag": "workspace",
                     "socket": vfs_sock,
@@ -369,7 +448,6 @@ class FirecrackerRunner:
             # Tail logs (best-effort) until status appears
             log_path = os.path.join(workspace, "run.log")
             try:
-                import threading
                 tail_thread = threading.Thread(
                     target=_tail_log,
                     args=(run_id, log_path, stop_flag),
@@ -380,34 +458,39 @@ class FirecrackerRunner:
                 tail_thread = None
 
             timeout_sec = int(spec.timeout_sec or 300)
-            status_path = os.path.join(workspace, ".sandbox_status.json")
+            status_path = Path(workspace) / STATUS_FILE
             deadline = time.time() + timeout_sec
             exit_code = None
             reason = None
             while time.time() < deadline:
-                if os.path.exists(status_path):
+                with self._active_lock:
+                    if run_id in self._cancelled:
+                        break
+                if status_path.exists():
                     try:
-                        with open(status_path, encoding="utf-8") as rf:
-                            payload = json.load(rf)
-                        exit_code = payload.get("exit_code")
-                        reason = payload.get("reason")
-                        payload.get("duration_ms")
-                    except _FIRECRACKER_RUNNER_NONCRITICAL_EXCEPTIONS as e:
-                        logger.warning(
-                            f"Firecracker status parse failed for run_id={run_id} "
-                            f"status_path={status_path}: {e}"
-                        )
+                        exit_code = read_guest_exit_code(status_path)
+                        reason = "exit"
+                    except _FIRECRACKER_RUNNER_NONCRITICAL_EXCEPTIONS:
+                        logger.warning(f"Firecracker status parse failed for run_id={run_id}")
+                        reason = "invalid_guest_status"
                     break
                 time.sleep(0.1)
 
-            if exit_code is None:
+            with self._active_lock:
+                cancelled = run_id in self._cancelled
+            if cancelled:
+                phase = RunPhase.killed
+                reason = "canceled_by_user"
+            elif reason == "invalid_guest_status":
+                phase = RunPhase.failed
+            elif exit_code is None:
                 # Timeout: kill VM
                 reason = "execution_timeout"
                 with contextlib.suppress(_FIRECRACKER_RUNNER_NONCRITICAL_EXCEPTIONS):
                     fc_proc.terminate()
                 phase = RunPhase.timed_out
             else:
-                phase = RunPhase.completed if int(exit_code or 0) == 0 else RunPhase.failed
+                phase = RunPhase.completed if exit_code == 0 else RunPhase.failed
 
             stop_flag["stop"] = True
             if tail_thread is not None:
@@ -469,6 +552,9 @@ class FirecrackerRunner:
                     tail_thread.join(timeout=1)
             _terminate_process(virtiofs_proc, "virtiofsd")
             _terminate_process(fc_proc, "firecracker")
+            with self._active_lock:
+                self._active_processes.pop(run_id, None)
+                self._cancelled.discard(run_id)
             with contextlib.suppress(_FIRECRACKER_RUNNER_NONCRITICAL_EXCEPTIONS):
                 shutil.rmtree(run_dir, ignore_errors=True)
 

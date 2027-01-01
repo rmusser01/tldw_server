@@ -1,0 +1,306 @@
+import React, { useEffect, useMemo } from "react"
+import { useCanonicalConnectionConfig } from "@/hooks/useCanonicalConnectionConfig"
+import { buildACPClientConfig } from "@/services/acp/connection"
+import { browserExecutionHost } from "@/services/execution-host/BrowserExecutionHostClient"
+import {
+  AgentWorkbenchApiClient,
+  AgentWorkbenchApiError,
+} from "@/services/tldw/domains/agent-workbench-api"
+import { useAgentWorkbenchStore } from "@/store/agent-workbench"
+import type { PlaygroundWorkbenchTab } from "./PlaygroundWorkbenchSlot"
+import { WorkbenchChangesPanel } from "./WorkbenchChangesPanel"
+import { WorkbenchTerminalPanel } from "./WorkbenchTerminalPanel"
+import { WorkbenchFleetPanel } from "./WorkbenchFleetPanel"
+import { PlaygroundWorkspaceBindingBar } from "./PlaygroundWorkspaceBindingBar"
+import type {
+  FleetChildSnapshot,
+  WorktreeSummary,
+} from "@/services/execution-host/execution-host-types"
+
+const EMPTY_FLEET_CHILDREN: FleetChildSnapshot[] = []
+const EMPTY_WORKTREES: WorktreeSummary[] = []
+
+/**
+ * Synchronizes `/chat` query parameters (`?mode=agent`, `?workspace=<id>`, `?session=<acpId>`)
+ * and `tldw:open-workbench-tab` CustomEvents into `useAgentWorkbenchStore` and Zone 4 tabs.
+ */
+export function useAgentWorkbenchRouteSync(
+  onOpenWorkbenchTab: (tab: PlaygroundWorkbenchTab) => void
+) {
+  useEffect(() => {
+    if (typeof window === "undefined") return
+    const syncFromUrl = () => {
+      const params = new URLSearchParams(window.location.search)
+      const mode = params.get("mode")
+      const workspaceParam = params.get("workspace")
+      const sessionParam = params.get("session")
+      const store = useAgentWorkbenchStore.getState()
+
+      if (mode === "agent") {
+        store.setAgentModeEnabled(true)
+        onOpenWorkbenchTab("inspect")
+      }
+      if (workspaceParam) {
+        store.setAgentModeEnabled(true)
+        store.setActiveWorkspaceBinding({ workspaceId: workspaceParam })
+        onOpenWorkbenchTab("inspect")
+      }
+      if (sessionParam) {
+        store.setAgentModeEnabled(true)
+        store.setActiveSessionId(sessionParam)
+        browserExecutionHost.attachSession(sessionParam)
+      }
+    }
+
+    syncFromUrl()
+    window.addEventListener("popstate", syncFromUrl)
+
+    const handleOpenTab = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ tab?: PlaygroundWorkbenchTab }>).detail
+      if (!detail?.tab) return
+      const store = useAgentWorkbenchStore.getState()
+      if (detail.tab === "changes" || detail.tab === "terminal" || detail.tab === "fleet") {
+        store.setAgentModeEnabled(true)
+      }
+      onOpenWorkbenchTab(detail.tab)
+    }
+    window.addEventListener("tldw:open-workbench-tab", handleOpenTab)
+
+    return () => {
+      window.removeEventListener("popstate", syncFromUrl)
+      window.removeEventListener("tldw:open-workbench-tab", handleOpenTab)
+    }
+  }, [onOpenWorkbenchTab])
+}
+
+export const ConnectedChangesPanel: React.FC = () => {
+  const { config } = useCanonicalConnectionConfig()
+  const turnDiffsByAttemptId = useAgentWorkbenchStore((s) => s.turnDiffsByAttemptId)
+  const setTurnDiff = useAgentWorkbenchStore((s) => s.setTurnDiff)
+  const api = useMemo(
+    () => (config ? new AgentWorkbenchApiClient(buildACPClientConfig(config)) : null),
+    [config]
+  )
+  const diffs = useMemo(() => Object.values(turnDiffsByAttemptId), [turnDiffsByAttemptId])
+
+  return (
+    <WorkbenchChangesPanel
+      turnDiffs={diffs}
+      onAddFeedback={async (params) => {
+        if (!api) return
+        await api.addTurnDiffFeedback(params.workspaceId, params.attemptId, {
+          file_path: params.filePath,
+          hunk_index: params.hunkIndex,
+          comment: params.comment,
+        })
+        const refreshed = await api.getTurnDiff(params.workspaceId, params.attemptId).catch(() => null)
+        if (refreshed) setTurnDiff(refreshed)
+      }}
+      onGuardedUndo={async (params) => {
+        if (!api) return
+        try {
+          await api.undoTurnDiff(params.workspaceId, params.attemptId, {
+            paths: params.paths,
+            expected_new_sha256_by_path: params.expectedNewSha256ByPath,
+          })
+          const refreshed = await api.getTurnDiff(params.workspaceId, params.attemptId).catch(() => null)
+          if (refreshed) setTurnDiff(refreshed)
+          return { conflict: false }
+        } catch (err) {
+          if (err instanceof AgentWorkbenchApiError && err.status === 409) {
+            return { conflict: true, conflictMessage: err.message }
+          }
+          throw err
+        }
+      }}
+    />
+  )
+}
+
+export const ConnectedTerminalPanel: React.FC = () => {
+  const { config } = useCanonicalConnectionConfig()
+  const activeWorkspaceId = useAgentWorkbenchStore((s) => s.activeWorkspaceId)
+  const activeScratchId = useAgentWorkbenchStore((s) => s.activeScratchId)
+  const upsertTerminal = useAgentWorkbenchStore((s) => s.upsertTerminal)
+  const api = useMemo(
+    () => (config ? new AgentWorkbenchApiClient(buildACPClientConfig(config)) : null),
+    [config]
+  )
+  const effectiveWorkspaceId = activeWorkspaceId || activeScratchId
+
+  useEffect(() => {
+    if (!api || !effectiveWorkspaceId) return
+    let cancelled = false
+    void api
+      .listWorkspaceTerminals(effectiveWorkspaceId)
+      .then((res) => {
+        if (cancelled || !Array.isArray(res?.terminals)) return
+        for (const item of res.terminals) {
+          const existing = useAgentWorkbenchStore.getState().terminalsById[item.terminal_id]
+          upsertTerminal({
+            terminalId: item.terminal_id,
+            workspaceId: item.workspace_id,
+            cwd: item.cwd,
+            authorityLane: item.authority_lane,
+            cols: item.cols,
+            rows: item.rows,
+            running: item.running,
+            exitCode: item.exit_code,
+            lastSeq: existing ? Math.max(existing.lastSeq, item.last_seq) : item.last_seq,
+            scrollback: existing?.scrollback ?? [],
+          })
+        }
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [api, effectiveWorkspaceId, upsertTerminal])
+
+  return (
+    <WorkbenchTerminalPanel
+      workspaceId={effectiveWorkspaceId}
+      onCreateTerminal={async (wsId) => {
+        if (!api) return null
+        const created = await api.createWorkspaceTerminal(wsId, { authority_lane: "user_cli" })
+        const snap = {
+          terminalId: created.terminal_id,
+          workspaceId: created.workspace_id,
+          cwd: created.cwd,
+          authorityLane: created.authority_lane,
+          cols: created.cols,
+          rows: created.rows,
+          running: created.running,
+          exitCode: created.exit_code,
+          lastSeq: created.last_seq,
+          scrollback: [],
+        }
+        upsertTerminal(snap)
+        return snap
+      }}
+      onCloseTerminal={async (wsId, terminalId) => {
+        if (!api) return
+        return api.closeWorkspaceTerminal(wsId, terminalId)
+      }}
+    />
+  )
+}
+
+export const ConnectedFleetPanel: React.FC = () => {
+  const { config } = useCanonicalConnectionConfig()
+  const activeSessionId = useAgentWorkbenchStore((s) => s.activeSessionId)
+  const activeWorkspaceId = useAgentWorkbenchStore((s) => s.activeWorkspaceId)
+  const activeRun = useAgentWorkbenchStore((s) =>
+    s.activeSessionId ? s.runsBySessionId[s.activeSessionId] : undefined
+  )
+  const childrenRuns = useAgentWorkbenchStore((s) =>
+    s.activeSessionId
+      ? s.fleetByParentSessionId[s.activeSessionId] ?? EMPTY_FLEET_CHILDREN
+      : EMPTY_FLEET_CHILDREN
+  )
+  const worktrees = useAgentWorkbenchStore((s) =>
+    s.activeWorkspaceId
+      ? s.worktreesByWorkspaceId[s.activeWorkspaceId] ?? EMPTY_WORKTREES
+      : EMPTY_WORKTREES
+  )
+  const setFleetChildren = useAgentWorkbenchStore((s) => s.setFleetChildren)
+  const setWorktrees = useAgentWorkbenchStore((s) => s.setWorktrees)
+  const api = useMemo(
+    () => (config ? new AgentWorkbenchApiClient(buildACPClientConfig(config)) : null),
+    [config]
+  )
+
+  return (
+    <WorkbenchFleetPanel
+      parentSessionId={activeSessionId}
+      childrenRuns={childrenRuns}
+      worktrees={worktrees}
+      usage={activeRun?.usage}
+      onCancelChild={async (childId) => {
+        if (!api || !activeSessionId) return
+        await api.cancelFleetChild(activeSessionId, childId)
+        const refreshed = await api.listFleetChildren(activeSessionId).catch(() => null)
+        if (refreshed) setFleetChildren(activeSessionId, refreshed.children)
+      }}
+      onSteerChild={async (childId, content) => {
+        if (!api || !activeSessionId) return
+        await api.steerFleetChild(activeSessionId, childId, content)
+      }}
+      onFollowUpChild={async (childId, content) => {
+        if (!api || !activeSessionId) return
+        await api.followUpFleetChild(activeSessionId, childId, content)
+      }}
+      onPreviewWorktreeDiff={async (worktreeId) => {
+        if (!api || !activeWorkspaceId) return
+        const diffed = await api.diffWorkspaceWorktree(activeWorkspaceId, worktreeId)
+        setWorktrees(
+          activeWorkspaceId,
+          worktrees.map((w) => (w.worktree_id === worktreeId ? diffed : w))
+        )
+      }}
+      onApplyWorktree={async (worktreeId, baseCommit) => {
+        if (!api || !activeWorkspaceId) return
+        await api.applyWorkspaceWorktree(activeWorkspaceId, worktreeId, baseCommit)
+        const refreshed = await api.listWorkspaceWorktrees(activeWorkspaceId).catch(() => null)
+        if (refreshed) setWorktrees(activeWorkspaceId, refreshed.worktrees)
+      }}
+      onDiscardWorktree={async (worktreeId) => {
+        if (!api || !activeWorkspaceId) return
+        await api.discardWorkspaceWorktree(activeWorkspaceId, worktreeId)
+        const refreshed = await api.listWorkspaceWorktrees(activeWorkspaceId).catch(() => null)
+        if (refreshed) setWorktrees(activeWorkspaceId, refreshed.worktrees)
+      }}
+    />
+  )
+}
+
+export const ConnectedWorkspaceBindingBar: React.FC<{ sessionKey: string }> = ({
+  sessionKey,
+}) => {
+  const { config } = useCanonicalConnectionConfig()
+  const activeWorkspaceId = useAgentWorkbenchStore((s) => s.activeWorkspaceId)
+  const activeScratchId = useAgentWorkbenchStore((s) => s.activeScratchId)
+  const setActiveWorkspaceBinding = useAgentWorkbenchStore((s) => s.setActiveWorkspaceBinding)
+  const setAgentModeEnabled = useAgentWorkbenchStore((s) => s.setAgentModeEnabled)
+  const api = useMemo(
+    () => (config ? new AgentWorkbenchApiClient(buildACPClientConfig(config)) : null),
+    [config]
+  )
+
+  return (
+    <PlaygroundWorkspaceBindingBar
+      workspaces={
+        activeWorkspaceId
+          ? [{ id: activeWorkspaceId, name: activeWorkspaceId, rootReady: true }]
+          : []
+      }
+      activeWorkspaceId={activeWorkspaceId}
+      activeScratchId={activeScratchId}
+      onSelectWorkspace={(wsId) => {
+        setActiveWorkspaceBinding({ workspaceId: wsId })
+        if (wsId) setAgentModeEnabled(true)
+      }}
+      onStartScratch={async () => {
+        setAgentModeEnabled(true)
+        if (!api) {
+          setActiveWorkspaceBinding({ scratchId: `scratch_${sessionKey.slice(0, 8)}` })
+          return
+        }
+        const created = await api.createScratchWorkspace(sessionKey)
+        setActiveWorkspaceBinding({
+          scratchId: created.scratch_id,
+          scratchRootPath: created.root_path,
+        })
+      }}
+      onPromoteScratch={async (workspaceName) => {
+        if (!api || !activeScratchId) return
+        const promoted = await api.promoteScratchWorkspace(activeScratchId, workspaceName)
+        setActiveWorkspaceBinding({
+          workspaceId: promoted.workspace_id,
+          scratchId: null,
+          scratchRootPath: null,
+        })
+      }}
+    />
+  )
+}

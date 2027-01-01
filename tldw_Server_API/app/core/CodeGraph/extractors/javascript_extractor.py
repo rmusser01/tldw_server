@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +32,7 @@ class JavaScriptTreeSitterExtractor:
     """Extract conservative JavaScript and JSX symbols with Tree-sitter."""
 
     language_id = "javascript"
+    extraction_version = 3  # Refresh import and export metadata in existing workspaces.
 
     def __init__(self, *, workspace_root: Path | None = None) -> None:
         self.workspace_root = workspace_root
@@ -90,21 +91,24 @@ class JavaScriptGraphBuilder:
         self.source = source
         self.source_text = source_text
         self.language_id = language_id
-        self.project_config = (
-            js_ts_imports.load_js_ts_project_config(self.workspace_root, self.file_path)
-            if self.workspace_root is not None
-            else None
-        )
+        self.project_config: js_ts_imports.JsTsProjectConfig | None = None
         self.nodes: list[CodeGraphNode] = []
         self.edges: list[CodeGraphEdge] = []
         self.unresolved_refs: list[CodeGraphUnresolvedRef] = []
         self._scope_stack: list[CodeGraphNode] = []
         self._class_stack: list[str] = []
         self._call_sites: list[_CallSite] = []
+        self._default_exports: list[str] = []
+        self._module_callables: dict[str, str | None] = {}
         self._callable_by_name: dict[str, CodeGraphNode | None] = {}
 
     def build(self, root_node: Any) -> ExtractionResult:
         """Visit a parsed JS-family program and resolve same-file call references."""
+        if self.workspace_root is not None:
+            try:
+                self.project_config = js_ts_imports.load_js_ts_project_config(self.workspace_root, self.file_path)
+            except (OSError, ValueError) as exc:
+                return ExtractionResult(errors=(str(exc),))
         module_name = Path(self.file_path).stem
         module_node = self._make_node(
             kind="module",
@@ -119,6 +123,11 @@ class JavaScriptGraphBuilder:
         for child in root_node.named_children:
             self._visit(child)
         self._scope_stack.pop()
+        # Resolve after walking the module so a later declaration can be exported by name.
+        if len(self._default_exports) == 1:
+            target_id = self._module_callables.get(self._default_exports[0])
+            if target_id:
+                self.nodes[0] = replace(module_node, metadata={"default_export_id": target_id})
         self._resolve_calls()
         return ExtractionResult(
             nodes=tuple(self.nodes),
@@ -158,6 +167,13 @@ class JavaScriptGraphBuilder:
 
     def _visit_export_statement(self, node: Any) -> None:
         declaration = node.child_by_field_name("declaration")
+        if any(child.type == "default" for child in node.children):
+            if declaration is not None:
+                self._default_exports.append(node_text(self.source, declaration.child_by_field_name("name")))
+            else:
+                value = node.child_by_field_name("value")
+                if value is not None and value.type == "identifier":
+                    self._default_exports.append(node_text(self.source, value))
         if declaration is not None:
             self._visit(declaration, exported=True)
             return
@@ -165,6 +181,10 @@ class JavaScriptGraphBuilder:
         source_node = node.child_by_field_name("source")
         source_specifier = _string_literal_value(self.source, source_node)
         export_clause = first_named_child_of_type(node, "export_clause")
+        if not source_specifier and export_clause is not None:
+            for specifier in _named_descendants_of_type(export_clause, "export_specifier"):
+                if node_text(self.source, specifier.child_by_field_name("alias")) == "default":
+                    self._default_exports.append(node_text(self.source, specifier.child_by_field_name("name")))
         if source_specifier and export_clause is not None:
             for specifier_node in _named_descendants_of_type(export_clause, "export_specifier"):
                 imported = node_text(self.source, specifier_node.child_by_field_name("name"))
@@ -458,6 +478,8 @@ class JavaScriptGraphBuilder:
         )
 
     def _remember_callable(self, node: CodeGraphNode) -> None:
+        if len(self._scope_stack) == 1:
+            self._module_callables[node.name] = None if node.name in self._module_callables else node.id
         for key in {node.name, node.qualified_name}:
             existing = self._callable_by_name.get(key)
             if existing is None and key in self._callable_by_name:

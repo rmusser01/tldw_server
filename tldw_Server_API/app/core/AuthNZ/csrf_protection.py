@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 from loguru import logger
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from tldw_Server_API.app.core.AuthNZ.bearer_only_ingress import bearer_only_ingress_path
 from tldw_Server_API.app.core.AuthNZ.crypto_utils import derive_hmac_key
 from tldw_Server_API.app.core.AuthNZ.exceptions import SessionError, UserRegistrationException
 from tldw_Server_API.app.core.AuthNZ.ip_allowlist import resolve_client_ip
@@ -85,6 +86,12 @@ class CSRFTokenManager:
         self.excluded_paths = {
             "/api/v1/auth/login",  # Login needs to work without existing token
             "/api/v1/auth/refresh",  # Token refresh
+            # Mailed-link routes: called before any session exists, with no ambient
+            # credential; each acts only on the token or address in its own body.
+            "/api/v1/auth/magic-link/request",
+            "/api/v1/auth/magic-link/verify",
+            "/api/v1/auth/forgot-password",
+            "/api/v1/auth/reset-password",
             "/api/v1/health",  # Health checks
             "/docs",  # API documentation
             "/openapi.json",  # OpenAPI schema
@@ -280,6 +287,9 @@ class CSRFProtectionMiddleware(BaseHTTPMiddleware):
 
     async def _resolve_user_id(self, request: Request) -> Optional[int]:
         """Resolve user identifier prior to dependency execution when binding required."""
+        if bearer_only_ingress_path(request) is not None:
+            # Preserve CSRF validation, but there is no ambient caller to bind to.
+            return None
         try:
             existing = getattr(request.state, "user_id", None)
             if isinstance(existing, int):

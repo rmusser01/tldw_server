@@ -55,6 +55,11 @@ const feedback = {
     key: "editMessage.access",
     fallback:
       "This account or connection cannot access the saved message. Your edited text is kept. Copy it, then check your server connection and sign-in and reload this conversation."
+  },
+  temporary: {
+    key: "editMessage.temporary",
+    fallback:
+      "Temporary chats do not persist message edits. Copy your text or turn on History to edit saved messages."
   }
 } as const
 const codes: Readonly<Record<string, keyof typeof feedback>> = {
@@ -62,6 +67,7 @@ const codes: Readonly<Record<string, keyof typeof feedback>> = {
   native_history_edit_target_changed: "changed",
   history_edit_target_changed: "changed",
   native_history_edit_unsupported: "unsupported",
+  temporary_history_unavailable: "temporary",
   version_conflict: "changed",
   stale_snapshot: "changed",
   stale_projection: "changed",

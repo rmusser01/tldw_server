@@ -162,10 +162,10 @@ def test_enabled_note_lifecycle_records_transactional_semantic_work(db: Characte
     assert db.note_semantic_store.get_configuration(DATASET_ID).semantic_index_revision == 3
 
 
-def test_semantic_lifecycle_ignores_relationship_only_updates_and_rolls_back_with_note(
+def test_semantic_lifecycle_follows_relationship_only_updates_and_rolls_back_with_note(
     db: CharactersRAGDB,
 ) -> None:
-    _activate_semantic_generation(db)
+    generation_id = _activate_semantic_generation(db)
     db.note_store.add_note(
         "Original", "Body", note_id=NOTE_ID, semantic_dataset_id=DATASET_ID
     )
@@ -177,12 +177,15 @@ def test_semantic_lifecycle_ignores_relationship_only_updates_and_rolls_back_wit
         expected_version=1,
         semantic_dataset_id=DATASET_ID,
     )
+    # The update moved the note to version 2. Pending work for version 1 could never
+    # publish (the manifest CAS needs the record's version), so the record follows (W5-5).
     assert tuple(_state(db)) == (
-        1,
-        semantic_content_fingerprint("Original", "Body", 1),
-        1,
+        2,
+        semantic_content_fingerprint("Original", "Body", 2),
+        2,
         "pending",
     )
+    assert [tuple(row) for row in _work(db)] == [("index_note", generation_id, 2)]
 
     with pytest.raises(RuntimeError, match="rollback"):
         with db.transaction() as conn:

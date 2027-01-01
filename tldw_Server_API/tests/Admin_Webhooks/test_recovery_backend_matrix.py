@@ -18,7 +18,6 @@ from tldw_Server_API.app.core.Admin_Webhooks import domain
 from tldw_Server_API.app.core.Admin_Webhooks.config import (
     AdminWebhookMode,
     AdminWebhookSettings,
-    WebhookRouteSelection,
 )
 from tldw_Server_API.app.core.Admin_Webhooks.crypto import WebhookKeyRing
 from tldw_Server_API.app.core.Admin_Webhooks.domain import (
@@ -42,6 +41,7 @@ from tldw_Server_API.app.core.Admin_Webhooks.worker import (
     AdminWebhookPreparedHandler,
     WorkerCrashPoint,
 )
+from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import (
     ensure_admin_webhook_canonical_tables_pg,
@@ -112,6 +112,12 @@ def allow_matrix_worker_targets(monkeypatch: pytest.MonkeyPatch) -> None:
         "evaluate_platform_webhook_url_policy",
         lambda _url: URLPolicyResult(True, resolved_ips=("93.184.216.34",)),
     )
+
+
+@pytest.fixture(autouse=True)
+def blocked_owners_read_before_the_claim(test_db_pool) -> None:
+    """These tests claim once on the event loop, which takes nothing while the first blocked-owner read is pending."""
+    blocked_owners.blocked_owner_ids()  # a plain fixture runs off the loop: the multi-user read is inline
 
 
 class SimulatedCrash(BaseException):
@@ -497,7 +503,6 @@ async def _seed_delivery(
 def _worker_settings() -> AdminWebhookSettings:
     return AdminWebhookSettings(
         mode=AdminWebhookMode.ON,
-        route_selection=WebhookRouteSelection.CANONICAL,
         registration_limit=100,
         active_limit=25,
         allow_http_dev=False,

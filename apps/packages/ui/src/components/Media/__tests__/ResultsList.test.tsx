@@ -6,7 +6,8 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, fallbackOrOptions?: string | { defaultValue?: string }) => {
       if (typeof fallbackOrOptions === 'string') return fallbackOrOptions
-      return (fallbackOrOptions?.defaultValue || key).replace('{{title}}', String((fallbackOrOptions as { title?: string })?.title || ''))
+      const options = (fallbackOrOptions || {}) as Record<string, unknown>
+      return String(options.defaultValue || key).replace(/{{(\w+)}}/g, (_, name: string) => String(options[name] ?? ''))
     }
   })
 }))
@@ -128,7 +129,9 @@ describe('ResultsList', () => {
       />
     )
 
-    expect(screen.getByText('No results found')).toBeInTheDocument()
+    // 2026-12-11 review F5: a query with no matches must not read like an empty library.
+    expect(screen.getByText('No results for “rare phrase”')).toBeInTheDocument()
+    expect(screen.queryByText('No results found')).not.toBeInTheDocument()
     expect(screen.getByText('Try broader terms, or ingest new content to search.')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Clear search' }))
@@ -136,6 +139,28 @@ describe('ResultsList', () => {
 
     expect(onClearSearch).toHaveBeenCalledTimes(1)
     expect(onOpenQuickIngest).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows a retryable load error instead of empty-library guidance when results failed to load', () => {
+    const onRetry = vi.fn()
+    render(
+      <ResultsList
+        results={[]}
+        selectedId={null}
+        onSelect={vi.fn()}
+        totalCount={0}
+        loadedCount={0}
+        loadError
+        onRetry={onRetry}
+        onOpenQuickIngest={vi.fn()}
+      />
+    )
+
+    expect(screen.getByRole('alert')).toHaveTextContent("Couldn't load media")
+    expect(screen.queryByText('No results found')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Open Quick Ingest' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(onRetry).toHaveBeenCalledTimes(1)
   })
 
   it('uses enlarged favorite hit target padding for touch ergonomics', () => {

@@ -30,7 +30,7 @@ def ingress_store(
     backend = None
     if request.param == "postgres":
         backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
-        database = SyncDatabase(backend=backend)
+        database = SyncDatabase(user_id="repair-user", backend=backend)
     else:
         database = SyncDatabase(sqlite_path=tmp_path / "ingress-repair.db")
     store = SyncV2Store(database)

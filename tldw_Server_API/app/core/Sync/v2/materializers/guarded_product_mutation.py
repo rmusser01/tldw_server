@@ -6,6 +6,19 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from tldw_Server_API.app.core.Sync_Contracts.mutation_group_validation import (
+    RESEARCH_MEMBERSHIP_CHANGED as RESEARCH_MEMBERSHIP_CHANGED,
+)
+from tldw_Server_API.app.core.Sync_Contracts.mutation_group_validation import (
+    RESEARCH_PLACEMENT_ROUTING_KEY as RESEARCH_PLACEMENT_ROUTING_KEY,
+)
+from tldw_Server_API.app.core.Sync_Contracts.mutation_group_validation import (
+    unpublished_research_step as unpublished_research_step,
+)
+from tldw_Server_API.app.core.Sync_Contracts.native_note_edits import (
+    ResearchNoteMembershipConflict as ResearchNoteMembershipConflict,
+)
+
 from ..models import SyncDomain
 
 GuardBefore = Callable[[Any], None]
@@ -33,6 +46,7 @@ class GuardedProductMutation:
     expected_object_id: str
     before: GuardBefore
     after: GuardAfter | None
+    committed_receipt: Callable[[Any], bool] | None = None
 
     def __post_init__(self) -> None:
         if not self.supports_domain(self.expected_domain):
@@ -41,6 +55,8 @@ class GuardedProductMutation:
             raise GuardedProductMutationIdentityError("Guarded product mutation object identity is empty")
         if not callable(self.before):
             raise TypeError("Guarded product mutation callbacks must be callable")
+        if self.committed_receipt is not None and self.expected_domain != "notes.note":
+            raise TypeError("A Research receipt can only checkpoint a Note")
         if self.expected_domain == "notes.keyword":
             if self.after is not None:
                 raise TypeError("Guarded keyword mutation must be before-only")
@@ -51,7 +67,18 @@ class GuardedProductMutation:
     def supports_domain(domain: SyncDomain) -> bool:
         """Return whether a product domain supports guarded materialization."""
 
-        return domain in {"notes.link", "notes.keyword", "notes.keyword_link"}
+        return domain in {"notes.note", "notes.link", "notes.keyword", "notes.keyword_link"}
+
+    @classmethod
+    def supports_step(cls, domain: SyncDomain, operation: str, routing: Mapping[str, object]) -> bool:
+        """Core Note guards require a trusted authoring path with a native sidecar."""
+        return cls.supports_domain(domain) and (
+            domain != "notes.note" or (
+                operation == "upsert" and routing.get("source") in {
+                    "web-clipper-enrichment", "research-workspace-note-edit", "notes-api",
+                }
+            )
+        )
 
     def matches(self, domain: SyncDomain, object_id: str) -> bool:
         """Return whether the guard is bound to this exact Sync identity."""

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 from configparser import ConfigParser
 from dataclasses import dataclass
@@ -226,13 +227,16 @@ def configured_provider_generation_metadata(
         and blank token limits are omitted, without supplying a token default.
 
     Raises:
-        ValueError: If a present temperature or nonblank token limit is not numeric.
+        ValueError: If a present temperature is non-finite or a numeric option cannot be parsed.
         configparser.Error: If reading an option fails, including interpolation errors.
     """
     metadata: dict[str, float | int | bool] = {}
     temperature_field = f"{provider_name}_temperature"
     if config_parser.has_option(section_name, temperature_field):
-        metadata["default_temperature"] = float(config_parser.get(section_name, temperature_field, fallback="0.7"))
+        temperature = float(config_parser.get(section_name, temperature_field, fallback="0.7"))
+        if not math.isfinite(temperature):
+            raise ValueError("Provider temperature must be finite")
+        metadata["default_temperature"] = temperature
     tokens_field = f"{provider_name}_max_tokens"
     if config_parser.has_option(section_name, tokens_field):
         max_tokens = config_parser.get(section_name, tokens_field, fallback="").strip()

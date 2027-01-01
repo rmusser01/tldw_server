@@ -105,8 +105,12 @@ async def test_close_app_service_closes_a_close_only_object(fresh_services) -> N
 
 
 async def test_lifespan_publishes_the_container_and_shuts_down_what_it_holds(monkeypatch, fresh_services) -> None:
-    pool = object()
+    pool = SimpleNamespace(close=AsyncMock())
     manager = object()
+    # pytest keeps the pool open. By name, because another test file imports this module anew.
+    monkeypatch.setattr(
+        "tldw_Server_API.app.services.shutdown_auth_db_pool.is_explicit_pytest_runtime", lambda: False
+    )
 
     async def _fill_slot(**_kwargs):
         app_services().db_pool = pool  # startup fills the slots; shutdown must see them
@@ -124,7 +128,7 @@ async def test_lifespan_publishes_the_container_and_shuts_down_what_it_holds(mon
     async with main.lifespan(app):
         assert app.state.services is app_services()
     assert startup.call_args.kwargs["app"] is app
-    assert shutdown_spy.call_args.kwargs["db_pool"] is pool
+    pool.close.assert_awaited_once()
     assert shutdown_spy.call_args.kwargs["session_manager"] is manager
 
 

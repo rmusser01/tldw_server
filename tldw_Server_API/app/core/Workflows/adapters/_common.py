@@ -11,14 +11,15 @@ import re
 import time
 import unicodedata
 from collections.abc import Mapping
-from pathlib import Path
-from typing import Any
+from pathlib import Path, PureWindowsPath
+from typing import Any, NamedTuple
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import resolve_user_id_value
 from tldw_Server_API.app.core.exceptions import AdapterError
+from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
 from tldw_Server_API.app.core.testing import (
     env_flag_enabled,
     is_explicit_pytest_runtime,
@@ -51,6 +52,7 @@ def extract_openai_content(response: Any) -> str | None:
         Extracted text content or None
     """
     if isinstance(response, dict):
+        raise_if_content_filtered(response)  # refused (moderation or the provider's filter): the step fails
         try:
             choices = response.get("choices") or []
             if choices:
@@ -124,6 +126,40 @@ def resolve_context_user_id(context: dict[str, Any]) -> str | None:
     """
     raw = context.get("user_id") or context.get("inputs", {}).get("user_id")
     return resolve_user_id_value(raw, allow_none=True)
+
+
+def resolve_context_user_int(context: dict[str, Any]) -> int | None:
+    """Workflow context user as an int, or None when absent or non-numeric."""
+    try:
+        user_id = resolve_context_user_id(context)
+        return int(user_id) if user_id is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+class WorkflowCacheOwner(NamedTuple):
+    """The run account and whether its directory once held the shared cache."""
+
+    user_id: str
+    legacy_store: bool
+
+
+def resolve_workflow_cache_owner(context: dict[str, Any]) -> WorkflowCacheOwner | None:
+    """Use only the engine-supplied run identity. Workflow inputs are caller data."""
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+
+    raw = context.get("user_id")
+    if raw is not None and (isinstance(raw, bool) or not isinstance(raw, (str, int))):
+        return None
+    try:
+        owner = resolve_user_id_value(raw, allow_none=True, as_int=True)
+        if owner is None or int(owner) < 1:
+            return None
+        # The retired process-wide manager always opened the configured fixed ID,
+        # even for multi-user workflows. Never infer ownership of its old rows.
+        return WorkflowCacheOwner(str(owner), owner == DatabasePaths.get_single_user_id())
+    except (TypeError, ValueError):
+        return None
 
 
 def workflow_chroma_manager(user_id: str) -> Any:
@@ -689,6 +725,18 @@ def resolve_workflow_file_path(path_value: str, context: dict[str, Any], config:
     return resolved
 
 
+def workflow_file_uri_path(file_uri: str) -> str:
+    """Extract a path for the scoped resolver, preserving the caller's decoding policy."""
+    if not file_uri.startswith("file://"):
+        raise AdapterError("missing_or_invalid_file_uri")
+    raw_path = file_uri[len("file://"):]
+    # Path.as_uri() prefixes a Windows drive with a URI slash. Leave POSIX
+    # names, legacy file://C:/... inputs and network paths unchanged.
+    if re.match(r"^/[A-Za-z]:[/\\]", raw_path) and isinstance(Path(raw_path), PureWindowsPath):
+        return raw_path[1:]
+    return raw_path
+
+
 def resolve_workflow_file_uri(file_uri: str, context: dict[str, Any], config: dict[str, Any] | None = None) -> Path:
     """Resolve a `file://` URI to a safe local filesystem path.
 
@@ -703,10 +751,7 @@ def resolve_workflow_file_uri(file_uri: str, context: dict[str, Any], config: di
     Security:
         Rejects non-file URIs with `AdapterError("missing_or_invalid_file_uri")`.
     """
-    if not file_uri.startswith("file://"):
-        raise AdapterError("missing_or_invalid_file_uri")
-    raw_path = file_uri[len("file://"):]
-    return resolve_workflow_file_path(raw_path, context, config)
+    return resolve_workflow_file_path(workflow_file_uri_path(file_uri), context, config)
 
 
 def normalize_str_list(value: Any) -> list[str]:

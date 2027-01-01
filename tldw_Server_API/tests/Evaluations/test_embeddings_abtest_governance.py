@@ -72,13 +72,12 @@ def test_abtest_provider_allowlist_blocks_create(evals_client, monkeypatch):
 @pytest.mark.integration
 def test_abtest_run_quota_rejected(evals_client, monkeypatch):
     client, headers = evals_client
-    monkeypatch.setenv("EVALS_ABTEST_MAX_QUERIES", "1")
 
     create_payload = {
         "arms": [{"provider": "openai", "model": "text-embedding-3-small"}],
         "media_ids": [],
         "retrieval": {"k": 3, "search_mode": "vector"},
-        "queries": [{"text": "hello"}],
+        "queries": [{"text": "hello"}, {"text": "world"}],
         "metric_level": "media",
     }
     created = client.post(
@@ -89,11 +88,10 @@ def test_abtest_run_quota_rejected(evals_client, monkeypatch):
     assert created.status_code == 200, created.text
     test_id = created.json()["test_id"]
 
-    run_payload = dict(create_payload)
-    run_payload["queries"] = [{"text": "hello"}, {"text": "world"}]
+    monkeypatch.setenv("EVALS_ABTEST_MAX_QUERIES", "1")
     r = client.post(
         f"/api/v1/evaluations/embeddings/abtest/{test_id}/run",
-        json={"config": run_payload},
+        json={"config": create_payload},
         headers=headers,
     )
     assert r.status_code == 429, r.text
@@ -119,7 +117,9 @@ async def test_abtest_worker_quota_blocks_execution(tmp_path, monkeypatch):
         "queries": [{"text": "hello"}],
         "metric_level": "media",
     }
-    test_id = svc.db.create_abtest(name="quota-worker", config=config, created_by="tester")
+    test_id, _ = svc.db.create_or_get_abtest(
+        name="quota-worker", config=worker.EmbeddingsABTestConfig.model_validate(config), created_by="1",
+    )
 
     job = {
         "job_type": "embeddings_abtest_run",

@@ -2,7 +2,7 @@ import { expect, type Locator, type Page } from '@playwright/test';
 
 type BackupScheduleInput = {
   dataset: 'media' | 'chacha' | 'prompts' | 'evaluations' | 'audit' | 'authnz';
-  targetUserId?: number;
+  targetUsername?: string;
   frequency: 'daily' | 'weekly' | 'monthly';
   timeOfDay: string;
   retentionCount: number;
@@ -125,16 +125,20 @@ export class BackupsPage {
       .first();
   }
 
-  async createSchedule(input: BackupScheduleInput): Promise<string> {
+  async submitSchedule(input: BackupScheduleInput): Promise<void> {
     await this.scheduleDatasetSelect.selectOption(input.dataset);
-    if (input.targetUserId !== undefined) {
-      await this.page.getByLabel('Target user').selectOption(String(input.targetUserId));
+    if (input.targetUsername) {
+      await this.page.getByRole('textbox', { name: 'Target user', exact: true }).fill(input.targetUsername);
+      await this.page.getByRole('button').filter({ has: this.page.getByText(input.targetUsername, { exact: true }) }).click();
     }
     await this.scheduleFrequencySelect.selectOption(input.frequency);
     await this.scheduleTimeInput.fill(input.timeOfDay);
     await this.scheduleRetentionInput.fill(String(input.retentionCount));
     await this.createScheduleButton.click();
+  }
 
+  async createSchedule(input: BackupScheduleInput): Promise<string> {
+    await this.submitSchedule(input);
     const row = this.scheduleRow(input.dataset);
     await expect(row).toBeVisible();
     const testId = await row.getAttribute('data-testid');

@@ -304,13 +304,12 @@ def normalize_import_items(items: Iterable[ReadingImportItem]) -> list[ReadingIm
             },
         )
 
-        key = normalized_url.lower()
-        existing = merged.get(key)
+        existing = merged.get(normalized_url)
         if existing is None:
-            merged[key] = normalized_item
+            merged[normalized_url] = normalized_item
             continue
 
-        merged[key] = ReadingImportItem(
+        merged[normalized_url] = ReadingImportItem(
             url=normalized_url,
             title=_merge_title(existing.title, normalized_item.title, normalized_url),
             tags=_sorted_tags([*existing.tags, *normalized_item.tags]),

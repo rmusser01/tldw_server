@@ -12,12 +12,14 @@ still enqueues the occurrence it was armed for (review finding #7).
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
+from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.Scheduled_Tasks_DB import (
     DefinitionRow,
@@ -34,6 +36,9 @@ from tldw_Server_API.app.services.scheduled_task_automation_scheduler import (
     _AutomationScheduler,
     _next_occurrence,
     build_trigger,
+)
+from tldw_Server_API.app.services.scheduled_task_recurring_question_service import (
+    ScheduledTaskRecurringQuestionService,
 )
 
 pytestmark = pytest.mark.unit
@@ -530,3 +535,123 @@ def test_mark_ready_flips_health_with_audit_and_no_version_churn(automation_sche
     scheduler._mark_ready(updated, user_id)
     again = db.get_definition(owner_id=user_id, definition_id=definition.id)
     assert again.version == updated.version
+
+
+@pytest.mark.asyncio
+async def test_due_slot_of_a_blocked_owner_enqueues_nothing(automation_scheduler_env, monkeypatch) -> None:
+    user_id = 991
+    definition = _create_definition(user_id, schedule={"kind": "cron", "cron": "* * * * *"})
+    slot = _normalize_slot_to_utc_iso(datetime.now(timezone.utc).replace(second=0, microsecond=0))
+    scheduler = _bare_scheduler(user_id)
+    monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: frozenset({991}))
+    await scheduler._run_definition_schedule(definition.id, user_id, slot)
+    assert scheduler._jobs.list_jobs(domain=AUTOMATION_DOMAIN) == []
+    monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: frozenset())
+    await scheduler._run_definition_schedule(definition.id, user_id, slot)  # the same slot, once unblocked
+    assert len(scheduler._jobs.list_jobs(domain=AUTOMATION_DOMAIN)) == 1
+
+
+# A blocked owner's skipped fire leaves a run the owner can see (TASK-15852): one per stretch of skips.
+
+
+def _past_slots(*minutes_ago: int) -> list[str]:
+    now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    return [_normalize_slot_to_utc_iso(now - timedelta(minutes=n)) for n in minutes_ago]
+
+
+def _block(monkeypatch, user_id: int) -> None:
+    monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: frozenset({user_id}))
+
+
+@pytest.mark.asyncio
+async def test_consecutive_skips_of_a_blocked_owner_leave_one_skipped_run(
+    automation_scheduler_env, monkeypatch
+) -> None:
+    definition = _create_definition(994, schedule={"kind": "cron", "cron": "* * * * *"})
+    scheduler = _bare_scheduler(994)
+    _block(monkeypatch, 994)
+    slots = _past_slots(2, 1)
+    for slot in slots:
+        await scheduler._run_definition_schedule(definition.id, 994, slot)
+
+    db = ScheduledTasksDatabase.for_user(user_id=994)
+    runs, total = db.list_runs(994, definition_id=definition.id)
+    assert total == 1
+    assert (runs[0].status, runs[0].outcome, runs[0].failure_reason, runs[0].trigger_reason, runs[0].run_summary) == (
+        "skipped", "none", {"message": "owner_blocked"}, "scheduled", {"scheduled_for": slots[0]},
+    )
+    assert runs[0].schedule_slot is None and runs[0].ended_at is not None
+    listed = ScheduledTaskRecurringQuestionService(repository=db, job_manager=scheduler._jobs).list_runs(
+        owner_id=994, definition_id=definition.id
+    )
+    assert [item.status for item in listed.items] == ["skipped"]  # what GET /definitions/{id}/runs answers
+    assert scheduler._jobs.list_jobs(domain=AUTOMATION_DOMAIN) == []
+
+
+@pytest.mark.asyncio
+async def test_a_one_time_automation_due_while_blocked_leaves_a_skipped_run(
+    automation_scheduler_env, monkeypatch
+) -> None:
+    run_at = "2026-08-21T09:00:00+00:00"
+    definition = _create_definition(995, schedule={"kind": "one_time", "run_at": run_at})
+    scheduler = _bare_scheduler(995)
+    _block(monkeypatch, 995)
+    await scheduler._run_definition_schedule(definition.id, 995, run_at)
+
+    runs, total = ScheduledTasksDatabase.for_user(user_id=995).list_runs(995, definition_id=definition.id)
+    assert total == 1  # it is not armed again: this row is its trace
+    assert (runs[0].status, runs[0].failure_reason, runs[0].run_summary) == (
+        "skipped",
+        {"message": "owner_blocked"},
+        {"scheduled_for": _normalize_slot_to_utc_iso(datetime.fromisoformat(run_at))},
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_skip_after_a_real_run_records_a_new_skipped_run(automation_scheduler_env, monkeypatch) -> None:
+    definition = _create_definition(996, schedule={"kind": "cron", "cron": "* * * * *"})
+    scheduler = _bare_scheduler(996)
+    _block(monkeypatch, 996)
+    db = ScheduledTasksDatabase.for_user(user_id=996)
+    first, second = _past_slots(3, 1)
+
+    await scheduler._run_definition_schedule(definition.id, 996, first)
+    db.create_run(  # the account was unlocked and a real run happened, then it was locked again
+        owner_id=996, definition_id=definition.id, definition_version=definition.version, trigger_reason="scheduled",
+        status="completed", outcome="none", scope_snapshot={}, finding_policy_snapshot={}, rag_request_snapshot={},
+        run_summary={},
+    )
+    await scheduler._run_definition_schedule(definition.id, 996, second)
+
+    runs, _total = db.list_runs(996, definition_id=definition.id)
+    assert [(run.status, run.run_summary.get("scheduled_for")) for run in runs] == [  # newest first
+        ("skipped", second), ("completed", None), ("skipped", first),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_skip_that_cannot_be_recorded_is_still_a_skip(automation_scheduler_env, monkeypatch) -> None:
+    definition = _create_definition(998, schedule={"kind": "cron", "cron": "* * * * *"})
+    scheduler = _bare_scheduler(998)
+    _block(monkeypatch, 998)
+
+    def _locked(self, **_kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(ScheduledTasksDatabase, "create_run", _locked)
+    await scheduler._run_definition_schedule(definition.id, 998, _past_slots(1)[0])  # raises nothing
+
+    assert scheduler._jobs.list_jobs(domain=AUTOMATION_DOMAIN) == []
+    assert ScheduledTasksDatabase.for_user(user_id=998).list_runs(998, definition_id=definition.id)[1] == 0
+
+
+@pytest.mark.asyncio
+async def test_a_future_slot_of_a_blocked_owner_records_nothing(automation_scheduler_env, monkeypatch) -> None:
+    # A guard on the order: a stale job with a slot hours ahead is not a fire that was skipped.
+    run_at = datetime.now(timezone.utc) + timedelta(hours=2)
+    definition = _create_definition(997, schedule={"kind": "one_time", "run_at": run_at.isoformat()})
+    scheduler = _bare_scheduler(997)
+    _block(monkeypatch, 997)
+    await scheduler._run_definition_schedule(definition.id, 997, _normalize_slot_to_utc_iso(run_at))
+
+    assert ScheduledTasksDatabase.for_user(user_id=997).list_runs(997, definition_id=definition.id)[1] == 0

@@ -83,6 +83,26 @@ def test_workspace_startup_receipts_are_covered_without_baseline_exemption(repor
     assert table not in load_exemptions(DEFAULT_EXEMPTIONS)
 
 
+def test_native_exchange_tables_have_visible_forced_policies(report):
+    """Require explicit coverage for the production PostgreSQL DDL, including every Studio stage."""
+    families = {
+        "owned_workspace": ("stores", "devices", "items", "changes", "receipts"),
+        "research_chat": ("devices", "items", "heads", "receipts"),
+        "research_quick_note": ("devices", "links", "heads", "receipts", "browser_receipts"),
+        "research_source": ("devices", "links", "heads", "receipts"),
+        "research_studio": (
+            "devices", "items", "heads", "receipts", "file_devices",
+            "file_items", "chunks", "files", "transfers", "history",
+        ),
+        "media_original": ("homes", "enrollments", "log", "receipts"),
+    }
+    tables = {f"{prefix}_{suffix}" for prefix, suffixes in families.items() for suffix in suffixes}
+    assert tables <= report.owned_tables
+    assert tables <= report.policy_tables
+    assert tables.isdisjoint(load_baseline(BASELINE))
+    assert tables.isdisjoint(load_exemptions(DEFAULT_EXEMPTIONS))
+
+
 def test_baseline_only_lists_tables_the_scan_still_finds():
     """A stale baseline entry hides a table that was renamed or dropped."""
     current = scan_source([APP_ROOT])

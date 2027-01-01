@@ -19,8 +19,11 @@ This design captures the Parakeet MLX parity upgrades added to the server STT st
 - Altering authentication or quota behavior for audio endpoints.
 
 ## Architecture
+The file and streaming paths share one cached model keyed by the resolved model ID and cache directory. Replacing or unloading it affects future requests. A live session keeps using the model it opened with.
+
 ### Batch/Buffered
 - `Audio_Transcription_Parakeet_MLX.py` now normalizes MLX outputs into a structured artifact.
+- Structured token and sentence confidences preserve zero. Missing or unparseable confidence on an MLX result object uses the existing default of 1.0.
 - `Audio_Buffered_Transcription.py` merges chunk outputs with overlap-aware token logic.
 - `Audio_Transcription_Lib.py` converts structured artifacts into provider-neutral segment outputs.
 

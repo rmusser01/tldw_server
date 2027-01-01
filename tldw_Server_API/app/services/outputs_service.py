@@ -4,8 +4,9 @@ import asyncio
 import json
 import os
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import datetime
+from functools import partial
 from pathlib import Path as PathlibPath
 from typing import Any
 
@@ -14,15 +15,20 @@ from jinja2 import TemplateError
 from jinja2.sandbox import SandboxedEnvironment
 from loguru import logger
 
-from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_repository
+from tldw_Server_API.app.core.Collections.output_files import resolve_output_path_for_user
 from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     DatabasePaths,
     normalize_output_storage_filename,
 )
-from tldw_Server_API.app.core.exceptions import InvalidStoragePathError, LLMQuotaExceededError
-from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
-from tldw_Server_API.app.core.Utils.path_utils import safe_join
+from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_repository
+from tldw_Server_API.app.core.exceptions import (
+    InvalidStoragePathError,
+    LLMPolicyRefusal,
+    LLMQuotaExceededError,
+    StorageUnavailableError,
+)
 from tldw_Server_API.app.core.TTS.tts_service_v2 import get_tts_service_v2
+from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
 
 _OUTPUT_TEMPLATE_ENV = SandboxedEnvironment(autoescape=True, enable_async=False)
 _OUTPUT_TEMPLATE_ENV.filters["markdown_link"] = lambda text, url: f"[{text}]({url})" if url else text
@@ -38,7 +44,8 @@ _OUTPUTS_DB_FALLBACK_EXCEPTIONS = (
     ValueError,
 )
 _OUTPUTS_TEMPLATE_EXCEPTIONS = (
-    KeyError,
+    ArithmeticError,
+    LookupError,
     TemplateError,
     TypeError,
     ValueError,
@@ -71,61 +78,8 @@ def _normalize_template_syntax(template_str: str) -> str:
     return out
 
 
-def _extract_output_byte_size(metadata_json: str | None) -> int | None:
-    if not metadata_json:
-        return None
-    try:
-        payload = json.loads(metadata_json)
-    except _OUTPUTS_JSON_PARSE_EXCEPTIONS:
-        return None
-    if not isinstance(payload, dict):
-        return None
-    raw = payload.get("byte_size")
-    try:
-        value = int(raw)
-    except (TypeError, ValueError):
-        return None
-    return value if value >= 0 else None
-
-
-def _sum_audiobook_output_bytes_for_ids(cdb, user_id: int, ids: list[int]) -> int:
-    if not ids:
-        return 0
-    placeholders = ",".join(["?"] * len(ids))
-    total_bytes = 0
-    try:
-        rows = cdb.backend.execute(
-            f"SELECT id, type, metadata_json, storage_path, deleted FROM outputs WHERE user_id = ? AND id IN ({placeholders})",  # nosec B608
-            tuple([user_id] + list(ids)),
-        ).rows
-    except _OUTPUTS_DB_FALLBACK_EXCEPTIONS as exc:
-        logger.warning("outputs_service: audiobook quota lookup failed: {}", exc)
-        return 0
-    outputs_dir = _outputs_dir_for_user(user_id)
-    for row in rows:
-        record = row if isinstance(row, dict) else {
-            "type": row[1],
-            "metadata_json": row[2],
-            "storage_path": row[3],
-            "deleted": row[4],
-        }
-        if int(record.get("deleted") or 0) != 0:
-            continue
-        type_value = record.get("type") or ""
-        if not str(type_value).startswith("audiobook_"):
-            continue
-        size_bytes = _extract_output_byte_size(record.get("metadata_json"))
-        if size_bytes is None:
-            try:
-                size_bytes = (outputs_dir / str(record.get("storage_path") or "")).stat().st_size
-            except FileNotFoundError:
-                continue
-            except OSError as exc:
-                logger.warning("outputs_service: failed to stat output for quota: {}", exc)
-                continue
-        if size_bytes:
-            total_bytes += size_bytes
-    return total_bytes
+class OutputTemplateError(ValueError):
+    """The supplied output template could not be compiled or rendered."""
 
 
 def render_output_template(template_str: str, context: dict[str, Any]) -> str:
@@ -135,8 +89,7 @@ def render_output_template(template_str: str, context: dict[str, Any]) -> str:
         template = _OUTPUT_TEMPLATE_ENV.from_string(normalized)
         return template.render(**context)
     except _OUTPUTS_TEMPLATE_EXCEPTIONS as exc:
-        logger.error("outputs: template render failed: {}", exc)
-        return template_str
+        raise OutputTemplateError("Template rendering failed") from exc
 
 
 def build_items_context_from_content_items(rows: Iterable[Any]) -> list[dict[str, Any]]:
@@ -204,64 +157,13 @@ def _outputs_dir_for_user(user_id: int) -> PathlibPath:
 
 
 def _resolve_output_path_for_user(user_id: int, path_value: str | PathlibPath) -> PathlibPath:
-    """
-    Resolve a path for a user's output, ensuring it stays within the user's outputs directory.
-
-    The caller may pass either a string or a Path. Regardless of input, this function:
-      * Disallows absolute paths and home-expansion.
-      * Uses only the final path component (filename) to avoid directory traversal.
-      * Resolves the final path under the per-user outputs directory.
-    """
-    base_dir = _outputs_dir_for_user(user_id)
+    """Keep the output service's HTTP error contract for existing callers."""
     try:
-        base_resolved = base_dir.resolve(strict=False)
-    except Exception as e:
-        logger.error(f"outputs: failed to resolve outputs base dir for user {user_id}: {e}")
-        raise HTTPException(status_code=500, detail="storage_unavailable") from e
-
-    # Defense-in-depth: treat path_value as untrusted and reduce to a safe filename under base_dir.
-    # Normalize the candidate to a single relative filename component.
-    candidate = path_value if isinstance(path_value, PathlibPath) else PathlibPath(path_value)
-    if candidate.is_absolute():
-        logger.warning(f"outputs: absolute paths are not allowed for outputs: {candidate}")
-        raise HTTPException(status_code=400, detail="invalid_path")
-    if len(candidate.parts) != 1:
-        logger.warning(f"outputs: nested output paths are not allowed: {candidate}")
-        raise HTTPException(status_code=400, detail="invalid_path")
-
-    # Restrict to the final component to prevent directory traversal such as "../".
-    candidate_name = candidate.name
-    if not candidate_name or candidate_name in (".", ".."):
-        logger.warning(f"outputs: empty output path component from {path_value!r}")
-        raise HTTPException(status_code=400, detail="invalid_path")
-
-    # Reject any path separators to ensure this remains a simple filename.
-    if os.sep in candidate_name or (os.altsep and os.altsep in candidate_name):
-        logger.warning(f"outputs: path separator detected in output filename: {candidate_name!r}")
-        raise HTTPException(status_code=400, detail="invalid_path")
-
-    # Enforce a conservative filename pattern (alphanumeric, underscore, dash, dot).
-    if not re.match(r"^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$", candidate_name):
-        logger.warning(f"outputs: invalid characters in output filename: {candidate_name!r}")
-        raise HTTPException(status_code=400, detail="invalid_path")
-
-    try:
-        resolved_str = safe_join(
-            str(base_resolved),
-            candidate_name,
-            error_factory=lambda _exc: HTTPException(status_code=400, detail="invalid_path"),
-        )
-    except Exception as e:
-        logger.warning(f"outputs: invalid output path {path_value}: {e}")
-        raise HTTPException(status_code=400, detail="invalid_path") from e
-    if resolved_str is None:
-        raise HTTPException(status_code=400, detail="invalid_path")
-    resolved = PathlibPath(resolved_str)
-
-    if not resolved.is_relative_to(base_resolved):
-        logger.warning(f"outputs: output path outside base dir: {resolved}")
-        raise HTTPException(status_code=400, detail="invalid_path")
-    return resolved
+        return resolve_output_path_for_user(user_id, path_value)
+    except InvalidStoragePathError as exc:
+        raise HTTPException(status_code=400, detail="invalid_path") from exc
+    except StorageUnavailableError as exc:
+        raise HTTPException(status_code=500, detail="storage_unavailable") from exc
 
 
 def _sanitize_title_for_filename(title: str) -> str:
@@ -439,6 +341,7 @@ async def _write_tts_audio_file(
     tts_voice: str | None,
     tts_speed: float | None,
     template_row=None,
+    user_id: int | None = None,
 ) -> None:
     try:
         from tldw_Server_API.app.api.v1.schemas.audio_schemas import OpenAISpeechRequest
@@ -464,7 +367,7 @@ async def _write_tts_audio_file(
         req.speed = tpl_speed
     total = 0
     with open(path, "wb") as fh:
-        async for chunk in tts.generate_speech(req):
+        async for chunk in tts.generate_speech(req, user_id=user_id):
             if isinstance(chunk, (bytes, bytearray)):
                 fh.write(chunk)
                 total += len(chunk)
@@ -582,53 +485,23 @@ def find_outputs_to_purge(
     Combines retention-based and aged soft-deleted selections.
     """
     paths: dict[int, str] = {}
-    # Retention-based candidates
     if include_retention:
         try:
-            cur = cdb.backend.execute(
-                "SELECT id, storage_path FROM outputs WHERE user_id = ? AND retention_until IS NOT NULL AND retention_until <= ?",
-                (cdb.user_id, now_iso),
-            )
-            for row in cur.rows:
-                rid = int(row["id"]) if isinstance(row, dict) else int(row[0])
-                paths[rid] = row["storage_path"] if isinstance(row, dict) else row[1]
-        except _OUTPUTS_DB_FALLBACK_EXCEPTIONS as e:
-            logger.warning(f"outputs_service.purge: retention scan failed: {e}")
-    # Soft-deleted grace candidates
+            paths.update(cdb.list_due_output_paths(now_iso=now_iso))
+        except _OUTPUTS_DB_FALLBACK_EXCEPTIONS as exc:
+            logger.bind(error_type=type(exc).__name__).warning("outputs_service.purge: retention scan failed")
     try:
-        cur2 = cdb.backend.execute(
-            "SELECT id, storage_path FROM outputs WHERE user_id = ? AND deleted = 1 AND deleted_at IS NOT NULL AND julianday(?) - julianday(deleted_at) >= ?",
-            (cdb.user_id, now_iso, soft_deleted_grace_days),
-        )
-        for row in cur2.rows:
-            rid = int(row["id"]) if isinstance(row, dict) else int(row[0])
-            paths[rid] = row["storage_path"] if isinstance(row, dict) else row[1]
-    except _OUTPUTS_DB_FALLBACK_EXCEPTIONS as e:
-        logger.warning(f"outputs_service.purge: soft-deleted scan failed: {e}")
+        paths.update(cdb.list_due_output_paths(now_iso=now_iso, soft_deleted_grace_days=soft_deleted_grace_days))
+    except _OUTPUTS_DB_FALLBACK_EXCEPTIONS as exc:
+        logger.bind(error_type=type(exc).__name__).warning("outputs_service.purge: soft-deleted scan failed")
     return paths
 
 
 def delete_outputs_by_ids(cdb, user_id: int, ids: list[int]) -> int:
-    """Delete output rows by IDs for a user. Returns number of IDs requested (best-effort)."""
-    if not ids:
-        return 0
-    placeholders = ",".join(["?"] * len(ids))
-    audiobook_bytes = _sum_audiobook_output_bytes_for_ids(cdb, user_id, ids)
-    try:
-        cdb.backend.execute(
-            f"DELETE FROM outputs WHERE user_id = ? AND id IN ({placeholders})",  # nosec B608
-            tuple([user_id] + list(ids)),
-        )
-        if audiobook_bytes:
-            try:
-                cdb.update_audiobook_output_usage(-audiobook_bytes)
-            except _OUTPUTS_DB_FALLBACK_EXCEPTIONS as exc:
-                logger.warning("outputs_service: failed to decrement audiobook usage: {}", exc)
-        return len(ids)
-    except Exception as e:
-        logger.error(f"outputs_service.purge: delete failed: {e}")
-        raise
-
+    """Delete unique outputs through their lifecycle and quota-accounting boundary."""
+    if str(user_id) != str(cdb.user_id):
+        raise ValueError("output_user_mismatch")
+    return sum(cdb.delete_output_artifact(output_id, hard=True) for output_id in dict.fromkeys(ids))
 
 # ---------------------------------------------------------------------------
 # LLM Summarization helpers for watchlist outputs
@@ -649,13 +522,18 @@ def _fill_prompt(template: str, text: str) -> str:
     return f"{template}\n\n{text}"
 
 
-def _llm_reply(prompt: str, *, api_name: str, model_override: str | None) -> str:
+def _llm_reply(
+    prompt: str, *, api_name: str, model_override: str | None, provider_credentials: Any = None,
+    on_provider_error: Callable[[str], None] | None = None,
+) -> str:
     """The model's reply to ``prompt``, or "" when the call fails. A quota refusal propagates.
+
+    ``provider_credentials`` is the user's own-key handle, when the call runs on their stored key.
 
     Provider failures raise (raise_on_error), so any text that comes back is the model's,
     even a reply that starts with "Error:".
     """
-    from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
+    from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import SummaryProviderError, analyze
 
     if not api_name.strip() or api_name.strip().lower() == "none":
         return ""  # analyze answers a missing provider with an "Error:" string, not a raise
@@ -668,9 +546,15 @@ def _llm_reply(prompt: str, *, api_name: str, model_override: str | None) -> str
             model_override=model_override,
             input_is_literal_text=True,
             raise_on_error=True,
+            provider_credentials=provider_credentials,
         )
-    except LLMQuotaExceededError:
+    except (LLMQuotaExceededError, LLMPolicyRefusal):
         raise
+    except SummaryProviderError as exc:
+        if on_provider_error is not None:
+            on_provider_error(exc.code)
+        logger.warning("outputs_service: LLM summary failed: {}", exc)
+        return ""
     except Exception as exc:
         logger.warning(f"outputs_service: LLM summary failed: {exc}")
         return ""
@@ -683,10 +567,13 @@ def _summarize_single_article(
     api_name: str,
     model_override: str | None = None,
     custom_prompt: str | None = None,
+    provider_credentials: Any = None,
 ) -> str:
     """Synchronously summarize one article; "" when the model gives none. A quota refusal propagates."""
     prompt = _fill_prompt(custom_prompt or _SUMMARIZE_DEFAULT_PROMPT, text[:_SUMMARIZE_MAX_CHARS])
-    return _llm_reply(prompt, api_name=api_name, model_override=model_override)
+    return _llm_reply(
+        prompt, api_name=api_name, model_override=model_override, provider_credentials=provider_credentials
+    )
 
 
 async def summarize_items_for_output(
@@ -695,6 +582,7 @@ async def summarize_items_for_output(
     api_name: str,
     model_override: str | None = None,
     custom_prompt: str | None = None,
+    provider_credentials: Any = None,
 ) -> list[dict[str, Any]]:
     """Give each item an ``llm_summary``: the model's summary, or "" when it gives none.
 
@@ -702,14 +590,16 @@ async def summarize_items_for_output(
     """
     loop = asyncio.get_running_loop()
     for item in items:
-        content = item.get("content") or item.get("summary") or item.get("title") or ""
-        if not content.strip():
+        sources = (item.get("content"), item.get("summary"), item.get("title"))
+        content = next((text for text in sources if isinstance(text, str) and text.strip()), "")
+        if not content:
             item["llm_summary"] = ""
             continue
         item["llm_summary"] = await loop.run_in_executor(
             None,
             lambda text=content: _summarize_single_article(
                 text, api_name=api_name, model_override=model_override, custom_prompt=custom_prompt,
+                provider_credentials=provider_credentials,
             ),
         )
     return items
@@ -814,18 +704,27 @@ def group_items(
     return result
 
 
+def group_watchlist_items(
+    items: list[dict[str, Any]], options: dict[str, Any], *, source_name_map: dict[int, str] | None = None,
+) -> list[dict[str, Any]]:
+    """Apply the same saved grouping settings during initial rendering and deferred enrichment."""
+    return group_items(
+        items,
+        group_by=options.get("group_by", "tag"),
+        multi_tag_mode=options.get("multi_tag_mode", "primary"),
+        custom_rules=options.get("custom_rules"),
+        ungrouped_label=options.get("ungrouped_label", "Uncategorized"),
+        sort_groups_by=options.get("sort_groups_by", "name"),
+        source_name_map=source_name_map,
+    )
+
+
 def build_source_name_map(db: Any, source_ids: list[int]) -> dict[int, str]:
-    """Resolve source IDs to names from the watchlists DB."""
-    name_map: dict[int, str] = {}
+    """Resolve source names in owner-scoped batches, retaining the default label for missing sources."""
     if not source_ids:
-        return name_map
-    for sid in source_ids:
-        try:
-            source = db.get_source(sid)
-            name_map[sid] = getattr(source, "name", None) or f"Source {sid}"
-        except Exception:
-            name_map[sid] = f"Source {sid}"
-    return name_map
+        return {}
+    sources = db.get_sources_by_ids(source_ids)
+    return {sid: getattr(sources.get(sid), "name", None) or f"Source {sid}" for sid in source_ids}
 
 
 # ---------------------------------------------------------------------------
@@ -854,10 +753,11 @@ def _summarize_text_block(
     model_override: str | None = None,
     custom_prompt: str | None = None,
     max_chars: int = 20_000,
+    on_provider_error: Callable[[str], None] | None = None,
 ) -> str:
     """Shared helper to summarize a block of text via LLM. Synchronous. A quota refusal propagates."""
     prompt = _fill_prompt(custom_prompt or _BRIEFING_SUMMARY_DEFAULT_PROMPT, text[:max_chars])
-    return _llm_reply(prompt, api_name=api_name, model_override=model_override)
+    return _llm_reply(prompt, api_name=api_name, model_override=model_override, on_provider_error=on_provider_error)
 
 
 async def generate_group_summaries(
@@ -866,6 +766,7 @@ async def generate_group_summaries(
     api_name: str,
     model_override: str | None = None,
     custom_prompt: str | None = None,
+    on_provider_error: Callable[[str], None] | None = None,
 ) -> list[dict[str, Any]]:
     """Generate LLM summaries for each group. Sequential processing, tolerates per-group failure."""
     loop = asyncio.get_running_loop()
@@ -889,10 +790,11 @@ async def generate_group_summaries(
                     api_name=api_name,
                     model_override=model_override,
                     custom_prompt=custom_prompt or _GROUP_SUMMARY_DEFAULT_PROMPT,
+                    on_provider_error=on_provider_error,
                 ),
             )
             group["summary"] = result
-        except LLMQuotaExceededError:
+        except (LLMQuotaExceededError, LLMPolicyRefusal):
             raise
         except Exception as exc:
             logger.warning(f"outputs_service: group summary failed for '{group.get('name')}': {exc}")
@@ -908,9 +810,15 @@ async def generate_briefing_summary(
     model_override: str | None = None,
     custom_prompt: str | None = None,
     max_items_for_direct: int = 30,
+    on_provider_error: Callable[[str], None] | None = None,
 ) -> str:
     """Generate a briefing-level summary. Uses hierarchical/map-reduce for large item sets."""
     loop = asyncio.get_running_loop()
+
+    summarize = partial(
+        _summarize_text_block, api_name=api_name, model_override=model_override, custom_prompt=custom_prompt,
+        on_provider_error=on_provider_error,
+    )
 
     # Check group summaries first — they may exist even when items is empty
     if groups:
@@ -919,12 +827,7 @@ async def generate_briefing_summary(
             combined = "\n\n".join(
                 f"**{g.get('name', 'Group')}**: {g['summary']}" for g in groups if g.get("summary")
             )
-            return await loop.run_in_executor(
-                None,
-                lambda: _summarize_text_block(
-                    combined, api_name=api_name, model_override=model_override, custom_prompt=custom_prompt,
-                ),
-            )
+            return await loop.run_in_executor(None, summarize, combined)
 
     if 0 < len(items) <= max_items_for_direct:
         # Direct: concatenate all summaries, one LLM call
@@ -935,12 +838,7 @@ async def generate_briefing_summary(
             if title:
                 texts.append(f"- {title}: {summary}" if summary else f"- {title}")
         combined = "\n".join(texts)
-        return await loop.run_in_executor(
-            None,
-            lambda: _summarize_text_block(
-                combined, api_name=api_name, model_override=model_override, custom_prompt=custom_prompt,
-            ),
-        )
+        return await loop.run_in_executor(None, summarize, combined)
 
     # Map-reduce: chunk items into batches, summarize each, then summarize batch summaries
     batch_size = max_items_for_direct
@@ -954,12 +852,7 @@ async def generate_briefing_summary(
             if title:
                 texts.append(f"- {title}: {summary}" if summary else f"- {title}")
         combined = "\n".join(texts)
-        result = await loop.run_in_executor(
-            None,
-            lambda t=combined: _summarize_text_block(
-                t, api_name=api_name, model_override=model_override, custom_prompt=custom_prompt,
-            ),
-        )
+        result = await loop.run_in_executor(None, summarize, combined)
         if result:
             batch_summaries.append(result)
 
@@ -969,12 +862,7 @@ async def generate_briefing_summary(
         return batch_summaries[0]
     # Final reduction
     combined = "\n\n".join(f"Batch {i+1}: {s}" for i, s in enumerate(batch_summaries))
-    return await loop.run_in_executor(
-        None,
-        lambda: _summarize_text_block(
-            combined, api_name=api_name, model_override=model_override, custom_prompt=custom_prompt,
-        ),
-    )
+    return await loop.run_in_executor(None, summarize, combined)
 
 
 async def classify_items_by_topic(
@@ -1042,7 +930,7 @@ async def classify_items_by_topic(
                 "summary": None,
             })
         return groups if groups else None
-    except LLMQuotaExceededError:
+    except (LLMQuotaExceededError, LLMPolicyRefusal):
         raise
     except Exception as exc:
         logger.warning(f"outputs_service: topic classification failed: {exc}")

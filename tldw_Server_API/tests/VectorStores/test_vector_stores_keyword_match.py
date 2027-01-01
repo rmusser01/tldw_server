@@ -5,6 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from fastapi import FastAPI
+from tldw_Server_API.app.api.v1.API_Deps import vector_store_deps
 from tldw_Server_API.app.api.v1.endpoints.vector_stores_openai import router as vs_router
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
@@ -93,12 +94,12 @@ def client(monkeypatch, tmp_path):
     async def fake_adapter_for_user(user, embedding_dim):
         fake.config.embedding_dim = embedding_dim
         return fake
-    monkeypatch.setattr(vs, "_adapter_for_user", fake_adapter_for_user)
+    monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", fake_adapter_for_user)
     # Patch embeddings batch to a fixed dimension (8)
-    def fake_create_embeddings_batch(texts, app_config, model_id):
+    async def fake_create_embeddings_batch(texts, provider, model_id=None, **kwargs):
         dim = 8
         return [[0.0] * dim for _ in texts]
-    monkeypatch.setattr(vs, "create_embeddings_batch", fake_create_embeddings_batch)
+    monkeypatch.setattr(vs, "create_embeddings_batch_async", fake_create_embeddings_batch)
     # Override user dep
     async def override_user():
         return User(id=1, username="tester", email="t@e.com", is_active=True, is_admin=True)

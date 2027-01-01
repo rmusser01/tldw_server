@@ -666,12 +666,12 @@ def test_notes_graph_ci_shard_requires_pgvector_service_and_failure_flag() -> No
         if shard["name"] == "gap5-notes-graph"
     )
 
-    assert "tldw_Server_API/tests/Notes_Graph" in notes_shard["paths"]
+    assert notes_shard["paths"].split() == ["tldw_Server_API/tests/Notes_Graph/integration/test_semantic_*.py"]
     assert notes_shard["postgres_image"] == "pgvector/pgvector:pg18"
     assert notes_shard["pgvector_required"] == "1"
     assert job["services"]["postgres"]["image"] == (
         "${{ matrix.shard.postgres_image || "
-        "'mirror.gcr.io/library/postgres:18-bookworm' }}"
+        "'docker.io/library/postgres:18-bookworm' }}"
     )
     assert job["env"][_PGVECTOR_REQUIRED_ENV] == (
         "${{ matrix.shard.pgvector_required || '0' }}"

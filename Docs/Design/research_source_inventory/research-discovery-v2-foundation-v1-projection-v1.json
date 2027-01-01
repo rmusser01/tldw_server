@@ -90,7 +90,7 @@
               "title": "Shared Discovery Record"
             },
             "source_id": "semantic_scholar",
-            "source_rank": 20,
+            "source_rank": null,
             "status": "ok",
             "url": "https://www.semanticscholar.org/paper/S2-PAPER-001",
             "warnings": []
@@ -123,7 +123,7 @@
               "title": "Shared Discovery Record"
             },
             "source_id": "crossref",
-            "source_rank": 30,
+            "source_rank": null,
             "status": "ok",
             "url": "https://doi.org/10.5555/shared.discovery.2026",
             "warnings": []
@@ -158,7 +158,7 @@
               "title": "Shared Discovery Record"
             },
             "source_id": "arxiv",
-            "source_rank": 40,
+            "source_rank": null,
             "status": "ok",
             "url": "https://arxiv.org/abs/2601.01234v2",
             "warnings": []
@@ -196,7 +196,7 @@
               "title": "Shared Discovery Record"
             },
             "source_id": "pubmed",
-            "source_rank": 50,
+            "source_rank": null,
             "status": "ok",
             "url": "https://pubmed.ncbi.nlm.nih.gov/31415926/",
             "warnings": []
@@ -229,7 +229,7 @@
               "title": "Shared Discovery Record"
             },
             "source_id": "zenodo",
-            "source_rank": 60,
+            "source_rank": null,
             "status": "ok",
             "url": "https://zenodo.org/records/1001",
             "warnings": []
@@ -258,7 +258,7 @@
               "title": "Shared Discovery Record"
             },
             "source_id": "figshare",
-            "source_rank": 70,
+            "source_rank": null,
             "status": "ok",
             "url": "https://figshare.com/articles/dataset/Shared_Discovery_Record/2001",
             "warnings": []
@@ -289,7 +289,7 @@
               "title": "Shared Discovery Record"
             },
             "source_id": "osf",
-            "source_rank": 80,
+            "source_rank": null,
             "status": "ok",
             "url": "https://osf.io/preprints/osf/osf001/",
             "warnings": []
@@ -319,7 +319,7 @@
             "content_type_hint": "application/pdf",
             "license_hint": null,
             "provider": "crossref",
-            "rank": 1,
+            "rank": 2,
             "requires_reresolution": false,
             "resolver_reference": "resolver:bc019afa97b32e02798ae6d9",
             "safe_url": "https://example.org/research/shared-discovery.pdf",
@@ -334,7 +334,7 @@
             "content_type_hint": "application/pdf",
             "license_hint": null,
             "provider": "semantic_scholar",
-            "rank": 1,
+            "rank": 3,
             "requires_reresolution": false,
             "resolver_reference": "resolver:408e021843849bb20874920a",
             "safe_url": "https://example.org/research/shared-discovery.pdf",
@@ -349,7 +349,7 @@
             "content_type_hint": "application/pdf",
             "license_hint": null,
             "provider": "arxiv",
-            "rank": 1,
+            "rank": 4,
             "requires_reresolution": false,
             "resolver_reference": "resolver:067bd72990d723de93bf153c",
             "safe_url": "https://arxiv.org/pdf/2601.01234v2",
@@ -364,7 +364,7 @@
             "content_type_hint": "application/pdf",
             "license_hint": null,
             "provider": "pubmed",
-            "rank": 1,
+            "rank": 5,
             "requires_reresolution": false,
             "resolver_reference": "resolver:28e0246a9bbe97b6744f237c",
             "safe_url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC3141592/pdf/",
@@ -469,7 +469,7 @@
               "title": "Second Bounded Record"
             },
             "source_id": "pubmed",
-            "source_rank": 50,
+            "source_rank": null,
             "status": "ok",
             "url": "https://pubmed.ncbi.nlm.nih.gov/27182818/",
             "warnings": []

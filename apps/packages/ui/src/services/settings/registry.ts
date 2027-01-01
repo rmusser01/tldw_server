@@ -45,11 +45,11 @@ const valueCache = new Map<string, unknown>()
 // this cached form.
 const mirrorCache = new Map<string, string | null>()
 
-const settingCacheKey = (setting: SettingDef<unknown>): string =>
+const settingCacheKey = <T>(setting: SettingDef<T>): string =>
   `${getStorageForSetting(setting).area}::${setting.key}`
 
 const observedSettings = new Set<string>()
-const ensureStorageChangeListener = (setting: SettingDef<unknown>): boolean => {
+const ensureStorageChangeListener = <T>(setting: SettingDef<T>): boolean => {
   const key = settingCacheKey(setting)
   if (observedSettings.has(key)) return true
   try {
@@ -67,7 +67,7 @@ const ensureStorageChangeListener = (setting: SettingDef<unknown>): boolean => {
   return false
 }
 
-export const getStorageForSetting = (setting: SettingDef<unknown>) => {
+export const getStorageForSetting = <T>(setting: SettingDef<T>) => {
   const area = setting.area
   if (storageCache.has(area)) {
     return storageCache.get(area)!
@@ -123,7 +123,7 @@ const readLocalStorageValue = <T>(setting: SettingDef<T>): unknown => {
   }
 }
 
-const clearLocalStorageValue = (setting: SettingDef<unknown>) => {
+const clearLocalStorageValue = <T>(setting: SettingDef<T>) => {
   if (!setting.localStorageKey) return
   if (typeof window === "undefined") return
   try {
@@ -190,7 +190,7 @@ export const getSetting = async <T,>(
 ): Promise<T> => {
   try {
     const observed = ensureStorageChangeListener(setting)
-    const cacheKey = settingCacheKey(setting as unknown as SettingDef<unknown>)
+    const cacheKey = settingCacheKey(setting)
     if (observed && valueCache.has(cacheKey)) {
       // Invariant: cached values are SHARED references, not copies (copying
       // per read would defeat the cache). Consumers must treat getSetting
@@ -242,12 +242,12 @@ export const setSetting = async <T>(setting: SettingDef<T>, value: T) => {
   const normalized = normalizeSettingValue(setting, value)
   await storage.set(setting.key, normalized)
   if (observed) {
-    valueCache.set(settingCacheKey(setting as unknown as SettingDef<unknown>), normalized)
+    valueCache.set(settingCacheKey(setting), normalized)
   }
   writeLocalStorageValue(setting, normalized)
 }
 
-export const clearSetting = async (setting: SettingDef<unknown>) => {
+export const clearSetting = async <T>(setting: SettingDef<T>) => {
   ensureStorageChangeListener(setting)
   const storage = getStorageForSetting(setting)
   await storage.remove(setting.key)

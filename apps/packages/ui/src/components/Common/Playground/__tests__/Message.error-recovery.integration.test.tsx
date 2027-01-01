@@ -6,16 +6,21 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { PlaygroundMessage } from "../Message"
+import { ChatReplyAnnouncerProvider } from "../ChatReplyAnnouncer"
 import { IMAGE_GENERATION_ASSISTANT_MESSAGE_TYPE } from "@/utils/image-generation-chat"
+import { createSaveMessageOnError } from "@/hooks/utils/messageHelpers"
+import { formatToMessage } from "@/db/dexie/helpers"
 import { readFileSync } from "node:fs"
 import path from "node:path"
 import ts from "typescript"
 import { normalizeChatRole } from "@/utils/normalize-chat-role"
 import { normalizeMessageMetadataExtra } from "@/utils/dynamic-ui"
 
+const saveMessageMock = vi.hoisted(() => vi.fn(async (_payload: Record<string, unknown>) => undefined))
 const storedPreferences = vi.hoisted(() => new Map<string, unknown>())
 const detachedPresentation = vi.hoisted(() => ({ token: null as ({ originalReply?: { id?: string; message: string; isBot: boolean } }) | null, busy: false }))
 const automaticActions = vi.hoisted(() => ({ speak: vi.fn(), copy: vi.fn(), skill: vi.fn(), skillsEnabled: false }))
+const setReplyTargetMock = vi.hoisted(() => vi.fn())
 
 afterEach(() => { detachedPresentation.token = null; detachedPresentation.busy = false; automaticActions.skillsEnabled = false; storedPreferences.clear() })
 
@@ -30,11 +35,12 @@ const antdMessageApi = vi.hoisted(() => ({
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string, fallback?: string | { defaultValue?: string }, options?: Record<string, unknown>) => {
+    t: (key: string, fallback?: string | ({ defaultValue?: string } & Record<string, unknown>), options?: Record<string, unknown>) => {
       const template = typeof fallback === "string" ? fallback : fallback?.defaultValue || key
-      if (!options) return template
+      const values = typeof fallback === "object" ? fallback : options
+      if (!values) return template
       return template.replace(/\{\{(\w+)\}\}/g, (_match, token) => {
-        const value = options[token]
+        const value = values[token]
         return value == null ? "" : String(value)
       })
     }
@@ -75,8 +81,8 @@ vi.mock("@plasmohq/storage/hook", () => ({
 }))
 
 vi.mock("@/components/Common/Markdown", () => ({
-  default: ({ message }: { message: string }) => (
-    <div data-testid="mock-markdown">{message}</div>
+  default: ({ message, nestHeadings }: { message: string; nestHeadings?: boolean }) => (
+    <div data-testid="mock-markdown" data-nest-headings={nestHeadings}>{message}</div>
   )
 }))
 
@@ -93,9 +99,14 @@ vi.mock("@/components/Sidepanel/Chat/ToolCallBlock", () => ({
 }))
 
 vi.mock("../MessageActionsBar", () => ({
-  MessageActionsBar: ({ onDelete }: { onDelete?: () => void }) => (
+  MessageActionsBar: ({ onDelete, onReply, canReply }: {
+    onDelete?: () => void
+    onReply: () => void
+    canReply: boolean
+  }) => (
     <div data-testid="message-actions">
       {onDelete && <button onClick={onDelete}>Delete message</button>}
+      {canReply && <button onClick={onReply}>Reply to message</button>}
     </div>
   )
 }))
@@ -185,7 +196,7 @@ vi.mock("@/store/option", () => ({
     }) => unknown
   ) =>
     selector({
-      setReplyTarget: vi.fn(),
+      setReplyTarget: setReplyTargetMock,
       ragPinnedResults: [],
       detachedHistoryResponse: detachedPresentation.token,
       setMessages: vi.fn()
@@ -218,7 +229,8 @@ vi.mock("@/hooks/useDiscoSkills", () => ({
   })
 }))
 
-vi.mock("@/utils/chat-error-message", () => ({
+vi.mock("@/utils/chat-error-message", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/utils/chat-error-message")>(),
   decodeChatErrorPayload: decodeChatErrorPayloadMock
 }))
 
@@ -259,9 +271,17 @@ vi.mock("@/utils/character-mood", () => ({
   resolveCharacterMoodImageUrl: () => ""
 }))
 
-vi.mock("@/db/dexie/helpers", () => ({
+vi.mock("@/db/dexie/helpers", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/db/dexie/helpers")>(),
   generateID: () => crypto.randomUUID(),
+  saveMessage: saveMessageMock,
+  updateLastUsedModel: vi.fn(async () => undefined),
+  updateLastUsedPrompt: vi.fn(async () => undefined),
   updateMessageDiscoSkillComment: vi.fn(async () => undefined)
+}))
+
+vi.mock("@/db/dexie/chat-persistence-transaction", () => ({
+  runChatPersistenceTransaction: async (_signal: AbortSignal, operation: () => Promise<unknown>) => operation()
 }))
 
 vi.mock("../message-layout", () => ({
@@ -291,6 +311,70 @@ const baseProps: React.ComponentProps<typeof PlaygroundMessage> = {
   isStreaming: false,
   conversationInstanceId: "conversation-1"
 }
+
+describe("PlaygroundMessage transcript outline (N23)", () => {
+  it.each(["web-chat", "extension-sidepanel"] as const)(
+    "exposes one level-two heading per turn on %s",
+    async (dynamicUISurface) => {
+      const sent = new Date(2026, 10, 29, 20, 48)
+      const time = sent.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+      render(
+        <div role="log" aria-label="Chat messages">
+          <PlaygroundMessage {...baseProps} dynamicUISurface={dynamicUISurface}
+            isBot={false} name="User" role="user" message="Explain the outline." createdAt={sent.getTime()} />
+          <PlaygroundMessage {...baseProps} dynamicUISurface={dynamicUISurface}
+            modelName="custom_openai_api:mock-gpt-4o" message="# Reply summary" />
+          <PlaygroundMessage {...baseProps} dynamicUISurface={dynamicUISurface}
+            isBot={false} role="system" message="System instructions" />
+        </div>
+      )
+
+      const log = within(screen.getByRole("log", { name: "Chat messages" }))
+      const headings = log.getAllByRole("heading", { level: 2 })
+      expect(headings.map((heading) => heading.textContent)).toEqual([
+        `You, ${time}`, "Reply from mock-gpt-4o", "System prompt"
+      ])
+      expect(await log.findByTestId("mock-markdown")).toHaveAttribute("data-nest-headings", "true")
+    }
+  )
+
+  it("also identifies a user turn in the flat message layout", () => {
+    storedPreferences.set("userChatBubble", false)
+    render(<PlaygroundMessage {...baseProps} dynamicUISurface="web-chat" isBot={false} role="user" />)
+
+    expect(screen.getByRole("heading", { name: "You", level: 2 })).toBeInTheDocument()
+  })
+
+  it("nests headings in user bubbles when rendering user Markdown", async () => {
+    storedPreferences.set("chatShowCharacterPortraits", false)
+    storedPreferences.set("useMarkdownForUserMessage", true)
+    render(
+      <PlaygroundMessage {...baseProps} dynamicUISurface="web-chat"
+        isBot={false} role="user" message="## My plan" />
+    )
+
+    expect(await screen.findByTestId("mock-markdown")).toHaveAttribute("data-nest-headings", "true")
+  })
+
+  it("keeps transcript headings out of embedded messages", () => {
+    render(<PlaygroundMessage {...baseProps} dynamicUISurface="artifact" />)
+
+    expect(screen.queryByRole("heading", { level: 2 })).toBeNull()
+  })
+})
+
+describe("PlaygroundMessage pending reply (G19)", () => {
+  it("offers Stop on the reply placeholder before the request starts streaming", () => {
+    const onStopStreaming = vi.fn()
+    const view = render(
+      <PlaygroundMessage {...baseProps} message="▋" isPending onStopStreaming={onStopStreaming} />
+    )
+    fireEvent.click(screen.getByTestId("chat-message-stop-streaming"))
+    expect(onStopStreaming).toHaveBeenCalledOnce()
+    view.rerender(<PlaygroundMessage {...baseProps} message="▋" onStopStreaming={onStopStreaming} />)
+    expect(screen.queryByTestId("chat-message-stop-streaming")).toBeNull()
+  })
+})
 
 describe("PlaygroundMessage implicit feedback in temporary mode", () => {
   beforeEach(() => {
@@ -341,6 +425,98 @@ describe("PlaygroundMessage error recovery integration", () => {
     detachedPresentation.token = null
     remounted.rerender(<PlaygroundMessage {...baseProps} />)
     expect(screen.queryByText("Response complete")).not.toBeInTheDocument()
+  })
+
+  // AX-11: the transcript log reads the reply; its completion is announced
+  // once from the transcript's announcer, outside the log, not by a live
+  // region inside the message.
+  it("announces a finished reply once through the transcript announcer, outside the log (AX-11)", () => {
+    const Transcript = ({ streaming }: { streaming: boolean }) => (
+      <ChatReplyAnnouncerProvider>
+        <div role="log" aria-label="Chat messages">
+          <PlaygroundMessage {...baseProps} message="**Done** here" messageId="reply-1" isStreaming={streaming} />
+        </div>
+      </ChatReplyAnnouncerProvider>
+    )
+    const view = render(<Transcript streaming />)
+    const announcer = screen.getByTestId("chat-reply-announcer")
+    expect(announcer).toHaveAttribute("aria-live", "polite")
+    expect(announcer).toBeEmptyDOMElement()
+    view.rerender(<Transcript streaming={false} />)
+    const log = screen.getByRole("log", { name: "Chat messages" })
+    expect(log).not.toContainElement(announcer)
+    expect(announcer.textContent).toBe("Response complete")
+    // The reply's text is on the page once: in the log, not copied into the announcer.
+    expect(announcer).not.toHaveTextContent("Done")
+    expect(log.querySelectorAll("[aria-live]")).toHaveLength(0)
+    view.rerender(<Transcript streaming={false} />)
+    expect(announcer.textContent).toBe("Response complete")
+  })
+
+  const TranscriptReply = ({ streaming, message, variant = 0, serverChatId }: {
+    streaming: boolean
+    message: string
+    variant?: number
+    serverChatId?: string
+  }) => (
+    <ChatReplyAnnouncerProvider>
+      <div role="log" aria-label="Chat messages">
+        <PlaygroundMessage
+          {...baseProps}
+          message={message}
+          messageId="reply-1"
+          activeVariantIndex={variant}
+          serverChatId={serverChatId}
+          isStreaming={streaming}
+        />
+      </div>
+    </ChatReplyAnnouncerProvider>
+  )
+
+  it("announces a settled generation without replaying a reconciled reply or a saved variant", () => {
+    const view = render(<TranscriptReply streaming message="Draft" />)
+    const announcer = screen.getByTestId("chat-reply-announcer")
+    view.rerender(<TranscriptReply streaming={false} message="Draft" />)
+    expect(announcer.textContent).toBe("Response complete")
+    view.rerender(<TranscriptReply streaming={false} message="Draft, as saved" />)
+    expect(announcer.textContent).toBe("Response complete")
+    view.rerender(<TranscriptReply streaming={false} message="An older take" variant={1} />)
+    expect(announcer.textContent).toBe("Response complete")
+
+    view.rerender(<TranscriptReply streaming message="" variant={1} />)
+    view.rerender(<TranscriptReply streaming={false} message="A regenerated take" variant={1} />)
+    expect(announcer.textContent).not.toBe("Response complete")
+    expect(announcer.textContent?.trim()).toBe("Response complete")
+  })
+
+  it("announces a continuation that finishes on the same reply and variant", () => {
+    const view = render(<TranscriptReply streaming message="First part" />)
+    view.rerender(<TranscriptReply streaming={false} message="First part" />)
+    const announcer = screen.getByTestId("chat-reply-announcer")
+    const firstAnnouncement = announcer.textContent
+    expect(firstAnnouncement).toBe("Response complete")
+
+    view.rerender(<TranscriptReply streaming message="First part, continuing" />)
+    expect(announcer.textContent).toBe(firstAnnouncement)
+    view.rerender(<TranscriptReply streaming={false} message="First part and the rest" />)
+    const secondAnnouncement = announcer.textContent
+    expect(secondAnnouncement?.trim()).toBe("Response complete")
+    expect(secondAnnouncement).not.toBe(firstAnnouncement)
+
+    view.rerender(<TranscriptReply streaming={false} message="First part and the rest, as saved" />)
+    expect(announcer.textContent).toBe(secondAnnouncement)
+  })
+
+  it("does not announce a generation after the conversation changes", () => {
+    const view = render(<TranscriptReply streaming message="Original reply" serverChatId="old-chat" />)
+    view.rerender(<TranscriptReply streaming message="Saved reply" serverChatId="new-chat" />)
+    view.rerender(<TranscriptReply streaming={false} message="Saved reply" serverChatId="new-chat" />)
+    const announcer = screen.getByTestId("chat-reply-announcer")
+    expect(announcer).toBeEmptyDOMElement()
+
+    view.rerender(<TranscriptReply streaming message="A reply in this chat" serverChatId="new-chat" />)
+    view.rerender(<TranscriptReply streaming={false} message="A reply in this chat" serverChatId="new-chat" />)
+    expect(announcer).toHaveTextContent("Response complete")
   })
 
   it("clears a previous response announcement when a detached request begins", () => {
@@ -402,6 +578,24 @@ describe("PlaygroundMessage error recovery integration", () => {
     expect(screen.queryByText("Response complete")).not.toBeInTheDocument()
   })
 
+  it("keeps the scope code in technical details when making a reply preview", async () => {
+    const { buildFriendlyErrorMessage, decodeChatErrorPayload } =
+      await vi.importActual<typeof import("@/utils/chat-error-message")>("@/utils/chat-error-message")
+    const message = buildFriendlyErrorMessage("request_config_scope_changed")
+    const payload = decodeChatErrorPayload(message)!
+    decodeChatErrorPayloadMock.mockReturnValue(payload)
+    render(<PlaygroundMessage {...baseProps} message={message} messageId="failed-chat-turn" />)
+
+    expect(screen.queryByText("request_config_scope_changed")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Reply to message" }))
+    expect(setReplyTargetMock).toHaveBeenCalledWith(expect.objectContaining({
+      preview: `${payload.summary} ${payload.hint}`
+    }))
+
+    fireEvent.click(screen.getByRole("button", { name: "Show technical details" }))
+    expect(screen.getByText("request_config_scope_changed")).toBeVisible()
+  })
+
   it.each(["isStreaming", "isProcessing"] as const)("does not resurrect completion when a failed response restarts %s", activeFlag => {
     const view = render(<PlaygroundMessage {...baseProps} {...{ [activeFlag]: true }} />)
     decodeChatErrorPayloadMock.mockReturnValue({
@@ -433,6 +627,89 @@ describe("PlaygroundMessage error recovery integration", () => {
     render(<PlaygroundMessage {...baseProps} {...overrides} />)
     expect(screen.queryByText(/No final answer/)).not.toBeInTheDocument()
   })
+  it("restores an interrupted assistant without marking its saved user interrupted", async () => {
+    const saveError = createSaveMessageOnError(false, [], vi.fn(), vi.fn())
+    await saveError({
+      e: Object.assign(new Error("Connection dropped"), { name: "AbortError" }),
+      historyId: "history-1", image: "", selectedModel: "model-1",
+      userMessage: "Original question", botMessage: "Partial answer",
+      userMessageId: "user-1", assistantMessageId: "assistant-1",
+      isRegenerating: false,
+      scopeSignal: new AbortController().signal,
+      generationInfo: {
+        tldw_user_message_id: "durable-user-1",
+        interrupted: true,
+        partialResponseSaved: true,
+        streamTransportInterrupted: true,
+        streamTransportInterruptionReason: "Connection dropped"
+      }
+    })
+    const restored = formatToMessage(saveMessageMock.mock.calls.map(([row], index) => ({
+      ...row, createdAt: index, id: String(row.id)
+    })) as unknown as Parameters<typeof formatToMessage>[0])
+    for (const message of restored) {
+      render(<PlaygroundMessage {...baseProps}
+        message={message.message} isBot={message.isBot} role={message.role}
+        generationInfo={message.generationInfo} />)
+    }
+    expect(screen.getByText("Original question")).toBeInTheDocument()
+    expect(screen.getAllByText("Generation was interrupted. Any text received is kept.")).toHaveLength(1)
+    expect(restored.find((message) => !message.isBot)?.generationInfo).toEqual({
+      tldw_user_message_id: "durable-user-1"
+    })
+  })
+
+  it.each(["error", "empty", "interrupted"])(
+    "uses explicit workspace recovery instead of global actions for %s responses",
+    async (kind) => {
+      const user = userEvent.setup()
+      const retry = vi.fn()
+      const switchModel = vi.fn()
+      const fallback = vi.fn()
+      const openGlobalSettings = vi.fn()
+      window.addEventListener("tldw:open-model-settings", openGlobalSettings)
+      if (kind === "error") {
+        decodeChatErrorPayloadMock.mockReturnValue({ summary: "Request failed" })
+      }
+      try {
+        render(
+          <PlaygroundMessage
+            {...baseProps}
+            message={kind === "empty" ? "" : "Partial answer"}
+            generationInfo={kind === "interrupted" ? { interrupted: true } : undefined}
+            recoveryActions={[
+              { id: "retry", label: "Retry same model", onClick: retry },
+              { id: "switch", label: "Switch model", onClick: switchModel },
+              {
+                id: "fallback",
+                label: "Try provider fallback",
+                onClick: fallback,
+                disabled: true,
+                disabledReason: "Provider fallback is unavailable in this workspace."
+              }
+            ]}
+          />
+        )
+        await user.click(screen.getByRole("button", { name: "Retry same model" }))
+        await user.click(screen.getByRole("button", { name: "Switch model" }))
+        const fallbackButton = screen.getByRole("button", { name: "Try provider fallback" })
+        expect(fallbackButton).toBeDisabled()
+        expect(fallbackButton).toHaveAccessibleDescription(
+          "Provider fallback is unavailable in this workspace."
+        )
+        await user.click(fallbackButton)
+        expect(retry).toHaveBeenCalledTimes(1)
+        expect(switchModel).toHaveBeenCalledTimes(1)
+        expect(fallback).not.toHaveBeenCalled()
+        expect(baseProps.onRegenerate).not.toHaveBeenCalled()
+        expect(openGlobalSettings).not.toHaveBeenCalled()
+        expect(updateChatModelSettingMock).not.toHaveBeenCalled()
+        expect(screen.queryByRole("button", { name: "Continue from partial" })).not.toBeInTheDocument()
+      } finally {
+        window.removeEventListener("tldw:open-model-settings", openGlobalSettings)
+      }
+    }
+  )
 
   it("wires retry/switch/fallback/continue actions for explicit provider errors", async () => {
     const user = userEvent.setup()
@@ -510,6 +787,18 @@ describe("PlaygroundMessage error recovery integration", () => {
     expect(onContinue).toHaveBeenCalledTimes(1)
   })
 
+  it.each([
+    ["voice_chat_disconnected", "Voice chat disconnected."],
+    ["voice_chat_tts_error", "Could not play the voice reply."],
+    ["voice_chat_error", "Voice chat stopped."]
+  ])("shows readable recovery for a saved partial voice reply (%s)", (reason, description) => {
+    render(<PlaygroundMessage {...baseProps} generationInfo={{ interrupted: true, interruptionReason: reason }} />)
+
+    const status = screen.getByRole("status")
+    expect(status).toHaveTextContent(description)
+    expect(status).not.toHaveTextContent(reason)
+  })
+
   it("CM-03 marks a reply cut off at the output limit and offers Continue and Retry", async () => {
     const user = userEvent.setup()
     const onRegenerate = vi.fn()
@@ -564,6 +853,28 @@ describe("PlaygroundMessage error recovery integration", () => {
   })
 
   it.each([
+    ["an output-limited", { generationInfo: { finish_reason: "length" } }],
+    ["an interrupted", { generationInfo: { interrupted: true } }]
+  ])("CM-01 gives Continue on %s reply its own disabled reason, not Regenerate's", (_label, props) => {
+    const regenerateReason = "This saved reply can't be regenerated here."
+    const onContinue = vi.fn()
+    const view = render(
+      <PlaygroundMessage {...baseProps} {...props} onContinue={onContinue} regenerateDisabledReason={regenerateReason} continueDisabledReason={null} />
+    )
+    expect(screen.getByRole("button", { name: "Retry same model" })).toBeDisabled()
+    expect(screen.getByRole("button", { name: "Continue from partial" })).toBeEnabled()
+    fireEvent.click(screen.getByRole("button", { name: "Continue from partial" }))
+    expect(onContinue).toHaveBeenCalledTimes(1)
+    const continueReason = "This saved reply can't be continued here."
+    view.rerender(
+      <PlaygroundMessage {...baseProps} {...props} regenerateDisabledReason={null} continueDisabledReason={continueReason} />
+    )
+    expect(screen.getByRole("button", { name: "Continue from partial" })).toBeDisabled()
+    expect(screen.getByRole("button", { name: "Continue from partial" })).toHaveAttribute("title", continueReason)
+    expect(screen.getByRole("button", { name: "Retry same model" })).toBeEnabled()
+  })
+
+  it.each([
     ["a complete reply", { isBot: true, generationInfo: { finish_reason: "stop" } }],
     ["a user message", { isBot: false, role: "user" as const, generationInfo: { finish_reason: "length" } }],
     ["a saved reply with its own status", { generationInfo: { finish_reason: "length" }, metadataExtra: { generation_status: "complete" } }]
@@ -609,6 +920,23 @@ describe("PlaygroundMessage error recovery integration", () => {
     expect(screen.queryByRole("button", { name: "Retry same model" })).not.toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "Continue from partial" })).not.toBeInTheDocument()
   })
+
+  it.each(["length", "interrupted"] as const)(
+    "keeps a saved %s reply passive when the workspace explicitly suppresses recovery",
+    (status) => {
+      render(
+        <PlaygroundMessage
+          {...baseProps}
+          savedStatusActions
+          metadataExtra={{ generation_status: status }}
+          recoveryActions={[]}
+        />
+      )
+      expect(screen.getByRole("status")).toHaveTextContent("The saved content is kept.")
+      for (const name of ["Retry same model", "Switch model", "Continue from partial"])
+        expect(screen.queryByRole("button", { name })).not.toBeInTheDocument()
+    }
+  )
 
   it("renders recovery for completed assistant turns with no visible text", async () => {
     const user = userEvent.setup()
@@ -855,7 +1183,7 @@ for (const initialPortraits of [true, false]) {
       expect(screen.getByRole("textbox")).toBe(editor)
       expect(editor).toHaveValue("Retained authored draft")
       await user.click(
-        screen.getByRole("button", { name: action, exact: true })
+        screen.getByRole("button", { name: action })
       )
       if (action === "save")
         expect(submit).toHaveBeenCalledWith(
@@ -933,6 +1261,7 @@ const parentChat = vi.hoisted(() => ({
     name: string
     isBot: boolean
     role: string
+    metadataExtra?: React.ComponentProps<typeof PlaygroundMessage>["metadataExtra"]
   }>,
   historyId: "identity-chat",
   editMessage: vi.fn()
@@ -1105,7 +1434,7 @@ it.each([false, true])(
     )
     const editor = screen.getByRole('textbox')
     fireEvent.change(editor, { target: { value: "Exact preserved edit  \n" } })
-    fireEvent.click(screen.getByRole("button", { name: "save", exact: true }))
+    fireEvent.click(screen.getByRole("button", { name: "save" }))
     try {
       expect(screen.queryByRole("textbox")).toBe(editor)
       expect(editor).toHaveValue("Exact preserved edit  \n")
@@ -1123,7 +1452,7 @@ it.each([false, true])(
     expect(screen.getByRole("textbox")).toHaveValue("Exact preserved edit  \n")
     expect(parentChat.messages[0].message).toBe("Original row")
     parentChat.editMessage.mockResolvedValue({ status: "submitted" })
-    fireEvent.click(screen.getByRole("button", { name: "save", exact: true }))
+    fireEvent.click(screen.getByRole("button", { name: "save" }))
     await waitFor(() => expect(screen.queryByRole("textbox")).toBeNull())
     expect(parentChat.editMessage).toHaveBeenLastCalledWith(
       0,
@@ -1163,7 +1492,7 @@ it.each([false, true])(
     fireEvent.change(screen.getByRole("textbox"), {
       target: { value: "First edited text" }
     })
-    fireEvent.click(screen.getByRole("button", { name: "save", exact: true }))
+    fireEvent.click(screen.getByRole("button", { name: "save" }))
     view.rerender(<PlaygroundMessage {...closeProps} messageId="second" />)
     act(() =>
       window.dispatchEvent(
@@ -1214,7 +1543,7 @@ it("the compact body returns its held Save outcome and retains a rejected draft"
   )
   const editor = screen.getByRole("textbox")
   fireEvent.change(editor, { target: { value: "Exact compact edit  \n" } })
-  fireEvent.click(screen.getByRole("button", { name: "save", exact: true }))
+  fireEvent.click(screen.getByRole("button", { name: "save" }))
   try {
     expect(screen.queryByRole("textbox")).toBe(editor)
     expect(editor).toHaveValue("Exact compact edit  \n")
@@ -1237,6 +1566,82 @@ describe("PlaygroundMessage recorded response presentation", () => {
   beforeEach(() => {
     vi.clearAllMocks()
     decodeChatErrorPayloadMock.mockReturnValue(null)
+  })
+
+  it("moves transcript focus to the reply named with its recorded model", () => {
+    parentChat.messages = [
+      { id: "question", message: "A question", name: "You", isBot: false, role: "user" },
+      {
+        id: "reply",
+        message: "A recorded reply",
+        name: "Assistant",
+        isBot: true,
+        role: "assistant",
+        metadataExtra: { model_id: "custom_openai_api:recorded-model" }
+      }
+    ]
+    render(<PlaygroundChat />)
+
+    const transcript = screen.getByRole("log", { name: "Chat messages" })
+    transcript.focus()
+    fireEvent.keyDown(transcript, { altKey: true, key: "ArrowUp" })
+
+    expect(within(transcript).getByRole("article", {
+      name: "Assistant message 2 of 2, model recorded-model"
+    })).toHaveFocus()
+  })
+
+  it.each(["web-chat", "extension-sidepanel"] as const)(
+    "names the focused reply with its role, position and recorded model on %s",
+    (dynamicUISurface) => {
+      render(
+        <PlaygroundMessage
+          {...baseProps}
+          dynamicUISurface={dynamicUISurface}
+          currentMessageIndex={3}
+          totalMessages={16}
+          name="Iris"
+          modelName="Iris"
+          generationInfo={{ model: "older-model" }}
+          metadataExtra={{ model_id: "custom_openai_api:recorded-model", generation_status: "complete" }}
+        />
+      )
+
+      const reply = screen.getByRole("article", {
+        name: "Assistant message 4 of 16, model recorded-model"
+      })
+      reply.focus()
+      expect(reply).toHaveFocus()
+    }
+  )
+
+  it("includes the model saved by older routing metadata in the reply label", () => {
+    render(
+      <PlaygroundMessage {...baseProps} generationInfo={{ routing: { resolved_model: "tldw:legacy-model" } }} />
+    )
+
+    expect(screen.getByRole("article", {
+      name: "Assistant message 1 of 1, model legacy-model"
+    })).toBeInTheDocument()
+  })
+
+  it.each([
+    {},
+    { generationInfo: { model: "tldw:auto" } },
+    { metadataExtra: { model_id: "tldw:unknown" } }
+  ])(
+    "keeps the reply label to role and position when no actual model is recorded: %j",
+    (provenance) => {
+      render(<PlaygroundMessage {...baseProps} {...provenance} name="Iris" modelName="Iris" />)
+
+      expect(screen.getByRole("article", { name: "Assistant message 1 of 1" })).toBeInTheDocument()
+    }
+  )
+
+  it("keeps the model out of system message labels", () => {
+    render(<PlaygroundMessage {...baseProps} role="system" generationInfo={{ model: "reply-model" }} />)
+
+    expect(screen.getByRole("article", { name: "System message 1 of 1" })).toBeInTheDocument()
   })
 
   it("shows the saved response model and usage instead of current or legacy values", () => {
@@ -2138,3 +2543,33 @@ it("offers honest recovery for only orphan reasoning markup", () => {
   render(<PlaygroundMessage {...baseProps} message="</think>" />);
   expect(screen.getByText(/No final answer/)).toBeInTheDocument();
 });
+
+it("moves transcript focus between the named user bubble and assistant article", () => {
+  storedPreferences.set("userChatBubble", true)
+  storedPreferences.set("chatShowCharacterPortraits", false)
+  const previousMessages = parentChat.messages
+  parentChat.messages = [
+    { id: "reading-question", message: "Where should we start?", name: "You", isBot: false, role: "user" },
+    { id: "reading-answer", message: "Start with a summary.", name: "Assistant", isBot: true, role: "assistant" }
+  ]
+
+  try {
+    render(<SidePanelBody />)
+    const transcript = screen.getByRole("log", { name: "Chat messages" })
+    transcript.focus()
+    fireEvent.keyDown(transcript, { key: "ArrowDown", altKey: true })
+
+    const question = within(transcript).getByRole("article", { name: "User message 1 of 2" })
+    expect(question).toHaveFocus()
+    expect(question).toHaveAttribute("tabindex", "-1")
+
+    fireEvent.keyDown(question, { key: "ArrowDown", altKey: true })
+    const answer = within(transcript).getByRole("article", { name: /^Assistant message 2 of 2/ })
+    expect(answer).toHaveFocus()
+
+    fireEvent.keyDown(answer, { key: "ArrowUp", altKey: true })
+    expect(question).toHaveFocus()
+  } finally {
+    parentChat.messages = previousMessages
+  }
+})

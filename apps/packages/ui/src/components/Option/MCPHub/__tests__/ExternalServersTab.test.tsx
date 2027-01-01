@@ -140,9 +140,15 @@ const withClearedDiagnosticEnv = async (fn: () => Promise<void>) => {
   }
 }
 
+// The slot select shows its first option before the slot is chosen, and choosing it clears the draft.
+// The clear button is enabled only once the slot is chosen.
+const waitForChosenSlot = () =>
+  waitFor(() => expect(screen.getByText(/^clear slot secret$/i).closest("button")).toBeEnabled())
+
 describe("ExternalServersTab", () => {
   beforeEach(() => {
-    vi.clearAllMocks()
+    // Reset, not clear: a one-time reply left by a failed test must not reach the next one.
+    vi.resetAllMocks()
     mocks.listExternalServers.mockResolvedValue([
       {
         id: "docs-managed",
@@ -353,6 +359,7 @@ describe("ExternalServersTab", () => {
     expect(screen.getAllByText("Read-only token").length).toBeGreaterThan(0)
 
     const secretInput = (await screen.findByLabelText(/slot secret/i)) as HTMLInputElement
+    await waitForChosenSlot()
     await user.type(secretInput, "super-secret")
     await user.click(screen.getByRole("button", { name: /save slot secret/i }))
 
@@ -1160,9 +1167,7 @@ describe("ExternalServersTab", () => {
 
     const findCredentialInput = async (legacy = false) => {
       const input = await screen.findByLabelText(legacy ? /^secret$/i : /^slot secret$/i)
-      if (!legacy) await waitFor(() =>
-        expect(screen.getByLabelText(/^credential slot$/i)).toHaveValue("token_readonly")
-      )
+      if (!legacy) await waitForChosenSlot()
       return input
     }
 

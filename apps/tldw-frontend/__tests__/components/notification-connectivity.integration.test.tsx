@@ -33,6 +33,8 @@ vi.mock("@web/lib/api/notifications", () => ({
 
 import { NotificationLifecycleProvider, useNotificationLifecycle } from "@web/components/notifications/NotificationLifecycleProvider"
 import NotificationsRoute from "@web/components/notifications/NotificationsRoute"
+import { NotificationToastBridge } from "@web/components/notifications/NotificationToastBridge"
+import type { SubscribeNotificationsOptions } from "@/services/notifications"
 
 function StateProbe() {
   const value = useNotificationLifecycle()
@@ -51,6 +53,44 @@ describe("actual notification provider and inbox connection boundary", () => {
     mocks.subscribeNotificationsStream.mockImplementation(({ onOpen }) => { onOpen(); return vi.fn() })
   })
   afterEach(() => vi.useRealTimers())
+
+  it("keeps one shell stream when leaving the inbox, then closes it with the shell", async () => {
+    vi.useFakeTimers()
+    mocks.connection = { ...mocks.connection, phase: "connected", isConnected: true, errorKind: "none" }
+    const close = vi.fn()
+    let deliver!: SubscribeNotificationsOptions["onEvent"]
+    mocks.subscribeNotificationsStream.mockImplementation((options: SubscribeNotificationsOptions) => {
+      deliver = options.onEvent
+      options.onOpen?.()
+      return close
+    })
+    const shell = (inbox: boolean) => (
+      <NotificationLifecycleProvider scopeKey="notifications:fixture:reader">
+        <NotificationToastBridge />
+        {inbox && <NotificationsRoute />}
+      </NotificationLifecycleProvider>
+    )
+    const send = async (id: number, title: string) => {
+      act(() => deliver({ event: "notification", id, payload: { notification_id: id, title, kind: "job_completed" } }))
+      await act(async () => { await vi.advanceTimersByTimeAsync(800) })
+    }
+
+    const view = render(shell(true))
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(mocks.subscribeNotificationsStream).toHaveBeenCalledTimes(1)
+    await send(51, "In the inbox")
+    expect(screen.getByRole("heading", { name: "In the inbox" })).toBeVisible()
+    expect(mocks.show).toHaveBeenCalledTimes(1)
+
+    view.rerender(shell(false))
+    expect(close).not.toHaveBeenCalled()
+    await send(52, "On the next route")
+    expect(mocks.show).toHaveBeenLastCalledWith(expect.objectContaining({ title: "On the next route" }))
+    expect(mocks.show).toHaveBeenCalledTimes(2)
+    expect(mocks.subscribeNotificationsStream).toHaveBeenCalledTimes(1)
+    view.unmount()
+    expect(close).toHaveBeenCalledTimes(1)
+  })
 
   it("shows reconnecting on the first network-unverified render without dispatching private inbox work", async () => {
     vi.useFakeTimers()

@@ -69,12 +69,16 @@ export function createKanbanClient(
   async function listBoards(params?: {
     limit?: number
     offset?: number
+    name?: string
+    archivedOnly?: boolean
     includeArchived?: boolean
     includeDeleted?: boolean
   }): Promise<BoardListResponse> {
     const query = new URLSearchParams()
     if (params?.limit != null) query.set("limit", String(params.limit))
     if (params?.offset != null) query.set("offset", String(params.offset))
+    if (params?.name) query.set("name", params.name)
+    if (params?.archivedOnly) query.set("archived_only", "true")
     if (params?.includeArchived) query.set("include_archived", "true")
     if (params?.includeDeleted) query.set("include_deleted", "true")
     const suffix = query.toString() ? `?${query.toString()}` : ""

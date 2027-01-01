@@ -12,7 +12,7 @@ class _FakeRegistry:
     def __init__(self, kokoro_adapter):
         self._kokoro_adapter = kokoro_adapter
 
-    def list_capabilities(self, include_disabled=True):
+    def snapshot_capabilities(self, include_disabled=True):
         assert include_disabled is True
         return [
             {
@@ -27,10 +27,8 @@ class _FakeRegistry:
             },
         ]
 
-    async def get_adapter(self, provider):
-        if str(getattr(provider, "value", provider)) == "kokoro":
-            return self._kokoro_adapter
-        return None
+    def get_kokoro_health_context(self):
+        return self._kokoro_adapter
 
 
 class _FakeFactory:
@@ -90,7 +88,7 @@ class _FakeCircuitManager:
 async def test_tts_health_error_log_is_sanitized(monkeypatch):
     fake_logger = MagicMock()
     monkeypatch.setattr(audio_health, "logger", fake_logger)
-    monkeypatch.setattr(audio_health, "ensure_request_id", lambda _request: "req-test")
+    monkeypatch.setattr("tldw_Server_API.app.core.Logging.log_context.ensure_request_id", lambda _request: "req-test")
 
     health = await audio_health.get_tts_health(
         request=MagicMock(),
@@ -123,8 +121,7 @@ async def test_kokoro_health_marks_pytorch_runtime_missing_pipeline_as_unhealthy
     monkeypatch.setattr(adapter_registry, "get_tts_factory", _fake_get_tts_factory)
     monkeypatch.setattr(importlib.util, "find_spec", _fake_find_spec)
     monkeypatch.setattr(
-        audio_health,
-        "get_tts_config_manager",
+        "tldw_Server_API.app.core.TTS.tts_config.get_tts_config_manager",
         lambda: _FakeConfigManager(
             {
                 "kokoro": SimpleNamespace(enabled=True, api_key=None),
@@ -154,8 +151,7 @@ async def test_openai_health_marks_missing_api_key_as_unhealthy(monkeypatch):
 
     monkeypatch.setattr(adapter_registry, "get_tts_factory", _fake_get_tts_factory)
     monkeypatch.setattr(
-        audio_health,
-        "get_tts_config_manager",
+        "tldw_Server_API.app.core.TTS.tts_config.get_tts_config_manager",
         lambda: _FakeConfigManager(
             {
                 "openai": SimpleNamespace(enabled=True, api_key=None),
@@ -186,8 +182,7 @@ async def test_openai_health_marks_known_auth_failure_as_unhealthy(monkeypatch):
 
     monkeypatch.setattr(adapter_registry, "get_tts_factory", _fake_get_tts_factory)
     monkeypatch.setattr(
-        audio_health,
-        "get_tts_config_manager",
+        "tldw_Server_API.app.core.TTS.tts_config.get_tts_config_manager",
         lambda: _FakeConfigManager(
             {
                 "openai": SimpleNamespace(enabled=True, api_key="sk-live-but-bad"),
@@ -269,3 +264,51 @@ async def test_kokoro_health_redacts_absolute_path_details(monkeypatch):
     assert kokoro_info["espeak_lib_env"] == "libespeak-ng.so.1"
     assert kokoro_info["espeak_lib_path"] == "libespeak-ng.so.1"
     assert "/Users/private" not in str(kokoro_info)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/Users/private/model.onnx",
+        r"C:\Users\private\model.onnx",
+        r"\\host\private\model.onnx",
+        r"\Users\private\model.onnx",
+        r"/Users/private\sub\model.onnx",
+        r"C:private\model.onnx",
+        "~nosuchuser/private/model.onnx",
+        "file:///Users/private/model.onnx",
+        "FILE:/Users/private/model.onnx",
+        "'/Users/private/model.onnx'",
+        "' /Users/private/model.onnx'",
+        "file:%2FUsers%2Fprivate%2Fmodel.onnx",
+        "~\0/private/model.onnx",
+        "'\n/Users/private/model.onnx'",
+        "file: /Users/private/model.onnx",
+        "file:%20/Users/private/model.onnx",
+        "file:'/Users/private/model.onnx'",
+        "file:Users/private/model.onnx",
+        "file:../private/model.onnx",
+        "file:model.onnx",
+    ],
+)
+def test_health_hides_private_folders_from_either_system(path: str) -> None:
+    assert audio_health._sanitize_health_path_value(path) == "model.onnx"
+
+
+@pytest.mark.parametrize("value", [r"\\host", "file://host", "file://host/share", "file://user:secret@host"])
+def test_health_hides_a_bare_network_host(value: str) -> None:
+    assert audio_health._sanitize_health_path_value(value) == "<redacted>"
+
+
+@pytest.mark.parametrize("value", ["~private", "~private/", "file:~private", "file:"])
+def test_health_hides_an_account_name(value: str) -> None:
+    assert audio_health._sanitize_health_path_value(value) == "<redacted>"
+
+
+def test_health_does_not_name_the_account_for_a_home_folder() -> None:
+    assert audio_health._sanitize_health_path_value("~") == "~"
+
+
+@pytest.mark.parametrize("value", ["libespeak-ng.so.1", "models/model.onnx", "hf:org/model", "https://example.com/m"])
+def test_health_keeps_values_that_are_not_private_paths(value: str) -> None:
+    assert audio_health._sanitize_health_path_value(value) == value

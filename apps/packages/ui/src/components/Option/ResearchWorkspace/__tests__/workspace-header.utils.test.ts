@@ -168,11 +168,11 @@ describe("workspace header utils", () => {
       now: new Date("2026-02-18T12:00:00.000Z")
     })
 
-    expect(bibtex).toContain("@misc{workspaceclimateresearch202601")
+    expect(bibtex).toContain("@article{climatereport2026m101")
     expect(bibtex).toContain("title = {Climate Report 2026}")
     expect(bibtex).toContain("url = {https://example.com/climate-report}")
     expect(bibtex).toContain("urldate = {2026-02-18}")
-    expect(bibtex).toContain("note = {media_id=202; type=document}")
+    expect(bibtex).toContain("note = {media\\_id=202; type=document}")
   })
 
   it("builds a deterministic BibTeX filename", () => {

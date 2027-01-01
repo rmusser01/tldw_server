@@ -10,6 +10,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
+import { useConfirmationFocus } from './use-confirmation-focus';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 
@@ -46,6 +47,7 @@ interface ProviderProps {
 }
 
 export function PrivilegedActionDialogProvider({ children }: ProviderProps) {
+  const { capture, restore } = useConfirmationFocus();
   const [isOpen, setIsOpen] = useState(false);
   const [options, setOptions] = useState<PrivilegedActionOptions | null>(null);
   const [reason, setReason] = useState('');
@@ -61,6 +63,7 @@ export function PrivilegedActionDialogProvider({ children }: ProviderProps) {
   }, [resolveRef]);
 
   const prompt = useCallback((nextOptions: PrivilegedActionOptions) => {
+    capture();
     setOptions(nextOptions);
     setReason('');
     setAdminPassword('');
@@ -69,7 +72,7 @@ export function PrivilegedActionDialogProvider({ children }: ProviderProps) {
     return new Promise<PrivilegedActionResult | null>((resolve) => {
       setResolveRef(() => resolve);
     });
-  }, []);
+  }, [capture]);
 
   const confirmationOnly = options?.confirmationOnly ?? false;
   const requiresPassword = !confirmationOnly && (options?.requirePassword ?? true);
@@ -81,7 +84,7 @@ export function PrivilegedActionDialogProvider({ children }: ProviderProps) {
       {children}
 
       <Dialog open={isOpen} onOpenChange={(open) => !open && closeDialog(null)}>
-        <DialogContent className="sm:max-w-lg">
+        <DialogContent className="sm:max-w-lg" onCloseAutoFocus={restore}>
           <DialogHeader>
             <DialogTitle>{options?.title || 'Privileged action'}</DialogTitle>
             <DialogDescription>{options?.message}</DialogDescription>
@@ -120,7 +123,7 @@ export function PrivilegedActionDialogProvider({ children }: ProviderProps) {
                 </div>
               ) : (
                 <p className="text-xs text-muted-foreground">
-                  Single-user mode requires an audit reason but does not prompt for password reauthentication.
+                  This action requires an operator reason.
                 </p>
               )}
             </div>

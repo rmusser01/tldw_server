@@ -76,6 +76,9 @@ class _MalformedFeedbackStore:
             {"feedback_type": "dwell_time", "value": f"bad dwell {_SECRET_TOKEN}"},
         ]
 
+    def get_document_feedback_batch(self, document_ids: list[str]) -> dict[str, list[dict[str, Any]]]:
+        return {doc_id: self.get_document_feedback(doc_id) for doc_id in document_ids}
+
     def get_feedback_for_query(self, _query: str) -> list[dict[str, Any]]:
         return [
             {

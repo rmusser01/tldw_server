@@ -20,64 +20,71 @@ import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { formatDateTime } from '@/lib/format';
-import { PageHeaderSkeleton, TableSkeleton, CardSkeleton } from '@/components/ui/skeleton';
+import { PageHeaderSkeleton, TableSkeleton } from '@/components/ui/skeleton';
 import { logger } from '@/lib/logger';
 
 type VirtualApiKey = {
-  id: string;
-  name: string;
-  scopes: string[];
+  id: string | number;
+  name?: string | null;
+  scope?: string | string[];
+  scopes?: string[];
   created_at?: string;
+  last_used_at?: string;
   last_used?: string;
   expires_at?: string;
 };
 
-const AVAILABLE_SCOPES = [
-  'read:media',
-  'write:media',
-  'read:chat',
-  'write:chat',
-  'read:notes',
-  'write:notes',
-  'read:rag',
-  'write:rag',
-  'read:embeddings',
-  'admin:users',
-  'admin:org',
-] as const;
+type KeyReceipt = { id: number; owner: string; label: string; value: string; missing: string };
+
+const VIRTUAL_KEY_ENDPOINTS = ['chat.completions', 'embeddings'];
 
 const formatDate = (dateStr?: string) => formatDateTime(dateStr, { fallback: '—' });
 
 export default function UserApiKeysPage() {
   const params = useParams();
+  const userId = params.id as string;
+  return <PermissionGuard variant="route" requireAuth role="admin"><SubjectKeys key={userId} userId={userId} /></PermissionGuard>;
+}
+
+function SubjectKeys({ userId }: { userId: string }) {
   const router = useRouter();
   const confirm = useConfirm();
-  const userId = params.id as string;
 
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [showCreateForm, setShowCreateForm] = useState(false);
-  const [newKeyValue, setNewKeyValue] = useState<string | null>(null);
+  const [receipts, setReceipts] = useState<KeyReceipt[]>([]);
+  const nextReceiptId = useRef(0);
   const [creatingKey, setCreatingKey] = useState(false);
   const successTimerRef = useRef<number | null>(null);
   const isMountedRef = useRef(true);
+  const mutation = useRef(false);
+  const virtualRequest = useRef(0);
+  const [virtualError, setVirtualError] = useState('');
 
   // Virtual API Keys
   const [virtualKeys, setVirtualKeys] = useState<VirtualApiKey[]>([]);
   const [virtualKeysLoading, setVirtualKeysLoading] = useState(false);
   const [showVirtualKeyForm, setShowVirtualKeyForm] = useState(false);
   const [virtualKeyName, setVirtualKeyName] = useState('');
-  const [selectedScopes, setSelectedScopes] = useState<string[]>([]);
+  const [selectedEndpoints, setSelectedEndpoints] = useState<string[]>([]);
   const [creatingVirtualKey, setCreatingVirtualKey] = useState(false);
-  const [newVirtualKeyValue, setNewVirtualKeyValue] = useState<string | null>(null);
   const [deletingVirtualKeyId, setDeletingVirtualKeyId] = useState<string | null>(null);
 
   const { user, apiKeys, loading, reload } = useUserApiKeys(userId, { onError: setError });
 
+  function recordKey(label: string, value: string | undefined, missing = 'key value') {
+    const receipt = { id: ++nextReceiptId.current, owner: `${user?.username || 'User'} (#${userId})`, label, value: value || '', missing };
+    setReceipts(previous => [...previous, receipt]);
+  }
+
   const loadVirtualKeys = async () => {
+    const version = ++virtualRequest.current;
     try {
+      setVirtualError('');
       setVirtualKeysLoading(true);
       const data = await api.getUserVirtualKeys(userId);
+      if (!isMountedRef.current || version !== virtualRequest.current) return;
       const result = data as { keys?: VirtualApiKey[]; items?: VirtualApiKey[] };
       setVirtualKeys(
         Array.isArray(result.keys) ? result.keys :
@@ -85,10 +92,11 @@ export default function UserApiKeysPage() {
         Array.isArray(result) ? result as VirtualApiKey[] : []
       );
     } catch (err: unknown) {
-      logger.error('Failed to load virtual keys', { component: 'UserApiKeysPage', error: err instanceof Error ? err.message : String(err) });
-      // Don't set error - virtual keys may not be available
+      if (!isMountedRef.current || version !== virtualRequest.current) return;
+      setVirtualKeys([]);
+      setVirtualError(err instanceof Error ? err.message : 'Could not read virtual keys');
     } finally {
-      setVirtualKeysLoading(false);
+      if (isMountedRef.current && version === virtualRequest.current) setVirtualKeysLoading(false);
     }
   };
 
@@ -99,7 +107,7 @@ export default function UserApiKeysPage() {
       confirmText: 'Delete',
       variant: 'danger',
     });
-    if (!confirmed) return;
+    if (!confirmed || !isMountedRef.current) return;
     try {
       setDeletingVirtualKeyId(keyId);
       await api.deleteUserVirtualKey(userId, keyId);
@@ -119,6 +127,7 @@ export default function UserApiKeysPage() {
   }, [userId]);
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
       if (successTimerRef.current !== null) {
@@ -139,12 +148,9 @@ export default function UserApiKeysPage() {
         expires_in_days: data.expires_days,
       });
 
-      // The API returns the full key value only on creation
-      if (result.key) {
-        setNewKeyValue(result.key);
-      }
-
-      setSuccess('API key created successfully');
+      if (!isMountedRef.current) return;
+      recordKey(`API key “${data.name}”`, result.key);
+      if (result.key) setSuccess('API key created successfully');
       setShowCreateForm(false);
       void reload();
     } catch (err: unknown) {
@@ -156,27 +162,26 @@ export default function UserApiKeysPage() {
   };
 
   const handleRotate = async (keyId: string) => {
-    const confirmed = await confirm({
-      title: 'Rotate API Key',
-      message: 'Are you sure you want to rotate this key? The old key will stop working immediately.',
-      confirmText: 'Rotate',
-      variant: 'warning',
-      icon: 'rotate',
-    });
-    if (!confirmed) return;
-
+    if (mutation.current || !user) return;
+    mutation.current = true;
     try {
+      const confirmed = await confirm({
+        title: 'Rotate API Key',
+        message: `Rotate key #${keyId} for ${user.username} (#${userId})? The old key will stop working immediately.`,
+        confirmText: 'Rotate', variant: 'warning', icon: 'rotate',
+      });
+      if (!confirmed || !isMountedRef.current) return;
       setError('');
       setSuccess('');
       const result = await api.rotateApiKey(userId, keyId);
-      if (result.key) {
-        setNewKeyValue(result.key);
-      }
-      setSuccess('API key rotated successfully');
+      if (!isMountedRef.current) return;
+      recordKey(`Replacement for key #${keyId}`, result.key, 'replacement value');
+      if (result.key) setSuccess('API key rotated successfully');
       void reload();
-    } catch (err: unknown) {
-      logger.error('Failed to rotate API key', { component: 'UserApiKeysPage', error: err instanceof Error ? err.message : String(err) });
-      setError(err instanceof Error && err.message ? err.message : 'Failed to rotate API key');
+    } catch (error) {
+      if (isMountedRef.current) setError(error instanceof Error ? error.message : 'Failed to rotate API key');
+    } finally {
+      mutation.current = false;
     }
   };
 
@@ -188,7 +193,7 @@ export default function UserApiKeysPage() {
       variant: 'danger',
       icon: 'delete',
     });
-    if (!confirmed) return;
+    if (!confirmed || !isMountedRef.current) return;
 
     try {
       setError('');
@@ -234,29 +239,28 @@ export default function UserApiKeysPage() {
       setError('Key name is required');
       return;
     }
-    if (selectedScopes.length === 0) {
-      setError('At least one scope is required');
+    if (selectedEndpoints.length === 0) {
+      setError('Select at least one LLM endpoint');
       return;
     }
 
     try {
       setCreatingVirtualKey(true);
       setError('');
+      setSuccess('');
       const result = await api.createUserVirtualKey(userId, {
         name: virtualKeyName.trim(),
-        scopes: selectedScopes,
+        allowed_endpoints: selectedEndpoints,
       });
 
-      // Handle the key value if returned
+      if (!isMountedRef.current) return;
       const keyResult = result as { key?: string; virtual_key?: string };
-      if (keyResult.key || keyResult.virtual_key) {
-        setNewVirtualKeyValue(keyResult.key || keyResult.virtual_key || null);
-      }
-
-      setSuccess('Virtual API key created successfully');
+      const value = keyResult.key || keyResult.virtual_key;
+      recordKey(`Virtual API key “${virtualKeyName.trim()}”`, value);
+      if (value) setSuccess('Virtual API key created successfully');
       setShowVirtualKeyForm(false);
       setVirtualKeyName('');
-      setSelectedScopes([]);
+      setSelectedEndpoints([]);
       void loadVirtualKeys();
     } catch (err: unknown) {
       logger.error('Failed to create virtual API key', { component: 'UserApiKeysPage', error: err instanceof Error ? err.message : String(err) });
@@ -266,21 +270,45 @@ export default function UserApiKeysPage() {
     }
   };
 
-  if (loading) {
+  const keyHandoffs = receipts.map(receipt => {
+    const dismiss = () => setReceipts(previous => previous.filter(entry => entry.id !== receipt.id));
     return (
-      <PermissionGuard variant="route" requireAuth role="admin">
-        <ResponsiveLayout>
-          <div className="p-4 lg:p-8">
-            <PageHeaderSkeleton />
-            <TableSkeleton rows={3} columns={4} />
-          </div>
-        </ResponsiveLayout>
-      </PermissionGuard>
+      <Alert key={receipt.id} className="mb-6 border-yellow-200 bg-yellow-50">
+        <AlertDescription className="space-y-2">
+          <p className="font-semibold text-yellow-800">
+            {receipt.value
+              ? `Save ${receipt.label} for ${receipt.owner} now. It will only be shown once.`
+              : `${receipt.label} for ${receipt.owner}. The server returned no ${receipt.missing}.`}
+          </p>
+          {receipt.value ? (
+            <>
+              <div className="flex items-center gap-2">
+                <code className="flex-1 rounded bg-yellow-100 p-2 font-mono text-sm break-all">{receipt.value}</code>
+                <AccessibleIconButton icon={Copy} label={`Copy ${receipt.label} for ${receipt.owner}`} variant="outline"
+                  size="sm" onClick={() => copyToClipboard(receipt.value)} />
+              </div>
+              <DismissKeyButton onDismiss={dismiss} />
+            </>
+          ) : <Button variant="ghost" size="sm" onClick={dismiss}>Dismiss</Button>}
+        </AlertDescription>
+      </Alert>
+    );
+  });
+
+  if (loading || !user) {
+    return (
+      <ResponsiveLayout>
+        <div className="p-4 lg:p-8">
+          {keyHandoffs}
+          {loading ? <><PageHeaderSkeleton /><TableSkeleton rows={3} columns={4} /></> : (
+            <div role="alert">{error || 'User key inventory unavailable.'} <Button onClick={reload}>Retry</Button></div>
+          )}
+        </div>
+      </ResponsiveLayout>
     );
   }
 
   return (
-    <PermissionGuard variant="route" requireAuth role="admin">
       <ResponsiveLayout>
           <div className="p-4 lg:p-8">
             {/* Header */}
@@ -317,31 +345,7 @@ export default function UserApiKeysPage() {
               </Alert>
             )}
 
-            {/* New Key Display */}
-            {newKeyValue && (
-              <Alert className="mb-6 bg-yellow-50 border-yellow-200">
-                <AlertDescription>
-                  <div className="space-y-2">
-                    <p className="font-semibold text-yellow-800">
-                      Save this API key now - it won&apos;t be shown again!
-                    </p>
-                    <div className="flex items-center gap-2">
-                      <code className="flex-1 bg-yellow-100 p-2 rounded font-mono text-sm break-all">
-                        {newKeyValue}
-                      </code>
-                      <AccessibleIconButton
-                        icon={Copy}
-                        label="Copy API key to clipboard"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => copyToClipboard(newKeyValue)}
-                      />
-                    </div>
-                    <DismissKeyButton key={newKeyValue} onDismiss={() => setNewKeyValue(null)} />
-                  </div>
-                </AlertDescription>
-              </Alert>
-            )}
+            {keyHandoffs}
 
             {/* Create Form */}
             {showCreateForm && (
@@ -392,32 +396,6 @@ export default function UserApiKeysPage() {
                 </div>
               </CardHeader>
               <CardContent>
-                {/* New Virtual Key Display */}
-                {newVirtualKeyValue && (
-                  <Alert className="mb-6 bg-yellow-50 border-yellow-200">
-                    <AlertDescription>
-                      <div className="space-y-2">
-                        <p className="font-semibold text-yellow-800">
-                          Save this virtual API key now - it won&apos;t be shown again!
-                        </p>
-                        <div className="flex items-center gap-2">
-                          <code className="flex-1 bg-yellow-100 p-2 rounded font-mono text-sm break-all">
-                            {newVirtualKeyValue}
-                          </code>
-                          <AccessibleIconButton
-                            icon={Copy}
-                            label="Copy virtual API key to clipboard"
-                            variant="outline"
-                            size="sm"
-                            onClick={() => copyToClipboard(newVirtualKeyValue)}
-                          />
-                        </div>
-                        <DismissKeyButton key={newVirtualKeyValue} onDismiss={() => setNewVirtualKeyValue(null)} />
-                      </div>
-                    </AlertDescription>
-                  </Alert>
-                )}
-
                 {/* Create Virtual Key Form */}
                 {showVirtualKeyForm && (
                   <div className="mb-6 p-4 border rounded-lg space-y-4">
@@ -440,23 +418,18 @@ export default function UserApiKeysPage() {
                       />
                     </div>
                     <div className="space-y-2">
-                      <Label>Scopes (select permissions)</Label>
+                      <Label>Allowed LLM endpoints</Label>
                       <ToggleBadgeGroup
-                        options={[...AVAILABLE_SCOPES]}
-                        selected={selectedScopes}
-                        onChange={setSelectedScopes}
-                        label="Select API key permission scopes"
+                        options={VIRTUAL_KEY_ENDPOINTS}
+                        selected={selectedEndpoints}
+                        onChange={setSelectedEndpoints}
+                        label="Allowed LLM endpoints"
                       />
-                      {selectedScopes.length > 0 && (
-                        <p className="text-xs text-muted-foreground">
-                          Selected: {selectedScopes.join(', ')}
-                        </p>
-                      )}
                     </div>
                     <div className="flex gap-2">
                       <Button
                         onClick={handleCreateVirtualKey}
-                        disabled={creatingVirtualKey || !virtualKeyName.trim() || selectedScopes.length === 0}
+                        disabled={creatingVirtualKey || !virtualKeyName.trim() || selectedEndpoints.length === 0}
                         loading={creatingVirtualKey}
                         loadingText="Creating..."
                       >
@@ -472,7 +445,7 @@ export default function UserApiKeysPage() {
                 {/* Virtual Keys List */}
                 {virtualKeysLoading ? (
                   <TableSkeleton rows={3} columns={5} />
-                ) : virtualKeys.length === 0 ? (
+                ) : virtualError ? <div role="alert">Virtual keys unavailable. {virtualError} <Button variant="outline" onClick={loadVirtualKeys}>Retry</Button></div> : virtualKeys.length === 0 ? (
                   <div className="text-center text-muted-foreground py-8">
                     <KeyRound className="h-12 w-12 mx-auto mb-2 opacity-50" />
                     <p>No virtual keys created yet.</p>
@@ -483,7 +456,7 @@ export default function UserApiKeysPage() {
                     <TableHeader>
                       <TableRow>
                         <TableHead>Name</TableHead>
-                        <TableHead>Scopes</TableHead>
+                        <TableHead>Key scope</TableHead>
                         <TableHead>Created</TableHead>
                         <TableHead>Last Used</TableHead>
                         <TableHead>Expires</TableHead>
@@ -491,55 +464,61 @@ export default function UserApiKeysPage() {
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {virtualKeys.map((key) => (
-                        <TableRow key={key.id}>
-                          <TableCell className="font-medium">
-                            <div className="flex items-center gap-2">
-                              <ShieldCheck className="h-4 w-4 text-muted-foreground" />
-                              {key.name}
-                            </div>
-                          </TableCell>
-                          <TableCell>
-                            <div className="flex flex-wrap gap-1">
-                              {key.scopes.slice(0, 3).map((scope) => (
-                                <Badge key={scope} variant="secondary" className="text-xs">
-                                  {scope}
-                                </Badge>
-                              ))}
-                              {key.scopes.length > 3 && (
-                                <Badge variant="outline" className="text-xs">
-                                  +{key.scopes.length - 3} more
-                                </Badge>
-                              )}
-                            </div>
-                          </TableCell>
-                          <TableCell className="text-sm text-muted-foreground">
-                            {formatDate(key.created_at)}
-                          </TableCell>
-                          <TableCell className="text-sm text-muted-foreground">
-                            {formatDate(key.last_used)}
-                          </TableCell>
-                          <TableCell className="text-sm text-muted-foreground">
-                            {formatDate(key.expires_at)}
-                          </TableCell>
-                          <TableCell className="text-right">
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => {
-                                void handleDeleteVirtualKey(key.id, key.name);
-                              }}
-                              disabled={deletingVirtualKeyId === key.id}
-                              loading={deletingVirtualKeyId === key.id}
-                              aria-label={`Delete virtual key ${key.name}`}
-                              title="Delete virtual key"
-                              className="text-destructive hover:text-destructive"
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </Button>
-                          </TableCell>
-                        </TableRow>
-                      ))}
+                      {virtualKeys.map(key => {
+                        const keyId = String(key.id);
+                        const name = key.name || `Key #${keyId}`;
+                        const scopes = typeof key.scope === 'string' ? [key.scope] : key.scope ?? key.scopes ?? [];
+                        return (
+                          <TableRow key={key.id}>
+                            <TableCell className="font-medium">
+                              <div className="flex items-center gap-2">
+                                <ShieldCheck className="h-4 w-4 text-muted-foreground" />
+                                {name}
+                              </div>
+                            </TableCell>
+                            <TableCell>
+                              <div className="flex flex-wrap gap-1">
+                                {!scopes.length && 'Unavailable'}
+                                {scopes.slice(0, 3).map((scope) => (
+                                  <Badge key={scope} variant="secondary" className="text-xs">
+                                    {scope}
+                                  </Badge>
+                                ))}
+                                {scopes.length > 3 && (
+                                  <Badge variant="outline" className="text-xs">
+                                    +{scopes.length - 3} more
+                                  </Badge>
+                                )}
+                              </div>
+                            </TableCell>
+                            <TableCell className="text-sm text-muted-foreground">
+                              {formatDate(key.created_at)}
+                            </TableCell>
+                            <TableCell className="text-sm text-muted-foreground">
+                              {formatDate(key.last_used_at ?? key.last_used)}
+                            </TableCell>
+                            <TableCell className="text-sm text-muted-foreground">
+                              {formatDate(key.expires_at)}
+                            </TableCell>
+                            <TableCell className="text-right">
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => {
+                                  void handleDeleteVirtualKey(keyId, name);
+                                }}
+                                disabled={deletingVirtualKeyId === keyId}
+                                loading={deletingVirtualKeyId === keyId}
+                                aria-label={`Delete virtual key ${name}`}
+                                title="Delete virtual key"
+                                className="text-destructive hover:text-destructive"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </Button>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
                     </TableBody>
                   </Table>
                 )}
@@ -547,7 +526,6 @@ export default function UserApiKeysPage() {
             </Card>
           </div>
       </ResponsiveLayout>
-    </PermissionGuard>
   );
 }
 

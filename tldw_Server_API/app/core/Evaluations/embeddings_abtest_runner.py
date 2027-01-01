@@ -5,7 +5,7 @@ from typing import Any
 import numpy as np
 from loguru import logger
 
-from tldw_Server_API.app.core.Evaluations.embeddings_abtest_schemas import (
+from tldw_Server_API.app.core.DB_Management.embeddings_abtest_schemas import (
     EmbeddingsABTestConfig,
 )
 
@@ -20,7 +20,7 @@ async def _embed_texts(
 
     Returns L2-normalized vectors for numeric outputs.
     """
-    from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced import (
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import (
         create_embeddings_batch_async,
     )
 

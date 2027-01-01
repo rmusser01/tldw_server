@@ -162,3 +162,7 @@ __all__ = [
     "verify_kdf_hash",
     "is_kdf_hash",
 ]
+
+
+if __name__ == "__main__":
+    print(format_api_key(generate_api_key_id(), generate_api_key_secret()))

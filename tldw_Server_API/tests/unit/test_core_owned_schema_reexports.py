@@ -28,8 +28,8 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 CORE_OWNED: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("evaluation_schemas_unified", "Evaluations.run_state", ("RunStatus",)),
     ("evaluation_recipe_schemas", "Evaluations.evaluation_recipe_schemas", ("ConfidenceSummary", "RecipeManifest", "RecipeRunRecord", "RecommendationSlot", "ReviewState")),
-    ("embeddings_abtest_schemas", "Evaluations.embeddings_abtest_schemas", ("ABTestArm", "ABTestChunking", "ABTestCleanupPolicy", "ABTestLimits", "ABTestQuery", "ABTestReRanker", "ABTestRetrieval", "EmbeddingsABTestConfig")),
-    ("synthetic_eval_schemas", "Evaluations.synthetic_eval_schemas", ("SyntheticEvalDraftSampleCreate", "SyntheticEvalPromotionCreate", "SyntheticEvalProvenance", "SyntheticEvalReviewActionCreate", "SyntheticEvalReviewActionType", "SyntheticEvalReviewState")),
+    ("embeddings_abtest_schemas", "DB_Management.embeddings_abtest_schemas", ("ABTestArm", "ABTestChunking", "ABTestCleanupPolicy", "ABTestLimits", "ABTestQuery", "ABTestReRanker", "ABTestRetrieval", "EmbeddingsABTestConfig")),
+    ("synthetic_eval_schemas", "DB_Management.synthetic_eval_schemas", ("SyntheticEvalDraftSampleCreate", "SyntheticEvalPromotionCreate", "SyntheticEvalProvenance", "SyntheticEvalReviewActionCreate", "SyntheticEvalReviewActionType", "SyntheticEvalReviewState")),
     ("rag_schemas_unified", "RAG.rag_schemas_unified", ("KnowledgeSourceEmbeddingStatus", "KnowledgeSourceHealthEntry", "KnowledgeSourceHealthResponse", "KnowledgeSourceIndexStatus", "UnifiedBatchRequest", "UnifiedRAGRequest", "UnifiedRAGResponse")),
     ("_compat", "Utils.pydantic_compat", ("Field",)),
     ("audio_schemas", "TTS.speech_schemas", ("NormalizationOptions", "OpenAISpeechRequest")),
@@ -74,12 +74,21 @@ def test_api_schema_module_re_exports_the_core_owned_definition(
             assert obj.__module__ == core.__name__, f"{name} is defined in {obj.__module__}"
 
 
-def test_the_evaluations_models_load_no_db_management_code() -> None:
-    """S1 raises core.DB_Management -> core.Evaluations to 3; the raise must stay a model-only import."""
-    mods = ("run_state", "evaluation_recipe_schemas", "embeddings_abtest_schemas", "synthetic_eval_schemas")
-    code = "import importlib, sys\n" + "".join(f"importlib.import_module('{CORE}.Evaluations.{m}')\n" for m in mods)
+def _db_management_modules_loaded_by(*mods: str) -> set[str]:
+    code = "import importlib, sys\n" + "".join(f"importlib.import_module('{CORE}.{m}')\n" for m in mods)
     code += "print('\\n'.join(sorted(sys.modules)))"
     env = {**os.environ, "PYTHONPATH": str(REPO_ROOT)}
     run = subprocess.run([sys.executable, "-c", code], cwd=REPO_ROOT, env=env, capture_output=True, text=True)
     assert run.returncode == 0, run.stderr
-    assert [m for m in run.stdout.split() if ".core.DB_Management" in m] == []
+    return {m for m in run.stdout.split() if ".core.DB_Management" in m}
+
+
+def test_the_evaluations_models_load_no_db_management_code() -> None:
+    """Evaluations_DB imports these at module level, so they must stay model-only (S1). The two schema
+    modules it also needs moved into DB_Management (TASK-13950.231) and may load only themselves."""
+    assert _db_management_modules_loaded_by("Evaluations.run_state", "Evaluations.evaluation_recipe_schemas") == set()
+    moved = ("embeddings_abtest_schemas", "synthetic_eval_schemas")
+    assert _db_management_modules_loaded_by(*(f"DB_Management.{m}" for m in moved)) == {
+        f"{CORE}.DB_Management",
+        *(f"{CORE}.DB_Management.{m}" for m in moved),
+    }

@@ -77,11 +77,12 @@ def test_rag_source_health_returns_safe_canonical_sources(
     client_with_source_health_overrides: TestClient,
 ) -> None:
     import tldw_Server_API.app.api.v1.endpoints.rag_unified as rag_ep
+    from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline
 
     def fail_retriever_construction(*args: Any, **kwargs: Any) -> None:  # noqa: ARG001
         raise AssertionError("source health must not instantiate retrievers")
 
-    monkeypatch.setattr(rag_ep, "MultiDatabaseRetriever", fail_retriever_construction)
+    monkeypatch.setattr(unified_pipeline, "MultiDatabaseRetriever", fail_retriever_construction)
     monkeypatch.setattr(
         rag_ep,
         "_resolve_existing_source_db_paths",

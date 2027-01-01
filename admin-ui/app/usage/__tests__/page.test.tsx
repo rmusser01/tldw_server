@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 import type { ReactNode } from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor, cleanup } from '@testing-library/react';
+import { act, render, screen, waitFor, cleanup } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import UsagePage from '../page';
 import {
@@ -17,8 +17,12 @@ import {
   getRouterAnalyticsStatusBreakdowns,
 } from '@/lib/router-analytics-client';
 
+const scope = vi.hoisted(() => ({ orgId: undefined as number | undefined, allowed: true }));
+vi.mock('@/components/OrgContextSwitcher', () => ({ useOrgContext: () => ({ selectedOrg: scope.orgId == null ? null : { id: scope.orgId } }) }));
+
 vi.mock('@/components/PermissionGuard', () => ({
-  PermissionGuard: ({ children }: { children: ReactNode }) => <>{children}</>,
+  PermissionGuard: ({ children }: { children: ReactNode }) => scope.allowed ? <>{children}</> : null,
+  usePermissions: () => ({ user: scope.allowed ? { id: 8 } : null }),
   default: ({ children }: { children: ReactNode }) => <>{children}</>,
 }));
 
@@ -66,6 +70,8 @@ const routerClientMock = {
 } as unknown as RouterClientMock;
 
 beforeEach(() => {
+  scope.orgId = undefined;
+  scope.allowed = true;
   routerClientMock.getRouterAnalyticsStatus.mockResolvedValue({
     kpis: {
       requests: 4,
@@ -450,12 +456,67 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+// The heading and card labels render before the replies do, so wait for one loaded value per panel (TASK-17796).
 describe('UsagePage router analytics status shell', () => {
+  it('scopes every usage tab and reuses its metadata across tabs and filter changes', async () => {
+    scope.orgId = 7;
+    const user = userEvent.setup();
+    const view = render(<UsagePage />);
+    await screen.findByRole('heading', { name: 'Usage Stats' });
+    for (const tab of ['Quota', 'Providers', 'Access', 'Network', 'Models', 'Conversations', 'Log']) {
+      await user.click(screen.getByRole('tab', { name: tab }));
+    }
+    for (const loader of Object.values(routerClientMock)) {
+      expect(loader.mock.calls.some(([query]) => query?.orgId === 7)).toBe(true);
+    }
+    expect(routerClientMock.getRouterAnalyticsMeta).toHaveBeenCalledTimes(1);
+    scope.orgId = undefined;
+    view.rerender(<UsagePage />);
+    await waitFor(() => expect(routerClientMock.getRouterAnalyticsLog.mock.lastCall?.[0].orgId).toBeUndefined());
+    expect(routerClientMock.getRouterAnalyticsMeta).toHaveBeenCalledTimes(2);
+  });
+
+  it('drops previous organization data and filters, including late responses and permission loss', async () => {
+    const template = await routerClientMock.getRouterAnalyticsStatus();
+    let finishA!: (value: unknown) => void;
+    const lateA = new Promise(resolve => { finishA = resolve; });
+    routerClientMock.getRouterAnalyticsStatus.mockImplementation(({ orgId }) => orgId === 1 ? lateA : Promise.resolve({
+      ...template, kpis: { ...template.kpis, requests: 222222 },
+    }));
+    routerClientMock.getRouterAnalyticsMeta.mockImplementation(async ({ orgId }) => ({
+      providers: [], models: [], tokens: [{ key_id: orgId, value: String(orgId), label: 'Token org '+orgId }],
+    }));
+    scope.orgId = 1;
+    const user = userEvent.setup();
+    const view = render(<UsagePage />);
+    await screen.findByRole('option', { name: 'Token org 1' });
+    await user.selectOptions(screen.getByLabelText('Token'), '1');
+    scope.orgId = 2;
+    view.rerender(<UsagePage />);
+    expect(await screen.findByRole('option', { name: 'Token org 2' })).toBeInTheDocument();
+    expect((screen.getByLabelText('Token') as HTMLSelectElement).value).toBe('__all__');
+    expect(await screen.findByText('222,222')).toBeInTheDocument();
+    await act(async () => { finishA({ ...template, kpis: { ...template.kpis, requests: 111111 } }); });
+    expect(screen.queryByText('111,111')).toBeNull();
+    expect(screen.queryByRole('option', { name: 'Token org 1' })).toBeNull();
+    scope.allowed = false;
+    view.rerender(<UsagePage />);
+    expect(screen.queryByText('222,222')).toBeNull();
+  });
+
+  it('keeps successful usage visible when metadata fails', async () => {
+    routerClientMock.getRouterAnalyticsMeta.mockRejectedValue(new Error('Token metadata unavailable'));
+    render(<UsagePage />);
+    expect(await screen.findByText('Token metadata unavailable')).toBeInTheDocument();
+    expect(await screen.findByText('Providers available: 3 • Online: 2')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Models' })).toBeInTheDocument();
+  });
+
   it('renders status cards, timeline, and breakdown tables', async () => {
     render(<UsagePage />);
 
     expect(await screen.findByRole('heading', { name: 'Usage Stats' })).toBeInTheDocument();
-    expect(screen.getByText('Providers available: 3 • Online: 2')).toBeInTheDocument();
+    expect(await screen.findByText('Providers available: 3 • Online: 2')).toBeInTheDocument();
 
     expect(screen.getAllByText('Requests').length).toBeGreaterThan(0);
     expect(screen.getByText('4')).toBeInTheDocument();
@@ -492,8 +553,9 @@ describe('UsagePage router analytics status shell', () => {
     render(<UsagePage />);
 
     await screen.findByRole('heading', { name: 'Usage Stats' });
-    const tokenSelect = screen.getByLabelText('Token');
-    await user.selectOptions(tokenSelect, '12');
+    // The token options load separately from the heading.
+    await screen.findByRole('option', { name: 'Ops' });
+    await user.selectOptions(screen.getByLabelText('Token'), '12');
 
     await waitFor(() => {
       expect(routerClientMock.getRouterAnalyticsStatus).toHaveBeenLastCalledWith(
@@ -511,7 +573,7 @@ describe('UsagePage router analytics status shell', () => {
 
     expect(await screen.findByText('Request log')).toBeInTheDocument();
     expect(screen.getByText('Estimated requests')).toBeInTheDocument();
-    expect(screen.getByText('req-4')).toBeInTheDocument();
+    expect(await screen.findByText('req-4')).toBeInTheDocument();
   });
 
   it('renders quota tab data from router analytics quota endpoint', async () => {
@@ -523,8 +585,8 @@ describe('UsagePage router analytics status shell', () => {
 
     expect(await screen.findByText('Quota utilization')).toBeInTheDocument();
     expect(screen.getByText('Keys over budget')).toBeInTheDocument();
+    expect(await screen.findByText(/150\.0%/)).toBeInTheDocument();
     expect(screen.getAllByText('Ops').length).toBeGreaterThan(0);
-    expect(screen.getByText(/150\.0%/)).toBeInTheDocument();
   });
 
   it('renders providers tab data from router analytics providers endpoint', async () => {
@@ -536,7 +598,7 @@ describe('UsagePage router analytics status shell', () => {
 
     expect(await screen.findByText('Provider health and load')).toBeInTheDocument();
     expect(screen.getByText('Failover events')).toBeInTheDocument();
-    expect(screen.getByText('50.0%')).toBeInTheDocument();
+    expect(await screen.findByText('50.0%')).toBeInTheDocument();
     expect(screen.getByText('Offline')).toBeInTheDocument();
   });
 
@@ -550,9 +612,7 @@ describe('UsagePage router analytics status shell', () => {
     expect(await screen.findByRole('columnheader', { name: 'Prompt Tokens' })).toBeInTheDocument();
     expect(screen.getByRole('columnheader', { name: 'Total Generated Tokens' })).toBeInTheDocument();
 
-    const separator = Array.from(container.querySelectorAll('span')).find(
-      (element) => element.textContent === '|'
-    );
+    const separator = container.querySelector('[role="tablist"] [role="separator"]');
     expect(separator).not.toBeNull();
     expect(separator?.getAttribute('aria-hidden')).toBe('true');
   });
@@ -565,6 +625,7 @@ describe('UsagePage router analytics status shell', () => {
     await user.click(screen.getByRole('tab', { name: /Access/i }));
 
     expect(await screen.findByText('Anonymous requests')).toBeInTheDocument();
+    expect(await screen.findByText('python-httpx/1.0')).toBeInTheDocument();
     expect(screen.getByText('Token Names (Access)')).toBeInTheDocument();
     expect(screen.getByText('Remote IPs (Access)')).toBeInTheDocument();
     expect(screen.getByText('User Agents (Access)')).toBeInTheDocument();
@@ -578,6 +639,7 @@ describe('UsagePage router analytics status shell', () => {
     await user.click(screen.getByRole('tab', { name: /Network/i }));
 
     expect(await screen.findByText('Error requests')).toBeInTheDocument();
+    expect(await screen.findByText('/api/v1/chat/completions')).toBeInTheDocument();
     expect(screen.getByText('Remote IPs (Network)')).toBeInTheDocument();
     expect(screen.getByText('Endpoints (Network)')).toBeInTheDocument();
     expect(screen.getByText('Operations (Network)')).toBeInTheDocument();
@@ -592,7 +654,7 @@ describe('UsagePage router analytics status shell', () => {
 
     expect(await screen.findByText('Providers covered')).toBeInTheDocument();
     expect(screen.getByText('Model health and load')).toBeInTheDocument();
-    expect(screen.getByText('claude-3.5')).toBeInTheDocument();
+    expect(await screen.findByText('claude-3.5')).toBeInTheDocument();
   });
 
   it('renders conversations tab data from router analytics conversations endpoint', async () => {
@@ -604,6 +666,6 @@ describe('UsagePage router analytics status shell', () => {
 
     expect(await screen.findByText('Active conversations')).toBeInTheDocument();
     expect(screen.getByText('Conversation activity')).toBeInTheDocument();
-    expect(screen.getByText('conv-2')).toBeInTheDocument();
+    expect(await screen.findByText('conv-2')).toBeInTheDocument();
   });
 });

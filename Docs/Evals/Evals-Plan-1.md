@@ -357,6 +357,8 @@ async def verify_api_key(credentials: HTTPAuthorizationCredentials = Security(se
 
 ## Architecture Decision Records (ADRs)
 
+The embedded "Async Evaluation Processing" record describes the historical core run path. See [ADR-135](../ADR/135-evaluations-execution-ownership.md) for the current execution boundary between core runs and queued recipe runs.
+
 ### ADR-001: Database Choice for Evaluations
 **Date**: 2024-01-09
 **Status**: Implemented

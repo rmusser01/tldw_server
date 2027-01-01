@@ -60,10 +60,20 @@ _VALUE_TEST_SEAM_KEYS = frozenset(
 
 @dataclass(frozen=True)
 class RuntimeEnvironment:
-    """Whether the runtime is production-like, and which key said so."""
+    """Classify a production, isolated admin UI or ordinary development runtime."""
 
     is_production: bool
     source_key: str | None = None
+    isolated_admin_ui: bool = False
+
+    @classmethod
+    def from_mapping(cls, environ: Mapping[str, str]) -> RuntimeEnvironment:
+        """Production takes precedence even when all the isolated UI markers are set."""
+        for key in PRODUCTION_ENV_KEYS:
+            value = str(environ.get(key) or "").strip().lower()
+            if value in _PRODUCTION_VALUES or (key in _PRODUCTION_FLAG_KEYS and _env_truthy(value)):
+                return cls(is_production=True, source_key=key)
+        return cls(is_production=False, isolated_admin_ui=is_admin_ui_e2e_test_runtime(environ))
 
 
 def _env_truthy(val: str | None) -> bool:
@@ -80,10 +90,11 @@ def is_truthy(value: str | None) -> bool:
     return _env_truthy(value)
 
 
-def env_flag_enabled(name: str) -> bool:
-    """Return True when the named environment variable is truthy."""
+def env_flag_enabled(name: str, *, default: bool = False) -> bool:
+    """Parse an environment flag, using the default only when unset."""
     try:
-        return _env_truthy(os.getenv(name))
+        value = os.getenv(name)
+        return default if value is None else _env_truthy(value)
     except Exception:
         return False
 
@@ -110,6 +121,15 @@ def is_explicit_pytest_runtime() -> bool:
         return False
 
 
+def is_admin_ui_e2e_test_runtime(environ: Mapping[str, str]) -> bool:
+    """Recognize only the isolated admin UI harness, using its exact server-side markers."""
+    return (
+        environ.get("ENABLE_ADMIN_E2E_TEST_MODE", "").strip().lower() == "true"
+        and environ.get("TEST_MODE", "").strip().lower() == "true"
+        and environ.get("PYTEST_CURRENT_TEST", "").strip() == "admin-ui-real-backend-e2e"
+    )
+
+
 def is_test_context() -> bool:
     """TEST_MODE, TLDW_TEST_MODE or TESTING is on, or pytest is running a test.
 
@@ -133,12 +153,7 @@ def runtime_environment(environ: Mapping[str, str] | None = None) -> RuntimeEnvi
     ``live``; ``tldw_production`` and ``TLDW_PRODUCTION`` also accept a truthy value.
     Uncached, so a changed environment is seen on the next call.
     """
-    env = os.environ if environ is None else environ
-    for key in PRODUCTION_ENV_KEYS:
-        value = str(env.get(key) or "").strip().lower()
-        if value in _PRODUCTION_VALUES or (key in _PRODUCTION_FLAG_KEYS and _env_truthy(value)):
-            return RuntimeEnvironment(is_production=True, source_key=key)
-    return RuntimeEnvironment(is_production=False)
+    return RuntimeEnvironment.from_mapping(os.environ if environ is None else environ)
 
 
 def is_production_like_env() -> bool:

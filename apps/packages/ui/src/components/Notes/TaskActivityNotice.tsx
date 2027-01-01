@@ -11,6 +11,7 @@ export type TaskActivityNoticeProps = {
   dismissingEventId?: string | null
   onInspect?: () => void
   onDismiss?: (eventId: string) => void
+  onDismissAll?: (eventIds: string[]) => void
 }
 
 const eventActorLabel = (event: NoteTaskActivityEvent): string => {
@@ -35,20 +36,29 @@ const TaskActivityNotice: React.FC<TaskActivityNoticeProps> = ({
   compact = false,
   dismissingEventId = null,
   onInspect,
-  onDismiss
+  onDismiss,
+  onDismissAll
 }) => {
   const { t } = useTranslation(["option", "common"])
   const firstEvent = events[0]
   if (!firstEvent) return null
 
+  const uniqueActors = Array.from(new Set(events.map(eventActorLabel)))
   const actorLabel = eventActorLabel(firstEvent)
+  const uniqueTools = Array.from(new Set(events.map(eventToolLabel)))
   const toolLabel = eventToolLabel(firstEvent)
-  const affectedLabel = noteTitle?.trim() || t("option:notesSearch_taskActivityThisNote", {
+  const extraActors = uniqueActors.length > 1 ? uniqueActors.length - 1 : 0
+  const extraTools = uniqueTools.length > 1 ? uniqueTools.length - 1 : 0
+  const multiSourceTitle =
+    extraActors > 0 || extraTools > 0
+      ? `Actors: ${uniqueActors.join(", ")} · Tools: ${uniqueTools.join(", ")}`
+      : undefined
+  const affectedLabel = noteTitle?.trim() || t("option:notesSearch.taskActivityThisNote", {
     defaultValue: "this note"
   })
   const countLabel = taskCountLabel(events.length)
   const summaryDefault = `${actorLabel} via ${toolLabel} changed ${countLabel} in ${affectedLabel}.`
-  const summary = t("option:notesSearch_taskActivitySummary", {
+  const summary = t("option:notesSearch.taskActivitySummary", {
     defaultValue: summaryDefault,
     actor: actorLabel,
     tool: toolLabel,
@@ -57,44 +67,54 @@ const TaskActivityNotice: React.FC<TaskActivityNoticeProps> = ({
     note: affectedLabel
   })
 
+  const handleDismiss = () => {
+    if (events.length > 1 && onDismissAll) {
+      onDismissAll(events.map((event) => event.id))
+      return
+    }
+    onDismiss?.(firstEvent.id)
+  }
+
   return (
     <div
       className={
         compact
-          ? "mt-2 rounded-md border border-warning/40 bg-warning/10 px-2 py-1 text-[11px] text-warning"
-          : "mt-2 rounded border border-primary/40 bg-primary/10 px-2 py-2 text-[12px] text-primary"
+          ? "mt-2 rounded-md border border-warn/40 bg-warn/10 px-2 py-1 text-caption text-warn"
+          : "mt-2 rounded border border-primary/40 bg-primary/10 px-2 py-2 text-caption text-primary"
       }
       role="status"
       aria-live="polite"
       data-testid={testId}
     >
-      <div className="font-medium">{summary}</div>
-      <div className="mt-1 flex items-center gap-2">
+      <div className="break-words font-medium" title={multiSourceTitle}>{summary}</div>
+      <div className="mt-1 flex flex-wrap items-center gap-2">
         {onInspect ? (
           <Button
             size="small"
             type="link"
-            className="h-auto !px-0 text-[12px]"
-            aria-label={t("option:notesSearch_taskActivityInspectAria", {
+            className="h-auto !px-0 text-caption"
+            aria-label={t("option:notesSearch.taskActivityInspectAria", {
               defaultValue: "Inspect task activity"
             })}
             onClick={onInspect}
           >
-            {t("option:notesSearch_taskActivityInspect", { defaultValue: "Inspect" })}
+            {t("option:notesSearch.taskActivityInspect", { defaultValue: "Inspect" })}
           </Button>
         ) : null}
-        {onDismiss ? (
+        {onDismiss || onDismissAll ? (
           <Button
             size="small"
             type="link"
-            className="h-auto !px-0 text-[12px]"
-            loading={dismissingEventId === firstEvent.id}
-            aria-label={t("option:notesSearch_taskActivityDismissAria", {
+            className="h-auto !px-0 text-caption"
+            loading={dismissingEventId === firstEvent.id || dismissingEventId === "all"}
+            aria-label={t("option:notesSearch.taskActivityDismissAria", {
               defaultValue: "Dismiss task activity"
             })}
-            onClick={() => onDismiss(firstEvent.id)}
+            onClick={handleDismiss}
           >
-            {t("option:notesSearch_taskActivityDismiss", { defaultValue: "Dismiss" })}
+            {events.length > 1 && onDismissAll
+              ? t("option:notesSearch.taskActivityDismissAll", { defaultValue: "Dismiss all" })
+              : t("option:notesSearch.taskActivityDismiss", { defaultValue: "Dismiss" })}
           </Button>
         ) : null}
       </div>

@@ -15,6 +15,7 @@ from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
     AdminPermissionDebugResponse,
     AdminTokenDecodeRequest,
     AdminTokenDecodeResponse,
+    AuditActionGroup,
     AuditLogResponse,
     ErrorBreakdownResponse,
     RateLimitSummaryResponse,
@@ -119,10 +120,13 @@ async def get_system_stats(
 
 @router.get("/activity", response_model=ActivitySummaryResponse)
 async def get_dashboard_activity(
-    days: int = Query(7, ge=1, le=30),
-    granularity: Literal["hour", "day", "auto"] = Query("auto"),
+    days: int = Query(7, ge=1, le=30, description="Window in days, including the current UTC bucket."),
+    granularity: Literal["hour", "day", "auto"] = Query(
+        "auto", description="Hourly (24 buckets per day) or daily. Auto uses hours for a single day."
+    ),
     db=Depends(get_db_transaction),
 ) -> ActivitySummaryResponse:
+    """Return retained request counts and distinct users creating sessions per UTC bucket."""
     return await admin_system_service.get_dashboard_activity(days, db, granularity)
 
 
@@ -130,6 +134,8 @@ async def get_dashboard_activity(
 async def get_audit_log(
     user_id: int | None = None,
     action: str | None = None,
+    action_group: AuditActionGroup | None = None,
+    admin_users_only: bool = False,
     resource: str | None = Query(None, description="Filter by resource type or type:id"),
     start: str | None = Query(None, description="ISO date or datetime (start)"),
     end: str | None = Query(None, description="ISO date or datetime (end)"),
@@ -143,6 +149,8 @@ async def get_audit_log(
     return await admin_system_service.get_audit_log(
         user_id=user_id,
         action=action,
+        action_group=action_group,
+        admin_users_only=admin_users_only,
         resource=resource,
         start=start,
         end=end,
@@ -214,7 +222,9 @@ async def list_system_logs(
     end: str | None = Query(None, description="ISO date or datetime (end)"),
     level: str | None = Query(None, description="Log level (INFO, ERROR, etc.)"),
     service: str | None = Query(None, description="Logger or module filter"),
-    query: str | None = Query(None, description="Substring search"),
+    query: str | None = Query(None, description="Message substring or case-sensitive regex"),
+    query_mode: Literal["literal", "regex"] = "literal",
+    request_id: str | None = None,
     org_id: int | None = Query(None, description="Restrict to a specific organization"),
     user_id: int | None = Query(None, description="Restrict to a specific user"),
     limit: int = Query(100, ge=1, le=500),
@@ -227,6 +237,8 @@ async def list_system_logs(
         level=level,
         service=service,
         query=query,
+        query_mode=query_mode,
+        request_id=request_id,
         org_id=org_id,
         user_id=user_id,
         limit=limit,

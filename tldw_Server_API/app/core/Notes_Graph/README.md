@@ -18,6 +18,19 @@ Notes_Graph builds bounded authoritative graph views over notes using manual not
 - Suggestion API reference: `Docs/API/Notes_Graph_Suggestions.md`.
 - Related tests: `tldw_Server_API/tests/Notes_Graph/`, including `evaluation/` for privacy and deterministic quality gates.
 
+## Graph filters
+
+`GET /notes/graph` and `GET /notes/{note_id}/neighbors` accept repeated
+`edge_types` values, comma-separated names or a mix. Empty entries are
+ignored. Omitting the selection or passing only blanks uses the legacy
+non-semantic edges. Neighbors always uses the path note with radius one.
+
+`time_start` and `time_end` are inclusive ISO-8601 instants applied to
+`time_range_field` (`updated_at` by default, or `created_at`). Both bounds and
+stored timestamps without an offset are UTC. Explicit offsets are converted
+to UTC before comparison. The focus note remains visible. In-memory filtering
+retains legacy notes whose timestamp cannot be read.
+
 ## Responsibilities
 
 - Read explicit manual links from canonical `notes.link` product/Sync state.
@@ -48,11 +61,13 @@ Notes_Graph builds bounded authoritative graph views over notes using manual not
 
 ## How It Connects
 
-- `notes_graph.py` exposes graph routes under the notes API surface: `/notes/graph`, `/notes/graph/orphans`, `/notes/{note_id}/neighbors`, `POST /notes/{note_id}/links`, and list/detail/PATCH/DELETE/restore operations under `/notes/links`.
+- `notes_graph.py` exposes graph routes under the notes API surface: `/notes/graph`, `/notes/graph/orphans`, `/notes/graph/hub` (the live note with the most manual and [[links]], where the WebUI Graph opens when no note is open), `/notes/{note_id}/neighbors`, `POST /notes/{note_id}/links`, and list/detail/PATCH/DELETE/restore operations under `/notes/links`.
 - The endpoint uses ChaChaNotes DB dependencies, AuthNZ permissions, token-scope guards, and rate limiting.
 - `dataset_id` is optional. Active Sync resolves omission to the one active default-personal Notes dataset and rejects any other supplied dataset; inactive omission preserves the legacy product path.
 - Manual links come from owner-scoped canonical link rows. Derived links come from persisted projection rows, not read-time parsing. Tag and source nodes remain compatible projections.
 - Environment variables such as `NOTES_GRAPH_ENABLED`, `NOTES_GRAPH_MAX_NODES`, `NOTES_GRAPH_MAX_EDGES`, `NOTES_GRAPH_MAX_DEGREE`, and cache settings tune runtime behavior.
+- `NOTES_GRAPH_ALL_NOTES_NOTE_CAP` (500) is the knob for graphs with no focus note (All notes, or a `tag`/`source` filter; NL-11). It sets All-notes eligibility, the seedless guard, and those graphs' budgets: the cap plus 75 tag and 50 source nodes, and 4 links per node. `NOTES_GRAPH_MAX_NODES` and `_MAX_EDGES` bound focused graphs; set lower than these budgets, they bound library graphs too, and the reported `all_notes_note_cap` shrinks to `NOTES_GRAPH_MAX_NODES`.
+- A `tag` or `source` filter with no focus note shows exactly the notes with that tag or source: the seeds are not expanded.
 - Suggestion routes are nested below `/notes/{note_id}/graph/suggestions`. They require `notes.graph.read`, `notes.graph.suggest`, and token scope `notes`; acceptance additionally checks the canonical link or keyword mutation permission required by the suggestion kind.
 - Provider disclosure is authoritative. A boundary of `unknown` is treated as external, and generation requires the disclosed ETag in `If-Match` plus a bounded `Idempotency-Key`.
 

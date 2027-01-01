@@ -7,7 +7,6 @@ from typing import Callable
 
 from pydantic import BaseModel, Field
 
-from tldw_Server_API.app.core.Local_LLM.llamacpp_admin_schemas import LlamaCppAsset
 from tldw_Server_API.app.core.Local_LLM import llamacpp_inventory_service
 from tldw_Server_API.app.core.Local_LLM.LLM_Inference_Exceptions import (
     ModelNotFoundError,
@@ -33,10 +32,12 @@ class LlamaCppResolvedProfileLaunch(BaseModel):
 
 def resolve_profile_launch(
     profile: LlamaCppProfile,
-    assets: list[LlamaCppAsset] | None = None,
+    assets: llamacpp_inventory_service.AssetLookup | None = None,
     path_resolver: Callable[[str | Path, str, str], Path] | None = None,
 ) -> LlamaCppResolvedProfileLaunch:
     """Resolve a profile's model assets, launch args, and mode capabilities."""
+    if path_resolver is None and isinstance(assets, llamacpp_inventory_service.AssetResolutionContext):
+        path_resolver = assets.resolve_path
     model_path = _resolve_base_model_path(profile, assets, path_resolver)
     server_args = dict(profile.server_args)
     mmproj_path = _resolve_mmproj_path(profile, server_args, assets, path_resolver)
@@ -59,7 +60,7 @@ def resolve_profile_launch(
 
 def profile_capability_metadata(
     profile: LlamaCppProfile,
-    assets: list[LlamaCppAsset] | None = None,
+    assets: llamacpp_inventory_service.AssetLookup | None = None,
 ) -> dict[str, object]:
     """Return bounded public capability metadata for a managed profile."""
     try:
@@ -79,7 +80,7 @@ def profile_capability_metadata(
 
 def managed_profile_model_metadata(
     profile: LlamaCppProfile,
-    assets: list[LlamaCppAsset] | None = None,
+    assets: llamacpp_inventory_service.AssetLookup | None = None,
 ) -> dict[str, object]:
     """Build public model-catalog metadata for one managed llama.cpp profile."""
     alias = profile.provider_alias or f"llamacpp:{profile.profile_id}"
@@ -100,7 +101,7 @@ def managed_profile_model_metadata(
 
 def _resolve_base_model_path(
     profile: LlamaCppProfile,
-    assets: list[LlamaCppAsset] | None,
+    assets: llamacpp_inventory_service.AssetLookup | None,
     path_resolver: Callable[[str | Path, str, str], Path] | None,
 ) -> Path:
     """Resolve and validate the profile's base GGUF path.
@@ -130,7 +131,7 @@ def _resolve_base_model_path(
 def _resolve_mmproj_path(
     profile: LlamaCppProfile,
     server_args: dict[str, object],
-    assets: list[LlamaCppAsset] | None,
+    assets: llamacpp_inventory_service.AssetLookup | None,
     path_resolver: Callable[[str | Path, str, str], Path] | None,
 ) -> Path | None:
     """Resolve and validate the optional mmproj path for a profile launch.

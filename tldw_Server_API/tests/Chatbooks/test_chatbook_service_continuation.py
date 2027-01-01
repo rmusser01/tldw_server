@@ -1,11 +1,15 @@
 import json
+import sqlite3
 import zipfile
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 
-from tldw_Server_API.tests.Chatbooks.test_chatbook_service import mock_db, service  # noqa: F401
+from tldw_Server_API.tests.Chatbooks import test_chatbook_service
+
+mock_db = test_chatbook_service.mock_db
+service = test_chatbook_service.service
 
 
 def _run_id(value: int) -> str:
@@ -157,3 +161,77 @@ async def test_first_continuation_uses_base_cont_1(service):
     with zipfile.ZipFile(path, "r") as zf:
         manifest_data = json.loads(zf.read("manifest.json"))
         assert manifest_data["export_id"] == "my-export_cont_1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pages", [1, 2])
+async def test_continuation_page_read_failure_publishes_no_archive(service, pages):
+    db = MagicMock()
+    error = sqlite3.OperationalError("read failed") if pages == 1 else ConnectionError("read failed")
+    db.list_runs.side_effect = [([], False)] * (pages - 1) + [error]
+    service._evaluations_db = db
+    continuations = [
+        {"evaluation_id": f"eval-{i}", "continuation_token": _cursor_id(i)} for i in range(pages)
+    ]
+
+    success, _, path = await service.continue_chatbook_export("origin", continuations)
+
+    assert not success and path is None
+    assert not list(service.export_dir.glob("*.zip"))
+
+
+@pytest.mark.asyncio
+async def test_continuation_unavailable_database_publishes_no_archive(service, monkeypatch):
+    monkeypatch.setattr(service, "_get_evaluations_db", lambda: None)
+    pages = [{"evaluation_id": "eval", "continuation_token": _cursor_id(1)}]
+
+    success, _, path = await service.continue_chatbook_export("origin", pages)
+
+    assert not success and path is None
+    assert not list(service.export_dir.glob("*.zip"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_page", [
+    {"evaluation_id": "eval"},
+    {"evaluation_id": "eval", "continuation_token": _cursor_id(2)},
+])
+async def test_continuation_rejects_invalid_batch_before_fetching_first_page(service, bad_page):
+    db = MagicMock()
+    db.list_runs.return_value = ([], False)
+    service._evaluations_db = db
+    pages = [{"evaluation_id": "eval", "continuation_token": _cursor_id(1)}, bad_page]
+
+    success, _, path = await service.continue_chatbook_export("origin", pages)
+
+    assert not success and path is None
+    db.list_runs.assert_not_called()
+    assert not list(service.export_dir.glob("*.zip"))
+
+
+@pytest.mark.asyncio
+async def test_continuation_manifest_matches_unique_pages_including_empty_final_page(service):
+    db = MagicMock()
+    db.list_runs.side_effect = lambda *, eval_id, **_: (
+        [] if eval_id == "eval.one" else [{"id": _run_id(3)}], False
+    )
+    service._evaluations_db = db
+    first = {"evaluation_id": "eval.one", "continuation_token": _cursor_id(1)}
+    second = {"evaluation_id": "eval_one", "continuation_token": _cursor_id(2)}
+
+    success, _, path = await service.continue_chatbook_export("origin", [first, first, second])
+
+    assert success
+    assert db.list_runs.call_count == 2
+    with zipfile.ZipFile(path) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        assert manifest["statistics"]["total_evaluations"] == 2
+        items = manifest["content_items"]
+        assert [item["id"] for item in items] == ["eval.one", "eval_one"]
+        member_paths = [item["file_path"] for item in items]
+        assert len(set(member_paths)) == 2
+        pages = [json.loads(archive.read(member)) for member in member_paths]
+        assert [page["evaluation_id"] for page in pages] == ["eval.one", "eval_one"]
+        assert [page["continued_from"] for page in pages] == [_cursor_id(1), _cursor_id(2)]
+        assert [run["id"] for page in pages for run in page["runs"]] == [_run_id(3)]
+        assert pages[0]["runs"] == []

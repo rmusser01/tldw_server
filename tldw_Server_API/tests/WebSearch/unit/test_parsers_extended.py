@@ -177,11 +177,12 @@ def test_parse_4chan_results_maps_fields():
 
 
 def test_search_web_4chan_include_archived(monkeypatch):
-    from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as ws
-    from tldw_Server_API.app.core.Security import egress as eg
     from tldw_Server_API.app.core import http_client as hc
+    from tldw_Server_API.app.core.Security import egress as eg
+    from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as ws
+    from tldw_Server_API.app.core.Web_Scraping.search_providers import fourchan
 
-    monkeypatch.setattr(ws, "get_loaded_config", lambda: {"search_engines": {}})
+    monkeypatch.setattr(fourchan, "get_loaded_config", lambda: {"search_engines": {}})
     monkeypatch.setattr(
         eg,
         "evaluate_url_policy",
@@ -232,11 +233,12 @@ def test_search_web_4chan_include_archived(monkeypatch):
 
 
 def test_search_web_4chan_excludes_archive_when_disabled(monkeypatch):
-    from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as ws
-    from tldw_Server_API.app.core.Security import egress as eg
     from tldw_Server_API.app.core import http_client as hc
+    from tldw_Server_API.app.core.Security import egress as eg
+    from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as ws
+    from tldw_Server_API.app.core.Web_Scraping.search_providers import fourchan
 
-    monkeypatch.setattr(ws, "get_loaded_config", lambda: {"search_engines": {}})
+    monkeypatch.setattr(fourchan, "get_loaded_config", lambda: {"search_engines": {}})
     monkeypatch.setattr(
         eg,
         "evaluate_url_policy",
@@ -280,11 +282,12 @@ def test_search_web_4chan_excludes_archive_when_disabled(monkeypatch):
 
 
 def test_search_web_4chan_dedupes_catalog_and_archive_thread(monkeypatch):
-    from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as ws
-    from tldw_Server_API.app.core.Security import egress as eg
     from tldw_Server_API.app.core import http_client as hc
+    from tldw_Server_API.app.core.Security import egress as eg
+    from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as ws
+    from tldw_Server_API.app.core.Web_Scraping.search_providers import fourchan
 
-    monkeypatch.setattr(ws, "get_loaded_config", lambda: {"search_engines": {}})
+    monkeypatch.setattr(fourchan, "get_loaded_config", lambda: {"search_engines": {}})
     monkeypatch.setattr(
         eg,
         "evaluate_url_policy",
@@ -344,11 +347,12 @@ def test_search_web_4chan_dedupes_catalog_and_archive_thread(monkeypatch):
 
 
 def test_search_web_4chan_dedupe_merges_best_metadata(monkeypatch):
-    from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as ws
-    from tldw_Server_API.app.core.Security import egress as eg
     from tldw_Server_API.app.core import http_client as hc
+    from tldw_Server_API.app.core.Security import egress as eg
+    from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as ws
+    from tldw_Server_API.app.core.Web_Scraping.search_providers import fourchan
 
-    monkeypatch.setattr(ws, "get_loaded_config", lambda: {"search_engines": {}})
+    monkeypatch.setattr(fourchan, "get_loaded_config", lambda: {"search_engines": {}})
     monkeypatch.setattr(
         eg,
         "evaluate_url_policy",
@@ -411,11 +415,12 @@ def test_search_web_4chan_dedupe_merges_best_metadata(monkeypatch):
 
 
 def test_search_web_4chan_board_level_partial_failure(monkeypatch):
-    from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as ws
-    from tldw_Server_API.app.core.Security import egress as eg
     from tldw_Server_API.app.core import http_client as hc
+    from tldw_Server_API.app.core.Security import egress as eg
+    from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as ws
+    from tldw_Server_API.app.core.Web_Scraping.search_providers import fourchan
 
-    monkeypatch.setattr(ws, "get_loaded_config", lambda: {"search_engines": {}})
+    monkeypatch.setattr(fourchan, "get_loaded_config", lambda: {"search_engines": {}})
     monkeypatch.setattr(
         eg,
         "evaluate_url_policy",
@@ -462,11 +467,12 @@ def test_search_web_4chan_board_level_partial_failure(monkeypatch):
 
 
 def test_search_web_4chan_board_level_all_failures(monkeypatch):
-    from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as ws
-    from tldw_Server_API.app.core.Security import egress as eg
     from tldw_Server_API.app.core import http_client as hc
+    from tldw_Server_API.app.core.Security import egress as eg
+    from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as ws
+    from tldw_Server_API.app.core.Web_Scraping.search_providers import fourchan
 
-    monkeypatch.setattr(ws, "get_loaded_config", lambda: {"search_engines": {}})
+    monkeypatch.setattr(fourchan, "get_loaded_config", lambda: {"search_engines": {}})
     monkeypatch.setattr(
         eg,
         "evaluate_url_policy",
@@ -493,3 +499,32 @@ def test_search_web_4chan_board_level_all_failures(monkeypatch):
     assert result["total_results_found"] == 0
     assert len(result.get("warnings", [])) == 2
     assert result.get("error") == "4chan search failed for all requested boards."
+
+
+def test_parse_deepseek_results_maps_fields():
+    from tldw_Server_API.app.core.Web_Scraping.search_providers.deepseek import (
+        parse_deepseek_results,
+    )
+
+    raw = {
+        "results": [
+            {
+                "title": "DeepSeek Search",
+                "url": "https://api-docs.deepseek.com/guides/search",
+                "snippet": "Short snippet",
+                "summary": "Detailed summary for RAG",
+                "content": "",
+                "rerank_score": 2.4,
+            }
+        ]
+    }
+    out = {"results": []}
+    parse_deepseek_results(raw, out)
+    assert out["total_results_found"] == 1
+    r = out["results"][0]
+    assert r["title"] == "DeepSeek Search"
+    assert r["url"] == "https://api-docs.deepseek.com/guides/search"
+    assert r["content"] == "Detailed summary for RAG"
+    assert r["metadata"]["snippet"] == "Short snippet"
+    assert r["metadata"]["relevance_score"] == 2.4
+    assert r["metadata"]["source"] == "api-docs.deepseek.com"

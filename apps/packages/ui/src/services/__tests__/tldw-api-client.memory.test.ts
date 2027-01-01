@@ -10,13 +10,13 @@ vi.mock('@/services/background-proxy', () => ({
 vi.mock('@/utils/safe-storage', () => ({
   createSafeStorage: () => ({
     get: async (key: string) => key === 'tldwConfig' ? {
-      serverUrl: 'https://chat.test',
+      serverUrl: 'https://memory.test',
       authMode: 'single-user',
+      apiKey: 'synthetic-memory-key',
       authSource: 'manual',
-      apiKey: 'memory-test-api-key',
       credentialSource: 'manual',
       apiKeyPersistence: 'device',
-      apiKeyServerOrigin: 'https://chat.test'
+      apiKeyServerOrigin: 'https://memory.test'
     } : null,
     set: async () => {},
     remove: async () => {}
@@ -107,4 +107,15 @@ it('keeps shared in-flight deduplication and cached results', async () => {
   expect(second).toBe(first)
   expect(await client.listChatMessages('same')).toBe(first)
   expect(request).toHaveBeenCalledOnce()
+})
+
+it('keeps the server saying a message has an image, so an export can say it left the image out', async () => {
+  request.mockResolvedValue([
+    { id: 'with-image', role: 'user', content: 'Look', has_image: true },
+    { id: 'text-only', role: 'user', content: 'Hi', has_image: false }
+  ])
+  const listed = await client.listChatMessages('images-chat', undefined, { fresh: true })
+  const [withImage, textOnly] = listed
+  expect(withImage.has_image).toBe(true)
+  expect(textOnly).not.toHaveProperty('has_image')
 })

@@ -38,7 +38,7 @@ def activation_store(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator
     backend = None
     if request.param == "postgres":
         backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
-        database = SyncDatabase(backend=backend)
+        database = SyncDatabase(user_id="activation-user", backend=backend)
     else:
         database = SyncDatabase(sqlite_path=tmp_path / "activation-sync.db")
     store = SyncV2Store(database)
@@ -259,7 +259,7 @@ def linked_activation_on_each_store(
     if request.param == "postgres":
         backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
         request.addfinalizer(backend.get_pool().close_all)
-        service.store = SyncV2Store(SyncDatabase(backend=backend))
+        service.store = SyncV2Store(SyncDatabase(user_id=_USER_ID, backend=backend))
     return _link(canonical, service)
 
 

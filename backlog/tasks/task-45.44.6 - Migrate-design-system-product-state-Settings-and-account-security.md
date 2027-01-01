@@ -1,22 +1,21 @@
 ---
 id: TASK-45.44.6
 title: 'Migrate design-system product state: Settings and account/security'
-status: In Progress
+status: Done
 assignee: []
-created_date: '2026-05-14 03:19'
-updated_date: '2026-05-30 16:32'
+created_date: 2026-05-14 03:19
+updated_date: 2026-05-30 16:32
 labels:
-  - design-system
-  - webui
-  - extension
-  - product-state
+- design-system
+- webui
+- extension
+- product-state
 dependencies: []
 references:
-  - 'https://github.com/rmusser01/tldw_server/issues/1663'
-  - >-
-    Docs/superpowers/specs/2026-05-14-design-system-remaining-work-tracker-design.md
-  - apps/packages/ui/scripts/design-system-product-state-baseline.json
-  - 'https://github.com/rmusser01/tldw_server/pull/1781'
+- https://github.com/rmusser01/tldw_server/issues/1663
+- Docs/superpowers/specs/2026-05-14-design-system-remaining-work-tracker-design.md
+- apps/packages/ui/scripts/design-system-product-state-baseline.json
+- https://github.com/rmusser01/tldw_server/pull/1781
 parent_task_id: TASK-45.44
 priority: medium
 ---
@@ -29,9 +28,9 @@ Mirror the linked GitHub product-area migration issue. Closure requires zero cur
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The linked GitHub issue owns current count and public status.
-- [ ] #2 Implementation PR tasks are created under this child when the area is too broad for one PR.
-- [ ] #3 Backlog notes record PR links and before/after count evidence.
+- [x] #1 The linked GitHub issue owns current count and public status.
+- [x] #2 Implementation PR tasks are created under this child when the area is too broad for one PR.
+- [x] #3 Backlog notes record PR links and before/after count evidence.
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -52,14 +51,21 @@ TASK-45.44.6.7 completed locally: migrated Evaluations settings auth/setup/unrea
 TASK-45.44.6.8 completed locally: migrated General settings extension promotion and OCR asset alerts to the design-system Alert primitive, removed the General settings baseline exceptions, and verified focused tests plus scoped guard/TypeScript. Evidence: general-settings.tsx baseline count 0, Settings path count 14, total baseline count 158. Full design-system verifier remains blocked by unrelated WritingPlayground, Notes, and ResearchWorkspace findings.
 
 TASK-45.44.6.9 completed locally: migrated Prompt Studio settings capability, status-error, and unavailable alerts to the design-system Alert primitive, removed the Prompt Studio settings baseline exceptions, and verified focused tests plus scoped guard/TypeScript. Evidence: prompt-studio.tsx baseline count 0, Settings path count 11, total baseline count 154. Full design-system verifier remains blocked by unrelated WritingPlayground, Notes, and ResearchWorkspace findings.
+2026-12-12 closeout ([#1663](https://github.com/rmusser01/tldw_server/issues/1663)): Active Settings alerts [#4503](https://github.com/rmusser01/tldw_server/pull/4503), the eleven blocker fixes [#4509](https://github.com/rmusser01/tldw_server/pull/4509), and the three stale TTS rows [#4536](https://github.com/rmusser01/tldw_server/pull/4536) merged. The area fell from 11 blocked / 3 active / 11 stale to 0 / 0 / 4 on [merged dev at `e632b4c14d`](https://github.com/rmusser01/tldw_server/commit/e632b4c14d88d15a40eb0fc405fd75fa04f63c2f). This closeout removes the verified stale Chatbooks, connection warning, and two Audio Installer rows. The 60, 116, and 54 focused tests respectively and rebased CI passed. Draft [#3020](https://github.com/rmusser01/tldw_server/pull/3020) is outside this workstream.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The closeout verifier confirms zero blocked findings, zero active exceptions, and zero stale rows in this area. Closeout verification: `bun run verify:design-system-state` reports no issues, and the 54 guard tests pass. Bandit was skipped for this baseline and tracker-only closeout; no Python source changed.
+<!-- SECTION:FINAL_SUMMARY:END -->

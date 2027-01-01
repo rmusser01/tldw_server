@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-const runtimeSendMessage = vi.hoisted(() => vi.fn(async () => ({ handled: true })))
+const runtimeSendMessage = vi.hoisted(() => vi.fn(async (
+  _message: { type?: string; payload?: { kind?: string; data?: unknown } }
+) => ({ handled: true })))
 
 const connectListeners = new Set<(port: any) => void>()
 const runtimeMessageListeners = new Set<(
@@ -225,6 +227,7 @@ describe("background effective extension auth", () => {
 
   afterEach(() => {
     vi.useRealTimers()
+    vi.unstubAllEnvs()
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
     if (windowDescriptor) {
@@ -385,6 +388,37 @@ describe("background effective extension auth", () => {
     })).resolves.toMatchObject({ ok: false, status: 503, retryAfterMs: 2000 })
     expect(writes).toHaveLength(1)
     expect(storageState.persistent.get("tldwConfig")).toEqual(config)
+  })
+
+  it.each([
+    {
+      target: "same-origin hosted target",
+      serverUrl: "",
+      response: { ok: true, status: 200 },
+      requests: ["/api/proxy/service-prompts/chat.rag.answer"]
+    },
+    {
+      target: "malformed hosted target",
+      serverUrl: 42,
+      response: { ok: false, status: 412 },
+      requests: []
+    }
+  ])("handles a $target without stored config", async ({ serverUrl, response, requests }) => {
+    vi.stubEnv("NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE", "hosted")
+    storageState.persistent.clear()
+    storageState.session.clear()
+    const fetchSpy = vi.fn<typeof fetch>(async () => Response.json({ prompt: "fixture" }))
+    vi.stubGlobal("fetch", fetchSpy)
+
+    await expect(sendRuntimeMessage({
+      type: "tldw:request",
+      payload: {
+        path: "/api/v1/service-prompts/chat.rag.answer",
+        method: "GET",
+        servicePromptConfig: { serverUrl, authMode: "multi-user", authSource: "cookie-session" }
+      }
+    })).resolves.toMatchObject(response)
+    expect(fetchSpy.mock.calls.map(([url]) => String(url))).toEqual(requests)
   })
 
   it("invalidates a rejected scoped refresh without overwriting its raw malformed-org config", async () => {
@@ -2375,13 +2409,13 @@ describe("background effective extension auth", () => {
 
       it.each(debugCases)("guards $format after held debug delivery and $boundary", async ({ format, boundary }) => {
         const authority = await configureOriginal()
-        vi.mocked(browser.runtime.sendMessage).mockReset().mockResolvedValue({ handled: true })
+        runtimeSendMessage.mockReset().mockResolvedValue({ handled: true })
         await expect(sendRuntimeMessage({ type: "tldw:debug", enable: true })).resolves.toEqual({ ok: true })
         let releaseDebug!: () => void
         const heldDebug = new Promise<void>(resolve => { releaseDebug = resolve })
         const targetData = format === "DONE" ? "[DONE]" : frame
         const debugEntries: unknown[] = []
-        vi.mocked(browser.runtime.sendMessage).mockImplementation(async (message: { type?: string; payload?: { kind?: string; data?: unknown } }) => {
+        runtimeSendMessage.mockImplementation(async (message) => {
           if (message?.type === "tldw:stream-debug" && message.payload?.kind === "data" && message.payload.data === targetData) {
             debugEntries.push(message)
             await heldDebug
@@ -2441,7 +2475,7 @@ describe("background effective extension auth", () => {
           await pending
           port.disconnect()
           vi.useRealTimers()
-          vi.mocked(browser.runtime.sendMessage).mockReset().mockResolvedValue({ handled: true })
+          runtimeSendMessage.mockReset().mockResolvedValue({ handled: true })
         }
       })
 
@@ -2828,6 +2862,7 @@ describe("background effective extension auth", () => {
     ["/api/v1/media/71/versions?include_content=true&limit=10&page=2", "GET"],
     ["/api/v1/media/71/versions/7?include_content=true", "GET"],
     ["/api/v1/workspaces/workspace%20with%20spaces/sources", "GET"],
+    ["/api/v1/workspaces/ws/sources", "POST"],
     [
       "/api/v1/workspaces/ws/sources/web-clipper%3A925871f6-30fa-470b-a2c4-2272051f2373/preview?version_number=7",
       "GET"
@@ -2854,7 +2889,14 @@ describe("background effective extension auth", () => {
         method === "POST"
           ? path === "/api/v1/media/71/versions"
             ? { content: "New version text" }
-            : { urls: ["https://example.com/story"], credential_free: true }
+            : path === "/api/v1/workspaces/ws/sources"
+              ? {
+                  id: "web-clipper:925871f6-30fa-470b-a2c4-2272051f2373",
+                  media_id: 71,
+                  title: "Story",
+                  source_type: "web_clip"
+                }
+              : { urls: ["https://example.com/story"], credential_free: true }
           : undefined
       const fetchSpy = vi.fn(
         async (_input: RequestInfo | URL, _init?: RequestInit) =>
@@ -2898,7 +2940,8 @@ describe("background effective extension auth", () => {
     ["/api/v1/media/71/versions/0", "GET"],
     ["/api/v1/media/71/versions/advanced", "GET"],
     ["/api/v1/media/71/versions/7/metadata", "GET"],
-    ["/api/v1/workspaces/ws/sources", "POST"],
+    ["/api/v1/workspaces/ws/sources", "DELETE"],
+    ["/api/v1/workspaces/ws/sources", "PUT"],
     ["/api/v1/workspaces/ws/sources/src/preview", "DELETE"],
     ["/api/v1/workspaces/ws/sources/status", "GET"],
     ["/api/v1/workspaces/ws/sources/src/preview/extra", "GET"],

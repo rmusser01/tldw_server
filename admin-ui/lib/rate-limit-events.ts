@@ -1,8 +1,8 @@
 export interface RateLimitEvent {
   actor: string;
   policy: string;
-  rejections24h: number;
-  rejections7d: number;
+  rejections: number;
+  rejections7d?: number;
   lastRejectedAt: string | null;
   source: 'endpoint' | 'metrics_text';
   resourceType?: string;
@@ -108,20 +108,19 @@ const parsePrometheusMetricLine = (line: string) => {
   const metricPattern = /^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{([^}]*)\})?\s+([+-]?(?:\d+\.?\d*|\d*\.?\d+)(?:[eE][+-]?\d+)?)\s*(\d+)?$/;
   const match = line.match(metricPattern);
   if (!match) return null;
-  const [, name, labelsRaw, valueRaw, timestampRaw] = match;
+  const [, name, labelsRaw, valueRaw] = match;
   const value = Number(valueRaw);
   if (!Number.isFinite(value)) return null;
   return {
     name,
     labels: parsePrometheusLabels(labelsRaw ?? ''),
     value,
-    timestamp: normalizeTimestamp(timestampRaw ?? null),
   };
 };
 
 const eventSort = (a: RateLimitEvent, b: RateLimitEvent) => {
-  if (a.rejections24h !== b.rejections24h) return b.rejections24h - a.rejections24h;
-  if (a.rejections7d !== b.rejections7d) return b.rejections7d - a.rejections7d;
+  if (a.rejections !== b.rejections) return b.rejections - a.rejections;
+  if (a.rejections7d !== b.rejections7d) return (b.rejections7d ?? 0) - (a.rejections7d ?? 0);
   const aTs = a.lastRejectedAt ? new Date(a.lastRejectedAt).getTime() : 0;
   const bTs = b.lastRejectedAt ? new Date(b.lastRejectedAt).getTime() : 0;
   return bTs - aTs;
@@ -179,7 +178,7 @@ export const normalizeRateLimitEventsPayload = (payload: unknown): RateLimitEven
     events.push({
       actor: parseEndpointActor(row),
       policy,
-      rejections24h: Math.max(0, Math.round(rejections ?? 0)),
+      rejections: Math.max(0, Math.round(rejections ?? 0)),
       rejections7d: Math.max(0, Math.round(rejections7d ?? rejections ?? 0)),
       lastRejectedAt,
       source: 'endpoint',
@@ -221,9 +220,8 @@ export const parseRateLimitEventsFromMetricsText = (metricsText: string): RateLi
       aggregate.set(key, {
         actor,
         policy,
-        rejections24h: value,
-        rejections7d: value,
-        lastRejectedAt: metric.timestamp,
+        rejections: value,
+        lastRejectedAt: null,
         source: 'metrics_text',
         resourceType,
         reason,
@@ -231,11 +229,7 @@ export const parseRateLimitEventsFromMetricsText = (metricsText: string): RateLi
       return;
     }
 
-    existing.rejections24h += value;
-    existing.rejections7d += value;
-    if (metric.timestamp && (!existing.lastRejectedAt || metric.timestamp > existing.lastRejectedAt)) {
-      existing.lastRejectedAt = metric.timestamp;
-    }
+    existing.rejections += value;
   });
 
   return Array.from(aggregate.values()).sort(eventSort);

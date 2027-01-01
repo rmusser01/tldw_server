@@ -181,6 +181,10 @@ Note: You always retain ownership of your content. Sharing changes who can view 
 
 ## Recipient Shared Research Workspaces
 
+Opening a public workspace or Chatbook link and choosing **Import** adds a link to **Shared With Me**. Sign in and enter the owner's password when requested. A successful first import uses one place in the link's limit. You can reopen the resource from your library after that limit fills. Importing the same link again leaves the count unchanged.
+
+The owner retains the resource. A workspace opens in the shared workspace view. A Chatbook opens a preview of the owner's archive with its description and content counts. Revoking the public link or reaching its expiry removes access through that link. If your team or organization also has a workspace grant, that grant continues under its own rules.
+
 A recipient opens a shared research workspace at
 `/research-workspace?shared={share_id}`. The `/research` route is a separate
 experience and does not accept or redirect this recipient flow. If the share is

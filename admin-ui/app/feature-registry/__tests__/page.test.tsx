@@ -33,6 +33,7 @@ vi.mock('@/lib/api-client', () => ({
     getFeatureRegistry: vi.fn(),
     updateFeatureRegistry: vi.fn(),
     getPlans: vi.fn(),
+    getHostedBillingCapabilities: vi.fn(),
   },
 }));
 
@@ -100,6 +101,7 @@ const mockFeatures = [
 ];
 
 beforeEach(() => {
+  vi.mocked(api.getHostedBillingCapabilities).mockResolvedValue({ plans_read: true, features_read: true, features_update: true } as Awaited<ReturnType<typeof api.getHostedBillingCapabilities>>);
   toastSuccessMock.mockReset();
   toastErrorMock.mockReset();
   toastWarningMock.mockReset();
@@ -115,6 +117,22 @@ afterEach(() => {
 });
 
 describe('FeatureRegistryPage', () => {
+  it('distinguishes unavailable registry data and hides unconfirmed entitlement writes', async () => {
+    apiMock.getFeatureRegistry.mockRejectedValue(new Error('Registry offline'));
+    render(<FeatureRegistryPage />);
+    expect(await screen.findByText(/registry unavailable/i)).toBeInTheDocument();
+    expect(screen.queryByText('No features registered yet.')).toBeNull();
+    expect(screen.queryByText('Save Changes')).toBeNull();
+  });
+
+  it('can read features when the registry has no write route', async () => {
+    vi.mocked(api.getHostedBillingCapabilities).mockResolvedValue({ plans_read: true, features_read: true, features_update: false } as Awaited<ReturnType<typeof api.getHostedBillingCapabilities>>);
+    render(<FeatureRegistryPage />);
+    await screen.findByText('Transcription');
+    expect(screen.getByLabelText('Toggle RAG Search for Free')).toBeDisabled();
+    expect(screen.queryByText('Save Changes')).toBeNull();
+  });
+
   it('renders feature names and plan column headers', async () => {
     render(<FeatureRegistryPage />);
 

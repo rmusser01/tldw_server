@@ -2,7 +2,6 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MutableRefObject } from 'react';
-import type { MonitoringTimeRangeOption } from '@/lib/monitoring-metrics';
 import type { AlertHistoryEntry, SystemAlert } from './types';
 import { useMonitoringDataLoader } from './use-monitoring-data-loader';
 
@@ -33,15 +32,10 @@ vi.mock('./load-state-utils', () => ({
 const createCommonArgs = () => {
   const alertsRef: MutableRefObject<SystemAlert[]> = { current: [] };
   const alertHistoryRef: MutableRefObject<AlertHistoryEntry[]> = { current: [] };
-  const timeRange: MonitoringTimeRangeOption = '24h';
 
   return {
     alertsRef,
     alertHistoryRef,
-    customRangeStart: '2026-02-28T11:00',
-    customRangeEnd: '2026-02-28T12:00',
-    timeRange,
-    loadMetricsHistoryForRange: vi.fn(),
     markMonitoringDataUpdated: vi.fn(),
     setLoading: vi.fn(),
     setError: vi.fn(),
@@ -158,11 +152,6 @@ describe('useMonitoringDataLoader', () => {
     expect(args.setAlertHistory).toHaveBeenCalledWith(resolvedAlertHistory);
     expect(args.alertsRef.current).toEqual(resolvedAlerts);
     expect(args.alertHistoryRef.current).toEqual(resolvedAlertHistory);
-    expect(args.loadMetricsHistoryForRange).toHaveBeenCalledWith(
-      args.timeRange,
-      args.customRangeStart,
-      args.customRangeEnd
-    );
     expect(args.markMonitoringDataUpdated).toHaveBeenCalledTimes(1);
   });
 
@@ -182,7 +171,6 @@ describe('useMonitoringDataLoader', () => {
     expect(args.setNotificationSettingsStatus).toHaveBeenNthCalledWith(2, 'rejected');
     expect(args.setError).toHaveBeenCalledWith('network down');
     expect(args.setNotificationSettings).toHaveBeenCalledWith(null);
-    expect(args.loadMetricsHistoryForRange).not.toHaveBeenCalled();
     expect(args.markMonitoringDataUpdated).not.toHaveBeenCalled();
   });
 });

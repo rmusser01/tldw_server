@@ -366,7 +366,7 @@ describe("sidepanel chat handoff import", () => {
     serviceMocks.consumeSidepanelChatHandoff.mockResolvedValue(buildPackage())
   })
 
-  afterEach(() => { accountAbort.abort(); vi.useRealTimers() })
+  afterEach(() => { accountAbort.abort(); vi.useRealTimers(); window.history.replaceState({}, "", "/") })
 
   // Actual receiver/simple form/router; package storage and the destination's
   // verified owner predicate are declared boundaries, not source-owner proof.
@@ -385,6 +385,21 @@ describe("sidepanel chat handoff import", () => {
     await waitFor(() => expect(displayed.importedContext).toBe(importedPageContext))
     expect(screen.getByLabelText("Composer")).toHaveValue(text)
     await waitFor(() => expect(serviceMocks.consumeSidepanelChatHandoff).toHaveBeenCalledOnce())
+  })
+
+  // XP-09 review: "Open in full page" sends historySelection with the copy; the
+  // Playground consumes it with replaceState, out of the router's sight, and
+  // clearing the copy must not write it back.
+  it.each(["Insert", "Cancel"] as const)("does not bring back a consumed history link after %s", async choice => {
+    window.history.replaceState({}, "", "/options.html#/chat?handoff=handoff-1")
+    try {
+      renderWithRoute(<HookHarness />, "/chat?historySelection=REF&handoff=handoff-1")
+      fireEvent.click(await screen.findByRole("button", { name: choice }))
+      await waitFor(() => expect(screen.getByTestId("location-search")).not.toHaveTextContent("handoff="))
+      expect(screen.getByTestId("location-search")).not.toHaveTextContent("historySelection")
+    } finally {
+      window.history.replaceState({}, "", "/")
+    }
   })
 
   it("adds context-only page references while preserving the destination draft and reporting the actual import", async () => {
@@ -444,14 +459,25 @@ describe("sidepanel chat handoff import", () => {
     expect(displayed.importedContext).toBe(importedPageContext)
   })
 
-  it("removes the unchanged current imported context", async () => {
+  it("removes imported context from the banner and keeps the copied draft", async () => {
+    const user = userEvent.setup()
     let displayed!: ReturnType<typeof useSidepanelChatHandoffImport>
     renderWithRoute(<HookHarness onImportChange={value => { displayed = value }} />)
     fireEvent.click(await screen.findByRole("button", { name: "Insert" }))
     await waitFor(() => expect(displayed.importedContext).toBe(importedPageContext))
-    act(() => displayed.removeImportedContext())
+
+    const banner = screen.getByRole("region", { name: "Imported sidepanel context" })
+    expect(banner).toHaveClass("text-caption")
+    expect(screen.getByText("Imported article")).toHaveClass("text-body")
+    const remove = screen.getByRole("button", {
+      name: "Remove imported context from Imported article",
+    })
+    remove.focus()
+    await user.keyboard("{Enter}")
+
     expect(displayed.importedContext).toBeNull()
-    expect(screen.queryByRole("button", { name: "Remove imported context from Imported article" })).not.toBeInTheDocument()
+    expect(banner).not.toBeInTheDocument()
+    expect(screen.getByLabelText("Composer")).toHaveValue("Imported draft")
   })
 
   const fragmentRoute = (draft: string, route: "hash" | "query" = "hash") => {
@@ -1008,6 +1034,8 @@ describe("sidepanel chat handoff import", () => {
     const search = new URLSearchParams({ handoff: "handoff-1", mode: choice === "Cancel" ? "vision" : "character", characterId: "old-card", chatId: "old-chat", serverChatId: "old-server-chat", keep: "query", historySelection: qualifiedHistory })
     const hash = new URLSearchParams({ mode: choice === "Insert" ? "vision" : " CHARACTER ", character_id: "old-card-alias", chat_id: "old-chat-alias", server_chat_id: "old-server-alias", keep: "hash", historySelection: qualifiedHistory })
     if (choice === "invalid") serviceMocks.readSidepanelChatHandoff.mockResolvedValue(null)
+    // Not consumed yet: the browser address still carries the history selection.
+    window.history.replaceState({}, "", "/chat?" + search + "#?" + hash)
     renderWithRoute(<HookHarness initialDraft="KEEP EXACT  " />, "/chat?" + search + "#?" + hash)
     if (choice !== "invalid") fireEvent.click(await screen.findByRole("button", { name: choice }))
     else await waitFor(() => expect(notificationApi.warning).toHaveBeenCalledOnce())
@@ -1041,6 +1069,8 @@ describe("sidepanel chat handoff import", () => {
     const search = new URLSearchParams({ handoff: "hidden-copy", mode: "character", characterId: "old-card", chatId: "old-chat", keep: "query", historySelection: qualifiedHistory })
     const hash = new URLSearchParams({ handoff: encoded, character_id: "old-card-alias", server_chat_id: "old-chat-alias", keep: "hash", historySelection: qualifiedHistory })
     serviceMocks.readSidepanelChatHandoff.mockImplementation(async (id: string) => buildPackage({ id }))
+    // Not consumed yet: the browser address still carries the history selection.
+    window.history.replaceState({}, "", "/chat?" + search + "#" + hash)
     renderWithRoute(<HookHarness initialDraft="KEEP EXACT  " />, "/chat?" + search + "#" + hash)
     fireEvent.click(await screen.findByRole("button", { name: "Cancel" }))
     await waitFor(() => expect(serviceMocks.readSidepanelChatHandoff).toHaveBeenCalledWith("hidden-copy", expect.anything()))
@@ -1073,6 +1103,88 @@ describe("sidepanel chat handoff import", () => {
     expect(screen.getByTestId("location-search").textContent).toBe(
       "",
     )
+  })
+
+  // W7-9a: a copy for a new Character or Persona chat opens that chat first,
+  // then offers the draft and page references there.
+  it.each([
+    { label: "Character", routeIntent: { path: "/chat", mode: "character" as const, characterId: "char-7" }, search: "?mode=character&characterId=char-7" },
+    { label: "Persona", routeIntent: { path: "/chat", mode: "character" as const }, search: "?mode=character" }
+  ])("opens a new $label chat from its copy, then imports the draft there", async ({ routeIntent, search }) => {
+    serviceMocks.readSidepanelChatHandoff.mockResolvedValue(buildPackage({ routeIntent }))
+    renderWithRoute(<HookHarness />)
+    await waitFor(() => expect(screen.getByTestId("location-search").textContent).toBe(search))
+    fireEvent.click(await screen.findByRole("button", { name: "Insert" }))
+    await waitFor(() => expect(screen.getByLabelText("Composer")).toHaveValue("Imported draft"))
+    expect(screen.getByRole("region", { name: "Imported sidepanel context" })).toHaveTextContent("Imported article")
+    expect(screen.getByTestId("location-search").textContent).toBe(search)
+    await waitFor(() =>
+      expect(serviceMocks.consumeSidepanelChatHandoff).toHaveBeenCalledWith("handoff-1", expect.any(Function))
+    )
+  })
+
+  it("keeps the new Character chat open when its copy is cancelled", async () => {
+    serviceMocks.readSidepanelChatHandoff.mockResolvedValue(
+      buildPackage({ routeIntent: { path: "/chat", mode: "character", characterId: "char-7" } })
+    )
+    renderWithRoute(<HookHarness initialDraft="KEEP" />)
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }))
+    await waitFor(() => expect(serviceMocks.consumeSidepanelChatHandoff).toHaveBeenCalledWith("handoff-1", expect.any(Function)))
+    expect(screen.getByTestId("location-search").textContent).toBe("?mode=character&characterId=char-7")
+    expect(screen.getByLabelText("Composer")).toHaveValue("KEEP")
+    expect(screen.queryByRole("status", { name: "Sidepanel handoff conflict" })).toBeNull()
+  })
+
+  // W7-9a review: a held copy belongs to the chat its route opened. The chat
+  // page consumes the character id once it applies it; any other address ends
+  // the hold without a word.
+  const characterIntent = { path: "/chat", mode: "character" as const, characterId: "char-7" }
+  const heldTree = (destination: string, entry?: string) => (
+    <MemoryRouter initialEntries={["/chat?handoff=handoff-1"]}>
+      <HookHarness destination={destination} replacementEntry={entry} />
+    </MemoryRouter>
+  )
+
+  it.each(["/chat?mode=character&chatId=other-chat", "/chat", "/chat?mode=character&characterId=char-8"])(
+    "keeps offering a held copy while its chat opens, but not after moving to %s",
+    async (elsewhere) => {
+      serviceMocks.readSidepanelChatHandoff.mockResolvedValue(buildPackage({ routeIntent: characterIntent }))
+      const view = render(heldTree("draft-A", "/chat?mode=character"))
+      await waitFor(() => expect(screen.getByTestId("location-search").textContent).toBe("?mode=character&characterId=char-7"))
+      await screen.findByRole("button", { name: "Insert" })
+      // The chat page applies the character: a fresh draft, then the id leaves the address.
+      view.rerender(heldTree("draft-B", "/chat?mode=character"))
+      fireEvent.click(screen.getByRole("button", { name: "New fragment route" }))
+      await waitFor(() => expect(screen.getByTestId("location-search").textContent).toBe("?mode=character"))
+      await screen.findByRole("button", { name: "Insert" })
+      const reads = serviceMocks.readSidepanelChatHandoff.mock.calls.length
+      view.rerender(heldTree("draft-B", elsewhere))
+      fireEvent.click(screen.getByRole("button", { name: "New fragment route" }))
+      view.rerender(heldTree("other-chat", elsewhere))
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+      expect(screen.queryByRole("button", { name: "Insert" })).toBeNull()
+      expect(serviceMocks.readSidepanelChatHandoff.mock.calls.length).toBe(reads)
+      expect(screen.getByLabelText("Composer")).toHaveValue("")
+      expect(notificationApi.warning).not.toHaveBeenCalled()
+    }
+  )
+
+  it("ends a held copy quietly once it expires", async () => {
+    serviceMocks.readSidepanelChatHandoff
+      .mockResolvedValue(null)
+      .mockResolvedValueOnce(buildPackage({ routeIntent: characterIntent }))
+      .mockResolvedValueOnce(buildPackage({ routeIntent: characterIntent }))
+    const view = render(heldTree("draft-A"))
+    await screen.findByRole("button", { name: "Insert" })
+    view.rerender(heldTree("draft-B"))
+    await waitFor(() => expect(serviceMocks.readSidepanelChatHandoff).toHaveBeenCalledTimes(3))
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+    expect(screen.queryByRole("button", { name: "Insert" })).toBeNull()
+    expect(notificationApi.warning).not.toHaveBeenCalled()
+    // The hold is over: a later change in the same chat reads nothing.
+    view.rerender(heldTree("draft-C"))
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+    expect(serviceMocks.readSidepanelChatHandoff).toHaveBeenCalledTimes(3)
   })
 
   it("includes imported page context in requestOverrides.messageForModel on submit", async () => {
@@ -1365,7 +1477,6 @@ describe("sidepanel chat handoff import", () => {
         setCompareMode: vi.fn(),
         setCompareSelectedModels: vi.fn(),
         setSelectedSystemPrompt: vi.fn(),
-        setSelectedQuickPrompt: vi.fn(),
         setToolChoice: vi.fn(),
         setUseOCR: vi.fn(),
         compareModelsSupportCapability: vi.fn(() => true),

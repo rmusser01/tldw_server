@@ -1,4 +1,5 @@
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
+import { speakBrowserUtterance } from "@/services/browser-speech"
 import React, { useState, useEffect, useRef } from "react"
 import type { MessageInstance } from "antd/es/message/interface"
 import type { TFunction } from "i18next"
@@ -527,7 +528,7 @@ export function useAudioTtsSettings(deps: UseAudioTtsSettingsDeps) {
       window.speechSynthesis.cancel()
       const utterance = new SpeechSynthesisUtterance(VOICE_PREVIEW_TEXT)
       utterance.rate = audioSettings.speed
-      window.speechSynthesis.speak(utterance)
+      speakBrowserUtterance(window.speechSynthesis, utterance)
       return
     }
 

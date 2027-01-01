@@ -72,6 +72,7 @@ process_audio_files(
    and `transcript_cache_max_files_per_source`.
 
 Canonical STT entrypoints:
+- Buffered Parakeet MLX can return a mix of timed tokens and windows with text alone. Ingestion keeps these in recognition order and preserves reported sentence bounds. When only the window time is available in a mixed transcript, its segment carries the source window bounds and `timing_source: "chunk"`. Word timestamps come from the recognizer and are limited to actual samples in the window. Text predicted during zero padding remains in the transcript without a word timestamp.
 - `speech_to_text(...)` (in `Audio_Transcription_Lib.py`) is the file/segment-based helper used by ingestion. It returns a list of segment dicts (or `(segments, language)` when `return_language=True`) and is responsible for transcript caching and pruning.
 - `transcribe_audio(...)` (in `Audio_Transcription_Lib.py`) is the waveform-based sink used when you already have NumPy audio (for example, in speech-chat or streaming sinks). It routes to the appropriate provider and returns a single transcript string. Errors from providers are returned as sentinel strings such as `"[Transcription error] ..."`; callers should detect these via `is_transcription_error_message(...)` and convert them into structured errors instead of treating them as user content.
 

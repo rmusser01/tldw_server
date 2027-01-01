@@ -13,7 +13,7 @@
 import asyncio
 import configparser
 import os
-import time
+import uuid
 import warnings
 from typing import Optional
 
@@ -465,7 +465,7 @@ async def _maybe_enforce_with_rg(
     if gov is None:
         return None
     policy_id = os.getenv("RG_EMBEDDINGS_POLICY_ID", "embeddings.default")
-    op_id = f"emb-{user_id}-{time.time_ns()}"
+    op_id = f"emb-{user_id}-{uuid.uuid4().hex}"
     try:
         try:
             tu = int(tokens_units or 0)

@@ -596,6 +596,8 @@ def metric_preparation_case(manager):
                 "trace_id",
                 "request_id",
                 "owner_user_id",
+                "batch_group",
+                "created_at",
             )
         },
     }

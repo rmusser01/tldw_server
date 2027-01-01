@@ -41,7 +41,7 @@ export default function Document() {
           dangerouslySetInnerHTML={{ __html: THEME_BOOTSTRAP_SCRIPT }}
         />
       </Head>
-      <body className="antialiased arimo">
+      <body className="antialiased">
         <Main />
         <NextScript />
       </body>

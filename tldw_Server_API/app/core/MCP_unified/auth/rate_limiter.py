@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-import time
+import uuid
 
 from loguru import logger
 
@@ -235,7 +235,7 @@ async def _maybe_enforce_with_rg_mcp(*, key: str, category: str) -> dict[str, ob
     except Exception as exc:  # noqa: BLE001 - a lookup failure must not deny the tool call
         logger.warning("MCP RG policy lookup for category {!r} failed ({!r}); using mcp.default", category, exc)
         policy_id = "mcp.default"
-    op_id = f"mcp-{category}-{key}-{time.time_ns()}"
+    op_id = f"mcp-{category}-{key}-{uuid.uuid4().hex}"
     try:
         decision, handle = await gov.reserve(
             RGRequest(

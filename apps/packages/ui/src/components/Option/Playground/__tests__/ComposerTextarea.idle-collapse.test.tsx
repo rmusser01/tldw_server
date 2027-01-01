@@ -1,5 +1,5 @@
 import React from "react"
-import { act, fireEvent, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import { ComposerTextarea } from "../ComposerTextarea"
 import userEvent from "@testing-library/user-event"
@@ -8,7 +8,10 @@ import useDynamicTextareaSize from "@/hooks/useDynamicTextareaSize"
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (_key: string, fallback?: string) => fallback ?? _key
+    t: (_key: string, fallback?: string | { defaultValue?: string; count?: number }) =>
+      typeof fallback === "string"
+        ? fallback
+        : (fallback?.defaultValue ?? _key).replace("{{count}}", String(fallback?.count ?? ""))
   })
 }))
 
@@ -54,7 +57,7 @@ describe("ComposerTextarea idle collapse", () => {
     render(<ComposerTextarea {...(createProps({ compactWhenInactive: true }) as any)} />)
 
     const textarea = screen.getByTestId("chat-input")
-    expect(textarea).toHaveStyle({ minHeight: "44px" })
+    expect(textarea).toHaveStyle({ minHeight: "40px" })
   })
 })
 
@@ -138,7 +141,7 @@ describe("composer action focus preserves input geometry", () => {
     const view = render(<FocusGeometryComposer />)
     try {
       await user.click(screen.getByRole("button", { name: "Tools geometry control" }))
-      expect(screen.getByTestId("chat-input")).toHaveStyle({ minHeight: "44px" })
+      expect(screen.getByTestId("chat-input")).toHaveStyle({ minHeight: "40px" })
     } finally { view.unmount() }
   })
   it("expands on input entry and keeps that height through internal action focus", async () => {
@@ -146,11 +149,166 @@ describe("composer action focus preserves input geometry", () => {
     const view = render(<FocusGeometryComposer />)
     try {
       await user.click(screen.getByTestId("chat-input"))
-      expect(screen.getByTestId("chat-input")).toHaveStyle({ minHeight: "60px" })
-      await user.click(screen.getByRole("button", { name: "Tools geometry control" }))
-      expect(screen.getByTestId("chat-input")).toHaveStyle({ minHeight: "60px" })
-      await user.click(screen.getByRole("button", { name: "Outside composer" }))
       expect(screen.getByTestId("chat-input")).toHaveStyle({ minHeight: "44px" })
+      await user.click(screen.getByRole("button", { name: "Tools geometry control" }))
+      expect(screen.getByTestId("chat-input")).toHaveStyle({ minHeight: "44px" })
+      await user.click(screen.getByRole("button", { name: "Outside composer" }))
+      expect(screen.getByTestId("chat-input")).toHaveStyle({ minHeight: "40px" })
     } finally { view.unmount() }
+  })
+})
+
+// AX-12: the slash menu is a listbox the textarea (a textbox, not a
+// combobox) controls, so a screen reader hears each command while arrowing
+// and how many there are.
+describe("ComposerTextarea slash suggestions", () => {
+  const commands = [
+    { id: "slash-search", command: "search", label: "Search", description: "Search your knowledge" },
+    { id: "slash-web", command: "web", label: "Web search" }
+  ]
+
+  it("points the textbox into the slash menu's listbox of options", async () => {
+    const view = render(
+      <ComposerTextarea {...(createProps({ showSlashMenu: true, slashCommands: commands, slashActiveIndex: 0 }) as any)} />
+    )
+    const textarea = screen.getByRole("textbox", { name: "Message input" })
+    expect(textarea).not.toHaveAttribute("role")
+    expect(textarea).not.toHaveAttribute("aria-expanded")
+    expect(textarea).toHaveAttribute("aria-autocomplete", "list")
+    const listbox = screen.getByRole("listbox")
+    expect(textarea).toHaveAttribute("aria-controls", listbox.id)
+    const options = within(listbox).getAllByRole("option")
+    expect(options).toHaveLength(2)
+    expect(options.map((option) => option.id).every(Boolean)).toBe(true)
+    expect(textarea).toHaveAttribute("aria-activedescendant", options[0].id)
+    expect(options[0]).toHaveAttribute("aria-selected", "true")
+    await waitFor(() => expect(screen.getByTestId("suggestion-count-status")).toHaveTextContent("2 commands"))
+
+    view.rerender(
+      <ComposerTextarea {...(createProps({ showSlashMenu: true, slashCommands: commands, slashActiveIndex: 1 }) as any)} />
+    )
+    expect(textarea).toHaveAttribute("aria-activedescendant", within(screen.getByRole("listbox")).getAllByRole("option")[1].id)
+  })
+
+  it("controls nothing while the menu is closed", () => {
+    render(<ComposerTextarea {...(createProps() as any)} />)
+    const textarea = screen.getByRole("textbox", { name: "Message input" })
+    expect(textarea).toHaveAttribute("aria-autocomplete", "list")
+    expect(textarea).not.toHaveAttribute("aria-controls")
+    expect(textarea).not.toHaveAttribute("aria-activedescendant")
+  })
+
+  it("picks a command without taking focus from the textarea", () => {
+    const onSlashSelect = vi.fn()
+    render(
+      <ComposerTextarea {...(createProps({ showSlashMenu: true, slashCommands: commands, onSlashSelect }) as any)} />
+    )
+    const option = screen.getAllByRole("option")[1]
+    expect(option).not.toHaveAttribute("tabindex")
+    expect(fireEvent.mouseDown(option)).toBe(false)
+    fireEvent.click(option)
+    expect(onSlashSelect).toHaveBeenCalledWith(commands[1])
+  })
+
+  it("announces when no command matches", async () => {
+    render(<ComposerTextarea {...(createProps({ showSlashMenu: true, slashCommands: [] }) as any)} />)
+    expect(screen.getByRole("textbox", { name: "Message input" })).not.toHaveAttribute("aria-controls")
+    expect(screen.queryByRole("listbox")).toBeNull()
+    await waitFor(() => expect(screen.getByTestId("suggestion-count-status")).toHaveTextContent("No results found"))
+  })
+})
+
+describe("ComposerTextarea browser-tab suggestions", () => {
+  const tabs = [
+    { id: 1, title: "Design doc", url: "https://docs.example.com/design" },
+    { id: 2, title: "API reference", url: "https://api.example.com/reference" },
+    { id: 3, title: "Release notes", url: "https://docs.example.com/release" }
+  ]
+  const tabProps = () => ({
+    ...createProps(),
+    showMentions: true,
+    filteredTabs: tabs,
+    mentionPosition: { start: 0, end: 1, query: "" }
+  })
+
+  it("announces the active tab in displayed host order while focus stays in the textarea", () => {
+    const props = tabProps()
+    const view = render(<ComposerTextarea {...props} />)
+    const textarea = screen.getByRole("textbox", { name: "Message input" })
+    textarea.focus()
+
+    const listbox = screen.getByRole("listbox", { name: "Tab mention suggestions" })
+    const options = within(listbox).getAllByRole("option")
+    expect(options.map((option) => option.textContent)).toEqual([
+      "Design doc", "Release notes", "API reference"
+    ])
+    expect(listbox.id).toBeTruthy()
+    expect(textarea).toHaveAttribute("aria-controls", listbox.id)
+    expect(textarea).toHaveAttribute("aria-activedescendant", options[0].id)
+
+    fireEvent.keyDown(textarea, { key: "ArrowUp" })
+    expect(textarea).toHaveAttribute("aria-activedescendant", options[2].id)
+    fireEvent.keyDown(textarea, { key: "ArrowDown" })
+    fireEvent.keyDown(textarea, { key: "ArrowDown" })
+    expect(textarea).toHaveAttribute("aria-activedescendant", options[1].id)
+    expect(options[1]).toHaveAttribute("aria-selected", "true")
+    expect(textarea).toHaveFocus()
+
+    fireEvent.keyDown(textarea, { key: "Enter" })
+    expect(props.onMentionSelect).toHaveBeenCalledExactlyOnceWith(tabs[2])
+    expect(props.onKeyDown).not.toHaveBeenCalled()
+    fireEvent.keyDown(textarea, { key: "Escape" })
+    expect(props.onMentionsClose).toHaveBeenCalledTimes(1)
+    view.rerender(<ComposerTextarea {...props} showMentions={false} />)
+    expect(textarea).not.toHaveAttribute("aria-controls")
+    expect(textarea).not.toHaveAttribute("aria-activedescendant")
+    view.rerender(<ComposerTextarea {...props} />)
+    expect(textarea).toHaveAttribute("aria-activedescendant", options[0].id)
+
+    view.rerender(
+      <ComposerTextarea
+        {...props}
+        showSlashMenu
+        slashCommands={[{ id: "slash-search", command: "search", label: "Search" }]}
+      />
+    )
+    const commands = screen.getByRole("listbox", { name: "Commands" })
+    expect(textarea).toHaveAttribute("aria-controls", commands.id)
+    expect(screen.queryByRole("listbox", { name: "Tab mention suggestions" })).toBeNull()
+  })
+
+  it("activates Refresh and Close from their buttons without selecting a tab", async () => {
+    const user = userEvent.setup()
+    const props = tabProps()
+    render(<ComposerTextarea {...props} />)
+    const listbox = screen.getByRole("listbox", { name: "Tab mention suggestions" })
+    expect(within(listbox).queryByRole("button")).toBeNull()
+
+    const refresh = screen.getByRole("button", { name: "Refresh tabs" })
+    refresh.focus()
+    await user.keyboard("{Enter}")
+    expect(props.onMentionRefetch).toHaveBeenCalledTimes(1)
+    const close = screen.getByRole("button", { name: "Close" })
+    close.focus()
+    await user.keyboard("{Enter}")
+    expect(props.onMentionsClose).toHaveBeenCalledTimes(1)
+    expect(props.onMentionSelect).not.toHaveBeenCalled()
+    expect(screen.getByRole("textbox", { name: "Message input" })).toHaveFocus()
+  })
+
+  it("omits the empty listbox and only consumes plain Enter", () => {
+    const props = { ...tabProps(), filteredTabs: [] }
+    render(<ComposerTextarea {...props} />)
+    const textarea = screen.getByRole("textbox", { name: "Message input" })
+    expect(screen.queryByRole("listbox")).toBeNull()
+    expect(textarea).not.toHaveAttribute("aria-controls")
+    expect(textarea).not.toHaveAttribute("aria-activedescendant")
+
+    expect(fireEvent.keyDown(textarea, { key: "Enter" })).toBe(false)
+    expect(props.onKeyDown).not.toHaveBeenCalled()
+    expect(fireEvent.keyDown(textarea, { key: "Enter", shiftKey: true })).toBe(true)
+    expect(fireEvent.keyDown(textarea, { key: "Enter", keyCode: 229 })).toBe(true)
+    expect(props.onKeyDown).toHaveBeenCalledTimes(2)
+    expect(props.onMentionSelect).not.toHaveBeenCalled()
   })
 })

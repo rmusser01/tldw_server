@@ -295,10 +295,10 @@ export const useSearchParams = (): [
   (next: URLSearchParams | Record<string, string>, options?: NavigateOptions) => void
 ] => {
   const router = useRouter()
-  const params = React.useMemo(() => {
-    const queryString = router.asPath.split("?")[1] || ""
-    return new URLSearchParams(queryString)
-  }, [router.asPath])
+  const params = React.useMemo(
+    () => new URL(router.asPath || router.pathname, "http://localhost").searchParams,
+    [router.asPath, router.pathname]
+  )
 
   const setSearchParams = React.useCallback(
     (

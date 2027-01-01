@@ -4,13 +4,32 @@ import json
 from typing import Any
 
 from fastapi import status
+from loguru import logger
 
+from tldw_Server_API.app.api.v1.schemas.media_request_models import TRANSCRIPTION_MODEL_ENUM
 from tldw_Server_API.app.core.exceptions import APIValidationError
 
 try:
     HTTP_422_UNPROCESSABLE = status.HTTP_422_UNPROCESSABLE_CONTENT
 except AttributeError:  # Starlette < 0.27
     HTTP_422_UNPROCESSABLE = status.HTTP_422_UNPROCESSABLE_ENTITY
+
+
+def resolve_form_transcription_model(
+    transcription_model: str | None, *, fallback_whisper_model: str, context: str
+) -> str:
+    """Keep supported explicit selections and load STT configuration only for a fallback."""
+    model = (transcription_model or "").strip()
+    if model in TRANSCRIPTION_MODEL_ENUM:
+        return model
+
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_provider_adapter import (
+        resolve_default_transcription_model,
+    )
+
+    if model:
+        logger.warning("Invalid transcription_model for {}; using the configured default", context)
+    return resolve_default_transcription_model(fallback_whisper_model)
 
 
 def coerce_form_bool(value: Any) -> bool:

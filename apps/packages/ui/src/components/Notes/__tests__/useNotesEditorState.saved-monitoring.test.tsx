@@ -202,11 +202,11 @@ describe('Notes saved-state hydration and optional monitoring', () => {
   })
   afterEach(() => { vi.useRealTimers(); cleanup() })
 
-  it.each([{}, { keywords: ['captured'] }])('reports editing mode for reopened unknown-origin Notes (%j)', async metadata => {
+  it.each([{}, { keywords: ['captured'] }])('reports no origin for reopened unknown-origin Notes (%j) (R2-WRI-05)', async metadata => {
     mocks.request.mockResolvedValue(note('one', { metadata }))
     const view = renderEditor()
     await act(async () => { await view.result.current.loadDetail('one') })
-    expect(view.result.current.provenanceSummaryText).toBe('Editing: Manual')
+    expect(view.result.current.provenanceSummaryText).toBe('')
   })
 
   it('retains authoritative Knowledge source origin through manual edits', async () => {
@@ -280,7 +280,7 @@ describe('Notes saved-state hydration and optional monitoring', () => {
     expect(view.result.current.saveIndicator).toBe('dirty')
   })
 
-  it('rejects an older selected-note load in the same account', async () => {
+  it.each(['resolves', 'rejects'])('ignores an older selected-note load when it %s', async (outcome) => {
     const old = deferred<unknown>()
     mocks.request.mockImplementation(async ({ path }) =>
       path.endsWith('/one') ? old.promise : note('two')
@@ -294,11 +294,13 @@ describe('Notes saved-state hydration and optional monitoring', () => {
       await view.result.current.loadDetail('two')
     })
     await act(async () => {
-      old.resolve(note())
+      if (outcome === 'resolves') old.resolve(note())
+      else old.reject(new TypeError('Failed to fetch'))
       await loading
     })
     expect(view.result.current.selectedId).toBe('two')
     expect(view.result.current.content).toBe('Body two')
+    expect(mocks.messages.error).not.toHaveBeenCalled()
   })
 
   it.each(['denied', 'unknown', 'unsupported'])(

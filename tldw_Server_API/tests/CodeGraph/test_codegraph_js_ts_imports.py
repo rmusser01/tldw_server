@@ -119,17 +119,19 @@ def test_project_config_loads_nearest_tsconfig(tmp_path: Path) -> None:
     assert config.paths == {"@web/*": ("src/*",)}
 
 
-def test_invalid_jsonc_project_config_does_not_abort_resolution(tmp_path: Path) -> None:
+def test_jsonc_alias_with_trailing_commas_resolves_a_local_target(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     (workspace / "src").mkdir(parents=True)
     (workspace / "src" / "app.ts").write_text("import Button from '@/Button';\n", encoding="utf-8")
+    (workspace / "src" / "Button.tsx").touch()
     (workspace / "tsconfig.json").write_text(
         """
 {
   "compilerOptions": {
     "baseUrl": ".",
     "paths": {
-      "@/*": ["src/*"],
+      // The comma after an array element is valid in tsconfig.
+      "@/*": ["src/*", /* retained path */ ],
     },
   },
 }
@@ -139,8 +141,8 @@ def test_invalid_jsonc_project_config_does_not_abort_resolution(tmp_path: Path) 
 
     result = resolve_js_ts_import(workspace, "src/app.ts", "@/Button")
 
-    assert result.resolution_kind == "external"
-    assert result.reason == "external_package"
+    assert result.resolution_kind == "alias"
+    assert result.resolved_path == "src/Button.tsx"
 
 
 def test_alias_targets_escaping_workspace_are_not_resolved(tmp_path: Path) -> None:

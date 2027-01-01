@@ -6,7 +6,6 @@ import json
 import os
 import re
 import shutil
-import stat
 import subprocess
 import tempfile
 import threading
@@ -16,11 +15,14 @@ from pathlib import Path
 
 from loguru import logger
 
+from tldw_Server_API.app.core.config_sections.sandbox import lima_fake_execution
 from tldw_Server_API.app.core.testing import is_truthy
 
+from ..lima_image import resolve_lima_image
 from ..models import RunPhase, RunSpec, RunStatus, RuntimeType
 from ..runtime_capabilities import RuntimePreflightResult
 from ..streams import get_hub
+from .guest_entry import write_guest_entry
 from .lima_enforcer import build_lima_enforcer
 from .resource_limits import collect_runner_artifacts, log_limit_counters
 
@@ -43,7 +45,6 @@ _LIMA_RUNNER_NONCRITICAL_EXCEPTIONS = (
     subprocess.SubprocessError,
 )
 
-_OWNER_EXEC_ONLY_FILE_MODE = stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
@@ -97,23 +98,16 @@ def _generate_lima_config(
     memory_mb: int,
     env: dict[str, str],
     network_policy: str,
+    base_image: str | None = None,
 ) -> dict:
     """Generate Lima YAML configuration as a dictionary."""
     vm_type = _vm_type()
+    image = resolve_lima_image(base_image)
 
     config = {
         "vmType": vm_type,
-        "arch": "default",
-        "images": [
-            {
-                "location": "https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-amd64.img",
-                "arch": "x86_64",
-            },
-            {
-                "location": "https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-arm64.img",
-                "arch": "aarch64",
-            },
-        ],
+        "arch": image["arch"],
+        "images": [image],
         "cpus": max(1, cpu),
         "memory": f"{max(512, memory_mb)}MiB",
         "disk": "10GiB",
@@ -124,8 +118,8 @@ def _generate_lima_config(
                 "writable": True,
             }
         ],
-        # Network isolation: empty networks list = no network by default (deny_all)
-        # For allowlist, we'd need to configure network access differently
+        # Empty extra networks do not disable Lima's shared/slirp networking;
+        # strict policy admission rejects this backend before real execution.
         "networks": [] if network_policy == "deny_all" else None,
         "provision": [
             {
@@ -210,44 +204,40 @@ class LimaRunner:
         return lima_version()
 
     @classmethod
-    def cancel_run(cls, run_id: str) -> bool:
-        """Stop and delete the Lima VM for a run."""
+    def cancel_run(cls, run_id: str, *, backend_id: str | None = None) -> bool:
+        """Confirm a stopped VM before deleting its owned resources."""
         with cls._active_lock:
-            vm_name = cls._active_vm.get(run_id)
+            vm_name = cls._active_vm.get(run_id) or backend_id
             run_dir = cls._active_run_dir.get(run_id)
-
         if not vm_name:
             return False
-
         try:
-            # Stop the VM
+            stopped = subprocess.run(
+                ["limactl", "stop", vm_name], check=False, timeout=30, capture_output=True,
+            )
+            if stopped.returncode != 0:
+                return False
+            # Owned VM identifier passed as argv; no shell interpolation.
+            state = subprocess.run(  # nosec B603, B607
+                ["limactl", "list", vm_name, "--json"], check=True,
+                timeout=5, capture_output=True, text=True,
+            )
+            if str(json.loads(state.stdout).get("status", "")).lower() != "stopped":
+                return False
+            deleted = subprocess.run(
+                ["limactl", "delete", vm_name, "-f"], check=False, timeout=30, capture_output=True,
+            )
+            if deleted.returncode != 0:
+                return False
+        except _LIMA_RUNNER_NONCRITICAL_EXCEPTIONS:
+            return False
+        if run_dir:
             with contextlib.suppress(_LIMA_RUNNER_NONCRITICAL_EXCEPTIONS):
-                subprocess.run(
-                    ["limactl", "stop", vm_name],
-                    check=False,
-                    timeout=30,
-                    capture_output=True,
-                )
-
-            # Delete the VM
-            with contextlib.suppress(_LIMA_RUNNER_NONCRITICAL_EXCEPTIONS):
-                subprocess.run(
-                    ["limactl", "delete", vm_name, "-f"],
-                    check=False,
-                    timeout=30,
-                    capture_output=True,
-                )
-
-            # Cleanup run directory
-            if run_dir:
-                with contextlib.suppress(_LIMA_RUNNER_NONCRITICAL_EXCEPTIONS):
-                    shutil.rmtree(run_dir, ignore_errors=True)
-
-            return True
-        finally:
-            with cls._active_lock:
-                cls._active_vm.pop(run_id, None)
-                cls._active_run_dir.pop(run_id, None)
+                shutil.rmtree(run_dir, ignore_errors=True)
+        with cls._active_lock:
+            cls._active_vm.pop(run_id, None)
+            cls._active_run_dir.pop(run_id, None)
+        return True
 
     def start_run(
         self, run_id: str, spec: RunSpec, session_workspace: str | None = None
@@ -256,7 +246,7 @@ class LimaRunner:
         logger.debug(f"LimaRunner.start_run called with spec: {spec}")
 
         # Fake mode for tests/CI without Lima
-        if _truthy(os.getenv("TLDW_SANDBOX_LIMA_FAKE_EXEC")):
+        if lima_fake_execution():
             return self._run_fake(run_id, spec)
 
         if not lima_available():
@@ -387,6 +377,7 @@ class LimaRunner:
                 memory_mb=memory_mb,
                 env=spec.env or {},
                 network_policy=net_policy,
+                base_image=spec.base_image,
             )
 
             # Write Lima config to YAML file
@@ -417,10 +408,11 @@ class LimaRunner:
             raise
 
         exit_code: int | None = None
-        image_digest: str | None = None
         artifacts_map: dict[str, bytes] = {}
         artifact_counters: dict[str, int] = {}
         message = "Lima execution"
+        stop_flag = {"stop": False}
+        log_thread: threading.Thread | None = None
 
         try:
             # Create the VM
@@ -458,7 +450,6 @@ class LimaRunner:
             timeout_sec = int(spec.timeout_sec or 300)
 
             # Start log streaming thread
-            stop_flag = {"stop": False}
             log_path = os.path.join(workspace, "run.log")
             log_thread = threading.Thread(
                 target=self._tail_log,
@@ -483,16 +474,6 @@ class LimaRunner:
             with contextlib.suppress(_LIMA_RUNNER_NONCRITICAL_EXCEPTIONS):
                 log_thread.join(timeout=2)
 
-            # Publish remaining logs
-            if os.path.exists(log_path):
-                try:
-                    with open(log_path, "rb") as f:
-                        log_data = f.read()
-                    if log_data:
-                        hub.publish_stdout(run_id, log_data, max_log_bytes)
-                except _LIMA_RUNNER_NONCRITICAL_EXCEPTIONS:
-                    pass
-
             # Collect artifacts
             artifact_result = collect_runner_artifacts(
                 workspace,
@@ -502,13 +483,6 @@ class LimaRunner:
             )
             artifacts_map = artifact_result.artifacts
             artifact_counters = artifact_result.counters
-
-            # Compute image digest based on Lima config hash
-            try:
-                config_str = json.dumps(lima_config, sort_keys=True)
-                image_digest = f"sha256:{hashlib.sha256(config_str.encode()).hexdigest()}"
-            except _LIMA_RUNNER_NONCRITICAL_EXCEPTIONS:
-                image_digest = None
 
             phase = RunPhase.completed if exit_code == 0 else RunPhase.failed
             message = (
@@ -527,6 +501,10 @@ class LimaRunner:
             phase = RunPhase.failed
             message = f"Lima execution error: {str(e)}"
         finally:
+            stop_flag["stop"] = True
+            if log_thread is not None:
+                with contextlib.suppress(_LIMA_RUNNER_NONCRITICAL_EXCEPTIONS):
+                    log_thread.join(timeout=2)
             # Cleanup: stop and delete VM
             with contextlib.suppress(_LIMA_RUNNER_NONCRITICAL_EXCEPTIONS):
                 subprocess.run(
@@ -582,7 +560,8 @@ class LimaRunner:
             finished_at=finished,
             exit_code=exit_code,
             message=message,
-            image_digest=image_digest,
+            # Lima uses a mutable URL and supplies no verified content digest.
+            base_image=lima_config["images"][0]["location"],
             runtime_version=lima_version(),
             resource_usage=usage,
             artifacts=(artifacts_map or None),
@@ -606,36 +585,8 @@ class LimaRunner:
     @staticmethod
     def _write_entry_script(workspace: str, command: list[str]) -> None:
         """Write the entry script that will run inside the VM."""
-        import shlex
-
-        log_path = "/workspace/run.log"
-        status_path = "/workspace/.sandbox_status.json"
-        user_cmd = " ".join(shlex.quote(x) for x in command)
-
-        script = f"""#!/bin/sh
-set -e
-if [ -f /workspace/.env ]; then
-  . /workspace/.env
-fi
-start_ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-start_ms=$(date +%s%3N 2>/dev/null || date +%s)
-# Run command, capture stdout/stderr
-set +e
-/bin/sh -lc "{user_cmd}" > {log_path} 2>&1
-exit_code=$?
-set -e
-end_ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-end_ms=$(date +%s%3N 2>/dev/null || date +%s)
-duration_ms=$((end_ms - start_ms))
-cat > {status_path} <<EOF_STATUS
-{{"exit_code": $exit_code, "reason": "exit", "duration_ms": $duration_ms, "timestamp": "$end_ts"}}
-EOF_STATUS
-sync {status_path} 2>/dev/null || true
-exit $exit_code
-        """
-        entry = Path(workspace) / "entry.sh"
-        entry.write_text(script, encoding="utf-8")
-        os.chmod(entry, _OWNER_EXEC_ONLY_FILE_MODE)
+        # Retain one extra byte so the host can detect truncation.
+        write_guest_entry(workspace, command, stored_log_bytes=LimaRunner._max_log_bytes() + 1)
 
     @staticmethod
     def _write_env_file(workspace: str, env: dict[str, str]) -> None:
@@ -672,12 +623,14 @@ exit $exit_code
 
         try:
             with open(log_path, "rb") as fh:
-                while not stop_flag.get("stop"):
-                    line = fh.readline()
-                    if not line:
+                while True:
+                    chunk = fh.read(64 * 1024)
+                    if not chunk:
+                        if stop_flag.get("stop"):
+                            break
                         time.sleep(0.05)
                         continue
-                    hub.publish_stdout(run_id, line, max_log)
+                    hub.publish_stdout(run_id, chunk, max_log)
         except _LIMA_RUNNER_NONCRITICAL_EXCEPTIONS:
             return
 
@@ -685,7 +638,8 @@ exit $exit_code
     def _max_log_bytes() -> int:
         """Return the configured Lima stream log cap in bytes."""
         try:
-            return int(os.getenv("SANDBOX_MAX_LOG_BYTES", "10485760"))
+            cap = int(os.getenv("SANDBOX_MAX_LOG_BYTES", "10485760"))
+            return cap if cap > 0 else 10 * 1024 * 1024
         except _LIMA_RUNNER_NONCRITICAL_EXCEPTIONS:
             return 10 * 1024 * 1024
 

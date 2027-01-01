@@ -1,12 +1,12 @@
 import React, { useEffect, useRef, useState } from "react"
 import { App as AntdApp, ConfigProvider, Empty } from "antd"
 import { StyleProvider } from "@ant-design/cssinjs"
-import { QueryClientProvider } from "@tanstack/react-query"
+import { LiveAnnouncer } from "@/components/a11y/LiveAnnouncer"
+import { AccountQueryClientProvider } from "@/components/Common/AccountQueryClientProvider"
 import { useTheme } from "@/hooks/useTheme"
 import { PageAssistProvider } from "@/components/Common/PageAssistProvider"
 import { useSplashScreen } from "@/hooks/useSplashScreen"
 import { FontSizeProvider } from "@/context/FontSizeProvider"
-import { getQueryClient } from "@/services/query-client"
 import { SPLASH_TRIGGER_EVENT } from "@/services/splash-events"
 
 type RouterComponent = React.ComponentType<{ children: React.ReactNode }>
@@ -28,7 +28,6 @@ const SplashOverlay = React.lazy(() =>
   })
 )
 
-const queryClient = getQueryClient()
 const DevLocaleJsonDiagnostics = import.meta.env.DEV
   ? React.lazy(() =>
       import("@/components/Common/LocaleJsonDiagnostics").then((module) => ({
@@ -87,21 +86,13 @@ export const AppShell: React.FC<AppShellProps> = ({
 
   useEffect(() => {
     if (typeof window === "undefined") return
-    const onSplashTrigger = (event: Event) => {
-      const detail =
-        event instanceof CustomEvent
-          ? (event as CustomEvent<{ force?: boolean }>).detail
-          : undefined
-      splash.show({ force: detail?.force === true })
-    }
-    window.addEventListener(SPLASH_TRIGGER_EVENT, onSplashTrigger)
-    return () =>
-      window.removeEventListener(SPLASH_TRIGGER_EVENT, onSplashTrigger)
+    window.addEventListener(SPLASH_TRIGGER_EVENT, splash.show)
+    return () => window.removeEventListener(SPLASH_TRIGGER_EVENT, splash.show)
   }, [splash.show])
 
   const content = (
     <StyleProvider hashPriority="high">
-      <QueryClientProvider client={queryClient}>
+      <AccountQueryClientProvider>
         <PageAssistProvider>
           <FontSizeProvider>
             {DevLocaleJsonDiagnostics ? (
@@ -115,7 +106,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             {extras}
           </FontSizeProvider>
         </PageAssistProvider>
-      </QueryClientProvider>
+      </AccountQueryClientProvider>
     </StyleProvider>
   )
 
@@ -131,7 +122,9 @@ export const AppShell: React.FC<AppShellProps> = ({
           />
         )}
         direction={direction}>
-        {includeAntdApp ? <AntdApp>{content}</AntdApp> : content}
+        <LiveAnnouncer>
+          {includeAntdApp ? <AntdApp>{content}</AntdApp> : content}
+        </LiveAnnouncer>
         {splash.visible && splash.card ? (
           <React.Suspense fallback={null}>
             <SplashOverlay

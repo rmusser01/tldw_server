@@ -130,7 +130,7 @@ describe("AddSourceModal Stage 1 error surfaces", () => {
     expect(
       screen.getByText("Request timed out. Retry, or try a smaller source.")
     ).toBeInTheDocument()
-    expect(screen.getByText("Result Two").closest('[role="listitem"]')).toHaveClass(
+    expect(screen.getByText("Result Two").closest('[role="option"]')).toHaveClass(
       "bg-primary/10"
     )
   })

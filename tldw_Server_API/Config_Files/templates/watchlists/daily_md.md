@@ -1,1 +1,5 @@
-{{ title }}\n{% for item in items %}- {{ loop.index }}. {{ item.title }}{% endfor %}
+# {{ title }}
+
+{% for item in items %}
+{{ loop.index }}. {{ item.title }}
+{% endfor %}

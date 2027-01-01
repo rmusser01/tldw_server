@@ -138,6 +138,22 @@ The content API returns only owner-authorized bytes and uses a private cache
 policy. Nested Persona, pack, and asset IDs are all checked; a same-user path
 mismatch and a different user both receive 404.
 
+## Transparent-video playback
+
+On a reviewed `video_clips` pack, Buddy presents the embedded sprite fallback
+first. It switches to a silent, inline video clip after the browser proves
+VP9-alpha compositing and presents the clip's first frame. Video uses the
+authenticated loader with a 64 MiB cap. The fallback remains available through
+loading, unsupported browser capability, failed playback, and states without
+video. Reduced motion selects the reviewed PNG and skips both the browser probe
+and video fetch.
+
+Buddy keeps its existing state precedence and horizontal viewport bounds. The
+engine uses the clip duration for action timing and declared movement ratios.
+Only clips that declare `mirror_safe` can be mirrored. A completed turn can
+commit the new facing direction before movement. See [Persona Visual Packs](Persona_Visual_Packs.md)
+for creation, dsh-pet import, and Chatbook fallback export.
+
 ## Review, activation, and licensing
 
 Review validates the normalized manifest and behavior, reachable asset bytes,

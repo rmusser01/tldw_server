@@ -53,7 +53,7 @@ export function FirstSourceMilestonePrompt({
   return (
     <section
       aria-labelledby="first-source-milestone-title"
-      className="mx-auto mb-4 w-full max-w-5xl rounded-md border border-border bg-surface px-4 py-4 shadow-sm"
+      className="w-full rounded-xl border border-border bg-surface px-4 py-4"
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 items-start gap-3">
@@ -97,7 +97,7 @@ export function FirstSourceMilestonePrompt({
             <button
               type="button"
               onClick={onAskAboutSource}
-              className="rounded-md bg-primary px-3 py-2 text-sm font-semibold text-primary-foreground"
+              className="rounded-md bg-primaryStrong px-3 py-2 text-sm font-semibold text-primary-strong-foreground hover:opacity-95"
             >
               Ask a question about this source
             </button>
@@ -106,7 +106,7 @@ export function FirstSourceMilestonePrompt({
             <button
               type="button"
               onClick={onRetry}
-              className="rounded-md bg-primary px-3 py-2 text-sm font-semibold text-primary-foreground"
+              className="rounded-md bg-primaryStrong px-3 py-2 text-sm font-semibold text-primary-strong-foreground hover:opacity-95"
             >
               Retry
             </button>
@@ -115,7 +115,7 @@ export function FirstSourceMilestonePrompt({
             <button
               type="button"
               onClick={() => onAddSource(selectedKind)}
-              className="rounded-md bg-primary px-3 py-2 text-sm font-semibold text-primary-foreground"
+              className="rounded-md bg-primaryStrong px-3 py-2 text-sm font-semibold text-primary-strong-foreground hover:opacity-95"
             >
               Add source
             </button>

@@ -1,9 +1,10 @@
 import React from "react"
-import { Alert, Button, Checkbox, Input, InputNumber, Space, Switch, Tag } from "antd"
+import { Button, Checkbox, Input, InputNumber, Space, Switch, Tag } from "antd"
 import { useTranslation } from "react-i18next"
 
 import { SplashOverlay } from "@/components/Common/SplashScreen"
 import type { SplashCard } from "@/components/Common/SplashScreen/engine/types"
+import { Alert } from "@/components/ui/primitives/Alert"
 import {
   DEFAULT_SPLASH_CARD_NAMES,
   SPLASH_CARDS,
@@ -254,8 +255,7 @@ export const SplashSettings = () => {
 
         {enabledCardNamesOrdered.length === 0 && (
           <Alert
-            type="warning"
-            showIcon
+            variant="warning"
             title={t(
               "settings:splashSettings.emptySelectionWarning",
               "No splash cards are enabled. Enable at least one card to show splash screens."

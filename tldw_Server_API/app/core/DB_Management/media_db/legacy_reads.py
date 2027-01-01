@@ -13,6 +13,7 @@ from loguru import logger
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import (
     MediaDbLike,
+    media_read_transaction,
     require_media_database_like,
 )
 from tldw_Server_API.app.core.Metrics.metrics_manager import increment_counter
@@ -131,7 +132,7 @@ def _resolve_latest_transcript_row(
             JOIN Media m ON t.media_id = m.id
             WHERE t.media_id = ? AND t.deleted = 0 AND m.deleted = 0
               AND m.system_operation_id IS NULL AND t.transcription_run_id = ?
-            ORDER BY t.created_at DESC
+            ORDER BY t.created_at DESC, t.id DESC
             LIMIT 1
             """,
             (media_id, latest_run_id),
@@ -156,6 +157,17 @@ def _resolve_latest_transcript_row(
     return fallback_row
 
 
+def get_latest_transcript_row(db_instance: MediaDbLike, media_id: int) -> dict[str, Any] | None:
+    """Read the selected run, including its segments, in one database snapshot."""
+    db_instance = require_media_database_like(db_instance, error_message="db_instance required.")
+    try:
+        # Newer adapters expose a read transaction. Older adapters use their existing transaction.
+        with getattr(db_instance, "read_transaction", db_instance.transaction)() as conn:
+            return _resolve_latest_transcript_row(db_instance, conn, media_id)
+    except (DatabaseError, sqlite3.Error) as exc:
+        raise DatabaseError(f"Failed get latest transcript {media_id}") from exc
+
+
 def get_media_transcripts(
     db_instance: MediaDbLike,
     media_id: int,
@@ -166,7 +178,7 @@ def get_media_transcripts(
         error_message="db_instance required.",
     )
     try:
-        with db_instance.transaction() as conn:
+        with media_read_transaction(db_instance) as conn:
             rows = db_instance._fetchall_with_connection(
                 conn,
                 _ordered_transcripts_query(),
@@ -191,7 +203,7 @@ def get_latest_transcription(
         error_message="db_instance required.",
     )
     try:
-        with db_instance.transaction() as conn:
+        with media_read_transaction(db_instance) as conn:
             result = _resolve_latest_transcript_row(db_instance, conn, media_id)
         raw = (result or {}).get("transcription")
         if raw is None:
@@ -238,7 +250,7 @@ def get_specific_transcript(
             "WHERE t.uuid = ? AND t.deleted = 0 AND m.deleted = 0 "
             "AND m.system_operation_id IS NULL"
         )
-        with db_instance.transaction() as conn:
+        with media_read_transaction(db_instance) as conn:
             result = db_instance._fetchone_with_connection(conn, query, (transcript_uuid,))
     except (DatabaseError, sqlite3.Error) as exc:
         logger.exception(
@@ -267,7 +279,7 @@ def get_media_prompts(
             "AND dv.prompt IS NOT NULL AND dv.prompt != '' "
             "ORDER BY dv.version_number DESC"
         )
-        with db_instance.transaction() as conn:
+        with media_read_transaction(db_instance) as conn:
             rows = db_instance._fetchall_with_connection(conn, query, (media_id,))
         return [
             {
@@ -302,7 +314,7 @@ def get_specific_prompt(
             "WHERE dv.uuid = ? AND dv.deleted = 0 AND m.deleted = 0 "
             "AND m.system_operation_id IS NULL"
         )
-        with db_instance.transaction() as conn:
+        with media_read_transaction(db_instance) as conn:
             result = db_instance._fetchone_with_connection(conn, query, (version_uuid,))
         return (result or {}).get("prompt")
     except (DatabaseError, sqlite3.Error) as exc:

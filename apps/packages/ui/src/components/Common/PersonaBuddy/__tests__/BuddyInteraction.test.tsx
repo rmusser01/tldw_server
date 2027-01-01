@@ -511,3 +511,35 @@ it("uses current labels after a pending speech read and for the next queued resp
   )
   expect(mocks.cancel).toHaveBeenCalledTimes(cancellations)
 })
+
+it("distinguishes pending Buddy work from main chat thinking while closed", async () => {
+  const { useStoreMessageOption } = await import("@/store/option")
+  const Activity = ({ version }: { version: number }) => {
+    const [state, setState] = React.useState("")
+    const [busy, setBusy] = React.useState(false)
+    return (
+      <>
+        <output>{state} {busy ? "busy" : "available"}</output>
+        <BuddyInteraction
+          {...props}
+          visible={false}
+          conversationPages={version}
+          onVisualStateChange={setState}
+          onBuddyBusyChange={setBusy}
+        />
+      </>
+    )
+  }
+  useStoreMessageOption.setState({ streaming: true })
+  try {
+    const view = render(<Activity version={1} />)
+    await screen.findByText("thinking available")
+    mocks.listBuddyTurns.mockResolvedValue({
+      turns: [{ id: "pending", conversation_id: "one", status: "queued" }]
+    })
+    view.rerender(<Activity version={2} />)
+    await screen.findByText("thinking busy")
+  } finally {
+    act(() => useStoreMessageOption.setState({ streaming: false }))
+  }
+})

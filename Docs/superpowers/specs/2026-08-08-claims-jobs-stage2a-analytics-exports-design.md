@@ -433,15 +433,13 @@ The existing row limit remains capped at 10,000. Stage 2A also adds
 Invalid or non-positive settings fall back to that default. The limit is
 measured against UTF-8 serialized bytes before persistence.
 
-The keyset scan applies provider/model filters in parameterized database
-predicates and returns only bounded ordering and ownership metadata, plus a
-fixed-size oversized-source marker when a payload cannot safely be evaluated.
-It does not return variable-width `event_type`, `severity`, payload-derived
-strings, or payload text. Before provider/model JSON evaluation, the database
-measures raw payload bytes. A payload larger than six times the configured
-export byte limit plus a fixed 64 KiB allowance is not parsed; its metadata row
-is returned with the oversized marker and rendering fails closed with
-`claims_export_too_large` rather than silently excluding a possible match.
+The count and page queries share parameterized provider/model predicates. Page
+reads return bounded ordering and ownership metadata plus a fixed-size
+oversized-source marker when a payload cannot safely be evaluated.
+Before provider/model JSON evaluation, the database measures raw payload
+bytes. A source exceeding six times the configured export byte limit plus
+64 KiB produces a fixed-size marker. If the requested scan includes that source,
+rendering returns `claims_export_too_large`.
 Provider/model predicates match JSON string values only; non-string JSON
 scalars and containers do not match string filters on either backend. Claims
 applies pagination, then loads each selected owner-scoped row through a database
@@ -460,10 +458,12 @@ This prevents a database page, selected-event list, or final serializer from
 materializing unbounded payload content. Producer and worker processes must use
 the same byte-limit setting.
 
-JSON scans all bounded metadata pages because its response includes an exact
-`pagination.total`. CSV has no total field and stops as soon as the selected
-`[offset, offset + limit)` window has been emitted; it does not scan unrelated
-matching rows after that point.
+For JSON, the database computes an exact filtered `pagination.total` and checks
+the oversized-source marker across the pinned result. It applies the requested
+offset to the selected page. Windows larger than 1,000 rows continue from the
+last selected timestamp and ID. CSV checks the skipped prefix when provider or
+model filters require source inspection and stops at the end of the selected
+window. Both formats fetch payloads only for the rows they emit.
 
 Exceeding the byte limit is non-retryable and records
 `claims_export_too_large`. An asynchronous request remains accepted and exposes

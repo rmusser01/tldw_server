@@ -12,10 +12,14 @@ vi.mock("@/design-system", async (importActual) => {
     getDesignSystemState: vi.fn(
       (key: Parameters<typeof actual.getDesignSystemState>[0]) => {
         const state = actual.getDesignSystemState(key)
+        const labels: Partial<Record<typeof key, string>> = {
+          ready: "Ready via registry",
+          permission_denied: "Permission denied via registry"
+        }
 
         return {
           ...state,
-          label: key === "ready" ? "Ready via registry" : state.label
+          label: labels[key] ?? state.label
         }
       }
     )
@@ -23,6 +27,84 @@ vi.mock("@/design-system", async (importActual) => {
 })
 
 describe("InspectorRail", () => {
+  it("requires a model for idle readiness while leaving persona optional", () => {
+    const props = {
+      scopeLabel: "Workspace",
+      stagedSourceCount: 0,
+      stagedSources: [],
+      selectedPersonaLabel: null,
+      assistantSource: "none" as const,
+      backendAvailable: true,
+      workspaceReady: true,
+      streaming: false
+    }
+    const { rerender } = render(
+      <InspectorRail {...props} selectedModelLabel="No model selected" hasModelSelected={false} />
+    )
+    expect(screen.getByText("Select a model")).toBeInTheDocument()
+    expect(screen.queryByText("Ready via registry")).not.toBeInTheDocument()
+    expect(screen.getByText("Choose a model before sending.")).toBeInTheDocument()
+    rerender(<InspectorRail {...props} selectedModelLabel="Selected model" hasModelSelected />)
+    expect(screen.getByText("Ready via registry")).toBeInTheDocument()
+    expect(screen.queryByText("Choose a model before sending.")).not.toBeInTheDocument()
+  })
+
+  it.each([
+    [{ connectionMode: "demo" }, "Demo mode - not live"],
+    [{ connectionMode: "bypass" }, "Offline bypass - not verified"],
+    [{ backendAvailable: false }, "Server unavailable"],
+    [{ workspaceReady: false }, "Loading workspace context"],
+    [{ historyLoading: true }, "Loading chat history"],
+    [{ historyLoadError: "Unavailable" }, "Chat history unavailable"],
+    [{ streaming: true }, "Streaming"],
+    [{ sending: true }, "Sending"],
+    [{ sendError: "Failed" }, "Send failed"]
+  ] as const)("retains runtime precedence with no model for %j", (runtime, label) => {
+    render(
+      <InspectorRail
+        scopeLabel="Workspace"
+        stagedSourceCount={0}
+        stagedSources={[]}
+        selectedModelLabel="No model selected"
+        hasModelSelected={false}
+        selectedPersonaLabel={null}
+        assistantSource="none"
+        backendAvailable
+        workspaceReady
+        streaming={false}
+        {...runtime}
+      />
+    )
+    expect(screen.getByText(label)).toBeInTheDocument()
+    expect(screen.queryByText("Ready via registry")).not.toBeInTheDocument()
+  })
+
+  it.each([
+    [{ connectionMode: "demo" }, "Demo mode - not live"],
+    [{ connectionMode: "bypass" }, "Offline bypass - not verified"],
+    [{ historyLoading: true }, "Loading chat history"],
+    [{ historyLoadError: "History unavailable" }, "Chat history unavailable"],
+    [{ sending: true }, "Sending"]
+  ] as const)("does not report Ready for %j", (runtime, label) => {
+    render(
+      <InspectorRail
+        scopeLabel="Workspace"
+        stagedSourceCount={0}
+        stagedSources={[]}
+        selectedModelLabel="global-model"
+        hasModelSelected
+        selectedPersonaLabel={null}
+        assistantSource="none"
+        backendAvailable
+        workspaceReady
+        streaming={false}
+        {...runtime}
+      />
+    )
+    expect(screen.getByText(label)).toBeInTheDocument()
+    expect(screen.queryByText("Ready via registry")).not.toBeInTheDocument()
+  })
+
   it("shows real scope and staged source state", () => {
     render(
       <InspectorRail
@@ -122,7 +204,10 @@ describe("InspectorRail", () => {
     expect(screen.getByText("Inherited from workspace")).toBeInTheDocument()
   })
 
-  it("shows unavailable workspace defaults without duplicating persona content", () => {
+  it.each([
+    { reason: "persona_deleted", label: "Persona deleted" },
+    { reason: "permission_denied", label: "Permission denied via registry" }
+  ] as const)("shows the unavailable workspace default for $reason", ({ reason, label }) => {
     render(
       <InspectorRail
         scopeLabel="Default workspace"
@@ -132,7 +217,7 @@ describe("InspectorRail", () => {
         hasModelSelected
         selectedPersonaLabel={null}
         assistantSource="unavailable"
-        workspaceAssistantDegradedReason="persona_deleted"
+        workspaceAssistantDegradedReason={reason}
         backendAvailable
         streaming={false}
         workspaceReady
@@ -140,7 +225,7 @@ describe("InspectorRail", () => {
     )
 
     expect(screen.getByText("Workspace default unavailable")).toBeInTheDocument()
-    expect(screen.getByText("Persona deleted")).toBeInTheDocument()
+    expect(screen.getByText(label)).toBeInTheDocument()
     expect(screen.queryByText("No persona selected")).not.toBeInTheDocument()
   })
 

@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { PermissionGuard } from '@/components/PermissionGuard';
 import { ResponsiveLayout } from '@/components/ResponsiveLayout';
@@ -19,49 +19,54 @@ import { useConfirm } from '@/components/ui/confirm-dialog';
 import { useToast } from '@/components/ui/toast';
 import { UnifiedApiKeysTable } from '@/components/api-keys/UnifiedApiKeysTable';
 import {
-  buildKeyHygieneSummary,
-  buildUnifiedApiKeyRows,
-  filterByHygiene,
-  filterUnifiedApiKeyRows,
-  getKeyExpiryIndicator,
-  type ApiKeyMetadataLike,
-  type ApiKeyUsageLike,
+  inventoryRows,
+  type ApiKeyInventoryPage,
   type HygieneFilter,
   type UnifiedApiKeyStatus,
 } from '@/lib/api-keys-hub';
 import { api } from '@/lib/api-client';
 import { useUrlPagination, useUrlState } from '@/lib/use-url-state';
-import type { UserWithKeyCount } from '@/types';
+import type { User } from '@/types';
+import { UserPicker } from '@/components/users/UserPicker';
 import { AlertTriangle, Copy, FileText, Key, Plus, RotateCw, Search, ShieldOff } from 'lucide-react';
 import { ExportMenu } from '@/components/ui/export-menu';
 import { exportUnifiedApiKeys, ExportFormat } from '@/lib/export';
-import { logger } from '@/lib/logger';
-
-const USER_PAGE_LIMIT = 100;
 
 function ApiKeysPageContent() {
   const { selectedOrg } = useOrgContext();
+  return <PermissionGuard variant="route" requireAuth role="admin"><ScopedKeyInventory key={selectedOrg?.id ?? 'all'} orgId={selectedOrg?.id} /></PermissionGuard>;
+}
+
+function ScopedKeyInventory({ orgId }: { orgId?: number }) {
   const confirm = useConfirm();
   const { success: toastSuccess, error: toastError } = useToast();
 
-  const [availableUsers, setAvailableUsers] = useState<UserWithKeyCount[]>([]);
-  const [rows, setRows] = useState<ReturnType<typeof buildUnifiedApiKeyRows>>([]);
+  const [directory, setDirectory] = useState<ApiKeyInventoryPage>();
+  const [filterOwner, setFilterOwner] = useState<User | null>(null);
+  const request = useRef(0);
+  const mounted = useRef(false);
+  const actionLock = useRef(false);
+  const [replacements, setReplacements] = useState<{ owner: string; value: string }[]>([]);
+  const [mutationIssues, setMutationIssues] = useState<string[]>([]);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [partialLoadWarning, setPartialLoadWarning] = useState('');
   const [selectedRowIds, setSelectedRowIds] = useState<Set<string>>(new Set());
-  const [bulkRotating, setBulkRotating] = useState(false);
-  const [bulkRevoking, setBulkRevoking] = useState(false);
-  const [bulkMutating, setBulkMutating] = useState(false);
+  const [bulkAction, setBulkAction] = useState<'rotate' | 'revoke' | null>(null);
 
   // Create Key dialog state
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
-  const [createUserId, setCreateUserId] = useState('');
+  const [createOwner, setCreateOwner] = useState<User | null>(null);
+  const createUserId = createOwner ? String(createOwner.id) : '';
   const [createKeyName, setCreateKeyName] = useState('');
   const [createKeyScope, setCreateKeyScope] = useState('read');
   const [createKeyExpiresDays, setCreateKeyExpiresDays] = useState('90');
+  const createPending = useRef(false);
   const [creatingKey, setCreatingKey] = useState(false);
-  const [newKeyValue, setNewKeyValue] = useState<string | null>(null);
+  const [issuedKey, setIssuedKey] = useState<{ owner: string; value: string } | null>(null);
 
   const [searchQuery, setSearchQuery] = useUrlState<string>('q', { defaultValue: '' });
   const [ownerFilter, setOwnerFilter] = useUrlState<string>('owner', { defaultValue: '' });
@@ -77,149 +82,51 @@ function ApiKeysPageContent() {
     resetPagination,
   } = useUrlPagination();
 
+  const normalizedStatusFilter = ['active', 'revoked', 'expired', 'suspended', 'rotated', 'unknown'].includes(statusFilter ?? '') ? statusFilter as UnifiedApiKeyStatus : 'all';
   const loadUnifiedApiKeys = useCallback(async () => {
+    const version = ++request.current;
+    setLoading(true);
+    setError('');
+    const query: Record<string, string> = { page: String(currentPage), limit: String(pageSize), include_usage: 'true' };
+    if (orgId) query.org_id = String(orgId);
+    if (ownerFilter) query.owner_id = ownerFilter;
+    if (searchQuery) query.q = searchQuery;
+    if (normalizedStatusFilter !== 'all') query.status = normalizedStatusFilter;
+    if (createdBefore) query.created_before = createdBefore;
+    if (hygieneFilter !== 'none') query.hygiene = hygieneFilter;
     try {
-      setLoading(true);
-      setError('');
-      setPartialLoadWarning('');
-
-      const loadedUsers: UserWithKeyCount[] = [];
-      const userQuery: Record<string, string> = {
-        page: '1',
-        limit: String(USER_PAGE_LIMIT),
-      };
-      if (selectedOrg) {
-        userQuery.org_id = String(selectedOrg.id);
-      }
-
-      let page = 1;
-      let pages = 1;
-      while (page <= pages) {
-        userQuery.page = String(page);
-        const usersPage = await api.getUsersPage(userQuery);
-        loadedUsers.push(...usersPage.items);
-
-        pages = usersPage.pages > 0
-          ? usersPage.pages
-          : Math.max(1, Math.ceil(usersPage.total / Math.max(usersPage.limit, 1)));
-
-        if (usersPage.items.length === 0) {
-          break;
-        }
-
-        page += 1;
-      }
-
-      const keyResults = await Promise.allSettled(
-        loadedUsers.map(async (user) => ({
-          userId: user.id,
-          username: user.username,
-          keys: await api.getUserApiKeys(String(user.id), { include_revoked: true }) as ApiKeyMetadataLike[],
-        }))
-      );
-
-      const keysByUserId: Record<number, ApiKeyMetadataLike[]> = {};
-      const failedUsers: string[] = [];
-
-      keyResults.forEach((result, index) => {
-        const fallbackUser = loadedUsers[index];
-        if (result.status === 'fulfilled') {
-          keysByUserId[result.value.userId] = Array.isArray(result.value.keys)
-            ? result.value.keys
-            : [];
-          return;
-        }
-
-        if (fallbackUser) {
-          keysByUserId[fallbackUser.id] = [];
-          failedUsers.push(fallbackUser.username);
-        }
-      });
-
-      // Fetch per-key usage attribution (best-effort; does not block key listing)
-      let usageByKeyId: Record<string, ApiKeyUsageLike> | undefined;
-      try {
-        const topUsage = await api.getTopApiKeyUsage(200);
-        if (topUsage?.items?.length) {
-          usageByKeyId = {};
-          for (const item of topUsage.items) {
-            usageByKeyId[String(item.key_id)] = item;
-          }
-        }
-      } catch {
-        // Usage data is non-critical; proceed without it
-      }
-
-      setAvailableUsers(loadedUsers);
-      setRows(buildUnifiedApiKeyRows(loadedUsers, keysByUserId, usageByKeyId));
-
-      if (failedUsers.length > 0) {
-        setPartialLoadWarning(
-          `Some key lists could not be loaded (${failedUsers.slice(0, 5).join(', ')}${failedUsers.length > 5 ? ', ...' : ''}).`
-        );
-      }
-    } catch (err: unknown) {
-      logger.error('Failed to load unified API keys', { component: 'ApiKeysPage', error: err instanceof Error ? err.message : String(err) });
-      const message = err instanceof Error && err.message ? err.message : 'Failed to load API keys';
-      setError(message);
-      setAvailableUsers([]);
-      setRows([]);
+      const result = await api.getApiKeyInventory(query);
+      if (!Array.isArray(result?.items) || !Number.isInteger(result.total) || !result.summary) throw new Error('Incomplete key inventory');
+      if (version !== request.current) return;
+      setDirectory(result);
+      const visible = new Set(result.items.map(row => `${row.owner_user_id}:${row.id}`));
+      setSelectedRowIds(previous => new Set([...previous].filter(key => visible.has(key))));
+    } catch (error) {
+      if (version !== request.current) return;
+      setDirectory(undefined);
+      setSelectedRowIds(new Set());
+      setError(error instanceof Error ? error.message : 'Failed to load key inventory');
     } finally {
-      setLoading(false);
+      if (version === request.current) setLoading(false);
     }
-  }, [selectedOrg]);
-
+  }, [orgId, ownerFilter, searchQuery, currentPage, pageSize, normalizedStatusFilter, createdBefore, hygieneFilter]);
   useEffect(() => {
     void loadUnifiedApiKeys();
+    return () => { request.current += 1; };
   }, [loadUnifiedApiKeys]);
-
-  const ownerOptions = useMemo(() => {
-    const byOwner = new Map<number, { id: number; username: string }>();
-    availableUsers.forEach((user) => {
-      if (!byOwner.has(user.id)) {
-        byOwner.set(user.id, { id: user.id, username: user.username });
-      }
-    });
-    return [...byOwner.values()].sort((a, b) => a.username.localeCompare(b.username));
-  }, [availableUsers]);
-
-  const normalizedStatusFilter: 'all' | UnifiedApiKeyStatus =
-    statusFilter === 'active' || statusFilter === 'revoked' || statusFilter === 'expired'
-      ? statusFilter
-      : 'all';
-
-  const filteredRows = useMemo(
-    () => {
-      const baseFiltered = filterUnifiedApiKeyRows(rows, {
-        search: searchQuery || '',
-        ownerUserId: ownerFilter ? Number(ownerFilter) : null,
-        status: normalizedStatusFilter,
-        createdBefore: createdBefore || '',
-      });
-      return filterByHygiene(baseFiltered, hygieneFilter);
-    },
-    [rows, searchQuery, ownerFilter, normalizedStatusFilter, createdBefore, hygieneFilter]
-  );
-  const hygieneSummary = useMemo(() => buildKeyHygieneSummary(rows), [rows]);
-
-  // Count keys expiring within 7 days for the urgent warning banner
-  const keysExpiringIn7Days = useMemo(() => {
-    const now = new Date();
-    return rows.filter((row) => {
-      if (row.status !== 'active') return false;
-      const indicator = getKeyExpiryIndicator(row.expiresAt, now);
-      return indicator !== null && indicator.daysRemaining <= 7;
-    }).length;
-  }, [rows]);
+  const usageAvailable = !directory && loading ? undefined : directory?.usage != null;
+  const rows = useMemo(() => inventoryRows(directory?.items ?? [], directory?.usage), [directory]);
+  const summary = directory?.summary;
+  const hygieneScore = summary ? (summary.active ? Math.max(0, Math.round(100 * (1 -
+    (summary.needs_rotation + summary.expiring_soon + summary.inactive) / summary.active))) : 100) : null;
+  const keysExpiringIn7Days = summary?.expiring_week ?? 0;
 
   const rowById = useMemo(() => {
     return new Map(rows.map((row) => [`${row.ownerUserId}:${row.keyId}`, row]));
   }, [rows]);
 
-  const totalItems = filteredRows.length;
+  const totalItems = directory?.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
-  const startIndex = (currentPage - 1) * pageSize;
-  const paginatedRows = filteredRows.slice(startIndex, startIndex + pageSize);
 
   const updateFilter = (setter: (value: string | undefined) => void, value: string) => {
     setter(value || undefined);
@@ -229,6 +136,7 @@ function ApiKeysPageContent() {
   const clearFilters = () => {
     setSearchQuery(undefined);
     setOwnerFilter(undefined);
+    setFilterOwner(null);
     setStatusFilter(undefined);
     setCreatedBefore(undefined);
     setHygieneFilter('none');
@@ -275,96 +183,68 @@ function ApiKeysPageContent() {
     setSelectedRowIds(new Set());
   };
 
-  const handleRotateSelected = async () => {
-    if (selectedRows.length === 0 || bulkMutating) return;
+  const rotatable = selectedRows.filter(row => row.status === 'active');
+  const revocable = selectedRows.filter(row => row.status === 'active' || row.status === 'suspended');
 
-    const confirmed = await confirm({
-      title: 'Rotate selected keys',
-      message: `Rotate ${selectedRows.length} key(s)? Existing keys will stop working immediately.`,
-      confirmText: 'Rotate',
-      variant: 'warning',
-      icon: 'rotate',
-    });
-    if (!confirmed) return;
-
+  async function mutateSelected(action: 'rotate' | 'revoke') {
+    const targets = action === 'rotate' ? rotatable : revocable;
+    if (loading || actionLock.current || !targets.length) return;
+    actionLock.current = true;
+    setBulkAction(action);
+    const verb = action === 'rotate' ? 'Rotate' : 'Revoke';
+    const ownerLabel = (row: typeof targets[number]) => `${row.ownerUsername} (#${row.ownerUserId}), key #${row.keyId}`;
     try {
-      setBulkMutating(true);
-      setBulkRotating(true);
-      const results = await Promise.allSettled(
-        selectedRows.map((row) => api.rotateApiKey(String(row.ownerUserId), row.keyId))
-      );
-      const successCount = results.filter((result) => result.status === 'fulfilled').length;
-      const failureCount = results.length - successCount;
-
-      if (successCount > 0) {
-        toastSuccess('Bulk rotation complete', `${successCount} key(s) rotated successfully.`);
-      }
-      if (failureCount > 0) {
-        toastError('Some rotations failed', `${failureCount} key(s) failed to rotate.`);
-      }
-
-      clearSelection();
+      const approved = await confirm({
+        title: `${verb} selected keys`,
+        message: `${verb} ${targets.map(ownerLabel).join(', ')}? Existing keys will stop working immediately.`,
+        confirmText: verb, variant: action === 'rotate' ? 'warning' : 'danger', icon: action === 'rotate' ? 'rotate' : 'warning',
+      });
+      if (!approved || !mounted.current) return;
+      const results = await Promise.allSettled(targets.map(async row => {
+        if (action === 'rotate') return (await api.rotateApiKey(String(row.ownerUserId), row.keyId)).key;
+        await api.revokeApiKey(String(row.ownerUserId), row.keyId);
+      }));
+      if (!mounted.current) return;
+      const failures = new Set<string>();
+      const issues: string[] = [];
+      const handoff: typeof replacements = [];
+      results.forEach((result, index) => {
+        const row = targets[index];
+        const owner = ownerLabel(row);
+        if (result.status === 'rejected') {
+          failures.add(`${row.ownerUserId}:${row.keyId}`);
+          issues.push(`${owner}: ${result.reason instanceof Error ? result.reason.message : 'Request failed'}`);
+        } else if (action === 'rotate') {
+          if (result.value) handoff.push({ owner, value: result.value });
+          else issues.push(`${owner}: Rotated, but no replacement value was returned.`);
+        }
+      });
+      setReplacements(previous => [...previous, ...handoff]);
+      setMutationIssues(issues);
+      setSelectedRowIds(failures);
+      const succeeded = targets.length - failures.size;
+      if (succeeded) toastSuccess(action === 'rotate' ? 'Bulk rotation complete' : 'Bulk revocation complete',
+        `${succeeded} key(s) ${action === 'rotate' ? 'rotated' : 'revoked'} successfully.`);
       await loadUnifiedApiKeys();
-    } catch (err: unknown) {
-      const message = err instanceof Error && err.message ? err.message : 'Bulk rotation failed';
-      toastError('Bulk rotation failed', message);
     } finally {
-      setBulkRotating(false);
-      setBulkMutating(false);
+      actionLock.current = false;
+      if (mounted.current) setBulkAction(null);
     }
-  };
-
-  const handleRevokeSelected = async () => {
-    const revokeableRows = selectedRows.filter((row) => row.status === 'active');
-    if (revokeableRows.length === 0 || bulkRevoking) return;
-
-    const confirmed = await confirm({
-      title: 'Revoke selected keys',
-      message: `Permanently revoke ${revokeableRows.length} active key(s)? This action cannot be undone.`,
-      confirmText: 'Revoke',
-      variant: 'danger',
-      icon: 'warning',
-    });
-    if (!confirmed) return;
-
-    try {
-      setBulkMutating(true);
-      setBulkRevoking(true);
-      const results = await Promise.allSettled(
-        revokeableRows.map((row) => api.revokeApiKey(String(row.ownerUserId), row.keyId))
-      );
-      const successCount = results.filter((result) => result.status === 'fulfilled').length;
-      const failureCount = results.length - successCount;
-
-      if (successCount > 0) {
-        toastSuccess('Bulk revocation complete', `${successCount} key(s) revoked successfully.`);
-      }
-      if (failureCount > 0) {
-        toastError('Some revocations failed', `${failureCount} key(s) failed to revoke.`);
-      }
-
-      clearSelection();
-      await loadUnifiedApiKeys();
-    } catch (err: unknown) {
-      const message = err instanceof Error && err.message ? err.message : 'Bulk revocation failed';
-      toastError('Bulk revocation failed', message);
-    } finally {
-      setBulkRevoking(false);
-      setBulkMutating(false);
-    }
-  };
+  }
 
   const handleOpenCreateDialog = () => {
-    setCreateUserId('');
+    if (createPending.current || issuedKey) return;
+    setCreateOwner(null);
     setCreateKeyName('');
     setCreateKeyScope('read');
     setCreateKeyExpiresDays('90');
-    setNewKeyValue(null);
     setCreateDialogOpen(true);
   };
 
   const handleCreateKey = async () => {
-    if (!createUserId || !createKeyName.trim()) return;
+    if (createPending.current || issuedKey || !createOwner || !createKeyName.trim()) return;
+    const owner = `${createOwner.username} (#${createUserId})`;
+    createPending.current = true;
     try {
       setCreatingKey(true);
       const result = await api.createApiKey(createUserId, {
@@ -372,16 +252,17 @@ function ApiKeysPageContent() {
         scope: createKeyScope,
         expires_in_days: parseInt(createKeyExpiresDays) || 90,
       });
-      if (result.key) {
-        setNewKeyValue(result.key);
-      }
-      toastSuccess('API key created', `Key created for ${ownerOptions.find((o) => String(o.id) === createUserId)?.username || 'user'}.`);
-      await loadUnifiedApiKeys();
+      if (!mounted.current) return;
+      setIssuedKey({ owner, value: result.key || '' });
+      if (result.key) toastSuccess('API key created', `Key created for ${owner}.`);
+      void loadUnifiedApiKeys();
     } catch (err: unknown) {
+      if (!mounted.current) return;
       const message = err instanceof Error && err.message ? err.message : 'Failed to create API key';
       toastError('Create key failed', message);
     } finally {
-      setCreatingKey(false);
+      createPending.current = false;
+      if (mounted.current) setCreatingKey(false);
     }
   };
 
@@ -395,7 +276,6 @@ function ApiKeysPageContent() {
   };
 
   return (
-    <PermissionGuard variant="route" requireAuth role="admin">
       <ResponsiveLayout>
         <div className="p-4 lg:p-8">
           <div className="mb-8 flex items-center justify-between">
@@ -408,9 +288,9 @@ function ApiKeysPageContent() {
                 <Plus className="mr-2 h-4 w-4" />
                 Create Key
               </Button>
-              <ExportMenu
-                onExport={(format: ExportFormat) => exportUnifiedApiKeys(filteredRows, format)}
-                disabled={filteredRows.length === 0}
+              <ExportMenu label="Export current page"
+                onExport={(format: ExportFormat) => exportUnifiedApiKeys(rows, format)}
+                disabled={loading || rows.length === 0}
               />
             </div>
           </div>
@@ -434,15 +314,21 @@ function ApiKeysPageContent() {
             </Alert>
           )}
 
+          {mutationIssues.length > 0 && <Alert variant="destructive" className="mb-4"><AlertDescription>
+            {mutationIssues.map(issue => <p key={issue}>{issue}</p>)}
+          </AlertDescription></Alert>}
+          {replacements.map(item => (
+            <Alert className="mb-4" key={item.owner}><AlertDescription>
+              <p>Replacement for {item.owner}. Save it before dismissing.</p>
+              <code className="break-all">{item.value}</code>
+              <Button variant="outline" size="sm" aria-label={`Copy replacement for ${item.owner}`} onClick={() => copyToClipboard(item.value)}>Copy</Button>
+              <Button variant="outline" size="sm" aria-label={`Dismiss replacement for ${item.owner}`}
+                onClick={() => setReplacements(previous => previous.filter(result => result !== item))}>Dismiss</Button>
+            </AlertDescription></Alert>
+          ))}
           {error && (
             <Alert variant="destructive" className="mb-6">
               <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          )}
-
-          {partialLoadWarning && (
-            <Alert className="mb-6">
-              <AlertDescription>{partialLoadWarning}</AlertDescription>
             </Alert>
           )}
 
@@ -453,7 +339,7 @@ function ApiKeysPageContent() {
                 <div>
                   <h3 className="font-semibold">Unified Key Management</h3>
                   <p className="mt-1 text-sm text-muted-foreground">
-                    Per-key token consumption and estimated cost appear automatically when usage data is available.
+                    {usageAvailable === undefined ? 'Loading usage attribution…' : usageAvailable ? 'Token consumption and estimated cost cover recorded usage for keys on this page.' : 'Usage attribution unavailable.'}
                   </p>
                 </div>
               </div>
@@ -469,7 +355,7 @@ function ApiKeysPageContent() {
                 <CardTitle className="text-sm">Keys Needing Rotation</CardTitle>
               </CardHeader>
               <CardContent>
-                <p className="text-2xl font-bold">{hygieneSummary.keysNeedingRotation}</p>
+                <p className="text-2xl font-bold">{summary?.needs_rotation ?? '—'}</p>
                 <p className="text-xs text-muted-foreground">&gt;180 days old</p>
               </CardContent>
             </Card>
@@ -481,7 +367,7 @@ function ApiKeysPageContent() {
                 <CardTitle className="text-sm">Expiring Soon</CardTitle>
               </CardHeader>
               <CardContent>
-                <p className="text-2xl font-bold">{hygieneSummary.keysExpiringSoon}</p>
+                <p className="text-2xl font-bold">{summary?.expiring_soon ?? '—'}</p>
                 <p className="text-xs text-muted-foreground">Within 30 days</p>
               </CardContent>
             </Card>
@@ -493,7 +379,7 @@ function ApiKeysPageContent() {
                 <CardTitle className="text-sm">Inactive Keys</CardTitle>
               </CardHeader>
               <CardContent>
-                <p className="text-2xl font-bold">{hygieneSummary.keysInactive}</p>
+                <p className="text-2xl font-bold">{summary?.inactive ?? '—'}</p>
                 <p className="text-xs text-muted-foreground">No use in 30+ days</p>
               </CardContent>
             </Card>
@@ -502,7 +388,7 @@ function ApiKeysPageContent() {
                 <CardTitle className="text-sm">Hygiene Score</CardTitle>
               </CardHeader>
               <CardContent>
-                <p className="text-2xl font-bold">{hygieneSummary.hygieneScore}%</p>
+                <p className="text-2xl font-bold">{hygieneScore == null ? '—' : hygieneScore + '%'}</p>
                 <p className="text-xs text-muted-foreground">Higher is healthier</p>
               </CardContent>
             </Card>
@@ -535,17 +421,10 @@ function ApiKeysPageContent() {
                   />
                 </div>
 
-                <Select
-                  value={ownerFilter || ''}
-                  onChange={(event) => updateFilter(setOwnerFilter, event.target.value)}
-                >
-                  <option value="">All owners</option>
-                  {ownerOptions.map((owner) => (
-                    <option key={owner.id} value={String(owner.id)}>
-                      {owner.username}
-                    </option>
-                  ))}
-                </Select>
+                <UserPicker label="Filter by owner" orgId={orgId} value={filterOwner}
+                  helperText={ownerFilter ? `Owner ID ${ownerFilter}` : undefined}
+                  onSelect={owner => { setFilterOwner(owner); updateFilter(setOwnerFilter, String(owner.id)); }}
+                  onClear={() => { setFilterOwner(null); updateFilter(setOwnerFilter, ''); }} />
 
                 <Select
                   value={normalizedStatusFilter}
@@ -555,6 +434,9 @@ function ApiKeysPageContent() {
                   <option value="active">Active</option>
                   <option value="revoked">Revoked</option>
                   <option value="expired">Expired</option>
+                  <option value="suspended">Suspended</option>
+                  <option value="rotated">Rotated</option>
+                  <option value="unknown">Unknown</option>
                 </Select>
 
                 <div className="flex items-center gap-2">
@@ -585,23 +467,23 @@ function ApiKeysPageContent() {
                     Clear Selection
                   </Button>
                   <Button
-                    onClick={handleRotateSelected}
-                    disabled={selectedRowIds.size === 0 || bulkRotating || bulkRevoking || bulkMutating}
-                    loading={bulkRotating}
+                    onClick={() => mutateSelected('rotate')}
+                    disabled={loading || !rotatable.length || Boolean(bulkAction)}
+                    loading={bulkAction === 'rotate'}
                     loadingText="Rotating..."
                   >
                     <RotateCw className="mr-2 h-4 w-4" />
-                    Rotate Selected ({selectedRowIds.size})
+                    Rotate Selected ({rotatable.length})
                   </Button>
                   <Button
                     variant="destructive"
-                    onClick={handleRevokeSelected}
-                    disabled={selectedRowIds.size === 0 || bulkRevoking || bulkRotating || bulkMutating}
-                    loading={bulkRevoking}
+                    onClick={() => mutateSelected('revoke')}
+                    disabled={loading || !revocable.length || Boolean(bulkAction)}
+                    loading={bulkAction === 'revoke'}
                     loadingText="Revoking..."
                   >
                     <ShieldOff className="mr-2 h-4 w-4" />
-                    Revoke Selected ({selectedRowIds.size})
+                    Revoke Selected ({revocable.length})
                   </Button>
                 </div>
               </div>
@@ -611,7 +493,7 @@ function ApiKeysPageContent() {
                 <div className="py-4">
                   <TableSkeleton rows={8} columns={9} />
                 </div>
-              ) : totalItems === 0 ? (
+              ) : error ? <Button variant="outline" onClick={loadUnifiedApiKeys}>Retry inventory</Button> : totalItems === 0 ? (
                 <EmptyState
                   icon={Key}
                   title="No API keys match the current filters."
@@ -637,7 +519,8 @@ function ApiKeysPageContent() {
               ) : (
                 <>
                   <UnifiedApiKeysTable
-                    rows={paginatedRows}
+                    usageAvailable={usageAvailable}
+                    rows={rows}
                     selectedRowIds={selectedRowIds}
                     onToggleRowSelection={handleToggleRowSelection}
                     onToggleAllSelection={handleToggleAllSelection}
@@ -662,10 +545,7 @@ function ApiKeysPageContent() {
 
           {/* Create Key Dialog */}
           <Dialog open={createDialogOpen} onOpenChange={(open) => {
-            if (!open && newKeyValue) {
-              // Don't allow silent dismissal when secret is displayed — force confirmation via Done button
-              return;
-            }
+            if (!open && (createPending.current || issuedKey)) return;
             setCreateDialogOpen(open);
           }}>
             <DialogContent>
@@ -673,53 +553,44 @@ function ApiKeysPageContent() {
                 <DialogTitle>Create API Key</DialogTitle>
                 <DialogDescription>Select a user and configure the new API key.</DialogDescription>
               </DialogHeader>
-              {newKeyValue ? (
+              {issuedKey ? (
                 <div className="space-y-4 py-4">
                   <Alert className="border-yellow-300 bg-yellow-50">
                     <AlertDescription>
                       <p className="mb-2 font-semibold text-yellow-800">
-                        Save this API key now — it will not be shown again.
+                        {issuedKey.value
+                          ? `Save the API key for ${issuedKey.owner} now. It will only be shown once.`
+                          : `Key created for ${issuedKey.owner}. The server returned no key value.`}
                       </p>
-                      <div className="flex items-center gap-2">
+                      {issuedKey.value && <div className="flex items-center gap-2">
                         <code className="flex-1 rounded bg-yellow-100 p-2 font-mono text-sm break-all">
-                          {newKeyValue}
+                          {issuedKey.value}
                         </code>
-                        <Button variant="outline" size="sm" onClick={() => copyToClipboard(newKeyValue)}>
+                        <Button variant="outline" size="sm" aria-label="Copy API key" onClick={() => copyToClipboard(issuedKey.value)}>
                           <Copy className="h-4 w-4" />
                         </Button>
-                      </div>
+                      </div>}
                     </AlertDescription>
                   </Alert>
                   <div className="flex justify-end">
                     <Button onClick={async () => {
-                      const confirmed = await confirm({
+                      const confirmed = !issuedKey.value || await confirm({
                         title: 'Dismiss API key',
                         message: 'Have you saved this API key? It will not be shown again.',
                         confirmText: 'Yes, I saved it',
                         variant: 'warning',
                       });
                       if (confirmed) {
+                        setIssuedKey(null);
                         setCreateDialogOpen(false);
                       }
                     }}>Done</Button>
                   </div>
                 </div>
               ) : (
-                <div className="space-y-4 py-4">
+                <fieldset className="space-y-4 py-4" disabled={creatingKey}>
                   <div className="space-y-2">
-                    <Label htmlFor="create-key-user">User</Label>
-                    <Select
-                      id="create-key-user"
-                      value={createUserId}
-                      onChange={(e) => setCreateUserId(e.target.value)}
-                    >
-                      <option value="">Select a user...</option>
-                      {ownerOptions.map((owner) => (
-                        <option key={owner.id} value={String(owner.id)}>
-                          {owner.username}
-                        </option>
-                      ))}
-                    </Select>
+                    <UserPicker label="User" orgId={orgId} value={createOwner} onSelect={setCreateOwner} onClear={() => setCreateOwner(null)} />
                   </div>
                   <div className="space-y-2">
                     <Label htmlFor="create-key-name">Key Name</Label>
@@ -766,7 +637,7 @@ function ApiKeysPageContent() {
                       Create Key
                     </Button>
                   </div>
-                </div>
+                </fieldset>
               )}
             </DialogContent>
           </Dialog>
@@ -783,7 +654,6 @@ function ApiKeysPageContent() {
           </Card>
         </div>
       </ResponsiveLayout>
-    </PermissionGuard>
   );
 }
 

@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, patch
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_rate_limiter_dep
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
 
@@ -48,9 +49,13 @@ def _consistency_json():
 
 
 @pytest.fixture()
-def client(tmp_path, monkeypatch):
+def client(tmp_path, monkeypatch, request):
     db_path = tmp_path / "analysis_integration.db"
-    db = CharactersRAGDB(str(db_path), client_id="analysis_test_user")
+    backend = None
+    if getattr(request, "param", "sqlite") == "postgresql":
+        from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+        backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
+    db = CharactersRAGDB(str(db_path), client_id="analysis_test_user", backend=backend)
 
     async def override_user():
         return User(id=1, username="tester", email="t@e.com", is_active=True, is_admin=True)
@@ -69,10 +74,20 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("ROUTES_DISABLE", "media,audio")
     monkeypatch.setenv("SKIP_AUDIO_ROUTERS_IN_TESTS", "1")
 
-    from tldw_Server_API.app import main as app_main
+    if hasattr(request, "param"):
+        # Native backend matrix exercises the real routes without unrelated startup workers.
+        from fastapi import FastAPI
 
-    importlib.reload(app_main)
-    fastapi_app = app_main.app
+        from tldw_Server_API.app.api.v1.endpoints.writing_manuscripts import router
+
+        fastapi_app = FastAPI()
+        fastapi_app.add_middleware(ChaChaOperationMiddleware)
+        fastapi_app.include_router(router, prefix=PREFIX)
+    else:
+        from tldw_Server_API.app import main as app_main
+
+        importlib.reload(app_main)
+        fastapi_app = app_main.app
 
     fastapi_app.dependency_overrides[get_request_user] = override_user
     fastapi_app.dependency_overrides[get_chacha_db_for_user] = override_db
@@ -82,6 +97,9 @@ def client(tmp_path, monkeypatch):
         yield c
 
     fastapi_app.dependency_overrides.clear()
+    db.close_connection()
+    if backend is not None:
+        backend.get_pool().close_all()
 
 
 def _create_project_chapter_scene(client: TestClient) -> tuple[str, str, str]:
@@ -505,11 +523,10 @@ def test_analyze_scene_rejects_unknown_provider_override(client: TestClient, mon
     import tldw_Server_API.app.api.v1.endpoints.writing_manuscripts as writing_endpoint
 
     monkeypatch.setattr(
-        writing_endpoint,
-        "get_provider_manager",
+        "tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager",
         lambda: SimpleNamespace(providers=["openai"], primary_provider="openai"),
     )
-    monkeypatch.setattr(writing_endpoint, "is_model_known_for_provider", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.is_model_known_for_provider", lambda *_args, **_kwargs: True)
 
     resp = client.post(
         f"{PREFIX}/scenes/{scene_id}/analyze",
@@ -526,13 +543,11 @@ def test_analyze_scene_rejects_unknown_model_override(client: TestClient, monkey
     import tldw_Server_API.app.api.v1.endpoints.writing_manuscripts as writing_endpoint
 
     monkeypatch.setattr(
-        writing_endpoint,
-        "get_provider_manager",
+        "tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager",
         lambda: SimpleNamespace(providers=["openai"], primary_provider="openai"),
     )
     monkeypatch.setattr(
-        writing_endpoint,
-        "is_model_known_for_provider",
+        "tldw_Server_API.app.core.Chat.chat_service.is_model_known_for_provider",
         lambda provider, model: False if provider == "openai" and model == "bad-model" else True,
     )
 
@@ -575,11 +590,10 @@ def test_project_analysis_rejects_unknown_provider_override(
     import tldw_Server_API.app.api.v1.endpoints.writing_manuscripts as writing_endpoint
 
     monkeypatch.setattr(
-        writing_endpoint,
-        "get_provider_manager",
+        "tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager",
         lambda: SimpleNamespace(providers=["openai"], primary_provider="openai"),
     )
-    monkeypatch.setattr(writing_endpoint, "is_model_known_for_provider", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.is_model_known_for_provider", lambda *_args, **_kwargs: True)
 
     resp = client.post(
         f"{PREFIX}/projects/{project_id}/analyze/{analysis_route}",
@@ -601,13 +615,11 @@ def test_project_analysis_rejects_unknown_model_override(
     import tldw_Server_API.app.api.v1.endpoints.writing_manuscripts as writing_endpoint
 
     monkeypatch.setattr(
-        writing_endpoint,
-        "get_provider_manager",
+        "tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager",
         lambda: SimpleNamespace(providers=["openai"], primary_provider="openai"),
     )
     monkeypatch.setattr(
-        writing_endpoint,
-        "is_model_known_for_provider",
+        "tldw_Server_API.app.core.Chat.chat_service.is_model_known_for_provider",
         lambda provider, model: False if provider == "openai" and model == "bad-model" else True,
     )
 
@@ -662,3 +674,91 @@ def test_analyze_consistency_project(client: TestClient):
     assert data[0]["analysis_type"] == "consistency"
     assert data[0]["result"]["overall_score"] == 0.92
     assert data[0]["score"] == 0.92
+
+
+@pytest.mark.parametrize("client", ["sqlite", "postgresql"], indirect=True)
+@pytest.mark.parametrize("scope", ["scene", "chapter"])
+def test_analysis_runs_each_distinct_type_in_encounter_order(client, scope):
+    project_id, chapter_id, scene_id = _create_project_chapter_scene(client)
+    requested = ["consistency", "pacing", "consistency", "plot_holes", "pacing"]
+    outputs = [_consistency_json(), _pacing_json(), _plot_holes_json()]
+    run = AsyncMock(side_effect=[_mock_llm_response(text) for text in outputs])
+    url = f"{PREFIX}/scenes/{scene_id}/analyze" if scope == "scene" else f"{PREFIX}/chapters/{chapter_id}/analyze"
+    with patch(f"{_LLM_MODULE}.perform_chat_api_call_async", run):
+        resp = client.post(url, json={"analysis_types": requested})
+    assert resp.status_code == 200, resp.text
+    assert [row["analysis_type"] for row in resp.json()] == ["consistency", "pacing", "plot_holes"]
+    assert [row["score"] for row in resp.json()] == [0.92, 0.6, None]
+    assert run.await_count == client.get(f"{PREFIX}/projects/{project_id}/analyses").json()["total"] == 3
+
+
+@pytest.mark.parametrize("client", ["sqlite"], indirect=True)
+@pytest.mark.parametrize(
+    ("response", "expected_status"),
+    [("[]", 502), ("null", 502), ('"unusable"', 502), ("invalid private provider text", 502),
+     ('{"error":"private provider error"}', 502), ('{}', 502), ('{"pacing": true}', 502),
+     ('{"pacing": NaN}', 502), (RuntimeError("private transport error"), 503)],
+)
+def test_failed_provider_result_cannot_publish_a_partial_batch(client, response, expected_status):
+    project_id, _chapter, scene_id = _create_project_chapter_scene(client)
+    failed = response if isinstance(response, Exception) else _mock_llm_response(response)
+    run = AsyncMock(side_effect=[_mock_llm_response(_consistency_json()), failed])
+    with patch(f"{_LLM_MODULE}.perform_chat_api_call_async", run):
+        resp = client.post(f"{PREFIX}/scenes/{scene_id}/analyze", json={"analysis_types": ["consistency", "pacing"]})
+    assert resp.status_code == expected_status, resp.text
+    assert "private" not in resp.text
+    assert client.get(f"{PREFIX}/projects/{project_id}/analyses?include_stale=true").json()["total"] == 0
+
+
+@pytest.mark.parametrize("client", ["sqlite", "postgresql"], indirect=True)
+@pytest.mark.parametrize("mutation", ["scene", "chapter-order", "character", "world"])
+def test_concurrent_manuscript_mutation_discards_obsolete_analysis(client, mutation):
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    from functools import partial
+    from threading import Event
+
+    project_id, chapter, scene = _create_project_chapter_scene(client)
+    start, resume = Event(), Event()
+    result = _pacing_json()
+    if mutation == "scene":
+        url = f"{PREFIX}/scenes/{scene}/analyze"
+        edit = partial(client.patch, f"{PREFIX}/scenes/{scene}", json={"content_plain": "Changed text"},
+                                    headers={"expected-version": "1"})
+    elif mutation == "chapter-order":
+        other = client.post(
+            f"{PREFIX}/chapters/{chapter}/scenes",
+            json={"title": "Later", "content_plain": "Ending.", "sort_order": 1},
+        )
+        assert other.status_code == 201
+        url = f"{PREFIX}/chapters/{chapter}/analyze"
+        edit = partial(client.post, f"{PREFIX}/projects/{project_id}/reorder", json={
+            "entity_type": "scenes",
+            "items": [{"id": scene, "sort_order": 2}, {"id": other.json()["id"], "sort_order": 1}],
+        })
+    else:
+        entity = "characters" if mutation == "character" else "world-info"
+        fields = {"name": "Old", "role": "protagonist"} if mutation == "character" else {"name": "Old", "kind": "location"}
+        added = client.post(f"{PREFIX}/projects/{project_id}/{entity}", json=fields)
+        assert added.status_code == 201, added.text
+        url = f"{PREFIX}/projects/{project_id}/analyze/consistency"
+        result = _consistency_json()
+        edit = partial(client.patch, f"{PREFIX}/{entity}/{added.json()['id']}", json={"name": "Changed"},
+                                    headers={"expected-version": "1"})
+
+    async def provider(**_kwargs):
+        start.set()
+        assert await asyncio.to_thread(resume.wait, 20)
+        return _mock_llm_response(result)
+
+    with patch(f"{_LLM_MODULE}.perform_chat_api_call_async", provider), ThreadPoolExecutor(max_workers=1) as pool:
+        request = pool.submit(client.post, url, json={})
+        try:
+            assert start.wait(20)
+            changed = edit()
+            assert changed.status_code in (200, 204), changed.text
+        finally:
+            resume.set()
+        response = request.result(timeout=20)
+    assert response.status_code == 409, response.text
+    assert client.get(f"{PREFIX}/projects/{project_id}/analyses").json()["total"] == 0

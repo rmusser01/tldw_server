@@ -54,3 +54,26 @@ def test_websearch_request_accepts_searxng_alias():
     )
 
     assert payload.engine == "searx"
+
+
+def test_websearch_request_accepts_deepseek_and_need_content():
+    from tldw_Server_API.app.api.v1.schemas.websearch_schemas import WebSearchRequest
+
+    payload = WebSearchRequest(
+        query="deepseek search api",
+        engine="deepseek",
+        deepseek_need_content=True,
+    )
+    assert payload.engine == "deepseek"
+    assert payload.deepseek_need_content is True
+
+
+def test_websearch_request_rejects_deepseek_query_over_128_chars():
+    from tldw_Server_API.app.api.v1.schemas.websearch_schemas import WebSearchRequest
+
+    with pytest.raises(ValidationError, match="128-character limit"):
+        WebSearchRequest(
+            query="a" * 115,
+            engine="deepseek",
+            site_blacklist=["very-long-domain.example.com"],
+        )

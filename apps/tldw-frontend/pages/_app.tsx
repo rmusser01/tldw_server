@@ -68,6 +68,14 @@ const IndependentBuddyHost = dynamic(
   { ssr: false }
 )
 
+const BrowserExecutionHost = dynamic(
+  () =>
+    import("@/components/Common/BrowserExecutionHost").then(
+      (module) => module.BrowserExecutionHost
+    ),
+  { ssr: false }
+)
+
 // Ordered to match high-traffic navigation:
 // - Route-registry eager imports (chat/media/media-multi/research)
 // - Default sidebar shortcut selections (prompts/characters/dictionaries/world-books/knowledge)
@@ -90,6 +98,9 @@ const SECONDARY_WARM_PREFETCH_ROUTES = [
 ] as const
 
 const DEGRADED_READINESS_ROUTES = new Set(["/chat", "/research-workspace"])
+// Signed-out pages: no login redirect, no layout, no first-run gate.
+const PUBLIC_AUTH_ROUTES = new Set(["/login", "/auth/magic-link", "/auth/reset-password"])
+const PUBLIC_AUDIENCE_ROUTES = new Set(["/for/journalists", "/for/researchers", "/for/osint"])
 
 const PREFETCH_STEP_DELAY_MS = 250
 const PREFETCH_IDLE_TIMEOUT_MS = 2000
@@ -266,14 +277,23 @@ const getConfiguredAuthState = async (
   }
 }
 
-export default function App({ Component, pageProps }: AppProps) {
+export default function App(props: AppProps) {
+  const { pathname } = useRouter()
+  if (PUBLIC_AUDIENCE_ROUTES.has(pathname)) {
+    const { Component, pageProps } = props
+    return <Component {...pageProps} />
+  }
+  return <ApplicationShell {...props} />
+}
+
+function ApplicationShell({ Component, pageProps }: AppProps) {
   const router = useRouter()
   const pathname = router.pathname || ""
   const routePath =
     pathname.length > 1 && pathname.endsWith("/")
       ? pathname.slice(0, -1)
       : pathname
-  const isPublicAuthRoute = routePath === "/login"
+  const isPublicAuthRoute = PUBLIC_AUTH_ROUTES.has(routePath)
   const isSetupRoute = routePath === "/setup"
   const isDebugRoute =
     routePath === "/__debug__" || routePath.startsWith("/__debug__/")
@@ -495,7 +515,15 @@ export default function App({ Component, pageProps }: AppProps) {
     }
   }, [authResolved, isAuthenticated, isPublicAuthRoute, routePath, router])
 
-  const hideShellNav = !authResolved || !isAuthenticated
+  const isHostedMode = isHostedTldwDeployment()
+  const allowUnauthenticatedSelfHostedChatShell =
+    routePath === "/chat" &&
+    authResolved &&
+    !requiresLogin &&
+    !isHostedMode
+  const hideShellNav =
+    !authResolved ||
+    (!isAuthenticated && !allowUnauthenticatedSelfHostedChatShell)
   const shouldAllowDegradedReadiness = DEGRADED_READINESS_ROUTES.has(routePath)
   const firstRunRouteParts = React.useMemo(
     () => splitRouteAsPath(router.asPath || routePath || "/"),
@@ -565,7 +593,10 @@ export default function App({ Component, pageProps }: AppProps) {
     </OptionLayout>
   )
 
-  const gatedContent = isPublicAuthRoute ? (
+  const isChatRedirectRoute =
+    routePath === "/chat/agent" || routePath === "/chat-workspace"
+
+  const gatedContent = isPublicAuthRoute || isChatRedirectRoute ? (
     <Component {...pageProps} />
   ) : shouldBypassGates ? (
     layoutContent
@@ -587,10 +618,15 @@ export default function App({ Component, pageProps }: AppProps) {
               <IndependentBuddyHost />
             </ErrorBoundary>
           ) : null}
+          {!isPublicAuthRoute ? (
+            <ErrorBoundary>
+              <BrowserExecutionHost />
+            </ErrorBoundary>
+          ) : null}
           <ErrorBoundary>
             <ServerReadinessGate
-              bypass={shouldBypassGates}
-              blocking={routePath !== "/chat"}
+              bypass={shouldBypassGates || isChatRedirectRoute}
+              blocking={routePath !== "/chat" && !isChatRedirectRoute}
               allowDegraded={shouldAllowDegradedReadiness}
               configuredServerUrl={configuredServerUrl}
               nonBlocking={isAuthenticated}>

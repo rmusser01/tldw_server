@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useCompareMode } from '../useCompareMode'
 import { useModelComparison } from '@/components/Option/Playground/hooks/useModelComparison'
 import { useStoreMessageOption } from '@/store/option'
+import { getCompareState } from '@/db/dexie/helpers'
 
 const boundary = vi.hoisted(() => ({ loading: true, enabled: false, save: vi.fn(), setFlag: vi.fn() }))
 vi.mock('@plasmohq/storage/hook', () => ({ useStorage: (key: string, fallback: unknown) => [key === 'ff_compareMode' ? boundary.enabled : fallback, boundary.setFlag, { isLoading: boundary.loading }] }))
@@ -55,4 +56,27 @@ it('retains the existing force-enabled qualification while preference storage lo
   await act(async () => { await vi.advanceTimersByTimeAsync(500) })
   expect(hook.result.current.compareMode).toBe(true)
   expect(hook.result.current.compareFeatureEnabled).toBe(true)
+})
+
+it('keeps compare models when a new chat is first saved', async () => {
+  boundary.loading = false; boundary.enabled = true
+  vi.mocked(getCompareState).mockResolvedValueOnce(null)
+  useStoreMessageOption.setState({ compareMode: true, compareSelectedModels: ['A', 'B'], chatDraftAddress: null, chatDraftTransition: null })
+  useStoreMessageOption.getState().startNewChatDraft(false)
+  let historyId: string | null = null
+  const hook = renderHook(() => useCompareMode({ historyId }))
+  await act(async () => {})
+  act(() => {
+    useStoreMessageOption.getState().setChatDraftAddress(
+      { kind: 'local', id: 'h9', profileId: 'profile-1' },
+      { kind: 'bind', sourceAddress: useStoreMessageOption.getState().chatDraftAddress }
+    )
+    historyId = 'h9'
+  })
+  hook.rerender()
+  await act(async () => {})
+  await act(async () => { await vi.advanceTimersByTimeAsync(500) })
+  expect(useStoreMessageOption.getState().compareMode).toBe(true)
+  expect(useStoreMessageOption.getState().compareSelectedModels).toEqual(['A', 'B'])
+  expect(boundary.save).toHaveBeenLastCalledWith(expect.objectContaining({ history_id: 'h9', compareMode: true, compareSelectedModels: ['A', 'B'] }))
 })

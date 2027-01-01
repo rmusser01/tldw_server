@@ -2,19 +2,28 @@ import React from 'react'
 import type { MessageInstance } from 'antd/es/message/interface'
 import type { QueryClient } from '@tanstack/react-query'
 import { useQuery } from '@tanstack/react-query'
-import { bgRequest } from '@/services/background-proxy'
+import { bgRequest, type BgRequestInit } from '@/services/background-proxy'
+import {
+  createSmartMoodboardApi,
+  removeNoteFromMoodboardApi,
+  updateMoodboardRulesApi
+} from '@/services/notes-workspace'
 import { CAPTURED_NOTE_KEYWORD } from '@/services/note-capture'
+import { describeNotesCollectionWriteError, formatServerRequestErrorToast } from '@/utils/server-error-message'
 import { getSetting, setSetting } from '@/services/settings/registry'
 import {
   NOTES_PAGE_SIZE_SETTING,
   NOTES_NOTEBOOKS_SETTING,
 } from '@/services/settings/ui-settings'
+import { limitNotesFilterTokens } from '@/services/notes-filter-tokens'
 import type { NoteListItem } from '@/components/Notes/notes-manager-types'
 import type {
+  NotesBrowseSortOption,
   NotesSortOption,
   NotesListViewMode,
   MoodboardSummary,
   NotebookFilterOption,
+  NotesPageFetchOptions,
 } from '../notes-manager-types'
 import {
   extractBacklink,
@@ -33,10 +42,46 @@ import {
   NOTE_SEARCH_DEBOUNCE_MS,
   promptModal,
 } from '../notes-manager-utils'
+import { normalizeNoteSearchSnippet } from '../NoteSearchSnippet'
 import type { ConfirmDangerOptions } from '@/components/Common/confirm-danger'
 import { isSameNotesListRowsKind } from '../notes-list-cache'
+import { buildNotesTagSearchParams, tagMatchToggleApplies } from '../notes-tag-match'
+import {
+  SELECT_ALL_MATCHING_CAP,
+  useNotesMatchingSelection,
+  type NotesBulkSelectionControls
+} from './useNotesMatchingSelection'
 
 type ConfirmDanger = (options: ConfirmDangerOptions) => Promise<boolean>
+
+/** A list, search or Trash row as the list shows it. */
+const mapNoteListItem = (n: any): NoteListItem => {
+  const links = extractBacklink(n)
+  const keywords = extractKeywords(n)
+  return {
+    id: n?.id,
+    title: n?.title,
+    content: n?.content ?? n?.content_preview,
+    content_preview: n?.content_preview ?? null,
+    updated_at: n?.updated_at ?? n?.last_modified ?? n?.lastModified,
+    deleted: Boolean(n?.deleted),
+    conversation_id: links.conversation_id,
+    message_id: links.message_id,
+    keywords,
+    cover_image_url:
+      typeof n?.cover_image_url === 'string' && n.cover_image_url.trim().length > 0
+        ? n.cover_image_url
+        : null,
+    membership_source:
+      n?.membership_source === 'manual' ||
+      n?.membership_source === 'smart' ||
+      n?.membership_source === 'both'
+        ? n.membership_source
+        : undefined,
+    version: toNoteVersion(n) ?? undefined,
+    snippet: normalizeNoteSearchSnippet(n?.snippet)
+  }
+}
 type NotesAuthorityScope = string | null | undefined
 type NotesAuthorityOwner = {
   scope: NotesAuthorityScope
@@ -128,10 +173,30 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
   const [searchTipsQuery, setSearchTipsQuery] = React.useState('')
   const [page, setPage] = React.useState(1)
   const [pageSize, setPageSize] = React.useState(20)
-  const [sortOption, setSortOption] = React.useState<NotesSortOption>('modified_desc')
+  const [sortOption, setBrowseSortOption] = React.useState<NotesBrowseSortOption>('modified_desc')
+  // A text search starts on Best match (NL-07); a sort picked during it lasts until it ends.
+  const [searchSortOption, setSearchSortOption] = React.useState<NotesSortOption>('relevance')
   const [listMode, setListMode] = React.useState<'active' | 'trash'>('active')
   const [listViewMode, setListViewMode] = React.useState<NotesListViewMode>('list')
-  const listQueryViewMode = listViewMode === 'graph' ? 'list' : listViewMode
+  // Inbox is a scope beside Notes and Trash, so it survives a change of view (R2-ORG-01).
+  const [inboxScope, setInboxScope] = React.useState(false)
+  // Days a note stays in Trash before the server purges it; null when no purge job runs (ADR-142).
+  const [trashRetentionDays, setTrashRetentionDays] = React.useState<number | null>(null)
+  const bestMatchAvailable =
+    listMode === 'active' && listViewMode !== 'moodboard' && query.trim().length > 0
+  const effectiveSortOption: NotesSortOption = bestMatchAvailable ? searchSortOption : sortOption
+  const setSortOption = React.useCallback(
+    (option: NotesSortOption) => {
+      if (bestMatchAvailable) setSearchSortOption(option)
+      else if (option !== 'relevance') setBrowseSortOption(option)
+    },
+    [bestMatchAvailable]
+  )
+  React.useEffect(() => {
+    if (!bestMatchAvailable) setSearchSortOption('relevance')
+  }, [bestMatchAvailable])
+  const listQueryViewMode =
+    listViewMode === 'graph' || listViewMode === 'tasks' ? 'list' : listViewMode
   // Render-state transitions stay local to React until this tree commits.
   const [storedAuthorityOwner, setStoredAuthorityOwner] =
     React.useState<NotesAuthorityOwner>(() => ({
@@ -156,6 +221,12 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
     authorityOwner,
     isCurrentAuthority,
     0
+  )
+  /** Trash search (NL-05): a title or content substring, matched on the server. */
+  const [trashQuery, setTrashQueryState] = useAuthorityOwnedState(
+    authorityOwner,
+    isCurrentAuthority,
+    ''
   )
   const [bulkSelectedIds, setBulkSelectedIds] = useAuthorityOwnedState(
     authorityOwner,
@@ -213,25 +284,40 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
     [notebookOptions, selectedNotebookId]
   )
 
-  const effectiveKeywordTokens = React.useMemo(() => {
-    const effectiveNotebookKeywordTokens =
+  const effectiveNotebookKeywordTokens = React.useMemo(
+    () =>
       authorityScope === undefined
         ? notebookKeywordTokens
-        : selectedNotebook?.keywords ?? []
-    const merged = [
-      ...(listViewMode === 'inbox' ? [CAPTURED_NOTE_KEYWORD] : []),
-      ...keywordTokens,
-      ...effectiveNotebookKeywordTokens
-    ]
-    const deduped: string[] = []
-    for (const token of merged) {
-      const normalized = String(token || '').trim().toLowerCase()
-      if (!normalized) continue
-      if (deduped.includes(normalized)) continue
-      deduped.push(normalized)
-    }
-    return deduped
-  }, [authorityScope, keywordTokens, listViewMode, notebookKeywordTokens, selectedNotebook])
+        : selectedNotebook?.keywords ?? [],
+    [authorityScope, notebookKeywordTokens, selectedNotebook]
+  )
+  // The server takes at most 20 tags in one search (W7-4, decision 40). The
+  // Inbox scope's and saved filter's tags come first; picked tags fill the rest.
+  const effectiveKeywordTokens = React.useMemo(
+    () =>
+      limitNotesFilterTokens({
+        required: [
+          ...(inboxScope && listMode === 'active' ? [CAPTURED_NOTE_KEYWORD] : []),
+          ...effectiveNotebookKeywordTokens
+        ],
+        picked: keywordTokens
+      }).tokens,
+    [effectiveNotebookKeywordTokens, inboxScope, keywordTokens, listMode]
+  )
+  // The view's tag and a saved filter's tags always all match, whatever the
+  // any/all toggle says (NL-12, decision 19); the toggle is for picked tags.
+  const requiredKeywordTokens = React.useMemo(
+    () =>
+      [
+        ...(inboxScope && listMode === 'active' ? [CAPTURED_NOTE_KEYWORD] : []),
+        ...effectiveNotebookKeywordTokens
+      ]
+        .map((token) => String(token || '').trim().toLowerCase())
+        .filter(Boolean),
+    [effectiveNotebookKeywordTokens, inboxScope, listMode]
+  )
+  /** The toggle applies to the tags the reader picked, so it shows for two or more. */
+  const tagMatchApplies = tagMatchToggleApplies(keywordTokens)
 
   const clearSearchQueryTimeout = React.useCallback(() => {
     if (searchQueryTimeoutRef.current != null) {
@@ -246,7 +332,8 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
     toks: string[],
     fetchPage: number,
     fetchPageSize: number,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    options?: NotesPageFetchOptions
   ): Promise<{ items: any[]; total: number }> => {
     const requestOwner = authorityOwner
     if (!isCurrentAuthority(requestOwner)) {
@@ -257,24 +344,33 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
       return { items: [], total: 0 }
     }
 
+    // Text searches sort by best match unless another sort is picked; tags alone use the list's sort.
+    const fetchSort: NotesSortOption = qstr ? searchSortOption : sortOption
     const params = new URLSearchParams()
     if (qstr) params.set('query', qstr)
     params.set('limit', String(fetchPageSize))
     params.set('offset', String((fetchPage - 1) * fetchPageSize))
     params.set('include_keywords', 'true')
-    params.set('sort_by', NOTE_SORT_API_PARAMS[sortOption].sortBy)
-    params.set('sort_order', NOTE_SORT_API_PARAMS[sortOption].sortOrder)
-    let tokenCount = 0
-    toks.forEach((tok) => {
-      const v = tok.trim()
-      if (v.length > 0) {
-        params.append('tokens', v)
-        tokenCount += 1
-      }
+    params.set('sort_by', NOTE_SORT_API_PARAMS[fetchSort].sortBy)
+    params.set('sort_order', NOTE_SORT_API_PARAMS[fetchSort].sortOrder)
+    // Picked tags come from the reader's own picks, so a tag that is also
+    // required (Inbox, a saved filter) still counts as picked (NL-12 review).
+    const searchTokens = toks.map((tok) => tok.trim().toLowerCase())
+    const pickedInList = keywordTokens
+      .map((tok) => String(tok || '').trim().toLowerCase())
+      .filter((tok) => searchTokens.includes(tok))
+    buildNotesTagSearchParams(params, {
+      picked: [
+        ...pickedInList,
+        ...searchTokens.filter((tok) => !requiredKeywordTokens.includes(tok) && !pickedInList.includes(tok))
+      ],
+      required: searchTokens.filter((tok) => requiredKeywordTokens.includes(tok)),
+      match: tagMatch
     })
-    if (tokenCount > 1) params.set('tokens_match', tagMatch)
     // `items` is all the list reads; skip the duplicate arrays (NS-04).
     params.set('legacy_aliases', 'false')
+    // Gathering ids (select all, export) needs no match excerpts.
+    if (options?.includeSnippets === false) params.set('include_snippets', 'false')
 
     const abs = await bgRequest<any>({
       path: `/api/v1/notes/search/?${params.toString()}` as any,
@@ -309,52 +405,42 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
       totalVal = Number(totalCandidate) || 0
     }
 
-    return { items: sortNoteRows(items, sortOption), total: totalVal }
-  }, [authorityOwner, isCurrentAuthority, sortOption, tagMatch])
+    return { items: sortNoteRows(items, fetchSort), total: totalVal }
+  }, [authorityOwner, isCurrentAuthority, keywordTokens, requiredKeywordTokens, searchSortOption, sortOption, tagMatch])
 
-  const fetchNotes = React.useCallback(async (): Promise<NoteListItem[]> => {
+  /**
+   * One page of the current list: Trash, a search or tag filter, or the whole
+   * library. Null when the account changed while it loaded. The list reads its
+   * page through this, and "Select all matching" reads every page (NL-05).
+   */
+  const fetchListPage = React.useCallback(async (
+    fetchPage: number,
+    fetchPageSize: number,
+    signal?: AbortSignal,
+    options?: NotesPageFetchOptions
+  ): Promise<{ items: any[]; total: number; retentionDays?: number | null } | null> => {
     const requestOwner = authorityOwner
-    if (!isCurrentAuthority(requestOwner)) return []
-    const mapNoteListItem = (n: any): NoteListItem => {
-      const links = extractBacklink(n)
-      const keywords = extractKeywords(n)
-      return {
-        id: n?.id,
-        title: n?.title,
-        content: n?.content ?? n?.content_preview,
-        content_preview: n?.content_preview ?? null,
-        updated_at: n?.updated_at ?? n?.last_modified ?? n?.lastModified,
-        deleted: Boolean(n?.deleted),
-        conversation_id: links.conversation_id,
-        message_id: links.message_id,
-        keywords,
-        cover_image_url:
-          typeof n?.cover_image_url === 'string' && n.cover_image_url.trim().length > 0
-            ? n.cover_image_url
-            : null,
-        membership_source:
-          n?.membership_source === 'manual' ||
-          n?.membership_source === 'smart' ||
-          n?.membership_source === 'both'
-            ? n.membership_source
-            : undefined,
-        version: toNoteVersion(n) ?? undefined
-      }
-    }
-
+    if (!isCurrentAuthority(requestOwner)) return null
+    const oldestFirst = options?.oldestFirst === true
+    const pageSort = oldestFirst
+      ? { sortBy: 'created_at', sortOrder: 'asc' }
+      : NOTE_SORT_API_PARAMS[sortOption]
+    const orderRows = (rows: any[]) => (oldestFirst ? rows : sortNoteRows(rows, sortOption))
     if (listMode === 'trash') {
       const params = new URLSearchParams()
-      params.set('limit', String(pageSize))
-      params.set('offset', String((page - 1) * pageSize))
+      params.set('limit', String(fetchPageSize))
+      params.set('offset', String((fetchPage - 1) * fetchPageSize))
       params.set('include_keywords', 'true')
-      params.set('sort_by', NOTE_SORT_API_PARAMS[sortOption].sortBy)
-      params.set('sort_order', NOTE_SORT_API_PARAMS[sortOption].sortOrder)
+      params.set('sort_by', pageSort.sortBy)
+      params.set('sort_order', pageSort.sortOrder)
       params.set('legacy_aliases', 'false')
+      if (trashQuery) params.set('query', trashQuery)
       const res = await bgRequest<any>({
         path: `/api/v1/notes/trash?${params.toString()}` as any,
-        method: 'GET' as any
+        method: 'GET' as any,
+        abortSignal: signal
       })
-      if (!isCurrentAuthority(requestOwner)) return []
+      if (!isCurrentAuthority(requestOwner)) return null
       const items = Array.isArray(res?.items) ? res.items : (Array.isArray(res) ? res : [])
       const totalItems =
         Number(
@@ -364,11 +450,44 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
             items.length ??
             0
         ) || 0
-      setTotal(totalItems)
-      return sortNoteRows(items, sortOption).map(mapNoteListItem)
+      const retentionDays = typeof res?.trash_retention_days === 'number' ? res.trash_retention_days : null
+      return { items: orderRows(items), total: totalItems, retentionDays }
     }
+    const q = query.trim()
+    const toks = effectiveKeywordTokens.map((k) => k.toLowerCase())
+    if (q || toks.length > 0) {
+      return fetchFilteredNotesRaw(q, toks, fetchPage, fetchPageSize, signal, options)
+    }
+    // GET /api/v1/notes/ pages with limit/offset and sorts the whole library
+    // server-side; it ignores page/results_per_page.
+    const params = new URLSearchParams()
+    params.set('limit', String(fetchPageSize))
+    params.set('offset', String((fetchPage - 1) * fetchPageSize))
+    params.set('include_keywords', 'true')
+    params.set('sort_by', pageSort.sortBy)
+    params.set('sort_order', pageSort.sortOrder)
+    params.set('legacy_aliases', 'false')
+    const res = await bgRequest<any>({
+      path: `/api/v1/notes/?${params.toString()}` as `/${string}`,
+      method: 'GET' as any,
+      abortSignal: signal
+    })
+    if (!isCurrentAuthority(requestOwner)) return null
+    const items = Array.isArray(res?.items) ? res.items : (Array.isArray(res) ? res : [])
+    const totalItems =
+      Number(
+        res?.pagination?.total ??
+          res?.total ??
+          res?.pagination?.total_items ??
+          items.length
+      ) || 0
+    return { items: orderRows(items), total: totalItems }
+  }, [authorityOwner, effectiveKeywordTokens, fetchFilteredNotesRaw, isCurrentAuthority, listMode, query, sortOption, trashQuery])
 
-    if (listViewMode === 'moodboard') {
+  const fetchNotes = React.useCallback(async (): Promise<NoteListItem[]> => {
+    const requestOwner = authorityOwner
+    if (!isCurrentAuthority(requestOwner)) return []
+    if (listMode !== 'trash' && listViewMode === 'moodboard') {
       if (selectedMoodboardId == null) {
         setTotal(0)
         return []
@@ -400,40 +519,16 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
       return items.map(mapNoteListItem)
     }
 
-    const q = query.trim()
-    const toks = effectiveKeywordTokens.map((k) => k.toLowerCase())
-    if (q || toks.length > 0) {
-      const { items, total: totalVal } = await fetchFilteredNotesRaw(q, toks, page, pageSize)
-      setTotal(totalVal)
-      return items.map(mapNoteListItem)
-    }
-    // GET /api/v1/notes/ pages with limit/offset and sorts the whole library
-    // server-side; it ignores page/results_per_page.
-    const params = new URLSearchParams()
-    params.set('limit', String(pageSize))
-    params.set('offset', String((page - 1) * pageSize))
-    params.set('include_keywords', 'true')
-    params.set('sort_by', NOTE_SORT_API_PARAMS[sortOption].sortBy)
-    params.set('sort_order', NOTE_SORT_API_PARAMS[sortOption].sortOrder)
-    params.set('legacy_aliases', 'false')
-    const res = await bgRequest<any>({
-      path: `/api/v1/notes/?${params.toString()}` as `/${string}`,
-      method: 'GET' as any
-    })
-    if (!isCurrentAuthority(requestOwner)) return []
-    const items = Array.isArray(res?.items) ? res.items : (Array.isArray(res) ? res : [])
-    const totalItems =
-      Number(
-        res?.pagination?.total ??
-          res?.total ??
-          res?.pagination?.total_items ??
-          items.length
-      ) || 0
-    setTotal(totalItems)
-    return sortNoteRows(items, sortOption).map(mapNoteListItem)
-  }, [authorityOwner, effectiveKeywordTokens, fetchFilteredNotesRaw, isCurrentAuthority, listMode, listViewMode, page, pageSize, query, selectedMoodboardId, setTotal, sortOption])
+    const result = await fetchListPage(page, pageSize)
+    if (!result) return []
+    setTotal(result.total)
+    if (listMode === 'trash') setTrashRetentionDays(result.retentionDays ?? null)
+    return result.items.map(mapNoteListItem)
+  }, [authorityOwner, fetchListPage, isCurrentAuthority, listMode, listViewMode, page, pageSize, selectedMoodboardId, setTotal, sortOption])
 
-  const listQueryKey = [
+  const keywordQueryKey = effectiveKeywordTokens.join('|')
+  const activeTrashQuery = listMode === 'trash' ? trashQuery : ''
+  const listQueryKey = React.useMemo(() => [
     'notes',
     listMode,
     listQueryViewMode,
@@ -441,14 +536,16 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
     query,
     page,
     pageSize,
-    sortOption,
+    effectiveSortOption,
     selectedNotebookId ?? 'none',
-    effectiveKeywordTokens.join('|'),
+    keywordQueryKey,
     tagMatch,
+    activeTrashQuery,
     ...(authorityScope === undefined
       ? []
       : ['authority', authorityScope, 'generation', authorityOwner.generation])
-  ]
+  ], [activeTrashQuery, authorityOwner.generation, authorityScope, effectiveSortOption, keywordQueryKey, listMode,
+    listQueryViewMode, page, pageSize, query, selectedMoodboardId, selectedNotebookId, tagMatch])
   const {
     data: queryData,
     error,
@@ -487,11 +584,16 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
   const data = authorityScope === null ? undefined : queryData
   const listErrorMessage = React.useMemo(() => {
     if (!isError) return null
+    if (listMode === 'active' && listViewMode === 'moodboard') {
+      return formatServerRequestErrorToast(error, t('option:notesSearch.requestErrors.loadCollectionNotes', {
+        defaultValue: 'Could not load notes in this collection.'
+      }), t)
+    }
     const messageText = String((error as any)?.message || error || '').trim()
     return messageText || t('option:notesSearch.loadErrorDescription', {
       defaultValue: 'The notes list failed to load. Retry the request or check server health.'
     })
-  }, [error, isError, t])
+  }, [error, isError, listMode, listViewMode, t])
 
   /** Raw notes from the query - pinning is applied at the component level */
   const rawNotes = React.useMemo(() => {
@@ -504,13 +606,51 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
     () => rawNotes.map((note) => String(note.id)),
     [rawNotes]
   )
+  // ---- "Select all N matching" (NL-05) ----
+  const matchingFilterKey = JSON.stringify([
+    authorityOwner.scope ?? null, authorityOwner.generation, listMode, listViewMode,
+    query, effectiveKeywordTokens, tagMatch, selectedNotebookId ?? null, effectiveSortOption, trashQuery
+  ])
+  const fetchMatchingPage = React.useCallback(
+    async (fetchPage: number, fetchPageSize: number, signal: AbortSignal) => {
+      const result = await fetchListPage(fetchPage, fetchPageSize, signal, {
+        oldestFirst: true,
+        includeSnippets: false
+      })
+      return { items: (result?.items ?? []).map(mapNoteListItem), total: result?.total ?? 0 }
+    },
+    [fetchListPage]
+  )
+  const reportSelectAllMatchingError = React.useCallback(() => {
+    message.error(t('option:notesSearch.bulkSelectAllMatchingError', {
+      defaultValue: 'Could not select all matching notes. Try again.'
+    }))
+  }, [message, t])
+  const { matching, selectingAllMatching, selectAllMatching, clearMatchingSelection } = useNotesMatchingSelection({
+    filterKey: matchingFilterKey,
+    fetchPage: listMode === 'active' && listViewMode === 'moodboard' ? null : fetchMatchingPage,
+    onError: reportSelectAllMatchingError
+  })
+  // With every match selected, the selection is the gathered rows, not just this page's.
+  const effectiveBulkSelectedIds = React.useMemo(
+    () => (matching ? matching.notes.map((note) => String(note.id)) : bulkSelectedIds),
+    [bulkSelectedIds, matching]
+  )
   const bulkSelectedIdSet = React.useMemo(
-    () => new Set(bulkSelectedIds),
-    [bulkSelectedIds]
+    () => new Set(effectiveBulkSelectedIds),
+    [effectiveBulkSelectedIds]
   )
   const selectedBulkNotes = React.useMemo(
-    () => rawNotes.filter((note) => bulkSelectedIdSet.has(String(note.id))),
-    [bulkSelectedIdSet, rawNotes]
+    () => (matching ? matching.notes : rawNotes.filter((note) => bulkSelectedIdSet.has(String(note.id)))),
+    [bulkSelectedIdSet, matching, rawNotes]
+  )
+  /** Changing the selection by hand leaves "all matching" for a page selection. */
+  const setPageBulkSelectedIds = React.useCallback(
+    (action: React.SetStateAction<string[]>) => {
+      clearMatchingSelection()
+      setBulkSelectedIds(action)
+    },
+    [clearMatchingSelection, setBulkSelectedIds]
   )
 
   // ---- moodboard pagination ----
@@ -607,6 +747,8 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
 
   const {
     data: moodboardQueryData,
+    error: moodboardQueryError,
+    isError: hasMoodboardListError,
     isFetching: isMoodboardsFetching,
     refetch: refetchMoodboardsQuery
   } = useQuery({
@@ -632,13 +774,18 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
   })
   const moodboardData =
     authorityScope === null ? undefined : moodboardQueryData
-  const refetchMoodboards = React.useCallback(() => {
-    const requestOwner = authorityOwner
-    if (!isCurrentAuthority(requestOwner)) {
-      return Promise.resolve(undefined)
-    }
-    return refetchMoodboardsQuery()
-  }, [authorityOwner, isCurrentAuthority, refetchMoodboardsQuery])
+  const moodboardListError = authorityScope !== null && hasMoodboardListError
+    ? formatServerRequestErrorToast(moodboardQueryError, t('option:notesSearch.requestErrors.loadCollections', {
+      defaultValue: 'Could not load collections.'
+    }), t)
+    : null
+  const refetchMoodboards = React.useCallback(
+    (options?: Parameters<typeof refetchMoodboardsQuery>[0]) => {
+      if (!isCurrentAuthority(authorityOwner)) return Promise.resolve(undefined)
+      return refetchMoodboardsQuery(options)
+    },
+    [authorityOwner, isCurrentAuthority, refetchMoodboardsQuery]
+  )
 
   React.useEffect(() => {
     const nextMoodboards = Array.isArray(moodboardData) ? moodboardData : []
@@ -658,6 +805,46 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
     return moodboards.find((item) => item.id === selectedMoodboardId) || null
   }, [moodboards, selectedMoodboardId])
 
+  const requestCollectionChange = React.useCallback(async <T,>(
+    request: BgRequestInit, refused: string
+  ) => {
+    if (!isCurrentAuthority(authorityOwner)) return null
+    try {
+      const data = await bgRequest<T>(request)
+      return isCurrentAuthority(authorityOwner) ? { data } : null
+    } catch (error) {
+      if (isCurrentAuthority(authorityOwner)) {
+        message.error(describeNotesCollectionWriteError(error, refused, t))
+      }
+      return null
+    }
+  }, [authorityOwner, isCurrentAuthority, message, t])
+
+  const finishCollectionChange = React.useCallback(async (
+    confirmation: string,
+    {
+      refresh = () => refetchMoodboards({ throwOnError: true }),
+      level = 'success',
+      onRefresh
+    }: { refresh?: () => Promise<unknown>; level?: 'success' | 'info'; onRefresh?: () => void } = {}
+  ) => {
+    if (!isCurrentAuthority(authorityOwner)) return
+    try {
+      await refresh()
+    } catch {
+      if (isCurrentAuthority(authorityOwner)) {
+        message.warning(t('option:notesSearch.requestErrors.collectionRefreshFailed', {
+          defaultValue: '{{confirmation}}. Reload Collections to see the latest changes.',
+          confirmation
+        }))
+      }
+      return
+    }
+    if (!isCurrentAuthority(authorityOwner)) return
+    onRefresh?.()
+    message[level](confirmation)
+  }, [authorityOwner, isCurrentAuthority, message, refetchMoodboards, t])
+
   const createMoodboard = React.useCallback(async () => {
     const requestOwner = authorityOwner
     if (!isCurrentAuthority(requestOwner)) return
@@ -667,28 +854,31 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
       okText: 'Create',
     })
     if (!name || !isCurrentAuthority(requestOwner)) return
-    try {
-      const created = await bgRequest<any>({
-        path: "/api/v1/notes/moodboards" as any,
-        method: "POST" as any,
-        body: { name }
-      })
-      if (!isCurrentAuthority(requestOwner)) return
-      const createdId = Number(created?.id)
-      await refetchMoodboards()
-      if (!isCurrentAuthority(requestOwner)) return
-      if (Number.isFinite(createdId)) {
-        setSelectedMoodboardId(Math.floor(createdId))
-      }
-      setListViewMode("moodboard")
-      setPage(1)
-      message.success(`Created collection "${name}"`)
-    } catch {
-      if (isCurrentAuthority(requestOwner)) {
-        message.error("Could not create collection")
-      }
+    const refused = t('option:notesSearch.requestErrors.createCollection', {
+      defaultValue: 'Could not create the collection.'
+    })
+    const result = await requestCollectionChange<{ id: number | string }>({
+      path: "/api/v1/notes/moodboards",
+      method: "POST",
+      body: { name }
+    }, refused)
+    if (!result || !isCurrentAuthority(requestOwner)) return
+    const createdId = Number(result.data?.id)
+    if (!Number.isInteger(createdId) || createdId < 1) {
+      message.error(describeNotesCollectionWriteError(undefined, refused, t))
+      return
     }
-  }, [authorityOwner, isCurrentAuthority, message, refetchMoodboards, setSelectedMoodboardId])
+    await finishCollectionChange(t('option:notesSearch.moodboardCreateSuccess', {
+      defaultValue: 'Created collection "{{name}}"',
+      name
+    }), {
+      onRefresh: () => {
+        setSelectedMoodboardId(createdId)
+        setListViewMode("moodboard")
+        setPage(1)
+      }
+    })
+  }, [authorityOwner, finishCollectionChange, isCurrentAuthority, message, requestCollectionChange, setSelectedMoodboardId, t])
 
   const renameMoodboard = React.useCallback(async () => {
     const requestOwner = authorityOwner
@@ -709,23 +899,20 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
       !isCurrentAuthority(requestOwner)
     ) return
     const expectedVersion = selectedMoodboard.version ?? 1
-    try {
-      await bgRequest({
-        path: `/api/v1/notes/moodboards/${selectedMoodboard.id}` as any,
-        method: "PATCH" as any,
-        headers: { "expected-version": String(expectedVersion) } as any,
-        body: { name: nextName }
-      })
-      if (!isCurrentAuthority(requestOwner)) return
-      await refetchMoodboards()
-      if (!isCurrentAuthority(requestOwner)) return
-      message.success(`Renamed collection to "${nextName}"`)
-    } catch {
-      if (isCurrentAuthority(requestOwner)) {
-        message.error("Could not rename collection")
-      }
-    }
-  }, [authorityOwner, isCurrentAuthority, message, refetchMoodboards, selectedMoodboard])
+    const result = await requestCollectionChange({
+      path: `/api/v1/notes/moodboards/${selectedMoodboard.id}`,
+      method: "PATCH",
+      headers: { "expected-version": String(expectedVersion) },
+      body: { name: nextName }
+    }, t('option:notesSearch.requestErrors.renameCollection', {
+      defaultValue: 'Could not rename the collection.'
+    }))
+    if (!result) return
+    await finishCollectionChange(t('option:notesSearch.moodboardRenameSuccess', {
+      defaultValue: 'Renamed collection to "{{name}}"',
+      name: nextName
+    }))
+  }, [authorityOwner, finishCollectionChange, isCurrentAuthority, message, requestCollectionChange, selectedMoodboard, t])
 
   const deleteMoodboard = React.useCallback(async () => {
     const requestOwner = authorityOwner
@@ -742,23 +929,18 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
     })
     if (!ok || !isCurrentAuthority(requestOwner)) return
     const expectedVersion = selectedMoodboard.version ?? 1
-    try {
-      await bgRequest({
-        path: `/api/v1/notes/moodboards/${selectedMoodboard.id}` as any,
-        method: "DELETE" as any,
-        headers: { "expected-version": String(expectedVersion) } as any
-      })
-      if (!isCurrentAuthority(requestOwner)) return
-      await refetchMoodboards()
-      if (!isCurrentAuthority(requestOwner)) return
-      setPage(1)
-      message.success("Collection deleted")
-    } catch {
-      if (isCurrentAuthority(requestOwner)) {
-        message.error("Could not delete collection")
-      }
-    }
-  }, [authorityOwner, confirmDanger, isCurrentAuthority, message, refetchMoodboards, selectedMoodboard])
+    const result = await requestCollectionChange({
+      path: `/api/v1/notes/moodboards/${selectedMoodboard.id}`,
+      method: "DELETE",
+      headers: { "expected-version": String(expectedVersion) }
+    }, t('option:notesSearch.requestErrors.deleteCollection', {
+      defaultValue: 'Could not delete the collection.'
+    }))
+    if (!result) return
+    await finishCollectionChange(t('option:notesSearch.moodboardDeleteSuccess', {
+      defaultValue: 'Collection deleted'
+    }), { onRefresh: () => setPage(1) })
+  }, [authorityOwner, confirmDanger, finishCollectionChange, isCurrentAuthority, message, requestCollectionChange, selectedMoodboard, t])
 
   /** Puts a note in the selected collection; the only add path on /notes (NL-13). */
   const addNoteToMoodboard = React.useCallback(async (noteId: string | number) => {
@@ -768,30 +950,139 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
       message.warning("Select a collection first")
       return
     }
+    const refused = t('option:notesSearch.moodboardAddOpenNoteError', {
+      defaultValue: 'Could not add the note to this collection.'
+    })
+    const result = await requestCollectionChange<{ success: boolean; moodboard_id: number; note_id: string }>({
+      path: `/api/v1/notes/moodboards/${selectedMoodboard.id}/notes/${encodeURIComponent(String(noteId))}`,
+      method: "POST"
+    }, refused)
+    if (!result || !isCurrentAuthority(requestOwner)) return
+    const response = result.data
+    if (typeof response?.success !== "boolean" ||
+        response.moodboard_id !== selectedMoodboard.id || response.note_id !== String(noteId)) {
+      message.error(describeNotesCollectionWriteError(undefined, refused, t))
+      return
+    }
+    const confirmation = response.success
+      ? t('option:notesSearch.moodboardAddOpenNoteSuccess', {
+          defaultValue: 'Added to "{{name}}"',
+          name: selectedMoodboard.name
+        })
+      : t('option:notesSearch.moodboardAddOpenNoteAlreadyPresent', {
+          defaultValue: 'This note is already in "{{name}}"',
+          name: selectedMoodboard.name
+        })
+    await finishCollectionChange(confirmation, {
+      refresh: () => queryClient.invalidateQueries({ queryKey: listQueryKey, exact: true }, { throwOnError: true }),
+      level: response.success ? 'success' : 'info'
+    })
+  }, [authorityOwner, finishCollectionChange, isCurrentAuthority, listQueryKey, message, queryClient, requestCollectionChange, selectedMoodboard, t])
+
+  /** Removes a manually pinned note from the selected collection (ADR-040 / ADR-142). */
+  const removeNoteFromMoodboard = React.useCallback(async (noteId: string | number) => {
+    const requestOwner = authorityOwner
+    if (!isCurrentAuthority(requestOwner)) return
+    if (!selectedMoodboard) {
+      message.warning("Select a collection first")
+      return
+    }
     try {
-      await bgRequest({
-        path: `/api/v1/notes/moodboards/${selectedMoodboard.id}/notes/${encodeURIComponent(String(noteId))}` as any,
-        method: "POST" as any
-      })
+      await removeNoteFromMoodboardApi(selectedMoodboard.id, noteId)
       if (!isCurrentAuthority(requestOwner)) return
       await refetch()
       if (!isCurrentAuthority(requestOwner)) return
       message.success(
-        t('option:notesSearch.moodboardAddOpenNoteSuccess', {
-          defaultValue: 'Added to "{{name}}"',
+        t('option:notesSearch.moodboardRemoveNoteSuccess', {
+          defaultValue: 'Removed from "{{name}}"',
           name: selectedMoodboard.name
         })
       )
     } catch {
       if (isCurrentAuthority(requestOwner)) {
         message.error(
-          t('option:notesSearch.moodboardAddOpenNoteError', {
-            defaultValue: 'Could not add the note to this collection'
+          t('option:notesSearch.moodboardRemoveNoteError', {
+            defaultValue: 'Could not remove the note from this collection'
           })
         )
       }
     }
   }, [authorityOwner, isCurrentAuthority, message, refetch, selectedMoodboard, t])
+
+  /** Updates a collection's description and/or smart rule (ADR-040 / ADR-142). */
+  const updateMoodboardRules = React.useCallback(
+    async (updates: { description?: string | null; smartRule?: Record<string, unknown> | null }) => {
+      // Resolves true once saved, so a failed save keeps the editor and its edits open (R2-ORG-04).
+      const requestOwner = authorityOwner
+      if (!isCurrentAuthority(requestOwner) || !selectedMoodboard) return false
+      const expectedVersion = selectedMoodboard.version ?? 1
+      try {
+        await updateMoodboardRulesApi(selectedMoodboard.id, expectedVersion, updates)
+        if (!isCurrentAuthority(requestOwner)) return false
+        await refetchMoodboards()
+        if (!isCurrentAuthority(requestOwner)) return false
+        await refetch()
+        message.success(
+          t('option:notesSearch.moodboardRulesUpdated', {
+            defaultValue: 'Updated collection rules'
+          })
+        )
+        return true
+      } catch {
+        if (isCurrentAuthority(requestOwner)) {
+          message.error(
+            t('option:notesSearch.moodboardRulesUpdateError', {
+              defaultValue: 'Could not update collection rules'
+            })
+          )
+        }
+        return false
+      }
+    },
+    [authorityOwner, isCurrentAuthority, message, refetch, refetchMoodboards, selectedMoodboard, t]
+  )
+
+  /** Migrates the selected Saved Filter into a Smart Collection (ADR-142 Decision #1). */
+  const migrateSelectedNotebookToMoodboard = React.useCallback(async () => {
+    const requestOwner = authorityOwner
+    if (!isCurrentAuthority(requestOwner)) return
+    const notebook = notebookOptions.find((item) => item.id === selectedNotebookId) || null
+    if (!notebook) return
+    try {
+      const created = await createSmartMoodboardApi({
+        name: notebook.name,
+        description: notebook.keywords.length > 0
+          ? `Migrated from saved filter (${notebook.keywords.join(', ')})`
+          : null,
+        smart_rule: notebook.keywords.length > 0
+          ? { keyword_tokens: notebook.keywords }
+          : null
+      })
+      if (!isCurrentAuthority(requestOwner)) return
+      const createdId = Number(created?.id)
+      await refetchMoodboards()
+      if (!isCurrentAuthority(requestOwner)) return
+      if (Number.isFinite(createdId)) {
+        setSelectedMoodboardId(Math.floor(createdId))
+      }
+      setListViewMode("moodboard")
+      setPage(1)
+      message.success(
+        t('option:notesSearch.notebookMigratedToCollection', {
+          defaultValue: 'Created smart collection "{{name}}"',
+          name: notebook.name
+        })
+      )
+    } catch {
+      if (isCurrentAuthority(requestOwner)) {
+        message.error(
+          t('option:notesSearch.notebookMigrateError', {
+            defaultValue: 'Could not migrate saved filter to a collection'
+          })
+        )
+      }
+    }
+  }, [authorityOwner, isCurrentAuthority, message, notebookOptions, refetchMoodboards, selectedNotebookId, setSelectedMoodboardId, t])
 
   // ---- notebook server operations ----
   const fetchServerNotebooks = React.useCallback(async (): Promise<NotebookFilterOption[]> => {
@@ -922,9 +1213,17 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
     if (typeof window === 'undefined') return
 
     const defaultName = buildNotebookDefaultName(normalizedKeywords)
+    // A saved filter always matches all of its tags (decision 19); say so
+    // when the reader is looking at "any" (NL-12 review).
+    const savingUnderAny = tagMatch === 'any' && tagMatchApplies
     const rawName = await promptModal({
       title: 'Save filter',
-      label: 'Save the current tag filters as a reusable preset.',
+      label: savingUnderAny
+        ? t('option:notesSearch.notebookSaveAllTagsNotice', {
+            defaultValue: 'This filter will show notes that have all of these tags: {{tags}}.',
+            tags: normalizedKeywords.join(', ')
+          })
+        : 'Save the current tag filters as a reusable preset.',
       defaultValue: defaultName,
       placeholder: 'Filter name',
       okText: 'Save',
@@ -947,7 +1246,8 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
         normalizedCurrent.map((entry) =>
           entry.id === existing.id
             ? {
-                ...entry,
+                // New tags replace a trimmed filter's, so its notice goes too (W7-4).
+                id: entry.id,
                 name: notebookName,
                 keywords: normalizedKeywords
               }
@@ -1003,7 +1303,7 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
         }
       }
     }
-  }, [authorityOwner, isCurrentAuthority, isOnline, keywordTokens, message, notebookOptions, setKeywordTokens, setNotebookOptions, setSelectedNotebookId, upsertNotebookOnServer])
+  }, [authorityOwner, isCurrentAuthority, isOnline, keywordTokens, message, notebookOptions, setKeywordTokens, setNotebookOptions, setSelectedNotebookId, t, tagMatch, tagMatchApplies, upsertNotebookOnServer])
 
   const removeSelectedNotebook = React.useCallback(async () => {
     const requestOwner = authorityOwner
@@ -1045,33 +1345,57 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
     setQueryInput('')
     setKeywordTokens([])
     setSelectedNotebookId(null)
+    setInboxScope(false)
     setListViewMode('list')
     setPage(1)
   }, [setKeywordTokens, setListViewMode, setSelectedNotebookId])
 
+  const setTrashQuery = React.useCallback((value: string) => {
+    setTrashQueryState(value.trim())
+    setPage(1)
+  }, [setTrashQueryState])
+
   const clearBulkSelection = React.useCallback(() => {
+    clearMatchingSelection()
     setBulkSelectedIds([])
     bulkSelectionAnchorRef.current.value = null
-  }, [setBulkSelectedIds])
+  }, [clearMatchingSelection, setBulkSelectedIds])
 
+  const selectAllOnPage = React.useCallback(
+    (checked: boolean) => {
+      clearMatchingSelection()
+      setBulkSelectedIds(checked ? orderedVisibleNoteIds.slice() : [])
+      bulkSelectionAnchorRef.current.value = null
+    },
+    [clearMatchingSelection, orderedVisibleNoteIds, setBulkSelectedIds]
+  )
+
+  // Notes and Trash both select rows (NL-05): Trash restores the selection.
   const handleToggleBulkSelection = React.useCallback(
-    (id: string | number, checked: boolean, shiftKey: boolean) => {
-      if (listMode !== 'active') return
+    (id: string | number, checked: boolean, shiftKey: boolean, visualOrderedIds?: readonly string[]) => {
       const targetId = String(id)
+      const activeOrder =
+        visualOrderedIds && visualOrderedIds.length > 0
+          ? visualOrderedIds
+          : orderedVisibleNoteIds
+      // Every visible row is selected while all matching notes are. Any toggle
+      // also abandons a "Select all matching" still gathering.
+      const fromMatching = matching != null
+      clearMatchingSelection()
       setBulkSelectedIds((current) => {
-        const next = new Set(current)
+        const next = new Set(fromMatching ? activeOrder : current)
         const anchorId = bulkSelectionAnchorRef.current.value
         const canApplyRange =
           shiftKey &&
           !!anchorId &&
-          orderedVisibleNoteIds.includes(anchorId) &&
-          orderedVisibleNoteIds.includes(targetId)
+          activeOrder.includes(anchorId) &&
+          activeOrder.includes(targetId)
 
         if (canApplyRange && anchorId) {
-          const start = orderedVisibleNoteIds.indexOf(anchorId)
-          const end = orderedVisibleNoteIds.indexOf(targetId)
+          const start = activeOrder.indexOf(anchorId)
+          const end = activeOrder.indexOf(targetId)
           const [minIndex, maxIndex] = start <= end ? [start, end] : [end, start]
-          const rangeIds = orderedVisibleNoteIds.slice(minIndex, maxIndex + 1)
+          const rangeIds = activeOrder.slice(minIndex, maxIndex + 1)
           for (const rangeId of rangeIds) {
             if (checked) next.add(rangeId)
             else next.delete(rangeId)
@@ -1082,11 +1406,24 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
         }
 
         bulkSelectionAnchorRef.current.value = targetId
-        return orderedVisibleNoteIds.filter((visibleId) => next.has(visibleId))
+        return activeOrder.filter((visibleId) => next.has(visibleId))
       })
     },
-    [listMode, orderedVisibleNoteIds, setBulkSelectedIds]
+    [clearMatchingSelection, matching, orderedVisibleNoteIds, setBulkSelectedIds]
   )
+
+  const allOnPageSelected =
+    orderedVisibleNoteIds.length > 0 && orderedVisibleNoteIds.every((visibleId) => bulkSelectedIdSet.has(visibleId))
+  const bulkSelectionControls = React.useMemo<NotesBulkSelectionControls>(() => ({
+    pageCount: orderedVisibleNoteIds.length,
+    total,
+    allOnPageSelected,
+    matching: matching ? { count: matching.notes.length, total: matching.total } : null,
+    selectingAllMatching,
+    matchingCap: SELECT_ALL_MATCHING_CAP,
+    onSelectAllOnPage: selectAllOnPage,
+    onSelectAllMatching: () => { void selectAllMatching() }
+  }), [allOnPageSelected, matching, orderedVisibleNoteIds.length, selectAllMatching, selectAllOnPage, selectingAllMatching, total])
 
   // ---- search debounce ----
   React.useEffect(() => {
@@ -1108,9 +1445,19 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
   }, [clearSearchQueryTimeout, query, queryInput])
 
   // ---- bulk selection sync with visible ids ----
+  // Switching between Notes and Trash starts a fresh selection. The reset
+  // happens in the render that first sees the new mode; a reset in an effect
+  // can land after a later render, which then shows the old selection.
+  const [bulkSelectionListMode, setBulkSelectionListMode] = React.useState(listMode)
+  if (bulkSelectionListMode !== listMode) {
+    setBulkSelectionListMode(listMode)
+    setTrashQueryState('')
+    setBulkSelectedIds([])
+  }
+  const bulkSelectionListModeRef = React.useRef(listMode)
   React.useEffect(() => {
-    if (listMode !== 'active') {
-      setBulkSelectedIds([])
+    if (bulkSelectionListModeRef.current !== listMode) {
+      bulkSelectionListModeRef.current = listMode
       bulkSelectionAnchorRef.current.value = null
       return
     }
@@ -1133,7 +1480,7 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
     ) {
       bulkSelectionAnchorRef.current.value = null
     }
-  }, [listMode, orderedVisibleNoteIds, setBulkSelectedIds])
+  }, [listMode, orderedVisibleNoteIds, setBulkSelectedIds, setTrashQueryState])
 
   // ---- page size persistence ----
   React.useEffect(() => {
@@ -1256,14 +1603,17 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
     searchTipsQuery, setSearchTipsQuery,
     page, setPage,
     pageSize, setPageSize,
-    sortOption, setSortOption,
+    // The sort the list shows: Best match ('relevance') is offered only while bestMatchAvailable.
+    sortOption: effectiveSortOption, setSortOption, bestMatchAvailable,
     listMode, setListMode,
     listViewMode, setListViewMode,
+    inboxScope, setInboxScope,
     total, setTotal,
-    bulkSelectedIds, setBulkSelectedIds,
+    trashRetentionDays,
+    bulkSelectedIds: effectiveBulkSelectedIds, setBulkSelectedIds: setPageBulkSelectedIds,
     moodboards, selectedMoodboardId, setSelectedMoodboardId,
     selectedMoodboard,
-    isMoodboardsFetching,
+    isMoodboardsFetching, moodboardListError, refetchMoodboards,
     moodboardTotalPages, moodboardCanGoPrev, moodboardCanGoNext,
     moodboardRangeStart, moodboardRangeEnd,
     notebookOptions, setNotebookOptions,
@@ -1273,20 +1623,26 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
     effectiveKeywordTokens,
     tagMatch,
     setTagMatch,
+    tagMatchApplies,
     rawNotes, filteredCount,
     orderedVisibleNoteIds,
     bulkSelectedIdSet, selectedBulkNotes,
     hasActiveFilters,
     // query data
-    data, error, isError, isFetching, isPlaceholderData, refetch, listErrorMessage,
+    data, error, isError, isPlaceholderData, refetch, listErrorMessage,
+    // Until the account is verified the list has not loaded; it must not read as an empty library (R2-ORG-06).
+    isFetching: isFetching || (isOnline && authorityScope === null),
     // helpers
     fetchFilteredNotesRaw,
     clearSearchQueryTimeout,
     searchQueryTimeoutRef,
     // callbacks
     createMoodboard, renameMoodboard, deleteMoodboard, addNoteToMoodboard,
+    removeNoteFromMoodboard, updateMoodboardRules, migrateSelectedNotebookToMoodboard,
     createNotebookFromCurrentKeywords, removeSelectedNotebook,
     handleClearFilters,
     clearBulkSelection, handleToggleBulkSelection,
+    bulkSelectionControls,
+    trashQuery, setTrashQuery,
   }
 }

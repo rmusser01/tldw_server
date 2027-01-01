@@ -48,7 +48,7 @@ def upsert_claims_monitoring_settings(
                 slack_webhook_url,
                 webhook_url,
                 email_recipients,
-                1 if enabled is None else (1 if enabled else 0),
+                True if enabled is None else bool(enabled),
                 now,
                 now,
             ),
@@ -80,7 +80,7 @@ def upsert_claims_monitoring_settings(
         params.append(str(email_recipients))
     if enabled is not None:
         update_parts.append("enabled = ?")
-        params.append(1 if enabled else 0)
+        params.append(bool(enabled))
     if not update_parts:
         return get_claims_monitoring_settings(self, str(user_id))
 

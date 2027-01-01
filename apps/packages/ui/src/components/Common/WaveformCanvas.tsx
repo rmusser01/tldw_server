@@ -75,6 +75,7 @@ const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
   const rafRef = React.useRef<number | null>(null)
   const analyserRef = React.useRef<AnalyserNode | null>(null)
   const ctxRef = React.useRef<AudioContext | null>(null)
+  const mounted = React.useRef(false)
   const mediaSourceRef = React.useRef<MediaElementAudioSourceNode | null>(null)
   const streamSourceRef = React.useRef<MediaStreamAudioSourceNode | null>(null)
 
@@ -86,23 +87,17 @@ const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
   }
 
   React.useEffect(() => {
+    mounted.current = true
     return () => {
-      stopAnimation()
-      try {
-        streamSourceRef.current?.disconnect()
-      } catch {}
-      try {
-        mediaSourceRef.current?.disconnect()
-      } catch {}
-      try {
-        analyserRef.current?.disconnect()
-      } catch {}
-      if (ctxRef.current) {
-        ctxRef.current.close().catch(() => {})
-      }
-      streamSourceRef.current = null
-      analyserRef.current = null
-      ctxRef.current = null
+      mounted.current = false
+      // The graph effect disconnects immediately. StrictMode may reattach the
+      // same media element, which can only have one MediaElementAudioSourceNode.
+      queueMicrotask(() => {
+        if (mounted.current) return
+        ctxRef.current?.close().catch(() => {})
+        ctxRef.current = null
+        mediaSourceRef.current = null
+      })
     }
   }, [])
 
@@ -129,7 +124,9 @@ const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
     }
 
     if (!ctxRef.current) {
-      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext
+      const AudioCtx = window.AudioContext || (
+        window as typeof window & { webkitAudioContext: typeof AudioContext }
+      ).webkitAudioContext
       ctxRef.current = new AudioCtx()
     }
 

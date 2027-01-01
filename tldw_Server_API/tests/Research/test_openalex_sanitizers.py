@@ -10,7 +10,7 @@ def test_search_openalex_sanitizes_fetch_failures(monkeypatch):
     def fail_fetch_json(**_kwargs):
         raise RuntimeError("openalex token at /private/openalex.key")
 
-    monkeypatch.setattr(openalex, "fetch_json", fail_fetch_json)
+    monkeypatch.setattr(openalex, "fetch_json_checked", fail_fetch_json)
 
     items, total, error = openalex.search_openalex("topic", 0, 10)
 
@@ -25,7 +25,7 @@ def test_search_openalex_preserves_timeout_classification(monkeypatch):
     def fail_fetch_json(**_kwargs):
         raise TimeoutError("timed out at /private/openalex-timeout.key")
 
-    monkeypatch.setattr(openalex, "fetch_json", fail_fetch_json)
+    monkeypatch.setattr(openalex, "fetch_json_checked", fail_fetch_json)
 
     items, total, error = openalex.search_openalex("topic", 0, 10)
 
@@ -40,7 +40,7 @@ def test_get_openalex_by_doi_sanitizes_fetch_failures(monkeypatch):
     def fail_fetch(**_kwargs):
         raise RuntimeError("openalex doi token at /private/openalex-doi.key")
 
-    monkeypatch.setattr(openalex, "fetch", fail_fetch)
+    monkeypatch.setattr(openalex, "fetch_json_checked", fail_fetch)
 
     item, error = openalex.get_openalex_by_doi("10.123/example")
 
@@ -54,7 +54,7 @@ def test_get_openalex_by_doi_preserves_timeout_classification(monkeypatch):
     def fail_fetch(**_kwargs):
         raise TimeoutError("timed out at /private/openalex-doi-timeout.key")
 
-    monkeypatch.setattr(openalex, "fetch", fail_fetch)
+    monkeypatch.setattr(openalex, "fetch_json_checked", fail_fetch)
 
     item, error = openalex.get_openalex_by_doi("10.123/example")
 

@@ -403,6 +403,8 @@ test.describe.serial("single-user HttpOnly cookie lifecycle", () => {
 
     const profile = testInfo.outputPath("persistent-profile")
     const observedBrowserUrls: string[] = []
+    // The saved server's key must never be sent to any other origin.
+    const misdirectedRemoteKeyUrls: string[] = []
     let originalCookieValue = ""
 
     await withPersistentBrowser(profile, async (context, page) => {
@@ -488,6 +490,14 @@ test.describe.serial("single-user HttpOnly cookie lifecycle", () => {
 
     await withPersistentBrowser(profile, async (context, page) => {
       page.on("request", (request) => observedBrowserUrls.push(request.url()))
+      page.on("request", (request) => {
+        if (
+          new URL(request.url()).origin !== PRESERVED_REMOTE_URL &&
+          Object.values(request.headers()).includes(PRESERVED_REMOTE_API_KEY)
+        ) {
+          misdirectedRemoteKeyUrls.push(request.url())
+        }
+      })
       page.on("websocket", (socket) => observedBrowserUrls.push(socket.url()))
       await page.goto(`${WEB_URL}/settings/chat`, {
         waitUntil: "domcontentloaded",
@@ -653,6 +663,10 @@ test.describe.serial("single-user HttpOnly cookie lifecycle", () => {
               .some((request) => request.authenticated)
           )
           .toBe(true)
+        // The check finishes with a RAG request to the WebUI.
+        await expect(
+          page.getByText(/^RAG: (healthy|needs attention)$/)
+        ).toBeVisible({ timeout: 30_000 })
       } finally {
         await preservedRemote.close()
       }
@@ -741,11 +755,13 @@ test.describe.serial("single-user HttpOnly cookie lifecycle", () => {
     })
 
     expect(reprovisionedCookieValue).not.toBe(originalCookieValue)
+    expect(misdirectedRemoteKeyUrls).toEqual([])
     expect(observedBrowserUrls).not.toEqual(
       expect.arrayContaining([
         expect.stringMatching(/[?&](?:api_key|token)=/i),
         expect.stringContaining(INITIAL_API_KEY),
         expect.stringContaining(ROTATED_API_KEY),
+        expect.stringContaining(PRESERVED_REMOTE_API_KEY),
       ])
     )
   })

@@ -55,6 +55,11 @@ Page-based endpoints use `page` plus `per_page`, `page_size`, `size`, or a
 route-specific page-size alias. Their canonical response uses
 `pagination.mode == "page"`.
 
+The active library (`GET /api/v1/media/`) and trash (`GET /api/v1/media/trash`)
+accept `results_per_page` and default to 10. Values above 100 return a page of
+up to 100 items. Both `pagination.results_per_page` and `pagination.per_page`
+report the effective size. When `pagination.has_more` is true, increment `page` to continue.
+
 ```json
 {
   "items": [],

@@ -35,11 +35,52 @@ vi.mock("@/services/tldw/runtime-auth-override", () => ({
 
 import { bgRequest } from "../background-proxy"
 import { requestScopeFields } from "../tldw/domains/service-prompts"
-import { getAudioStudioProject, createAudioStudioProject, upsertAudioStudioSection, createAudioStudioGeneration, createAudioStudioRender, createAudioStudioExport, listAudioStudioJobs, cancelAudioStudioJob, getAudioStudioSpeechProviders, getAudioStudioVoices } from "../audio-studio"
+import {
+  archiveAudioStudioProject,
+  cancelAudioStudioJob,
+  createAudioStudioExport,
+  createAudioStudioGeneration,
+  createAudioStudioProject,
+  createAudioStudioRender,
+  fetchSectionSourceWav,
+  getAudioStudioProject,
+  getAudioStudioSpeechProviders,
+  getAudioStudioVoices,
+  listAudioStudioJobs,
+  publishSectionMix,
+  readSectionEditor,
+  reserveSectionStage,
+  saveSectionEdit,
+  uploadSectionStage,
+  upsertAudioStudioSection,
+  type SectionEditManifest
+} from "../audio-studio"
 const serverUrl = "https://studio.example"
 const config = (user = 7) => ({ serverUrl, authMode: "multi-user" as const, authSource: "manual" as const, accessToken: `fixture.${btoa(JSON.stringify({sub: String(user)}))}.signature` })
 const options = { requestScope: { config: { serverUrl, authMode: "multi-user" as const, authSource: "manual" as const }, userId: 7 }, signal: new AbortController().signal }
 const target = { idempotency_key: "studio-unit-operation", target_resource_kind: "section", target_resource_id: "s", target_revision_id: "r" }
+const editorPath = "/api/v1/audio-studio/projects/p/sections/s/editor"
+const requestKey = "studio-section-operation"
+const stageId = "a".repeat(32)
+const manifest: SectionEditManifest = {
+  schema_version: 1, sample_rate_hz: 48000, master_gain: 1,
+  tracks: [], clips: [], crossfades: [], markers: []
+}
+const stage = { request_key: requestKey, byte_length: 48, sha256: "d".repeat(64) }
+const save = { request_key: requestKey, expected_audio_state_version: 4, manifest }
+const mix = { request_key: requestKey, edit_id: "edit", stage_id: stageId }
+const sectionOperations = [
+  { name: "read editor receipt", path: editorPath + "?receipt_operation=save_edit&request_key=" + requestKey,
+    method: "GET", invoke: () => readSectionEditor("p", "s", options, { operation: "save_edit", requestKey }) },
+  { name: "reserve source", path: editorPath + "/stages", method: "POST", body: stage,
+    invoke: () => reserveSectionStage("p", "s", stage, options) },
+  { name: "save edit", path: editorPath + "/edit", method: "PUT", body: save,
+    invoke: () => saveSectionEdit("p", "s", save, options) },
+  { name: "publish mix", path: editorPath + "/mixes", method: "POST", body: mix,
+    invoke: () => publishSectionMix("p", "s", mix, options) },
+  { name: "archive project", path: "/api/v1/audio-studio/projects/p", method: "DELETE", body: { base_revision_id: "r" },
+    invoke: () => archiveAudioStudioProject("p", "r", options) }
+]
 const operations = [
   { name: "detail", invoke: () => getAudioStudioProject("p", options) },
   { name: "create", invoke: () => createAudioStudioProject({ title: "Private", workflow: "narration" }, options) },
@@ -51,6 +92,7 @@ const operations = [
   { name: "cancel", invoke: () => cancelAudioStudioJob("p", "j", options) },
   { name: "speech providers", invoke: () => getAudioStudioSpeechProviders(options) },
   { name: "voices", invoke: () => getAudioStudioVoices("pocket_tts", "pocket_tts", options) },
+  ...sectionOperations
 ]
 beforeEach(() => {
   vi.clearAllMocks(); boundary.runtimeId = null
@@ -93,7 +135,12 @@ describe("B06 actual captured Studio transport", () => {
     expect(boundary.fetch).toHaveBeenCalledTimes(1)
   })
   it.each([
-    ["/api/v1/audio-studio/projects/p", "DELETE"],
+    ["/api/v1/audio-studio/projects/p", "PUT"],
+    [editorPath + "/edit", "POST"],
+    [editorPath + "/stages", "PUT"],
+    [editorPath + "/mixes", "DELETE"],
+    [editorPath + "/stages/invalid-id/content", "PUT"],
+    [editorPath + "/stages/stage/content/extra", "PUT"],
     ["/api/v1/audio-studio/projects/p/jobs/j/cancel", "GET"],
     ["/api/v1/audio-studio/projects/p/admin", "GET"],
     ["/api/v1/audio-studio/projects/p/sections/s/extra", "PUT"],
@@ -104,6 +151,81 @@ describe("B06 actual captured Studio transport", () => {
     ["/api/v1/audio/voices/catalog/extra", "GET"],
   ])("refuses unrepresented method/path %s %s", async (path, method) => {
     await expect(bgRequest({ path: path as never, method: method as never, ...requestScopeFields(options.requestScope) })).rejects.toThrow(/Service Prompt config/)
+    expect(boundary.fetch).not.toHaveBeenCalled()
+    expect(boundary.sendMessage).not.toHaveBeenCalled()
+  })
+})
+
+describe("section editor Studio transport", () => {
+  it.each(sectionOperations)("sends $name with its exact method, path and payload", async ({ invoke, path, method, body }) => {
+    await invoke()
+    const [url, init] = boundary.fetch.mock.calls[0]
+    expect(url).toBe(serverUrl + path)
+    expect(init.method).toBe(method)
+    expect(init.body).toBe(body === undefined ? undefined : JSON.stringify(body))
+  })
+
+  it("exposes a save conflict and its server detail", async () => {
+    boundary.fetch.mockResolvedValueOnce(new Response(JSON.stringify({ detail: "section_audio_stale_version" }), {
+      status: 409,
+      headers: { "Content-Type": "application/json" }
+    }))
+    await expect(saveSectionEdit("p", "s", save, options)).rejects.toMatchObject({
+      status: 409,
+      details: { detail: "section_audio_stale_version" }
+    })
+  })
+
+  it("passes raw WAV bytes through the captured direct upload transport", async () => {
+    const wav = new Uint8Array([82, 73, 70, 70]).buffer
+    boundary.runtimeId = "extension-fixture"
+    await uploadSectionStage("p", "s", stageId, wav, options)
+    expect(boundary.sendMessage).not.toHaveBeenCalled()
+    const [url, init] = boundary.fetch.mock.calls[0]
+    expect(url).toBe(serverUrl + editorPath + "/stages/" + stageId + "/content")
+    expect(init.method).toBe("PUT")
+    expect(init.body).toBe(wav)
+    expect(new Headers(init.headers).get("Content-Type")).toBe("audio/wav")
+    expect(new Headers(init.headers).get("X-TLDW-Expected-User-ID")).toBe("7")
+    expect(new Headers(init.headers).get("Authorization")).toBe(`Bearer ${config().accessToken}`)
+  })
+
+  it("downloads a private WAV as bytes through the captured direct transport", async () => {
+    boundary.runtimeId = "extension-fixture"
+    boundary.fetch.mockResolvedValueOnce(new Response(new Uint8Array([82, 73, 70, 70]), {
+      headers: { "Content-Type": "audio/wav" }
+    }))
+    const wav = await fetchSectionSourceWav("p", "a", options)
+    expect(new Uint8Array(wav)).toEqual(new Uint8Array([82, 73, 70, 70]))
+    expect(boundary.sendMessage).not.toHaveBeenCalled()
+    const [url, init] = boundary.fetch.mock.calls[0]
+    expect(url).toBe(serverUrl + "/api/v1/audio-studio/projects/p/artifacts/a/media")
+    expect(new Headers(init.headers).get("X-TLDW-Expected-User-ID")).toBe("7")
+    expect(new Headers(init.headers).get("Authorization")).toBe(`Bearer ${config().accessToken}`)
+  })
+
+  it("rejects an oversized WAV response before consuming its body", async () => {
+    const cancel = vi.fn()
+    const stream = new ReadableStream({ cancel })
+    boundary.fetch.mockResolvedValueOnce(new Response(stream, {
+      headers: { "Content-Length": String(64 * 1024 * 1024 + 1), "Content-Type": "audio/wav" }
+    }))
+    await expect(fetchSectionSourceWav("p", "a", options)).rejects.toMatchObject({ code: "RESPONSE_TOO_LARGE" })
+    expect(cancel).toHaveBeenCalledTimes(1)
+  })
+
+  it("rejects an oversized WAV upload before dispatch", async () => {
+    const wav = new ArrayBuffer(64 * 1024 * 1024 + 1)
+    await expect(uploadSectionStage("p", "s", stageId, wav, options)).rejects.toThrow(/64 MiB/)
+    expect(boundary.fetch).not.toHaveBeenCalled()
+    expect(boundary.sendMessage).not.toHaveBeenCalled()
+  })
+
+  it("refuses owner changes before either WAV transfer", async () => {
+    boundary.get.mockImplementation(async (key: string) => key === "tldwConfig" ? config(8) : null)
+    const wav = new ArrayBuffer(44)
+    await expect(uploadSectionStage("p", "s", stageId, wav, options)).rejects.toMatchObject({ status: 412 })
+    await expect(fetchSectionSourceWav("p", "a", options)).rejects.toMatchObject({ status: 412 })
     expect(boundary.fetch).not.toHaveBeenCalled()
     expect(boundary.sendMessage).not.toHaveBeenCalled()
   })

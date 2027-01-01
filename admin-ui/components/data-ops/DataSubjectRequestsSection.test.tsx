@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 import { api } from '@/lib/api-client';
@@ -79,6 +79,52 @@ afterEach(() => {
 });
 
 describe('DataSubjectRequestsSection', () => {
+  it('requires a new preview, category selection and confirmation after the subject changes', async () => {
+    const user = userEvent.setup();
+    render(<DataSubjectRequestsSection refreshSignal={0} />);
+    const subject = screen.getByRole('textbox', { name: /User identifier/ });
+    const preview = () => user.click(screen.getByRole('button', { name: 'Preview user data' }));
+    const submit = () => user.click(screen.getByRole('button', { name: 'Submit request' }));
+    fireEvent.change(subject, { target: { value: '101' } });
+    await user.selectOptions(screen.getByLabelText('Request type'), 'erasure');
+    await preview();
+    await user.click(await screen.findByText('Media records'));
+    await user.click(screen.getByLabelText(/I understand/));
+
+    fireEvent.change(subject, { target: { value: ' 202 ' } });
+    expect(screen.queryByTestId('dsr-erasure-preview')).not.toBeInTheDocument();
+    await submit();
+    expect(apiMock.createDataSubjectRequest).not.toHaveBeenCalled();
+    await preview();
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: /I understand/ }).checked).toBe(false);
+    await user.click(screen.getByText('Notes'));
+    await submit();
+    expect(apiMock.createDataSubjectRequest).not.toHaveBeenCalled();
+    await user.click(screen.getByLabelText(/I understand/));
+    await submit();
+    expect(apiMock.createDataSubjectRequest).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      requester_identifier: '202', request_type: 'erasure', categories: ['notes'],
+    }));
+  });
+
+  it('ignores a late preview even after returning to the original identifier', async () => {
+    let finishPreview!: (value: unknown) => void;
+    apiMock.previewDataSubjectRequest.mockImplementationOnce(() =>
+      new Promise((resolve) => { finishPreview = resolve; }));
+    const user = userEvent.setup();
+    render(<DataSubjectRequestsSection refreshSignal={0} />);
+    const subject = screen.getByRole('textbox', { name: /User identifier/ });
+    fireEvent.change(subject, { target: { value: '101' } });
+    await user.selectOptions(screen.getByLabelText('Request type'), 'erasure');
+    await user.click(screen.getByRole('button', { name: 'Preview user data' }));
+    fireEvent.change(subject, { target: { value: '202' } });
+    fireEvent.change(subject, { target: { value: '101' } });
+    await act(async () => finishPreview({ summary: [{ key: 'notes', label: 'Notes', count: 5 }] }));
+    expect(screen.queryByTestId('dsr-erasure-preview')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Submit request' }));
+    expect(apiMock.createDataSubjectRequest).not.toHaveBeenCalled();
+  });
+
   it('loads request history from the backend instead of localStorage', async () => {
     localStorage.setItem(
       'data_ops_data_subject_requests_log_v1',

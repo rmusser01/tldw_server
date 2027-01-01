@@ -1,3 +1,4 @@
+/* @vitest-environment jsdom */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 // We need to control document.cookie to simulate different sessions.
@@ -11,7 +12,7 @@ describe('scoped-storage', () => {
 
   beforeEach(() => {
     localStorage.clear();
-    cookieJar = 'admin_session=abc12345xyz';
+    cookieJar = 'admin_session=11111111-0000-4000-8000-000000000001';
     // Mock document.cookie getter to return our controlled value
     Object.defineProperty(document, 'cookie', {
       get: () => cookieJar,
@@ -53,7 +54,7 @@ describe('scoped-storage', () => {
     expect(getScopedItem('orgId')).toBe('42');
 
     // Switch to a different session
-    cookieJar = 'admin_session=def98765uvw';
+    cookieJar = 'admin_session=22222222-0000-4000-8000-000000000002';
     expect(getScopedItem('orgId')).toBeNull();
 
     // Write with the new session
@@ -61,7 +62,7 @@ describe('scoped-storage', () => {
     expect(getScopedItem('orgId')).toBe('99');
 
     // Switch back to original session -- old value still there
-    cookieJar = 'admin_session=abc12345xyz';
+    cookieJar = 'admin_session=11111111-0000-4000-8000-000000000001';
     expect(getScopedItem('orgId')).toBe('42');
   });
 
@@ -73,7 +74,7 @@ describe('scoped-storage', () => {
     setScopedItem('key2', 'b');
 
     // Write keys under session B
-    cookieJar = 'admin_session=othersess1234';
+    cookieJar = 'admin_session=22222222-0000-4000-8000-000000000002';
     setScopedItem('key1', 'x');
 
     // Clear session B
@@ -81,35 +82,25 @@ describe('scoped-storage', () => {
     expect(getScopedItem('key1')).toBeNull();
 
     // Session A keys should be untouched
-    cookieJar = 'admin_session=abc12345xyz';
+    cookieJar = 'admin_session=11111111-0000-4000-8000-000000000001';
     expect(getScopedItem('key1')).toBe('a');
     expect(getScopedItem('key2')).toBe('b');
   });
 
-  it('migrates legacy unscoped key on first read', async () => {
-    const { getScopedItem, _scopedKeyForTesting } = await loadModule();
+  it('ignores a legacy view with no verifiable owner', async () => {
+    const { getScopedItem } = await loadModule();
 
     // Place a legacy (unscoped) key directly in localStorage
     localStorage.setItem('admin_org_saved_views', '["view1"]');
 
-    // getScopedItem should find it, migrate it, and delete the legacy key
-    const result = getScopedItem('admin_org_saved_views');
-    expect(result).toBe('["view1"]');
-
-    // Legacy key should be gone
-    expect(localStorage.getItem('admin_org_saved_views')).toBeNull();
-
-    // Scoped key should now exist
-    const scoped = _scopedKeyForTesting('admin_org_saved_views');
-    expect(localStorage.getItem(scoped)).toBe('["view1"]');
+    expect(getScopedItem('admin_org_saved_views')).toBeNull();
   });
 
   it('does not migrate when scoped key already exists', async () => {
-    const { getScopedItem, _scopedKeyForTesting } = await loadModule();
-    const scoped = _scopedKeyForTesting('myKey');
+    const { getScopedItem, setScopedItem } = await loadModule();
 
     // Pre-populate both scoped and legacy keys
-    localStorage.setItem(scoped, 'scoped-value');
+    setScopedItem('myKey', 'scoped-value');
     localStorage.setItem('myKey', 'legacy-value');
 
     // Should return the scoped value, not the legacy one
@@ -128,18 +119,12 @@ describe('scoped-storage', () => {
     expect(getScopedItem('toRemove')).toBeNull();
   });
 
-  it('falls back to "default" scope when no session cookie is present', async () => {
-    cookieJar = '';
+  it.each(['', 'admin_session=1'])('ignores shared storage for an absent or legacy marker %s', async (marker) => {
+    cookieJar = marker;
     const { getScopedItem, setScopedItem } = await loadModule();
 
     setScopedItem('noSession', 'val');
-    expect(getScopedItem('noSession')).toBe('val');
-
-    // Verify the key uses the "default" scope
-    const allKeys: string[] = [];
-    for (let i = 0; i < localStorage.length; i++) {
-      allKeys.push(localStorage.key(i)!);
-    }
-    expect(allKeys.some((k) => k.includes('default'))).toBe(true);
+    expect(getScopedItem('noSession')).toBeNull();
+    expect(localStorage.length).toBe(0);
   });
 });

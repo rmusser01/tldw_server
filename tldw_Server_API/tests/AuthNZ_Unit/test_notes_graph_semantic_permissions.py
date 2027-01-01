@@ -74,7 +74,7 @@ def test_migration_103_grants_semantic_management_to_approved_roles() -> None:
     assert registered[103].up is migration_103_seed_notes_graph_semantic_manage_permission
 
 
-def test_migration_097_rollback_reapply_preserves_revoked_mappings(tmp_path) -> None:
+def test_irreversible_legacy_097_seed_preserves_revoked_mappings_on_replay(tmp_path) -> None:
     db_path = tmp_path / "authnz.db"
     manager = MigrationManager(db_path)
     with sqlite3.connect(db_path) as conn:
@@ -101,9 +101,12 @@ def test_migration_097_rollback_reapply_preserves_revoked_mappings(tmp_path) -> 
             (NOTES_GRAPH_SEMANTIC_MANAGE,),
         )
 
-    manager.rollback(96)
+    with pytest.raises(ValueError, match="No rollback defined for migration 97"):
+        manager.rollback(96)
+    assert manager.get_current_version() == 97  # nosec B101 -- The irreversible legacy seed retains its marker.
     manager.migrate(97)
     with sqlite3.connect(db_path) as conn:
+        migration_103_seed_notes_graph_semantic_manage_permission(conn)
         assert _semantic_grants(conn) == {"admin", "moderator"}
         conn.execute(
             """
@@ -115,9 +118,9 @@ def test_migration_097_rollback_reapply_preserves_revoked_mappings(tmp_path) -> 
             (NOTES_GRAPH_SEMANTIC_MANAGE,),
         )
 
-    manager.rollback(96)
     manager.migrate(97)
     with sqlite3.connect(db_path) as conn:
+        migration_103_seed_notes_graph_semantic_manage_permission(conn)
         assert _semantic_grants(conn) == set()
 
 

@@ -34,6 +34,9 @@ def test_prompt_definition_serialization_round_trips_structured_payload() -> Non
     assert hydrated == {  # nosec B101
         "name": "structured",
         "prompt_format": "legacy",
+        "artifact_type": "prompt",
+        "compatibility_only": True,
+        "stored_definition_text": serialized,
         "prompt_definition": payload,
     }
 
@@ -54,6 +57,9 @@ def test_prompt_definition_serialization_round_trips_raw_string_payload() -> Non
     assert hydrated == {  # nosec B101
         "name": "legacy-string",
         "prompt_format": "legacy",
+        "artifact_type": "prompt",
+        "compatibility_only": True,
+        "stored_definition_text": serialized,
         "prompt_definition": payload,
     }
 

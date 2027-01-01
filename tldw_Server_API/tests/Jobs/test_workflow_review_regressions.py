@@ -182,6 +182,7 @@ def test_chatbooks_implicit_order_uses_per_row_schedule_clock(
 @pytest.mark.parametrize("table", ["jobs", "jobs_archive"], ids=["active", "archive"])
 @pytest.mark.parametrize("owner", ["owner-a", "owner-b", None], ids=["same-owner", "other-owner", "unowned"])
 def test_legacy_correlation_respects_owner_without_bypassing_active_uniqueness(workflow_case, table, owner):
+    """Only a matching owner blocks admission, in both active and archived rows."""
     case = workflow_case
     legacy_uuid = str(uuid4())
     lookup = {
@@ -206,7 +207,7 @@ def test_legacy_correlation_respects_owner_without_bypassing_active_uniqueness(w
         conn.commit()
         before = case.execute(conn, lookup, (legacy_uuid,)).fetchone()
     result = case.admit()
-    if table == "jobs" or owner == "owner-a":
+    if owner == case.command.owner_user_id:
         assert result.outcome is WorkflowOutcome.CONFLICT
         assert result.root is None
         with case.connection() as conn:
@@ -215,7 +216,10 @@ def test_legacy_correlation_respects_owner_without_bypassing_active_uniqueness(w
         assert result.outcome is WorkflowOutcome.APPLIED
         assert result.root.owner_user_id == "owner-a"
         assert result.root.job_uuid != legacy_uuid
-        assert case.admit().outcome is WorkflowOutcome.ALREADY_APPLIED
+        replay = case.admit()
+        assert replay.outcome is WorkflowOutcome.ALREADY_APPLIED
+        assert replay.root.job_uuid == result.root.job_uuid
+        assert replay.root.owner_user_id == result.root.owner_user_id
     with case.connection() as conn:
         after = case.execute(conn, lookup, (legacy_uuid,)).fetchone()
     assert tuple(after) == tuple(before)

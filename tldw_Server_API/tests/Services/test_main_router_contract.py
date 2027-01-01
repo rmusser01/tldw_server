@@ -149,6 +149,11 @@ def test_app_import_outside_explicit_pytest_runtime_has_no_duplicate_routes(
                 "]; "
                 "assert len(vlm_routes) == 1, "
                 "f'expected one VLM route, found {len(vlm_routes)}'; "
+                # The router added last stops first, and the others may need a thread to stop.
+                "import inspect; "
+                "from tldw_Server_API.app.core.Usage.llm_roots import fresh_threads_for_shutdown; "
+                "merged = inspect.unwrap(main.app.router.lifespan_context); "
+                "assert inspect.getclosurevars(merged).nonlocals['nested_context'] is fresh_threads_for_shutdown; "
                 "print('NO_DUPLICATES')"
             ),
         ],

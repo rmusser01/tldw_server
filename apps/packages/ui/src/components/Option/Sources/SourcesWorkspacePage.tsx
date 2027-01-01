@@ -12,6 +12,7 @@ import {
 import { useIngestionSourcesQuery } from "@/hooks/use-ingestion-sources"
 import { useServerCapabilities } from "@/hooks/useServerCapabilities"
 import { SourcesAvailabilityGate } from "./SourcesAvailabilityGate"
+import { SourceCursorPagination, useSourcePageHistory } from "./SourceCursorPagination"
 import { SourceListTable } from "./SourceListTable"
 
 type SourcesWorkspacePageProps = {
@@ -24,7 +25,9 @@ export const SourcesWorkspacePage: React.FC<SourcesWorkspacePageProps> = ({
   const { t } = useTranslation(["sources", "common", "option"])
   const navigate = useNavigate()
   const capabilityState = useServerCapabilities()
+  const history = useSourcePageHistory()
   const sourcesQuery = useIngestionSourcesQuery(undefined, {
+    cursor: history.cursor,
     enabled:
       !capabilityState.loading &&
       capabilityState.capabilities?.hasIngestionSources !== false
@@ -65,9 +68,23 @@ export const SourcesWorkspacePage: React.FC<SourcesWorkspacePageProps> = ({
             <Typography.Paragraph type="secondary" className="!mb-0">
               {t(
                 "sources:description",
-                "Manage local folders and archive snapshots that sync into notes or media."
+                "Sync local directories, Git repositories, and archive snapshots into your notes or media library."
               )}
             </Typography.Paragraph>
+            <div className="text-xs text-text-muted">
+              <Button
+                type="link"
+                size="small"
+                className="h-auto px-0 text-xs"
+                data-testid="sources-watchlists-crosslink"
+                onClick={() => navigate("/watchlists?tab=feeds")}
+              >
+                {t(
+                  "sources:watchlistsCrosslink",
+                  "Monitoring RSS feeds or websites? Use Watchlists"
+                )}
+              </Button>
+            </div>
           </div>
           <Button
             type="primary"
@@ -129,6 +146,11 @@ export const SourcesWorkspacePage: React.FC<SourcesWorkspacePageProps> = ({
         (sourcesQuery.data?.sources?.length ?? 0) > 0 ? (
           <SourceListTable sources={sourcesQuery.data?.sources ?? []} />
         ) : null}
+        <SourceCursorPagination
+          history={history}
+          nextCursor={sourcesQuery.data?.next_cursor}
+          empty={sourcesQuery.data?.sources.length === 0}
+        />
       </PageShell>
     </SourcesAvailabilityGate>
   )

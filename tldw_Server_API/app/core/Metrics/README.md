@@ -71,10 +71,6 @@ export OTEL_EXPORTER_OTLP_PROTOCOL=grpc
 export OTEL_METRICS_EXPORTER=prometheus,otlp
 export OTEL_TRACES_EXPORTER=otlp
 
-# Prometheus configuration
-export PROMETHEUS_PORT=9090
-export PROMETHEUS_HOST=0.0.0.0
-
 # Feature flags
 export ENABLE_METRICS=true
 export ENABLE_TRACING=true
@@ -87,7 +83,7 @@ export METRICS_SAMPLE_RATE=1.0
 
 - Telemetry initialization at startup: `tldw_Server_API/app/main.py:684`
 - HTTP request metrics middleware: `tldw_Server_API/app/main.py:2506` adds `HTTPMetricsMiddleware`
-- Prometheus scrape endpoint: `tldw_Server_API/app/main.py:2701` (`/metrics`)
+- Prometheus scrapes `/metrics` or `/api/v1/metrics/text` on the ASGI server’s configured host and port using credentials with the `system.logs` permission. The Prometheus reader publishes to the registry shared by both routes.
 - JSON metrics endpoint: `tldw_Server_API/app/main.py:2758` (`/api/v1/metrics`)
 
 ### Architecture
@@ -134,6 +130,7 @@ export METRICS_SAMPLE_RATE=1.0
 - `llm_tokens_used_total` - Tokens consumed (counter)
 - `llm_request_duration_seconds` - LLM request duration (histogram)
 - `llm_cost_dollars` - Cumulative API costs (counter)
+- `llm_usage_failures_total` counts accounting failures by stage (`prepare`, `pool`, `write` or `ledger`).
 - `llm_quota_refusals_total` - LLM work refused because a user was over an LLM quota (counter, label `category`)
 
 ### RAG Metrics
@@ -446,8 +443,11 @@ async def rag_search(query: str):
 scrape_configs:
   - job_name: 'tldw_server'
     static_configs:
-      - targets: ['localhost:9090']
+      - targets: ['localhost:8000']
     metrics_path: '/metrics'
+    authorization:
+      type: Bearer
+      credentials_file: /run/secrets/tldw_metrics_api_key
 ```
 
 #### Grafana Dashboard
@@ -565,7 +565,7 @@ print(f"OpenTelemetry available: {OTEL_AVAILABLE}")
 
 2. Verify exporter configuration:
 ```bash
-curl http://localhost:9090/metrics  # Prometheus endpoint
+curl -H "X-API-KEY: ${SINGLE_USER_API_KEY}" http://localhost:8000/metrics
 ```
 
 3. Check logs for errors:
@@ -677,10 +677,10 @@ reg.register(
 - Endpoints
   - Core metrics (Prometheus): `tldw_Server_API/app/main.py:2701`
   - Core metrics (JSON): `tldw_Server_API/app/main.py:2758`
-  - Embeddings service metrics (admin): `tldw_Server_API/app/api/v1/endpoints/embeddings_v5_production_enhanced.py:2608`
+  - Embeddings service metrics (admin): `get_metrics` in `tldw_Server_API/app/api/v1/endpoints/embeddings_v5_production_enhanced.py`
   - Evaluations metrics endpoint: `tldw_Server_API/app/api/v1/endpoints/evaluations/evaluations_unified.py`
   - Media ingestion metrics usage: `tldw_Server_API/app/api/v1/endpoints/media/`
-  - Chat request metrics usage: `tldw_Server_API/app/api/v1/endpoints/chat.py:708`, `tldw_Server_API/app/api/v1/endpoints/chat.py:3082`
+  - Chat request metrics usage: `tldw_Server_API/app/api/v1/endpoints/chat.py` (the handler) and `tldw_Server_API/app/core/Chat/completion_execution.py` (the provider call, counters and response size)
   - HTTP middleware class: `tldw_Server_API/app/core/Metrics/http_middleware.py:10`
 - Schemas
   - N/A (metrics are exported via Prometheus and JSON; no dedicated Pydantic schemas)

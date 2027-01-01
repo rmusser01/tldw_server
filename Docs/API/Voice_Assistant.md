@@ -95,7 +95,8 @@ Purpose: low-latency voice turns with streamed STT input and streamed TTS output
 High-level protocol:
 
 1. Client sends `auth`
-2. Server sends `auth_ok` (or closes)
+2. Server sends `auth_ok` (or closes). If initial session storage is unavailable,
+   the socket remains usable and `auth_ok` includes `"session_persisted": false`.
 3. Client sends `config`
 4. Client streams `audio` and/or sends `text`
 5. Client sends `commit` to finalize an utterance
@@ -134,7 +135,12 @@ Config:
 }
 ```
 
-Audio (base64 PCM float32 frames):
+Use the recording's sample rate in hertz, from 8,000 to 192,000 (default 16,000).
+Commit or cancel the current recording before changing its rate. Send mono
+little-endian float32 PCM, base64-encoded in one or more frames. The default STT
+provider is `parakeet`. The waveform adapter also supports `canary`,
+`qwen2audio`, configured `external` providers and Faster Whisper models such as
+`whisper-small`. The server passes `stt_language` to the adapter.
 
 ```json
 {"type": "audio", "data": "<base64_float32_pcm>", "sequence": 1}
@@ -145,6 +151,13 @@ Commit:
 ```json
 {"type": "commit"}
 ```
+
+The server combines the frames into one utterance for transcription. Its
+default limit is 1,920,000 decoded bytes (30 seconds at 16 kHz). Operators can
+set `VOICE_ASSISTANT_MAX_AUDIO_BYTES` to a positive byte count. If an utterance
+exceeds the limit or contains an invalid base64 frame, the server returns a
+recoverable error and discards that utterance. Send `commit` or `cancel` before
+starting the next recording on the same connection.
 
 Text (bypass STT):
 

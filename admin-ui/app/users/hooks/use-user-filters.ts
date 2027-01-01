@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react';
-import { useUrlState } from '@/lib/use-url-state';
+import { useUrlMultiState } from '@/lib/use-url-state';
 import { getScopedItem, setScopedItem } from '@/lib/scoped-storage';
 import { logger } from '@/lib/logger';
 
@@ -76,18 +76,17 @@ const subscribeToSavedViews = (listener: () => void) => {
   };
 };
 
-interface UseUserFiltersOptions {
-  resetPagination: () => void;
-}
+const directoryDefaults = { q: '', status: 'all', verified: 'all', mfa: 'all', page: 1, pageSize: 20 };
 
-export function useUserFilters({ resetPagination }: UseUserFiltersOptions) {
+export function useUserFilters() {
   const [showSaveViewDialog, setShowSaveViewDialog] = useState(false);
   const [saveViewName, setSaveViewName] = useState('');
   const [saveViewError, setSaveViewError] = useState('');
-  const [searchQuery, setSearchQuery] = useUrlState<string>('q', { defaultValue: '' });
-  const [statusFilter, setStatusFilter] = useUrlState<UserStatusFilter>('status', { defaultValue: 'all' });
-  const [verifiedFilter, setVerifiedFilter] = useUrlState<UserVerifiedFilter>('verified', { defaultValue: 'all' });
-  const [mfaFilter, setMfaFilter] = useUrlState<UserMfaFilter>('mfa', { defaultValue: 'all' });
+  const [query, updateQuery] = useUrlMultiState(directoryDefaults);
+  const { q: searchQuery, status: statusFilter, verified: verifiedFilter, mfa: mfaFilter } = query;
+  const currentPage = Number.isSafeInteger(query.page) && query.page > 0 ? query.page : 1;
+  const pageSize = Number.isSafeInteger(query.pageSize) && query.pageSize > 0
+    ? Math.min(query.pageSize, 100) : directoryDefaults.pageSize;
   const savedViews = useSyncExternalStore(subscribeToSavedViews, readSavedViews, () => []);
 
   const persistSavedViews = useCallback((views: SavedUserView[]) => {
@@ -112,44 +111,15 @@ export function useUserFilters({ resetPagination }: UseUserFiltersOptions) {
     || (verifiedFilter || 'all') !== 'all'
     || (mfaFilter || 'all') !== 'all';
 
-  const handleSearchChange = useCallback((value: string) => {
-    setSearchQuery(value || undefined);
-    resetPagination();
-  }, [resetPagination, setSearchQuery]);
-
-  const handleStatusFilterChange = useCallback((value: UserStatusFilter) => {
-    setStatusFilter(value === 'all' ? undefined : value);
-    resetPagination();
-  }, [resetPagination, setStatusFilter]);
-
-  const handleVerifiedFilterChange = useCallback((value: UserVerifiedFilter) => {
-    setVerifiedFilter(value === 'all' ? undefined : value);
-    resetPagination();
-  }, [resetPagination, setVerifiedFilter]);
-
-  const handleMfaFilterChange = useCallback((value: UserMfaFilter) => {
-    setMfaFilter(value === 'all' ? undefined : value);
-    resetPagination();
-  }, [resetPagination, setMfaFilter]);
-
-  const handleClearFilters = useCallback(() => {
-    setStatusFilter(undefined);
-    setVerifiedFilter(undefined);
-    setMfaFilter(undefined);
-    resetPagination();
-  }, [resetPagination, setMfaFilter, setStatusFilter, setVerifiedFilter]);
-
-  const handleApplySavedView = useCallback((viewId: string) => {
-    if (!viewId) {
-      setSearchQuery(undefined);
-      resetPagination();
-      return;
-    }
+  const handleSearchChange = (value: string) => updateQuery({ q: value, page: 1 });
+  const handleStatusFilterChange = (value: UserStatusFilter) => updateQuery({ status: value, page: 1 });
+  const handleVerifiedFilterChange = (value: UserVerifiedFilter) => updateQuery({ verified: value, page: 1 });
+  const handleMfaFilterChange = (value: UserMfaFilter) => updateQuery({ mfa: value, page: 1 });
+  const handleClearFilters = () => updateQuery({ status: 'all', verified: 'all', mfa: 'all', page: 1 });
+  const handleApplySavedView = (viewId: string) => {
     const view = savedViews.find((item) => item.id === viewId);
-    if (!view) return;
-    setSearchQuery(view.query || undefined);
-    resetPagination();
-  }, [resetPagination, savedViews, setSearchQuery]);
+    if (!viewId || view) handleSearchChange(view?.query ?? '');
+  };
 
   const clearSaveViewForm = useCallback(() => {
     setSaveViewError('');
@@ -183,6 +153,11 @@ export function useUserFilters({ resetPagination }: UseUserFiltersOptions) {
   }, [persistSavedViews, savedViews]);
 
   return {
+    currentPage,
+    pageSize,
+    handlePageChange: (page: number) => updateQuery({ page }),
+    handlePageSizeChange: (size: number) => updateQuery({ pageSize: size, page: 1 }),
+    clearSearchAndFilters: () => updateQuery({ q: '', status: 'all', verified: 'all', mfa: 'all', page: 1 }),
     savedViews,
     showSaveViewDialog,
     saveViewName,

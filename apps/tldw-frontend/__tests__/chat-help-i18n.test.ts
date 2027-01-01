@@ -4,7 +4,6 @@ import { render, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import i18n from '../lib/i18n-web';
 
-vi.mock('wxt/browser', () => ({ browser: { storage: { local: { get: async () => ({}) } } } }));
 vi.mock('@plasmohq/storage/hook', () => ({
   useStorage: (_key: string, fallback: unknown) => [fallback],
 }));

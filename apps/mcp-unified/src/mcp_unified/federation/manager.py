@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from collections.abc import Callable, Iterable
 from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
 
+from mcp_unified.federation.tool_discovery import IncompleteToolCatalog
 from mcp_unified.storage.models import AuditEvent, ExternalServerDefinition
 
 from .models import (
@@ -77,6 +79,9 @@ class ExternalFederationManager:
                         target_id=server.id,
                     )
                     await self._refresh_server_tools_unlocked(server.id)
+            except asyncio.CancelledError:
+                await asyncio.shield(self._stop_unlocked())
+                raise
             except Exception as exc:  # noqa: BLE001 - adapters may raise arbitrary lifecycle errors.
                 if current_server is not None:
                     self._last_errors[current_server.id] = self._exception_summary(exc)
@@ -117,7 +122,8 @@ class ExternalFederationManager:
                 except Exception as exc:  # noqa: BLE001 - adapters may raise arbitrary discovery errors.
                     errors[target_id] = "external_server_discovery_failed"
                     self._last_errors[target_id] = self._exception_summary(exc)
-                    self._clear_server_tools(target_id)
+                    if not isinstance(exc, IncompleteToolCatalog):
+                        self._clear_server_tools(target_id)
                     audit_error = await self._audit_best_effort(
                         "external_server.discovery",
                         payload={
@@ -141,13 +147,14 @@ class ExternalFederationManager:
     async def list_servers(self) -> list[dict[str, Any]]:
         """Return summarized health for loaded external server definitions."""
         async with self._lock:
+            tool_counts = Counter(tool.server_id for tool in self._virtual_tools.values())
             snapshots = [
                 (
                     server_id,
                     server.model_copy(deep=True),
                     self._transports.get(server_id),
                     self._last_errors.get(server_id),
-                    self._count_tools_for_server(server_id),
+                    tool_counts[server_id],
                 )
                 for server_id, server in sorted(self._servers.items())
             ]
@@ -604,9 +611,6 @@ class ExternalFederationManager:
             for name, tool in self._virtual_tools.items()
             if tool.server_id != server_id
         }
-
-    def _count_tools_for_server(self, server_id: str) -> int:
-        return sum(1 for tool in self._virtual_tools.values() if tool.server_id == server_id)
 
     @staticmethod
     def _federated_result(

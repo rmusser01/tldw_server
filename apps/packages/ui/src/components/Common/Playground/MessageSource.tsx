@@ -1,4 +1,5 @@
 import { KnowledgeIcon } from "@/components/Option/Knowledge/KnowledgeIcon"
+import { parseHttpOrigin } from "@/utils/absolute-url-guard"
 import { safeExternalUrl } from "@/utils/safe-external-url"
 import { useTranslation } from "react-i18next"
 import React from "react"
@@ -12,6 +13,10 @@ type Props = {
     score?: number
     relevance?: number
     chunk_id?: string
+    revision_id?: string
+    verification_status?: "verified" | "drifted" | "deleted" | "locked" | "external" | "unverified"
+    verification_reason?: string | null
+    current_revision?: string | null
     strategy?: string
     retrieval_strategy?: string
     search_mode?: string
@@ -79,7 +84,24 @@ export const MessageSource: React.FC<Props> = ({
     source?.snippet ||
     ""
   const url = source?.url
-  const safeUrl = safeExternalUrl(url)
+  const candidateUrl = safeExternalUrl(url)
+  const safeUrl =
+    candidateUrl && /^https?:\/\//i.test(candidateUrl) && parseHttpOrigin(candidateUrl)
+      ? candidateUrl
+      : null
+  const verificationStatus = source?.verification_status
+  const isBlockedSource =
+    verificationStatus === "deleted" || verificationStatus === "locked"
+  const verificationBadgeLabel =
+    verificationStatus === "verified"
+      ? t("sourceStatusVerified", "Verified")
+      : verificationStatus === "drifted"
+        ? t("sourceStatusDrifted", "Revision changed")
+        : verificationStatus === "deleted"
+          ? t("sourceStatusDeleted", "Source deleted")
+          : verificationStatus === "locked"
+            ? t("sourceStatusLocked", "Access restricted")
+            : null
   const page = source?.metadata?.page
   const lineFrom = source?.metadata?.loc?.lines?.from
   const lineTo = source?.metadata?.loc?.lines?.to
@@ -179,7 +201,7 @@ export const MessageSource: React.FC<Props> = ({
   }, [emitDwell])
 
   if (!isExpandable) {
-    if (safeUrl) {
+    if (safeUrl && !isBlockedSource) {
       return (
         <a
           href={safeUrl}
@@ -188,15 +210,37 @@ export const MessageSource: React.FC<Props> = ({
           onClick={() => {
             onSourceNavigate && onSourceNavigate(source)
           }}
-          className="inline-flex items-center rounded-md border border-border bg-surface2 px-2 py-1 text-caption text-text opacity-80 transition-shadow duration-200 ease-in-out hover:bg-surface hover:opacity-100 hover:shadow-md">
+          className="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface2 px-2 py-1 text-caption text-text opacity-80 transition-shadow duration-200 ease-in-out hover:bg-surface hover:opacity-100 hover:shadow-md">
           <span className="text-caption">{label}</span>
+          {verificationBadgeLabel && (
+            <span
+              data-testid={`source-verification-badge-${verificationStatus}`}
+              className="rounded border border-border bg-surface px-1 py-0.5 text-caption text-text-muted">
+              {verificationBadgeLabel}
+              {verificationStatus === "drifted" && source?.current_revision
+                ? ` (${source.current_revision})`
+                : ""}
+            </span>
+          )}
         </a>
       )
     }
 
     return (
-      <span className="inline-flex items-center rounded-md border border-border bg-surface2 px-2 py-1 text-caption text-text opacity-80">
-        {label}
+      <span
+        data-testid={isBlockedSource ? "source-blocked-compact" : undefined}
+        className="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface2 px-2 py-1 text-caption text-text opacity-80">
+        <span>{label}</span>
+        {verificationBadgeLabel && (
+          <span
+            data-testid={`source-verification-badge-${verificationStatus}`}
+            className="rounded border border-border bg-surface px-1 py-0.5 text-caption text-text-muted">
+            {verificationBadgeLabel}
+            {verificationStatus === "drifted" && source?.current_revision
+              ? ` (${source.current_revision})`
+              : ""}
+          </span>
+        )}
       </span>
     )
   }
@@ -204,7 +248,7 @@ export const MessageSource: React.FC<Props> = ({
   return (
     <details
       ref={detailsRef}
-      className="w-full rounded-md border border-border bg-surface2 px-2 py-1"
+      className="w-full min-w-0 grow basis-40 rounded-md border border-border bg-surface2 px-2 py-1"
       onToggle={(event) => {
         const detailsElement = event.currentTarget as HTMLDetailsElement
         if (detailsElement.open) {
@@ -215,6 +259,7 @@ export const MessageSource: React.FC<Props> = ({
       }}>
       <summary
         onClick={() => {
+          if (isBlockedSource) return
           onSourceClick && onSourceClick(source)
         }}
         className="flex cursor-pointer items-center gap-2 text-caption text-text opacity-80 hover:opacity-100"
@@ -223,15 +268,38 @@ export const MessageSource: React.FC<Props> = ({
           <KnowledgeIcon type={source.type} className="h-3 w-3" />
         )}
         <span className="text-caption">{label}</span>
+        {verificationBadgeLabel && (
+          <span
+            data-testid={`source-verification-badge-${verificationStatus}`}
+            className="rounded border border-border bg-surface px-1.5 py-0.5 text-caption font-medium text-text-muted"
+          >
+            {verificationBadgeLabel}
+            {verificationStatus === "drifted" && source?.current_revision
+              ? ` (${source.current_revision})`
+              : ""}
+          </span>
+        )}
       </summary>
-      <div className="mt-2 rounded-md border border-border bg-surface px-2 py-2 text-xs text-text-muted">
-        <p className="whitespace-pre-wrap text-xs text-text-muted">{content}</p>
+      <div className="mt-2 rounded-md border border-border bg-surface px-2 py-2 text-caption text-text-muted">
+        {(source?.verification_reason ||
+          (verificationStatus === "drifted" && source?.current_revision)) && (
+          <p className="mb-1.5 rounded border border-border bg-surface2 px-2 py-1 text-caption text-text-muted">
+            {source?.verification_reason}
+            {verificationStatus === "drifted" && source?.current_revision ? (
+              <span data-testid="source-current-revision">
+                {source?.verification_reason ? " · " : ""}
+                {`${t("sourceCurrentRevision", "Current revision")}: ${source.current_revision}`}
+              </span>
+            ) : null}
+          </p>
+        )}
+        <p className="whitespace-pre-wrap">{content}</p>
         {transparencyDetails.length > 0 && (
           <div className="mt-2 rounded-md border border-border bg-surface2 px-2 py-1.5">
-            <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-text-subtle">
+            <p className="mb-1 text-label font-semibold uppercase text-text-subtle">
               {t("sourceWhyTitle", "Why this source")}
             </p>
-            <div className="flex flex-wrap gap-1.5 text-[11px] text-text-muted">
+            <div className="flex flex-wrap gap-1.5">
               {transparencyDetails.map((detail) => (
                 <span
                   key={`${detail.key}:${detail.value}`}
@@ -245,7 +313,7 @@ export const MessageSource: React.FC<Props> = ({
           </div>
         )}
         {(page != null || lineFrom != null || url) && (
-          <div className="mt-2 flex flex-wrap gap-2 text-xs text-text-subtle">
+          <div className="mt-2 flex flex-wrap gap-2 text-text-subtle">
             {page != null && (
               <span className="rounded-md border border-border bg-surface2 px-2 py-0.5">
                 {`Page ${page}`}
@@ -256,7 +324,7 @@ export const MessageSource: React.FC<Props> = ({
                 {`Line ${lineFrom} - ${lineTo}`}
               </span>
             )}
-            {safeUrl && (
+            {safeUrl && !isBlockedSource && (
               <a
                 href={safeUrl}
                 target="_blank"
@@ -276,7 +344,7 @@ export const MessageSource: React.FC<Props> = ({
             <button
               type="button"
               onClick={onOpenKnowledgePanel}
-              className="rounded-md border border-border bg-surface2 px-2 py-0.5 text-xs text-text-subtle hover:text-text"
+              className="rounded-md border border-border bg-surface2 px-2 py-0.5 text-text-subtle hover:text-text"
             >
               {t("sourceOpenKnowledgePanel", "Open Search & Context")}
             </button>

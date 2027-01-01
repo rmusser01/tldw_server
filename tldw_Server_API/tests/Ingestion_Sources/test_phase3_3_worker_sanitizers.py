@@ -8,54 +8,12 @@ from contextlib import asynccontextmanager
 import aiosqlite
 import pytest
 
-
 pytestmark = pytest.mark.unit
 
 _LEAK = "backend exploded /tmp/secret-token"
 
 
-class _FakeJobManager:
-    def __init__(self) -> None:
-        self.completed: dict[str, object] | None = None
-        self.failed: dict[str, object] | None = None
-
-    def complete_job(
-        self,
-        jid: int,
-        *,
-        result: dict[str, object] | None = None,
-        worker_id: str | None = None,
-        lease_id: str | None = None,
-        completion_token: str | None = None,
-    ) -> None:
-        self.completed = {
-            "jid": jid,
-            "result": result or {},
-            "worker_id": worker_id,
-            "lease_id": lease_id,
-            "completion_token": completion_token,
-        }
-
-    def fail_job(
-        self,
-        jid: int,
-        *,
-        error: str,
-        retryable: bool,
-        worker_id: str | None = None,
-        lease_id: str | None = None,
-        completion_token: str | None = None,
-        backoff_seconds: int | None = None,
-    ) -> None:
-        self.failed = {
-            "jid": jid,
-            "error": error,
-            "retryable": retryable,
-            "worker_id": worker_id,
-            "lease_id": lease_id,
-            "completion_token": completion_token,
-            "backoff_seconds": backoff_seconds,
-        }
+from tldw_Server_API.tests.Ingestion_Sources.test_ingestion_sources_worker import _FakeJobManager
 
 
 class _SQLitePool:
@@ -65,6 +23,8 @@ class _SQLitePool:
     @asynccontextmanager
     async def transaction(self):
         yield self._db
+
+    acquire = transaction
 
 
 def _assert_safe_payload(value: object) -> None:
@@ -106,9 +66,13 @@ async def test_sink_failure_event_payload_uses_safe_error_label(tmp_path, monkey
 
         monkeypatch.setattr(worker, "_apply_change_to_sink", _fail_sink_change)
 
+        monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
+        from tldw_Server_API.app.core.Ingestion_Sources.attempt import SourceAttempt
+
         result = await worker._apply_snapshot_changes(
             db=db,
-            sink_db=object(),
+            sink_db=worker._create_sink_db(sink_type="notes", user_id=1),
+            attempt=SourceAttempt(_FakeJobManager(), 101, "job-101", "lease-101", "w", int(source["id"])),
             sink_type="notes",
             policy="canonical",
             source_id=int(source["id"]),
@@ -129,7 +93,7 @@ async def test_sink_failure_event_payload_uses_safe_error_label(tmp_path, monkey
 
 
 @pytest.mark.asyncio
-async def test_extraction_failure_event_payload_uses_safe_error_label(tmp_path):
+async def test_extraction_failure_event_payload_uses_safe_error_label(tmp_path, monkeypatch):
     import tldw_Server_API.app.services.ingestion_sources_worker as worker
 
     meta_db_path = tmp_path / "ingestion_sources.sqlite3"
@@ -137,9 +101,13 @@ async def test_extraction_failure_event_payload_uses_safe_error_label(tmp_path):
         db.row_factory = aiosqlite.Row
         source = await _create_source(db)
 
+        monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
+        from tldw_Server_API.app.core.Ingestion_Sources.attempt import SourceAttempt
+
         result = await worker._apply_snapshot_changes(
             db=db,
-            sink_db=object(),
+            sink_db=worker._create_sink_db(sink_type="notes", user_id=1),
+            attempt=SourceAttempt(_FakeJobManager(), 101, "job-101", "lease-101", "w", int(source["id"])),
             sink_type="notes",
             policy="canonical",
             source_id=int(source["id"]),

@@ -2,29 +2,28 @@
 # Description: Comprehensive tests for TTS resource management system
 #
 # Imports
-import pytest
 import asyncio
 import builtins
 import sys
-from unittest.mock import Mock, AsyncMock, MagicMock, patch
-from typing import Dict, Any
-import psutil
+from unittest.mock import AsyncMock, Mock, patch
+
 import httpx
+import pytest
 
 #
 # Local Imports
 from tldw_Server_API.app.core.TTS import tts_resource_manager as rm_mod
+from tldw_Server_API.app.core.TTS.tts_exceptions import TTSInsufficientMemoryError
 from tldw_Server_API.app.core.TTS.tts_resource_manager import (
-    TTSResourceManager,
     HTTPConnectionPool,
     MemoryMonitor,
     ResourceType,
     StreamingSession,
     StreamingSessionManager,
+    TTSResourceManager,
     get_resource_manager,
     reset_resource_manager,
 )
-from tldw_Server_API.app.core.TTS.tts_exceptions import TTSResourceError, TTSInsufficientMemoryError
 
 #
 #######################################################################################################################
@@ -99,7 +98,8 @@ class TestMemoryMonitor:
         def _failing_cleanup():
             raise RuntimeError(raw_marker)
 
-        monitor._cleanup_callbacks.append(_failing_cleanup)
+        model = Mock()
+        monitor.register_model(model, _failing_cleanup)
 
         messages = []
         sink_id = rm_mod.logger.add(messages.append, format="{message}")
@@ -167,16 +167,15 @@ class TestMemoryMonitor:
             mock_memory.return_value = Mock(total=1024 * 1024 * 1024, available=500 * 1024 * 1024, percent=50)
 
             # First call should check memory
-            usage1 = monitor.get_memory_usage()
-            first_call_count = mock_memory.call_count
+            monitor.get_memory_usage()
 
             # Immediate second call may or may not use cache depending on implementation
-            usage2 = monitor.get_memory_usage()
+            monitor.get_memory_usage()
             # Don't assert exact call count as caching behavior may vary
 
             # After interval, should check again
             monitor._last_check_time = 0  # Force cache expiry
-            usage3 = monitor.get_memory_usage()
+            monitor.get_memory_usage()
             assert mock_memory.call_count == 2
 
 
@@ -254,8 +253,8 @@ class TestHTTPConnectionPool:
         pool = HTTPConnectionPool(max_connections=2)
 
         # Create clients up to the limit
-        client1 = await pool.get_client("provider1", "https://api.example.com")
-        client2 = await pool.get_client("provider2", "https://api.example.com")
+        await pool.get_client("provider1", "https://api.example.com")
+        await pool.get_client("provider2", "https://api.example.com")
 
         assert len(pool._clients) == 2
 
@@ -451,7 +450,7 @@ class TestTTSResourceManager:
         assert resource_manager.connection_pool is not None
         assert resource_manager.memory_monitor is not None
         assert resource_manager.session_manager is not None
-        assert len(resource_manager._registered_models) == 0
+        assert len(resource_manager.get_statistics()["models"]["registered"]) == 0
 
     @pytest.mark.asyncio
     async def test_get_http_client(self, resource_manager):
@@ -468,9 +467,8 @@ class TestTTSResourceManager:
 
         resource_manager.register_model(provider="kokoro", model_instance=mock_model, cleanup_callback=mock_cleanup)
 
-        assert "kokoro" in resource_manager._registered_models
-        assert resource_manager._registered_models["kokoro"]["model"] == mock_model
-        assert resource_manager._registered_models["kokoro"]["cleanup"] == mock_cleanup
+        assert resource_manager.get_statistics()["models"]["registered"] == ["kokoro"]
+        assert resource_manager.touch_model("kokoro")
 
     def test_model_cache_eviction(self):
         """Evicts least-recently-used models when cache limit exceeded"""
@@ -482,8 +480,7 @@ class TestTTSResourceManager:
         manager.register_model(provider="b", model_instance=Mock(), cleanup_callback=cleanup_b)
 
         cleanup_a.assert_called_once()
-        assert "a" not in manager._registered_models
-        assert "b" in manager._registered_models
+        assert manager.get_statistics()["models"]["registered"] == ["b"]
 
     def test_model_cache_eviction_failure_log_sanitizes_exception_text(self):
         """Model eviction cleanup logs should not include raw cleanup exceptions."""
@@ -575,7 +572,7 @@ class TestTTSResourceManager:
         await resource_manager.unregister_model("higgs")
 
         mock_cleanup.assert_called_once()
-        assert "higgs" not in resource_manager._registered_models
+        assert "higgs" not in resource_manager.get_statistics()["models"]["registered"]
 
     @pytest.mark.asyncio
     async def test_unregister_model_failure_log_sanitizes_exception_text(self, resource_manager):
@@ -682,7 +679,7 @@ class TestTTSResourceManager:
         # Check everything was cleaned
         mock_cleanup.assert_called_once()
         client.aclose.assert_called()
-        assert len(resource_manager._registered_models) == 0
+        assert len(resource_manager.get_statistics()["models"]["registered"]) == 0
         assert session_id not in resource_manager.session_manager._sessions
 
     @pytest.mark.asyncio
@@ -690,12 +687,10 @@ class TestTTSResourceManager:
         """cleanup_all model logs should not include raw exceptions."""
         raw_marker = "CLEANUP_ALL_MODEL_SECRET_MARKER"
         manager = TTSResourceManager()
-        manager._registered_models["model-provider"] = {"model": Mock(), "cleanup": Mock()}
-
-        async def _failing_unregister(_provider):
+        def failing_cleanup():
             raise RuntimeError(raw_marker)
 
-        monkeypatch.setattr(manager, "unregister_model", _failing_unregister)
+        manager.register_model("model-provider", Mock(), failing_cleanup)
 
         messages = []
         sink_id = rm_mod.logger.add(messages.append, format="{message}")
@@ -705,7 +700,7 @@ class TestTTSResourceManager:
             rm_mod.logger.remove(sink_id)
 
         log_output = "\n".join(messages)
-        assert "Error cleaning model model-provider" in log_output
+        assert "Error in model cleanup for model-provider" in log_output
         assert raw_marker not in log_output
 
     @pytest.mark.asyncio

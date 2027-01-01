@@ -17,13 +17,15 @@ interface ShortcutGroup {
 interface KeyboardShortcutsModalProps {
   open: boolean
   onClose: () => void
-  activeTab: "review" | "cards" | "import" | "scheduler" | "templates"
+  activeTab: "review" | "cards" | "create" | "import" | "scheduler" | "templates"
+  activeSchedulerType?: "sm2_plus" | "fsrs" | null
 }
 
 export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = ({
   open,
   onClose,
-  activeTab
+  activeTab,
+  activeSchedulerType
 }) => {
   const { t } = useTranslation(["option"])
 
@@ -43,16 +45,22 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = ({
         })
       },
       {
+        keys: ["E"],
+        description: t("option:flashcards.shortcutEditCard", {
+          defaultValue: "Edit active card"
+        })
+      },
+      {
         keys: ["Ctrl+Z", "⌘Z"],
         description: t("option:flashcards.shortcutUndoVisibleControl", {
-          defaultValue: "Re-rate last card when the Re-rate button is available"
+          defaultValue: "Undo last rating"
         })
       }
     ]
   }
 
   const cardsShortcuts: ShortcutGroup = {
-    title: t("option:flashcards.cards", { defaultValue: "Cards" }),
+    title: t("option:flashcards.cards", { defaultValue: "Library / Cards" }),
     shortcuts: [
       {
         keys: ["j", "↓"],
@@ -71,8 +79,16 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = ({
         description: t("option:flashcards.shortcutSelectCard", { defaultValue: "Select card" })
       },
       {
+        keys: ["Delete", "Backspace"],
+        description: t("option:flashcards.shortcutDeleteCard", { defaultValue: "Move focused card to Trash" })
+      },
+      {
+        keys: ["Ctrl+Enter", "⌘Enter"],
+        description: t("option:flashcards.shortcutDocSave", { defaultValue: "Save inline edit (Doc view)" })
+      },
+      {
         keys: ["Esc"],
-        description: t("option:flashcards.shortcutEsc", { defaultValue: "Clear focus" })
+        description: t("option:flashcards.shortcutEsc", { defaultValue: "Cancel edit / clear focus" })
       }
     ]
   }
@@ -140,28 +156,32 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = ({
         {activeTab === "review" && (
           <div className="rounded border border-border bg-surface p-3">
             <Text strong className="text-sm block mb-2">
-              {t("option:flashcards.ratingScaleTitle", {
-                defaultValue: "Rating Scale (SM-2 values)"
-              })}
+              {activeSchedulerType === "fsrs"
+                ? t("option:flashcards.ratingScaleTitleFsrs", {
+                    defaultValue: "Rating Guide (FSRS)"
+                  })
+                : t("option:flashcards.ratingScaleTitleGeneral", {
+                    defaultValue: "Rating Guide"
+                  })}
             </Text>
             <Text className="text-xs block">
               {t("option:flashcards.ratingScaleAgain", {
-                defaultValue: "Again = 0 (forgot it, repeat very soon)"
+                defaultValue: "Again (1): Forgot it — repeat soon."
               })}
             </Text>
             <Text className="text-xs block">
               {t("option:flashcards.ratingScaleHard", {
-                defaultValue: "Hard = 2 (remembered with strain, short gap)"
+                defaultValue: "Hard (2): Remembered with effort — shorter interval."
               })}
             </Text>
             <Text className="text-xs block">
               {t("option:flashcards.ratingScaleGood", {
-                defaultValue: "Good = 3 (normal recall, default step)"
+                defaultValue: "Good (3): Normal recall — standard spaced interval."
               })}
             </Text>
             <Text className="text-xs block">
               {t("option:flashcards.ratingScaleEasy", {
-                defaultValue: "Easy = 5 (effortless recall, longest jump)"
+                defaultValue: "Easy (4): Effortless recall — longest interval jump."
               })}
             </Text>
           </div>

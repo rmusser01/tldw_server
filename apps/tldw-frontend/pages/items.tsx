@@ -1,3 +1,13 @@
 import dynamic from "next/dynamic"
 
-export default dynamic(() => import("@/routes/option-items"), { ssr: false })
+const RouteRedirect = dynamic(
+  () =>
+    import("@web/components/navigation/RouteRedirect").then(
+      (mod) => mod.RouteRedirect
+    ),
+  { ssr: false }
+)
+
+export default function ItemsRedirectPage() {
+  return <RouteRedirect to="/reading" />
+}

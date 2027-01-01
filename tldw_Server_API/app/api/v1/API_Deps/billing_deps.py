@@ -7,7 +7,9 @@ Provides guards that check subscription limits before allowing operations.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any
+from uuid import uuid4
 
 from fastapi import Depends, Header, HTTPException, Query, Response, status
 from loguru import logger
@@ -36,12 +38,14 @@ _BILLING_HEADERS = (BILLING_LIMIT_HEADER, BILLING_USAGE_HEADER, BILLING_WARNING_
 _ADMIN_CLAIM_PERMISSIONS = PLATFORM_ADMIN_PERMISSIONS  # see core/AuthNZ/platform_admin.py
 
 
+def billing_headers(response: Response) -> dict[str, str]:
+    """Return only the public meter headers written by the limit checker."""
+    return {name: value for name in _BILLING_HEADERS if (value := response.headers.get(name)) is not None}
+
+
 def propagate_billing_headers(source: Response, target: Response) -> None:
     """Copy billing headers written by ``require_within_limit`` onto an explicit JSONResponse."""
-    for name in _BILLING_HEADERS:
-        value = source.headers.get(name)
-        if value is not None:
-            target.headers[name] = value
+    target.headers.update(billing_headers(source))
 
 
 def _principal_has_admin_claims(principal: AuthPrincipal) -> bool:
@@ -435,7 +439,11 @@ class LimitEnforcer:
         org_id: int,
         category: LimitCategory,
         estimated_units: int = 1,
+        *,
+        op_id: str | None = None,
     ):
+        self._op_id = op_id
+        self._settlement: tuple[int, str, datetime] | None = None
         self.org_id = org_id
         self.category = category
         self.estimated_units = estimated_units
@@ -445,6 +453,9 @@ class LimitEnforcer:
 
     async def __aenter__(self) -> LimitEnforcer:
         """Check limit on entry."""
+        self.actual_units = None
+        if self._op_id is None:
+            self._settlement = None
         if await billing_checks_active():
             self._check_result = await self._enforcer.check_limit(
                 self.org_id,
@@ -471,47 +482,44 @@ class LimitEnforcer:
 
     async def __aexit__(self, exc_type, exc_val, exc_tb) -> None:
         """Record actual usage on exit (if operation succeeded)."""
-        cache_updated = False
-        if exc_type is None and self.actual_units is not None and enforcement_enabled():
+        if self.actual_units is not None:
+            if exc_type is None and enforcement_enabled():
+                await self.settle_actual(self.actual_units)
+            else:
+                self._enforcer.invalidate_cache(self.org_id)
+
+    async def settle_actual(self, units: int) -> None:
+        """Mirror one completed operation. Retrying preserves its units, UTC day and cache delta."""
+        invalidate = False
+        if self._settlement is None:
             try:
-                units = int(self.actual_units)
-            except Exception:
+                units = int(units)
+            except (TypeError, ValueError, OverflowError):
                 units = 0
+            if units <= 0:
+                self._enforcer.invalidate_cache(self.org_id)
+                return
+            self._settlement = (units, self._op_id or f"billing:{uuid4().hex}", datetime.now(timezone.utc))
+            try:
+                updated = self._enforcer.apply_usage_delta(self.org_id, self.category, units)
+            except Exception:
+                logger.debug("LimitEnforcer usage delta recording failed")
+                updated = False
+            invalidate = not updated
 
-            if units > 0:
-                # Best-effort in-memory cache delta for billing checks
-                try:
-                    cache_updated = self._enforcer.apply_usage_delta(self.org_id, self.category, units)
-                except Exception:
-                    logger.debug("LimitEnforcer usage delta recording failed")
-
-                # Mirror usage into the generic cost-units ledger so that
-                # cross-category budgets can reason about org-level usage.
-                try:
-                    tokens = 0
-                    minutes = 0.0
-                    requests = 0
-
-                    if self.category == LimitCategory.LLM_TOKENS_MONTH:
-                        tokens = units
-                    elif self.category in (LimitCategory.API_CALLS_DAY, LimitCategory.RAG_QUERIES_DAY):
-                        requests = units
-                    elif self.category == LimitCategory.TRANSCRIPTION_MINUTES_MONTH:
-                        minutes = float(units)
-
-                    if tokens or minutes or requests:
-                        await cost_units.record_cost_units_for_entity(
-                            entity_scope="org",
-                            entity_value=str(self.org_id),
-                            tokens=tokens,
-                            minutes=minutes,
-                            requests=requests,
-                        )
-                except Exception:
-                    logger.debug("LimitEnforcer cost-units ledger write failed")
-
-        # Invalidate cache so next request gets fresh data
-        if self.actual_units is not None and not cache_updated:
+        units, op_id, occurred_at = self._settlement
+        tokens = units if self.category == LimitCategory.LLM_TOKENS_MONTH else 0
+        minutes = float(units) if self.category == LimitCategory.TRANSCRIPTION_MINUTES_MONTH else 0.0
+        requests = units if self.category in (LimitCategory.API_CALLS_DAY, LimitCategory.RAG_QUERIES_DAY) else 0
+        if tokens or minutes or requests:
+            try:
+                await cost_units.record_cost_units_for_entity(
+                    entity_scope="org", entity_value=str(self.org_id), tokens=tokens, minutes=minutes,
+                    requests=requests, op_id=op_id, occurred_at=occurred_at,
+                )
+            except Exception:
+                logger.debug("LimitEnforcer cost-units ledger write failed")
+        if invalidate:
             self._enforcer.invalidate_cache(self.org_id)
 
     def record_actual(self, units: int) -> None:

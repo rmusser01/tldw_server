@@ -406,3 +406,12 @@ def _request_for_adapter() -> VNGenerationCallRequest:
         output_schema="narrative_dialogue",
         usage_context={"generation_profile_snapshot_id": 44},
     )
+
+
+def test_scene_update_preserves_cast_member() -> None:
+    """Generated expressions keep the actor selector through strict parsing."""
+    directive = {"asset_type": "sprite", "member_key": "guest", "labels": {"emotion": "happy"}}
+    result = parse_vn_generation_output(
+        {"schema": "scene_update", "visual_directives": [directive]}, output_schema="scene_update",
+    )
+    assert result.public_payload["visual_directives"] == [directive]

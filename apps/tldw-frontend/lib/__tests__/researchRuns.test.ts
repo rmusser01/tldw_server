@@ -27,8 +27,11 @@ import {
   getResearchArtifact,
   getResearchBundle,
   getResearchRun,
+  hasActiveResearchRun,
   listResearchRuns,
   pauseResearchRun,
+  RESEARCH_RUNS_ACTIVE_REFETCH_INTERVAL_MS,
+  researchRunsRefetchInterval,
   resumeResearchRun,
   subscribeResearchRunEvents,
 } from '@web/lib/api/researchRuns';
@@ -38,6 +41,15 @@ describe('researchRuns api client', () => {
     vi.clearAllMocks();
     mocks.buildAuthHeaders.mockReturnValue({ Authorization: 'Bearer token' });
     mocks.getApiBaseUrl.mockReturnValue('http://127.0.0.1:8000/api/v1');
+  });
+
+  it('encodes the exact session filter without affecting recent-list pagination', async () => {
+    await listResearchRuns(8);
+    await listResearchRuns(1, 'run /?');
+    expect(mocks.apiClient.get.mock.calls.map(([path]) => path)).toEqual([
+      '/research/runs?limit=8',
+      '/research/runs?limit=1&session_id=run+%2F%3F',
+    ]);
   });
 
   it('calls the research run CRUD endpoints with the expected payloads', async () => {
@@ -125,5 +137,21 @@ describe('researchRuns api client', () => {
     });
 
     unsubscribe();
+  });
+
+  it('refetch interval is false unless a run is still active (WP-40)', () => {
+    const run = (status: string) => ({ id: 'rs_1', status }) as never;
+
+    expect(researchRunsRefetchInterval(undefined)).toBe(false);
+    expect(researchRunsRefetchInterval([])).toBe(false);
+    expect(researchRunsRefetchInterval([run('completed'), run('failed'), run('cancelled')])).toBe(false);
+    expect(hasActiveResearchRun(undefined)).toBe(false);
+
+    for (const status of ['running', 'waiting_human', 'pending', 'queued']) {
+      expect(researchRunsRefetchInterval([run('completed'), run(status)])).toBe(
+        RESEARCH_RUNS_ACTIVE_REFETCH_INTERVAL_MS
+      );
+    }
+    expect(RESEARCH_RUNS_ACTIVE_REFETCH_INTERVAL_MS).toBe(5000);
   });
 });

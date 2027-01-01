@@ -9,6 +9,8 @@ from tldw_Server_API.app.core.Embeddings.execution_coordinator import (
     EmbeddingAdapterAttempt,
     EmbeddingExecutionCoordinator,
     EmbeddingFallbackCoordinator,
+    RecordFallback,
+    RecordProviderFailure,
 )
 from tldw_Server_API.app.core.Embeddings.preparation import (
     BackendIdentityResolver,
@@ -101,6 +103,8 @@ class EmbeddingRequestOrchestrator:
         cache_namespace: str | None = None,
         batch_size: int | None = None,
         execution_path: Literal["legacy", "adapter"] = "legacy",
+        record_fallback: RecordFallback | None = None,
+        record_provider_failure: RecordProviderFailure | None = None,
     ) -> None:
         resolved_backend_identity = backend_identity_resolver or _no_backend_identity
         resolved_provider_preflight = provider_preflight or _no_provider_preflight
@@ -123,12 +127,15 @@ class EmbeddingRequestOrchestrator:
             readiness=readiness,
             provider_attempt=provider_attempt,
             settings_fallback_model_map=settings_fallback_model_map,
+            record_fallback=record_fallback,
+            record_provider_failure=record_provider_failure,
         )
         self._execution_coordinator = EmbeddingExecutionCoordinator(
             adapter_attempt=adapter_attempt,
             readiness=readiness,
             provider_attempt=provider_attempt,
             fallback_coordinator=fallback_coordinator,
+            record_provider_failure=record_provider_failure,
         )
         self._preparation_pipeline = EmbeddingPreparationPipeline(
             count_tokens=count_tokens,

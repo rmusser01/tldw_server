@@ -2,7 +2,8 @@
 
 import React from "react"
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, screen, waitFor } from "@testing-library/react"
+import { render } from "@/components/Option/Watchlists/shared/__tests__/render-with-watchlists-query"
 import { ItemsTab } from "../ItemsTab"
 import { useWatchlistsStore } from "@/store/watchlists"
 
@@ -178,7 +179,7 @@ describe("ItemsTab chat handoff without router context", () => {
       expect(settingsMocks.setSetting).toHaveBeenCalled()
     })
 
-    expect(window.location.hash).toBe("#/")
+    expect(window.location.hash).toBe("#/chat")
     expect(
       dispatchSpy.mock.calls.some(
         ([event]) => event instanceof CustomEvent && event.type === "tldw:discuss-watchlist"

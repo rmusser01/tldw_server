@@ -79,8 +79,10 @@ vi.mock("@/hooks/useMediaQuery", () => ({
 }))
 
 vi.mock("@/store/workspace", () => ({
-  useWorkspaceStore: (selector: (state: typeof testState) => unknown) =>
-    selector(testState),
+  useWorkspaceStore: Object.assign(
+    (selector: (state: typeof testState) => unknown) => selector(testState),
+    { subscribe: vi.fn(() => () => {}) }
+  ),
   createWorkspaceStorage: () => ({
     getItem: (key: string) => {
       mockWorkspaceStorageGetItem.mockImplementationOnce(async (requestedKey: string) =>
@@ -229,7 +231,7 @@ describe("ResearchWorkspace keyboard shortcuts modal", () => {
     expect(screen.queryByText("Keyboard Shortcuts")).not.toBeInTheDocument()
   })
 
-  it("does not open global search when the primary search shortcut is pressed in an input", () => {
+  it("opens global search even when the primary search shortcut is pressed in an input", async () => {
     render(
       <>
         <input data-testid="external-input" />
@@ -241,10 +243,9 @@ describe("ResearchWorkspace keyboard shortcuts modal", () => {
     input.focus()
     fireEvent.keyDown(input, { key: "k", ctrlKey: true })
 
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
     expect(
-      screen.queryByPlaceholderText("Search sources, chat, and notes...")
-    ).not.toBeInTheDocument()
+      await screen.findByPlaceholderText("Search sources, chat, and notes...")
+    ).toBeInTheDocument()
   })
 
   it("shows all expected keyboard shortcuts in the modal", async () => {

@@ -3,7 +3,13 @@
 from __future__ import annotations
 
 from contextlib import AbstractContextManager
-from typing import Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+
+if TYPE_CHECKING:
+    import sqlite3
+    from datetime import datetime
+
+    from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 
 
 @runtime_checkable
@@ -13,7 +19,20 @@ class MediaDbLike(Protocol):
     client_id: str
     db_path_str: str
 
-    def execute_query(self, query: str, params: Any = None) -> Any:
+    if TYPE_CHECKING:
+        # Native sessions set this at bootstrap. Preserve the legacy runtime check for wrappers.
+        backend_type: BackendType
+
+        def soft_delete_media(
+            self, media_id: int, cascade: bool = True, *, eligible_trash_date: str | datetime | None = None
+        ) -> bool: ...
+
+        def _delete_fts_media(self, conn: sqlite3.Connection, media_id: int) -> None: ...
+
+    def execute_query(
+        self, query: str, params: Any = None, *, commit: bool = False,
+        connection: Any = None, log_errors: bool = True,
+    ) -> Any:
         """Execute a query and return the backend-specific result."""
 
     def transaction(self) -> AbstractContextManager[Any]:
@@ -54,6 +73,8 @@ class MediaDbLike(Protocol):
         action: str,
         version: int,
         payload: Any = None,
+        *,
+        timestamp: str | None = None,
     ) -> None:
         """Record a sync event for replication-aware mutations."""
 
@@ -120,6 +141,8 @@ class MediaDbReadLike(MediaDbLike, Protocol):
         self,
         include_deleted: bool = False,
         include_trash: bool = False,
+        *,
+        limit: int | None = None,
     ) -> list[str]:
         """Return distinct media type values."""
 
@@ -134,6 +157,8 @@ class MediaDbReadLike(MediaDbLike, Protocol):
         self,
         page: int = 1,
         results_per_page: int = 50,
+        *,
+        search: str | None = None,
     ) -> tuple[list[dict[str, Any]], int, int, int]:
         """Return paginated trashed media rows."""
 
@@ -218,6 +243,11 @@ def require_media_db_read_like(
     return db_instance
 
 
+def media_read_transaction(db: MediaDbLike) -> AbstractContextManager[Any]:
+    """Use a native read snapshot or the transaction provided by a legacy adapter."""
+    return getattr(db, "read_transaction", db.transaction)()
+
+
 def require_media_database_like(
     candidate: Any,
     *,
@@ -234,6 +264,7 @@ __all__ = [
     "MediaDbReadLike",
     "is_media_db_read_like",
     "is_media_database_like",
+    "media_read_transaction",
     "require_media_db_read_like",
     "require_media_database_like",
     "unwrap_media_database_like",

@@ -10,9 +10,10 @@ import {
   Checkbox
 } from "antd"
 import { BarChart3 } from "lucide-react"
-import React, { useState } from "react"
+import React, { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { usePromptStudioStore, type WizardStep } from "@/store/prompt-studio"
+import { getPromptStudioDefaults } from "@/services/prompt-studio-settings"
 import {
   createEvaluation,
   listPrompts,
@@ -68,6 +69,38 @@ export const CreateEvaluationWizard: React.FC<CreateEvaluationWizardProps> = ({
   const [selectedPromptId, setSelectedPromptId] = useState<number | null>(null)
   const [selectedTestCaseIds, setSelectedTestCaseIds] = useState<number[]>([])
   const [selectAllTestCases, setSelectAllTestCases] = useState(false)
+
+  // Pre-fill evaluation defaults from in-context Studio Settings (ADR-147)
+  useEffect(() => {
+    if (!open || typeof getPromptStudioDefaults !== "function") return
+    let cancelled = false
+    void getPromptStudioDefaults()
+      .then((defaults) => {
+        if (cancelled || !defaults) return
+        const patch: Partial<FormValues> = {}
+        if (
+          typeof defaults.evalTemperature === "number" &&
+          !form.isFieldTouched("temperature")
+        ) {
+          patch.temperature = defaults.evalTemperature
+        }
+        if (
+          typeof defaults.evalMaxTokens === "number" &&
+          !form.isFieldTouched("max_tokens")
+        ) {
+          patch.max_tokens = defaults.evalMaxTokens
+        }
+        if (Object.keys(patch).length > 0) {
+          form.setFieldsValue(patch)
+        }
+      })
+      .catch(() => {
+        // Ignore settings lookup errors
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [open, form])
 
   // Fetch prompts
   const { data: promptsResponse } = useQuery({

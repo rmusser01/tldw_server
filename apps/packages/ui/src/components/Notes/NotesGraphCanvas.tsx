@@ -8,6 +8,8 @@ import dagre from "cytoscape-dagre"
 import React from "react"
 import { useTranslation } from "react-i18next"
 
+import NotesGraphLegend from "./NotesGraphLegend"
+import { NOTES_GRAPH_EDGE_LABEL_LIMIT } from "./notes-graph-view"
 import type { ProvisionalNotesGraphOverlay } from "./hooks/useNotesGraphSuggestions"
 import type { NotesGraphLayout } from "./hooks/useNotesGraphWorkspace"
 import {
@@ -34,6 +36,7 @@ type NotesGraphCanvasProps = {
   showProvisional: boolean
   onSelectNode: (nodeId: string) => void
   onSelectEdge?: (edgeId: string) => void
+  onSelectProvisional?: () => void
 }
 
 const layoutOptions = (layout: NotesGraphLayout) =>
@@ -61,7 +64,8 @@ const NotesGraphCanvas = React.forwardRef<
       provisionalOverlays,
       showProvisional,
       onSelectNode,
-      onSelectEdge
+      onSelectEdge,
+      onSelectProvisional
     },
     ref
   ) => {
@@ -71,25 +75,50 @@ const NotesGraphCanvas = React.forwardRef<
     const selectedNodeIdRef = React.useRef(selectedNodeId)
     const onSelectNodeRef = React.useRef(onSelectNode)
     const onSelectEdgeRef = React.useRef(onSelectEdge)
+    const onSelectProvisionalRef = React.useRef(onSelectProvisional)
+    const [themeTick, setThemeTick] = React.useState(0)
     const { t, i18n } = useTranslation("option")
     const language = i18n?.resolvedLanguage ?? i18n?.language
     const translationRef = React.useRef(t)
+    const summaryId = React.useId()
     focusNoteIdRef.current = focusNoteId
     selectedNodeIdRef.current = selectedNodeId
     onSelectNodeRef.current = onSelectNode
     onSelectEdgeRef.current = onSelectEdge
+    onSelectProvisionalRef.current = onSelectProvisional
     translationRef.current = t
 
+    // React to runtime Light/Dark theme and preset changes on <html> so Cytoscape
+    // repaints with fresh semantic tokens without breaking getComputedTokens mocks.
+    React.useEffect(() => {
+      if (typeof document === "undefined" || typeof MutationObserver === "undefined") {
+        return
+      }
+      const root = document.documentElement
+      const observer = new MutationObserver(() => {
+        setThemeTick((current) => current + 1)
+      })
+      observer.observe(root, {
+        attributes: true,
+        attributeFilter: ["class", "data-theme", "data-preset", "style"]
+      })
+      return () => observer.disconnect()
+    }, [])
+
+    const compactNodeLabels = graph.nodes.length <= 40
     const syncNodeState = React.useCallback((cy: Core) => {
       if (typeof cy.$id !== "function") return
       cy.nodes().removeClass("graph-focus-node graph-label-visible").unselect()
+      if (compactNodeLabels) {
+        cy.nodes().addClass("graph-label-visible")
+      }
       if (focusNoteIdRef.current) {
         cy.$id(`note:${normalizeGraphNoteId(focusNoteIdRef.current)}`).addClass(
           "graph-focus-node graph-label-visible"
         )
       }
       if (selectedNodeIdRef.current) cy.$id(selectedNodeIdRef.current).select()
-    }, [])
+    }, [compactNodeLabels])
 
     React.useImperativeHandle(
       ref,
@@ -190,6 +219,26 @@ const NotesGraphCanvas = React.forwardRef<
         })
       }
 
+      // Never hand Cytoscape an edge with a missing end: it throws, and the
+      // route error boundary replaces the page (NL-11 review).
+      const drawnNodeIds = new Set(
+        elements
+          .filter((element) => element.data.source === undefined)
+          .map((element) => String(element.data.id))
+      )
+      for (let index = elements.length - 1; index >= 0; index -= 1) {
+        const { source, target } = elements[index].data
+        if (
+          source !== undefined &&
+          (!drawnNodeIds.has(String(source)) || !drawnNodeIds.has(String(target)))
+        ) {
+          elements.splice(index, 1)
+        }
+      }
+      // A large graph (All notes holds up to 500 notes, NL-11) labels a link
+      // only on hover or selection, and skips links while panning or zooming.
+      const largeGraph =
+        elements.length - graph.nodes.length > NOTES_GRAPH_EDGE_LABEL_LIMIT
       cyRef.current?.destroy()
       const cy = cytoscape({
         container: containerRef.current,
@@ -218,15 +267,22 @@ const NotesGraphCanvas = React.forwardRef<
             style: { "background-color": tokens.primary }
           },
           {
+            // Tag names are short, so tags stay labelled (NL-14).
             selector: 'node[type="tag"]',
             style: {
               "background-color": tokens.accent,
-              shape: "round-rectangle"
+              shape: "round-rectangle",
+              label: "data(label)"
             }
           },
           {
             selector: 'node[type="source"]',
-            style: { "background-color": tokens.surface2, shape: "diamond" }
+            style: {
+              "background-color": tokens.surface2,
+              "border-color": tokens.accent,
+              "border-width": 2,
+              shape: "diamond"
+            }
           },
           {
             selector:
@@ -244,17 +300,21 @@ const NotesGraphCanvas = React.forwardRef<
           {
             selector: "edge",
             style: {
-              width: 1.5,
-              "line-color": tokens.borderStrong,
+              width: 1.75,
+              "line-color": tokens.textMuted,
               "curve-style": "bezier",
               "target-arrow-shape": "none",
-              "target-arrow-color": tokens.borderStrong,
-              label: "data(displayLabel)",
-              "font-size": "8px",
+              "target-arrow-color": tokens.textMuted,
+              label: largeGraph ? "" : "data(displayLabel)",
+              "font-size": "9px",
               color: tokens.textMuted,
               "text-background-color": tokens.surface,
-              "text-background-opacity": 0.9
+              "text-background-opacity": 0.92
             }
+          },
+          {
+            selector: "edge.graph-label-hovered, edge:selected",
+            style: { label: "data(displayLabel)" }
           },
           {
             selector: "edge.semantic",
@@ -291,15 +351,22 @@ const NotesGraphCanvas = React.forwardRef<
         maxZoom: 2,
         wheelSensitivity: 0.2,
         boxSelectionEnabled: false,
-        autounselectify: false
+        autounselectify: false,
+        hideEdgesOnViewport: largeGraph
       })
 
       cy.on("tap", "node", (event) => {
-        if (event.target.hasClass("provisional")) return
+        if (event.target.hasClass("provisional")) {
+          onSelectProvisionalRef.current?.()
+          return
+        }
         onSelectNodeRef.current(event.target.id())
       })
       cy.on("tap", "edge", (event) => {
-        if (event.target.hasClass("provisional")) return
+        if (event.target.hasClass("provisional")) {
+          onSelectProvisionalRef.current?.()
+          return
+        }
         const edgeId = event.target.data("primaryEdgeId")
         if (typeof edgeId === "string") onSelectEdgeRef.current?.(edgeId)
       })
@@ -307,6 +374,12 @@ const NotesGraphCanvas = React.forwardRef<
         event.target.addClass("graph-label-hovered")
       )
       cy.on("mouseout", "node", (event) =>
+        event.target.removeClass("graph-label-hovered")
+      )
+      cy.on("mouseover", "edge", (event) =>
+        event.target.addClass("graph-label-hovered")
+      )
+      cy.on("mouseout", "edge", (event) =>
         event.target.removeClass("graph-label-hovered")
       )
       syncNodeState(cy)
@@ -324,6 +397,7 @@ const NotesGraphCanvas = React.forwardRef<
       provisionalOverlays,
       showProvisional,
       syncNodeState,
+      themeTick,
       visibleEdgeTypes
     ])
 
@@ -332,6 +406,11 @@ const NotesGraphCanvas = React.forwardRef<
       if (cy) syncNodeState(cy)
     }, [focusNoteId, selectedNodeId, syncNodeState])
 
+    const nodeTypes = React.useMemo(
+      () => new Set<string>(graph.nodes.map((node) => node.type)),
+      [graph.nodes]
+    )
+
     return (
       <div className="relative h-full min-w-0">
         <div
@@ -339,43 +418,20 @@ const NotesGraphCanvas = React.forwardRef<
           className="h-full w-full bg-bg"
           data-testid="notes-graph-canvas"
           role="img"
+          aria-describedby={summaryId}
           aria-label={t("notesSearch.graphCanvasAria", {
             defaultValue: "Notes graph canvas"
           })}
         />
-        <ul
-          data-testid="notes-graph-edge-legend"
-          aria-label={t("notesSearch.graphEdgeLegend", {
-            defaultValue: "Relationship legend"
+        <p id={summaryId} className="sr-only">
+          {t("notesSearch.graphCanvasSummary", {
+            defaultValue:
+              "Interactive graph with {{nodes}} items and {{edges}} links. Switch to Relationships view for full keyboard navigation.",
+            nodes: graph.nodes.length,
+            edges: graph.edges.length
           })}
-          className="absolute bottom-2 left-2 flex max-w-[calc(100%-1rem)] flex-wrap gap-x-3 gap-y-1 border border-border bg-elevated px-2 py-1 text-xs text-text shadow-sm motion-reduce:transition-none">
-          <li className="flex items-center gap-1.5">
-            <span
-              className="w-5 border-t-2 border-text-muted"
-              aria-hidden="true"
-            />
-            {t("notesSearch.graphLegendAuthoritative", {
-              defaultValue: "Authoritative"
-            })}
-          </li>
-          <li className="flex items-center gap-1.5">
-            <span
-              data-testid="notes-graph-semantic-legend-swatch"
-              className="w-5 border-t-2 border-dotted border-primary"
-              aria-hidden="true"
-            />
-            {t("notesSearch.graphSimilarContent", {
-              defaultValue: "Similar content"
-            })}
-          </li>
-          <li className="flex items-center gap-1.5">
-            <span
-              className="w-5 border-t-2 border-dashed border-warn"
-              aria-hidden="true"
-            />
-            {t("notesSearch.graphSuggestions", { defaultValue: "Suggestions" })}
-          </li>
-        </ul>
+        </p>
+        <NotesGraphLegend nodeTypes={nodeTypes} />
       </div>
     )
   }

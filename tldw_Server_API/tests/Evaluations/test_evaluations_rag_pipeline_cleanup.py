@@ -11,10 +11,10 @@ async def test_cleanup_ephemeral_collections_sanitizes_item_failure(monkeypatch)
     marked_deleted: list[str] = []
 
     class _FakeDB:
-        def list_expired_ephemeral_collections(self):
+        def list_expired_ephemeral_collections(self, *, user_id):
             return ["cleanup_success", "leaky_collection"]
 
-        def mark_ephemeral_deleted(self, name: str):
+        def mark_ephemeral_deleted(self, name: str, *, user_id):
             marked_deleted.append(name)
 
     class _FakeService:
@@ -30,13 +30,11 @@ async def test_cleanup_ephemeral_collections_sanitizes_item_failure(monkeypatch)
             deleted_collections.append(name)
 
     monkeypatch.setattr(
-        evaluations_rag_pipeline,
-        "get_unified_evaluation_service_for_user",
+        "tldw_Server_API.app.core.Evaluations.unified_evaluation_service.get_unified_evaluation_service_for_user",
         lambda _user_id: _FakeService(),
     )
     monkeypatch.setattr(
-        evaluations_rag_pipeline,
-        "create_from_settings_for_user",
+        "tldw_Server_API.app.core.RAG.rag_service.vector_stores.create_from_settings_for_user",
         lambda _settings, _user_id: _FakeAdapter(),
     )
 

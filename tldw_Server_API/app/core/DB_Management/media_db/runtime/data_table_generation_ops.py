@@ -168,11 +168,11 @@ def persist_data_table_generation(
                 raise ConflictError("Data table identity changed")
             # Both sentinels were inserted atomically; tombstones survive ordinary edits.
             applied_column = self._fetchone_with_connection(
-                conn, "SELECT 1 FROM data_table_columns WHERE table_id = ? AND client_id = ? AND column_id = ?",
+                conn, "SELECT 1 FROM data_table_columns WHERE table_id = ? AND client_id = ? AND column_id = ? LIMIT 1",
                 (int(table_id), owner_value, column_rows[0][1]),
             )
             applied_row = self._fetchone_with_connection(
-                conn, "SELECT 1 FROM data_table_rows WHERE table_id = ? AND client_id = ? AND row_id = ?",
+                conn, "SELECT 1 FROM data_table_rows WHERE table_id = ? AND client_id = ? AND row_id = ? LIMIT 1",
                 (int(table_id), owner_value, row_rows[0][1]),
             ) if row_rows else None
             if applied_column and applied_row:

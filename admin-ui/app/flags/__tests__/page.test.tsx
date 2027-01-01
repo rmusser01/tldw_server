@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import FlagsPage from '../page';
 import { api } from '@/lib/api-client';
@@ -110,6 +110,40 @@ afterEach(() => {
 });
 
 describe('FlagsPage Stage 4', () => {
+  it('names the selected flag scope and sends only the confirmed operator reason', async () => {
+    const flags = [3, 8].map(org_id => ({ key: 'deployment.window', scope: 'org', org_id, enabled: true }));
+    apiMock.getFeatureFlags.mockResolvedValue({ items: flags });
+    const user = userEvent.setup();
+    render(<FlagsPage />);
+    const row = (await screen.findByText('Org 8')).closest('tr')!;
+    const button = within(row).getByRole('button', { name: 'Delete flag' });
+    promptPrivilegedActionMock.mockResolvedValueOnce(null);
+    await user.click(button);
+    expect(api.deleteFeatureFlag).not.toHaveBeenCalled();
+    promptPrivilegedActionMock.mockResolvedValueOnce({ reason: 'Finish rollout for organization eight', adminPassword: 'example-unconsumed-value' });
+    await user.click(button);
+    expect(promptPrivilegedActionMock).toHaveBeenLastCalledWith(expect.objectContaining({
+      message: expect.stringContaining('Org 8'), requirePassword: false,
+    }));
+    expect(api.deleteFeatureFlag).toHaveBeenCalledWith('deployment.window', { scope: 'org', org_id: '8' }, 'Finish rollout for organization eight');
+  });
+
+  it('records the maintenance reason and skips the mutation on cancellation', async () => {
+    apiMock.updateMaintenanceMode.mockResolvedValue({ enabled: true });
+    const user = userEvent.setup();
+    render(<FlagsPage />);
+    await screen.findByText('checkout.redesign');
+    await user.click(screen.getByLabelText('Enabled', { selector: '#maintenance-enabled' }));
+    promptPrivilegedActionMock.mockResolvedValueOnce(null);
+    await user.click(screen.getByRole('button', { name: 'Save Maintenance' }));
+    expect(api.updateMaintenanceMode).not.toHaveBeenCalled();
+    promptPrivilegedActionMock.mockResolvedValueOnce({ reason: 'Prepare storage migration', adminPassword: 'example-unconsumed-value' });
+    await user.click(screen.getByRole('button', { name: 'Save Maintenance' }));
+    expect(api.updateMaintenanceMode).toHaveBeenCalledWith({
+      enabled: true, message: '', allowlist_user_ids: [], allowlist_emails: [], reason: 'Prepare storage migration',
+    });
+  });
+
   it('renders rollout percentage progress and history diff', async () => {
     const user = userEvent.setup();
     render(<FlagsPage />);
@@ -170,7 +204,7 @@ describe('FlagsPage Stage 4', () => {
     const user = userEvent.setup();
     render(<FlagsPage />);
 
-    const toggleButton = await screen.findByRole('button', { name: 'Enabled' });
+    const toggleButton = await screen.findByRole('button', { name: 'Toggle flag checkout.redesign off' });
     expect(toggleButton.getAttribute('aria-pressed')).toBe('true');
     await user.click(toggleButton);
 

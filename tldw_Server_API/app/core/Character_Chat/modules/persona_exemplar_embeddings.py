@@ -5,15 +5,53 @@ from __future__ import annotations
 import math
 import re
 from functools import lru_cache
-from typing import Any, Callable
+from typing import Any, Callable, ParamSpec, TypeVar
 
+from fastapi import HTTPException
 from loguru import logger
+from starlette.concurrency import run_in_threadpool
 
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 
 CreateEmbeddingsFn = Callable[[list[str], dict[str, Any], str | None], list[list[float]]]
 GetEmbeddingConfigFn = Callable[[], dict[str, Any]]
 VectorScoreFn = Callable[..., dict[str, float]]
+
+
+HYBRID_CANDIDATE_CAP = 200
+_HYBRID_MIN_POOL = 40
+
+
+def hybrid_candidate_pool_size(limit: int, offset: int) -> int:
+    """Bound lexical and vector candidates for the requested page."""
+    base_window = max(1, limit + offset)
+    return min(HYBRID_CANDIDATE_CAP, max(_HYBRID_MIN_POOL, base_window * 4))
+
+
+def resolve_exemplar_embedding_user_id(db: object) -> str | None:
+    """Use only a nonempty database owner for exemplar vectors."""
+    user_id = str(getattr(db, "client_id", "") or "").strip()
+    return user_id or None
+
+
+_Args = ParamSpec("_Args")
+_Result = TypeVar("_Result")
+
+
+async def run_exemplar_worker(
+    action: Callable[_Args, _Result], /, *args: _Args.args, **kwargs: _Args.kwargs
+) -> _Result:
+    """Run vector work under the shared thread limiter and drain before request teardown."""
+
+    def run() -> _Result:
+        # Selection can read the request's ChaCha handle before scoring.
+        # Join the propagated operation or own one when called without middleware.
+        with chacha_operation():
+            return action(*args, **kwargs)
+
+    return await await_owned_worker(run_in_threadpool(run))
 
 
 def _is_fatal_base_exception(exc: BaseException) -> bool:
@@ -21,16 +59,34 @@ def _is_fatal_base_exception(exc: BaseException) -> bool:
     return isinstance(exc, (KeyboardInterrupt, SystemExit))
 
 
-@lru_cache(maxsize=1)
-def _load_embedding_helpers() -> tuple[CreateEmbeddingsFn | None, GetEmbeddingConfigFn | None]:
-    """Lazy-load embedding helpers and guard against missing optional deps."""
-    try:
-        from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import (  # noqa: PLC0415
-            create_embeddings_batch,
-            get_embedding_config,
+def _failure_text(exc: BaseException) -> str:
+    """A WARNING's text for a failure: an embeddings refusal also names its code, which a pre-call 400 lacks (R7)."""
+    if isinstance(exc, HTTPException):  # only the embeddings runtime raises one here, so it is importable
+        from tldw_Server_API.app.core.Embeddings.provider_runtime import (
+            embeddings_refusal_code,
+            is_embeddings_refusal,
         )
 
-        return create_embeddings_batch, get_embedding_config
+        if is_embeddings_refusal(exc):
+            return f"{exc} (code={embeddings_refusal_code(exc)})"
+    return str(exc)
+
+
+@lru_cache(maxsize=1)
+def _load_embedding_helpers() -> tuple[CreateEmbeddingsFn | None, GetEmbeddingConfigFn | None]:
+    """Lazy-load embedding helpers and guard against missing optional deps.
+
+    Embeddings run through the runtime's shared loop thread (TASK-13950.222), so callers must be off the event loop.
+    """
+    try:
+        from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import (  # noqa: PLC0415
+            get_embedding_config,
+        )
+        from tldw_Server_API.app.core.Embeddings.provider_runtime import (
+            create_embeddings_batch_for_config_blocking,
+        )
+
+        return create_embeddings_batch_for_config_blocking, get_embedding_config
     except Exception as exc:  # noqa: BLE001
         logger.debug("Persona exemplar embeddings unavailable: {}", exc)
         return None, None
@@ -224,7 +280,7 @@ def score_exemplars_with_vector_index(
     except BaseException as exc:  # noqa: BLE001
         if _is_fatal_base_exception(exc):
             raise
-        logger.warning("Persona exemplar vector search failed: {}", exc)
+        logger.warning("Persona exemplar vector search failed: {}", _failure_text(exc))
         return {}
 
     scores: dict[str, float] = {}
@@ -329,7 +385,7 @@ def upsert_character_exemplar_embeddings(
     except BaseException as exc:  # noqa: BLE001
         if _is_fatal_base_exception(exc):
             raise
-        logger.warning("Persona exemplar embedding upsert failed: {}", exc)
+        logger.warning("Persona exemplar embedding upsert failed: {}", _failure_text(exc))
         return 0
 
 
@@ -421,7 +477,7 @@ def score_exemplars_with_embeddings(
         except BaseException as exc:  # noqa: BLE001
             if _is_fatal_base_exception(exc):
                 raise
-            logger.warning("Persona exemplar vector scoring callback failed: {}", exc)
+            logger.warning("Persona exemplar vector scoring callback failed: {}", _failure_text(exc))
 
         if len(scores) >= len(candidate_ids):
             return scores
@@ -440,7 +496,7 @@ def score_exemplars_with_embeddings(
     except BaseException as exc:  # noqa: BLE001
         if _is_fatal_base_exception(exc):
             raise
-        logger.warning("Embedding scoring failed for persona exemplars: {}", exc)
+        logger.warning("Embedding scoring failed for persona exemplars: {}", _failure_text(exc))
         return {}
 
     if not isinstance(vectors, list) or len(vectors) < 2:
@@ -467,6 +523,7 @@ def score_exemplars_with_embeddings(
 __all__ = [
     "build_character_exemplar_collection_name",
     "delete_character_exemplar_embeddings",
+    "run_exemplar_worker",
     "score_exemplars_with_embeddings",
     "score_exemplars_with_vector_index",
     "upsert_character_exemplar_embeddings",

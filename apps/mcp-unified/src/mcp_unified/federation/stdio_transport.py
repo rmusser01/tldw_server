@@ -12,6 +12,8 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
+from loguru import logger
+
 from mcp_unified.federation.models import (
     BrokeredExternalCredential,
     ExternalToolCallResult,
@@ -27,6 +29,7 @@ from mcp_unified.federation.resource_payloads import (
     normalize_external_resource_list,
     normalize_external_resource_read,
 )
+from mcp_unified.federation.tool_discovery import discover_tools
 from mcp_unified.federation.transports import ExternalFederationTransport
 from mcp_unified.storage.models import ExternalServerDefinition
 
@@ -161,8 +164,8 @@ class StdioExternalTransport:
                     timeout_s=self._connect_timeout_s,
                 )
                 await self._notify("notifications/initialized", {})
-            except Exception:
-                await self._close_process_unlocked()
+            except (Exception, asyncio.CancelledError):
+                await asyncio.shield(self._close_process_unlocked())
                 raise
             self._initialized = True
 
@@ -197,40 +200,7 @@ class StdioExternalTransport:
     async def list_tools(self) -> list[ExternalToolDefinition]:
         """Discover and normalize upstream MCP tool definitions."""
         await self._ensure_connected()
-        response = await self._request("tools/list", {})
-        result = response.get("result") or {}
-        if isinstance(result, dict):
-            raw_tools = result.get("tools") or []
-        elif isinstance(result, list):
-            raw_tools = result
-        else:
-            raw_tools = []
-
-        tools: list[ExternalToolDefinition] = []
-        for item in raw_tools:
-            if not isinstance(item, dict):
-                continue
-            name = item.get("name")
-            if not isinstance(name, str) or not name.strip():
-                continue
-            description = item.get("description")
-            if not isinstance(description, str):
-                description = ""
-            input_schema = item.get("inputSchema")
-            if not isinstance(input_schema, dict):
-                input_schema = {"type": "object"}
-            metadata = item.get("metadata")
-            if not isinstance(metadata, dict):
-                metadata = {}
-            tools.append(
-                ExternalToolDefinition(
-                    name=name,
-                    description=description,
-                    input_schema=deepcopy(input_schema),
-                    metadata=deepcopy(metadata),
-                )
-            )
-        return tools
+        return await discover_tools(self._request)
 
     async def list_resources(self) -> list[dict[str, Any]]:
         """Discover and normalize upstream MCP resource descriptors."""
@@ -519,11 +489,14 @@ class StdioExternalTransport:
         proc = self._proc
         if proc is None or proc.stderr is None:
             return
-        while True:
-            line = await proc.stderr.readline()
-            if not line:
-                return
-            self._stderr_bytes += len(line)
+        try:
+            # Diagnostics have no framing. Count bytes without retaining their contents.
+            while size := len(await proc.stderr.read(64 * 1024)):
+                self._stderr_bytes += size
+        except Exception:  # noqa: BLE001 - a reader error may include diagnostic content.
+            logger.warning("External stdio stderr drain failed")
+            if self._proc is proc:
+                self._schedule_process_cleanup(proc)
 
     def _build_child_env(self) -> dict[str, str]:
         child_env: dict[str, str] = {}
@@ -569,13 +542,13 @@ class StdioExternalTransport:
                 reason_code="unsupported_transport",
                 server_id=server.id,
             )
-        command = tuple(str(part).strip() for part in server.command if str(part).strip())
-        if not command:
+        if not server.command or not server.command[0].strip():
             raise StdioExternalTransportError(
                 "External stdio transport requires a non-empty command",
                 reason_code="missing_command",
                 server_id=server.id,
             )
+        command = (server.command[0].strip(), *server.command[1:])
         env_names = {str(name).strip() for name in server.env_allowlist}
         if cls._requires_path_lookup(command[0]) and "PATH" not in env_names:
             raise StdioExternalTransportError(

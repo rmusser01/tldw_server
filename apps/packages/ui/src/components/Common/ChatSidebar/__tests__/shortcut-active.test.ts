@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest"
 import { isSidebarShortcutRouteActive } from "../shortcut-active"
 
 describe("isSidebarShortcutRouteActive", () => {
-  it("treats root chat route as active for / and /chat", () => {
+  it("treats root home route as active only for / and not /chat", () => {
     expect(isSidebarShortcutRouteActive("/", "/")).toBe(true)
-    expect(isSidebarShortcutRouteActive("/", "/chat")).toBe(true)
+    expect(isSidebarShortcutRouteActive("/", "/chat")).toBe(false)
   })
 
   it("treats settings as active for nested settings paths", () => {
@@ -27,4 +27,3 @@ describe("isSidebarShortcutRouteActive", () => {
     expect(isSidebarShortcutRouteActive("/media/", "/media/#content")).toBe(true)
   })
 })
-

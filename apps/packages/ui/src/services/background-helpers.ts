@@ -9,6 +9,11 @@ export const ensureSidepanelOpen = openSidepanel
 // sidePanel.setOptions/open call for a still-active funnel.
 export const SIDEPANEL_OPEN_GUARD_CAPACITY = 500
 
+const normalizeCorrelationKey = (correlationId: unknown): string | null =>
+  typeof correlationId === "string" && correlationId.trim()
+    ? correlationId
+    : null
+
 // Status broadcasts carry a correlation id (`funnelId` for media ingests,
 // `sessionId` for quick ingests). The sidepanel only needs to be OPENED once
 // per funnel — the first status emit still opens it when the panel is closed
@@ -20,10 +25,7 @@ export const createSidepanelOpenOnceGuard = (
 ): ((correlationId: unknown) => boolean) => {
   let openedFor = new Set<string>()
   return (correlationId: unknown): boolean => {
-    const key =
-      typeof correlationId === "string" && correlationId.trim()
-        ? correlationId
-        : null
+    const key = normalizeCorrelationKey(correlationId)
     if (key === null) return true
     if (openedFor.has(key)) return false
     if (openedFor.size >= capacity) openedFor = new Set()
@@ -57,16 +59,49 @@ export type BackgroundBroadcasterDependencies = {
 // Broadcast a status message to the extension's UI contexts. Extracted from
 // `entries/background.ts` (WP-60) so the once-per-funnel sidepanel-open guard
 // and the 500ms send retry are directly unit-testable. The runtime message
-// itself is NEVER suppressed — only the redundant sidepanel open attempts are.
+// itself is NEVER suppressed — only redundant sidepanel open attempts are.
+// A correlation key is marked opened only after `openSidepanel` resolves;
+// concurrent broadcasts coalesce onto the in-flight attempt, and rejections
+// evict the key so subsequent status broadcasts can retry opening the panel.
 export const createBackgroundStatusBroadcaster = (
   deps: BackgroundBroadcasterDependencies
 ): BackgroundStatusBroadcaster => {
-  const shouldAttemptOpen = createSidepanelOpenOnceGuard()
+  let openedFor = new Set<string>()
+  const inFlightOpens = new Map<string, Promise<void>>()
+
+  const attemptOpen = (tabId: number | undefined): Promise<void> => {
+    try {
+      return Promise.resolve(deps.openSidepanel(tabId))
+    } catch (error) {
+      return Promise.reject(error)
+    }
+  }
+
   return async (tabId, type, payload) => {
-    if (shouldAttemptOpen(pickBroadcastCorrelationId(payload))) {
-      void deps.openSidepanel(tabId).catch((error) =>
+    const key = normalizeCorrelationKey(pickBroadcastCorrelationId(payload))
+    if (key === null) {
+      void attemptOpen(tabId).catch((error) =>
         deps.logError("open sidebar", error)
       )
+    } else if (!openedFor.has(key) && !inFlightOpens.has(key)) {
+      const openPromise = attemptOpen(tabId)
+        .then(
+          () => {
+            if (openedFor.size >= SIDEPANEL_OPEN_GUARD_CAPACITY) {
+              openedFor = new Set()
+            }
+            openedFor.add(key)
+          },
+          (error) => {
+            deps.logError("open sidebar", error)
+          }
+        )
+        .finally(() => {
+          if (inFlightOpens.get(key) === openPromise) {
+            inFlightOpens.delete(key)
+          }
+        })
+      inFlightOpens.set(key, openPromise)
     }
     const message = { from: "background", type, payload }
     try {

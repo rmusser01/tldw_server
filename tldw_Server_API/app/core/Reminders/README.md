@@ -53,6 +53,7 @@ Reminders owns reminder task lifecycle helpers and due-reminder job handling for
 ## Gotchas
 
 - Snooze windows are bounded from 1 minute to 10080 minutes.
-- One-time reminders are disabled after a successful due job.
+- Delivery checks the current schedule and inbox preference while holding the task lock. Moving a timer preserves the replacement slot. Switching reminder notifications off skips that slot and a recurring task remains eligible for its next one.
+- The inbox entry, run receipt, and parent status commit together in Collections. The worker acknowledges Jobs after that commit, so a retry can reuse the receipt. A one-time slot is disabled at completion. A terminal execution error records a failed run. Each due recurring slot can proceed while an older job awaits recovery. Only the current claim updates parent bookkeeping.
 - Endpoint scheduler reconciliation is best-effort and logs a sanitized warning on failure.
 - Current API documentation notes that active reminder task caps are not enforced at the API level.

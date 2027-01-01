@@ -11,7 +11,7 @@ vi.mock("@/services/application", () => ({ getAllCopilotPrompts: async () => [],
 vi.mock("@/services/prompt-studio", () => ({ hasPromptStudio: async () => false, getPrompt: vi.fn(), getLlmProviders: async () => ({ providers: [] }) }))
 vi.mock("@/services/recipe-persistence-uncertainty", async original => ({ ...await original(), resolveRecipePersistenceOwnerView: async () => ({ ownerId: "recipe-owner:sha256:" + "a".repeat(64), authorizationRevision: "current" }) }))
 import { usePromptInteractions } from "../hooks/usePromptInteractions"
-import { useStoreChatModelSettings } from "@/store/model"
+import { CHAT_LEVEL_SETTING_KEYS, useStoreChatModelSettings } from "@/store/model"
 const record = { id: "alice-prompt", name: "Pirate", system_prompt: "Always say ARRR.", user_prompt: "Alice private template" }
 const mount = (mark: () => Promise<void> = async () => undefined) => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -79,7 +79,12 @@ it.each([
   useStoreChatModelSettings.getState().setSystemPrompt("Prior temporary instruction")
   const view = mount(mark)
   await act(async () => { await view.result.current.handleUsePromptInChat({ ...record, system_prompt: input.system, user_prompt: input.user }) })
-  if (input.choice) await act(async () => { await view.result.current.handleInsertChoice(input.choice) })
+  if (input.choice) {
+    await act(async () => { await view.result.current.handleInsertChoice(input.choice) })
+  } else if (view.result.current.insertPrompt) {
+    // Quick prompts with template variables open the inline variable-fill modal; confirming without filling still warns.
+    await act(async () => { await view.result.current.handleInsertChoice("quick") })
+  }
   expect(warning).toHaveBeenCalledOnce()
   expect(warning).toHaveBeenCalledWith(expect.objectContaining({
     message: "managePrompts.template.unresolvedTitle",
@@ -107,4 +112,35 @@ it.each([
   expect(state.system).toBe(input.selectedSystem)
   expect(state.quick).toBe(input.selectedQuick)
   view.unmount(); view.client.clear()
+})
+
+it.each(["both", "recipe"] as const)("hands a %s instruction to Chat even with a model scope", async source => {
+  const store = useStoreChatModelSettings.getState
+  store().updateSettings({ systemPrompt: "Shared", systemPromptTemplateId: "old" })
+  store().setActiveSettingsScope("selected-model")
+  store().updateSettings({ systemPrompt: "Model only", temperature: 0.7 })
+  const view = mount()
+  try {
+    if (source === "recipe") {
+      act(() => { view.result.current.handleApplyRecipe("Sail from Rome.", "system") })
+    } else {
+      await act(async () => {
+        await view.result.current.handleUsePromptInChat({ ...record, system_prompt: "Sail from {{port}}." })
+      })
+      await act(async () => { await view.result.current.handleInsertChoice("both", { port: "Rome" }) })
+      expect(state.quick).toBe(record.user_prompt)
+    }
+    store().setChatLevelKeys(CHAT_LEVEL_SETTING_KEYS)
+    expect(store().systemPrompt).toBe("Sail from Rome.")
+    expect(store().systemPromptTemplateId).toBeUndefined()
+    expect(store().temperature).toBeUndefined()
+    store().setChatLevelKeys([])
+    expect(store().systemPrompt).toBe("Model only")
+    store().setChatLevelKeys(CHAT_LEVEL_SETTING_KEYS)
+    expect(store().systemPrompt).toBe("Shared")
+  } finally {
+    store().setChatLevelKeys([])
+    view.unmount()
+    view.client.clear()
+  }
 })

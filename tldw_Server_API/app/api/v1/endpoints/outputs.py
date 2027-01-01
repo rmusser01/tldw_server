@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from datetime import datetime
@@ -9,11 +10,13 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Response
 from fastapi import Path as FastAPIPath
 from loguru import logger
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 from starlette.responses import FileResponse
 
+import tldw_Server_API.app.services.outputs_service as _outputs_service
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user, resolve_user_id_for_request
 from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
-from tldw_Server_API.app.api.v1.endpoints._pagination_utils import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.endpoints.outputs_templates import (
     _build_items_context_from_media_ids,
     _select_media_ids_for_run,
@@ -24,26 +27,40 @@ from tldw_Server_API.app.api.v1.schemas.outputs_schemas import (
     OutputListResponse,
     OutputUpdateRequest,
 )
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, resolve_user_id_for_request, User
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
+from tldw_Server_API.app.core.Collections.output_files import OutputFileWriteError, reserved_output_file
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.exceptions import InvalidStoragePathError
+from tldw_Server_API.app.core.Utils.iso_datetime import utc_now_iso
+from tldw_Server_API.app.services.output_cleanup import purge_candidates
 from tldw_Server_API.app.services.outputs_service import (
     _build_output_filename,
     _ingest_output_to_media_db,
     _outputs_dir_for_user,
-    _resolve_output_path_for_user,
     _sanitize_title_for_filename,
     _strip_html_for_tts,
-    _write_tts_audio_file,
     build_items_context_from_content_items,
-    delete_outputs_by_ids,
-    find_outputs_to_purge,
-    normalize_output_storage_path,
-    render_output_template,
-    update_output_artifact_db,
+)
+from tldw_Server_API.app.services.outputs_service import (
+    _resolve_output_path_for_user as _resolve_output_path_for_user,
 )
 
 router = APIRouter(prefix="/outputs", tags=["outputs"])
+
+_OUTPUT_MEDIA_TYPES = {
+    "md": "text/markdown; charset=utf-8",
+    "html": "text/html; charset=utf-8",
+    "mp3": "audio/mpeg",
+    "mp4": "video/mp4",
+    "webm": "video/webm",
+}
+_DEFAULT_MEDIA_TYPE = "application/octet-stream"
+_DOWNLOAD_RESPONSES: dict[int | str, dict[str, object]] = {
+    200: {
+        "description": "Output artifact file",
+        "content": {media_type: {} for media_type in (_DEFAULT_MEDIA_TYPE, *_OUTPUT_MEDIA_TYPES.values())},
+    },
+}
 
 _OUTPUTS_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -65,6 +82,30 @@ _OUTPUTS_NONCRITICAL_EXCEPTIONS = (
 )
 
 
+def _audiobook_download_name(row) -> str | None:
+    """Get the presentation filename for a worker-owned audiobook output."""
+    if not str(getattr(row, "type", "")).startswith("audiobook_"):
+        return None
+    try:
+        metadata = json.loads(row.metadata_json or "{}")
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(metadata, dict):
+        return None
+    filename = metadata.get("download_filename")
+    original_title = metadata.get("original_title")
+    if not isinstance(original_title, str) or not isinstance(filename, str) or not filename:
+        return None
+    if not all(ch.isalnum() or ch in "_.-" for ch in filename) or filename in {".", ".."}:
+        return None
+    row_format = str(getattr(row, "format", "")).lstrip(".").lower()
+    if not row_format or PathlibPath(filename).suffix.lstrip(".").lower() != row_format:
+        return None
+    if row.title != original_title:
+        return f"{_sanitize_title_for_filename(row.title)}{PathlibPath(filename).suffix}"
+    return filename
+
+
 def _normalize_output_storage_path_for_user(
     *,
     cdb,
@@ -74,12 +115,12 @@ def _normalize_output_storage_path_for_user(
     update_db: bool = True,
 ) -> str:
     try:
-        normalized = normalize_output_storage_path(user_id, storage_path)
+        normalized = _outputs_service.normalize_output_storage_path(user_id, storage_path)
     except InvalidStoragePathError as exc:
         raise HTTPException(status_code=400, detail="invalid_path") from exc
     if update_db and normalized != storage_path:
         try:
-            update_output_artifact_db(
+            _outputs_service.update_output_artifact_db(
                 cdb=cdb,
                 output_id=output_id,
                 new_title=None,
@@ -276,7 +317,7 @@ async def create_output(
 
     # Render base template
     try:
-        rendered = render_output_template(tpl.body, context)
+        rendered = _outputs_service.render_output_template(tpl.body, context)
     except _OUTPUTS_NONCRITICAL_EXCEPTIONS as e:
         logger.error("outputs render failed")
         raise HTTPException(status_code=422, detail="render_failed") from e
@@ -319,56 +360,53 @@ async def create_output(
         variant_of: int | None,
     ):
         filename = _build_output_filename(output_title, filename_suffix, ts, output_format)
-        path = _resolve_output_path_for_user(user_id, filename)
+        proposed = _outputs_service._resolve_output_path_for_user(user_id, filename)
+        with reserved_output_file(proposed) as path:
+            if output_format == "mp3":
+                try:
+                    await _outputs_service._write_tts_audio_file(
+                        rendered=rendered_text,
+                        path=path,
+                        tts_model=payload.tts_model,
+                        tts_voice=payload.tts_voice,
+                        tts_speed=payload.tts_speed,
+                        template_row=template_row,
+                        user_id=user_id,
+                    )
+                except HTTPException:
+                    raise
+                except _OUTPUTS_NONCRITICAL_EXCEPTIONS as exc:
+                    logger.error("outputs tts generation failed")
+                    raise HTTPException(status_code=500, detail="tts_generation_failed") from exc
+            else:
+                try:
+                    # lgtm[py/path-injection] path is resolved by _resolve_output_path_for_user.
+                    path.write_text(rendered_text, encoding="utf-8")
+                except _OUTPUTS_NONCRITICAL_EXCEPTIONS as exc:
+                    logger.error("outputs file write failed")
+                    raise HTTPException(status_code=500, detail="write_failed") from exc
 
-        if output_format == "mp3":
+            meta = dict(base_meta)
+            if meta_extra:
+                meta.update(meta_extra)
+            meta["template_id"] = getattr(template_row, "id", None)
             try:
-                await _write_tts_audio_file(
-                    rendered=rendered_text,
-                    path=path,
-                    tts_model=payload.tts_model,
-                    tts_voice=payload.tts_voice,
-                    tts_speed=payload.tts_speed,
-                    template_row=template_row,
+                row = cdb.create_output_artifact(
+                    disambiguate_title=True,
+                    type_=output_type,
+                    title=output_title,
+                    format_=output_format,
+                    # Store only the filename; absolute path is reconstructed on read.
+                    storage_path=path.name,
+                    metadata_json=json.dumps(meta),
+                    workspace_tag=payload.workspace_tag,
+                    job_id=None,
+                    run_id=payload.run_id,
+                    media_item_id=None,
                 )
-            except HTTPException:
-                raise
-            except _OUTPUTS_NONCRITICAL_EXCEPTIONS as exc:
-                logger.error("outputs tts generation failed")
-                raise HTTPException(status_code=500, detail="tts_generation_failed") from exc
-        else:
-            try:
-                # lgtm[py/path-injection] path is resolved by _resolve_output_path_for_user.
-                path.write_text(rendered_text, encoding="utf-8")
-            except _OUTPUTS_NONCRITICAL_EXCEPTIONS as exc:
-                logger.error("outputs file write failed")
-                raise HTTPException(status_code=500, detail="write_failed") from exc
-
-        meta = dict(base_meta)
-        if meta_extra:
-            meta.update(meta_extra)
-        meta["template_id"] = getattr(template_row, "id", None)
-        try:
-            row = cdb.create_output_artifact(
-                type_=output_type,
-                title=output_title,
-                format_=output_format,
-                # Store only the filename; absolute path is reconstructed on read.
-                storage_path=filename,
-                metadata_json=json.dumps(meta),
-                workspace_tag=payload.workspace_tag,
-                job_id=None,
-                run_id=payload.run_id,
-                media_item_id=None,
-            )
-        except _OUTPUTS_NONCRITICAL_EXCEPTIONS as exc:
-            logger.error("outputs row insert failed")
-            try:
-                # lgtm[py/path-injection] path is resolved by _resolve_output_path_for_user.
-                path.unlink(missing_ok=True)
-            except _OUTPUTS_NONCRITICAL_EXCEPTIONS:
-                logger.warning("outputs insert cleanup file removal failed")
-            raise HTTPException(status_code=500, detail="db_insert_failed") from exc
+            except (*_OUTPUTS_NONCRITICAL_EXCEPTIONS, DatabaseError) as exc:
+                logger.error("outputs row insert failed")
+                raise HTTPException(status_code=500, detail="db_insert_failed") from exc
 
         outputs_created.append((row.id, path))
 
@@ -376,11 +414,11 @@ async def create_output(
             media_id = await _ingest_output_to_media_db(
                 media_db=media_db,
                 output_id=row.id,
-                title=output_title,
+                title=row.title,
                 content=rendered_text,
                 output_type=output_type,
                 output_format=output_format,
-                storage_path=filename,
+                storage_path=row.storage_path,
                 template_id=getattr(template_row, "id", None),
                 run_id=payload.run_id,
                 item_ids=payload.item_ids or [],
@@ -399,7 +437,7 @@ async def create_output(
                 logger.warning("failed to cleanup output file")
             try:
                 cdb.delete_output_artifact(oid, hard=True)
-            except _OUTPUTS_NONCRITICAL_EXCEPTIONS:
+            except (*_OUTPUTS_NONCRITICAL_EXCEPTIONS, DatabaseError):
                 logger.warning("failed to cleanup output row")
 
     def _resolve_variant_template(template_id: int | None, template_type: str, detail: str):
@@ -435,7 +473,7 @@ async def create_output(
                 "mece_template_not_found",
             )
             try:
-                mece_rendered = render_output_template(mece_tpl.body, context)
+                mece_rendered = _outputs_service.render_output_template(mece_tpl.body, context)
             except _OUTPUTS_NONCRITICAL_EXCEPTIONS as exc:
                 raise HTTPException(status_code=422, detail="mece_render_failed") from exc
             await _persist_output(
@@ -463,7 +501,7 @@ async def create_output(
 
             if tts_tpl:
                 try:
-                    tts_rendered = render_output_template(tts_tpl.body, context)
+                    tts_rendered = _outputs_service.render_output_template(tts_tpl.body, context)
                 except _OUTPUTS_NONCRITICAL_EXCEPTIONS as exc:
                     raise HTTPException(status_code=422, detail="tts_render_failed") from exc
                 tts_template_row = tts_tpl
@@ -482,10 +520,14 @@ async def create_output(
                 variant_of=base_row.id,
             )
 
-    except HTTPException:
+    except (HTTPException, asyncio.CancelledError):
         _cleanup_outputs()
         raise
-    except _OUTPUTS_NONCRITICAL_EXCEPTIONS as e:
+    except OutputFileWriteError as exc:
+        _cleanup_outputs()
+        logger.error("outputs file write failed")
+        raise HTTPException(status_code=500, detail="write_failed") from exc
+    except (*_OUTPUTS_NONCRITICAL_EXCEPTIONS, DatabaseError) as e:
         _cleanup_outputs()
         logger.error("outputs.create failed")
         raise HTTPException(status_code=500, detail="output_create_failed") from e
@@ -519,6 +561,7 @@ async def get_output(
         storage_path=row.storage_path,
         media_item_id=row.media_item_id,
         created_at=datetime.fromisoformat(row.created_at),
+        workspace_tag=row.workspace_tag,
     )
 
 
@@ -526,17 +569,7 @@ async def get_output(
     "/{output_id}/download",
     summary="Download output artifact",
     response_class=FileResponse,
-    responses={
-        200: {
-            "description": "Output artifact file",
-            "content": {
-                "application/octet-stream": {},
-                "audio/mpeg": {},
-                "text/html; charset=utf-8": {},
-                "text/markdown; charset=utf-8": {},
-            },
-        },
-    },
+    responses=_DOWNLOAD_RESPONSES,
 )
 async def download_output(
     output_id: int = FastAPIPath(..., ge=1),
@@ -560,21 +593,16 @@ async def download_output(
         output_id=row.id,
         storage_path=row.storage_path,
     )
-    path = _resolve_output_path_for_user(user_id, storage_name)
+    path = _outputs_service._resolve_output_path_for_user(user_id, storage_name)
     if not path.exists():
         raise HTTPException(status_code=404, detail="file_missing")
 
-    media_types = {
-        "md": "text/markdown; charset=utf-8",
-        "html": "text/html; charset=utf-8",
-        "mp3": "audio/mpeg",
-    }
-    mt = media_types.get(row.format.lower(), "application/octet-stream")
+    mt = _OUTPUT_MEDIA_TYPES.get(row.format.lower(), _DEFAULT_MEDIA_TYPE)
     # lgtm[py/path-injection] path is resolved by _resolve_output_path_for_user.
     return FileResponse(
         str(path),
         media_type=mt,
-        filename=path.name,
+        filename=_audiobook_download_name(row) or path.name,
     )
 
 
@@ -582,17 +610,7 @@ async def download_output(
     "/download/by-name",
     summary="Download output artifact by title",
     response_class=FileResponse,
-    responses={
-        200: {
-            "description": "Output artifact file",
-            "content": {
-                "application/octet-stream": {},
-                "audio/mpeg": {},
-                "text/html; charset=utf-8": {},
-                "text/markdown; charset=utf-8": {},
-            },
-        },
-    },
+    responses=_DOWNLOAD_RESPONSES,
 )
 async def download_output_by_name(
     title: str,
@@ -616,20 +634,15 @@ async def download_output_by_name(
         output_id=row.id,
         storage_path=row.storage_path,
     )
-    path = _resolve_output_path_for_user(user_id, storage_name)
+    path = _outputs_service._resolve_output_path_for_user(user_id, storage_name)
     if not path.exists():
         raise HTTPException(status_code=404, detail="file_missing")
-    media_types = {
-        "md": "text/markdown; charset=utf-8",
-        "html": "text/html; charset=utf-8",
-        "mp3": "audio/mpeg",
-    }
-    mt = media_types.get(row.format.lower(), "application/octet-stream")
+    mt = _OUTPUT_MEDIA_TYPES.get(row.format.lower(), _DEFAULT_MEDIA_TYPE)
     # lgtm[py/path-injection] path is resolved by _resolve_output_path_for_user.
     return FileResponse(
         str(path),
         media_type=mt,
-        filename=path.name,
+        filename=_audiobook_download_name(row) or path.name,
     )
 
 
@@ -664,16 +677,11 @@ async def head_download_output(
         output_id=row.id,
         storage_path=row.storage_path,
     )
-    path = _resolve_output_path_for_user(user_id, storage_name)
+    path = _outputs_service._resolve_output_path_for_user(user_id, storage_name)
     if not path.exists():
         raise HTTPException(status_code=404, detail="file_missing")
     # Return headers; FastAPI will send no body
-    media_types = {
-        "md": "text/markdown; charset=utf-8",
-        "html": "text/html; charset=utf-8",
-        "mp3": "audio/mpeg",
-    }
-    mt = media_types.get(row.format.lower(), "application/octet-stream")
+    mt = _OUTPUT_MEDIA_TYPES.get(row.format.lower(), _DEFAULT_MEDIA_TYPE)
     headers = {"Content-Type": mt, "Content-Length": str(path.stat().st_size)}
     return Response(status_code=200, headers=headers)
 
@@ -706,7 +714,7 @@ async def delete_output(
                     storage_path=row.storage_path,
                     update_db=False,
                 )
-                p = _resolve_output_path_for_user(user_id, storage_name)
+                p = _outputs_service._resolve_output_path_for_user(user_id, storage_name)
             except HTTPException as e:
                 logger.warning(f"outputs.delete: invalid output path for {output_id}: {e.detail}")
             else:
@@ -755,11 +763,14 @@ async def update_output(
         output_id=row.id,
         storage_path=row.storage_path,
     )
-    source_path = _resolve_output_path_for_user(user_id, storage_name)
+    source_path = _outputs_service._resolve_output_path_for_user(user_id, storage_name)
     new_path: str | None = None
     new_title: str | None = None
     new_format: str | None = None
-    if payload.title and payload.title != row.title:
+    if payload.title and payload.title != row.title and _audiobook_download_name(row) is not None:
+        # Worker-owned storage stays attached to this artifact when its label changes.
+        new_title = payload.title
+    elif payload.title and payload.title != row.title:
         # Attempt to rename the file keeping timestamp suffix if present
         p = source_path
         ext = p.suffix
@@ -768,7 +779,7 @@ async def update_output(
         ts = m.group(1) if m else None
         base = _sanitize_title_for_filename(payload.title)
         new_name = f"{base}_{ts}{ext}" if ts else f"{base}{ext}"
-        new_full = _resolve_output_path_for_user(user_id, new_name)
+        new_full = _outputs_service._resolve_output_path_for_user(user_id, new_name)
         try:
             if p.exists():
                 p.rename(new_full)
@@ -784,7 +795,7 @@ async def update_output(
         if row.format not in ("md", "html") or payload.format not in ("md", "html"):
             raise HTTPException(status_code=422, detail="unsupported_format_change")
         if new_path is not None:
-            source_path = _resolve_output_path_for_user(user_id, new_path)
+            source_path = _outputs_service._resolve_output_path_for_user(user_id, new_path)
         try:
             src_text = source_path.read_text(encoding="utf-8")
         except _OUTPUTS_NONCRITICAL_EXCEPTIONS:
@@ -807,7 +818,7 @@ async def update_output(
         m = re.search(r"_(\d{8}_\d{6})$", stem)
         ts = m.group(1) if m else None
         new_filename = f"{base_title}_{ts}{ext}" if ts else f"{base_title}{ext}"
-        target_path = _resolve_output_path_for_user(user_id, new_filename)
+        target_path = _outputs_service._resolve_output_path_for_user(user_id, new_filename)
         try:
             # lgtm[py/path-injection] target_path is resolved by _resolve_output_path_for_user.
             target_path.write_text(converted, encoding="utf-8")
@@ -824,7 +835,7 @@ async def update_output(
 
     # Apply DB updates via service
     try:
-        final = update_output_artifact_db(
+        final = _outputs_service.update_output_artifact_db(
             cdb=cdb,
             output_id=output_id,
             new_title=new_title,
@@ -860,55 +871,26 @@ async def purge_outputs(
     cdb = Depends(get_collections_db_for_user),
 ):
     user_id = resolve_user_id_for_request(
-        current_user,
-        as_int=True,
-        error_status=500,
-        invalid_detail="invalid user_id",
+        current_user, as_int=True, error_status=500, invalid_detail="invalid user_id",
     )
-    now = datetime.utcnow().replace(microsecond=0).isoformat()
-    ids: set[int] = set()
-    paths: dict[int, str] = {}
-
+    if str(user_id) != str(cdb.user_id):
+        raise HTTPException(status_code=403, detail="invalid user_id")
+    now = utc_now_iso()
     try:
-        candidate_paths = find_outputs_to_purge(
-            cdb=cdb,
-            now_iso=now,
-            soft_deleted_grace_days=payload.soft_deleted_grace_days,
+        paths = await run_in_threadpool(
+            _outputs_service.find_outputs_to_purge, cdb=cdb, now_iso=now, soft_deleted_grace_days=payload.soft_deleted_grace_days,
             include_retention=payload.include_retention,
         )
-        for rid, pth in candidate_paths.items():
-            ids.add(rid)
-            paths[rid] = pth
-    except _OUTPUTS_NONCRITICAL_EXCEPTIONS:
+    except (*_OUTPUTS_NONCRITICAL_EXCEPTIONS, DatabaseError):
         logger.error("outputs.purge: failed to enumerate purge candidates")
+        paths = {}
 
-    files_deleted = 0
-    if payload.delete_files and ids:
-        for rid, pth in list(paths.items()):
-            try:
-                storage_name = _normalize_output_storage_path_for_user(
-                    cdb=cdb,
-                    user_id=user_id,
-                    output_id=rid,
-                    storage_path=pth,
-                    update_db=False,
-                )
-                p = _resolve_output_path_for_user(user_id, storage_name)
-                if p.exists():
-                    p.unlink()
-                    files_deleted += 1
-            except HTTPException as e:
-                logger.warning(f"outputs.purge: invalid output path for {rid}: {e.detail}")
-            except _OUTPUTS_NONCRITICAL_EXCEPTIONS:
-                logger.warning("outputs.purge: failed to delete file")
-                continue
-
-    removed = 0
-    if ids:
-        try:
-            removed = delete_outputs_by_ids(cdb=cdb, user_id=cdb.user_id, ids=list(ids))
-        except _OUTPUTS_NONCRITICAL_EXCEPTIONS:
-            logger.error("outputs.purge: DB delete failed")
-            removed = 0
-
+    try:
+        removed, files_deleted = await run_in_threadpool(
+            purge_candidates, cdb, paths, now_iso=now, grace_days=payload.soft_deleted_grace_days,
+            include_retention=payload.include_retention, delete_files=payload.delete_files,
+        )
+    except (*_OUTPUTS_NONCRITICAL_EXCEPTIONS, DatabaseError):
+        logger.error("outputs.purge: DB delete failed")
+        removed = files_deleted = 0
     return {"removed": removed, "files_deleted": files_deleted}

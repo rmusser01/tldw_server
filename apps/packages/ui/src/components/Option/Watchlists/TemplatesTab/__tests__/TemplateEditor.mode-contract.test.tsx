@@ -2,7 +2,8 @@
 
 import React from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, screen, waitFor } from "@testing-library/react"
+import { render } from "@/components/Option/Watchlists/shared/__tests__/render-with-watchlists-query"
 import { message } from "antd"
 import type { MessageType } from "antd/es/message/interface"
 import { TemplateEditor } from "../TemplateEditor"
@@ -278,22 +279,24 @@ describe("TemplateEditor authoring mode contract", () => {
     expect(screen.queryByText("Version tools")).not.toBeInTheDocument()
   }, 15_000)
 
-  it("defaults to advanced mode for edit and exposes docs plus version tools", async () => {
+  it("defaults to advanced mode for edit and exposes docs sidebar plus version tools", async () => {
     render(<TemplateEditor open template={buildTemplate()} onClose={vi.fn()} />)
 
     await waitFor(() => {
-      expect(serviceMocks.getWatchlistTemplate).toHaveBeenCalledWith("daily-brief")
-      expect(serviceMocks.getWatchlistTemplateVersions).toHaveBeenCalledWith("daily-brief")
+      expect(serviceMocks.getWatchlistTemplate).toHaveBeenCalledWith("daily-brief", undefined, expect.any(AbortSignal))
+      expect(serviceMocks.getWatchlistTemplateVersions).toHaveBeenCalledWith("daily-brief", expect.any(AbortSignal))
     })
 
     expect(
       screen.getByText("Advanced mode adds Jinja2 snippets, variable docs, and version tools.")
     ).toBeInTheDocument()
-    expect(screen.getByRole("tab", { name: "Variables & Snippets" })).toBeInTheDocument()
     expect(screen.getByText("Version tools")).toBeInTheDocument()
+    openEditorTab()
+    expect(screen.getByTestId("template-editor-reference-sidebar")).toBeInTheDocument()
+    expect(screen.getByTestId("template-variables-panel")).toBeInTheDocument()
   }, 15_000)
 
-  it("warns and reroutes to editor when switching from advanced docs to basic", async () => {
+  it("warns and hides advanced sidebar when switching from advanced to basic", async () => {
     const infoSpy = vi.spyOn(message, "info").mockImplementation(() => createMessageType())
 
     render(<TemplateEditor open template={buildTemplate()} onClose={vi.fn()} />)
@@ -302,7 +305,7 @@ describe("TemplateEditor authoring mode contract", () => {
       expect(screen.getByText("Version tools")).toBeInTheDocument()
     })
 
-    fireEvent.click(screen.getByRole("tab", { name: "Variables & Snippets" }))
+    openEditorTab()
     expect(screen.getByTestId("template-variables-panel")).toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId("template-editor-mode-basic"))
@@ -313,7 +316,7 @@ describe("TemplateEditor authoring mode contract", () => {
       )
     })
 
-    expect(screen.queryByRole("tab", { name: "Variables & Snippets" })).not.toBeInTheDocument()
+    expect(screen.queryByTestId("template-editor-reference-sidebar")).not.toBeInTheDocument()
     expect(screen.getByText("Version tools are available in Advanced mode.")).toBeInTheDocument()
     expect(screen.getByRole("tab", { name: "Editor" })).toHaveAttribute("aria-selected", "true")
 
@@ -535,7 +538,7 @@ describe("TemplateEditor authoring mode contract", () => {
     fireEvent.click(screen.getByRole("button", { name: "Load version" }))
 
     await waitFor(() => {
-      expect(serviceMocks.getWatchlistTemplate).toHaveBeenCalledWith("daily-brief", { version: 2 })
+      expect(serviceMocks.getWatchlistTemplate).toHaveBeenCalledWith("daily-brief", { version: 2 }, expect.any(AbortSignal))
       expect(screen.getByTestId("template-code-editor")).toHaveValue("# Historical version")
       expect(
         screen.getByText("Currently loaded: v2. Saving restores this content as a new latest version.")
@@ -548,7 +551,7 @@ describe("TemplateEditor authoring mode contract", () => {
     fireEvent.click(screen.getByRole("button", { name: /Load latest/i }))
 
     await waitFor(() => {
-      expect(serviceMocks.getWatchlistTemplate).toHaveBeenCalledWith("daily-brief", undefined)
+      expect(serviceMocks.getWatchlistTemplate).toHaveBeenCalledWith("daily-brief", undefined, expect.any(AbortSignal))
       expect(screen.getByTestId("template-code-editor")).toHaveValue("# Latest version")
       expect(
         screen.getByText("Currently loaded: v4. Saving restores this content as a new latest version.")

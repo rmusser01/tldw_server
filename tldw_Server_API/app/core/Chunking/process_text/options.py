@@ -145,7 +145,7 @@ def resolve_process_options(
         and method_lower in ("words", "sentences")
         and not (hierarchical or hier_template)
     )
-    align_text_to_source = _coerce_bool_option(options.get("align_text_to_source"), True)
+    align_text_to_source = _coerce_bool_option(options.get("align_text_to_source"), method_lower != "rolling_summarize")
 
     return ResolvedProcessOptions(
         method=method,

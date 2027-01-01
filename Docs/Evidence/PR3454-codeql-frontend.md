@@ -1,6 +1,6 @@
 # PR #3454 frontend CodeQL review
 
-Tracking: TASK-15491. The [blocking check](https://github.com/rmusser01/tldw_server/runs/131288473425) annotated 37 frontend findings on `99843f9962ddfc05134a5c72e127743739896918`. The 16 annotated files match frozen `dev` at `04905e02eafc34f3b8d82d30e013a81c660028d0`. This review covers the blocking annotations, reconciled with the PR alert list and the exact JavaScript/TypeScript SARIF analysis `2153345767`. Other alerts visible in the repository are outside this review.
+Tracking: TASK-15494 (TASK-15491 in the published release). The [blocking check](https://github.com/rmusser01/tldw_server/runs/131288473425) annotated 37 frontend findings on `99843f9962ddfc05134a5c72e127743739896918`. The 16 annotated files match frozen `dev` at `04905e02eafc34f3b8d82d30e013a81c660028d0`. This review covers the blocking annotations, reconciled with the PR alert list and the exact JavaScript/TypeScript SARIF analysis `2153345767`. Other alerts visible in the repository are outside this review.
 
 | Alerts | Review | Source evidence |
 | --- | --- | --- |

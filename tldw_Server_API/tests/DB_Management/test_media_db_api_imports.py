@@ -171,6 +171,40 @@ class _LazyLegacyMediaDBProxy(ModuleType):
 legacy_media_db = _LazyLegacyMediaDBProxy()
 
 
+@pytest.fixture(autouse=True)
+def _undo_module_reloads(monkeypatch):
+    """Put back every module this file reloads or unloads.
+
+    ``importlib.reload`` re-runs a module inside the same module object, so the
+    module then hands out new functions while every route, ``Depends`` and
+    ``from x import y`` built before keeps the old ones. After
+    ``reload(DB_Deps)``, a later test's ``dependency_overrides`` keyed on
+    ``get_media_db_for_user`` no longer matches the dependency the app's routes
+    resolve, and its requests write to the real per-user Media DB.
+    """
+    real_reload = importlib.reload
+    namespaces: dict[ModuleType, dict] = {}
+
+    def reload_and_remember(module):
+        namespaces.setdefault(module, dict(vars(module)))
+        return real_reload(module)
+
+    monkeypatch.setattr(importlib, "reload", reload_and_remember)
+    loaded = dict(sys.modules)
+    yield
+    for module, namespace in namespaces.items():
+        current = vars(module)
+        for name in set(current) - set(namespace):
+            del current[name]
+        current.update(namespace)
+    for name, module in loaded.items():
+        if sys.modules.get(name) is not module:
+            sys.modules[name] = module
+            parent, _, child = name.rpartition(".")
+            if parent in sys.modules:
+                setattr(sys.modules[parent], child, module)
+
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -624,6 +658,20 @@ def test_media_db_api_get_paginated_trash_files_prefers_direct_db_method() -> No
     assert total_items == 9
 
 
+@pytest.mark.parametrize("method", ["get_paginated_trash_files", "get_paginated_trash_list"])
+def test_media_db_api_forwards_search_only_when_provided(method) -> None:
+    def paginated(self, **kwargs):
+        return ([kwargs], 0, kwargs["page"], 0)
+
+    db = type("SearchAdapter", (), {method: paginated})()
+    received = [
+        media_db_api.get_paginated_trash_files(db, page=2, results_per_page=5, search=term)[0][0]
+        for term in (None, "  ", "  Écho  ")
+    ]
+    paging = {"page": 2, "results_per_page": 5}
+    assert received == [paging, paging, {**paging, "search": "Écho"}]
+
+
 def test_media_db_api_fetch_keywords_for_media_delegates_to_helper(monkeypatch) -> None:
     captured = {}
 
@@ -1028,7 +1076,7 @@ def test_media_db_api_no_longer_mentions_media_db_v2_in_source() -> None:
 
 
 def test_media_versions_imports_rich_details_from_media_db_api() -> None:
-    assert media_versions.get_full_media_details_rich is media_db_api.get_full_media_details_rich
+    assert media_versions._api.get_full_media_details_rich is media_db_api.get_full_media_details_rich
     assert not hasattr(media_versions, "get_full_media_details_rich2")
     source = (
         REPO_ROOT
@@ -1581,7 +1629,7 @@ def test_media_versions_imports_errors_and_state_helpers_outside_media_db_v2(mon
     assert module.ConflictError is media_db_errors.ConflictError
     assert module.DatabaseError is media_db_errors.DatabaseError
     assert module.InputError is media_db_errors.InputError
-    assert module.check_media_exists is media_db_api.check_media_exists
+    assert module._api.check_media_exists is media_db_api.check_media_exists
     assert module.get_document_version is media_db_api.get_document_version
     assert "MediaDatabase" not in module.__dict__
 

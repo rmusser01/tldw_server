@@ -5,7 +5,8 @@ import { useStoreMessageOption } from "@/store/option"
 import { useTranslation } from "react-i18next"
 import { useNavigate } from "react-router-dom"
 import { PanelRightClose, PanelRightOpen, Bug, FlaskConical } from "lucide-react"
-import { Tooltip } from "antd"
+import { Drawer, Tooltip } from "antd"
+import { useDesktop } from "@/hooks/useMediaQuery"
 import { useStorage } from "@plasmohq/storage/hook"
 import { ModelPlaygroundChat } from "./ModelPlaygroundChat"
 import { ParametersSidebar } from "./ParametersSidebar"
@@ -45,6 +46,15 @@ const ModelPlaygroundContent: React.FC = () => {
   const { t } = useTranslation(["playground", "option", "common"])
   const navigate = useNavigate()
   const [sidebarOpen, setSidebarOpen] = useStorage(MODEL_PLAYGROUND_SIDEBAR_KEY, true)
+  const isDesktop = useDesktop()
+  const [drawerOpen, setDrawerOpen] = React.useState(false)
+  const parametersOpen = isDesktop ? Boolean(sidebarOpen) : drawerOpen
+  const configuration = t("playground:workspace.configuration", "Configuration")
+  const panelId = React.useId()
+  const parametersTrigger = React.useRef<HTMLButtonElement>(null)
+  React.useEffect(() => {
+    if (isDesktop) setDrawerOpen(false)
+  }, [isDesktop])
   const [debugOpen, setDebugOpen] = useStorage(MODEL_PLAYGROUND_DEBUG_KEY, false)
 
   const draftAddress = useStoreMessageOption((state) => state.chatDraftAddress)
@@ -123,18 +133,25 @@ const ModelPlaygroundContent: React.FC = () => {
           </Tooltip>
           <Tooltip
             title={
-              sidebarOpen
+              parametersOpen
                 ? t("playground:workspace.hideSidebar", "Hide sidebar")
                 : t("playground:workspace.showSidebar", "Show sidebar")
             }
           >
             <button
               type="button"
-              onClick={() => setSidebarOpen(!sidebarOpen)}
-              className="rounded-lg p-2 text-text-muted transition-colors hover:bg-surface2 hover:text-text"
-              aria-pressed={sidebarOpen}
+              onClick={() => {
+                if (isDesktop) void setSidebarOpen(!sidebarOpen)
+                else setDrawerOpen(!drawerOpen)
+              }}
+              className="rounded-lg p-2 text-text-muted transition-colors hover:bg-surface2 hover:text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+              ref={parametersTrigger}
+              aria-label={t("playground:workspace.modelParams", "Model Parameters")}
+              aria-expanded={parametersOpen}
+              aria-haspopup={isDesktop ? undefined : "dialog"}
+              aria-controls={parametersOpen ? panelId : undefined}
             >
-              {sidebarOpen ? (
+              {parametersOpen ? (
                 <PanelRightClose className="h-4 w-4" />
               ) : (
                 <PanelRightOpen className="h-4 w-4" />
@@ -182,10 +199,29 @@ const ModelPlaygroundContent: React.FC = () => {
         </div>
 
         {/* Right sidebar - Parameters */}
-        {sidebarOpen && (
-          <div className="hidden w-80 shrink-0 border-l border-border bg-surface lg:block">
+        {isDesktop && sidebarOpen && (
+          <aside id={panelId} aria-label={configuration} className="w-80 shrink-0 border-l border-border bg-surface">
             <ParametersSidebar />
-          </div>
+          </aside>
+        )}
+        {!isDesktop && (
+          <Drawer
+            title={configuration}
+            placement="right"
+            size="min(100vw, 24rem)"
+            open={drawerOpen}
+            onClose={() => {
+              setDrawerOpen(false)
+              requestAnimationFrame(() => parametersTrigger.current?.focus({ preventScroll: true }))
+            }}
+            focusable={{ focusTriggerAfterClose: false }}
+            styles={{ body: { padding: 0 } }}
+            destroyOnHidden
+          >
+            <div id={panelId} className="h-full">
+              <ParametersSidebar showHeading={false} />
+            </div>
+          </Drawer>
         )}
       </div>
 

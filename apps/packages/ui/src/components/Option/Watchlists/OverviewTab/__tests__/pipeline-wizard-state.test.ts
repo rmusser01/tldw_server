@@ -8,7 +8,6 @@ import {
   normalizePipelineWizardSpeakers,
   projectPipelineWizardOccurrences,
   toBriefingPipelineDraft,
-  toPipelineWizardSourcePayload,
   validatePipelineWizardCron,
   validatePipelineWizardDraft,
   waitForPipelineWizardBriefing
@@ -310,14 +309,6 @@ describe("watchlists pipeline wizard state", () => {
       ],
       targetAudioMinutes: 9
     }
-
-    expect(toPipelineWizardSourcePayload(draft, 42)).toEqual({
-      name: "AI News",
-      url: "https://example.com/feed.xml",
-      source_type: "rss",
-      active: true,
-      watchlist_id: 42
-    })
 
     expect(toBriefingPipelineDraft(draft, [88])).toEqual(
       expect.objectContaining({

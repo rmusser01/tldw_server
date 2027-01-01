@@ -6,10 +6,13 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
 
+from pydantic import ValidationError
+
 from tldw_Server_API.app.core.Persona.visual_artwork import ARTWORK_MANIFEST_KEY, validate_artwork_record
 from tldw_Server_API.app.core.Persona.visual_renderer_capabilities import (
     get_persona_visual_renderer_capability,
 )
+from tldw_Server_API.app.core.Persona.visual_video import VideoClipManifest
 
 VISUAL_STATE_IDS = {
     "idle",
@@ -147,6 +150,12 @@ def validate_visual_manifest(
     require_activatable: bool,
     available_asset_dimensions: dict[str, tuple[int, int]] | None = None,
 ) -> PersonaVisualManifestValidation:
+    if isinstance(manifest, dict) and manifest.get("renderer_type") == "video_clips":
+        return validate_video_clips_manifest(
+            manifest,
+            available_asset_ids=available_asset_ids,
+            available_asset_dimensions=available_asset_dimensions,
+        )
     normalized = _normalize_manifest_shape(
         manifest,
         require_activatable=require_activatable,
@@ -183,6 +192,87 @@ def validate_visual_manifest(
     )
 
 
+def validate_video_clips_manifest(
+    manifest: dict[str, Any],
+    *,
+    available_asset_ids: set[str],
+    available_asset_dimensions: dict[str, tuple[int, int]] | None = None,
+) -> PersonaVisualManifestValidation:
+    """Validate a video manifest and its nine-state strict sprite v1 fallback."""
+    if type(manifest.get("manifest_version")) is not int:
+        raise PersonaVisualManifestError("Invalid video manifest_version")
+    try:
+        video = VideoClipManifest.model_validate(manifest)
+    except ValidationError as exc:
+        location = ".".join(str(part) for part in exc.errors(include_input=False)[0]["loc"])
+        raise PersonaVisualManifestError(f"Invalid video field: {location}") from exc
+
+    fallback = video.fallback_manifest
+    if fallback.get("renderer_type") != "sprite_frames" or type(fallback.get("manifest_version")) is not int:
+        raise PersonaVisualManifestError("Video fallback must use sprite_frames manifest version 1")
+    fallback_validation = validate_visual_manifest(
+        fallback,
+        available_asset_ids=available_asset_ids,
+        available_asset_dimensions=available_asset_dimensions,
+        require_activatable=False,
+    )
+    _validate_strict_video_fallback(fallback_validation.manifest)
+    missing = sorted(VISUAL_STATE_IDS - resolved_visual_state_ids(fallback_validation.manifest))
+    if missing:
+        raise PersonaVisualManifestError("Unresolved video fallback states: " + ", ".join(missing))
+    if "idle" not in video.states:
+        raise PersonaVisualManifestError("Video manifest requires a native idle clip")
+    for animation in video.animations.values():
+        for asset_id in (animation.asset_id, animation.preview_asset_id, animation.poster_asset_id):
+            if asset_id is not None and asset_id not in available_asset_ids:
+                raise PersonaVisualManifestError("Video animation references an unavailable asset")
+    for state, mapping in video.states.items():
+        if state not in VISUAL_STATE_IDS and custom_visual_state_id_error(state):
+            raise PersonaVisualManifestError("Invalid native video state")
+        if mapping.animation_id not in video.animations:
+            raise PersonaVisualManifestError("Native video state references an unknown animation")
+
+    normalized = video.model_dump(exclude_none=True)
+    normalized["fallback_manifest"] = fallback_validation.manifest
+    return PersonaVisualManifestValidation(
+        manifest=normalized,
+        resolved_required_states={
+            state: video.states[state].animation_id if state in video.states
+            else fallback_validation.resolved_required_states[state]
+            for state in REQUIRED_VISUAL_STATES
+        },
+    )
+
+
+def _validate_strict_video_fallback(fallback: dict[str, Any]) -> None:
+    """Use only current sprite v1 fields and types inside a video manifest."""
+    if fallback.keys() - {
+        "renderer_type", "manifest_version", "states", "animations", "fallbacks",
+        "state_catalog", "authored_triggers", ARTWORK_MANIFEST_KEY,
+    }:
+        raise PersonaVisualManifestError("Unsupported video fallback field")
+    if any(mapping.keys() != {"animation_id"} for mapping in fallback["states"].values()):
+        raise PersonaVisualManifestError("Unsupported video fallback state field")
+    for animation in fallback["animations"].values():
+        if animation.keys() - {
+            "frames", "asset_ids", "frame_rate", "loop", "alignment", "preview_frame", "preview_asset_id",
+        } or (
+            ("loop" in animation and type(animation["loop"]) is not bool)
+            or isinstance(animation.get("frame_rate"), bool)
+            or isinstance(animation.get("preview_frame"), bool)
+        ):
+            raise PersonaVisualManifestError("Invalid video fallback animation field")
+        for frame in animation["frames"]:
+            region = frame.get("region")
+            if frame.keys() - {"asset_id", "duration_ms", "region"} or (
+                region is not None and (
+                    region.keys() != {"x", "y", "width", "height"}
+                    or any(type(value) is not int for value in region.values())
+                )
+            ):
+                raise PersonaVisualManifestError("Unsupported video fallback frame field")
+
+
 def _normalize_manifest_shape(
     manifest: dict[str, Any],
     *,
@@ -191,6 +281,7 @@ def _normalize_manifest_shape(
     if not isinstance(manifest, dict):
         raise PersonaVisualManifestError("Manifest must be an object")
 
+    _check_animation_sequences(manifest.get("animations", {}))
     normalized = deepcopy(manifest)
     if ARTWORK_MANIFEST_KEY in normalized:
         try:
@@ -217,8 +308,6 @@ def _normalize_manifest_shape(
 
     if not isinstance(states, dict):
         raise PersonaVisualManifestError("states must be an object")
-    if not isinstance(animations, dict):
-        raise PersonaVisualManifestError("animations must be an object")
     if not isinstance(fallbacks, dict):
         raise PersonaVisualManifestError("fallbacks must be an object")
     if not isinstance(authored_triggers, list):
@@ -226,12 +315,9 @@ def _normalize_manifest_shape(
     if not isinstance(state_catalog, dict):
         raise PersonaVisualManifestError("state_catalog must be an object")
 
-    for animation_id, animation in animations.items():
-        if not isinstance(animation_id, str) or not animation_id:
-            raise PersonaVisualManifestError("Animation ids must be non-empty strings")
-        if not isinstance(animation, dict):
-            raise PersonaVisualManifestError(f"Animation {animation_id} must be an object")
-        animation["frames"] = _normalize_animation_frames(animation_id, animation)
+    for animation in animations.values():
+        if animation.get("frames") is None:
+            animation["frames"] = [{"asset_id": asset_id} for asset_id in animation["asset_ids"]]
 
     _validate_state_catalog(state_catalog)
 
@@ -246,27 +332,25 @@ def _format_renderer_type_for_error(renderer_type: Any) -> str:
     return value or "<empty>"
 
 
-def _normalize_animation_frames(
-    animation_id: str,
-    animation: dict[str, Any],
-) -> list[dict[str, Any]]:
-    frames = animation.get("frames")
-    asset_ids = animation.get("asset_ids")
-    if frames is None:
-        if asset_ids is None:
+def _check_animation_sequences(animations: Any) -> None:
+    """Bound each sequence before copying the input or expanding legacy asset IDs."""
+    if not isinstance(animations, dict):
+        raise PersonaVisualManifestError("animations must be an object")
+    for animation_id, animation in animations.items():
+        if not isinstance(animation_id, str) or not animation_id:
+            raise PersonaVisualManifestError("Animation ids must be non-empty strings")
+        if not isinstance(animation, dict):
+            raise PersonaVisualManifestError(f"Animation {animation_id} must be an object")
+        field = "frames" if animation.get("frames") is not None else "asset_ids"
+        sequence = animation.get(field)
+        if sequence is None:
             raise PersonaVisualManifestError(f"Animation {animation_id} must define frames or asset_ids")
-        if not isinstance(asset_ids, list):
-            raise PersonaVisualManifestError(f"Animation {animation_id} asset_ids must be a list")
-        frames = [{"asset_id": asset_id} for asset_id in asset_ids]
-    elif not isinstance(frames, list):
-        raise PersonaVisualManifestError(f"Animation {animation_id} frames must be a list")
-
-    normalized_frames: list[dict[str, Any]] = []
-    for index, frame in enumerate(frames):
-        if not isinstance(frame, dict):
-            raise PersonaVisualManifestError(f"Animation {animation_id} frame {index} must be an object")
-        normalized_frames.append(deepcopy(frame))
-    return normalized_frames
+        if not isinstance(sequence, list):
+            raise PersonaVisualManifestError(f"Animation {animation_id} {field} must be a list")
+        if len(sequence) > MAX_FRAMES_PER_ANIMATION:
+            raise PersonaVisualManifestError(
+                f"Animation {animation_id} may reference at most {MAX_FRAMES_PER_ANIMATION} frames"
+            )
 
 
 def _validate_animation(
@@ -287,13 +371,11 @@ def _validate_animation(
     frames = animation["frames"]
     if not frames:
         raise PersonaVisualManifestError(f"Animation {animation_id} must contain frames")
-    if len(frames) > MAX_FRAMES_PER_ANIMATION:
-        raise PersonaVisualManifestError(
-            f"Animation {animation_id} may reference at most {MAX_FRAMES_PER_ANIMATION} frames"
-        )
 
     frame_asset_ids: set[str] = set()
     for index, frame in enumerate(frames):
+        if not isinstance(frame, dict):
+            raise PersonaVisualManifestError(f"Animation {animation_id} frame {index} must be an object")
         asset_id = frame.get("asset_id")
         if not isinstance(asset_id, str) or not asset_id:
             raise PersonaVisualManifestError(f"Animation {animation_id} frame {index} asset_id is required")
@@ -315,11 +397,12 @@ def _validate_animation(
             raise PersonaVisualManifestError(f"Animation {animation_id} preview_frame must be a valid frame index")
 
     preview_asset_id = animation.get("preview_asset_id")
-    if preview_asset_id is not None:
-        if preview_asset_id not in frame_asset_ids:
-            raise PersonaVisualManifestError(
-                f"Animation {animation_id} preview_asset_id must reference an animation asset"
-            )
+    if preview_asset_id is not None and (
+        not isinstance(preview_asset_id, str) or preview_asset_id not in frame_asset_ids
+    ):
+        raise PersonaVisualManifestError(
+            f"Animation {animation_id} preview_asset_id must reference an animation asset"
+        )
 
 
 def _validate_alignment(animation_id: str, alignment: Any) -> None:
@@ -403,7 +486,7 @@ def _validate_state_catalog(state_catalog: dict[str, Any]) -> None:
             )
 
         kind = entry.get("kind")
-        if kind not in SUPPORTED_STATE_CATALOG_KINDS:
+        if not isinstance(kind, str) or kind not in SUPPORTED_STATE_CATALOG_KINDS:
             raise PersonaVisualManifestError(
                 f"state_catalog[{state_id}].kind must be one of " f"{sorted(SUPPORTED_STATE_CATALOG_KINDS)}"
             )
@@ -450,6 +533,11 @@ def _allowed_visual_state_ids(manifest: dict[str, Any]) -> set[str]:
 
 def resolved_visual_state_ids(manifest: Mapping[str, Any]) -> set[str]:
     """Return built-in and declared custom states that resolve to animations."""
+    if manifest.get("renderer_type") == "video_clips":
+        fallback = manifest.get("fallback_manifest")
+        return set(manifest.get("states", {})) | (
+            resolved_visual_state_ids(fallback) if isinstance(fallback, Mapping) else set()
+        )
     manifest_value = dict(manifest)
     manifest_value["states"] = manifest.get("states", {})
     manifest_value["animations"] = manifest.get("animations", {})
@@ -515,26 +603,30 @@ def _validate_fallbacks(
         if not isinstance(fallback_chain, list):
             raise PersonaVisualManifestError(f"Fallback {state} must be a list")
         for fallback_state in fallback_chain:
+            if not isinstance(fallback_state, str):
+                raise PersonaVisualManifestError(f"Fallback {state} entries must be strings")
             if fallback_state not in allowed_states:
                 raise PersonaVisualManifestError(f"Fallback {state} references unknown state {fallback_state}")
 
-    visiting: set[str] = set()
-    visited: set[str] = set()
+    # Each prefix and suffix is at most MAX_FALLBACK_DEPTH states long.
+    # Remember the entire longest suffix so shared paths count toward the
+    # limit and diagnostics include the complete route regardless of key order.
+    suffixes: dict[str, tuple[str, ...]] = {}
 
-    def visit(state: str, path: tuple[str, ...]) -> None:
-        if len(path) >= MAX_FALLBACK_DEPTH:
+    def visit(state: str, path: tuple[str, ...]) -> tuple[str, ...]:
+        cached = suffixes.get(state)
+        route = path + (cached or (state,))
+        if len(route) > MAX_FALLBACK_DEPTH:
             raise PersonaVisualManifestError(
-                f"Fallback chain depth exceeds {MAX_FALLBACK_DEPTH}: " + " -> ".join((*path, state))
+                f"Fallback chain depth exceeds {MAX_FALLBACK_DEPTH}: " + " -> ".join(route)
             )
-        if state in visiting:
-            raise PersonaVisualManifestError("Fallback cycle detected: " + " -> ".join((*path, state)))
-        if state in visited:
-            return
-        visiting.add(state)
-        for next_state in fallbacks.get(state, []):
-            visit(next_state, (*path, state))
-        visiting.remove(state)
-        visited.add(state)
+        if cached is not None:
+            return cached
+        if state in path:
+            raise PersonaVisualManifestError("Fallback cycle detected: " + " -> ".join(route))
+        longest = max((visit(child, route) for child in fallbacks.get(state, [])), key=len, default=())
+        suffixes[state] = (state, *longest)
+        return suffixes[state]
 
     for state in fallbacks:
         visit(state, ())
@@ -554,7 +646,7 @@ def _validate_authored_triggers(
         if not isinstance(trigger_id, str) or not trigger_id:
             raise PersonaVisualManifestError(f"authored_triggers[{index}].id is required")
         source = trigger.get("source")
-        if source not in SUPPORTED_TRIGGER_SOURCES:
+        if not isinstance(source, str) or source not in SUPPORTED_TRIGGER_SOURCES:
             raise PersonaVisualManifestError(
                 f"authored_triggers[{index}].source must be one of " f"{sorted(SUPPORTED_TRIGGER_SOURCES)}"
             )
@@ -562,7 +654,7 @@ def _validate_authored_triggers(
         if not isinstance(match, str) or not match:
             raise PersonaVisualManifestError(f"authored_triggers[{index}].match is required")
         state = trigger.get("state")
-        if state not in allowed_states:
+        if not isinstance(state, str) or state not in allowed_states:
             raise PersonaVisualManifestError(f"authored_triggers[{index}].state must be a known visual state")
         duration_ms = trigger.get("duration_ms")
         if not isinstance(duration_ms, int) or not MIN_TRIGGER_DURATION_MS <= duration_ms <= MAX_TRIGGER_DURATION_MS:
@@ -609,5 +701,6 @@ __all__ = [
     "custom_visual_state_id_error",
     "resolved_visual_state_ids",
     "validate_sprite_static_coverage",
+    "validate_video_clips_manifest",
     "validate_visual_manifest",
 ]

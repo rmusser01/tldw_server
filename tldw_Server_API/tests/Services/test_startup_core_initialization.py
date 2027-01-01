@@ -4,7 +4,6 @@ from types import SimpleNamespace
 
 import pytest
 
-
 pytestmark = pytest.mark.unit
 
 
@@ -32,6 +31,9 @@ async def test_initialize_startup_core_components_runs_helpers_in_order_and_retu
     def _record_catalog_loading(**kwargs):
         calls.append(("catalogs", kwargs))
 
+    def _record_moderation_hooks(app_arg):
+        calls.append(("moderation", {"app": app_arg}))
+
     async def _record_heavy_initializations(app_arg, **kwargs):
         calls.append(("heavy", {"app": app_arg, **kwargs}))
         return "heavy-startup-handles"
@@ -49,6 +51,7 @@ async def test_initialize_startup_core_components_runs_helpers_in_order_and_retu
         _record_privilege_validation,
     )
     monkeypatch.setattr(startup_core, "_load_startup_catalogs", _record_catalog_loading)
+    monkeypatch.setattr(startup_core, "_register_moderation_hooks", _record_moderation_hooks)
     monkeypatch.setattr(startup_core, "_start_heavy_initializations", _record_heavy_initializations)
 
     logger = SimpleNamespace(info=lambda message: log_messages.append(message))
@@ -69,6 +72,7 @@ async def test_initialize_startup_core_components_runs_helpers_in_order_and_retu
         "chacha",
         "privilege",
         "catalogs",
+        "moderation",
         "heavy",
     ]
     assert log_messages == [
@@ -83,7 +87,8 @@ async def test_initialize_startup_core_components_runs_helpers_in_order_and_retu
     assert calls[4][1]["module_file"] == "/tmp/main.py"
     assert calls[4][1]["import_exceptions"] == (ImportError,)
     assert calls[5][1]["app"] == "app"
-    assert calls[5][1]["defer_heavy"] is True
+    assert calls[6][1]["app"] == "app"
+    assert calls[6][1]["defer_heavy"] is True
     assert handles.heavy_startup_handles == "heavy-startup-handles"
 
 

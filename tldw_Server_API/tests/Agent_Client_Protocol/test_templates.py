@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import tempfile
+from contextlib import closing
 from typing import Any
 
 import pytest
@@ -387,6 +389,39 @@ class TestRowToTemplate:
 
 
 class TestDBCrud:
+    @pytest.mark.parametrize("operation", ["create", "rename"])
+    def test_duplicate_write_releases_transaction_and_writer_lock(self, db, operation):
+        db.create_config_template(name="existing", scope_id=None)
+        target = db.create_config_template(name="original", scope_id="")
+        with pytest.raises(ValueError, match="Config template already exists for this scope"):
+            if operation == "create":
+                db.create_config_template(name="existing", scope_id="")
+            else:
+                db.update_config_template(target, name="existing")
+
+        conn = db._get_conn()
+        assert not conn.in_transaction
+        with closing(sqlite3.connect(db._db_path, timeout=0)) as writer, writer:
+            writer.execute("UPDATE config_templates SET description = 'later' WHERE id = ?", (target,))
+        conn.execute("BEGIN IMMEDIATE")
+        conn.rollback()
+        assert db.get_config_template(target)["name"] == "original"
+        assert db.get_config_template(target)["description"] == "later"
+
+    def test_template_writes_preserve_a_callers_transaction(self, db):
+        original = db.create_config_template(name="original")
+        conn = db._get_conn()
+        conn.execute("UPDATE config_templates SET description = 'pending' WHERE id = ?", (original,))
+        extra = db.create_config_template(name="extra")
+        assert db.update_config_template(extra, name="renamed")
+        with pytest.raises(ValueError, match="already exists"):
+            db.update_config_template(extra, name="original")
+        assert conn.in_transaction
+        assert db.get_config_template(extra)["name"] == "renamed"
+        conn.rollback()
+        assert db.get_config_template(original)["description"] == ""
+        assert db.get_config_template(extra) is None
+
     def test_create_and_get(self, db: ACPSessionsDB) -> None:
         tid = db.create_config_template(
             name="test",

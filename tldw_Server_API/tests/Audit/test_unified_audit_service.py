@@ -13,6 +13,7 @@ from contextlib import asynccontextmanager
 from io import StringIO
 import tempfile
 import sqlite3
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -876,6 +877,9 @@ class TestUnifiedAuditService:
         assert service.event_buffer == []
         assert service._db_pool is None
         assert service.owner_loop is None
+        # Nothing would save an event accepted from here on.
+        with pytest.raises(RuntimeError):
+            await service.log_event(AuditEventType.DATA_WRITE, context=AuditContext(user_id="late"))
         monkeypatch.setattr(service, "_update_daily_stats", original_update_daily_stats)
 
     @pytest.mark.asyncio
@@ -2173,6 +2177,474 @@ def test_stop_safe_when_owner_loop_closed():
     assert service._db_pool is None
 
     Path(db_path).unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize("lock_name", ["buffer_lock", "_flush_lock", "_pool_lock", "_db_lock"])
+def test_stop_saves_events_when_a_closed_loop_left_a_lock_waiter(tmp_path, lock_name):
+    """A lock contended on a closed loop cannot be awaited; buffered events must still be written."""
+    db_path = tmp_path / "audit.db"
+    service = UnifiedAuditService(db_path=str(db_path), buffer_size=10, flush_interval=60.0, inline_io=False)
+
+    async def abandon_waiter() -> asyncio.Task:
+        await service.initialize(start_background_tasks=False)
+        await service.log_event(
+            event_type=AuditEventType.DATA_READ, context=AuditContext(user_id="1"), resource_id="kept"
+        )
+        await getattr(service, lock_name).acquire()
+        waiter = asyncio.create_task(getattr(service, lock_name).acquire())
+        await asyncio.sleep(0)
+        return waiter
+
+    owner_loop = asyncio.new_event_loop()
+    waiter = owner_loop.run_until_complete(abandon_waiter())
+    getattr(service, lock_name).release()  # The loop stops before the waiter can wake.
+    owner_loop.close()
+    assert not waiter.done()
+
+    asyncio.run(service.stop())
+
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT resource_id FROM audit_events").fetchall() == [("kept",)]
+
+
+def _service_with_flush_stuck_on_a_dead_loop(db_path, monkeypatch, *, committed=False, close=True):
+    """Leave one event inside an unfinished flush and one still buffered."""
+    service = UnifiedAuditService(db_path=str(db_path), buffer_size=10, flush_interval=60.0, inline_io=False)
+
+    async def leave_flush_suspended() -> asyncio.Task:
+        await service.initialize(start_background_tasks=False)
+        reached = asyncio.Event()
+
+        async def hang(*args):
+            reached.set()
+            await asyncio.Future()
+
+        if committed:
+            async def commit_first(db, events):
+                other = UnifiedAuditService(db_path=str(db_path), inline_io=True)
+                await db.rollback()
+                await other.initialize()
+                other.event_buffer.extend(events)
+                await other.stop()
+                await hang()
+
+            monkeypatch.setattr(service, "_filter_new_events", commit_first)
+        else:
+            monkeypatch.setattr(service, "_update_daily_stats", hang)
+        await service.log_event(
+            event_type=AuditEventType.DATA_READ, context=AuditContext(user_id="1"), resource_id="in-flight"
+        )
+        flushing = asyncio.create_task(service.flush())
+        await asyncio.wait_for(reached.wait(), 5)
+        await service.log_event(
+            event_type=AuditEventType.DATA_READ, context=AuditContext(user_id="1"), resource_id="buffered"
+        )
+        return flushing
+
+    owner_loop = asyncio.new_event_loop()
+    flushing = owner_loop.run_until_complete(leave_flush_suspended())
+    if close:
+        owner_loop.close()
+    monkeypatch.undo()
+    return service, owner_loop, flushing
+
+
+def _saved_resource_ids(db_path):
+    with sqlite3.connect(db_path) as conn:
+        return [row[0] for row in conn.execute("SELECT resource_id FROM audit_events ORDER BY rowid")]
+
+
+@pytest.mark.parametrize("close", [True, False], ids=["closed", "not-running"])
+@pytest.mark.parametrize("committed", [False, True], ids=["uncommitted", "committed"])
+def test_stop_saves_events_from_a_flush_that_died_with_its_loop(tmp_path, monkeypatch, close, committed):
+    """An event being written when its loop dies is neither lost nor stored twice."""
+    db_path = tmp_path / "audit.db"
+    service, owner_loop, _flushing = _service_with_flush_stuck_on_a_dead_loop(
+        db_path, monkeypatch, committed=committed, close=close
+    )
+
+    asyncio.run(asyncio.wait_for(service.stop(), 10))
+
+    assert _saved_resource_ids(db_path) == ["in-flight", "buffered"]
+    owner_loop.close()
+
+
+def test_overlapping_stops_after_a_dead_loop_both_finish(tmp_path, monkeypatch):
+    """A second stop must not replace what the first one is using."""
+    db_path = tmp_path / "audit.db"
+    service, _owner_loop, _flushing = _service_with_flush_stuck_on_a_dead_loop(db_path, monkeypatch)
+
+    async def stop_twice():
+        await asyncio.wait_for(asyncio.gather(service.stop(), service.stop()), 10)
+
+    asyncio.run(stop_twice())
+    assert _saved_resource_ids(db_path) == ["in-flight", "buffered"]
+
+
+@pytest.mark.parametrize("method", ["stop", "initialize"])
+def test_loop_that_closed_during_a_statement_does_not_hang_the_next_one(tmp_path, method):
+    """The connection's worker thread dies when it reports to a closed loop, so it can never confirm a close."""
+    service = UnifiedAuditService(db_path=str(tmp_path / "audit.db"), flush_interval=60.0, inline_io=False)
+
+    async def leave_statement_running():
+        await service.initialize(start_background_tasks=False)
+        started, release = threading.Event(), threading.Event()
+
+        def wait_in_sqlite():
+            started.set()
+            release.wait(10)
+
+        await service._db_pool.create_function("wait_in_sqlite", 0, wait_in_sqlite)
+        task = asyncio.create_task(service._db_pool.execute("SELECT wait_in_sqlite()"))
+        assert await asyncio.to_thread(started.wait, 30)
+        return task, release, service._db_pool
+
+    owner_loop = asyncio.new_event_loop()
+    _task, release, connection = owner_loop.run_until_complete(leave_statement_running())
+    owner_loop.close()
+    worker = getattr(connection, "_thread", connection)
+    with patch.object(threading, "excepthook"):
+        release.set()
+        worker.join(5)
+    assert not worker.is_alive()
+
+    async def take_over():
+        # A daemon thread's loop is abandoned on failure, so a hang cannot block the whole run.
+        await getattr(service, method)()
+        if method == "initialize":
+            assert not service._flush_task.done()
+            await service.stop()
+
+    done = threading.Event()
+    runner = threading.Thread(target=lambda: (asyncio.run(take_over()), done.set()), daemon=True)
+    runner.start()
+    assert done.wait(20), f"{method}() did not finish"
+
+
+def _service_with_write_cut_off(db_path):
+    """Return a service whose loop stopped while SQLite was busy inside its flush transaction, and what frees it."""
+    service = UnifiedAuditService(db_path=str(db_path), buffer_size=10, flush_interval=60.0, inline_io=False)
+    started, release = threading.Event(), threading.Event()
+
+    def wait_in_sqlite():
+        started.set()
+        release.wait(30)
+
+    async def leave_write_running():
+        await service.initialize(start_background_tasks=False)
+        update_daily_stats = service._update_daily_stats
+
+        async def slow_statement(db, _events):
+            await db.create_function("wait_in_sqlite", 0, wait_in_sqlite)
+            # A SELECT leaves an open read cursor, which must not block the rollback either.
+            await db.execute("SELECT wait_in_sqlite()")
+
+        service._update_daily_stats = slow_statement
+        await service.log_event(
+            event_type=AuditEventType.DATA_READ, context=AuditContext(user_id="1"), resource_id="in-flight"
+        )
+        task = asyncio.create_task(service.flush())
+        assert await asyncio.to_thread(started.wait, 30)
+        service._update_daily_stats = update_daily_stats
+        return task
+
+    owner_loop = asyncio.new_event_loop()
+    task = owner_loop.run_until_complete(leave_write_running())
+    return service, owner_loop, task, release
+
+
+def _assert_unlocked(db_path, timeout=0):
+    with sqlite3.connect(db_path, timeout=timeout) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+
+
+@pytest.mark.parametrize("close", [True, False], ids=["closed", "not-running"])
+@pytest.mark.parametrize("method", ["stop", "initialize"])
+def test_a_write_cut_off_by_its_closing_loop_is_saved_and_frees_the_database(tmp_path, method, close):
+    """The usual cut-off: SQLite is busy inside the flush transaction, so the lock outlives the worker thread."""
+    db_path = tmp_path / "audit.db"
+    service, owner_loop, _task, release = _service_with_write_cut_off(db_path)
+    if close:
+        owner_loop.close()
+
+    async def take_over():
+        await getattr(service, method)()
+        if method == "initialize":
+            await service.stop()
+
+    with patch.object(threading, "excepthook"):
+        release.set()
+        # Well under the shutdown limit of 10 s.
+        asyncio.run(asyncio.wait_for(take_over(), 5))
+
+    assert _saved_resource_ids(db_path) == ["in-flight"]
+    _assert_unlocked(db_path)
+    owner_loop.close()
+
+
+@pytest.mark.parametrize("close", [True, False], ids=["closed", "not-running"])
+@pytest.mark.parametrize("ending", ["cancelled", "gave-up"])
+def test_a_statement_that_outlasts_the_takeover_still_frees_the_database(tmp_path, monkeypatch, ending, close):
+    """The worker can end, holding the lock, after the takeover was cancelled or stopped waiting."""
+    db_path = tmp_path / "audit.db"
+    service, owner_loop, _task, release = _service_with_write_cut_off(db_path)
+    if close:
+        owner_loop.close()
+    if ending == "gave-up":
+        monkeypatch.setattr(service, "_ABANDONED_CONNECTION_WAIT_S", 0.1, raising=False)
+
+    async def take_over():
+        pool = service._db_pool
+        closing = asyncio.create_task(service._take_over_from_dead_loop(asyncio.get_running_loop()))
+        while service._db_pool is pool:
+            await asyncio.sleep(0.01)
+        if ending == "cancelled":
+            closing.cancel()
+        await asyncio.wait({closing}, timeout=20)
+        assert closing.cancelled() is (ending == "cancelled")
+        # Keep it: garbage collection would close the database too.
+        return pool
+
+    with patch.object(threading, "excepthook"):
+        connection = asyncio.run(take_over())
+        release.set()
+        _assert_unlocked(db_path, timeout=20)
+        worker = getattr(connection, "_thread", connection)
+        worker.join(20)
+    assert not worker.is_alive(), "a worker left waiting keeps the process from ending"
+    owner_loop.close()
+
+
+def test_a_stop_cut_short_keeps_its_unsaved_events_in_the_fallback_file(tmp_path):
+    """The shutdown limit cancels a stop that waits for the database; its events must survive that."""
+    db_path = tmp_path / "audit.db"
+    service, owner_loop, _task, release = _service_with_write_cut_off(db_path)
+    owner_loop.close()
+
+    async def cut_short():
+        pool = service._db_pool
+        stopping = asyncio.create_task(service.stop())
+        while service._db_pool is pool:
+            await asyncio.sleep(0.01)
+        stopping.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await stopping
+
+    async def restart():
+        later = UnifiedAuditService(db_path=str(db_path), flush_interval=60.0, inline_io=False)
+        await later.initialize(start_background_tasks=False)
+        await later.replay_fallback_queue()
+        await later.stop()
+
+    with patch.object(threading, "excepthook"):
+        asyncio.run(cut_short())
+        assert service._fallback_queue_path().exists()
+        release.set()
+        _assert_unlocked(db_path, timeout=20)
+    asyncio.run(restart())
+    assert _saved_resource_ids(db_path) == ["in-flight"]
+
+
+async def test_a_stop_cut_short_during_a_requested_flush_keeps_the_event_and_refuses_more(tmp_path):
+    """An urgent event starts its own flush; a stop waiting for that one must not lose the event either."""
+    db_path = tmp_path / "audit.db"
+    service = UnifiedAuditService(db_path=str(db_path), buffer_size=1, flush_interval=60.0, inline_io=False)
+    await service.initialize(start_background_tasks=False)
+    context = AuditContext(user_id="1")
+    other = sqlite3.connect(db_path)
+    try:
+        other.execute("BEGIN IMMEDIATE")
+        await service.log_event(event_type=AuditEventType.DATA_READ, context=context, resource_id="urgent")
+        assert service._requested_flush_task is not None
+        stopping = asyncio.create_task(service.stop())
+        await asyncio.sleep(0.05)
+        stopping.cancel()
+    finally:
+        other.close()
+    with pytest.raises(asyncio.CancelledError):
+        await stopping
+    assert '"urgent"' in service._fallback_queue_path().read_text(encoding="utf-8")
+    assert service._db_pool is None
+    with pytest.raises(RuntimeError):
+        await service.log_event(event_type=AuditEventType.DATA_READ, context=context, resource_id="late")
+
+
+async def test_a_failed_stop_keeps_events_another_flush_has_taken(tmp_path):
+    """Another caller's flush can hold the accepted events when storage fails under a stop."""
+    service = UnifiedAuditService(
+        db_path=str(tmp_path / "audit.db"), buffer_size=2, flush_interval=60.0, inline_io=False
+    )
+    await service.initialize(start_background_tasks=False)
+    context = AuditContext(user_id="1")
+    failing, fail = asyncio.Event(), asyncio.Event()
+
+    async def disk_error(_db, _events):
+        failing.set()
+        await fail.wait()
+        raise sqlite3.OperationalError("disk I/O error")
+
+    service._filter_new_events = disk_error
+    await service.log_event(event_type=AuditEventType.DATA_READ, context=context, resource_id="first")
+    stopping = asyncio.create_task(service.stop())
+    await asyncio.wait_for(failing.wait(), 30)
+    for resource_id in ("second", "third"):
+        await service.log_event(event_type=AuditEventType.DATA_READ, context=context, resource_id=resource_id)
+    await asyncio.sleep(0.05)
+    other = asyncio.create_task(service.flush())
+    await asyncio.sleep(0.05)
+    fail.set()
+    with pytest.raises(AuditShutdownError):
+        await stopping
+    await other
+    saved = service._fallback_queue_path().read_text(encoding="utf-8")
+    assert all(f'"{resource_id}"' in saved for resource_id in ("first", "second", "third"))
+
+
+async def test_a_stop_cut_short_while_a_background_flush_runs_does_not_go_on(tmp_path):
+    """The limit must also count while stop() waits for its own periodic tasks."""
+    service = UnifiedAuditService(
+        db_path=str(tmp_path / "audit.db"), buffer_size=100, flush_interval=0.05, inline_io=False
+    )
+    await service.initialize()
+    flushing = asyncio.Event()
+
+    async def slow_to_cancel(**_kwargs):
+        flushing.set()
+        try:
+            await asyncio.sleep(60)
+        finally:
+            await asyncio.sleep(0.2)
+
+    service.flush = slow_to_cancel
+    await service.log_event(
+        event_type=AuditEventType.DATA_READ, context=AuditContext(user_id="1"), resource_id="periodic"
+    )
+    await asyncio.wait_for(flushing.wait(), 30)
+    periodic = [service._cleanup_task, service._replay_task]
+    stopping = asyncio.create_task(service.stop())
+    await asyncio.sleep(0.05)
+    stopping.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(stopping, 20)
+    assert all(task.done() for task in periodic)
+    assert service._flush_task is service._cleanup_task is service._replay_task is None
+    assert '"periodic"' in service._fallback_queue_path().read_text(encoding="utf-8")
+    assert service._db_pool is None
+
+
+async def test_a_failing_stop_that_is_cut_short_still_keeps_its_events(tmp_path):
+    """The limit can also pass after stop()'s own write failed, while it waits for another one."""
+    service = UnifiedAuditService(
+        db_path=str(tmp_path / "audit.db"), buffer_size=2, flush_interval=60.0, inline_io=False
+    )
+    await service.initialize(start_background_tasks=False)
+    context = AuditContext(user_id="1")
+    writes = 0
+    first_write, fail_first, second_write = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def disk_error(_db, _events):
+        nonlocal writes
+        writes += 1
+        if writes == 1:
+            first_write.set()
+            await fail_first.wait()
+        else:
+            second_write.set()
+            await asyncio.sleep(60)
+        raise sqlite3.OperationalError("disk I/O error")
+
+    service._filter_new_events = disk_error
+    await service.log_event(event_type=AuditEventType.DATA_READ, context=context, resource_id="first")
+    stopping = asyncio.create_task(service.stop())
+    await asyncio.wait_for(first_write.wait(), 30)
+    for resource_id in ("second", "third"):
+        await service.log_event(event_type=AuditEventType.DATA_READ, context=context, resource_id=resource_id)
+    fail_first.set()
+    await asyncio.wait_for(second_write.wait(), 30)
+    await asyncio.sleep(0.05)
+    stopping.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(stopping, 20)
+    saved = service._fallback_queue_path().read_text(encoding="utf-8")
+    assert all(f'"{resource_id}"' in saved for resource_id in ("first", "second", "third"))
+    assert service._db_pool is None
+
+
+def test_a_flush_requested_during_a_takeover_gets_a_worker(tmp_path, monkeypatch):
+    """The dead loop's flush worker must be gone before the takeover waits, or an urgent event starts none."""
+    db_path = tmp_path / "audit.db"
+    service, _owner_loop, flushing = _service_with_flush_stuck_on_a_dead_loop(db_path, monkeypatch)
+    service._requested_flush_task = flushing
+    service._flush_requested = True
+    service.buffer_size = 1  # Every new event now asks for a flush.
+    worker = None
+    close = service._close_abandoned_connection
+
+    async def log_urgent_event_first(connection):
+        nonlocal worker
+        await service.log_event(
+            event_type=AuditEventType.DATA_READ, context=AuditContext(user_id="1"), resource_id="urgent"
+        )
+        worker = service._requested_flush_task  # Kept here: the service forgets a worker that has finished.
+        await close(connection)
+
+    monkeypatch.setattr(service, "_close_abandoned_connection", log_urgent_event_first)
+
+    async def reuse():
+        await service.initialize(start_background_tasks=False)
+        await worker
+        saved = _saved_resource_ids(db_path)
+        await service.stop()
+        return saved
+
+    assert asyncio.run(asyncio.wait_for(reuse(), 20)) == ["in-flight", "buffered", "urgent"]
+
+
+def test_initialize_on_a_new_loop_restarts_background_tasks(tmp_path):
+    """Tasks left on a dead loop never run again."""
+    service = UnifiedAuditService(db_path=str(tmp_path / "audit.db"), flush_interval=60.0, inline_io=False)
+    owner_loop = asyncio.new_event_loop()
+    owner_loop.run_until_complete(service.initialize())
+    old = (service._flush_task, service._cleanup_task, service._replay_task)
+    owner_loop.close()
+
+    async def reuse():
+        await service.initialize()
+        new = (service._flush_task, service._cleanup_task, service._replay_task)
+        assert all(task.get_loop() is asyncio.get_running_loop() for task in new)
+        await service.stop()
+
+    asyncio.run(reuse())
+    assert all(old)
+
+
+@pytest.mark.asyncio
+async def test_overlapping_stops_on_a_live_loop_both_finish(tmp_path):
+    """Two stops must not both close the same connection."""
+    db_path = tmp_path / "audit.db"
+    service = UnifiedAuditService(db_path=str(db_path), flush_interval=60.0, inline_io=False)
+    await service.initialize(start_background_tasks=False)
+    await service.log_event(
+        event_type=AuditEventType.DATA_READ, context=AuditContext(user_id="1"), resource_id="kept"
+    )
+    await asyncio.wait_for(asyncio.gather(service.stop(), service.stop()), 10)
+    assert _saved_resource_ids(db_path) == ["kept"]
+
+
+def test_initialize_on_a_new_loop_recovers_from_a_dead_one(tmp_path, monkeypatch):
+    """Reusing a service on another loop must not wait on the dead loop's locks."""
+    db_path = tmp_path / "audit.db"
+    service, _owner_loop, _flushing = _service_with_flush_stuck_on_a_dead_loop(db_path, monkeypatch)
+
+    async def reuse():
+        await service.initialize(start_background_tasks=False)
+        await service.log_event(
+            event_type=AuditEventType.DATA_READ, context=AuditContext(user_id="1"), resource_id="later"
+        )
+        await service.stop()
+
+    asyncio.run(asyncio.wait_for(reuse(), 10))
+    assert _saved_resource_ids(db_path) == ["in-flight", "buffered", "later"]
 
 
 @pytest.mark.asyncio

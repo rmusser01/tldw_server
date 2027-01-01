@@ -13,7 +13,7 @@ const deps = (overrides: Partial<UsePromptTemplatesDeps> = {}): UsePromptTemplat
   startupTemplatesRaw: "[]", setStartupTemplatesRaw: vi.fn(), promptLibrary: [],
   selectedModel: "model-a", systemPrompt: "ALICE-PRIVATE", selectedSystemPrompt: null,
   selectedQuickPrompt: null, selectedCharacter: null, ragPinnedResults: [], currentChatModelSettings: {},
-  setSelectedModel: vi.fn(), setSelectedSystemPrompt: vi.fn(), setSelectedQuickPrompt: vi.fn(), setSystemPrompt: vi.fn(),
+  setSelectedModel: vi.fn(), setSelectedSystemPrompt: vi.fn(), setSystemPrompt: vi.fn(),
   applyAssistantSelection: vi.fn(async () => undefined), setRagPinnedResults: vi.fn(), updateChatModelSettings: vi.fn(),
   compareModeActive: false, setCompareSelectedModels: vi.fn(), setModeAnnouncement: vi.fn(),
   t: (_key, fallback) => fallback || _key,

@@ -65,6 +65,25 @@ test.describe("Settings Workflow", () => {
       await assertNoCriticalErrors(diagnostics)
     })
 
+    test("opens Data Management by keyboard and returns to Settings after refresh", async ({ page }) => {
+      await page.goto("/settings", { waitUntil: "domcontentloaded" })
+      const dataLink = page.getByRole("link", { name: "Data Management", exact: true }).first()
+      await dataLink.focus()
+      await page.keyboard.press("Enter")
+      await expect(page).toHaveURL(/\/settings\/data\/?$/)
+      const exportData = page.getByRole("button", { name: "Export Data", exact: true })
+      await expect(exportData).toBeVisible()
+
+      await page.reload({ waitUntil: "domcontentloaded" })
+      await expect(exportData).toBeVisible()
+      await expect(page.getByRole("button", { name: "Import Data", exact: true })).toBeEnabled()
+      const settingsHome = page.getByRole("link", { name: "Setup & Recovery", exact: true }).first()
+      await settingsHome.focus()
+      await page.keyboard.press("Enter")
+      await expect(page).toHaveURL(/\/settings\/?$/)
+      await expect(dataLink).toBeVisible()
+    })
+
     test("should navigate to model settings", async ({
       authedPage,
       diagnostics

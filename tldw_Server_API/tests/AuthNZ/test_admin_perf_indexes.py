@@ -140,6 +140,7 @@ async def test_pg_bootstrap_emits_admin_perf_indexes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The PG always-run core bootstrap must emit both CREATE INDEX statements."""
+    from tldw_Server_API.app.core.DB_Management.postgres_auth_catalog import POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL
 
     class _RecordingPostgresPool:
         def __init__(self) -> None:
@@ -163,8 +164,8 @@ async def test_pg_bootstrap_emits_admin_perf_indexes(
             self.executed_sql.append(str(query))
 
         async def fetchval(self, query: str, *args: object) -> bool:
-            del query, args
-            return False
+            del args
+            return query == POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL
 
     from tldw_Server_API.app.core.AuthNZ import pg_migrations_extra
 

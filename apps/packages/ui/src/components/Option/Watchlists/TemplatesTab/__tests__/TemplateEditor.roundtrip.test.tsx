@@ -1,5 +1,6 @@
 import React from "react"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, screen, waitFor } from "@testing-library/react"
+import { render } from "@/components/Option/Watchlists/shared/__tests__/render-with-watchlists-query"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { TemplateEditor } from "../TemplateEditor"
@@ -169,7 +170,17 @@ vi.mock("antd", () => {
     Select,
     Space: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
     Spin: () => <span>loading</span>,
+    Switch: ({ checked, onChange, ...rest }: any) => (
+      <input
+        type="checkbox"
+        role="switch"
+        checked={Boolean(checked)}
+        onChange={(event) => onChange?.(event.currentTarget.checked)}
+        {...rest}
+      />
+    ),
     Tabs,
+    Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
     message: {
       success: vi.fn(),
       error: vi.fn(),
@@ -235,7 +246,7 @@ describe("TemplateEditor visual/code roundtrip", () => {
     })
 
     fireEvent.click(screen.getByRole("tab", { name: "Visual" }))
-    expect(await screen.findByText("RawCodeBlock")).toBeInTheDocument()
+    expect(await screen.findByText("Raw Code")).toBeInTheDocument()
   })
 
   it("saves composer metadata derived from current editor content", async () => {

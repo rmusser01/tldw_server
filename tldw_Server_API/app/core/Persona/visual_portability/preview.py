@@ -7,29 +7,47 @@ import re
 import zipfile
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
-from tldw_Server_API.app.core.Persona.visual_artwork import artwork_manifest_for_import
 from tldw_Server_API.app.core.Persona.companion_behavior import (
     CompanionBehaviorValidationError,
     normalize_companion_behavior,
 )
+from tldw_Server_API.app.core.Persona.visual_artwork import artwork_manifest_for_import
 from tldw_Server_API.app.core.Persona.visual_import_preview_validators import (
     preview_renderer_import,
 )
 from tldw_Server_API.app.core.Persona.visual_manifest_assets import (
     collect_visual_manifest_asset_ids,
+    video_manifest_asset_ids,
+)
+from tldw_Server_API.app.core.Persona.visual_media import VisualMediaError, validate_persona_video_output
+from tldw_Server_API.app.core.Persona.visual_service import (
+    MAX_VISUAL_UPLOAD_BYTES,
+    PersonaVisualService,
+    PersonaVisualServiceError,
 )
 from tldw_Server_API.app.core.Persona.visual_starter_recipe_taxonomy import (
     BUDDY_VISUAL_EXPECTED_ASSET_GROUP_IDS,
 )
+from tldw_Server_API.app.core.Persona.visual_video import (
+    MAX_VISUAL_VIDEO_PACK_BYTES,
+    MAX_VISUAL_VIDEO_PACK_CLIPS,
+    VISUAL_VIDEO_MIME,
+)
 from tldw_Server_API.app.core.Persona.visuals import (
     PersonaVisualManifestError,
     resolved_visual_state_ids,
+    validate_sprite_static_coverage,
     validate_visual_manifest,
 )
 
-from .archive import normalize_member_name, validate_archive_members
+from .archive import (
+    DEFAULT_MAX_MEMBER_SIZE_BYTES,
+    normalize_member_name,
+    staged_video_member,
+    validate_archive_members,
+)
 from .codex_pet import (
     CODEX_PET_ASSET_ID,
     CODEX_PET_SCHEMA_VERSION,
@@ -48,6 +66,46 @@ from .constants import (
 from .fingerprints import canonical_payload_fingerprint, sha256_file, sha256_stream
 
 _INTEGER_TEXT_RE = re.compile(r"^[+-]?[0-9]+$")
+
+
+class NativeVisualContents(NamedTuple):
+    """Metadata and lookup for a native archive whose ZIP members were checked."""
+
+    manifest: Mapping[str, Any]
+    pack: dict[str, Any]
+    assets: list[dict[str, Any]]
+    members: dict[str, zipfile.ZipInfo]
+    asset_summary: dict[str, int]
+
+
+def read_native_visual_contents(
+    archive: zipfile.ZipFile,
+    *,
+    progress: Callable[[str, dict[str, Any]], None] | None = None,
+    max_asset_items: int | None = None,
+    max_asset_bytes: int | None = None,
+) -> NativeVisualContents:
+    """Read the native metadata and verify the declared archive and asset checksums."""
+    members = _archive_members_by_normalized_name(archive)
+    manifest = _require_mapping(_read_required_json(archive, members, MANIFEST_PATH), MANIFEST_PATH)
+    if manifest.get("schema_version") != PERSONA_VISUAL_PACK_SCHEMA_VERSION:
+        raise ValueError("unsupported_persona_visual_pack_schema")
+    checksums = _require_mapping(_read_required_json(archive, members, CHECKSUMS_PATH), CHECKSUMS_PATH)
+    if progress is not None:
+        progress("validating_checksums", {"member_count": len(members)})
+    _validate_checksums(archive, members, checksums)
+    pack = _section_record(
+        _read_required_json(archive, members, "metadata/pack.json"), key="pack", path="metadata/pack.json"
+    )
+    assets = _section_list(
+        _read_required_json(archive, members, "metadata/assets.json"), key="assets", path="metadata/assets.json"
+    )
+    if max_asset_items is not None and len(assets) > max_asset_items:
+        raise ValueError("too_many_archive_assets")
+    if progress is not None:
+        progress("validating_assets", {"asset_count": len(assets)})
+    asset_summary = _validate_assets(archive, members, assets=assets, max_present_bytes=max_asset_bytes)
+    return NativeVisualContents(manifest, pack, assets, members, asset_summary)
 
 
 class PersonaVisualPackImportPreviewer:
@@ -71,33 +129,23 @@ class PersonaVisualPackImportPreviewer:
                 target_packs=target_packs,
                 progress=progress,
             )
-        validate_archive_members(archive_path)
+        validate_archive_members(archive_path, allow_video_members=True)
         archive_sha256 = sha256_file(archive_path)
 
         with zipfile.ZipFile(archive_path, "r") as archive:
-            members = _archive_members_by_normalized_name(archive)
-            manifest = _read_required_json(archive, members, MANIFEST_PATH)
-            _require_mapping(manifest, MANIFEST_PATH)
-            if manifest.get("schema_version") != PERSONA_VISUAL_PACK_SCHEMA_VERSION:
-                raise ValueError("unsupported_persona_visual_pack_schema")
-
-            checksums = _read_required_json(archive, members, CHECKSUMS_PATH)
-            _require_mapping(checksums, CHECKSUMS_PATH)
-            self._progress(progress, "validating_checksums", {"member_count": len(members)})
-            _validate_checksums(archive, members, checksums)
-
-            pack_payload = _read_required_json(archive, members, "metadata/pack.json")
-            assets_payload = _read_required_json(archive, members, "metadata/assets.json")
-            pack = _section_record(pack_payload, key="pack", path="metadata/pack.json")
-            assets = _section_list(assets_payload, key="assets", path="metadata/assets.json")
-
-            self._progress(progress, "validating_assets", {"asset_count": len(assets)})
-            asset_summary = _validate_assets(archive, members, assets=assets)
+            manifest, pack, assets, members, asset_summary = read_native_visual_contents(archive, progress=progress)
             visual_manifest = artwork_manifest_for_import(pack)
+            native_video = visual_manifest.get("renderer_type") == "video_clips"
+            if native_video != (pack.get("renderer_type") == "video_clips") or (
+                not native_video and any(_declares_video_asset(asset) for asset in assets)
+            ):
+                raise ValueError("invalid_archive_video_inventory")
+            if not native_video and any(member.file_size > DEFAULT_MAX_MEMBER_SIZE_BYTES for member in members.values()):
+                raise ValueError("archive_member_too_large")
             renderer_import_preview: dict[str, Any] | None = None
             resolved_required_states: Mapping[str, str] = {}
             behavior_state_ids: set[str] = set()
-            if _uses_renderer_import_preview(visual_manifest):
+            if not native_video and _uses_renderer_import_preview(visual_manifest):
                 renderer_import_preview = preview_renderer_import(
                     manifest=visual_manifest,
                     assets=assets,
@@ -122,6 +170,11 @@ class PersonaVisualPackImportPreviewer:
                     )
                 except PersonaVisualManifestError as exc:
                     raise ValueError("malformed_visual_manifest") from exc
+                if native_video:
+                    if asset_summary["present_asset_bytes"] > MAX_VISUAL_VIDEO_PACK_BYTES:
+                        raise ValueError("archive_assets_too_large")
+                    self._progress(progress, "validating_video_clips", {})
+                    _validate_native_video_assets(archive, members, assets, manifest_validation.manifest)
                 resolved_required_states = manifest_validation.resolved_required_states
                 behavior_state_ids = resolved_visual_state_ids(manifest_validation.manifest)
             try:
@@ -321,7 +374,8 @@ class PersonaVisualPackImportPreviewer:
 def _archive_members_by_normalized_name(archive: zipfile.ZipFile) -> dict[str, zipfile.ZipInfo]:
     members: dict[str, zipfile.ZipInfo] = {}
     for info in archive.infolist():
-        members[normalize_member_name(info.filename)] = info
+        if not info.is_dir():
+            members[normalize_member_name(info.filename)] = info
     return members
 
 
@@ -392,8 +446,12 @@ def _validate_checksums(
     members: Mapping[str, zipfile.ZipInfo],
     checksums: Mapping[str, Any],
 ) -> None:
+    seen_paths: set[str] = set()
     for path, expected in sorted(checksums.items()):
         normalized_path = normalize_member_name(str(path))
+        if normalized_path in seen_paths:
+            raise ValueError("duplicate_checksum_path")
+        seen_paths.add(normalized_path)
         if normalized_path == CHECKSUMS_PATH:
             continue
         if normalized_path not in members:
@@ -411,6 +469,7 @@ def _validate_assets(
     members: Mapping[str, zipfile.ZipInfo],
     *,
     assets: list[dict[str, Any]],
+    max_present_bytes: int | None = None,
 ) -> dict[str, int]:
     present_asset_items = 0
     missing_asset_items = 0
@@ -428,13 +487,15 @@ def _validate_assets(
             if normalized_path not in members:
                 raise ValueError(f"missing_asset_file: {normalized_path}")
             asset_info = members[normalized_path]
+            present_asset_bytes += asset_info.file_size
+            if max_present_bytes is not None and present_asset_bytes > max_present_bytes:
+                raise ValueError("archive_assets_too_large")
             asset_sha256 = asset.get("asset_sha256")
             if asset_sha256:
                 with archive.open(asset_info) as stream:
                     if sha256_stream(stream) != str(asset_sha256):
                         raise ValueError(f"asset_checksum_mismatch: {normalized_path}")
             present_asset_items += 1
-            present_asset_bytes += int(asset_info.file_size)
         else:
             asset["asset_bytes_status"] = ASSET_BYTES_STATUS_MISSING
             asset.pop("asset_path", None)
@@ -445,6 +506,58 @@ def _validate_assets(
         "missing_asset_items": missing_asset_items,
         "present_asset_bytes": present_asset_bytes,
     }
+
+
+def _declares_video_asset(asset: Mapping[str, Any]) -> bool:
+    return asset.get("asset_role") == "video_clip" or asset.get("mime_type") == VISUAL_VIDEO_MIME
+
+
+def _validate_native_video_assets(
+    archive: zipfile.ZipFile,
+    members: dict[str, zipfile.ZipInfo],
+    assets: list[dict[str, Any]],
+    manifest: dict[str, Any],
+) -> None:
+    clips, raster = video_manifest_asset_ids(manifest)
+    assets_by_id = {str(asset["source_asset_id"]): asset for asset in assets}
+    if (
+        clips & raster
+        or len(clips) > MAX_VISUAL_VIDEO_PACK_CLIPS
+        or len(assets_by_id) != len(assets)
+        or {asset_id for asset_id, asset in assets_by_id.items() if _declares_video_asset(asset)} != clips
+    ):
+        raise ValueError("invalid_archive_video_inventory")
+
+    verified_raster = []
+    for asset_id, asset in assets_by_id.items():
+        if asset.get("asset_bytes_status") != ASSET_BYTES_STATUS_PRESENT:
+            raise ValueError("incomplete_archive_video_inventory")
+        path = normalize_member_name(str(asset["asset_path"]))
+        member = members[path]
+        if asset_id in clips:
+            if asset.get("mime_type") != VISUAL_VIDEO_MIME or asset.get("asset_role") != "video_clip":
+                raise ValueError("invalid_archive_video_inventory")
+            try:
+                with staged_video_member(archive, member) as clip:
+                    info = validate_persona_video_output(clip)
+            except VisualMediaError as exc:
+                raise ValueError("invalid_archive_video_clip") from exc
+            if (asset.get("width"), asset.get("height"), asset.get("duration_ms")) != (
+                info.width, info.height, info.duration_ms,
+            ):
+                raise ValueError("invalid_archive_video_metadata")
+        else:
+            if member.file_size > MAX_VISUAL_UPLOAD_BYTES:
+                raise ValueError("invalid_archive_raster_asset")
+            try:
+                width, height, mime, frames = PersonaVisualService._probe_image_bytes(archive.read(member))
+            except PersonaVisualServiceError as exc:
+                raise ValueError("invalid_archive_raster_asset") from exc
+            if (asset.get("width"), asset.get("height"), asset.get("mime_type")) != (width, height, mime):
+                raise ValueError("invalid_archive_raster_asset")
+            verified_raster.append({"id": asset_id, "detected_mime_type": mime, "decoded_frame_count": frames})
+    if not validate_sprite_static_coverage(manifest["fallback_manifest"], verified_raster).is_valid:
+        raise ValueError("invalid_archive_video_fallback")
 
 
 def _bundle_summary(

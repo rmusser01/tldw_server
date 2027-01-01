@@ -4,11 +4,11 @@ import React, { useCallback } from "react"
 import { useTranslation } from "react-i18next"
 import {
   QUICK_INGEST_ACCEPT_STRING,
-  QUICK_INGEST_MAX_FILE_SIZE_LABEL,
-  QUICK_INGEST_MAX_FILE_SIZE
+  getQuickIngestFileSizeError
 } from "../constants"
 
 interface FileDropZoneProps {
+  singleBrowseControl?: boolean
   /** Callback when valid files are dropped or selected */
   onFilesAdded: (files: File[]) => void
   /** Callback when files are rejected (size/type) */
@@ -32,6 +32,7 @@ interface FileDropZoneProps {
  * - Disabled states for processing and server offline
  */
 export const FileDropZone: React.FC<FileDropZoneProps> = ({
+  singleBrowseControl = false,
   onFilesAdded,
   onFilesRejected,
   running = false,
@@ -95,11 +96,6 @@ export const FileDropZone: React.FC<FileDropZoneProps> = ({
 
   const validateFile = useCallback(
     (file: File): string | null => {
-      // Size check
-      if (file.size > QUICK_INGEST_MAX_FILE_SIZE) {
-        return `${file.name} exceeds ${QUICK_INGEST_MAX_FILE_SIZE_LABEL} quick-ingest limit`
-      }
-
       // Type check - allow if extension matches OR MIME type matches
       const fileExt = "." + (file.name.split(".").pop()?.toLowerCase() || "")
       const isValidExtension = validExtensions.includes(fileExt)
@@ -109,7 +105,7 @@ export const FileDropZone: React.FC<FileDropZoneProps> = ({
         return `${file.name} is not a supported file type`
       }
 
-      return null
+      return getQuickIngestFileSizeError(file, file.name)
     },
     [isMimeTypeAllowed, validExtensions]
   )
@@ -293,7 +289,7 @@ export const FileDropZone: React.FC<FileDropZoneProps> = ({
       className={`mt-3 w-full rounded-md border border-dashed px-4 py-4 text-center transition-colors ${getStateStyles()} ${className || ""}`}
       data-testid="qi-file-dropzone"
       role="button"
-      aria-label={qi(
+      aria-label={singleBrowseControl ? qi("addFiles", "Browse files") : qi(
         "dropzoneAriaLabel",
         "File upload zone. Drag and drop files or press Enter to browse."
       )}
@@ -339,9 +335,7 @@ export const FileDropZone: React.FC<FileDropZoneProps> = ({
               {qi("dropzoneRejectTitle", "Some files not supported")}
             </p>
             <p className="text-xs text-text-subtle">
-              {qi("dropzoneRejectHint", "Check file type and size (max {{maxSize}})", {
-                maxSize: QUICK_INGEST_MAX_FILE_SIZE_LABEL
-              })}
+              {qi("dropzoneRejectHint", "Check the file type and size.")}
             </p>
           </>
         ) : isDragging ? (
@@ -361,11 +355,15 @@ export const FileDropZone: React.FC<FileDropZoneProps> = ({
         )}
 
         {/* Browse button - only show when not dragging */}
-        {!isDragging && (
+        {!isDragging && (singleBrowseControl ? (
+          <span className="rounded-md border border-border bg-surface px-3 py-1.5 text-sm font-medium">
+            {qi("addFiles", "Browse files")}
+          </span>
+        ) : (
           <Button onClick={handleBrowseClick} disabled={disabled}>
             {qi("addFiles", "Browse files")}
           </Button>
-        )}
+        ))}
       </div>
       <span className="sr-only" aria-live="polite" aria-atomic="true">
         {ariaStatus}

@@ -12,7 +12,8 @@ REEXPORTED = (
     "normalize_request_provider_and_model", "infer_provider_from_model_catalog",
     "invalidate_model_alias_caches", "resolve_provider_api_key",
 )
-# chat_service's staying known-models functions still call these two; they are imported, not re-exported.
+# Only the known-models functions still need these imports. Streaming and
+# response stages resolve the Moonshot URL directly through the gateway.
 STAYING_CODE_IMPORTS = ("_provider_inventory_endpoint", "_raise_inventory_failure")
 
 
@@ -31,6 +32,8 @@ def test_chat_service_holds_no_other_gateway_function() -> None:
     }
 
     assert on_chat_service == set(REEXPORTED) | set(STAYING_CODE_IMPORTS)
+    assert callable(gateway.official_moonshot_chat_base_url)  # nosec B101 - pytest assertion
+    assert not hasattr(chat_service, "official_moonshot_chat_base_url")  # nosec B101 - pytest assertion
 
 
 class _Adapter:

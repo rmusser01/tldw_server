@@ -96,6 +96,16 @@ describe("ChatHeader shortcut toggle", () => {
     )
   })
 
+  it.each([true, false])("provides the launcher a focus return target when clicking without native focus (conversation header=%s)", (showChatTitle) => {
+    const activeOnToggle = vi.fn(() => document.activeElement)
+    render(<ChatHeader {...createProps({ onToggleShortcuts: activeOnToggle })} showChatTitle={showChatTitle} />)
+
+    const trigger = screen.getByRole("button", { name: "Show pages" })
+    fireEvent.click(trigger)
+
+    expect(activeOnToggle).toHaveReturnedWith(trigger)
+  })
+
   // AX-15 (#3124): the sidebar toggle only flipped its label.
   it.each([
     [false, "true", "Collapse sidebar"],
@@ -375,21 +385,25 @@ describe("ChatHeader shortcut toggle", () => {
 })
 
 describe("calm conversation header", () => {
-  it("hands overlays a persistent focus-return target when launched from More", async () => {
+  it("makes Home and the page launcher directly available on Chat", async () => {
     const user = userEvent.setup()
-    let returnTarget: Element | null = null
-    const props = createProps({
-      onToggleShortcuts: () => {
-        returnTarget = document.activeElement
-      }
-    })
-    render(<ChatHeader {...props} />)
-    const more = screen.getByRole("button", { name: "More actions" })
-    await user.click(more)
-    await user.click(
-      await screen.findByRole("menuitem", { name: "Browse pages" })
-    )
-    expect(returnTarget).toBe(more)
+    const props = createProps()
+    const { rerender } = render(<ChatHeader {...props} />)
+
+    await user.click(screen.getByRole("button", { name: "Companion Home" }))
+    expect(props.onOpenCompanionHome).toHaveBeenCalledTimes(1)
+
+    const showPages = screen.getByRole("button", { name: "Show pages" })
+    expect(showPages).toHaveAttribute("aria-expanded", "false")
+    await user.click(showPages)
+    expect(props.onToggleShortcuts).toHaveBeenLastCalledWith(true)
+    expect(showPages).toHaveFocus()
+
+    rerender(<ChatHeader {...props} shortcutsExpanded />)
+    const hidePages = screen.getByRole("button", { name: "Hide pages" })
+    expect(hidePages).toHaveAttribute("aria-expanded", "true")
+    await user.click(hidePages)
+    expect(props.onToggleShortcuts).toHaveBeenLastCalledWith(false)
   })
 
   it("leads with the conversation title as a heading beside persistence state", () => {
@@ -456,7 +470,7 @@ describe("calm conversation header", () => {
         {...createProps({ showChatTitle: false, showSessionModeBadge: false })}
       />
     )
-    expect(screen.getByText("tldw Assistant")).toBeVisible()
+    expect(screen.getByText("tldw")).toBeVisible()
     expect(screen.getByRole("button", { name: "Companion Home" })).toBeVisible()
     expect(screen.getByRole("button", { name: "Open settings" })).toBeVisible()
   })
@@ -479,4 +493,55 @@ it("explains Temporary history without promising removal of retained local draft
     "title",
     "Temporary messages can remain on this device across reloads until you close or clear the chat. They are not added to server history. Draft text may remain on this device."
   )
+})
+
+describe("ChatHeader branch lineage (CM-12)", () => {
+  it("shows the chat a branch came from and leads back to it", () => {
+    const onOpenParentChat = vi.fn()
+    render(<ChatHeader {...createProps({ parentChatTitle: "Trip plan", onOpenParentChat })} />)
+    expect(screen.getByText("Branched from")).toBeVisible()
+    fireEvent.click(screen.getByRole("button", { name: "Back to parent chat: Trip plan" }))
+    expect(onOpenParentChat).toHaveBeenCalledOnce()
+  })
+
+  it("names an untitled parent chat instead of leaving the link empty", () => {
+    render(<ChatHeader {...createProps({ parentChatTitle: "", onOpenParentChat: vi.fn() })} />)
+    expect(screen.getByRole("button", { name: "Back to parent chat: Untitled" })).toBeVisible()
+  })
+
+  it("shows no lineage for a chat that isn't a branch", () => {
+    render(<ChatHeader {...createProps()} />)
+    expect(screen.queryByText("Branched from")).not.toBeInTheDocument()
+  })
+})
+
+describe("ChatHeader per-chat actions (CS-09)", () => {
+  it("exports the open chat as Markdown or JSON from More", async () => {
+    const onExportChat = vi.fn()
+    render(<ChatHeader {...createProps({ onExportChat, onEditFolders: vi.fn() })} />)
+    fireEvent.click(screen.getByRole("button", { name: "More actions" }))
+    fireEvent.mouseEnter(await screen.findByRole("menuitem", { name: /^Export/ }))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Markdown" }))
+    expect(onExportChat).toHaveBeenCalledWith("markdown")
+    fireEvent.click(screen.getByRole("button", { name: "More actions" }))
+    fireEvent.mouseEnter(await screen.findByRole("menuitem", { name: /^Export/ }))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "JSON" }))
+    expect(onExportChat).toHaveBeenLastCalledWith("json")
+  })
+
+  it("edits the open chat's folders from More", async () => {
+    const onEditFolders = vi.fn()
+    render(<ChatHeader {...createProps({ onExportChat: vi.fn(), onEditFolders })} />)
+    fireEvent.click(screen.getByRole("button", { name: "More actions" }))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Add to folder…" }))
+    expect(onEditFolders).toHaveBeenCalledOnce()
+  })
+
+  it("offers neither for a chat that isn't saved on the server", async () => {
+    render(<ChatHeader {...createProps()} />)
+    fireEvent.click(screen.getByRole("button", { name: "More actions" }))
+    await screen.findByRole("menuitem", { name: "Open settings" })
+    expect(screen.queryByRole("menuitem", { name: /^Export/ })).toBeNull()
+    expect(screen.queryByRole("menuitem", { name: "Add to folder…" })).toBeNull()
+  })
 })

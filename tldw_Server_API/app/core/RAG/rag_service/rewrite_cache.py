@@ -77,9 +77,15 @@ def _normalize_query(q: str) -> str:
         return q or ""
 
 
-def _cluster_id(query: str, intent: str | None = None, corpus: str | None = None) -> str:
-    base = _normalize_query(query)
-    key = f"{intent or 'unknown'}|{corpus or 'default'}|{base}"
+def _cluster_id(
+    query: str, intent: str | None = None, corpus: str | None = None,
+    strategies: list[str] | None = None,
+) -> str:
+    if strategies is None:
+        key = f"{intent or 'unknown'}|{corpus or 'default'}|{_normalize_query(query)}"
+    else:
+        # Rewrites preserve literal case and punctuation and depend on the enabled providers.
+        key = json.dumps([query, intent, corpus, strategies], ensure_ascii=False)
     return hashlib.sha1(key.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
 
 
@@ -163,9 +169,12 @@ class RewriteCache:
         except (TypeError, ValueError, OverflowError):
             return float(entry.weight)
 
-    def get(self, query: str, *, intent: str | None = None, corpus: str | None = None) -> list[str] | None:
+    def get(
+        self, query: str, *, intent: str | None = None,
+        corpus: str | None = None, strategies: list[str] | None = None,
+    ) -> list[str] | None:
         self._load()
-        cid = _cluster_id(query, intent=intent, corpus=corpus)
+        cid = _cluster_id(query, intent=intent, corpus=corpus, strategies=strategies)
         entry = self._index.get(cid)
         if not entry:
             # metrics: miss (no entry)
@@ -209,11 +218,14 @@ class RewriteCache:
         else:
             return out
 
-    def put(self, query: str, rewrites: list[str], *, intent: str | None = None, corpus: str | None = None) -> None:
+    def put(
+        self, query: str, rewrites: list[str], *, intent: str | None = None,
+        corpus: str | None = None, strategies: list[str] | None = None,
+    ) -> None:
         if not rewrites:
             return
         self._load()
-        cid = _cluster_id(query, intent=intent, corpus=corpus)
+        cid = _cluster_id(query, intent=intent, corpus=corpus, strategies=strategies)
         now = time.time()
         entry = self._index.get(cid)
         if entry is None:

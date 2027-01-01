@@ -1,70 +1,133 @@
 import React, { useCallback, useState, useRef, useEffect, useLayoutEffect } from "react"
 import { useTranslation } from "react-i18next"
-import { Button, Dropdown, message, Modal, Spin, Select } from "antd"
+import { Button, Dropdown, message, Modal, Spin, Select, Tooltip } from "antd"
 import type { MenuProps } from "antd"
 import {
   Copy,
   Highlighter,
   Languages,
+  Layers,
   MessageSquare,
   ChevronDown,
-  Volume2
+  Volume2,
+  VolumeX,
+  StickyNote,
+  FileText
 } from "lucide-react"
+import { useSafeNavigate } from "../utils/safeRouter"
+import {
+  transferFlashcardsSource,
+  transferStudyPackSource
+} from "@/services/tldw/flashcards-generate-transfer"
+import { tldwClient } from "@/services/tldw"
 import { useDocumentWorkspaceStore } from "@/store/document-workspace"
 import { useTranslate } from "@/hooks/document-workspace/useTranslate"
-import { useDocumentTTS } from "@/hooks/document-workspace/useDocumentTTS"
-import { useMobile } from "@/hooks/useMediaQuery"
-import type { AnnotationColor } from "../types"
+import type { UseDocumentTTSReturn } from "@/hooks/document-workspace/useDocumentTTS"
+import { DocumentNarrationConsumer } from "./DocumentNarration"
+import { useMediaQuery, useMobile } from "@/hooks/useMediaQuery"
+import type { AnnotationColor, AnnotationRect } from "../types"
 import { HIGHLIGHT_COLORS, TARGET_LANGUAGES } from "../config"
 
 interface TextSelectionPopoverProps {
+  documentId: number
   text: string
   position: { x: number; y: number }
   onClose: () => void
   /** Optional CFI location for EPUB annotations */
   epubCfi?: string
+  pdfPage?: number
+  /** Normalized PDF highlight geometry rectangles */
+  rects?: AnnotationRect[]
+  quotePrefix?: string
+  quoteSuffix?: string
 }
 
-/**
- * Floating popover that appears when text is selected in the PDF viewer.
- * Provides actions: Copy, Highlight, Translate, Ask AI
- */
-export const TextSelectionPopover: React.FC<TextSelectionPopoverProps> = ({
+type SelectionMenu = "highlight" | "ask-ai"
+
+const selectionMenuClass = "document-selection-menu"
+
+export const TextSelectionPopover: React.FC<TextSelectionPopoverProps> = (props) => (
+  <DocumentNarrationConsumer>
+    {(player) => <SelectionActions {...props} player={player} />}
+  </DocumentNarrationConsumer>
+)
+
+const SelectionActions = ({
+  documentId,
   text,
   position,
   onClose,
-  epubCfi
-}) => {
+  epubCfi,
+  pdfPage,
+  rects,
+  quotePrefix,
+  quoteSuffix,
+  player
+}: TextSelectionPopoverProps & { player: UseDocumentTTSReturn }) => {
   const { t } = useTranslation(["option", "common"])
+  const navigate = useSafeNavigate()
   const popoverRef = useRef<HTMLDivElement>(null)
+  const focusOrigin = useRef<HTMLElement | null>(null)
+  const translationRequest = useRef<AbortController | null>(null)
+  const [openMenu, setOpenMenu] = useState<SelectionMenu | null>(null)
   const [translateModalOpen, setTranslateModalOpen] = useState(false)
+  const [noteModalOpen, setNoteModalOpen] = useState(false)
+  const [noteColor, setNoteColor] = useState<AnnotationColor>("yellow")
+  const [noteDraft, setNoteDraft] = useState("")
+  const [savingNote, setSavingNote] = useState(false)
   const [translatedText, setTranslatedText] = useState<string | null>(null)
+  const [translationFailed, setTranslationFailed] = useState(false)
   const [targetLanguage, setTargetLanguage] = useState("English")
   const [adjustedPosition, setAdjustedPosition] = useState(position)
   const [positionReady, setPositionReady] = useState(false)
 
   const { mutateAsync: translate, isPending: translating } = useTranslate()
-  const { speak, state: ttsState, stop: stopTTS } = useDocumentTTS()
+  const { speak, state: ttsState, stop: stopTTS } = player
 
-  const activeDocumentId = useDocumentWorkspaceStore((s) => s.activeDocumentId)
-  const currentPage = useDocumentWorkspaceStore((s) => s.currentPage)
-  const currentPercentage = useDocumentWorkspaceStore((s) => s.currentPercentage)
-  const currentChapterTitle = useDocumentWorkspaceStore((s) => s.currentChapterTitle)
+  const [workspaceAuthority] = useState(() => useDocumentWorkspaceStore.getState().workspaceAuthority)
   const addAnnotation = useDocumentWorkspaceStore((s) => s.addAnnotation)
-  const setActiveRightTab = useDocumentWorkspaceStore((s) => s.setActiveRightTab)
+  const queueSelectionPrompt = useDocumentWorkspaceStore(s => s.queueSelectionPrompt)
 
   const isMobileView = useMobile()
+  const hasCoarsePointer = useMediaQuery("(any-pointer: coarse)")
+  const showLabels = isMobileView || hasCoarsePointer
+  const isCurrentDocument = useCallback(() => {
+    const current = useDocumentWorkspaceStore.getState()
+    return Boolean(workspaceAuthority) && current.activeDocumentId === documentId &&
+      current.workspaceAuthority === workspaceAuthority
+  }, [documentId, workspaceAuthority])
 
-  // Dismiss on Escape key
+  useLayoutEffect(() => {
+    focusOrigin.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    return () => translationRequest.current?.abort()
+  }, [])
+
   useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        onClose()
-      }
+    const handlePointerDown = (event: PointerEvent) => {
+      if (translateModalOpen || noteModalOpen || (event.target instanceof Element &&
+          event.target.closest(`[data-selection-popover], .${selectionMenuClass}`))) return
+      onClose()
     }
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented || translateModalOpen || noteModalOpen) return
+      if (openMenu) {
+        setOpenMenu(null)
+        popoverRef.current?.querySelector<HTMLButtonElement>('button[aria-expanded="true"]')?.focus()
+      } else {
+        onClose()
+        focusOrigin.current?.focus({ preventScroll: true })
+      }
+      e.preventDefault()
+      e.stopPropagation()
+    }
+    document.addEventListener("pointerdown", handlePointerDown)
     document.addEventListener("keydown", handleKeyDown)
-    return () => document.removeEventListener("keydown", handleKeyDown)
-  }, [onClose])
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown)
+      document.removeEventListener("keydown", handleKeyDown)
+    }
+  }, [onClose, openMenu, translateModalOpen, noteModalOpen])
 
   // Adjust position to keep popover in viewport
   useLayoutEffect(() => {
@@ -109,52 +172,147 @@ export const TextSelectionPopover: React.FC<TextSelectionPopoverProps> = ({
     return () => window.cancelAnimationFrame(animationFrame)
   }, [isMobileView, position])
 
-  // Copy to clipboard
-  const handleCopy = useCallback(async () => {
+  const copyText = useCallback(async (content: string) => {
     try {
-      await navigator.clipboard.writeText(text)
+      await navigator.clipboard.writeText(content)
       message.success(t("option:documentWorkspace.copiedToClipboard", "Copied to clipboard"))
-      onClose()
+      return true
     } catch (err) {
       message.error(t("option:documentWorkspace.copyFailed", "Failed to copy"))
+      return false
     }
-  }, [text, onClose, t])
+  }, [t])
 
-  // Highlight with color
+  // Highlight with color (reads live store state & persists PDF geometry rects + quote context)
   const handleHighlight = useCallback(
-    (color: AnnotationColor) => {
-      if (!activeDocumentId) return
+    (color: AnnotationColor, note?: string) => {
+      if (!isCurrentDocument()) return
 
-      // Use CFI for EPUB, page number for PDF
-      const location = epubCfi || currentPage
+      const live = useDocumentWorkspaceStore.getState()
+      const location = epubCfi || pdfPage || live.currentPage
       const isEpub = !!epubCfi
 
       addAnnotation({
-        documentId: activeDocumentId,
+        documentId,
         location,
         text,
         color,
+        ...(note?.trim() ? { note: note.trim() } : {}),
         annotationType: "highlight",
-        // Include chapter context for EPUB annotations
-        ...(isEpub && currentChapterTitle ? { chapterTitle: currentChapterTitle } : {}),
-        ...(isEpub ? { percentage: currentPercentage } : {})
+        ...(isEpub && live.currentChapterTitle ? { chapterTitle: live.currentChapterTitle } : {}),
+        ...(isEpub ? { percentage: live.currentPercentage } : {}),
+        ...(!isEpub && rects && rects.length > 0 ? { rects } : {}),
+        ...(quotePrefix ? { quotePrefix } : {}),
+        ...(quoteSuffix ? { quoteSuffix } : {})
       })
-      message.success(t("option:documentWorkspace.highlightAdded", "Highlight added"))
+      message.success(
+        note?.trim()
+          ? t("option:documentWorkspace.highlightAndNoteAdded", "Highlight and note added")
+          : t("option:documentWorkspace.highlightAdded", "Highlight added")
+      )
       onClose()
     },
-    [activeDocumentId, currentPage, currentPercentage, currentChapterTitle, epubCfi, text, addAnnotation, onClose, t]
+    [documentId, epubCfi, pdfPage, rects, quotePrefix, quoteSuffix, text, addAnnotation, isCurrentDocument, onClose, t]
   )
+
+  const handleSaveToNotes = useCallback(async () => {
+    if (!isCurrentDocument() || savingNote) return
+    setSavingNote(true)
+    try {
+      const live = useDocumentWorkspaceStore.getState()
+      const doc = live.openDocuments.find((d) => d.id === documentId)
+      const docTitle = doc?.title || `Document #${documentId}`
+      const locLabel = epubCfi
+        ? live.currentChapterTitle || "EPUB excerpt"
+        : `Page ${pdfPage ?? live.currentPage}`
+      await tldwClient.createNote(
+        `> ${text}\n\n— *${docTitle}* (${locLabel})`,
+        {
+          title: `${docTitle} — ${locLabel}`,
+          keywords: ["document-excerpt", `media:${documentId}`]
+        }
+      )
+      message.success(
+        t("option:documentWorkspace.savedToNotes", "Saved excerpt to Notes")
+      )
+      onClose()
+    } catch {
+      message.error(
+        t("option:documentWorkspace.saveToNotesFailed", "Failed to save to Notes")
+      )
+    } finally {
+      setSavingNote(false)
+    }
+  }, [documentId, epubCfi, isCurrentDocument, onClose, pdfPage, savingNote, t, text])
 
   // Ask AI - prefill chat with a prompt template about selected text
   const handleAskAI = useCallback((promptTemplate: string) => {
-    setActiveRightTab("chat")
-    window.dispatchEvent(
-      new CustomEvent("document-workspace-ask-ai", {
-        detail: { text, prompt: promptTemplate }
-      })
-    )
-    onClose()
-  }, [text, setActiveRightTab, onClose])
+    if (queueSelectionPrompt(documentId, workspaceAuthority, promptTemplate)) onClose()
+  }, [documentId, onClose, queueSelectionPrompt, workspaceAuthority])
+
+  const handleCreateFlashcard = useCallback(async () => {
+    if (!isCurrentDocument()) return
+    const live = useDocumentWorkspaceStore.getState()
+    const sourceTitle =
+      live.currentChapterTitle ||
+      live.openDocuments.find((d) => d.id === documentId)?.title ||
+      `Document #${documentId}`
+    try {
+      await transferFlashcardsSource(
+        () => ({
+          text,
+          sourceType: "media",
+          sourceId: String(documentId),
+          sourceTitle
+        }),
+        { navigate: (route) => navigate(route) }
+      )
+      onClose()
+    } catch (error) {
+      message.error(
+        error instanceof Error
+          ? error.message
+          : t("option:documentWorkspace.flashcardsHandoffFailed", "Could not open Flashcards.")
+      )
+    }
+  }, [documentId, isCurrentDocument, navigate, onClose, t, text])
+
+  const handleCreateStudyPack = useCallback(async () => {
+    if (!isCurrentDocument()) return
+    const live = useDocumentWorkspaceStore.getState()
+    const sourceTitle =
+      live.currentChapterTitle ||
+      live.openDocuments.find((d) => d.id === documentId)?.title ||
+      `Document #${documentId}`
+    const locator: Record<string, unknown> = {}
+    if (epubCfi) locator.cfi = epubCfi
+    else if (pdfPage ?? live.currentPage) locator.page = pdfPage ?? live.currentPage
+    if (live.currentChapterTitle) locator.chapter = live.currentChapterTitle
+    try {
+      await transferStudyPackSource(
+        () => ({
+          title: sourceTitle,
+          sourceItems: [
+            {
+              sourceType: "media",
+              sourceId: String(documentId),
+              sourceTitle,
+              excerptText: text,
+              ...(Object.keys(locator).length > 0 ? { locator } : {})
+            }
+          ]
+        }),
+        { navigate: (route) => navigate(route) }
+      )
+      onClose()
+    } catch (error) {
+      message.error(
+        error instanceof Error
+          ? error.message
+          : t("option:documentWorkspace.studyPackHandoffFailed", "Could not open Study Pack builder.")
+      )
+    }
+  }, [documentId, epubCfi, isCurrentDocument, navigate, onClose, pdfPage, t, text])
 
   // Ask AI prompt templates
   const askAIMenuItems: MenuProps["items"] = [
@@ -177,126 +335,163 @@ export const TextSelectionPopover: React.FC<TextSelectionPopoverProps> = ({
       key: "simplify",
       label: t("option:documentWorkspace.aiSimplify", "Simplify"),
       onClick: () => handleAskAI(`Simplify this passage in plain language: "${text}"`)
+    },
+    { type: "divider" },
+    {
+      key: "generate-flashcards",
+      label: t("option:documentWorkspace.generateFlashcards", "Generate flashcards"),
+      onClick: () => { void handleCreateFlashcard() }
+    },
+    {
+      key: "create-study-pack",
+      label: t("option:documentWorkspace.createStudyPack", "Create Study Pack"),
+      onClick: () => { void handleCreateStudyPack() }
+    },
+    {
+      key: "save-to-notes",
+      label: (
+        <span className="flex items-center gap-1.5">
+          <FileText className="h-3.5 w-3.5" />
+          {t("option:documentWorkspace.saveToNotes", "Save excerpt to Notes")}
+        </span>
+      ),
+      onClick: () => { void handleSaveToNotes() }
     }
   ]
 
-  // Listen - text-to-speech
-  const handleListen = useCallback(async () => {
-    if (ttsState.isPlaying && ttsState.currentText === text) {
-      // Stop if already playing this text
-      stopTTS()
-    } else {
-      await speak(text)
-    }
-    // Don't close popover - let user control playback
-  }, [text, speak, stopTTS, ttsState.isPlaying, ttsState.currentText])
+  const listening = ttsState.currentText === text &&
+    (ttsState.isLoading || ttsState.isPlaying || ttsState.isPaused)
+  const handleListen = () => {
+    if (!isCurrentDocument()) return
+    if (listening) stopTTS()
+    else void speak(text)
+  }
 
-  // Translate - opens modal with translation
-  const handleTranslate = useCallback(async () => {
-    setTranslateModalOpen(true)
+  const translateFor = useCallback(async (language: string) => {
+    if (!isCurrentDocument()) return
+    translationRequest.current?.abort()
+    const controller = new AbortController()
+    translationRequest.current = controller
     setTranslatedText(null)
-
+    setTranslationFailed(false)
     try {
-      const result = await translate({ text, targetLanguage })
-      setTranslatedText(result.translated_text)
-    } catch (err) {
-      console.error("Translation error:", err)
-      setTranslatedText(t("option:documentWorkspace.translationFailed", "Translation failed. Please try again."))
-    }
-  }, [text, targetLanguage, translate, t])
-
-  // Re-translate when language changes
-  const handleLanguageChange = useCallback(
-    async (newLanguage: string) => {
-      setTargetLanguage(newLanguage)
-      if (translateModalOpen) {
-        setTranslatedText(null)
-        try {
-          const result = await translate({ text, targetLanguage: newLanguage })
-          setTranslatedText(result.translated_text)
-        } catch (err) {
-          setTranslatedText(t("option:documentWorkspace.translationFailed", "Translation failed. Please try again."))
-        }
+      const result = await translate({ text, targetLanguage: language, signal: controller.signal })
+      if (!controller.signal.aborted && isCurrentDocument()) {
+        if (result.translated_text?.trim()) setTranslatedText(result.translated_text)
+        else setTranslationFailed(true)
       }
-    },
-    [text, translateModalOpen, translate, t]
+    } catch {
+      if (!controller.signal.aborted && isCurrentDocument()) setTranslationFailed(true)
+    }
+  }, [isCurrentDocument, text, translate])
+
+  const closeTranslation = () => {
+    translationRequest.current?.abort()
+    setTranslateModalOpen(false)
+  }
+
+  const highlightMenuItems: MenuProps["items"] = [
+    ...HIGHLIGHT_COLORS.map((color) => ({
+      key: color.key,
+      label: (
+        <span className="flex items-center gap-2">
+          <span className="h-4 w-4 rounded border border-border" style={{ backgroundColor: color.color }} />
+          {color.label}
+        </span>
+      ),
+      onClick: () => handleHighlight(color.key)
+    })),
+    { type: "divider" as const },
+    {
+      key: "highlight-with-note",
+      label: (
+        <span className="flex items-center gap-2">
+          <StickyNote className="h-3.5 w-3.5" />
+          {t("option:documentWorkspace.highlightWithNote", "Highlight + Note…")}
+        </span>
+      ),
+      onClick: () => {
+        setOpenMenu(null)
+        setNoteModalOpen(true)
+      }
+    }
+  ]
+
+  const withLabel = (label: string, control: React.ReactElement) => (
+    <Tooltip title={showLabels ? null : label} trigger={["hover", "focus"]} placement="top" mouseEnterDelay={0.3}>
+      {control}
+    </Tooltip>
   )
 
-  // Highlight color menu items
-  const highlightMenuItems: MenuProps["items"] = HIGHLIGHT_COLORS.map((c) => ({
-    key: c.key,
-    label: (
-      <div className="flex items-center gap-2">
-        <div
-          className="h-4 w-4 rounded border border-border"
-          style={{ backgroundColor: c.color }}
-        />
-        <span>{c.label}</span>
-      </div>
-    ),
-    onClick: () => handleHighlight(c.key)
-  }))
+  const actionButton = (label: string, icon: React.ReactNode, props: React.ComponentProps<typeof Button> = {}) => (
+    <Button
+      type="text"
+      size={showLabels ? "middle" : "small"}
+      aria-label={label}
+      icon={icon}
+      className={showLabels ? "min-h-11" : undefined}
+      {...props}
+    >
+      {showLabels && <span className="text-xs">{label}</span>}
+      {props.children}
+    </Button>
+  )
+  const action = (label: string, icon: React.ReactNode, props: React.ComponentProps<typeof Button>) =>
+    withLabel(label, actionButton(label, icon, props))
 
-  // Shared action buttons used in both desktop popover and mobile bottom sheet
+  const menuAction = (key: SelectionMenu, label: string, icon: React.ReactNode, items: MenuProps["items"]) => (
+    withLabel(label,
+      <span className="inline-flex">
+        <Dropdown
+          menu={{ items }}
+          trigger={["click"]}
+          autoFocus
+          open={openMenu === key}
+          onOpenChange={open => setOpenMenu(current => open ? key : current === key ? null : current)}
+          classNames={{ root: selectionMenuClass }}
+        >
+          {actionButton(label, icon, {
+            "aria-haspopup": "menu",
+            "aria-expanded": openMenu === key,
+            children: <ChevronDown className="h-3 w-3" aria-hidden="true" />
+          })}
+        </Dropdown>
+      </span>
+    )
+  )
+
+  const actionsLabel = t("option:documentWorkspace.textSelectionActions", "Selected text actions")
   const actionButtons = (
     <>
-      <Button
-        type="text"
-        size={isMobileView ? "middle" : "small"}
-        icon={<Copy className="h-4 w-4" />}
-        onClick={handleCopy}
-        aria-label={t("common:copy", "Copy")}
-      >
-        {isMobileView && <span className="text-xs">{t("common:copy", "Copy")}</span>}
-      </Button>
-
-      <Dropdown menu={{ items: highlightMenuItems }} trigger={["click"]}>
-        <Button
-          type="text"
-          size={isMobileView ? "middle" : "small"}
-          icon={<Highlighter className="h-4 w-4" />}
-          aria-label={t("option:documentWorkspace.highlight", "Highlight")}
-        >
-          {isMobileView && <span className="text-xs">{t("option:documentWorkspace.highlight", "Highlight")}</span>}
-          <ChevronDown className="h-3 w-3 ml-0.5" />
-        </Button>
-      </Dropdown>
-
-      <Button
-        type="text"
-        size={isMobileView ? "middle" : "small"}
-        icon={<Languages className="h-4 w-4" />}
-        onClick={handleTranslate}
-        aria-label={t("option:documentWorkspace.translate", "Translate")}
-      >
-        {isMobileView && <span className="text-xs">{t("option:documentWorkspace.translate", "Translate")}</span>}
-      </Button>
-
-      <Dropdown menu={{ items: askAIMenuItems }} trigger={["click"]}>
-        <Button
-          type="text"
-          size={isMobileView ? "middle" : "small"}
-          icon={<MessageSquare className="h-4 w-4" />}
-          aria-label={t("option:documentWorkspace.askAI", "Ask AI")}
-        >
-          {isMobileView && <span className="text-xs">{t("option:documentWorkspace.askAI", "Ask AI")}</span>}
-          <ChevronDown className="h-3 w-3 ml-0.5" />
-        </Button>
-      </Dropdown>
-
-      <Button
-        type="text"
-        size={isMobileView ? "middle" : "small"}
-        icon={<Volume2 className="h-4 w-4" />}
-        onClick={handleListen}
-        loading={ttsState.isLoading}
-        aria-label={t("option:documentWorkspace.listen", "Listen")}
-        className={ttsState.isPlaying && ttsState.currentText === text ? "text-primary" : ""}
-      >
-        {isMobileView && <span className="text-xs">{t("option:documentWorkspace.listen", "Listen")}</span>}
-      </Button>
+      {action(t("common:copy", "Copy"), <Copy className="h-4 w-4" />, {
+        onClick: async () => { if (isCurrentDocument() && await copyText(text)) onClose() }
+      })}
+      {menuAction("highlight", t("option:documentWorkspace.highlight", "Highlight"),
+        <Highlighter className="h-4 w-4" />, highlightMenuItems)}
+      {action(t("option:documentWorkspace.translate", "Translate"), <Languages className="h-4 w-4" />, {
+        onClick: () => {
+          setTranslateModalOpen(true)
+          void translateFor(targetLanguage)
+        }
+      })}
+      {menuAction("ask-ai", t("option:documentWorkspace.askAI", "Ask AI"),
+        <MessageSquare className="h-4 w-4" />, askAIMenuItems)}
+      {action(
+        t("option:documentWorkspace.flashcard", "Flashcard"),
+        <Layers className="h-4 w-4" />,
+        { onClick: () => { void handleCreateFlashcard() } }
+      )}
+      {action(
+        listening ? t("option:documentWorkspace.stopListening", "Stop listening") : t("option:documentWorkspace.listen", "Listen"),
+        listening ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />,
+        { onClick: handleListen, "aria-busy": listening && ttsState.isLoading }
+      )}
     </>
   )
+
+  useEffect(() => {
+    if (ttsState.error) message.error(t("option:documentWorkspace.listenFailed", "Could not play this passage."))
+  }, [t, ttsState.error])
 
   return (
     <>
@@ -306,15 +501,15 @@ export const TextSelectionPopover: React.FC<TextSelectionPopoverProps> = ({
           {/* Backdrop */}
           <div
             className="fixed inset-0 z-[99] bg-black/20"
-            onClick={onClose}
+            aria-hidden="true"
           />
           <div
             ref={popoverRef}
             data-selection-popover
+            role="group"
+            aria-label={actionsLabel}
             className="fixed bottom-0 left-0 right-0 z-[100] rounded-t-xl border-t border-border bg-surface px-4 pb-[env(safe-area-inset-bottom,8px)] pt-3 shadow-2xl animate-in slide-in-from-bottom duration-200"
           >
-            {/* Drag handle */}
-            <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-border" />
             {/* Selected text preview */}
             <p className="mb-3 line-clamp-2 text-xs text-text-muted italic">"{text}"</p>
             {/* Actions */}
@@ -328,7 +523,9 @@ export const TextSelectionPopover: React.FC<TextSelectionPopoverProps> = ({
         <div
           ref={popoverRef}
           data-selection-popover
-          className="fixed z-[100] flex items-center gap-1 rounded-lg border border-border bg-surface p-1.5 shadow-lg"
+          role="group"
+          aria-label={actionsLabel}
+          className="fixed z-[100] flex max-w-[calc(100vw-2rem)] flex-wrap items-center gap-1 rounded-lg border border-border bg-surface p-1.5 shadow-lg"
           style={{
             left: adjustedPosition.x,
             top: adjustedPosition.y,
@@ -345,23 +542,18 @@ export const TextSelectionPopover: React.FC<TextSelectionPopoverProps> = ({
       <Modal
         title={t("option:documentWorkspace.translation", "Translation")}
         open={translateModalOpen}
-        onCancel={() => setTranslateModalOpen(false)}
+        onCancel={closeTranslation}
         footer={[
-          <Button key="close" onClick={() => setTranslateModalOpen(false)}>
+          <Button key="close" onClick={closeTranslation}>
             {t("common:close", "Close")}
           </Button>,
           <Button
             key="copy"
             type="primary"
             disabled={!translatedText || translating}
-            onClick={async () => {
-              if (translatedText) {
-                await navigator.clipboard.writeText(translatedText)
-                message.success(t("option:documentWorkspace.copiedToClipboard", "Copied to clipboard"))
-              }
-            }}
+            onClick={() => { if (translatedText) void copyText(translatedText) }}
           >
-            {t("common:copy", "Copy")}
+            {t("option:documentWorkspace.copyTranslation", "Copy translation")}
           </Button>
         ]}
         width={500}
@@ -380,11 +572,15 @@ export const TextSelectionPopover: React.FC<TextSelectionPopoverProps> = ({
           {/* Target language selector */}
           <div className="flex items-center gap-2">
             <span className="text-sm text-muted">
-              {t("option:documentWorkspace.translateTo", "Translate to:")}
+              {t("option:documentWorkspace.translateTo", "Translate to")}
             </span>
             <Select
               value={targetLanguage}
-              onChange={handleLanguageChange}
+              onChange={(language) => {
+                setTargetLanguage(language)
+                void translateFor(language)
+              }}
+              aria-label={t("option:documentWorkspace.translateTo", "Translate to")}
               options={TARGET_LANGUAGES}
               size="small"
               className="w-32"
@@ -398,21 +594,82 @@ export const TextSelectionPopover: React.FC<TextSelectionPopoverProps> = ({
             </div>
             <div className="rounded border border-border bg-surface2 p-3 text-sm min-h-[80px] max-h-48 overflow-auto">
               {translating ? (
-                <div className="flex items-center justify-center py-4">
+                <div role="status" className="flex items-center justify-center py-4">
                   <Spin size="small" />
                   <span className="ml-2 text-muted">
                     {t("option:documentWorkspace.translating", "Translating...")}
                   </span>
                 </div>
+              ) : translationFailed ? (
+                <>
+                  <p role="alert" className="text-danger">
+                    {t("option:documentWorkspace.translationFailed", "Translation failed. Please try again.")}
+                  </p>
+                  <Button onClick={() => void translateFor(targetLanguage)}>
+                    {t("common:retry", "Retry")}
+                  </Button>
+                </>
               ) : (
                 translatedText || (
                   <span className="text-muted">
-                    {t("option:documentWorkspace.clickTranslate", "Click translate to see result")}
+                    {t("option:documentWorkspace.selectLanguageToTranslate", "Select a language to translate")}
                   </span>
                 )
               )}
             </div>
           </div>
+        </div>
+      </Modal>
+
+      {/* Highlight + Note Modal */}
+      <Modal
+        title={t("option:documentWorkspace.highlightWithNoteTitle", "Highlight & Add Note")}
+        open={noteModalOpen}
+        onCancel={() => {
+          setNoteModalOpen(false)
+          setNoteDraft("")
+        }}
+        onOk={() => {
+          setNoteModalOpen(false)
+          handleHighlight(noteColor, noteDraft)
+          setNoteDraft("")
+        }}
+        okText={t("common:save", "Save")}
+        cancelText={t("common:cancel", "Cancel")}
+      >
+        <div className="space-y-3">
+          <div className="rounded border border-border bg-surface2 p-2.5 text-xs italic text-text-muted line-clamp-3">
+            "{text}"
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-text-muted">
+              {t("option:documentWorkspace.color", "Color")}:
+            </span>
+            {HIGHLIGHT_COLORS.map((c) => (
+              <button
+                key={c.key}
+                type="button"
+                onClick={() => setNoteColor(c.key)}
+                aria-label={c.label}
+                aria-pressed={noteColor === c.key}
+                className={`h-6 w-6 rounded-full border-2 transition-transform ${
+                  noteColor === c.key ? "scale-110 border-primary" : "border-border"
+                }`}
+                style={{ backgroundColor: c.color }}
+              />
+            ))}
+          </div>
+          <textarea
+            value={noteDraft}
+            onChange={(e) => setNoteDraft(e.target.value)}
+            placeholder={t(
+              "option:documentWorkspace.addNotePlaceholder",
+              "Add a note about this highlight..."
+            )}
+            rows={4}
+            autoFocus
+            className="w-full rounded-md border border-border bg-surface p-2 text-sm text-text placeholder:text-text-muted focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+          />
         </div>
       </Modal>
     </>

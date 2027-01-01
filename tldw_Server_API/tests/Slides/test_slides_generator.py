@@ -46,6 +46,46 @@ def _make_prompt_capture_llm(payload: dict[str, object], captured: dict[str, str
     return _llm_call
 
 
+def test_generate_statistics_retains_zero_in_body_markdown_and_metadata(monkeypatch):
+    from tldw_Server_API.app.core.Slides.slides_export import export_presentation_json, export_presentation_markdown
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Slides.slides_generator.is_test_mode", lambda: False)
+    items = [
+        {"label": "Missing"},
+        {"label": "Errors", "value": 0, "stat": 30},
+        {"label": "Rate", "value": 0.0},
+        {"label": "Total", "value": 12},
+        {"label": "Alias", "value": None, "stat": 0},
+    ]
+    metadata = {"visual_blocks": [{"type": "stat_group", "items": items}]}
+    slides = [{"content": content, "metadata": metadata} for content in ("", "Authored body")]
+    generator = SlidesGenerator(llm_call=_make_prompt_capture_llm({"slides": slides}, {}))
+    result = generator.generate_from_text(
+        source_text="Measurements",
+        title_hint="Metrics",
+        provider="openai",
+        model=None,
+        api_key=None,
+        temperature=None,
+        max_tokens=None,
+        max_source_tokens=None,
+        max_source_chars=None,
+        enable_chunking=False,
+        chunk_size_tokens=None,
+        summary_tokens=None,
+    )
+    generated, authored = result["slides"]
+    expected = "- Missing\n- Errors: 0\n- Rate: 0.0\n- Total: 12\n- Alias: 0"
+    assert generated["content"] == expected
+    assert authored["content"] == "Authored body"
+    markdown = export_presentation_markdown(title="Metrics", slides=[generated], theme="black")
+    assert markdown.count(expected) == 1
+    serialized = json.loads(export_presentation_json(result))
+    saved = serialized["slides"][0]["metadata"]["visual_blocks"][0]["items"]
+    assert saved == items
+    assert isinstance(saved[2]["value"], float)
+
+
 def test_generate_rejects_large_input_without_chunking():
     generator = SlidesGenerator(llm_call=_stub_llm_call)
     with pytest.raises(SlidesSourceTooLargeError):
@@ -183,12 +223,26 @@ def test_chunk_char_approx_logs_invalid_divisor_setting(monkeypatch):
     assert logged[0][1][0] == "TOKEN_CHAR_APPROX_DIVISOR"
 
 
-def test_generate_parses_json_response(monkeypatch):
+@pytest.mark.parametrize("split", [False, True])
+def test_generate_parses_json_response(monkeypatch, split):
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Slides.slides_generator.is_test_mode",
         lambda: False,
     )
-    generator = SlidesGenerator(llm_call=_stub_llm_call)
+
+    def provider(**kwargs):
+        response = _stub_llm_call(**kwargs)
+        message = response["choices"][0]["message"]
+        if split:
+            text = message["content"]
+            message["content"] = [
+                {"type": "text", "text": text[:4]},
+                {"type": "image_url", "text": "ignore"},
+                {"type": "text", "text": text[4:]},
+            ]
+        return response
+
+    generator = SlidesGenerator(llm_call=provider)
     result = generator.generate_from_text(
         source_text="Content",
         title_hint="Hint",

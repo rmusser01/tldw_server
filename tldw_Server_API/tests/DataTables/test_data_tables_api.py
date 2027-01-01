@@ -1078,6 +1078,24 @@ def test_update_content_persists_rows_and_columns(tmp_path, data_tables_app_fact
         assert [column["name"] for column in body["columns"]] == ["Name", "Score"]
         assert len(body["rows"]) == 2
         assert {row["row_index"] for row in body["rows"]} == {0, 1}
+        columns = body["columns"]
+        rows = body["rows"]
+        rows[0]["data"][columns[0]["column_id"]] = "Edited Alice"
+        edited = client.put(
+            f"/api/v1/data-tables/{table['uuid']}/content", json={"columns": columns, "rows": rows}
+        )
+        assert edited.status_code == 200, edited.text
+        detail = edited.json()
+        assert detail["columns"] == columns
+        assert [row["row_id"] for row in detail["rows"]] == [row["row_id"] for row in rows]
+        assert detail["rows"][0]["data"][columns[0]["column_id"]] == "Edited Alice"
+        duplicate = [{**rows[0], "row_index": 0}, {**rows[0], "row_index": 1}]
+        invalid = client.put(
+            f"/api/v1/data-tables/{table['uuid']}/content", json={"columns": columns, "rows": duplicate}
+        )
+        assert (invalid.status_code, invalid.json()["detail"]) == (400, "duplicate_row_id")
+        saved = client.get(f"/api/v1/data-tables/{table['uuid']}").json()
+        assert saved["rows"] == detail["rows"]
         assert all(len(row["data"]) == 2 for row in body["rows"])
 
 

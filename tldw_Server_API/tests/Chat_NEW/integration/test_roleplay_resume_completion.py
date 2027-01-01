@@ -14,6 +14,9 @@ from tldw_Server_API.tests.LLM_Calls.test_provider_inventory_egress_scope import
 )
 
 
+pytestmark = pytest.mark.real_chat_service
+
+
 @pytest.fixture
 def resume_api(credentialed_test_client, populated_chacha_db, auth_headers):
     db = CharactersRAGDB(db_path=populated_chacha_db.db_path_str, client_id="1", owner_user_id="1")
@@ -46,7 +49,7 @@ def input_request(db, cid):
     return {
         "message_id": "resume-chosen",
         "content": "Original proposal?\n  Keep spaces.  ",
-        "expected": roleplay_resume_fence(db.get_roleplay_resume_state(cid)),
+        "expected": roleplay_resume_fence(db.conversation_resume_store.get_roleplay_resume_state(cid)),
     }
 
 
@@ -89,7 +92,7 @@ def test_authenticated_resume_prior_fence_never_silently_branches(resume_api, mu
             }
         )
     else:
-        db.upsert_conversation_settings(cid, db.get_roleplay_resume_state(cid)["settings"])
+        db.upsert_conversation_settings(cid, db.conversation_resume_store.get_roleplay_resume_state(cid)["settings"])
     before = db.count_messages_for_conversation(cid)
     response = post_input(client, cid, headers, body)
     assert response.status_code == 409, response.text
@@ -130,13 +133,13 @@ def test_append_quota_is_atomic_and_identical_replay_does_not_spend_it_again(res
     next_body = {
         **body,
         "message_id": "quota-refused",
-        "expected": roleplay_resume_fence(db.get_roleplay_resume_state(cid)),
+        "expected": roleplay_resume_fence(db.conversation_resume_store.get_roleplay_resume_state(cid)),
     }
-    before = db.get_roleplay_resume_state(cid)["history_version"]
+    before = db.conversation_resume_store.get_roleplay_resume_state(cid)["history_version"]
     refused = post_input(client, cid, headers, next_body)
     assert refused.status_code == 403, refused.text
     assert db.get_message_by_id("quota-refused") is None
-    assert db.get_roleplay_resume_state(cid)["history_version"] == before
+    assert db.conversation_resume_store.get_roleplay_resume_state(cid)["history_version"] == before
     assert db.count_messages_for_conversation(cid) == 3
 
 
@@ -178,7 +181,7 @@ def test_resume_completion_fence_rejects_before_live_sources_or_dispatch(resume_
     if mutation == "ancestor-edit":
         db.update_message("resume-ancestor", {"content": "Another tab"}, 1)
     elif mutation == "settings":
-        db.upsert_conversation_settings(cid, db.get_roleplay_resume_state(cid)["settings"])
+        db.upsert_conversation_settings(cid, db.conversation_resume_store.get_roleplay_resume_state(cid)["settings"])
     elif mutation == "input-id":
         contract["input_message_id"] = "resume-ancestor"
     elif mutation == "input-version":
@@ -190,7 +193,7 @@ def test_resume_completion_fence_rejects_before_live_sources_or_dispatch(resume_
         raise AssertionError("Protected Resume fell through to current sources/provider")
 
     monkeypatch.setattr(db, "get_character_card_by_id", forbidden)
-    monkeypatch.setattr(endpoint, "perform_chat_api_call", forbidden)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", forbidden)
     response = client.post(
         f"/api/v1/chats/{cid}/complete-v2",
         headers=headers,
@@ -227,7 +230,7 @@ def test_unchanged_protected_generation_dispatches_saved_prompt_and_persists_onc
         calls.append(kwargs)
         return {"choices": [{"message": {"role": "assistant", "content": content}}]}
 
-    monkeypatch.setattr(endpoint, "perform_chat_api_call", provider)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", provider)
 
     def forbidden(*args, **kwargs):
         raise AssertionError("Loaded a changed source card")
@@ -252,6 +255,75 @@ def test_unchanged_protected_generation_dispatches_saved_prompt_and_persists_onc
     assert db.count_messages_for_conversation(cid) == 4
 
 
+def test_saved_roleplay_settles_clean_text_and_emotes_in_one_revision(resume_api, monkeypatch) -> None:
+    """The saved reply, receipt, and UTF-16 offsets must describe the same visible text."""
+    client, db, cid, headers = resume_api
+    body = generation_request(client, db, cid, headers)
+    headers = {**headers, "Origin": "http://localhost:3000"}
+    content = "Emote: joyful\n😀\nEmote: Sad Smile\nEmote: sad smile\n```\nEmote: fenced\n```"
+    clean = "😀\n```\nEmote: fenced\n```"
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", lambda **kwargs: content)
+
+    response = client.post(f"/api/v1/chats/{cid}/complete-v2", headers=headers, json=body)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["saved"] is True
+    assert result["assistant_content"] == clean
+    assert response.headers.get("Idempotency-Replayed") == "false"
+    exposed = response.headers.get("Access-Control-Expose-Headers", "")
+    assert "idempotency-replayed" in {name.strip().lower() for name in exposed.split(",")}
+    assert result["mood_label"] == "sad-smile"
+    assert result["character_id"] == db.get_conversation_by_id(cid)["character_id"]
+    receipt = result["tldw_roleplay_resume_v1"]
+    assert receipt["fence"]["history_version"] == receipt["expected"]["history_version"] + 1
+    assert db.get_message_by_id("resume-assistant")["content"] == clean
+    extra = db.get_message_metadata("resume-assistant")["extra"]
+    assert extra["mood_label"] == "sad-smile"
+    assert extra["emote_events"] == [{"state": "joyful", "at_char": 0}, {"state": "sad-smile", "at_char": 3}]
+    replay = client.post(f"/api/v1/chats/{cid}/complete-v2", headers=headers, json=body)
+    assert replay.json() == result
+    assert replay.headers.get("Idempotency-Replayed") == "true"
+
+
+def test_saved_roleplay_failed_metadata_rolls_back_message(resume_api, monkeypatch) -> None:
+    """A metadata failure must preserve the original fence and retain only clean recovery text."""
+    client, db, cid, headers = resume_api
+    body = generation_request(client, db, cid, headers)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", lambda **kwargs: "Emote: calm\nHello"
+    )
+    monkeypatch.setattr(db.message_store, "_add_message_metadata_with_conn", lambda *args, **kwargs: False)
+    response = client.post(f"/api/v1/chats/{cid}/complete-v2", headers=headers, json=body)
+    assert response.status_code == 200, response.text
+    assert response.json()["saved"] is False
+    assert response.json()["assistant_content"] == "Hello"
+    assert "Idempotency-Replayed" not in response.headers
+    assert db.get_message_by_id("resume-assistant") is None
+    state = db.conversation_resume_store.get_roleplay_resume_state(cid)
+    assert roleplay_resume_fence(state) == body["tldw_roleplay_resume_v1"]["expected"]
+
+
+def test_saved_roleplay_second_commit_is_marked_as_replay(resume_api, monkeypatch) -> None:
+    """Another successful writer between prepare and commit owns the only fresh reply."""
+    client, db, cid, headers = resume_api
+    body = generation_request(client, db, cid, headers)
+    prepared = prepare_roleplay_resume(db, cid, body["tldw_roleplay_resume_v1"], owner_client_id="1")
+
+    def competing_provider(**kwargs) -> str:
+        """Commit the matching operation while the second request is in flight."""
+        db.conversation_resume_store.commit_roleplay_resume_generation(
+            cid, prepared, "Same answer", owner_client_id="1"
+        )
+        return "Same answer"
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", competing_provider)
+    response = client.post(f"/api/v1/chats/{cid}/complete-v2", headers=headers, json=body)
+    assert response.status_code == 200, response.text
+    assert response.json()["saved"] is True
+    assert response.headers.get("Idempotency-Replayed") == "true"
+    assert db.count_messages_for_conversation(cid) == 4
+
+
 @pytest.mark.parametrize("mutation", ["ancestor-edit", "append", "settings", "input-delete", "sync"])
 def test_concurrent_writer_retains_generated_content_without_wrong_save(resume_api, monkeypatch, mutation):
     from concurrent.futures import ThreadPoolExecutor
@@ -267,9 +339,9 @@ def test_concurrent_writer_retains_generated_content_without_wrong_save(resume_a
     def provider(**kwargs):
         started.set()
         assert release.wait(8), "Test did not release owned provider"
-        return {"choices": [{"message": {"content": content}}]}
+        return {"choices": [{"message": {"content": "Emote: calm\n" + content}}]}
 
-    monkeypatch.setattr(endpoint, "perform_chat_api_call", provider)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", provider)
     with ThreadPoolExecutor(max_workers=1) as executor:
         future = executor.submit(client.post, f"/api/v1/chats/{cid}/complete-v2", headers=headers, json=body)
         try:
@@ -289,7 +361,7 @@ def test_concurrent_writer_retains_generated_content_without_wrong_save(resume_a
                         }
                     )
                 elif mutation == "settings":
-                    other.upsert_conversation_settings(cid, other.get_roleplay_resume_state(cid)["settings"])
+                    other.upsert_conversation_settings(cid, other.conversation_resume_store.get_roleplay_resume_state(cid)["settings"])
                 elif mutation == "input-delete":
                     other.soft_delete_message("resume-chosen", expected_version=1)
                 else:
@@ -302,6 +374,7 @@ def test_concurrent_writer_retains_generated_content_without_wrong_save(resume_a
     assert response.status_code == 200, response.text
     result = response.json()
     assert result["saved"] is False
+    assert "Idempotency-Replayed" not in response.headers
     assert result["assistant_content"] == content
     assert result["assistant_message_id"] is None
     assert result["tldw_roleplay_resume_v1"]["unsaved_reason"]
@@ -314,6 +387,7 @@ def test_concurrent_writer_retains_generated_content_without_wrong_save(resume_a
         {},
         {"choices": []},
         {"choices": [{"message": {"content": "   "}}]},
+        {"choices": [{"message": {"content": "Emote: happy\n  "}}]},
         {"error": {"message": "private-provider-detail"}},
     ],
 )
@@ -322,7 +396,7 @@ def test_invalid_provider_result_is_never_saved_as_roleplay_text(resume_api, mon
 
     client, db, cid, headers = resume_api
     body = generation_request(client, db, cid, headers)
-    monkeypatch.setattr(endpoint, "perform_chat_api_call", lambda **kwargs: provider_result)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", lambda **kwargs: provider_result)
     response = client.post(f"/api/v1/chats/{cid}/complete-v2", headers=headers, json=body)
     assert response.status_code == 502, response.text
     assert "private-provider-detail" not in response.text
@@ -364,10 +438,9 @@ def test_frozen_lore_obeys_current_segment_cost_policy(resume_api, monkeypatch, 
         calls.append(kwargs)
         return {"choices": [{"message": {"content": "Actual reply"}}]}
 
-    monkeypatch.setattr(endpoint, "perform_chat_api_call", provider)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", provider)
     monkeypatch.setattr(
-        endpoint,
-        "load_prompt_cost_guardrail_config",
+        "tldw_Server_API.app.core.Chat.prompt_cost_guardrails.load_prompt_cost_guardrail_config",
         lambda: PromptCostGuardrailConfig(enabled=True, default_action=action, warn_world_book_tokens=1),
     )
     before = db.count_messages_for_conversation(cid)
@@ -830,11 +903,11 @@ def test_protected_resume_generation_enforces_llm_quota(resume_api, monkeypatch,
 
     client, db, cid, headers = resume_api
     body = generation_request(client, db, cid, headers)
-    before = db.get_roleplay_resume_state(cid)
+    before = db.conversation_resume_store.get_roleplay_resume_state(cid)
     provider = Mock(return_value="Unexpected provider work")
-    persist = Mock(wraps=db.commit_roleplay_resume_generation)
-    monkeypatch.setattr(endpoint, "perform_chat_api_call", provider)
-    monkeypatch.setattr(db, "commit_roleplay_resume_generation", persist)
+    persist = Mock(wraps=db.conversation_resume_store.commit_roleplay_resume_generation)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", provider)
+    monkeypatch.setattr(db.conversation_resume_store, "commit_roleplay_resume_generation", persist)
 
     async def limit(_uid: object, key: str) -> int | None:
         """Expose only the configured synthetic cap."""
@@ -854,7 +927,7 @@ def test_protected_resume_generation_enforces_llm_quota(resume_api, monkeypatch,
     assert int(response.headers["Retry-After"]) >= 1
     provider.assert_not_called()
     persist.assert_not_called()
-    assert db.get_roleplay_resume_state(cid) == before
+    assert db.conversation_resume_store.get_roleplay_resume_state(cid) == before
 
 
 def test_protected_resume_generation_admits_an_over_limit_user_on_their_own_key(resume_api, monkeypatch) -> None:
@@ -878,7 +951,7 @@ def test_protected_resume_generation_admits_an_over_limit_user_on_their_own_key(
         admitted.append(current_llm_call_context().prechecked)
         return {"choices": [{"message": {"role": "assistant", "content": "Resumed on your key."}}]}
 
-    monkeypatch.setattr(endpoint, "perform_chat_api_call", provider_call)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", provider_call)
     monkeypatch.setattr(usage_quota_deps, "users_own_key_serves", own_key)
     refuse_llm_work(monkeypatch)
     response = client.post(f"/api/v1/chats/{cid}/complete-v2", headers=headers, json=body)
@@ -903,7 +976,7 @@ def test_completed_resume_replay_ignores_new_llm_quota(resume_api, monkeypatch, 
     client, db, cid, headers = resume_api
     body = generation_request(client, db, cid, headers)
     provider = Mock(return_value="Saved reply before quota exhaustion")
-    monkeypatch.setattr(endpoint, "perform_chat_api_call", provider)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", provider)
     limits = {}
     reads = []
 
@@ -923,10 +996,10 @@ def test_completed_resume_replay_ignores_new_llm_quota(resume_api, monkeypatch, 
     assert completed.status_code == 200, completed.text
     limits[quota_key] = 1
     reads.clear()
-    before = db.get_roleplay_resume_state(cid)
+    before = db.conversation_resume_store.get_roleplay_resume_state(cid)
     replay = client.post(f"/api/v1/chats/{cid}/complete-v2", headers=headers, json=body)
     assert replay.status_code == 200, replay.text
     assert replay.json() == completed.json()
     assert reads == []
     assert provider.call_count == 1
-    assert db.get_roleplay_resume_state(cid) == before
+    assert db.conversation_resume_store.get_roleplay_resume_state(cid) == before

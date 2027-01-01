@@ -19,6 +19,7 @@ const SplashOverlay: React.FC<SplashOverlayProps> = ({
   onDismiss
 }) => {
   const [fading, setFading] = useState(false)
+  const dialogRef = useRef<HTMLDivElement>(null)
   const dismissStartedRef = useRef(false)
   const fadeTimer = useRef<number | null>(null)
   useEffect(() => {
@@ -47,15 +48,27 @@ const SplashOverlay: React.FC<SplashOverlayProps> = ({
     return () => clearTimeout(timer)
   }, [card, handleDismiss])
 
-  // Keyboard dismiss
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      // Don't dismiss on modifier-only presses
-      if (["Control", "Shift", "Alt", "Meta"].includes(e.key)) return
+    const dialog = dialogRef.current
+    const previous = document.activeElement
+    dialog?.focus({ preventScroll: true })
+    return () => {
+      if (previous instanceof HTMLElement && previous.isConnected &&
+          (document.activeElement === document.body || dialog?.contains(document.activeElement))) {
+        previous.focus({ preventScroll: true })
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (["Control", "Shift", "Alt", "Meta"].includes(event.key)) return
+      event.preventDefault()
+      event.stopPropagation()
       handleDismiss()
     }
-    window.addEventListener("keydown", onKey)
-    return () => window.removeEventListener("keydown", onKey)
+    window.addEventListener("keydown", onKey, true)
+    return () => window.removeEventListener("keydown", onKey, true)
   }, [handleDismiss])
 
   return (
@@ -76,6 +89,9 @@ const SplashOverlay: React.FC<SplashOverlayProps> = ({
         opacity: fading ? 0 : 1,
         transition: "opacity 0.3s ease-out"
       }}
+      ref={dialogRef}
+      tabIndex={-1}
+      aria-modal="true"
       role="dialog"
       aria-label="Splash screen">
       {/* Inline keyframe styles */}

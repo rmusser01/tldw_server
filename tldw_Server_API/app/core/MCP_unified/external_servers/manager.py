@@ -12,6 +12,7 @@ from typing import Any
 
 from loguru import logger
 from mcp_unified.federation.models import VirtualExternalTool
+from mcp_unified.federation.tool_discovery import IncompleteToolCatalog
 
 from .config_schema import (
     ExternalMCPServerConfig,
@@ -153,6 +154,9 @@ class ExternalServerManager:
                 await self._connect_server(server.id)
                 await self._refresh_server_tools(server.id)
                 self._discovery_errors.pop(server.id, None)
+            except asyncio.CancelledError:
+                await asyncio.shield(self.shutdown())
+                raise
             except Exception as exc:
                 self._discovery_errors[server.id] = _EXTERNAL_SERVER_INITIALIZATION_FAILED
                 self._clear_server_tools(server.id)
@@ -201,7 +205,8 @@ class ExternalServerManager:
                 except Exception as exc:
                     errors[sid] = _EXTERNAL_SERVER_DISCOVERY_FAILED
                     self._discovery_errors[sid] = _EXTERNAL_SERVER_DISCOVERY_FAILED
-                    self._clear_server_tools(sid)
+                    if not isinstance(exc, IncompleteToolCatalog):
+                        self._clear_server_tools(sid)
                     logger.warning(
                         "External MCP server discovery refresh failed for server '{}'",
                         sid,
@@ -275,6 +280,10 @@ class ExternalServerManager:
                         server_cfg=next_server,
                         adapter=replacement_adapter,
                     )
+                except asyncio.CancelledError:
+                    if replacement_adapter is not None:
+                        await asyncio.shield(self._close_adapter(sid, replacement_adapter))
+                    raise
                 except Exception as exc:
                     self._get_telemetry(sid)
                     errors[sid] = _EXTERNAL_SERVER_DISCOVERY_FAILED
@@ -291,12 +300,12 @@ class ExternalServerManager:
                     )
                     continue
 
-                if current_adapter is not None:
-                    await self._close_adapter(sid, current_adapter)
                 self._servers[sid] = next_server
                 self._adapters[sid] = replacement_adapter
                 self._clear_server_tools(sid)
                 self._virtual_tools.update(replacement_tools)
+                if current_adapter is not None:
+                    await asyncio.shield(self._close_adapter(sid, current_adapter))
                 self._discovery_errors.pop(sid, None)
                 reconciled += 1
                 refreshed += 1
@@ -312,7 +321,8 @@ class ExternalServerManager:
             except Exception as exc:
                 errors[sid] = _EXTERNAL_SERVER_DISCOVERY_FAILED
                 self._discovery_errors[sid] = _EXTERNAL_SERVER_DISCOVERY_FAILED
-                self._clear_server_tools(sid)
+                if not isinstance(exc, IncompleteToolCatalog):
+                    self._clear_server_tools(sid)
                 logger.warning(
                     "External MCP server refresh failed during reconcile for server '{}'",
                     sid,

@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import OrganizationDetailPage from '../page';
 import { api } from '@/lib/api-client';
@@ -76,6 +76,8 @@ vi.mock('@/lib/billing', async (importOriginal) => {
 vi.mock('@/lib/api-client', () => ({
   api: {
     getOrganization: vi.fn(),
+    deleteOrganization: vi.fn(),
+    createOrgInvite: vi.fn(),
     getOrgMembers: vi.fn(),
     getTeams: vi.fn(),
     getOrgByokKeys: vi.fn(),
@@ -87,7 +89,9 @@ vi.mock('@/lib/api-client', () => ({
 }));
 
 type ApiMock = {
+  deleteOrganization: ReturnType<typeof vi.fn>;
   getOrganization: ReturnType<typeof vi.fn>;
+  createOrgInvite: ReturnType<typeof vi.fn>;
   getOrgMembers: ReturnType<typeof vi.fn>;
   getTeams: ReturnType<typeof vi.fn>;
   getOrgByokKeys: ReturnType<typeof vi.fn>;
@@ -204,7 +208,7 @@ describe('OrganizationDetailPage billing state', () => {
 
     await screen.findByText('alice');
 
-    await user.type(screen.getByPlaceholderText('Search members...'), 'missing-user');
+    await user.type(screen.getByRole('textbox', { name: 'Search members' }), 'missing-user');
 
     await waitFor(() => {
       expect(screen.getByText('No members match your search.')).toBeInTheDocument();
@@ -320,4 +324,77 @@ describe('OrganizationDetailPage design system Select usage', () => {
     expect(memberRoleSelect).toBeDefined();
     expect(memberRoleSelect!.tagName).toBe('SELECT');
   });
+});
+
+it('creates an organization code with the selected restrictions and displays the server credential', async () => {
+  apiMock.createOrgInvite.mockResolvedValue({ id: 11, org_id: 1, code: 'disposable-invite-code', role_to_grant: 'lead' });
+  const user = userEvent.setup();
+  render(<OrganizationDetailPage />);
+  await user.click(await screen.findByRole('button', { name: 'Invite', exact: true }));
+  await user.type(screen.getByLabelText('Allowed email domain'), 'example.test');
+  await user.selectOptions(screen.getByLabelText('Invitation role'), 'lead');
+  await user.click(screen.getByRole('button', { name: 'Create invite code' }));
+  expect(await screen.findByDisplayValue('disposable-invite-code')).toBeInTheDocument();
+  expect(apiMock.createOrgInvite).toHaveBeenCalledWith('1', expect.objectContaining({ role_to_grant: 'lead', allowed_email_domain: 'example.test' }));
+  expect(screen.queryByText(/check email|sent to/i)).toBeNull();
+});
+
+describe('organization read ownership', () => {
+  it('clears the prior member rows and offers a retry on the new target', async () => {
+    const user = userEvent.setup();
+    apiMock.getOrgMembers.mockResolvedValueOnce([{ user_id: 10, role: 'member', user: { username: 'old-member' } }])
+      .mockRejectedValueOnce(new Error('Membership access denied')).mockResolvedValue([{ user_id: 20, role: 'member', user: { username: 'new-member' } }]);
+    const view = render(<OrganizationDetailPage />);
+    expect(await screen.findByText('old-member')).toBeInTheDocument();
+    currentOrgId = '2';
+    view.rerender(<OrganizationDetailPage />);
+    expect(screen.queryByText('old-member')).toBeNull();
+    expect(await screen.findByText(/Membership access denied/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Add', exact: true })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Retry members' }));
+    expect(await screen.findByText('new-member')).toBeInTheDocument();
+    expect(apiMock.getOrgMembers).toHaveBeenLastCalledWith('2');
+  });
+
+  it('blocks writes for a rejected target and ignores a late old profile', async () => {
+    let resolve!: (org: unknown) => void;
+    apiMock.getOrganization.mockReturnValueOnce(new Promise((done) => { resolve = done; }))
+      .mockRejectedValueOnce(new Error('Organization access denied'));
+    const view = render(<OrganizationDetailPage />);
+    await waitFor(() => expect(apiMock.getOrganization).toHaveBeenCalledWith('1'));
+    currentOrgId = '2';
+    view.rerender(<OrganizationDetailPage />);
+    expect(await screen.findByText(/Organization access denied/)).toBeInTheDocument();
+    await act(async () => { resolve({ id: 1, name: 'Previous Org', slug: 'previous' }); });
+    expect(screen.queryByRole('heading', { name: 'Previous Org' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Edit Organization' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Invite', exact: true })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Retry organization' }));
+    expect(await screen.findByRole('heading', { name: 'Org 2' })).toBeInTheDocument();
+  });
+});
+
+it('uses the same named owner confirmation and preserves a rejected organization', async () => {
+  const user = userEvent.setup();
+  apiMock.deleteOrganization.mockRejectedValueOnce(new Error('Requires owner'));
+  confirmMock.mockResolvedValueOnce(false);
+  render(<OrganizationDetailPage />);
+  const button = await screen.findByRole('button', { name: 'Delete Organization' });
+  await user.click(button);
+  expect(confirmMock.mock.calls[0][0].message).toContain('Org 1 (#1)');
+  expect(apiMock.deleteOrganization).not.toHaveBeenCalled();
+  await user.click(button);
+  expect(await screen.findByText(/Org 1 \(#1\).*Requires owner/)).toBeInTheDocument();
+  expect(pushMock).not.toHaveBeenCalled();
+});
+
+it('forgets an unsaved provider credential when the organization dialog is cancelled', async () => {
+  const user = userEvent.setup();
+  render(<OrganizationDetailPage />);
+  await user.click(await screen.findByRole('tab', { name: /Keys & Settings/i }));
+  await user.click(await screen.findByRole('button', { name: 'Add Key' }));
+  await user.type(screen.getByLabelText('API Key', { exact: true }), 'disposable-fixture');
+  await user.click(screen.getByRole('button', { name: 'Cancel' }));
+  await user.click(screen.getByRole('button', { name: 'Add Key' }));
+  expect((screen.getByLabelText('API Key', { exact: true }) as HTMLInputElement).value).toBe('');
 });

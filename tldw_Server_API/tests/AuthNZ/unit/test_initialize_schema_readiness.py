@@ -78,11 +78,26 @@ async def test_sqlite_schema_readiness_retries_then_caches_only_success(
 
     with pytest.raises(RuntimeError, match="profile_version"):
         await initialize.ensure_authnz_schema_ready_once()
-    await initialize.ensure_authnz_schema_ready_once()
-    await initialize.ensure_authnz_schema_ready_once()
+    await asyncio.gather(*(initialize.ensure_authnz_schema_ready_once() for _ in range(4)))
 
     assert calls == [db_path, db_path]
     assert str(db_path) in initialize._SCHEMA_ENSURED_KEYS
+
+    second_path = tmp_path / "second.db"
+    pool._sqlite_fs_path = second_path
+    await initialize.ensure_authnz_schema_ready_once()
+    assert calls == [db_path, db_path, second_path]
+
+    pool.pool = object()
+    pool._sqlite_fs_path = tmp_path / "postgres-placeholder.db"
+    await initialize.ensure_authnz_schema_ready_once()
+    pool.pool = None
+    pool._sqlite_fs_path = ":memory:"
+    with pytest.raises(RuntimeError, match="in-memory"):
+        await initialize.ensure_authnz_schema_ready_once()
+    expected_paths = {str(db_path), str(second_path)}
+    assert expected_paths == initialize._SCHEMA_ENSURED_KEYS
+    assert calls == [db_path, db_path, second_path]
 
 
 @pytest.mark.asyncio
