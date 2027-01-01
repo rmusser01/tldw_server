@@ -21,7 +21,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass
 from functools import wraps
 from pathlib import Path
-from typing import ParamSpec, TypeVar
+from typing import BinaryIO, ParamSpec, TypeVar
 
 from tldw_Server_API.app.core.config_sections.server import recovery_directory_env
 
@@ -130,6 +130,38 @@ class ExternalPolicy:
 
 
 @dataclass(frozen=True)
+class RecoverySources:
+    """Local, read-only evidence paths supplied by the trusted operator."""
+
+    artifact: Path
+    history: dict[str, Path]
+
+
+def _history_digest(stream: BinaryIO, store: str, span: tuple[int, int]) -> str:
+    """Check canonical JSON Lines for every position in (snapshot, final]."""
+    start, end = span
+    _check(type(start) is int and type(end) is int and 0 <= start <= end < 2**63)
+    digest = hashlib.sha256()
+    position = start
+    while line := stream.readline(1048577):
+        _check(len(line) <= 1048576 and position < end)
+        entry = json.loads(line)
+        position += 1
+        _check(isinstance(entry, dict) and set(entry) == {"store", "position", "event"})
+        _check(entry["store"] == store and type(entry["position"]) is int and entry["position"] == position)
+        _check(isinstance(entry["event"], dict) and bool(entry["event"]))
+        canonical = json.dumps(entry, allow_nan=False, sort_keys=True, separators=(",", ":")).encode()
+        _check(line == canonical + b"\n")
+        digest.update(line)
+    _check(position == end)
+    return digest.hexdigest()
+
+
+def _identity(info: os.stat_result) -> tuple[int, ...]:
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+@dataclass(frozen=True)
 class RecoveryRecord:
     """Independent attestation, not a caller-supplied permission flag."""
 
@@ -139,15 +171,45 @@ class RecoveryRecord:
     report: str
     expires: int
     signature: bytes = b""
+    positions: dict[str, tuple[int, int]] | None = None
+    sources: RecoverySources | None = None
 
     def message(self, state: dict, phase: str, roster: tuple[str, ...] = ()) -> bytes:
         """Sign the full prior state, including its generation and receipt chain."""
         return _encode({
-            "domain": "tldw.offline-recovery.v1", "state": state,
+            "domain": "tldw.offline-recovery.v2", "state": state,
+            "positions": self.positions,
             "phase": phase, "roster": sorted(roster), "artifact": self.artifact,
             "history": self.history, "excluded": self.excluded,
             "report": self.report, "expires": self.expires,
         })
+
+
+    def verify_sources(self) -> None:
+        """Compare local bytes to approved evidence, without opening any restore target."""
+        sources, positions = self.sources, self.positions
+        if not isinstance(sources, RecoverySources) or not isinstance(positions, dict):
+            raise Refused("missing recovery inputs")
+        paths = dict(sources.history)
+        _check(set(paths) == set(positions) == set(self.history))
+        # Hold every file open until the entire set has been checked for drift.
+        try:
+            with ExitStack() as stack:
+                opened = []
+                for store, path in [(None, sources.artifact), *paths.items()]:
+                    _check(isinstance(path, Path) and path.is_absolute() and path.resolve(strict=True) == path)
+                    stream = stack.enter_context(os.fdopen(_open(path, os.O_RDONLY), "rb"))
+                    before = _identity(os.fstat(stream.fileno()))
+                    opened.append((path, stream, before))
+                    if store is None:
+                        _check(before[2] > 0)
+                        _check(hashlib.file_digest(stream, "sha256").hexdigest() == self.artifact)
+                    else:
+                        _check(_history_digest(stream, store, positions[store]) == self.history[store])
+                for path, stream, before in opened:
+                    _check(before == _identity(os.fstat(stream.fileno())) == _identity(path.lstat()))
+        except (OSError, ValueError, RecursionError, RuntimeError) as exc:
+            raise Refused("recovery inputs unavailable or invalid") from exc
 
 
 def _receipt(data: dict, phase: str, record: object, roster: list[str] | None = None) -> str:
@@ -171,13 +233,23 @@ def _receipt(data: dict, phase: str, record: object, roster: list[str] | None = 
     _check(type(record.expires) is int and now < record.expires <= now + 300)
     _check(isinstance(record.signature, bytes))
     # Snapshot the mutable history once for both verification and sealing.
-    frozen = RecoveryRecord(record.artifact, history, record.excluded, record.report, record.expires)
+    if not isinstance(record.positions, dict):
+        raise Refused("missing history positions")
+    positions = dict(record.positions)
+    _check(set(positions) == set(history))
+    _check(all(isinstance(span, tuple) and len(span) == 2 and all(type(n) is int for n in span)
+               for span in positions.values()))
+    # Do not dispatch signature serialization or file verification to a subclass.
+    frozen = RecoveryRecord(record.artifact, history, record.excluded, record.report,
+                            record.expires, positions=positions, sources=record.sources)
     message = frozen.message(data, phase, tuple(roster or ()))
     try:
         Ed25519PublicKey.from_public_bytes(bytes.fromhex(policy["public_key"])).verify(record.signature, message)
     except (InvalidSignature, ValueError) as exc:
         raise Refused("invalid recovery signature") from exc
-    seal = hashlib.sha256(_encode([frozen.artifact, history])).hexdigest()
+    frozen.verify_sources()
+    _check(time.time() < frozen.expires)
+    seal = hashlib.sha256(_encode([frozen.artifact, history, positions])).hexdigest()
     if phase == "excluded":
         data["seal"] = seal
     else:

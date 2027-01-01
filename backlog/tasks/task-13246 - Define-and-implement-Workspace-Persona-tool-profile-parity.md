@@ -319,4 +319,11 @@ PR #5723 review on e530bc6b3ab found test_recovery_fence.py missing from the ful
 ### Signed external writer handoff (2026-12-16)
 
 ADR required: yes. Docs/ADR/121-workspace-tool-profile-admission.md requires offline exclusion and fresh authority. Opt-in local writer locks and signed, roster-bound evidence now reject stale, incomplete and interrupted approvals. Superpowers review identified expiry during publication and a seal predating the last commit; both regressions passed after fixes and re-review. The full recovery fence file passed 22 tests with two warnings, using the required disposable PostgreSQL 18 fixture and no project conftests. Ruff and focused runtime mypy passed. Raw Bandit: 60 test findings (50 assertions, nine subprocess calls and one subprocess import), zero runtime findings or scanner errors. No fleet certification or unmanaged writer exclusion. Schema registration, preview routing, binding writes and live dispatch remain off.
+### Independent recovery artifact and history checks
+
+ADR required: yes. Docs/ADR/121-workspace-tool-profile-admission.md requires trusted history outside the rollback set. Signed v2 records now bind snapshot and final positions. Each signed step checks actual snapshot bytes and exact per-store canonical history exports. Superpowers found an overridable verification method and requested a shifted-empty-range regression. Both addressed and re-reviewed.
+
+On base 05e20c3ae81, Python 3.12 with the official PostgreSQL plugin, required disposable PostgreSQL 18 and project conftests disabled: 36 recovery fence tests passed, no skips. The earlier Python 3.11 run could not import itertools.batched in two Jobs tests. Ruff, focused runtime mypy and diff checks passed. Raw Bandit: 68 test reports, no runtime findings or scanner errors. The disposable instance was stopped.
+
+Independent source truth, immutable staging, semantic reconciliation and production exclusion still require operator evidence. No protected restore or activation of schema registration, preview routing, binding writes or live dispatch.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->

@@ -47,7 +47,23 @@ ADR required: yes, [ADR-121](../../ADR/121-workspace-tool-profile-admission.md).
 4. For exclusion and each subsequent step supply a fresh `RecoveryRecord`, not a digest. The independent verifier must check both target sets against the pinned inventory, independently prove exclusion and negative reconnect probes for **all** writer classes, and verify the phase-specific facts in the table above. Set `excluded` to the sorted writer IDs, `history` to the exact store ID to final sealed-history SHA-256 mapping, `artifact` to the reviewed snapshot SHA-256 and `report` to the SHA-256 of the phase report. Sign the exact bytes of `record.message(controller.state(), phase, roster)` with an expiry in Unix seconds at most five minutes ahead. Supply the roster only for verified; release signs the already verified roster in state. Retain the signed messages and underlying evidence independently. Refuse approval on incomplete history, changed targets, unresolved effects, stale readiness or missing owner consent.
 5. Use the separate phase name `replacement` for `controller.replacement(revision, evidence=permit)`. Entry consumes the revision. Only normal exit publishes a new completion challenge; it does **not** mean the restore succeeded. Before signing `replaced`, independently inspect the actual outcome, including returned errors. After interruption, keep isolation and reconcile any partial change before seeking another permit. A changed history seal or artifact requires abandoning this cycle and re-establishing exclusion.
 
-The controller checks the signature, freshness at admission, exact coverage and continuity of the signed digests. It does not inspect the underlying reports, read actual snapshot bytes, enforce remote storage ACLs or detect an uncooperative client. Infrastructure must continue to deny former identities after release. No protected restore, production readmission, schema registration, preview routing, binding writes or live dispatch is authorized.
+### Independent file verification (TASK-13246)
+
+ADR required: yes. [ADR-121](../../ADR/121-workspace-tool-profile-admission.md) requires independent history outside the rollback set. Signed policy installations require version 2 attestations. Old signatures and in-progress version 1 seals are not accepted. Keep external isolation, reconcile any interrupted work and restart from draining and a fresh quiescence challenge. Do not reset control storage. Local digest-only mode is unchanged and does not provide this proof.
+
+Before signing, obtain the trusted snapshot digest and per-store snapshot positions from the approved backup inventory. Obtain final positions and export digests independently from the authoritative journals after exclusion. Never derive expected values from the candidate files under test. Set `positions` to a dictionary mapping every configured store to a pair of integers `(snapshot, final)`. The signature and persistent seal bind these ranges as well as the snapshot and export hashes.
+
+Supply `sources=RecoverySources(artifact_path, history_paths)` on the record. The second argument maps every store ID to its export path. Use absolute, resolved local Path objects on immutable, operator-controlled storage. Paths are not signed: content must match regardless of staging location. Every signed step streams the nonempty snapshot and all exports under the controller lock. Size the operation to fit the approval lifetime. A slow read can expire the approval; do not skip verification.
+
+Each export contains one canonical JSON object per LF-terminated line, at most 1 MiB including LF. Use Python `json.dumps(row, sort_keys=True, separators=(",", ":"), allow_nan=False)` with default ASCII escaping. Example for the first event after position 7:
+
+```json
+{"event":{"revoke":true},"position":8,"store":"hub"}
+```
+
+Require exactly those three keys, a nonempty event object and consecutive integer positions from snapshot + 1 through final. Equal positions require an empty file with its own approved digest. Positions are dense export sequence numbers, not physical database log addresses. An exporter must independently establish that these sequences cover all authoritative events.
+
+This verifies bytes and sequence coverage, not event semantics, report truth, destination identity or actual restored state. File identities are rechecked at the end of the scan, not locked through use. Keep sources immutable, use the verified artifact for replacement and maintain infrastructure exclusion throughout. No protected restore, production readmission, schema registration, preview routing, binding writes or live dispatch is authorized.
 
 ## Verification record
 
