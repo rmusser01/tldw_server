@@ -41,7 +41,8 @@ UTC = timezone.utc
 async def store(request, tmp_path, monkeypatch):
     backend = request.param
     if backend == "postgres":
-        url = request.getfixturevalue("pg_temp_db")["dsn"] + "?timezone=Pacific%2FHonolulu"
+        # setup_database opens this URL with asyncpg and psycopg, and only asyncpg accepts ?timezone=.
+        url = request.getfixturevalue("pg_temp_db")["dsn"] + "?options=-c%20timezone%3DPacific%2FHonolulu"
     else:
         url = f"sqlite:///{tmp_path / 'auth.db'}"
     monkeypatch.setenv("DATABASE_URL", url)

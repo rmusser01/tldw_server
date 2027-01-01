@@ -76,9 +76,11 @@ def test_personalization_opt_in_failure_log_is_sanitized(monkeypatch):
     assert "/private/personalization.db" not in logged
 
 
-@pytest.mark.asyncio
-async def test_personalization_purge_failure_log_is_sanitized(monkeypatch):
+def test_personalization_purge_failure_log_is_sanitized(monkeypatch):
     class _FailingDB:
+        def list_companion_reflection_activity_ids(self, _user_id: str) -> list[str]:
+            return []
+
         def purge_user(self, user_id: str):
             raise RuntimeError("personalization backend exploded at /private/personalization.db")
 
@@ -87,7 +89,7 @@ async def test_personalization_purge_failure_log_is_sanitized(monkeypatch):
     monkeypatch.setattr("tldw_Server_API.app.core.feature_flags.is_personalization_enabled", lambda: True)
 
     with pytest.raises(HTTPException) as exc_info:
-        await personalization_ep.personalization_purge(
+        personalization_ep.personalization_purge(
             db=_FailingDB(),
             log=_UsageLogStub(),
         )

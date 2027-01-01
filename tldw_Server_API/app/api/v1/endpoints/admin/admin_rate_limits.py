@@ -147,6 +147,8 @@ async def upsert_user_rate_limit(
             burst=payload.burst,
         )
         return RateLimitResponse(scope="user", id=user_id, resource=payload.resource, limit_per_min=payload.limit_per_min, burst=payload.burst)
+    except HTTPException:
+        raise
     except _RATE_LIMITS_NONCRITICAL_EXCEPTIONS as e:
         logger.error("Failed to upsert user rate limit")
         raise HTTPException(status_code=500, detail="Failed to upsert user rate limit") from e

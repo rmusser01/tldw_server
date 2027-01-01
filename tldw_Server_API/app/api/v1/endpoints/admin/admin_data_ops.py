@@ -782,7 +782,7 @@ async def execute_data_subject_request(
             )
 
         current_status = record.get("status", "")
-        if current_status in {"completed", "executing"}:
+        if current_status == "completed":
             raise HTTPException(
                 status_code=409,
                 detail=f"request_already_{current_status}",
