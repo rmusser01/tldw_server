@@ -182,7 +182,7 @@ async def _rate_limit_health(path: str | None) -> dict[str, Any]:
 
     uid = DatabasePaths.get_single_user_id()
     limiter = UserRateLimiter(db_path=path) if path else get_user_rate_limiter_for_user(uid)
-    summary = await limiter.get_usage_summary(str(uid))
+    summary = await limiter.get_usage_summary(str(uid), provision=False)
     if not isinstance(summary.get("usage"), dict):
         return {"status": "error", "error": "Missing usage summary"}
     return {"status": "ok", "message": "Rate limit storage readable"}

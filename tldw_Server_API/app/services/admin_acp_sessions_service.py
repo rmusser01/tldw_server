@@ -156,6 +156,17 @@ def _messages_bootstrap_ready(messages: list[dict[str, Any]]) -> bool:
 # Permission Policy store
 # ---------------------------------------------------------------------------
 
+def _policy_scope_id(value: str | int | None) -> int | None:
+    """Convert ACP's numeric TEXT to an admin scope without treating opaque IDs as global."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    digits = text[1:] if text.startswith(("+", "-")) else text
+    if not digits.isascii() or not digits.isdecimal():
+        raise ValueError("Invalid numeric ACP permission scope")
+    return int(text)
+
+
 @dataclass
 class PermissionPolicyRule:
     tool_pattern: str
@@ -469,10 +480,12 @@ class ACPSessionStore:
             audit_db = get_acp_audit_db(retention_days=self._audit_retention_days)
         audit_db.flush()
         audit_events_purged = audit_db.purge_old_events()
+        health_checks_purged = self._db.purge_health_history()
         return {
             "sessions_evicted": int(sessions_evicted),
             "sessions_purged": int(sessions_purged),
             "audit_events_purged": int(audit_events_purged),
+            "health_checks_purged": health_checks_purged,
         }
 
     @_storage_worker()
@@ -653,6 +666,18 @@ class ACPSessionStore:
         db_messages = self._db.get_messages(session_id)
         messages = self._db_messages_to_record_messages(db_messages)
         return self._dict_to_record(d, messages)
+
+    @_storage_worker()
+    def get_run_sessions(self, session_ids: list[str], user_id: int) -> dict[str, SessionRecord]:
+        """Load owned run sessions and their ordered messages on the storage worker."""
+        rows = self._db.get_owned_sessions(session_ids, user_id)
+        messages = self._db.get_messages_for_sessions([row["session_id"] for row in rows])
+        return {
+            row["session_id"]: self._dict_to_record(
+                row, self._db_messages_to_record_messages(messages.get(row["session_id"], []))
+            )
+            for row in rows
+        }
 
     @_storage_worker()
     def get_fork_lineage(self, session_id: str, *, max_depth: int = 50) -> list[str]:
@@ -1044,7 +1069,12 @@ class ACPSessionStore:
         rows = self._db.list_permission_policies()
         results: list[PermissionPolicy] = []
         for row in rows:
-            pol = self._db_row_to_permission_policy(row)
+            try:
+                pol = self._db_row_to_permission_policy(row)
+            except ValueError:
+                # The DB also accepts opaque scopes that the integer API cannot represent.
+                logger.warning("Skipping ACP permission policy {} with unsupported scope", row["id"])
+                continue
             if org_id is not None and pol.org_id is not None and pol.org_id != org_id:
                 continue
             if team_id is not None and pol.team_id is not None and pol.team_id != team_id:
@@ -1078,8 +1108,8 @@ class ACPSessionStore:
             name=row["name"],
             description=row.get("description", ""),
             rules=rules,
-            org_id=row.get("org_id"),
-            team_id=row.get("team_id"),
+            org_id=_policy_scope_id(row["org_id"]),
+            team_id=_policy_scope_id(row["team_id"]),
             priority=row.get("priority", 0),
             created_at=row.get("created_at", ""),
             updated_at=row.get("updated_at"),

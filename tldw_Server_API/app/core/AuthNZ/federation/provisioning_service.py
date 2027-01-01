@@ -19,7 +19,10 @@ from tldw_Server_API.app.core.AuthNZ.membership_writer import (
     TrustedMembershipReason,
     TrustedMembershipWriteContext,
 )
-from tldw_Server_API.app.core.AuthNZ.repos.federated_identity_repo import FederatedIdentityRepo
+from tldw_Server_API.app.core.AuthNZ.repos.federated_identity_repo import (
+    FederatedIdentityConflict,
+    FederatedIdentityRepo,
+)
 from tldw_Server_API.app.core.AuthNZ.repos.federated_managed_grant_repo import FederatedManagedGrantRepo
 from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import (
     AuthnzOrgsTeamsRepo,
@@ -133,11 +136,12 @@ class FederationProvisioningService:
             )
             if existing_link:
                 user = await users_repo.get_user_by_id(int(existing_link["user_id"]))
-                if user:
-                    return user
+                if not user or existing_link.get("status") != "active":
+                    raise FederatedIdentityConflict()
+                return user
 
         policy = provider.get("provisioning_policy") or {}
-        if bool(policy.get("allow_email_account_linking")) and email:
+        if policy.get("allow_email_account_linking") is True and email and mapped_claims.get("email_verified") is True:
             return await users_repo.get_user_by_email(email)
 
         return None
@@ -167,8 +171,8 @@ class FederationProvisioningService:
             }
 
         policy = provider.get("provisioning_policy") or {}
-        allow_email_account_linking = bool(policy.get("allow_email_account_linking"))
-        jit_create = bool(policy.get("jit_create"))
+        allow_email_account_linking = policy.get("allow_email_account_linking") is True
+        jit_create = policy.get("jit_create") is True
 
         existing_link = await links_repo.get_by_provider_subject(
             identity_provider_id=int(provider.get("id") or 0),
@@ -178,7 +182,7 @@ class FederationProvisioningService:
             user = await users_repo.get_user_by_id(int(existing_link["user_id"]))
             if user:
                 action = "subject_already_linked"
-                if not bool(user.get("is_active", True)):
+                if existing_link.get("status") != "active" or not bool(user.get("is_active", True)):
                     warnings.append("Linked local user is inactive")
                     action = "deny_inactive_user"
                 return {
@@ -188,7 +192,22 @@ class FederationProvisioningService:
                     "email_match_found": bool(email and str(user.get("email") or "").strip().lower() == email),
                     "warnings": warnings,
                 }
-            warnings.append("Federated identity link points to a missing local user")
+            return {
+                "provisioning_action": "deny_inactive_user",
+                "matched_user_id": None,
+                "identity_link_found": True,
+                "email_match_found": False,
+                "warnings": ["Federated identity link points to a missing local user"],
+            }
+
+        if email and (allow_email_account_linking or jit_create) and mapped_claims.get("email_verified") is not True:
+            return {
+                "provisioning_action": "deny_unverified_email",
+                "matched_user_id": None,
+                "identity_link_found": False,
+                "email_match_found": False,
+                "warnings": ["The provider must verify the mapped email address"],
+            }
 
         email_user = await users_repo.get_user_by_email(email) if email else None
         email_match_found = email_user is not None
@@ -389,8 +408,11 @@ class FederationProvisioningService:
             )
             return result.org_membership.changed
         if add:
-            team_result = await orgs.add_team_member_on_connection(team_id=int(ref), role="member", **common)
-            return bool(team_result) and not team_result.get("error")
+            team_result = await orgs.add_team_member_on_connection(
+                team_id=int(ref), role="member", include_changed=True, **common
+            )
+            # A row that another writer inserted first is not this provider's to manage.
+            return not team_result.get("error") and bool(team_result.get("changed"))
         if kind == "team":
             removal = await orgs.remove_team_member_on_connection(team_id=int(ref), **common)
         else:

@@ -20,8 +20,11 @@ from sqlalchemy import (
     Table,
     create_engine,
     delete,
+    func,
+    literal_column,
     select,
 )
+from sqlalchemy.schema import CreateIndex
 
 from .models import (
     PolicyGrant,
@@ -88,6 +91,20 @@ class SQLitePolicyGrantStore:
         )
         try:
             self._metadata.create_all(self._engine)
+            # create_all does not add indexes to existing tables. Install the
+            # same index on upgrades and fresh databases, including concurrent opens.
+            c = self._table.c
+            candidates = Index(
+                "idx_mcp_policy_grants_scope",
+                c.profile_id,
+                c.grant_type,
+                c.subject_type,
+                c.value,
+                c.session_id,
+                c.expires_at_epoch_us,
+            )
+            with self._engine.begin() as connection:
+                connection.execute(CreateIndex(candidates, if_not_exists=True))
         except BaseException:
             # Construction failed before a caller could take ownership of this engine.
             self.close()
@@ -183,13 +200,7 @@ class SQLitePolicyGrantStore:
         now_us = _now_us()
         with self._engine.begin() as connection:
             self._maybe_cleanup_expired(connection, now_us=now_us)
-            row = (
-                connection.execute(
-                    select(self._table).where(self._table.c.grant_id == grant_id)
-                )
-                .mappings()
-                .first()
-            )
+            row = connection.execute(select(self._table).where(self._table.c.grant_id == grant_id)).mappings().first()
             if row is None:
                 return None
             connection.execute(delete(self._table).where(self._table.c.grant_id == grant_id))
@@ -217,29 +228,27 @@ class SQLitePolicyGrantStore:
             )
         except ValueError:
             return None
-        now_us = _now_us()
+        c = self._table.c
+        # The oldest surviving insert wins within each scope, even for
+        # grants created in the same microsecond. Both probes use the
+        # covering index and share a single read snapshot.
+        rowid = literal_column("rowid", Integer)
+        active = select(func.min(rowid)).where(
+            c.profile_id == normalized_profile_id,
+            c.grant_type == grant_type,
+            c.subject_type == subject_type,
+            c.value == normalized_value,
+            c.expires_at_epoch_us > _now_us(),
+        )
+        fallback = active.where(c.session_id.is_(None)).scalar_subquery()
+        chosen = (
+            func.coalesce(active.where(c.session_id == session_id).scalar_subquery(), fallback)
+            if session_id is not None
+            else fallback
+        )
         with self._engine.begin() as connection:
-            rows = (
-                connection.execute(
-                    select(self._table).where(
-                        self._table.c.profile_id == normalized_profile_id,
-                        self._table.c.grant_type == grant_type,
-                        self._table.c.subject_type == subject_type,
-                        self._table.c.value == normalized_value,
-                        self._table.c.expires_at_epoch_us > now_us,
-                    )
-                )
-                .mappings()
-                .all()
-            )
-        best: PolicyGrant | None = None
-        for row in rows:
-            grant = _grant_from_row(row)
-            if not grant.matches_session(session_id):
-                continue
-            if best is None or (best.session_id is None and grant.session_id is not None):
-                best = grant
-        return best
+            row = connection.execute(select(self._table).where(rowid == chosen)).mappings().one_or_none()
+        return _grant_from_row(row) if row is not None else None
 
     def close(self) -> None:
         """Dispose the underlying SQLAlchemy engine."""

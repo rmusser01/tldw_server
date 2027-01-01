@@ -98,6 +98,17 @@ Important behavior:
 - Card formats include Character Card v1/v2/v3 and common Tavern/SillyTavern, Pygmalion, Text Generation WebUI, and Alpaca-style shapes.
 - Export supports `v3`, `v2`, `json`, and `png`. PNG export embeds v2 card JSON into a PNG `chara` metadata chunk.
 
+## Dictionary replacement limits
+
+A positive entry limit counts matched occurrences across all iterations for one
+input. The dictionary service treats zero as unlimited, subject to the existing
+iteration and token checks. Literal keys preserve replacement backslashes in
+both case modes. Regex entries support capture references such as `\1`.
+
+The standalone Chat renderer defaults to one replacement per entry and skips
+entries with a zero limit. It exposes regex captures through template expressions
+such as `{{ match.group(1) }}` when templates are enabled.
+
 ## Prompt Assembly
 
 Character prompt assembly is spread across the API endpoint and focused helpers because it combines request flags, chat settings, current DB state, and provider options.
