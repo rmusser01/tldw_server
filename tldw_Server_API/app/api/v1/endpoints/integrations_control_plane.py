@@ -127,7 +127,7 @@ def _resolve_workspace_org_id(principal: AuthPrincipal, request: Request | None 
     if len(org_ids) == 1:
         return org_ids[0]
 
-    if get_settings().auth_mode == "single_user":
+    if get_settings().AUTH_MODE == "single_user":
         return 1
 
     raise HTTPException(
@@ -140,7 +140,7 @@ def _resolve_workspace_telegram_scope(principal: AuthPrincipal, request: Request
     try:
         return _resolve_shared_scope(principal=principal, request=request)
     except HTTPException:
-        if get_settings().auth_mode == "single_user":
+        if get_settings().AUTH_MODE == "single_user":
             return TelegramScope(scope_type="org", scope_id=int(org_id))
         raise
 

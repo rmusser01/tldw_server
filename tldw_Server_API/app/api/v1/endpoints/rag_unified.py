@@ -79,6 +79,7 @@ from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime i
     reject_provider_call_credentials,
 )
 from tldw_Server_API.app.core.RAG.exceptions import RAGDatabaseError
+from tldw_Server_API.app.core.RAG.rag_service import batch_activity
 from tldw_Server_API.app.core.RAG.rag_service import transport as rag_transport
 from tldw_Server_API.app.core.RAG.rag_service.agentic_chunker import (
     AgenticConfig,
@@ -94,6 +95,7 @@ from tldw_Server_API.app.core.RAG.rag_service.request_bundle import (
 from tldw_Server_API.app.core.RAG.rag_service.request_resolution import (
     ResolvedRAGRequest,
     resolve_rag_request,
+    resolve_rag_user_id,
 )
 from tldw_Server_API.app.core.RAG.rag_service.retrieval_plan import (
     RetrievalPlan,
@@ -180,7 +182,7 @@ def _build_credential_runtime_for_scope(
     )
 
 
-def _rag_provider_http_exception(exc: BaseException) -> HTTPException:
+def _rag_provider_http_exception(exc: BaseException, *, headers: dict[str, str] | None = None) -> HTTPException:
     """Map typed provider failures to a bounded downstream HTTP response."""
     classified = classify_rag_provider_error(exc)
     if classified is None:
@@ -193,6 +195,7 @@ def _rag_provider_http_exception(exc: BaseException) -> HTTPException:
     return HTTPException(
         status_code=status_code,
         detail={"error_code": code, "message": message},
+        headers=headers,
     )
 
 
@@ -431,7 +434,8 @@ def _build_standard_request_bundle(
 ) -> ResolvedRequestBundle:
     """Resolve a standard request once and attach endpoint-owned pipeline resources."""
     if current_user is not None or request.strategy == "agentic":
-        request = _copy_rag_request_with_updates(request, {"user_id": _authenticated_retrieval_owner(current_user)})
+        # Guard only (401 for an unusable principal); the resolver binds the owner itself.
+        _authenticated_retrieval_owner(current_user)
     return rag_transport.build_standard_request_bundle(
         request=request,
         current_user=current_user,
@@ -692,44 +696,8 @@ def _resolve_implicit_feedback_user_id(
     request_user_id: Optional[str],
     current_user: Optional[User],
 ) -> Optional[str]:
-    """
-    Resolve a stable user identifier for implicit-feedback personalization state.
-
-    Prefer explicit request user_id when provided, but normalize legacy
-    ``single_user`` aliases to a numeric user id to avoid filesystem-path
-    validation failures.
-    """
-    raw_request = str(request_user_id).strip() if request_user_id is not None else ""
-    if raw_request:
-        if raw_request.lower() == "single_user":
-            if current_user is not None:
-                current_id = getattr(current_user, "id_int", None)
-                if isinstance(current_id, int):
-                    return str(current_id)
-                fallback_id = getattr(current_user, "id", None)
-                if fallback_id is not None:
-                    fallback_raw = str(fallback_id).strip()
-                    if fallback_raw:
-                        return fallback_raw
-            try:
-                return str(DatabasePaths.get_single_user_id())
-            except (RuntimeError, ValueError, OSError, TypeError):
-                pass
-        return raw_request
-
-    if current_user is None:
-        return None
-
-    current_id = getattr(current_user, "id_int", None)
-    if isinstance(current_id, int):
-        return str(current_id)
-
-    fallback_id = getattr(current_user, "id", None)
-    if fallback_id is None:
-        return None
-
-    fallback_raw = str(fallback_id).strip()
-    return fallback_raw or None
+    """Use the canonical storage identity for personalization as well."""
+    return resolve_rag_user_id(request_user_id, current_user)
 
 
 def _authenticated_retrieval_owner(current_user: Optional[User]) -> str:
@@ -742,25 +710,9 @@ def _authenticated_retrieval_owner(current_user: Optional[User]) -> str:
 
 def _resolve_kanban_db_path(current_user: Optional[User], request_user_id: Optional[str] = None) -> Optional[str]:
     """Resolve the Kanban DB path for the active user context."""
-    user_id: Optional[Any] = None
-    try:
-        if current_user is not None:
-            for attr in ("id", "id_int", "username"):
-                value = getattr(current_user, attr, None)
-                if value is not None:
-                    user_id = value
-                    break
-        elif request_user_id:
-            user_id = request_user_id
-    except (AttributeError, TypeError):
-        logger.debug("Failed to resolve user_id for kanban DB path", exc_info=True)
-        user_id = request_user_id if current_user is None else None
+    user_id = resolve_rag_user_id(request_user_id or "single_user", current_user)
     if user_id is None:
-        try:
-            user_id = DatabasePaths.get_single_user_id()
-        except (RuntimeError, ValueError, OSError, TypeError):
-            logger.debug("Failed to resolve single-user ID for kanban DB path", exc_info=True)
-            return None
+        return None
     try:
         return str(DatabasePaths.get_kanban_db_path(user_id))
     except (RuntimeError, ValueError, OSError, TypeError):
@@ -1671,11 +1623,11 @@ async def rag_implicit_feedback(
     request: ImplicitFeedbackEvent,
     current_user: User = Depends(get_request_user),
 ):
+    user_id = _authenticated_retrieval_owner(current_user)
     try:
         from tldw_Server_API.app.core.config import implicit_feedback_enabled
         if not implicit_feedback_enabled():
             return {"ok": True, "disabled": True}
-        user_id = _resolve_implicit_feedback_user_id(request.user_id, current_user)
         collector = _analytics_system.UnifiedFeedbackSystem()
         await collector.record_implicit_interaction(
             user_id=user_id,
@@ -1750,6 +1702,7 @@ async def unified_batch_endpoint(
         raise_detached_error(_rag_provider_http_exception(exc))
 
     admission_complete = False
+    batch_headers: dict[str, str] = {}
     try:
         requested_units = len(request.queries or [])
         limit_checker = _billing_deps.require_within_limit(LimitCategory.RAG_QUERIES_DAY, requested_units)
@@ -1858,7 +1811,9 @@ async def unified_batch_endpoint(
 
             on_query_done = _on_query_done
 
-        results = await _unified_pipeline.unified_batch_pipeline(
+        results = await batch_activity.run_observed_batch(
+            _unified_pipeline.unified_batch_pipeline,
+            on_started=lambda job_id: batch_headers.update({"X-RAG-Batch-ID": job_id}),
             queries=request.queries,
             max_concurrent=request.max_concurrent,
             media_db=media_db,
@@ -1867,6 +1822,7 @@ async def unified_batch_endpoint(
             on_query_done=on_query_done,
             **kwargs
         )
+        response.headers.update(batch_headers)
 
         # Convert results
         responses = [_response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(r)) for r in results]
@@ -1916,7 +1872,7 @@ async def unified_batch_endpoint(
         )
 
     except _RAG_PROVIDER_FAILURES as exc:
-        raise_detached_error(_rag_provider_http_exception(exc))
+        raise_detached_error(_rag_provider_http_exception(exc, headers=batch_headers))
     except Exception as exc:  # noqa: BLE001 - pass through admission decisions only
         if not admission_complete and isinstance(exc, HTTPException):
             # FastAPI builds a new error response from the exception's headers.
@@ -1927,6 +1883,7 @@ async def unified_batch_endpoint(
             HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Batch search failed due to an internal error.",
+                headers=batch_headers,
             )
         )
     finally:
@@ -2066,6 +2023,7 @@ async def resume_batch_endpoint(
     """Resume a batch RAG operation from a previously saved checkpoint."""
     credential_runtime: _provider_credential_runtime.ProviderCredentialRuntime | None = None
     owner_resource_stack = ExitStack()
+    batch_headers: dict[str, str] = {}
 
     try:
         from tldw_Server_API.app.core.RAG.rag_service.checkpoint import CheckpointManager
@@ -2248,7 +2206,9 @@ async def resume_batch_endpoint(
             except Exception as _cp_err:  # noqa: BLE001 - checkpoint should not fail request
                 logger.warning(f"Checkpoint incremental save failed: {_cp_err}")
 
-        results = await _unified_pipeline.unified_batch_pipeline(
+        results = await batch_activity.run_observed_batch(
+            _unified_pipeline.unified_batch_pipeline,
+            on_started=lambda job_id: batch_headers.update({"X-RAG-Batch-ID": job_id}),
             queries=remaining_queries,
             max_concurrent=max_concurrent,
             on_query_done=_on_query_done,
@@ -2258,6 +2218,7 @@ async def resume_batch_endpoint(
             prompts_db=execution_prompts_db,
             **kwargs,
         )
+        response.headers.update(batch_headers)
 
         responses = [_response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(r)) for r in results]
         successful = sum(1 for r in results if not r.errors)
@@ -2293,22 +2254,27 @@ async def resume_batch_endpoint(
             total_time=total_time,
         )
     except _RAG_PROVIDER_FAILURES as exc:
-        raise_detached_error(_rag_provider_http_exception(exc))
-    except HTTPException:
+        raise_detached_error(_rag_provider_http_exception(exc, headers=batch_headers))
+    except HTTPException as exc:
+        if batch_headers:
+            exc.headers = {**(exc.headers or {}), **batch_headers}
         raise
     except FileNotFoundError:
         raise HTTPException(
+            headers=batch_headers,
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Checkpoint '{checkpoint_id}' not found.",
         ) from None
     except ValueError as e:
         raise HTTPException(
+            headers=batch_headers,
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(e),
         ) from e
     except Exception as e:
         logger.error(f"Batch resume error: {e}")
         raise HTTPException(
+            headers=batch_headers,
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Batch resume failed due to an internal error.",
         ) from e
