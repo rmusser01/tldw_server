@@ -653,6 +653,7 @@ class _WFRecurringScheduler:
                                 timezone=_normalize_tz(job.schedule_timezone) or "UTC",
                                 tenant_id="default",
                                 force=True,
+                                persist_only=True,
                             )
                         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as exc:
                             logger.debug(
@@ -1359,12 +1360,13 @@ class _WatchlistSchedule(TypedDict):
 
 def register_watchlist_schedule(
     db: WatchlistsDatabase, job: JobRow, *, timezone: str,
-    tenant_id: str | None = None, force: bool = True,
+    tenant_id: str | None = None, force: bool = True, persist_only: bool = False,
 ) -> None:
     """Attach an immutable schedule generation to the job snapshot that requested it."""
     if not job.schedule_expr:
         return
-    retry_watchlist_schedule_retirements(db, job)
+    if not persist_only:
+        retry_watchlist_schedule_retirements(db, job)
     owner = int(job.user_id)
     previous = None
     if job.wf_schedule_id:
@@ -1395,30 +1397,39 @@ def register_watchlist_schedule(
         inputs = build_schedule_payload(previous)["inputs"]
         if isinstance(inputs, dict):
             definition["inputs"] = {**inputs, "watchlist_job_id": job.id}
-    try:
-        scheduler = get_workflows_scheduler()
-        scheduler.create(schedule_id=sid, **definition)
-    except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS:
-        logger.debug("Watchlist schedule registration failed")
+    if persist_only:
         try:
             store = WorkflowsSchedulerDB(user_id=owner)
-            # The live registration can fail after persisting this exact ID.
-            persisted = store.get_schedule(sid)
-            if persisted is None:
-                store.create_schedule(id=sid, **definition)
-            elif persisted.user_id != str(owner) or persisted.managed_watchlist_job_id != job.id:
-                return
+            store.create_schedule(id=sid, **definition)
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS:
-            logger.debug("Watchlist schedule DB fallback failed")
+            logger.debug("Watchlist schedule DB persist failed")
             return
         delete = partial(store.delete_schedule, user_id=str(owner))
     else:
-        delete = partial(scheduler.delete, user_id=owner)
+        try:
+            scheduler = get_workflows_scheduler()
+            scheduler.create(schedule_id=sid, **definition)
+        except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS:
+            logger.debug("Watchlist schedule registration failed")
+            try:
+                store = WorkflowsSchedulerDB(user_id=owner)
+                # The live registration can fail after persisting this exact ID.
+                persisted = store.get_schedule(sid)
+                if persisted is None:
+                    store.create_schedule(id=sid, **definition)
+                elif persisted.user_id != str(owner) or persisted.managed_watchlist_job_id != job.id:
+                    return
+            except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS:
+                logger.debug("Watchlist schedule DB fallback failed")
+                return
+            delete = partial(store.delete_schedule, user_id=str(owner))
+        else:
+            delete = partial(scheduler.delete, user_id=owner)
 
     # Keep attach and cleanup errors out of the create fallback.
     if not db.set_job_schedule_id(job.id, sid, expected_job=job, retire_previous=previous is not None):
         delete(sid, managed_watchlist_job_id=job.id)
-    elif previous:
+    elif previous and not persist_only:
         retry_watchlist_schedule_retirements(db, job)
 
 

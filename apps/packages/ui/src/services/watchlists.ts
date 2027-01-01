@@ -1142,14 +1142,61 @@ export const batchDeleteScrapedItems = async (
   })
 }
 
+const MAX_SCRAPED_ITEM_RESTORE_BATCH = 5000
+
 export const restoreScrapedItems = async (
   itemIds: number[]
 ): Promise<ScrapedItemRestoreResponse> => {
-  return bgRequest<ScrapedItemRestoreResponse>({
-    path: "/api/v1/watchlists/items/restore",
-    method: "POST",
-    body: { item_ids: itemIds }
-  })
+  if (itemIds.length <= MAX_SCRAPED_ITEM_RESTORE_BATCH) {
+    return bgRequest<ScrapedItemRestoreResponse>({
+      path: "/api/v1/watchlists/items/restore",
+      method: "POST",
+      body: { item_ids: itemIds }
+    })
+  }
+  const restoredIds: number[] = []
+  const expiredIds: number[] = []
+  let restoredCount = 0
+  let lastExpiredError: unknown = null
+
+  for (let start = 0; start < itemIds.length; start += MAX_SCRAPED_ITEM_RESTORE_BATCH) {
+    const chunk = itemIds.slice(start, start + MAX_SCRAPED_ITEM_RESTORE_BATCH)
+    try {
+      const response = await bgRequest<ScrapedItemRestoreResponse>({
+        path: "/api/v1/watchlists/items/restore",
+        method: "POST",
+        body: { item_ids: chunk }
+      })
+      restoredCount += Number(response.restored_count || 0)
+      if (Array.isArray(response.restored_ids)) {
+        restoredIds.push(...response.restored_ids)
+      }
+      if (Array.isArray(response.expired_ids)) {
+        expiredIds.push(...response.expired_ids)
+      }
+    } catch (error) {
+      const status =
+        typeof error === "object" && error !== null && "status" in error
+          ? Number((error as { status?: unknown }).status)
+          : undefined
+      if (status === 410) {
+        lastExpiredError = error
+        expiredIds.push(...chunk)
+        continue
+      }
+      throw error
+    }
+  }
+
+  if (restoredCount === 0 && lastExpiredError !== null) {
+    throw lastExpiredError
+  }
+
+  return {
+    restored_count: restoredCount,
+    restored_ids: restoredIds,
+    expired_ids: expiredIds
+  }
 }
 
 export const fetchWatchlistItemViews = async (

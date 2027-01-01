@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import fnmatch
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -23,7 +22,6 @@ from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
 from tldw_Server_API.app.core.Usage.pricing_catalog import compute_token_cost, find_model_token_rates
-
 
 # ---------------------------------------------------------------------------
 # Data structures
@@ -520,10 +518,12 @@ class ACPSessionStore:
             audit_db = get_acp_audit_db(retention_days=self._audit_retention_days)
         audit_db.flush()
         audit_events_purged = audit_db.purge_old_events()
+        health_checks_purged = self._db.purge_health_history()
         return {
             "sessions_evicted": int(sessions_evicted),
             "sessions_purged": int(sessions_purged),
             "audit_events_purged": int(audit_events_purged),
+            "health_checks_purged": health_checks_purged,
         }
 
     @_storage_worker()

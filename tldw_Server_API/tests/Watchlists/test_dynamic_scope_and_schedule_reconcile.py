@@ -428,18 +428,29 @@ def test_list_orphaned_scheduled_jobs_and_reconciler_attaches_schedule(
     calls: list[tuple[int, str]] = []
     real_register = workflows_scheduler.register_watchlist_schedule
 
-    def flaky_register(target_db, job, *, timezone, tenant_id=None, force=True):
+    def flaky_register(target_db, job, *, timezone, tenant_id=None, force=True, persist_only=False):
         observed_lock_state.append(scheduler._scan_lock.locked())
+        assert persist_only is True
         calls.append((job.id, timezone))
         if job.id == orphan_none.id:
             raise ValueError("simulated bad cron")
-        return real_register(target_db, job, timezone=timezone, tenant_id=tenant_id, force=force)
+        return real_register(
+            target_db,
+            job,
+            timezone=timezone,
+            tenant_id=tenant_id,
+            force=force,
+            persist_only=persist_only,
+        )
+
+    def _forbid_aps_mutation(*_args, **_kwargs):
+        raise AssertionError("worker-thread orphan reconciliation must not touch APScheduler")
 
     monkeypatch.setattr(workflows_scheduler, "register_watchlist_schedule", flaky_register)
     monkeypatch.setattr(workflows_scheduler, "_INSTANCE", scheduler)
-    scheduler._note_schedule_change = lambda _sid: None
-    scheduler._add_job = lambda _s, _uid: None
-    scheduler._add_acp_job = lambda _s, _uid: None
+    scheduler._note_schedule_change = _forbid_aps_mutation
+    scheduler._add_job = _forbid_aps_mutation
+    scheduler._add_acp_job = _forbid_aps_mutation
     scheduler._may_submit_cron = AsyncMock(return_value=True)
     scheduler._recover_schedule_retirements = AsyncMock(return_value=True)
     scheduler._reconcile_schedules = AsyncMock()
