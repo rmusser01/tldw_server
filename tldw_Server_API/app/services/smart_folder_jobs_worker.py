@@ -30,6 +30,7 @@ from ..core.Watchlists.folder_jobs import (
     ScanClaim,
     dispatch_pending,
 )
+from ..core.Watchlists.folder_scan import InterruptedPage
 from .watchlist_delivery_recovery import active_reader_owners
 
 WORKER_ERRORS: tuple[type[BaseException], ...] = (*JOB_ERRORS, DatabaseError)
@@ -108,12 +109,18 @@ async def handle_folder_job(job: dict[str, Any]) -> dict[str, Any]:
         claim = await asyncio.to_thread(_start, owner, job, manager, lost)
         if claim is not None:
             claim.active_owner = active_owner
+            claim.retry_interrupted_page = True
         retried_page = False
         while claim is not None:
             try:
                 if await asyncio.to_thread(_step, claim, owner):
                     break
                 retried_page = False
+            except InterruptedPage:
+                # The transaction rolled back. Recheck the owner below, then read
+                # the committed cursor under a live lease. Allow one replay per claim.
+                claim.retry_interrupted_page = False
+                logger.warning("Smart Folder comparison interrupted. Retrying the uncommitted page once.")
             except CandidateChanged:
                 # A correction can land while the provider is answering.
                 # Discard that page and re-enter every authorization and

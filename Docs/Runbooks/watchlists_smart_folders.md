@@ -113,6 +113,18 @@ of the full article table or repeated aggregation of the same conflicts.
 Inspect pending entries before retrying a rebuild. Never treat a timeout as
 permission to publish a partial set or mark a historical match read.
 
+For a saved rebuild or incremental scan, the worker can discard one uncommitted
+page per claim and retry from the last committed cursor. This applies only to a
+single literal text comparison when the thread lost at least 100 ms off CPU and
+used less than 100 ms of CPU. The worker rechecks the owner, lease and current
+inputs. It never accepts a late comparison. A retry can repeat work on up to
+200 entries. The 100 ms wall deadline and 25 ms regex limit remain in effect.
+
+Previews, samples, regex, phrase, compound and vector rules cannot use this
+recovery path. A missing CPU clock or another timeout leaves the ordinary
+pending result in place. For an `evaluation_pending` operation, check host load
+and rule cost before using Retry. The last publication remains available.
+
 A change to an approved model or its input fields invalidates the prior permission.
 A provider may silently change the model behind an unchanged identifier. Pin model
 versions where possible. Pause automatic filing before changing a local model or

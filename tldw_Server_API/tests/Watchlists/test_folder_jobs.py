@@ -6,6 +6,7 @@ import asyncio
 import threading
 import time
 from datetime import datetime, timezone
+from functools import partialmethod
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -14,19 +15,20 @@ from uuid import UUID
 
 import pytest
 
-from tldw_Server_API.app.api.v1.schemas.smart_folders import ScanRequest, Scope
+from tldw_Server_API.app.api.v1.schemas.smart_folders import Rule, ScanRequest, Scope
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.smart_folder_jobs import ScanOperations
-from tldw_Server_API.app.core.DB_Management.smart_folders import FolderConflict
+from tldw_Server_API.app.core.DB_Management.smart_folders import FolderConflict, FolderReader, ScanStore
 from tldw_Server_API.app.core.DB_Management.watchlist_reader_schema import backfill_reader
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
-from tldw_Server_API.app.core.Watchlists import delivery, folder_access, folder_scan
+from tldw_Server_API.app.core.Watchlists import delivery, folder_access, folder_rules, folder_scan
 from tldw_Server_API.app.core.Watchlists.folder_jobs import (
     FolderJobs,
     LeaseLost,
     ScanCancelled,
+    ScanClaim,
     dispatch_pending,
     enqueue_scan,
 )
@@ -118,6 +120,169 @@ def jobs(db: WatchlistsDatabase, manager: JobManager, monkeypatch: pytest.Monkey
     monkeypatch.setattr(folder_access, "is_single_user_mode", lambda: True)
     monkeypatch.setattr(folder_access, "get_settings", lambda: SimpleNamespace(SINGLE_USER_FIXED_ID=124))
     return FolderJobs(db, manager)
+
+
+def _stall_title(
+    monkeypatch: pytest.MonkeyPatch, *, wall_seconds: float, cpu_seconds: float, stalls: tuple[int, ...] = (1,)
+) -> list[str]:
+    """Advance both clocks after a real comparison to separate lost scheduling time from CPU work."""
+    wall, cpu = 10.0, 1.0
+    visited: list[str] = []
+    match = folder_rules._match
+
+    def compare(predicate: Any, fields: dict[str, Any], remaining: float) -> bool | None:
+        nonlocal wall, cpu
+        result = match(predicate, fields, remaining)
+        visited.append(fields["title"])
+        if fields["title"] == "Physics delayed" and visited.count("Physics delayed") in stalls:
+            wall += wall_seconds
+            cpu += cpu_seconds
+        return result
+
+    monkeypatch.setattr(folder_rules, "monotonic", lambda: wall)
+    monkeypatch.setattr(folder_scan, "monotonic", lambda: wall)
+    monkeypatch.setattr(folder_scan, "thread_time", lambda: cpu)
+    monkeypatch.setattr(folder_rules, "_match", compare)
+    return visited
+
+
+@pytest.mark.parametrize("unavailable", ["missing", "start", "finish"])
+def test_worker_clock_failure_preserves_deadline(monkeypatch: pytest.MonkeyPatch, unavailable: str) -> None:
+    """Losing an optional CPU sample cannot break matching or justify a replay."""
+    _stall_title(monkeypatch, wall_seconds=0.150, cpu_seconds=0.001)
+    samples = iter([1.0] if unavailable == "finish" else [])
+
+    def cpu_clock() -> float:
+        sample = next(samples, None)
+        if sample is None:
+            raise OSError("thread clock unavailable")
+        return sample
+
+    monkeypatch.setattr(folder_scan, "thread_time", None if unavailable == "missing" else cpu_clock)
+    rule = _rule()
+    late = folder_scan._worker_literal(rule, {"title": "Physics delayed"})
+    assert late.truth is None and late.reasons[0].issue == "timeout"
+    assert folder_scan._worker_literal(rule, {"title": "Physics current"}).truth
+
+
+@pytest.mark.asyncio
+async def test_worker_replay_limit_survives_a_successful_page(
+    jobs: FolderJobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second interrupted page on the same claim must follow normal pending handling."""
+    source = _source(jobs.db, "two-pages")
+    for _ in range(2):
+        _add(jobs.db, source, "Physics delayed")
+    folder = FolderService(jobs.db).save(_draft(Scope(mode="all")), None)
+    monkeypatch.setattr(ScanClaim, "batch", partialmethod(ScanClaim.batch, limit=1))
+    visited = _stall_title(monkeypatch, wall_seconds=0.15, cpu_seconds=0.001, stalls=(1, 3))
+    with pytest.raises(worker.ScanError, match="evaluation_pending"):
+        await worker.handle_folder_job(_take(jobs.manager, "two-pages"))
+    assert len(visited) == 3
+    assert not FolderScanner(jobs.db).members(folder.uid)
+
+
+@pytest.mark.asyncio
+async def test_worker_retries_interrupted_page_from_committed_cursor(
+    jobs: FolderJobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An off-CPU stall drops the whole page. Its retry must see a new retention decision."""
+    db = jobs.db
+    source = _source(db, "rebuild")
+    delayed = _add(db, source, "Physics delayed")
+    current = _add(db, source, "Physics current")
+    prior = _add(db, source, "Physics checkpoint")
+    folder = FolderService(db).save(_draft(Scope(mode="all")), None)
+    visited = _stall_title(monkeypatch, wall_seconds=0.150, cpu_seconds=0.001)
+    first = _take(jobs.manager, "first")
+    claim = jobs.claim(first)
+    page = claim.batch(limit=1, progress_only=True)
+    assert page.processed == 1 and page.next_cursor
+    assert jobs.manager.release_job(first["id"], worker_id="first", lease_id=first["lease_id"], enforce=True)
+
+    step = worker._step
+    checkpoints = []
+
+    def observe(attempt: ScanClaim, owner: int) -> bool:
+        saved = ScanStore(db, None, attempt.request.scan_uid).checkpoint()
+        checkpoints.append((saved["cursor"], saved["processed"]))
+        if len(checkpoints) == 2:
+            db.update_item_flags(delayed.id, status="ignored")
+        return step(attempt, owner)
+
+    monkeypatch.setattr(worker, "_step", observe)
+    job = _take(jobs.manager, "restart")
+    result = await worker.handle_folder_job(job)
+    assert result == {"state": "completed", "scan_uid": str(claim.request.scan_uid)}
+    assert checkpoints[:2] == [(page.next_cursor, 1)] * 2
+    assert visited == ["Physics checkpoint", "Physics current", "Physics delayed", "Physics current"]
+    assert {item.entry_uid for item in FolderScanner(db).members(folder.uid)} == {UUID(prior.uid), UUID(current.uid)}
+    assert await worker.handle_folder_job(job) == result
+    assert FolderReader(db, None).summary(folder.uid)["publication"] == 1
+    assert not any(db.get_item(item.id).is_read for item in (prior, current, delayed))
+
+
+@pytest.mark.asyncio
+async def test_worker_rechecks_owner_before_retrying_interrupted_page(
+    jobs: FolderJobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An account disabled after the first comparison must not see a second attempt."""
+    _add(jobs.db, _source(jobs.db, "revoked"), "Physics delayed")
+    folder = FolderService(jobs.db).save(_draft(Scope(mode="all")), None)
+    visited = _stall_title(monkeypatch, wall_seconds=0.150, cpu_seconds=0.001)
+
+    async def active(owner: int) -> bool:
+        return not visited
+
+    monkeypatch.setattr(folder_access, "active_owner", active)
+    with pytest.raises(worker.ScanError, match="owner_inactive"):
+        await worker.handle_folder_job(_take(jobs.manager, "revoked"))
+    assert visited == ["Physics delayed"]
+    status = jobs.latest(folder.uid)
+    assert status and status["reason_code"] == "owner_inactive" and status["processed"] == 0
+    assert FolderService(jobs.db).get(folder.uid).active_revision is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("operator", "wall_seconds", "cpu_seconds", "attempts"),
+    [
+        ("contains", 0.150, 0.001, 2),
+        ("contains", 0.150, 0.150, 1),
+        ("contains", 0.270, 0.150, 1),
+        ("contains", 0.150, 0.060, 1),
+        ("regex", 0.150, 0.001, 1),
+    ],
+    ids=["repeated-interruption", "cpu-overrun", "mixed-overrun", "short-interruption", "regex"],
+)
+async def test_worker_does_not_publish_unresolved_title_timeout(
+    jobs: FolderJobs,
+    monkeypatch: pytest.MonkeyPatch,
+    operator: str,
+    wall_seconds: float,
+    cpu_seconds: float,
+    attempts: int,
+) -> None:
+    """Retry an interrupted literal once, but never grant extra time to regexes or CPU overruns."""
+    db = jobs.db
+    item = _add(db, _source(db, "timeout"), "Physics delayed")
+    rule = Rule.model_validate({"type": "predicate", "field": "title", "operator": operator, "value": "Physics"})
+    folder = FolderService(db).save(_draft(Scope(mode="all")).model_copy(update={"rule": rule}), None)
+    visited = _stall_title(
+        monkeypatch, wall_seconds=wall_seconds, cpu_seconds=cpu_seconds, stalls=tuple(range(1, attempts + 1))
+    )
+    job = _take(jobs.manager, "timeout")
+    with pytest.raises(worker.ScanError, match="evaluation_pending"):
+        await worker.handle_folder_job(job)
+    assert visited == ["Physics delayed"] * attempts
+    uid = UUID(job["payload"]["scan_uid"])
+    status = jobs.operation(uid)
+    assert (status["state"], status["reason_code"]) == ("failed", "evaluation_pending")
+    progress = FolderScanner(db).progress(uid)
+    assert progress.state == "pending" and progress.pending == 1 and not progress.complete
+    assert FolderService(db).get(folder.uid).active_revision is None
+    assert not FolderScanner(db).members(folder.uid)
+    assert not db.get_item(item.id).is_read
 
 
 def test_lease_takeover_blocks_progress_publication_and_effects(jobs: FolderJobs) -> None:

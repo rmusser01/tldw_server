@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from time import monotonic
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
@@ -15,6 +17,8 @@ from ...api.v1.schemas.smart_folders import (
     Decision,
     Folder,
     FolderDraft,
+    Predicate,
+    Rule,
     RuleReason,
     ScanPage,
     ScanRequest,
@@ -40,7 +44,7 @@ from ..DB_Management.Watchlists_DB import WatchlistsDatabase
 from .delivery import article_key
 from .filters import _parse_iso
 from .folder_groups import match_identity
-from .folder_rules import evaluate, score_topic
+from .folder_rules import ENTRY_BUDGET_SECONDS, evaluate, score_topic
 from .reading_sync import ReadingSync
 
 if TYPE_CHECKING:
@@ -49,6 +53,37 @@ if TYPE_CHECKING:
 SCAN_LIFETIME = timedelta(hours=1)
 MAX_PAGE = 200
 MAX_SAMPLE = 50
+thread_time: Callable[[], float] | None = getattr(time, "thread_time", None)
+
+
+class InterruptedPage(Exception):
+    """Roll back a worker page when a literal comparison lost a full deadline off CPU."""
+
+
+def _thread_seconds() -> float | None:
+    """Missing CPU accounting disables replay, leaving the ordinary wall deadline intact."""
+    if thread_time is None:
+        return None
+    try:
+        return thread_time()
+    except (OSError, NotImplementedError):
+        return None
+
+
+def _worker_literal(rule: Rule, entry: dict[str, Any]) -> Decision:
+    """Discard a late result. Thread time can justify a new transaction, never a match."""
+    cpu_start = _thread_seconds()
+    start = monotonic()
+    decision = evaluate(rule, entry)
+    if cpu_start is not None and decision.truth is None and decision.reasons[0].issue == "timeout":
+        elapsed = monotonic() - start
+        cpu_end = _thread_seconds()
+        if cpu_end is None:
+            return decision
+        cpu = cpu_end - cpu_start
+        if 0 <= cpu < ENTRY_BUDGET_SECONDS and elapsed - cpu >= ENTRY_BUDGET_SECONDS:
+            raise InterruptedPage
+    return decision
 
 
 @dataclass(frozen=True)
@@ -169,12 +204,14 @@ class FolderScanner:
         fence: Callable[[Any], None] | None = None,
         on_progress: Callable[[Any, ScanPage | WorkerProgress], None] | None = None,
         embeddings: FolderEmbeddings | None = None,
+        retry_interrupted_page: bool = False,
     ) -> None:
         self.db = db
         self.sync = ReadingSync(db, collections) if collections else None
         self.fence = fence
         self.on_progress = on_progress
         self.embeddings = embeddings
+        self.retry_interrupted_page = retry_interrupted_page
 
     def _lock(self, conn: Any) -> dict[str, Any]:
         """Check the claim after locking the owned reader. A fence failure rolls back all work."""
@@ -425,6 +462,18 @@ class FolderScanner:
         articles = self._articles(other, entries, unified)
         reader = ReaderState(self.db, store.connection)
         fields = self.embeddings.fields if self.embeddings else ()
+        root = definition.rule.root
+        watch_literal = (
+            self.retry_interrupted_page
+            and request.mode in {"rebuild", "incremental"}
+            and not request.grant_uid
+            and not request.semantic
+            and prepared is None
+            and not definition.needs_vectors
+            and isinstance(root, Predicate)
+            and root.field in {"title", "summary", "content", "url"}
+            and root.operator in {"contains", "equals", "prefix", "suffix"}
+        )
         results = []
         rows = []
         for e in entries:
@@ -440,7 +489,9 @@ class FolderScanner:
                     reasons=[RuleReason(path=(), field="exception", operator=kind, truth=included)],
                 )
             else:
-                decision = evaluate(definition.rule, e, scores)
+                decision = (
+                    _worker_literal(definition.rule, e) if watch_literal else evaluate(definition.rule, e, scores)
+                )
                 if decision.pending and embeddings and not embeddings.article_text(e).strip():
                     # No authorized article input exists. Preserve unknown through
                     # NOT, and let later content enrichment schedule a fresh scan.

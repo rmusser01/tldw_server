@@ -39,6 +39,26 @@ The shared UI typecheck, strict boundary and new-file checks passed. The revised
 
 All 90 grouping, scan and semantic cases passed after the final SQL changes. The [first release-fix CI run](https://github.com/rmusser01/tldw_server/actions/runs/53044486523) passed the required checks. See [PR #6129](https://github.com/rmusser01/tldw_server/pull/6129) for the latest checks and rerun details. Keep rollout disabled pending human review, a requester-written change summary and the [target installation checks](../../Runbooks/watchlists_smart_folders.md#release-checklist).
 
+## Concurrent SQLite recovery for PR #6129
+
+**ADR required: no additional record.** [ADR-376](../../ADR/376-watchlists-smart-folders.md) still governs the existing job, transaction and publication boundaries.
+
+| Stage | Goal and verification | Status |
+| --- | --- | --- |
+| 1 | Inspect the failed row and reproduce a wall-clock interruption on a short title while measuring thread CPU time. | Complete |
+| 2 | Exercise the real worker against SQLite. Roll back interrupted local work, recheck ownership and resume at the last committed checkpoint. Verify that repeated and compute-bound timeouts remain unresolved. | Complete |
+| 3 | Run the original 50,000-entry recovery test under concurrent load, check focused regressions and Bandit, and record results on the PR. | Complete |
+
+The historical failure occurred in a literal title comparison after the SQLite fetch. A peer thread performing garbage collection reproduced the same failure on the original worker. Its 186 ms pause consumed no measurable CPU on the evaluating thread. The original pause was not instrumented, so its precise cause remains unknown.
+
+The worker rejects every late result. One interrupted page per claim can roll back and start again under the existing owner, lease and input checks. See the [runbook](../../Runbooks/watchlists_smart_folders.md#current-integration-limits) for eligibility. In a separate 50,000-entry worker rehearsal, an intentional 158 ms pause at comparison 19,175 preserved the 19,000-entry checkpoint. The worker re-evaluated 175 entries and published all 50,000 distinct copies in 25,000 groups once. All remained unread and no provider ran.
+
+The unchanged cancellation and restart test exercises direct scan claims separately from worker recovery. With two concurrent readers on the same SQLite database, 13,826 article lookups completed. Page p95 was 106.12 ms after reordered arrivals and 60.50 ms after rebuild. Badge p95 was 76.83 ms and 53.34 ms. Both phases used at most seven reads per page.
+
+The final repeat with 11,810 concurrent lookups also passed. Page p95 was 128.66 ms and 81.77 ms, badge p95 was 54.40 ms and 67.02 ms, and pages used at most seven reads. The 100 ms entry deadline, 25 ms regex limit, timing assertions and exact evaluation counts are unchanged.
+
+Two worker cases failed before the fix, and three missing-clock cases initially raised errors. All 35 tests in `test_folder_jobs.py` passed after the fix. The other 163 cases in the folder rules, scans, semantics, groups and recovery modules passed with the scale test run separately. Python compilation, Ruff and mypy passed. Bandit reported test assertions only. The requester waived the human-written summary for this PR. The repository's automated merge and deployment checks remain in place.
+
 ## Original implementation
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.

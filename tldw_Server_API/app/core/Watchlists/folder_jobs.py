@@ -271,6 +271,7 @@ class ScanClaim:
         self.lost = lost
         self.page: ScanPage | WorkerProgress | None = None
         self.active_owner: OwnerCheck | None = None
+        self.retry_interrupted_page = False
 
     def check(self, conn: Any) -> None:
         """Fence every page, outbound attempt and effect under the owner's transaction lock."""
@@ -367,6 +368,7 @@ class ScanClaim:
             fence=fence,
             on_progress=self._checkpoint,
             embeddings=self.embeddings(),
+            retry_interrupted_page=self.retry_interrupted_page,
         )
 
     def publish(self, collections: CollectionsDatabase | None = None, *, raise_conflicts: bool = False) -> bool:
