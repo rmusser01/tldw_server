@@ -358,8 +358,8 @@ def test_replace_remediation_missing_generated_id_restores_cards_and_prior_activ
             return getattr(self._conn, name)
 
     @contextmanager
-    def missing_id_transaction():
-        with original_transaction() as conn:
+    def missing_id_transaction(**kwargs):
+        with original_transaction(**kwargs) as conn:
             yield MissingIdConnection(conn)
 
     monkeypatch.setattr(quizzes_db, "transaction", missing_id_transaction)

@@ -135,7 +135,7 @@ async def debug_budget_summary(
             - day (Any): Daily usage summary as returned by `summarize_usage_for_key_day`.
             - month (Any): Monthly usage summary as returned by `summarize_usage_for_key_month`.
             - over_budget (bool): `true` if the key is over its budget, `false` otherwise.
-            - reasons (Any): Explanation or list of reasons from `is_key_over_budget`.
+            - reasons (Any): Reasons calculated from the displayed usage.
     """
     resolved = await _resolve_api_key_id(request, X_API_KEY)
     key_id = resolved.get("api_key_id")
@@ -145,15 +145,15 @@ async def debug_budget_summary(
     limits = await _virtual_keys.get_key_limits(int(key_id))
     day = await _virtual_keys.summarize_usage_for_key_day(int(key_id))
     month = await _virtual_keys.summarize_usage_for_key_month(int(key_id))
-    decision = await _virtual_keys.is_key_over_budget(int(key_id))
+    reasons = _virtual_keys.budget_exceeded_reasons(limits, day, month)
     return {
         "status": "ok",
         "api_key_id": key_id,
         "limits": limits,
         "day": day,
         "month": month,
-        "over_budget": decision.get("over"),
-        "reasons": decision.get("reasons"),
+        "over_budget": bool(reasons),
+        "reasons": reasons,
     }
 
 

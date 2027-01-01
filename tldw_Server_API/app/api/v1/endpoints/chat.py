@@ -431,7 +431,7 @@ from tldw_Server_API.app.core.Chat import completion_settings as _completion_set
 from tldw_Server_API.app.core.Chat.completion_settings import DEFAULT_SAVE_TO_DB as DEFAULT_SAVE_TO_DB
 from tldw_Server_API.app.core.config import load_comprehensive_config
 from tldw_Server_API.app.core.config_sections.auth import load_auth_config, resolve_jwt_secret_key
-from tldw_Server_API.app.core.config_sections.chat import provider_fallback_enabled_env
+from tldw_Server_API.app.core.config_sections.chat import parse_chat_integer, provider_fallback_enabled_env
 
 _config = _completion_settings.CONFIG
 _chat_config = _completion_settings.CHAT_CONFIG
@@ -460,9 +460,11 @@ def _cfg_float(key: str, fallback: float) -> float:
 RECENCY_HALF_LIFE_DAYS: float = _cfg_float("half_life_days", 14.0)
 CHAT_BM25_WEIGHT: float = _cfg_float("w_bm25", 0.65)
 CHAT_RECENCY_WEIGHT: float = _cfg_float("w_recency", 0.35)
-ANALYTICS_MAX_RANGE_DAYS: int = int(_chat_config.get("analytics_max_range_days", 180))
-TREE_MESSAGE_CAP_DEFAULT: int = int(_chat_config.get("tree_message_cap_default", 200))
-TREE_MESSAGE_CAP_MAX: int = int(_chat_config.get("tree_message_cap_max", 500))
+ANALYTICS_MAX_RANGE_DAYS: int = _completion_settings.chat_limit("analytics_max_range_days", 180)
+TREE_MESSAGE_CAP_MAX: int = _completion_settings.chat_limit("tree_message_cap_max", 500)
+TREE_MESSAGE_CAP_DEFAULT: int = _completion_settings.chat_limit(
+    "tree_message_cap_default", 200, maximum=TREE_MESSAGE_CAP_MAX
+)
 
 
 # Chat-Commands feature toggles (env overrides take priority)
@@ -957,7 +959,7 @@ async def list_chat_commands(
     tags=["chat"],
     responses={
         status.HTTP_200_OK: {"description": "Validation report produced successfully"},
-        status.HTTP_422_UNPROCESSABLE_ENTITY: {"description": "Invalid request schema"},
+        status.HTTP_422_UNPROCESSABLE_CONTENT: {"description": "Invalid request schema"},
     },
     dependencies=[
         Depends(rbac_rate_limit("chat.dictionaries.validate")),
@@ -1687,15 +1689,16 @@ def _verify_message_ownership(
     message_id: str,
     current_user: User,
     scope: ConversationScopeParams | None = None,
+    *,
+    include_content: bool = True,
 ) -> dict[str, Any]:
-    message = db.get_message_by_id(message_id)
-    if not message:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Message {message_id} not found",
-        )
-    conversation_id = message.get("conversation_id")
-    if not conversation_id:
+    """Load snippet content only for callers that use the returned message."""
+    if include_content:
+        message = db.get_message_by_id(message_id)
+    else:
+        message = {"conversation_id": db.get_message_conversation_id(message_id)}
+    conversation_id = message.get("conversation_id") if message else None
+    if not message or not conversation_id:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Message {message_id} not found",
@@ -1719,12 +1722,18 @@ def _replace_conversation_keywords(
 
 _KNOWLEDGE_QA_SHARE_LINKS_SETTINGS_KEY = "knowledge_qa_share_links"
 _KNOWLEDGE_QA_SHARE_TOKEN_VERSION = 1
-_KNOWLEDGE_QA_SHARE_DEFAULT_TTL_SECONDS = max(
-    300, int(os.getenv("KNOWLEDGE_QA_SHARE_LINK_DEFAULT_TTL_SECONDS", "604800"))
+_KNOWLEDGE_QA_SHARE_MAX_TTL_SECONDS = parse_chat_integer(
+    os.getenv("KNOWLEDGE_QA_SHARE_LINK_MAX_TTL_SECONDS"),
+    2592000,
+    minimum=300,
+    setting="KNOWLEDGE_QA_SHARE_LINK_MAX_TTL_SECONDS",
 )
-_KNOWLEDGE_QA_SHARE_MAX_TTL_SECONDS = max(
-    _KNOWLEDGE_QA_SHARE_DEFAULT_TTL_SECONDS,
-    int(os.getenv("KNOWLEDGE_QA_SHARE_LINK_MAX_TTL_SECONDS", "2592000")),
+_KNOWLEDGE_QA_SHARE_DEFAULT_TTL_SECONDS = parse_chat_integer(
+    os.getenv("KNOWLEDGE_QA_SHARE_LINK_DEFAULT_TTL_SECONDS"),
+    604800,
+    minimum=300,
+    maximum=_KNOWLEDGE_QA_SHARE_MAX_TTL_SECONDS,
+    setting="KNOWLEDGE_QA_SHARE_LINK_DEFAULT_TTL_SECONDS",
 )
 
 
@@ -1781,8 +1790,12 @@ def _build_knowledge_qa_share_token(payload: dict[str, Any]) -> str:
 
 
 def _decode_knowledge_qa_share_token(token: str) -> dict[str, Any]:
-    # 400 for input we cannot decode, 403 for input that decodes but fails the
-    # signature compare. The token MACs the encoded payload segment, not raw bytes.
+    # A SHA-256 digest has 43 unpadded base64url characters. Check the size
+    # before verification so a truncated signature is a malformed link (400).
+    separator = token.rfind(".") if isinstance(token, str) else -1
+    if separator <= 0 or len(token) - separator - 1 != 43:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Malformed share token")
+
     try:
         raw_payload = verify_signed_token(
             token,
@@ -2039,7 +2052,7 @@ def save_chat_knowledge(
                     parent=parent,
                 )
             except KnowledgeFlashcardError as exc:
-                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
 
         export_status = "not_requested"
         if payload.export_to != "none":
@@ -2800,15 +2813,6 @@ async def create_conversation_share_link(
         "created_by_user_id": str(current_user.id),
         "label": request_body.label.strip() if isinstance(request_body.label, str) and request_body.label.strip() else None,
     }
-    links.append(link_entry)
-    _persist_knowledge_qa_share_links(
-        db,
-        conversation_id,
-        links,
-        conversation=conversation,
-        expected_settings_version=settings_version,
-    )
-
     token_payload = {
         "v": _KNOWLEDGE_QA_SHARE_TOKEN_VERSION,
         "conversation_id": conversation.get("id") or conversation_id,
@@ -2818,6 +2822,17 @@ async def create_conversation_share_link(
         "exp": int(expires_at.timestamp()),
     }
     token = _build_knowledge_qa_share_token(token_payload)
+
+    # Do not register a link unless its token can be issued.
+    links.append(link_entry)
+    _persist_knowledge_qa_share_links(
+        db,
+        conversation_id,
+        links,
+        conversation=conversation,
+        expected_settings_version=settings_version,
+    )
+
     share_path = f"/knowledge/shared/{token}"
 
     return ConversationShareLinkResponse(
@@ -3201,7 +3216,7 @@ async def persist_rag_context(
     """Persist RAG context (citations, retrieved documents, settings) with a message."""
     try:
         scope = _resolve_conversation_scope(scope_type, workspace_id)
-        _verify_message_ownership(db, message_id, current_user, scope)
+        _verify_message_ownership(db, message_id, current_user, scope, include_content=False)
 
         if request_body.message_id != message_id:
             raise HTTPException(
@@ -3262,7 +3277,7 @@ async def get_rag_context(
     """Retrieve RAG context stored with a message."""
     try:
         scope = _resolve_conversation_scope(scope_type, workspace_id)
-        _verify_message_ownership(db, message_id, current_user, scope)
+        _verify_message_ownership(db, message_id, current_user, scope, include_content=False)
 
         rag_context = db.get_message_rag_context(message_id)
         if not rag_context:
