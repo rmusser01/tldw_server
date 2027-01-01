@@ -163,7 +163,9 @@ The runtime stores turn request keys before model work starts. If the same key a
 
 Model `visual_directives` are resolved by the backend against the session's approved VN asset-pack manifest. Resolved assets update scene state and unresolved directives remain warning-only: the text/model turn can still complete, while the runtime records a rejection event with a stable reason such as `asset_not_found` or `manifest_unavailable`.
 
-Story mode is backend-authoritative. A `choice_id` is accepted only when it matches the current persisted `scene_state.visible_choices` for the submitted `client_scene_version`. Accepted Story choices atomically create branch metadata, append `turn_started` and `choice_selected`, set the scene state's `active_branch_node_id`, clear `visible_choices`, and only then call the turn adapter/model. This lets custom frontends submit simple choice IDs without owning branch persistence. Story `custom_action` is non-branching and is stored as a normal `user_turn`.
+Each menu needs distinct, nonblank option IDs. Authored scripts require explicit string IDs on every option and can reuse them in other menus. Story model output accepts `id` or `key`. If neither is supplied, the parser uses `choice-N` for the one-based position. When that ID is already reserved by an explicit option, the parser picks an unused number above the menu length. Repeated explicit IDs fail parsing. Saved scenes keep their original IDs.
+
+Story mode is backend-authoritative. A `choice_id` must match exactly one option in the persisted `scene_state.visible_choices` for the submitted `client_scene_version`. Accepted Story choices atomically create branch metadata, append `turn_started` and `choice_selected`, set the scene state's `active_branch_node_id`, clear `visible_choices`, and only then call the turn adapter/model. This lets custom frontends submit simple choice IDs without owning branch persistence. Story `custom_action` is non-branching and is stored as a normal `user_turn`.
 
 Freeform turn:
 
@@ -249,7 +251,7 @@ Model or parse failures are recorded as turn/event state and returned as `502 mo
 Validation errors returned as HTTP 400 include:
 
 - `choice_not_allowed`: Freeform received `choice_id`, or Story received freeform `input_text`.
-- `invalid_choice_id`: Story `choice_id` is not in the persisted current `visible_choices`.
+- `invalid_choice_id` means the requested ID is missing, blank or ambiguous in the current menu. The server leaves the branch unchanged.
 - `retry_last_turn_not_failed`: no latest failed accepted turn is available to retry.
 
 ## Scripted Story Revision History

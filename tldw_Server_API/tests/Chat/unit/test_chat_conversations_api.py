@@ -332,7 +332,10 @@ def test_local_conversation_patch_settles_metadata_and_links(tmp_path, request, 
     client = _build_app(db)
     client.app.add_middleware(ChaChaOperationMiddleware)
     client.app.dependency_overrides[get_request_user] = lambda: SimpleNamespace(id=1)
-    monkeypatch.setattr(chat_router, "active_coordinator", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Sync.v2.server_origin.get_active_server_origin_sync_service_for_user",
+        lambda *args, **kwargs: None,
+    )
     monkeypatch.setattr("tldw_Server_API.app.core.Chat.conversation_enrichment.schedule_conversation_clustering", lambda db: None)
     cid = db.add_conversation({"title": "Conversation"})
     message_id = db.add_message({"conversation_id": cid, "sender": "user", "content": "Hello"})

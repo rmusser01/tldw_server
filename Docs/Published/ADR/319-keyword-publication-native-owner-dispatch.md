@@ -5,7 +5,7 @@
 **Backfilled from:** not backfilled
 **Decision owner:** Human requester, written-spec approval on 2026-09-29
 **Related task:** TASK-12020.50.2
-**Related spec/plan:** [Owner dispatch design](../superpowers/specs/2026-09-28-keyword-publication-owner-dispatch-design.md), [implementation plan](../superpowers/plans/2026-09-27-keyword-publication-sqlite-bindings.md)
+**Related spec/plan:** `Docs/superpowers/specs/2026-09-28-keyword-publication-owner-dispatch-design.md`, `Docs/superpowers/plans/2026-09-27-keyword-publication-sqlite-bindings.md`
 
 ## Decision
 

@@ -27,7 +27,10 @@ def test_local_knowledge_save_settles_note_tags_and_card(tmp_path, request, monk
     backend = request.getfixturevalue("pg_restricted_backend") if engine == "postgres" else None
     db = CharactersRAGDB(str(tmp_path / "knowledge.db"), client_id="1", backend=backend)
     request.addfinalizer(db.close_all_connections)
-    monkeypatch.setattr(chat_router, "active_coordinator", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Sync.v2.server_origin.get_active_server_origin_sync_service_for_user",
+        lambda *args, **kwargs: None,
+    )
     client = _build_app(db)
     client.app.add_middleware(ChaChaOperationMiddleware)
     client.app.dependency_overrides[get_request_user] = lambda: SimpleNamespace(id=1)

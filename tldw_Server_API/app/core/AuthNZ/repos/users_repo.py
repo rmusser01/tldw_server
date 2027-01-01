@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import sqlite3
 import uuid as uuid_module
 from dataclasses import dataclass
@@ -28,6 +29,34 @@ LOCKED_USER_BY_PREVIOUS_EMAIL_SQL: dict[str, str] = {
     "sqlite": "SELECT * FROM users WHERE security_locked_at IS NOT NULL AND LOWER(previous_email) = LOWER(?) "
     "AND datetime(email_changed_at) > datetime(?) LIMIT 2",
 }
+
+# These templates take repository-owned SQL fragments only. Membership predicates
+# select IDs to avoid repeating users with several matching memberships.
+_PROFILE_ORG_SCOPE_SQL = """
+    u.id IN (
+        SELECT om.user_id FROM org_members om
+        WHERE om.status = 'active' AND om.org_id {org_ids}
+    )
+"""
+_PROFILE_TEAM_SCOPE_SQL = """
+    u.id IN (
+        SELECT tm.user_id FROM team_members tm
+        JOIN teams t ON t.id = tm.team_id
+        JOIN org_members om ON om.org_id = t.org_id AND om.user_id = tm.user_id
+        WHERE om.status = 'active' AND LOWER(COALESCE(tm.status, 'active')) = 'active'
+          AND tm.team_id {team_ids}
+    )
+"""
+_PROFILE_PAGE_SQL = """
+    WITH matching AS ({matching}),
+    page AS (SELECT id FROM matching ORDER BY id LIMIT ? OFFSET ?)
+    SELECT totals.target_count, u.id, u.uuid, u.username, u.email, u.role,
+           u.is_active, u.is_verified, u.created_at, u.updated_at, u.last_login, u.storage_used_mb
+    FROM (SELECT COUNT(*) AS target_count FROM matching) totals
+    LEFT JOIN page ON TRUE
+    LEFT JOIN users u ON u.id = page.id
+    ORDER BY page.id
+"""
 
 
 @dataclass
@@ -251,6 +280,73 @@ class AuthnzUsersRepo:
             "SELECT 1 FROM users WHERE LOWER(email) = LOWER(?) AND id <> ? LIMIT 1", email.strip(), int(user_id)
         )
         return found is not None
+
+    async def profile_targets(
+        self,
+        *,
+        org_ids: set[int] | None,
+        team_ids: set[int],
+        user_ids: list[int] | None,
+        role: str | None,
+        is_active: bool | None,
+        search: str | None,
+        offset: int,
+        limit: int | None,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Fetch one profile page with its total, or just matching IDs for a bulk operation.
+
+        None for org_ids means platform scope. Otherwise membership in a managed
+        organization OR a managed team qualifies, once per user. All values are
+        bound, including ID arrays that could exceed SQLite's placeholder limit.
+        """
+        postgres = self._is_postgres_backend()
+        params: list[Any] = []
+        conditions: list[str] = []
+
+        def id_filter(ids: list[int]) -> str:
+            """Bind each selection as one parameter on either backend."""
+            params.append(ids if postgres else json.dumps(ids))
+            return "= ANY(?::bigint[])" if postgres else "IN (SELECT value FROM json_each(?))"
+
+        if user_ids is not None:
+            valid_ids = [uid for uid in user_ids if -(1 << 63) <= uid < (1 << 63)]
+            if not valid_ids:
+                return [], 0
+            conditions.append("u.id " + id_filter(valid_ids))
+        if org_ids is not None:
+            scopes = []
+            if org_ids:
+                scopes.append(_PROFILE_ORG_SCOPE_SQL.format(org_ids=id_filter(sorted(org_ids))))
+            if team_ids:
+                scopes.append(_PROFILE_TEAM_SCOPE_SQL.format(team_ids=id_filter(sorted(team_ids))))
+            if not scopes:
+                return [], 0
+            conditions.append("(" + " OR ".join(scopes) + ")")
+        if role:
+            conditions.append("u.role = ?")
+            params.append(role)
+        if is_active is not None:
+            conditions.append("u.is_active = ?")
+            params.append(is_active)
+        if search:
+            operator = "ILIKE" if postgres else "LIKE"
+            conditions.append(f"(u.username {operator} ? OR u.email {operator} ?)")
+            params.extend([f"%{search}%"] * 2)
+
+        matching = "SELECT u.id FROM users u"
+        if conditions:
+            matching += " WHERE " + " AND ".join(conditions)
+        if limit is None:
+            # One statement freezes the finite set before any mutation changes membership.
+            rows = await self.db_pool.fetchall(matching + " ORDER BY u.id", params)
+            return [dict(row) for row in rows], len(rows)
+
+        # Keep totals on out-of-range pages and read the count and page from
+        # the same snapshot. Hydrate only the page, never all matching users.
+        query = _PROFILE_PAGE_SQL.format(matching=matching)
+        rows = await self.db_pool.fetchall(query, [*params, limit, min(offset, (1 << 63) - 1)])
+        users = [self._normalize_user_record(row) for row in rows if row["id"] is not None]
+        return users, int(rows[0]["target_count"])
 
     async def list_users(
         self,

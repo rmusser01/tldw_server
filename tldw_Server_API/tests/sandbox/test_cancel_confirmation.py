@@ -281,12 +281,16 @@ def test_vz_cancel_can_use_durable_backend_identity(monkeypatch):
     helper.terminate_vm.assert_called_once_with("actual-vm-id")
 
 
-def test_lima_failed_stop_retains_ownership(monkeypatch):
+def test_lima_failed_stop_retains_ownership(monkeypatch, tmp_path):
     from tldw_Server_API.app.core.Sandbox.runners import lima_runner as module
 
     monkeypatch.setattr(module.LimaRunner, "_active_vm", {"retained": "lima-owned"})
-    monkeypatch.setattr(module.subprocess, "run", Mock(return_value=SimpleNamespace(returncode=1)))
+    limactl = str(tmp_path / "Host Tools" / "limactl")
+    monkeypatch.setattr(module.shutil, "which", lambda name: limactl if name == "limactl" else None)
+    run = Mock(return_value=SimpleNamespace(returncode=1))
+    monkeypatch.setattr(module.subprocess, "run", run)
     assert module.LimaRunner.cancel_run("retained") is False
+    assert run.call_args.args[0] == [limactl, "stop", "lima-owned"]
     assert module.LimaRunner._active_vm["retained"] == "lima-owned"
 
 
