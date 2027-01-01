@@ -229,7 +229,13 @@ class UserProfileBulkUpdateRequest(BaseModel):
     updates: list[UserProfileUpdateEntry] = Field(default_factory=list)
     dry_run: bool = Field(False, description="Validate only, do not persist")
     confirm: bool = Field(False, description="Confirm large updates past the threshold")
-    user_ids: Optional[list[int]] = Field(None, description="Explicit list of user IDs to update")
+    user_ids: Optional[list[int]] = Field(
+        None,
+        description=(
+            "Limit the update to these users. Omitted or null selects all users matching the filters. "
+            "An empty list selects none."
+        ),
+    )
     org_id: Optional[int] = Field(None, description="Restrict to a specific organization")
     team_id: Optional[int] = Field(None, description="Restrict to a specific team")
     role: Optional[str] = Field(None, description="Filter by role")
