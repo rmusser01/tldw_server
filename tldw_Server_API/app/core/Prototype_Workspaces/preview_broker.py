@@ -112,6 +112,9 @@ class PrototypePreviewBroker:
         if not str(runtime_target_url or "").strip():
             raise ValueError("runtime_target_url is required")
 
+        if not await self._snapshot_in_workspace(snapshot_id, prototype_workspace_id):
+            raise PrototypeTerminalRuntimeError("prototype snapshot not found in workspace")
+
         session: dict[str, Any] | None = None
         preview_scope = PrototypePreviewScope.CANONICAL
         actor_key = f"workspace:{prototype_workspace_id}"
@@ -327,7 +330,18 @@ class PrototypePreviewBroker:
             "runtime_target_url": record.get("target_ref"),
         }
 
+    async def _snapshot_in_workspace(self, snapshot_id: str, workspace_id: str) -> bool:
+        """Only persisted snapshots in this workspace can back preview grants."""
+        if not snapshot_id:
+            return False
+        snapshot = await self._repo.get_snapshot(snapshot_id)
+        return bool(snapshot and snapshot.get("prototype_workspace_id") == workspace_id)
+
     async def _is_grant_still_authorized(self, record: PrototypePreviewHandleRecord) -> bool:
+        if not await self._snapshot_in_workspace(
+            str(record.metadata.get("snapshot_id") or ""), record.prototype_workspace_id
+        ):
+            return False
         if record.preview_scope == PrototypePreviewScope.CANONICAL:
             workspace = await self._repo.get_workspace(record.prototype_workspace_id)
             return bool(workspace) and not bool(workspace.get("is_archived"))
@@ -337,8 +351,8 @@ class PrototypePreviewBroker:
         session = await self._repo.get_session(record.prototype_session_id)
         if (
             not session
-            or session.get("is_revoked")
             or session.get("prototype_workspace_id") != record.prototype_workspace_id
+            or session.get("is_revoked")
         ):
             return False
         try:
@@ -374,9 +388,8 @@ class PrototypePreviewBroker:
             not actor
             or actor.get("prototype_workspace_id") != session.get("prototype_workspace_id")
             or actor.get("share_link_id") != session.get("share_link_id")
+            or actor.get("is_revoked")
         ):
-            return False
-        if actor.get("is_revoked"):
             return False
         expires_at = _normalize_iso8601(actor.get("expires_at"))
         return not (expires_at and expires_at <= _utc_now())

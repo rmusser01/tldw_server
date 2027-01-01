@@ -62,7 +62,7 @@ Developer Code Guide: `Docs/Code_Documentation/Guides/Chatbooks_Code_Guide.md:1`
   -------------------
   Client
     → POST /api/v1/chatbooks/import (multipart file)
-      → Save to per-user temp → Validate ZIP → Secure extract → Import selections
+      → Save to per-user temp → Validate ZIP metadata → Verify members during extraction → Import selections
       → Sync: return counts/warnings; Async: create ImportJob + process in background
   ```
 - Key Components:
@@ -98,6 +98,14 @@ Developer Code Guide: `Docs/Code_Documentation/Guides/Chatbooks_Code_Guide.md:1`
   - tldw_Server_API/tests/Chatbooks/test_chatbooks_signed_urls.py
   - tldw_Server_API/tests/Chatbooks/test_chatbook_service.py
   - tldw_Server_API/tests/integration/test_chatbook_integration.py
+
+### Upload and extraction lifecycle
+
+Preview and synchronous import measure and copy the upload in worker threads. They check the configured size limit before copying. A cancelled request waits for a started file operation to finish before releasing its upload. This also applies to OpenWebUI JSON and SQLite imports and previews.
+
+Native ZIP preview and import check metadata and all destination paths before extracting. The reader verifies each member's CRC as it streams into a private temporary directory. Manifest processing starts only after extraction completes. The service removes the directory on both success and failure.
+
+Queued uploads still get a standalone integrity pass before Jobs accepts ownership. The worker validates the staged archive again while extracting it. Standalone `ChatbookValidator.validate_zip_file(path)` also checks all member CRCs without extracting.
 
 ## 3. Developer-Related/Relevant Information for Contributors
 

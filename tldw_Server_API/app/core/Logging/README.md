@@ -46,6 +46,11 @@ domain-specific fields.
 - Add new context fields through `log_context(...)` call sites, not by adding
   globals.
 - Add access-log fields only when they are bounded and non-sensitive.
+- Strip API queries and mask credential path segments before logging, including
+  failed requests. Register new token-bearing routes in `access_log_middleware.py`
+  and `tests/Logging/test_access_log_redaction.py`.
+- Apply equivalent filtering at the reverse proxy. The API cannot sanitize
+  logs that an upstream server has already written.
 
 ## Testing
 
