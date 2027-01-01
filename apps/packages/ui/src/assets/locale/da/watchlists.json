@@ -78,7 +78,8 @@
     "jobsTooltip": "Planlagte opgaver, der tjekker dine feeds for nyt indhold",
     "outputsTooltip": "Genererede rapporter og resuméer fra dine feeds",
     "runsTooltip": "Registreringer af de enkelte kørsler af dine overvågninger",
-    "sourcesTooltip": "RSS-feeds, websteder eller fora, du vil overvåge"
+    "sourcesTooltip": "RSS-feeds, websteder eller fora, du vil overvåge",
+    "setupHealthTooltip": "Feeds, overvågninger og kørselsaktivitet for denne overvågningsliste"
   },
   "quickActions": {
     "label": "Gå til",
@@ -3436,7 +3437,7 @@
         "long": "Lang"
       },
       "sourcePlaceholder": "Blokindhold/Jinja-kildekode",
-      "generateDisabledHint": "Vælg en fuldført kørsel ovenfor for at generere dette afsnit med AI.",
+      "generateDisabledHint": "Vælg en fuldført kørsel ovenfor for at lave en kladde til dette afsnit ud fra kørslens elementer.",
       "blocks": {
         "CtaFooterBlock": "CTA-sidefod",
         "FinalFlowCheckBlock": "Afsluttende flowtjek",

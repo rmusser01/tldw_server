@@ -78,7 +78,8 @@
     "jobsTooltip": "Tâches planifiées qui vérifient vos flux pour trouver du nouveau contenu",
     "outputsTooltip": "Rapports et résumés générés à partir de vos flux",
     "runsTooltip": "Historique de chaque exécution de vos moniteurs",
-    "sourcesTooltip": "Flux RSS, sites web ou forums que vous souhaitez surveiller"
+    "sourcesTooltip": "Flux RSS, sites web ou forums que vous souhaitez surveiller",
+    "setupHealthTooltip": "Flux, moniteurs et activité des exécutions de cette liste de veille"
   },
   "quickActions": {
     "label": "Aller à",
@@ -3439,7 +3440,7 @@
         "long": "Longue"
       },
       "sourcePlaceholder": "Contenu du bloc / code Jinja",
-      "generateDisabledHint": "Sélectionnez ci-dessus une exécution terminée pour générer cette section avec l’IA.",
+      "generateDisabledHint": "Sélectionnez ci-dessus une exécution terminée pour créer un brouillon de cette section à partir des éléments de l’exécution.",
       "blocks": {
         "CtaFooterBlock": "Pied de page avec appel à l’action",
         "FinalFlowCheckBlock": "Contrôle de fluidité final",

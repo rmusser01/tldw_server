@@ -78,7 +78,8 @@
     "jobsTooltip": "フィードに新しいコンテンツがないかをスケジュールに従って確認するタスク",
     "outputsTooltip": "フィードから生成したレポートと要約",
     "runsTooltip": "モニターの個々の実行記録",
-    "sourcesTooltip": "監視したい RSS フィード、ウェブサイト、フォーラム"
+    "sourcesTooltip": "監視したい RSS フィード、ウェブサイト、フォーラム",
+    "setupHealthTooltip": "このウォッチリストのフィード、モニター、実行アクティビティ"
   },
   "quickActions": {
     "label": "移動先",
@@ -3436,7 +3437,7 @@
         "long": "長め"
       },
       "sourcePlaceholder": "ブロックの内容／Jinja ソース",
-      "generateDisabledHint": "AI でこのセクションを生成するには、上で完了した実行を選択してください。",
+      "generateDisabledHint": "実行の項目からこのセクションの下書きを作成するには、上で完了した実行を選択してください。",
       "blocks": {
         "CtaFooterBlock": "CTA フッター",
         "FinalFlowCheckBlock": "最終の流れチェック",

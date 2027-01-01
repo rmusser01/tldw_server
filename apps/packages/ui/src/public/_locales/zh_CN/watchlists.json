@@ -7481,6 +7481,9 @@
   "tabs_sourcesTooltip": {
     "message": "您要监控的 RSS 订阅源、网站或论坛"
   },
+  "tabs_setupHealthTooltip": {
+    "message": "此监视列表的订阅源、监视器和运行活动"
+  },
   "templates_docs_snippets": {
     "message": "代码片段"
   },
@@ -7590,7 +7593,7 @@
     "message": "区块内容/Jinja 源代码"
   },
   "templates_visual_generateDisabledHint": {
-    "message": "请在上方选择一次已完成的运行，以使用 AI 生成此版块。"
+    "message": "请在上方选择一次已完成的运行，以根据该次运行的条目起草此版块。"
   },
   "templates_visual_blocks_CtaFooterBlock": {
     "message": "行动号召页脚"

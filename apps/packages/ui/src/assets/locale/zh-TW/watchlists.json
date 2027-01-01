@@ -78,7 +78,8 @@
     "jobsTooltip": "定期檢查訂閱來源新內容的排程工作",
     "outputsTooltip": "根據訂閱來源產生的報告和摘要",
     "runsTooltip": "監視器的每次執行記錄",
-    "sourcesTooltip": "您要監控的 RSS 訂閱來源、網站或論壇"
+    "sourcesTooltip": "您要監控的 RSS 訂閱來源、網站或論壇",
+    "setupHealthTooltip": "此監視清單的訂閱來源、監視器和執行活動"
   },
   "quickActions": {
     "label": "跳至",
@@ -3436,7 +3437,7 @@
         "long": "長"
       },
       "sourcePlaceholder": "區塊內容/Jinja 原始碼",
-      "generateDisabledHint": "請在上方選擇一次已完成的執行，以使用 AI 產生此區段。",
+      "generateDisabledHint": "請在上方選擇一次已完成的執行，以根據該次執行的項目草擬此區段。",
       "blocks": {
         "CtaFooterBlock": "行動呼籲頁尾",
         "FinalFlowCheckBlock": "最終連貫性檢查",

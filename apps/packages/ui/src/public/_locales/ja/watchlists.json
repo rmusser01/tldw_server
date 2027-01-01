@@ -7481,6 +7481,9 @@
   "tabs_sourcesTooltip": {
     "message": "監視したい RSS フィード、ウェブサイト、フォーラム"
   },
+  "tabs_setupHealthTooltip": {
+    "message": "このウォッチリストのフィード、モニター、実行アクティビティ"
+  },
   "templates_docs_snippets": {
     "message": "スニペット"
   },
@@ -7590,7 +7593,7 @@
     "message": "ブロックの内容／Jinja ソース"
   },
   "templates_visual_generateDisabledHint": {
-    "message": "AI でこのセクションを生成するには、上で完了した実行を選択してください。"
+    "message": "実行の項目からこのセクションの下書きを作成するには、上で完了した実行を選択してください。"
   },
   "templates_visual_blocks_CtaFooterBlock": {
     "message": "CTA フッター"

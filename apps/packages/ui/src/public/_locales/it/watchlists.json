@@ -7490,6 +7490,9 @@
   "tabs_sourcesTooltip": {
     "message": "Feed RSS, siti web o forum che vuoi monitorare"
   },
+  "tabs_setupHealthTooltip": {
+    "message": "Feed, monitor e attività delle esecuzioni di questa lista di controllo"
+  },
   "templates_docs_snippets": {
     "message": "Snippet"
   },
@@ -7599,7 +7602,7 @@
     "message": "Contenuto del blocco / codice Jinja"
   },
   "templates_visual_generateDisabledHint": {
-    "message": "Seleziona qui sopra un’esecuzione completata per generare questa sezione con l’IA."
+    "message": "Seleziona qui sopra un’esecuzione completata per creare una bozza di questa sezione a partire dagli elementi dell’esecuzione."
   },
   "templates_visual_blocks_CtaFooterBlock": {
     "message": "Piè di pagina con invito all’azione"

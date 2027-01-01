@@ -78,7 +78,8 @@
     "jobsTooltip": "Schemalagda uppgifter som kontrollerar dina flöden efter nytt innehåll",
     "outputsTooltip": "Skapade rapporter och sammanfattningar från dina flöden",
     "runsTooltip": "Poster för varje enskild körning av dina bevakare",
-    "sourcesTooltip": "RSS-flöden, webbplatser eller forum som du vill bevaka"
+    "sourcesTooltip": "RSS-flöden, webbplatser eller forum som du vill bevaka",
+    "setupHealthTooltip": "Flöden, bevakare och körningsaktivitet för den här bevakningslistan"
   },
   "quickActions": {
     "label": "Gå till",
@@ -3436,7 +3437,7 @@
         "long": "Lång"
       },
       "sourcePlaceholder": "Blockinnehåll/Jinja-källkod",
-      "generateDisabledHint": "Välj en slutförd körning ovan för att skapa avsnittet med AI.",
+      "generateDisabledHint": "Välj en slutförd körning ovan för att skapa ett utkast till avsnittet utifrån körningens objekt.",
       "blocks": {
         "CtaFooterBlock": "CTA-sidfot",
         "FinalFlowCheckBlock": "Slutlig kontroll av textflyt",

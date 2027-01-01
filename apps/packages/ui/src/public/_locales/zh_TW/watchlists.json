@@ -7481,6 +7481,9 @@
   "tabs_sourcesTooltip": {
     "message": "您要監控的 RSS 訂閱來源、網站或論壇"
   },
+  "tabs_setupHealthTooltip": {
+    "message": "此監視清單的訂閱來源、監視器和執行活動"
+  },
   "templates_docs_snippets": {
     "message": "程式碼片段"
   },
@@ -7590,7 +7593,7 @@
     "message": "區塊內容/Jinja 原始碼"
   },
   "templates_visual_generateDisabledHint": {
-    "message": "請在上方選擇一次已完成的執行，以使用 AI 產生此區段。"
+    "message": "請在上方選擇一次已完成的執行，以根據該次執行的項目草擬此區段。"
   },
   "templates_visual_blocks_CtaFooterBlock": {
     "message": "行動呼籲頁尾"
