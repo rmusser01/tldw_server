@@ -127,6 +127,12 @@ Response:
 }
 ```
 
+### Unified items
+
+`GET /api/v1/items` checks Collections first. If no rows match, a query with `job_id`, `run_id`, `origin`, `status_filter` or `favorite` returns an empty page. Other queries can fall back to saved media. The `domain` filter matches the URL hostname before counting and paging, excluding media without a hostname.
+
+Saved media items and output templates use the latest active version’s analysis and publication metadata. With no analysis, the summary uses up to 500 characters of the media text and adds `...` when truncated.
+
 ## Detail
 
 `GET /api/v1/reading/items/{id}`

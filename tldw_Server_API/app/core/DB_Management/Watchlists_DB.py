@@ -643,6 +643,29 @@ _WATCHLISTS_REQUIRED_TABLES = (
 _SAVED_VIEW_DEFAULT_INDEX = "ux_watchlist_item_saved_views_default"
 _OUTPUT_PRESET_DEFAULT_INDEX = "ux_watchlist_output_presets_default"
 
+# Created last: _watchlists_schema_present() reads ``deleted_jobs`` as the end of the schema.
+_WATCHLIST_DELETED_ROWS_DDL = """
+    CREATE TABLE IF NOT EXISTS deleted_sources (
+        user_id TEXT NOT NULL,
+        source_id {id_type} NOT NULL,
+        payload_json TEXT NOT NULL,
+        deleted_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, source_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_deleted_sources_expires ON deleted_sources(expires_at);
+
+    CREATE TABLE IF NOT EXISTS deleted_jobs (
+        user_id TEXT NOT NULL,
+        job_id {id_type} NOT NULL,
+        payload_json TEXT NOT NULL,
+        deleted_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, job_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_deleted_jobs_expires ON deleted_jobs(expires_at);
+"""
+
 _WATCHLIST_RETIREMENT_RLS_DDL = """
     ALTER TABLE watchlist_schedule_retirements ENABLE ROW LEVEL SECURITY;
     ALTER TABLE watchlist_schedule_retirements FORCE ROW LEVEL SECURITY;
@@ -1368,26 +1391,6 @@ class WatchlistsDatabase:
             CREATE INDEX IF NOT EXISTS idx_websub_source ON feed_websub_subscriptions(source_id);
             CREATE INDEX IF NOT EXISTS idx_websub_state ON feed_websub_subscriptions(state);
             CREATE INDEX IF NOT EXISTS idx_websub_expires ON feed_websub_subscriptions(expires_at);
-
-            CREATE TABLE IF NOT EXISTS deleted_sources (
-                user_id TEXT NOT NULL,
-                source_id BIGINT NOT NULL,
-                payload_json TEXT NOT NULL,
-                deleted_at TEXT NOT NULL,
-                expires_at TEXT NOT NULL,
-                PRIMARY KEY (user_id, source_id)
-            );
-            CREATE INDEX IF NOT EXISTS idx_deleted_sources_expires ON deleted_sources(expires_at);
-
-            CREATE TABLE IF NOT EXISTS deleted_jobs (
-                user_id TEXT NOT NULL,
-                job_id BIGINT NOT NULL,
-                payload_json TEXT NOT NULL,
-                deleted_at TEXT NOT NULL,
-                expires_at TEXT NOT NULL,
-                PRIMARY KEY (user_id, job_id)
-            );
-            CREATE INDEX IF NOT EXISTS idx_deleted_jobs_expires ON deleted_jobs(expires_at);
             """
         else:
             ddl = """
@@ -1741,29 +1744,44 @@ class WatchlistsDatabase:
             CREATE INDEX IF NOT EXISTS idx_websub_source ON feed_websub_subscriptions(source_id);
             CREATE INDEX IF NOT EXISTS idx_websub_state ON feed_websub_subscriptions(state);
             CREATE INDEX IF NOT EXISTS idx_websub_expires ON feed_websub_subscriptions(expires_at);
-
-            CREATE TABLE IF NOT EXISTS deleted_sources (
-                user_id TEXT NOT NULL,
-                source_id INTEGER NOT NULL,
-                payload_json TEXT NOT NULL,
-                deleted_at TEXT NOT NULL,
-                expires_at TEXT NOT NULL,
-                PRIMARY KEY (user_id, source_id)
-            );
-            CREATE INDEX IF NOT EXISTS idx_deleted_sources_expires ON deleted_sources(expires_at);
-
-            CREATE TABLE IF NOT EXISTS deleted_jobs (
-                user_id TEXT NOT NULL,
-                job_id INTEGER NOT NULL,
-                payload_json TEXT NOT NULL,
-                deleted_at TEXT NOT NULL,
-                expires_at TEXT NOT NULL,
-                PRIMARY KEY (user_id, job_id)
-            );
-            CREATE INDEX IF NOT EXISTS idx_deleted_jobs_expires ON deleted_jobs(expires_at);
             """
+        ddl += _WATCHLIST_DELETED_ROWS_DDL.format(id_type="BIGINT" if postgres else "INTEGER")
         backend.create_tables(ddl + _WATCHLIST_RETIREMENT_RLS_DDL if postgres else ddl)
         self._ensure_legacy_columns()
+
+    def _ensure_postgres_feed_predicate_function(self) -> None:
+        """Create the permanent PG < 16 JSONB feed-marker helper once at schema init."""
+        try:
+            with self.backend.transaction() as conn:
+                info = getattr(conn, "info", None)
+                server_version = getattr(info, "server_version", None)
+                if isinstance(server_version, int) and server_version >= 160000:
+                    return
+                self.backend.execute(
+                    """
+                    DO $$
+                    BEGIN
+                        CREATE OR REPLACE FUNCTION watchlists_is_feed(settings TEXT)
+                        RETURNS BOOLEAN LANGUAGE plpgsql IMMUTABLE STRICT AS $fn$
+                        DECLARE parsed JSONB;
+                        BEGIN
+                            parsed := settings::jsonb;
+                            RETURN parsed ->> 'collections_origin' = 'feed'
+                                OR parsed #>> '{collections,origin}' = 'feed';
+                        EXCEPTION WHEN data_exception THEN RETURN FALSE;
+                        END; $fn$;
+                    EXCEPTION WHEN unique_violation THEN
+                        NULL;
+                    END; $$;
+                    """,
+                    (),
+                    connection=conn,
+                )
+        except (*_WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS, _DatabaseError) as exc:
+            logger.warning(
+                "Skipping watchlists_is_feed helper creation error_type={}",
+                type(exc).__name__,
+            )
 
     def _ensure_legacy_columns(self) -> None:
         # Backfill columns in case tables existed (guarded to avoid noisy duplicate-column errors)
@@ -1788,6 +1806,8 @@ class WatchlistsDatabase:
                         self.backend.execute(
                             "ALTER TABLE scrape_jobs ADD COLUMN collections_feed_binding_json TEXT", (), connection=conn,
                         )
+        if self.backend.backend_type == BackendType.POSTGRESQL:
+            self._ensure_postgres_feed_predicate_function()
         if not _col_exists("scrape_jobs", "job_filters_json"):
             with contextlib.suppress(_WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS):
                 self.backend.execute("ALTER TABLE scrape_jobs ADD COLUMN job_filters_json TEXT", ())
@@ -2591,26 +2611,36 @@ class WatchlistsDatabase:
         self.get_watchlist(watchlist_id, connection=connection)
         now = _utcnow_iso()
         id_sql = next_watchlist_id_sql(self.backend, "source")
-        result = self._execute_insert(
-            f"""
-            INSERT INTO sources (id, user_id, name, url, source_type, active, created_at, updated_at)
-            VALUES ({id_sql}, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, url) DO NOTHING
-            """,  # nosec B608 - id_sql contains only fixed backend allocation expressions
-            (self.user_id, name, url, source_type, int(active), now, now),
-            connection=connection,
-        )
-        if not result.rowcount:
+        lock_clause = " FOR SHARE" if self.backend.backend_type == BackendType.POSTGRESQL else ""
+        for attempt in range(2):
+            result = self._execute_insert(
+                f"""
+                INSERT INTO sources (id, user_id, name, url, source_type, active, created_at, updated_at)
+                VALUES ({id_sql}, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, url) DO NOTHING
+                """,  # nosec B608 - id_sql contains only fixed backend allocation expressions
+                (self.user_id, name, url, source_type, int(active), now, now),
+                connection=connection,
+            )
+            if result.rowcount:
+                break
             row = self.backend.execute(
-                "SELECT id FROM sources WHERE user_id = ? AND url = ?",
+                f"""
+                SELECT id, user_id, name, url, source_type, active, settings_json, last_scraped_at, etag,
+                       last_modified, defer_until, status, consec_not_modified, consec_errors, last_success_at,
+                       created_at, updated_at
+                FROM sources WHERE user_id = ? AND url = ?{lock_clause}
+                """,  # nosec B608 - fixed lock clause
                 (self.user_id, url),
                 connection=connection,
             ).first
-            if not row:
+            if row:
+                tags_map = self._fetch_tags_for_source_ids([int(row["id"])], connection=connection)
+                existing = SourceRow(**row, tags=tags_map.get(int(row["id"]), []))
+                if existing.source_type != source_type:
+                    raise WatchlistSourceConflictError()
+                return existing
+            if attempt == 1:
                 raise RuntimeError("feed_source_disappeared")
-            existing = self.get_source(row["id"], connection=connection)
-            if existing.source_type != source_type:
-                raise WatchlistSourceConflictError()
-            return existing
 
         source_id = self._extract_lastrowid(result)
         if not source_id:
@@ -2942,23 +2972,8 @@ class WatchlistsDatabase:
                         (settings_json::jsonb ->> 'collections_origin' = 'feed'
                          OR settings_json::jsonb #>> '{collections,origin}' = 'feed') END"""
                 else:
-                    # Older PostgreSQL cannot validate JSON without casting. Keep
-                    # the exception boundary local to this pooled session.
-                    self.backend.execute(
-                        """
-                        CREATE OR REPLACE FUNCTION pg_temp.watchlists_is_feed(settings TEXT)
-                        RETURNS BOOLEAN LANGUAGE plpgsql IMMUTABLE STRICT AS $$
-                        DECLARE parsed JSONB;
-                        BEGIN
-                            parsed := settings::jsonb;
-                            RETURN parsed ->> 'collections_origin' = 'feed'
-                                OR parsed #>> '{collections,origin}' = 'feed';
-                        EXCEPTION WHEN data_exception THEN RETURN FALSE;
-                        END; $$
-                        """,
-                        connection=conn,
-                    )
-                    marker = "pg_temp.watchlists_is_feed(settings_json)"
+                    # Created once during PG schema init; no DDL on read path.
+                    marker = "watchlists_is_feed(settings_json)"
                 return self._source_page(f"{where} AND {marker}", params, limit, offset, connection=conn)
         marker = """CASE WHEN json_valid(settings_json) THEN
             (json_extract(settings_json, '$.collections_origin') = 'feed'
@@ -3551,6 +3566,8 @@ class WatchlistsDatabase:
     # Groups
     # ------------------------
     def create_group(self, name: str, description: str | None, parent_group_id: int | None) -> GroupRow:
+        if parent_group_id is not None:
+            self.get_group(parent_group_id)
         # Idempotent by (user_id, name)
         try:
             res = self._execute_insert(
@@ -3602,6 +3619,8 @@ class WatchlistsDatabase:
                 fields.append(f"{key} = ?")
                 params.append(patch[key])
         if "parent_group_id" in patch:
+            if patch["parent_group_id"] is not None:
+                self.get_group(patch["parent_group_id"])
             fields.append("parent_group_id = ?")
             params.append(patch["parent_group_id"])
         if fields:
@@ -3667,6 +3686,7 @@ class WatchlistsDatabase:
         job_filters_json: str | None = None,
         watchlist_id: int | None = None,
         collections_feed: SourceRow | None = None,
+        next_run_at: str | None = None,
         connection: Any | None = None,
     ) -> JobRow:
         now = _utcnow_iso()
@@ -3683,8 +3703,8 @@ class WatchlistsDatabase:
             f"""
             INSERT INTO scrape_jobs (id, user_id, name, description, scope_json, schedule_expr, active, max_concurrency,
             per_host_delay_ms, retry_policy_json, output_prefs_json, job_filters_json, schedule_timezone, watchlist_id,
-            created_at, updated_at, collections_feed_binding_json)
-            VALUES ({id_sql}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            created_at, updated_at, next_run_at, collections_feed_binding_json)
+            VALUES ({id_sql}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,  # nosec B608 - id_sql contains only fixed backend allocation expressions
             (
                 self.user_id,
@@ -3702,6 +3722,7 @@ class WatchlistsDatabase:
                 target_watchlist_id,
                 now,
                 now,
+                next_run_at,
                 binding,
             ),
             connection=connection,
@@ -3712,6 +3733,8 @@ class WatchlistsDatabase:
         return self.get_job(new_id, connection=connection)
 
     def get_job(self, job_id: int, *, connection: Any | None = None) -> JobRow:
+        if isinstance(job_id, bool) or not isinstance(job_id, int) or not (0 < job_id < 2**63):
+            raise KeyError("job_not_found")
         row = self.backend.execute(
             """
             SELECT id, user_id, name, description, scope_json, schedule_expr, schedule_timezone, active,
@@ -6545,6 +6568,22 @@ class WatchlistsDatabase:
         ).rows
         return [WatchlistContentAlertRuleRow(**row) for row in rows], total
 
+    def snapshot_content_alert_rules(self, watchlist_id: int) -> tuple[WatchlistContentAlertRuleRow, ...]:
+        """Read all enabled rules in one statement, independent of API list pagination."""
+        rows = self.backend.execute(
+            """
+            SELECT r.id, r.user_id, r.watchlist_id, r.name, r.enabled, r.rule_kind, r.match_mode,
+                   r.pattern, r.classification, r.descriptor, r.entity_type,
+                   r.source_constraints_json, r.severity, r.metadata_json, r.created_at, r.updated_at
+            FROM watchlist_content_alert_rules r
+            JOIN watchlists w ON w.id = r.watchlist_id AND w.user_id = r.user_id
+            WHERE r.user_id = ? AND r.watchlist_id = ? AND r.enabled = ? AND w.deleted_at IS NULL
+            ORDER BY r.created_at DESC, r.id DESC
+            """,
+            (self.user_id, int(watchlist_id), 1),
+        ).rows
+        return tuple(WatchlistContentAlertRuleRow(**row) for row in rows)
+
     def update_content_alert_rule(
         self,
         rule_id: int,
@@ -6643,8 +6682,66 @@ class WatchlistsDatabase:
         ).first
         return WatchlistContentAlertRow(**row) if row else None
 
-    def content_alert_duplicate_exists(self, dedupe_key: str) -> bool:
-        return self.get_content_alert_by_dedupe_key(dedupe_key) is not None
+    def accept_content_alert_match(
+        self,
+        *,
+        rule: WatchlistContentAlertRuleRow,
+        item: ScrapedItemRow,
+        snippet: str,
+        matched_text: str,
+        evidence: dict[str, Any],
+    ) -> WatchlistContentAlertRow | None:
+        """Only the insert winner may notify. Reject disabled, deleted or unowned rules at write time.
+
+        An edited rule keeps matching with its run snapshot; the edit applies from the next run.
+        """
+        dedupe_key = f"watchlist_content_alert:{rule.watchlist_id}:{rule.id}:{item.id}"
+        row = self.backend.execute(
+            """
+            INSERT INTO watchlist_content_alerts (
+                user_id, watchlist_id, rule_id, item_id, run_id, job_id, source_id,
+                severity, status, title, snippet, matched_text, evidence_json, dedupe_key, created_at
+            )
+            SELECT r.user_id, r.watchlist_id, r.id, i.id, i.run_id, i.job_id, i.source_id,
+                   r.severity, 'unread', i.title, ?, ?, ?, ?, ?
+            FROM watchlist_content_alert_rules r
+            JOIN watchlists w ON w.id = r.watchlist_id AND w.user_id = r.user_id
+            JOIN scrape_jobs j ON j.user_id = r.user_id AND j.id = ?
+            JOIN scrape_runs sr ON sr.id = ? AND sr.job_id = j.id
+            JOIN scraped_items i ON i.job_id = j.id AND i.run_id = sr.id AND i.id = ?
+            JOIN sources s ON s.id = i.source_id AND s.user_id = r.user_id
+            WHERE r.user_id = ? AND r.watchlist_id = ? AND r.id = ?
+              AND r.enabled = ? AND w.deleted_at IS NULL
+              AND i.source_id = ?
+              AND (
+                  j.watchlist_id = w.id
+                  OR EXISTS (
+                      SELECT 1 FROM watchlist_sources ws
+                      WHERE ws.watchlist_id = w.id AND ws.source_id = s.id
+                  )
+              )
+            ON CONFLICT (dedupe_key) DO NOTHING
+            RETURNING id, user_id, watchlist_id, rule_id, item_id, run_id, job_id, source_id,
+                      severity, status, title, snippet, matched_text, evidence_json,
+                      dedupe_key, created_at, read_at, dismissed_at
+            """,
+            (
+                snippet,
+                matched_text,
+                self._json_dict_or_none(evidence, field_name="evidence"),
+                dedupe_key,
+                _utcnow_iso(),
+                item.job_id,
+                item.run_id,
+                item.id,
+                self.user_id,
+                rule.watchlist_id,
+                rule.id,
+                1,
+                item.source_id,
+            ),
+        ).first
+        return WatchlistContentAlertRow(**row) if row else None
 
     def create_content_alert(
         self,
@@ -6671,7 +6768,13 @@ class WatchlistsDatabase:
             return existing
         self.get_watchlist(int(watchlist_id))
         self.get_content_alert_rule(int(rule_id), watchlist_id=int(watchlist_id))
-        self.get_item(int(item_id))
+        item = self.get_item(int(item_id))
+        if (item.run_id, item.job_id, item.source_id) != (int(run_id), int(job_id), int(source_id)):
+            raise KeyError("item_not_found")
+        # get_item scopes the job. Check the other two parents independently.
+        self.get_source(item.source_id)
+        if self.get_run(item.run_id).job_id != item.job_id:
+            raise KeyError("run_not_found")
         clean_severity = self._validate_content_alert_severity(severity)
         clean_status = self._validate_content_alert_status(status)
         evidence_json = self._json_dict_or_none(evidence or {}, field_name="evidence")
@@ -7277,12 +7380,19 @@ class WatchlistsDatabase:
     # RSS item-level dedup helpers
     # ------------------------
     def has_seen_item(self, source_id: int, item_key: str) -> bool:
-        source_id = self._ensure_source_owner(source_id)
+        """Check the dedupe key and owner together without reloading source tags."""
         row = self.backend.execute(
-            "SELECT 1 FROM source_seen_items WHERE source_id = ? AND item_key = ?",
-            (source_id, item_key),
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM source_seen_items WHERE source_id = s.id AND item_key = ?
+            ) AS seen
+            FROM sources s WHERE s.id = ? AND s.user_id = ?
+            """,
+            (item_key, int(source_id), self.user_id),
         ).first
-        return bool(row)
+        if not row:
+            raise KeyError("source_not_found")
+        return bool(row["seen"])
 
     def mark_seen_item(
         self,
@@ -7293,37 +7403,22 @@ class WatchlistsDatabase:
         last_modified: str | None = None,
         seen_at: str | None = None,
     ) -> None:
-        source_id = self._ensure_source_owner(source_id)
+        """Scope the upsert itself to the owner instead of reading the source again."""
         ts = seen_at or _utcnow_iso()
-        # SQLite upsert pattern; backend handles SQL transparently in SQLite/Postgres where available
-        try:
-            self.backend.execute(
-                """
-                INSERT INTO source_seen_items (source_id, item_key, etag, last_modified, first_seen_at, last_seen_at)
-                VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(source_id, item_key) DO UPDATE SET
-                    etag = COALESCE(excluded.etag, source_seen_items.etag),
-                    last_modified = COALESCE(excluded.last_modified, source_seen_items.last_modified),
-                    last_seen_at = excluded.last_seen_at
-                """,
-                (source_id, item_key, etag, last_modified, ts, ts),
-            )
-        except _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS:
-            # Fallback for engines without ON CONFLICT support
-            row = self.backend.execute(
-                "SELECT 1 FROM source_seen_items WHERE source_id = ? AND item_key = ?",
-                (source_id, item_key),
-            ).first
-            if row:
-                self.backend.execute(
-                    "UPDATE source_seen_items SET etag = COALESCE(?, etag), last_modified = COALESCE(?, last_modified), last_seen_at = ? WHERE source_id = ? AND item_key = ?",
-                    (etag, last_modified, ts, source_id, item_key),
-                )
-            else:
-                self.backend.execute(
-                    "INSERT INTO source_seen_items (source_id, item_key, etag, last_modified, first_seen_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)",
-                    (source_id, item_key, etag, last_modified, ts, ts),
-                )
+        row = self.backend.execute(
+            """
+            INSERT INTO source_seen_items (source_id, item_key, etag, last_modified, first_seen_at, last_seen_at)
+            SELECT id, ?, ?, ?, ?, ? FROM sources WHERE id = ? AND user_id = ?
+            ON CONFLICT(source_id, item_key) DO UPDATE SET
+                etag = COALESCE(excluded.etag, source_seen_items.etag),
+                last_modified = COALESCE(excluded.last_modified, source_seen_items.last_modified),
+                last_seen_at = excluded.last_seen_at
+            RETURNING source_id
+            """,
+            (item_key, etag, last_modified, ts, ts, int(source_id), self.user_id),
+        ).first
+        if not row:
+            raise KeyError("source_not_found")
 
     def list_seen_item_keys(self, source_id: int, *, limit: int | None = None) -> list[str]:
         source_id = self._ensure_source_owner(source_id)

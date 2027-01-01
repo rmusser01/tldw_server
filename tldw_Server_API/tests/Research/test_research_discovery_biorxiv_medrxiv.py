@@ -2807,26 +2807,28 @@ async def test_runtime_egress_tripwires_receive_zero_requests(monkeypatch) -> No
     from tldw_Server_API.app.core.Security import http_hop
     from tldw_Server_API.app.core.Third_Party import BioRxiv
 
-    monkeypatch.setattr(socket, "create_connection", forbidden)
-    monkeypatch.setattr(socket.socket, "__new__", forbidden)
-    monkeypatch.setattr(http.client, "HTTPConnection", forbidden)
-    monkeypatch.setattr(http.client, "HTTPSConnection", forbidden)
-    monkeypatch.setattr(urllib.request, "urlopen", forbidden)
-    monkeypatch.setattr(http_client, "fetch", forbidden)
-    monkeypatch.setattr(http_client, "fetch_json", forbidden)
-    monkeypatch.setattr(http_hop, "request_http_hop", forbidden)
-    monkeypatch.setattr(BioRxiv, "search_biorxiv", forbidden)
-    monkeypatch.setattr(BioRxiv, "get_biorxiv_by_doi", forbidden)
+    # Restore socket construction before pytest starts its cleanup event loop.
+    with monkeypatch.context() as guard:
+        guard.setattr(socket, "create_connection", forbidden)
+        guard.setattr(socket.socket, "__new__", forbidden)
+        guard.setattr(http.client, "HTTPConnection", forbidden)
+        guard.setattr(http.client, "HTTPSConnection", forbidden)
+        guard.setattr(urllib.request, "urlopen", forbidden)
+        guard.setattr(http_client, "fetch", forbidden)
+        guard.setattr(http_client, "fetch_json", forbidden)
+        guard.setattr(http_hop, "request_http_hop", forbidden)
+        guard.setattr(BioRxiv, "search_biorxiv", forbidden)
+        guard.setattr(BioRxiv, "get_biorxiv_by_doi", forbidden)
 
-    result, dispatch, _group = await _invoke_body("biorxiv", _fixture("biorxiv"))
-    details_result, details_dispatch, details_group = await _invoke_details_payloads(
-        "medrxiv",
-        IdentifierLookupQuery("10.5555/medrxiv.details.synthetic"),
-        [json.loads(_details_fixture("medrxiv_details_doi_success"))],
-    )
+        result, dispatch, _group = await _invoke_body("biorxiv", _fixture("biorxiv"))
+        details_result, details_dispatch, details_group = await _invoke_details_payloads(
+            "medrxiv",
+            IdentifierLookupQuery("10.5555/medrxiv.details.synthetic"),
+            [json.loads(_details_fixture("medrxiv_details_doi_success"))],
+        )
 
-    assert len(result.candidates) == 1
-    assert len(dispatch.calls) == 1
-    assert len(details_result.candidates) == 1
-    assert details_dispatch.calls == [(details_group.intents[0], None, ())]
-    assert "example.invalid" not in repr(details_result)
+        assert len(result.candidates) == 1
+        assert len(dispatch.calls) == 1
+        assert len(details_result.candidates) == 1
+        assert details_dispatch.calls == [(details_group.intents[0], None, ())]
+        assert "example.invalid" not in repr(details_result)

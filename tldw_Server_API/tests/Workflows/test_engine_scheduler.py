@@ -7,6 +7,7 @@ from loguru import logger
 logger.remove()
 
 import asyncio
+import json
 import sqlite3
 import time
 from pathlib import Path
@@ -14,16 +15,15 @@ from pathlib import Path
 import pytest
 from starlette.requests import Request
 
-from tldw_Server_API.app.core.Workflows.engine import WorkflowEngine, WorkflowScheduler, RunMode
-from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowRun, WorkflowsDatabase
-from tldw_Server_API.app.api.v1.schemas.workflows import RunRequest
-from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 from tldw_Server_API.app.api.v1.endpoints.workflows import (
     _wait_for_run_completion,
     _wait_for_run_visibility,
     run_saved,
 )
-
+from tldw_Server_API.app.api.v1.schemas.workflows import RunRequest
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
+from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowRun, WorkflowsDatabase
+from tldw_Server_API.app.core.Workflows.engine import RunMode, WorkflowEngine, WorkflowScheduler
 
 TERMINAL_STATES = {"succeeded", "failed", "cancelled"}
 
@@ -117,7 +117,7 @@ def _wait_for_scheduler_idle(scheduler: WorkflowScheduler, timeout: float = 10.0
     return last_stats
 
 
-def test_scheduler_releases_slot_on_step_failure(workflows_db: WorkflowsDatabase):
+def test_scheduler_releases_slot_on_step_failure(workflows_db: WorkflowsDatabase, failing_prompt_adapter):
     scheduler = WorkflowScheduler.instance()
     definition = {
         "name": "force-failure",
@@ -125,7 +125,7 @@ def test_scheduler_releases_slot_on_step_failure(workflows_db: WorkflowsDatabase
             {
                 "id": "step1",
                 "type": "prompt",
-                "config": {"template": "oops", "force_error": True},
+                "config": {"template": "ordinary"},
             }
         ],
     }
@@ -144,6 +144,7 @@ def test_scheduler_releases_slot_on_step_failure(workflows_db: WorkflowsDatabase
 
     status = _wait_for_status(workflows_db, run_id)
     assert status == "failed"
+    assert failing_prompt_adapter.await_count == 2  # nosec B101 - initial attempt and default retry
 
     stats = _wait_for_scheduler_idle(scheduler)
     assert stats["active_tenants"] == 0
@@ -846,3 +847,44 @@ def test_prefix_recovery_preserves_context_on_later_malformed_output(workflows_d
     if not malformed:
         expected["second"] = {"saved": 2}
     assert (last, context) == ({} if malformed else {"saved": 2}, expected)  # nosec B101 -- Preserve valid prior outputs and partial context without admitting failed/future steps.
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("resume", [False, True], ids=["fresh", "resumed"])
+@pytest.mark.parametrize(
+    ("template", "expected"),
+    [("bad", "bad"), ("  BaD  ", "  BaD  "), ("{{ inputs.word }}", "bad"), ("ordinary", "ordinary")],
+)
+async def test_prompt_text_is_data(workflows_db: WorkflowsDatabase, resume: bool, template: str, expected: str) -> None:
+    """Prompt content and workflow names must never select failure routing."""
+    steps = [{"id": "literal", "type": "prompt", "config": {"template": template}}]
+    if resume:
+        steps.insert(
+            0,
+            {
+                "id": "wait",
+                "type": "wait_for_human",
+                "config": {"assigned_to_user_id": "user"},
+                "on_success": "literal",
+            },
+        )
+    run_id = "prompt-run"
+    workflows_db.create_run(
+        run_id=run_id,
+        tenant_id="tenant",
+        user_id="user",
+        inputs={"word": "bad"},
+        workflow_id=None,
+        definition_version=1,
+        definition_snapshot={"name": "retry-fail-then-continue", "steps": steps},
+    )
+    engine = WorkflowEngine(workflows_db)
+    await engine.start_run(run_id)
+    if resume:
+        assert workflows_db.get_run(run_id).status == "waiting_human"  # nosec B101 - verify pause
+        await engine.continue_run(run_id, after_step_id="wait", last_outputs={"approved": True})
+
+    assert workflows_db.get_run(run_id).status == "succeeded"  # nosec B101 - verify run outcome
+    (step,) = [row for row in workflows_db.list_step_runs(run_id=run_id) if row["step_id"] == "literal"]
+    assert step["status"] == "succeeded"  # nosec B101 - verify step outcome
+    assert json.loads(step["outputs_json"])["text"] == expected  # nosec B101 - verify exact text
