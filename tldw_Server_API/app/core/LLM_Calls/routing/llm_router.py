@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any, Iterable, Mapping
 
+from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
+
 from .candidate_pool import RoutingCandidate, _as_candidate
 from .models import RouterRequest, RoutingPolicy
 
@@ -48,7 +50,7 @@ def validate_llm_router_choice(
     if not isinstance(raw_choice, Mapping):
         return None
 
-    provider = str(raw_choice.get("provider") or "").strip().lower()
+    provider = canonical_provider_name(str(raw_choice.get("provider") or ""))
     model = str(raw_choice.get("model") or "").strip()
     if not provider or not model:
         return None

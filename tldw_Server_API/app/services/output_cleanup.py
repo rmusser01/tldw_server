@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import heapq
 import sqlite3
 import stat
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -69,7 +70,7 @@ def _existing_media_history(
 
 def purge_candidates(
     db: CollectionsDatabase,
-    paths: dict[int, str],
+    paths: Iterable[tuple[int, str]] | dict[int, str],
     *,
     now_iso: str,
     grace_days: int,
@@ -107,19 +108,28 @@ def purge_candidates(
             return False
         return True
 
+    def pending() -> Iterator[tuple[int, None]]:
+        try:
+            for output_id in store.pending(db):
+                yield output_id, None
+        except _RETRYABLE as exc:
+            _deferred("select_pending_cleanup_failed", exc)
+
     removed = files_deleted = 0
-    try:
-        pending = store.pending(db)
-    except _RETRYABLE as exc:
-        _deferred("select_pending_cleanup_failed", exc)
-        pending = []
-    for output_id in dict.fromkeys((*pending, *paths)):
+    due = sorted(paths.items()) if isinstance(paths, dict) else paths
+    previous = None
+    # Each source advances by ID. A row meeting both deadlines gets one
+    # attempt per sweep, even if a later effect fails and leaves it pending.
+    for output_id, expected_path in heapq.merge(pending(), due, key=lambda pair: pair[0]):
+        if output_id == previous:
+            continue
+        previous = output_id
         stage = "admit_output_failed"
         try:
             state = store.admit(
                 db,
                 output_id,
-                expected_path=paths.get(output_id),
+                expected_path=expected_path,
                 now_iso=now_iso,
                 grace_days=grace_days,
                 include_retention=include_retention,

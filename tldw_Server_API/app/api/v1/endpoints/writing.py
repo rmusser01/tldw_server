@@ -465,48 +465,6 @@ def _normalize_theme_response(theme: dict[str, Any]) -> dict[str, Any]:
     return theme
 
 
-def _list_all_writing_sessions(db: CharactersRAGDB, *, batch_size: int = 500) -> list[dict[str, Any]]:
-    sessions: list[dict[str, Any]] = []
-    offset = 0
-    while True:
-        batch = db.list_writing_sessions(limit=batch_size, offset=offset)
-        if not batch:
-            break
-        sessions.extend(batch)
-        if len(batch) < batch_size:
-            break
-        offset += batch_size
-    return sessions
-
-
-def _list_all_writing_templates(db: CharactersRAGDB, *, batch_size: int = 500) -> list[dict[str, Any]]:
-    templates: list[dict[str, Any]] = []
-    offset = 0
-    while True:
-        batch = db.list_writing_templates(limit=batch_size, offset=offset)
-        if not batch:
-            break
-        templates.extend(batch)
-        if len(batch) < batch_size:
-            break
-        offset += batch_size
-    return templates
-
-
-def _list_all_writing_themes(db: CharactersRAGDB, *, batch_size: int = 500) -> list[dict[str, Any]]:
-    themes: list[dict[str, Any]] = []
-    offset = 0
-    while True:
-        batch = db.list_writing_themes(limit=batch_size, offset=offset)
-        if not batch:
-            break
-        themes.extend(batch)
-        if len(batch) < batch_size:
-            break
-        offset += batch_size
-    return themes
-
-
 def _restore_soft_deleted_writing_session(
     db: CharactersRAGDB,
     *,
@@ -1535,32 +1493,11 @@ async def export_writing_snapshot(
     await _enforce_rate_limit(rate_limiter, int(current_user.id), "writing.snapshot.export")
     try:
         session_items: list[WritingSnapshotSessionItem] = []
-        summaries = _list_all_writing_sessions(db)
-        session_ids = [
-            str(summary.get("id") or "").strip()
-            for summary in summaries
-            if str(summary.get("id") or "").strip()
-        ]
-        sessions_by_id: dict[str, dict[str, Any]] = {}
-        if session_ids:
-            store = getattr(db, "writing_store", None)
-            if store is not None and hasattr(store, "get_writing_sessions_by_ids"):
-                for session in store.get_writing_sessions_by_ids(session_ids):
-                    session_id = str(session.get("id") or "").strip()
-                    if session_id:
-                        sessions_by_id[session_id] = session
-            else:
-                for session_id in session_ids:
-                    session = db.get_writing_session(session_id)
-                    if session:
-                        sessions_by_id[session_id] = session
-        for session_id in session_ids:
-            session = sessions_by_id.get(session_id)
-            if not session:
-                continue
+        sessions, templates, themes = db.writing_store.read_snapshot()
+        for session in sessions:
             session_items.append(
                 WritingSnapshotSessionItem(
-                    id=session_id,
+                    id=str(session["id"]),
                     name=str(session.get("name") or ""),
                     payload=session.get("payload") or {},
                     schema_version=int(session.get("schema_version") or 1),
@@ -1576,11 +1513,11 @@ async def export_writing_snapshot(
                 version_parent_id=template.get("version_parent_id"),
                 is_default=bool(template.get("is_default")),
             )
-            for template in _list_all_writing_templates(db)
+            for template in templates
         ]
 
         theme_items: list[WritingSnapshotThemeItem] = []
-        for theme in _list_all_writing_themes(db):
+        for theme in themes:
             normalized = dict(theme)
             _normalize_theme_response(normalized)
             theme_items.append(
