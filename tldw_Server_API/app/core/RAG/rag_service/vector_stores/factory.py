@@ -143,6 +143,8 @@ class VectorStoreFactory:
                 "sslmode": pg_cfg.get("sslmode", "prefer"),
                 # Optional DSN override
                 "dsn": pg_cfg.get("dsn"),
+                "pool_min_size": pg_cfg.get("pool_min_size", 1),
+                "pool_max_size": pg_cfg.get("pool_max_size", pg_cfg.get("pool_size", 5)),
             }
         # Add other store types here as needed
 

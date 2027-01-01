@@ -3801,6 +3801,26 @@ def _load_qwen3_asr_settings(
     }
 
 
+def _build_pgvector_config(config_parser_object: configparser.ConfigParser) -> dict[str, Any]:
+    """Build the [RAG] pgvector connection and pool settings dictionary."""
+    pool_size = _projection_int(config_parser_object, 'RAG', 'pgvector_pool_size', 5)
+    return {
+        'host': config_parser_object.get('RAG', 'pgvector_host', fallback='localhost'),
+        'port': _projection_int(config_parser_object, 'RAG', 'pgvector_port', 5432),
+        'database': config_parser_object.get('RAG', 'pgvector_database', fallback='postgres'),
+        'user': config_parser_object.get('RAG', 'pgvector_user', fallback='postgres'),
+        'password': config_parser_object.get('RAG', 'pgvector_password', fallback=''),
+        'sslmode': config_parser_object.get('RAG', 'pgvector_sslmode', fallback='prefer'),
+        'dsn': (config_parser_object.get('RAG', 'pgvector_dsn', fallback='') or None),
+        # Pool configuration (psycopg_pool)
+        'pool_min_size': _projection_int(config_parser_object, 'RAG', 'pgvector_pool_min_size', 1),
+        'pool_max_size': _projection_int(config_parser_object, 'RAG', 'pgvector_pool_max_size', pool_size),
+        'pool_size': pool_size,
+        # HNSW tuning
+        'hnsw_ef_search': _projection_int(config_parser_object, 'RAG', 'pgvector_hnsw_ef_search', 64),
+    }
+
+
 def _build_and_log_configs(
     *,
     environment: Mapping[str, str] | None = None,
@@ -5614,21 +5634,7 @@ def _build_and_log_configs(
                 rag_section['distance_metric'] = config_parser_object.get('RAG', 'distance_metric', fallback='cosine')
                 rag_section['collection_prefix'] = config_parser_object.get('RAG', 'collection_prefix', fallback='unified')
                 # PGVector connection params under [RAG]
-                rag_section['pgvector'] = {
-                    'host': config_parser_object.get('RAG', 'pgvector_host', fallback='localhost'),
-                    'port': _projection_int(config_parser_object, 'RAG', 'pgvector_port', 5432),
-                    'database': config_parser_object.get('RAG', 'pgvector_database', fallback='postgres'),
-                    'user': config_parser_object.get('RAG', 'pgvector_user', fallback='postgres'),
-                    'password': config_parser_object.get('RAG', 'pgvector_password', fallback=''),
-                    'sslmode': config_parser_object.get('RAG', 'pgvector_sslmode', fallback='prefer'),
-                    'dsn': (config_parser_object.get('RAG', 'pgvector_dsn', fallback='') or None),
-                    # Pool configuration (psycopg_pool)
-                    'pool_min_size': _projection_int(config_parser_object, 'RAG', 'pgvector_pool_min_size', 1),
-                    'pool_max_size': _projection_int(config_parser_object, 'RAG', 'pgvector_pool_max_size', 5),
-                    'pool_size': _projection_int(config_parser_object, 'RAG', 'pgvector_pool_size', 5),
-                    # HNSW tuning
-                    'hnsw_ef_search': _projection_int(config_parser_object, 'RAG', 'pgvector_hnsw_ef_search', 64),
-                }
+                rag_section['pgvector'] = _build_pgvector_config(config_parser_object)
             return_dict['RAG'] = rag_section
         except _CONFIG_NONCRITICAL_EXCEPTIONS:
             # Non-fatal: keep defaults
