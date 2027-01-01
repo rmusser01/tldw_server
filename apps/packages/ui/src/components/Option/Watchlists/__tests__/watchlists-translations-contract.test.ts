@@ -80,8 +80,61 @@ it("never resolves a Watchlists translation key in any namespace to a non-string
 const placeholders = (text: string): string[] =>
   [...new Set([...text.matchAll(/{{\s*(\w+)\s*}}/g)].map((match) => match[1]))].sort()
 
+// Names, addresses, code samples and technical terms that read the same in all or most languages.
+const sameAsEnglish = new Set([
+  "alerts.matchModes.regex",
+  "alerts.ruleKinds.cve",
+  "alerts.ruleKinds.ioc",
+  "alerts.ruleKinds.regex",
+  "discoveryChat.sourceType.rss",
+  "jobs.form.audioBackgroundTrackPlaceholder",
+  "jobs.form.audioVoiceMapPlaceholder",
+  "jobs.form.emailBodyHtml",
+  "outputs.chatbookPath",
+  "overview.latest.delivery.chatbookDestination",
+  "overview.onboarding.quickSetup.placeholders.sourceUrl",
+  "overview.pipelineSetup.fields.chatbookDelivery",
+  "overview.pipelineSetup.receipt.destinations.chatbook",
+  "settings.diagnostics.adminCrossUser",
+  "sources.columns.url",
+  "sources.form.contentSelectorPlaceholder",
+  "sources.form.dateSelectorPlaceholder",
+  "sources.form.guidSelectorPlaceholder",
+  "sources.form.itemSelectorPlaceholder",
+  "sources.form.linkSelectorPlaceholder",
+  "sources.form.summarySelectorPlaceholder",
+  "sources.form.titleSelectorPlaceholder",
+  "sources.form.url",
+  "starterLists.timezonePlaceholder",
+  "templates.namePlaceholder"
+])
+
+const wordCount = (text: string): number =>
+  (text.replace(/{{.*?}}/g, " ").match(/\p{L}{2,}/gu) ?? []).length
+
+const leftInEnglish = (copy: Map<string, string>, minimumWords: number): string[] =>
+  [...copy]
+    .filter(
+      ([key, text]) =>
+        text === english.get(key) && wordCount(text) >= minimumWords && !sameAsEnglish.has(key)
+    )
+    .map(([key]) => key)
+
+it("does not leave a label in English in most languages", () => {
+  // A short label can be the same word in a few languages ("Status", "Format"), but not in most of them.
+  const counts = new Map<string, number>()
+  for (const key of languages.flatMap((language) => leftInEnglish(read(language), 1))) {
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  expect([...counts].filter(([, count]) => count > languages.length / 2).map(([key]) => key)).toEqual([])
+})
+
 describe.each(languages)("Watchlists copy in %s", (language) => {
   const copy = read(language)
+
+  it("does not leave a phrase in English", () => {
+    expect(leftInEnglish(copy, 3)).toEqual([])
+  })
 
   it("has every English string", () => {
     expect([...english.keys()].filter((key) => !copy.has(key))).toEqual([])

@@ -1217,6 +1217,9 @@
   "overview_allClear_manual": {
     "message": "Inga problem hittades. Ingen bevakare är schemalagd."
   },
+  "overview_allClear_healthy": {
+    "message": "Alla flöden och bevakare fungerar."
+  },
   "overview_stats_feedProblems": {
     "message": "{{count}} med problem"
   },
@@ -1331,6 +1334,27 @@
   "alerts_filters_allFeeds": {
     "message": "Alla flöden"
   },
+  "alerts_filters_searchRules": {
+    "message": "Sök regler"
+  },
+  "alerts_filters_ruleSeverity": {
+    "message": "Filtrera regler efter allvarlighetsgrad"
+  },
+  "alerts_filters_ruleKind": {
+    "message": "Filtrera regler efter typ"
+  },
+  "alerts_filters_allKinds": {
+    "message": "Alla typer"
+  },
+  "alerts_filters_ruleState": {
+    "message": "Filtrera regler efter status"
+  },
+  "alerts_filters_allStates": {
+    "message": "Alla statusar"
+  },
+  "alerts_filters_showingFeedsOfTotal": {
+    "message": "Visar {{shown}} av {{total}} flöden i filterlistan."
+  },
   "alerts_emptyInboxNoRules": {
     "message": "Aviseringar visas här när en uppdatering matchar någon av dina regler."
   },
@@ -1339,6 +1363,171 @@
   },
   "alerts_totalItems_other": {
     "message": "{{total}} aviseringar"
+  },
+  "alerts_ruleKinds_keyword": {
+    "message": "Nyckelord"
+  },
+  "alerts_ruleKinds_descriptor": {
+    "message": "Deskriptor"
+  },
+  "alerts_ruleKinds_classification": {
+    "message": "Klassificering"
+  },
+  "alerts_ruleKinds_entity": {
+    "message": "Entitet"
+  },
+  "alerts_ruleKinds_regex": {
+    "message": "Regex"
+  },
+  "alerts_ruleKinds_phrase": {
+    "message": "Fras"
+  },
+  "alerts_ruleGuidance_keywordPlaceholder": {
+    "message": "t.ex. angrepp mot leveranskedjan"
+  },
+  "alerts_ruleGuidance_keywordHelper": {
+    "message": "Matchar ord eller fraser som vanlig text i uppdateringens titel, sammanfattning eller brödtext."
+  },
+  "alerts_ruleGuidance_descriptorPlaceholder": {
+    "message": "t.ex. aktivt utnyttjande"
+  },
+  "alerts_ruleGuidance_descriptorHelper": {
+    "message": "Matchar beskrivande fraser om hot eller händelser som hämtats ur artiklar."
+  },
+  "alerts_ruleGuidance_classificationPlaceholder": {
+    "message": "t.ex. ransomware, nolldagssårbarhet"
+  },
+  "alerts_ruleGuidance_classificationHelper": {
+    "message": "Matchar artiklarnas klassificering eller kategorietiketter."
+  },
+  "alerts_ruleGuidance_entityPlaceholder": {
+    "message": "t.ex. OpenSSL, APT29"
+  },
+  "alerts_ruleGuidance_entityHelper": {
+    "message": "Matchar namngivna organisationer, produkter, hotaktörer eller personer."
+  },
+  "alerts_ruleGuidance_iocPlaceholder": {
+    "message": "t.ex. 198.51.100.42 eller evil.example"
+  },
+  "alerts_ruleGuidance_iocHelper": {
+    "message": "Matchar angreppsindikatorer som IP-adresser, domäner, hashvärden eller URL:er."
+  },
+  "alerts_ruleGuidance_cvePlaceholder": {
+    "message": "t.ex. CVE-2026-12345"
+  },
+  "alerts_ruleGuidance_cveHelper": {
+    "message": "Matchar CVE-identifierare för sårbarheter (exakt matchning eller prefixmatchning)."
+  },
+  "alerts_ruleGuidance_regexPlaceholder": {
+    "message": "t.ex. CVE-202[56]-\\d{4,}"
+  },
+  "alerts_ruleGuidance_regexHelper": {
+    "message": "Matchar med ett reguljärt uttryck (använder alltid matchningsläget Regex)."
+  },
+  "alerts_ruleGuidance_phrasePlaceholder": {
+    "message": "t.ex. angrepp mot leveranskedjan"
+  },
+  "alerts_matchModes_contains": {
+    "message": "Innehåller"
+  },
+  "alerts_matchModes_exact": {
+    "message": "Exakt"
+  },
+  "alerts_matchModes_regex": {
+    "message": "Regex"
+  },
+  "alerts_severities_info": {
+    "message": "Info"
+  },
+  "alerts_severities_low": {
+    "message": "Låg"
+  },
+  "alerts_severities_medium": {
+    "message": "Medel"
+  },
+  "alerts_severities_high": {
+    "message": "Hög"
+  },
+  "alerts_severities_critical": {
+    "message": "Kritisk"
+  },
+  "alerts_statuses_unread": {
+    "message": "Oläst"
+  },
+  "alerts_statuses_read": {
+    "message": "Läst"
+  },
+  "alerts_statuses_dismissed": {
+    "message": "Avfärdad"
+  },
+  "alerts_statuses_all": {
+    "message": "Alla"
+  },
+  "alerts_bulkEnableSuccess": {
+    "message": "Aktiverade regler: {{count}}."
+  },
+  "alerts_bulkDisableSuccess": {
+    "message": "Inaktiverade regler: {{count}}."
+  },
+  "alerts_bulkDismissSuccess": {
+    "message": "Avfärdade aviseringar: {{count}}."
+  },
+  "alerts_bulkMarkReadSuccess": {
+    "message": "Aviseringar markerade som lästa: {{count}}."
+  },
+  "alerts_subViewAria": {
+    "message": "Vyer för aviseringar"
+  },
+  "alerts_subViews_inbox": {
+    "message": "Aviseringsinkorg"
+  },
+  "alerts_subViews_rules": {
+    "message": "Aviseringsregler ({{count}})"
+  },
+  "alerts_subViews_topics": {
+    "message": "Spårade ämnen"
+  },
+  "alerts_filteredByItem": {
+    "message": "Filtrerat på objekt #{{id}}"
+  },
+  "alerts_clearItemFilter": {
+    "message": "Rensa objektfilter"
+  },
+  "alerts_filteredByRule": {
+    "message": "Filtrerat på regel #{{id}}"
+  },
+  "alerts_clearRuleFilter": {
+    "message": "Rensa regelfilter"
+  },
+  "alerts_bulkSelectedCount": {
+    "message": "Valda: {{count}}"
+  },
+  "alerts_selectPage": {
+    "message": "Markera sidan"
+  },
+  "alerts_selectAlertAria": {
+    "message": "Markera avisering: {{title}}"
+  },
+  "alerts_enabled": {
+    "message": "Aktiverad"
+  },
+  "alerts_selectAllRules": {
+    "message": "Markera regler"
+  },
+  "alerts_emptyFilteredRules": {
+    "message": "Inga regler matchar de här filtren."
+  },
+  "alerts_selectRuleAria": {
+    "message": "Markera regel: {{name}}"
+  },
+  "alerts_toggleRuleAria": {
+    "message": "Slå på/av regel: {{name}}"
+  },
+  "alerts_editRuleAria": {
+    "message": "Redigera regel: {{name}}"
+  },
+  "alerts_deleteRuleAria": {
+    "message": "Ta bort regel: {{name}}"
   },
   "healthBar_showAllViewsTooltip": {
     "message": "Ge varje vy en egen flik"
@@ -1610,6 +1799,12 @@
   "runs_attention_stalled": {
     "message": "{{count}} har fastnat."
   },
+  "runs_attention_showFailedPartial": {
+    "message": "Visa misslyckade och delvis slutförda"
+  },
+  "runs_attention_showActive": {
+    "message": "Visa aktiva körningar"
+  },
   "runs_statusLabels_partial": {
     "message": "Delvis slutförd"
   },
@@ -1727,6 +1922,9 @@
   "runs_sources_editAria": {
     "message": "Redigera flöde: {{name}}"
   },
+  "runs_sources_resumed": {
+    "message": "Återupptaget"
+  },
   "runs_totalItems_one": {
     "message": "{{total}} körning"
   },
@@ -1765,6 +1963,15 @@
   },
   "items_filters_summary": {
     "message": "Sammanfattning"
+  },
+  "items_filters_duplicate": {
+    "message": "Dubblett"
+  },
+  "items_filters_ignored": {
+    "message": "Ignorerad"
+  },
+  "items_filters_duplicates": {
+    "message": "Dubbletter"
   },
   "items_unknownSource": {
     "message": "Okänt flöde"
@@ -1900,6 +2107,12 @@
   },
   "items_stories_heading": {
     "message": "Samma nyhet i {{count}} flöden"
+  },
+  "items_stories_articleCount": {
+    "message": "Artiklar: {{count}}"
+  },
+  "items_stories_markStoryRead": {
+    "message": "Markera nyheten som läst"
   },
   "reports_builder_includeExcluded": {
     "message": "Lista det som utelämnades"
@@ -2081,6 +2294,24 @@
   "settings_clusters_columns_subscribed": {
     "message": "Inkluderat"
   },
+  "settings_clusters_columns_topic": {
+    "message": "Spårat ämne"
+  },
+  "settings_clusters_trackedTopicsTitle": {
+    "message": "Spårade ämnen"
+  },
+  "settings_clusters_movedHint": {
+    "message": "Hantera prenumerationer på spårade ämnen per bevakare under Aviseringar → Spårade ämnen."
+  },
+  "settings_clusters_openInAlerts": {
+    "message": "Öppna Spårade ämnen i Aviseringar"
+  },
+  "settings_clusters_showingMonitorsOfTotal": {
+    "message": "Visar {{shown}} av {{total}} bevakare."
+  },
+  "settings_notificationsLink": {
+    "message": "Aviseringsinställningar"
+  },
   "documentTitle": {
     "message": "{{name}} | Bevakningslistor"
   },
@@ -2143,6 +2374,18 @@
   },
   "audioProvider_description": {
     "message": "Ljud misslyckas tills servern har en fungerande talsyntesleverantör. Skriftliga briefingar påverkas inte."
+  },
+  "audioProvider_noVoicesDescription": {
+    "message": "Talsyntestjänsten kan nås, men inga röster är konfigurerade för ljudbriefingar. Skriftliga briefingar påverkas inte."
+  },
+  "audioProvider_noVoicesTitle": {
+    "message": "Inga röster för talsyntes tillgängliga"
+  },
+  "audioProvider_unknownDescription": {
+    "message": "Ljudbriefingar kan misslyckas om ingen talsyntesleverantör är konfigurerad på den här servern. Skriftliga briefingar påverkas inte."
+  },
+  "audioProvider_unknownTitle": {
+    "message": "Talsyntesleverantörens status kunde inte kontrolleras"
   },
   "items_batch_scope_selected": {
     "message": "valda uppdateringar"
@@ -3071,6 +3314,9 @@
   "errors_next_generic": {
     "message": "Försök igen. Om problemet kvarstår granskar du serverns diagnostik."
   },
+  "errors_next_publishedTemplateReadOnly": {
+    "message": "Publicerade standardmallar är skrivskyddade. Använd Spara som kopia för att skapa en redigerbar mall."
+  },
   "commandPalette_open": {
     "message": "Kommandopalett"
   },
@@ -3242,6 +3488,9 @@
   "alerts_validation_saveFailed": {
     "message": "Det gick inte att spara aviseringsregeln"
   },
+  "alerts_validation_invalidRegex": {
+    "message": "Ogiltigt reguljärt uttryck: {{reason}}"
+  },
   "alerts_form_name": {
     "message": "Regelnamn"
   },
@@ -3283,6 +3532,21 @@
   },
   "alerts_actions_dismiss": {
     "message": "Avfärda"
+  },
+  "alerts_actions_markAllRead": {
+    "message": "Markera alla som lästa"
+  },
+  "alerts_actions_markSelectedRead": {
+    "message": "Markera valda som lästa"
+  },
+  "alerts_actions_dismissSelected": {
+    "message": "Avfärda valda"
+  },
+  "alerts_actions_enableSelected": {
+    "message": "Aktivera valda"
+  },
+  "alerts_actions_disableSelected": {
+    "message": "Inaktivera valda"
   },
   "alerts_ids_item": {
     "message": "Objekt #{{id}}"
@@ -3436,6 +3700,12 @@
   },
   "help_topics_claimClusters_description": {
     "message": "Prenumerera på grupper av påståenden för att följa hur samma påstående utvecklas i olika flöden utan manuell taggning."
+  },
+  "help_topics_clusters_description": {
+    "message": "Prenumerera på grupper av påståenden för att följa hur samma påstående utvecklas i olika flöden utan manuell taggning."
+  },
+  "help_shortLabel": {
+    "message": "Hjälp"
   },
   "sources_title": {
     "message": "Flöden"
@@ -4931,6 +5201,9 @@
   "items_sort_unreadFirst": {
     "message": "Olästa först"
   },
+  "items_sort_alertSeverity": {
+    "message": "Aviseringens allvarlighetsgrad"
+  },
   "items_empty": {
     "message": "Inga uppdateringar hittades"
   },
@@ -5111,11 +5384,44 @@
   "items_shortcuts_help": {
     "message": "Öppna den här hjälpen för kortkommandon."
   },
+  "items_shortcuts_toggleQueue": {
+    "message": "Växla stjärnmärkning eller briefingkö för den valda uppdateringen."
+  },
+  "items_shortcuts_chat": {
+    "message": "Öppna chatt om den valda uppdateringen."
+  },
+  "items_shortcuts_focusSearch": {
+    "message": "Gå till sökfältet för uppdateringar."
+  },
+  "items_shortcuts_toggleSelect": {
+    "message": "Växla kryssrutan för den valda uppdateringen."
+  },
+  "items_shortcuts_markPageRead": {
+    "message": "Markera alla synliga uppdateringar på den här sidan som lästa."
+  },
+  "items_shortcuts_readerHelpHint": {
+    "message": "Kortkommandon i läsvyn"
+  },
+  "items_shortcuts_readerHintStrip": {
+    "message": "Kortkommandon: j/k navigerar, m växlar läst/oläst, s stjärnmärker/köar, c öppnar chatten, / söker, o öppnar originalet, Delete raderar uppdateringen."
+  },
   "items_live_selectionChanged": {
     "message": "{{title}} från {{source}} har valts ({{state}})."
   },
   "items_live_selectionCleared": {
     "message": "Ingen uppdatering är vald."
+  },
+  "items_live_markedReviewed": {
+    "message": "”{{title}}” har markerats som läst."
+  },
+  "items_live_markedUnreviewed": {
+    "message": "”{{title}}” har markerats som oläst."
+  },
+  "items_live_queuedForReport": {
+    "message": "”{{title}}” har lagts till i rapportkön."
+  },
+  "items_live_removedFromReport": {
+    "message": "”{{title}}” har tagits bort från rapportkön."
   },
   "items_alertSummary_openAlerts": {
     "message": "Öppna Aviseringar"
@@ -5255,6 +5561,12 @@
   "reports_evidence_columns_link": {
     "message": "Länk"
   },
+  "reports_evidence_errorFallback": {
+    "message": "Ögonblicksbilden av underlaget kunde inte läsas in."
+  },
+  "reports_evidence_openInUpdates": {
+    "message": "Öppna i Uppdateringar"
+  },
   "outputs_title": {
     "message": "Rapporter"
   },
@@ -5336,6 +5648,9 @@
   "outputs_live_deliveryChangedMultiple": {
     "message": "Leveransstatus uppdaterades för {{count}} rapporter."
   },
+  "outputs_live_deleted": {
+    "message": "”{{title}}” togs bort."
+  },
   "outputs_deliveryOverflowTitle": {
     "message": "Fler leveransstatusar"
   },
@@ -5359,6 +5674,9 @@
   },
   "outputs_deliveryStatus_stored": {
     "message": "Sparad"
+  },
+  "outputs_deliveryStatus_issues": {
+    "message": "Problem"
   },
   "outputs_audioStatus_completed": {
     "message": "Slutförd"
@@ -5711,6 +6029,9 @@
   "templates_columns_actions": {
     "message": "Åtgärder"
   },
+  "templates_columns_usedBy": {
+    "message": "Används av bevakare"
+  },
   "templates_fields_name": {
     "message": "Mallnamn"
   },
@@ -5786,6 +6107,21 @@
   "templates_preview_liveEmpty": {
     "message": "Inget innehåll att förhandsgranska ännu. Mallen renderas efter en kort stund."
   },
+  "templates_preview_sampleDataOption": {
+    "message": "Exempeldata för briefing (inbyggda)"
+  },
+  "templates_preview_sampleNote": {
+    "message": "Live-förhandsvisningen renderas lokalt med inbyggda exempeldata för briefing."
+  },
+  "templates_preview_useSampleData": {
+    "message": "Förhandsgranska med exempeldata"
+  },
+  "templates_preview_runAria": {
+    "message": "Körning eller exempeldata för förhandsvisning"
+  },
+  "templates_preview_runLabel": {
+    "message": "Bevakare"
+  },
   "templates_docs_tab": {
     "message": "Variabler"
   },
@@ -5851,6 +6187,9 @@
   },
   "items_savedViews_importPartialError_other": {
     "message": "{{count}} sparade vyer kunde inte importeras. Du kan försöka igen."
+  },
+  "items_savedViews_nameAria": {
+    "message": "Namn på sparad vy"
   },
   "items_alertSummary_total_one": {
     "message": "{{count}} träff"
@@ -5999,6 +6338,24 @@
   "reports_builder_excludedCount_other": {
     "message": "{{count}} uppdateringar inte köade"
   },
+  "reports_builder_queueLoadError": {
+    "message": "Det gick inte att läsa in köade uppdateringar för den här körningen."
+  },
+  "reports_builder_requireReviewed": {
+    "message": "Tillåt endast lästa uppdateringar"
+  },
+  "reports_builder_allowWeakEvidence": {
+    "message": "Tillåt svagt underlag"
+  },
+  "reports_builder_queueErrorTitle": {
+    "message": "Det gick inte att läsa in köade uppdateringar"
+  },
+  "reports_builder_selectedOfTotal": {
+    "message": "{{selected}} av {{total}} valda"
+  },
+  "reports_builder_queueUnavailable": {
+    "message": "Köade uppdateringar är inte tillgängliga"
+  },
   "jobs_scope_summary_feedCount_one": {
     "message": "{{count}} flöde"
   },
@@ -6026,8 +6383,29 @@
   "alerts_form_sourceTagsPlaceholder": {
     "message": "advisory, cti"
   },
+  "alerts_form_namePlaceholder": {
+    "message": "t.ex. Bevakning av kritiska CVE:er"
+  },
+  "alerts_form_testSampleLabel": {
+    "message": "Testa mönstret mot en exempeltext"
+  },
+  "alerts_form_testSamplePlaceholder": {
+    "message": "Klistra in en exempelrubrik eller ett textutdrag för att förhandsgranska träffar..."
+  },
+  "alerts_form_invalidRegexBadge": {
+    "message": "Ogiltig regex"
+  },
+  "alerts_form_sampleMatched": {
+    "message": "Träff: {{match}}"
+  },
+  "alerts_form_sampleNoMatch": {
+    "message": "Ingen träff"
+  },
+  "alerts_form_advancedOptions": {
+    "message": "Avancerat: urval, test och giltighetstid"
+  },
   "healthBar_runsOk": {
-    "message": "Healthy"
+    "message": "Fungerar"
   },
   "sources_columns_url": {
     "message": "URL"
@@ -6176,6 +6554,12 @@
   "containers_updated": {
     "message": "Bevakningslistan uppdaterades"
   },
+  "containers_showingOfTotal": {
+    "message": "Visar {{shown}} av {{total}} bevakningslistor – skriv för att filtrera eller byt sida."
+  },
+  "containers_morePagesHint": {
+    "message": "Bevakningslistor på den här sidan: {{shown}} – använd sidkontrollerna för att se fler."
+  },
   "emptyState_activity_title": {
     "message": "Ingen aktivitet ännu"
   },
@@ -6193,6 +6577,9 @@
   },
   "errors_operation_apply": {
     "message": "tillämpa"
+  },
+  "errors_operation_validate": {
+    "message": "kontrollera"
   },
   "filters_addPreset": {
     "message": "Lägg till förval"
@@ -6260,6 +6647,30 @@
   "items_batch_watchlistRequired": {
     "message": "Välj en bevakningslista först."
   },
+  "items_batch_completedUnreadScoped": {
+    "message": "Markerat som oläst: {{scope}} ({{count}})."
+  },
+  "items_batch_undone": {
+    "message": "Åtgärden har ångrats."
+  },
+  "items_batch_undoError": {
+    "message": "Det gick inte att ångra massåtgärden."
+  },
+  "items_batch_noSelectedUnread": {
+    "message": "Välj en eller flera lästa uppdateringar att markera som olästa."
+  },
+  "items_batch_confirmSelectedUnreadTitle": {
+    "message": "Markera valda uppdateringar som olästa?"
+  },
+  "items_batch_queuedSelected": {
+    "message": "Valda uppdateringar i kö för briefing: {{count}}."
+  },
+  "items_batch_markSelectedUnread": {
+    "message": "Markera valda som olästa"
+  },
+  "items_batch_queueSelected": {
+    "message": "Lägg i kö för rapport"
+  },
   "items_chatAbout": {
     "message": "Chatta om den här uppdateringen"
   },
@@ -6295,6 +6706,57 @@
   },
   "items_sourceCapHint": {
     "message": "Visar de första {{limit}} flödena. Använd filtren i Flöden för att begränsa listan."
+  },
+  "items_savedToReadingList": {
+    "message": "Sparad i läslistan."
+  },
+  "items_openCollections": {
+    "message": "Öppna Samlingar"
+  },
+  "items_saveToReadingListError": {
+    "message": "Det gick inte att spara i läslistan."
+  },
+  "items_unstarItem": {
+    "message": "Ta bort stjärnmärkning / från briefingkön (s)"
+  },
+  "items_starItem": {
+    "message": "Lägg i kö för rapport (s)"
+  },
+  "items_starred": {
+    "message": "Stjärnmärkt"
+  },
+  "items_star": {
+    "message": "Stjärnmärk"
+  },
+  "items_saveToReadingListHint": {
+    "message": "Spara i läslistan"
+  },
+  "items_savedToReadingListButton": {
+    "message": "Sparad"
+  },
+  "items_saveToReadingList": {
+    "message": "Spara i läslistan"
+  },
+  "items_operatorLinks": {
+    "message": "Länkar till bevakare, körning och rapport"
+  },
+  "items_groups": {
+    "message": "Grupper"
+  },
+  "items_allGroups": {
+    "message": "Alla grupper"
+  },
+  "items_showPipelineFilters": {
+    "message": "Visa bearbetningsfilter"
+  },
+  "items_bulkToolsToggle": {
+    "message": "Massåtgärder"
+  },
+  "items_previousUpdate": {
+    "message": "Föregående uppdatering"
+  },
+  "items_nextUpdate": {
+    "message": "Nästa uppdatering"
   },
   "jobs_clone": {
     "message": "Duplicera"
@@ -6605,6 +7067,39 @@
   "outputs_chatAbout": {
     "message": "Chatta om detta"
   },
+  "outputs_chatLargeContentTitle": {
+    "message": "Stor rapportkontext"
+  },
+  "outputs_chatLargeContentDescription": {
+    "message": "Rapporten innehåller {{characters}} tecken, vilket kan överskrida modellens kontextfönster. Vill du fortsätta till chatten?"
+  },
+  "outputs_chatContinue": {
+    "message": "Fortsätt till chatten"
+  },
+  "outputs_stageRetryQueued": {
+    "message": "Nytt försök startat: {{stage}}."
+  },
+  "outputs_stageRetryError": {
+    "message": "Det gick inte att göra om steget."
+  },
+  "outputs_diagnosticsLabel": {
+    "message": "Diagnostik"
+  },
+  "outputs_stageRecoveryLabel": {
+    "message": "Åtgärda steg"
+  },
+  "outputs_retryDeliveryAdapter": {
+    "message": "Försök leverera igen: {{adapter}}"
+  },
+  "outputs_pageIndicator": {
+    "message": "Sida {{page}} av {{total}}"
+  },
+  "outputs_deliveryIssuesShowIssues": {
+    "message": "Visa problem"
+  },
+  "outputs_deliveryIssuesOpenActivity": {
+    "message": "Öppna Aktivitet"
+  },
   "runs_detail_audioRetryError": {
     "message": "Det gick inte att göra ett nytt ljudförsök"
   },
@@ -6652,6 +7147,54 @@
   },
   "runs_detail_talliesExported": {
     "message": "Räkningar exporterades som CSV"
+  },
+  "runs_detail_cancelledTitle": {
+    "message": "Avbruten av användaren"
+  },
+  "runs_detail_cancelledDescription": {
+    "message": "Körningen stoppades innan den var klar. Redan insamlade objekt finns kvar."
+  },
+  "runs_detail_briefingPipelineSubtitle": {
+    "message": "Granska eller gör om enskilda steg för rapport, ljud och leverans utan att hämta från flödena på nytt."
+  },
+  "runs_detail_briefingPipelineTitle": {
+    "message": "Briefingens bearbetningssteg"
+  },
+  "runs_detail_retryStageAction": {
+    "message": "Försök igen: {{stage}}"
+  },
+  "runs_detail_stageRetryError": {
+    "message": "Det gick inte att göra om steget i briefingen"
+  },
+  "runs_detail_stageRetrySkipped": {
+    "message": "Nytt försök med steget startades inte."
+  },
+  "runs_detail_stageRetryStarted": {
+    "message": "Nytt försök startat: {{stage}}."
+  },
+  "runs_detail_stages_composeAudioScript": {
+    "message": "Skriv ljudmanus"
+  },
+  "runs_detail_stages_deliverChatbook": {
+    "message": "Leverans till Chatbook"
+  },
+  "runs_detail_stages_deliverEmail": {
+    "message": "Leverans via e-post"
+  },
+  "runs_detail_stages_generateAudio": {
+    "message": "Skapa ljud"
+  },
+  "runs_detail_stages_persistAudio": {
+    "message": "Spara ljud"
+  },
+  "runs_detail_stages_persistAudioScript": {
+    "message": "Spara ljudmanus"
+  },
+  "runs_detail_stages_persistText": {
+    "message": "Spara rapport"
+  },
+  "runs_detail_stages_renderText": {
+    "message": "Skapa rapport"
   },
   "runs_exportCsv": {
     "message": "Exportera CSV"
@@ -6709,6 +7252,15 @@
   },
   "schedule_weekdayA11y": {
     "message": "Veckodag"
+  },
+  "schedule_intervalUnitOption_hours": {
+    "message": "timmar"
+  },
+  "schedule_intervalUnitOption_minutes": {
+    "message": "minuter"
+  },
+  "schedule_unappliedWarning": {
+    "message": "Cron-ändringarna har inte börjat gälla – klicka på Använd för att uppdatera schemat."
   },
   "setupRequired": {
     "message": "Bevakningslistor kräver att din tldw-server är ansluten för att bevaka flöden, köra schemalagda jobb och spara utdata."
@@ -6842,6 +7394,12 @@
   "sources_form_validationDiagnostics": {
     "message": "Valideringsdiagnostik"
   },
+  "sources_form_autoDetectedRss": {
+    "message": "RSS-/Atom-flöde identifierades automatiskt från URL:en."
+  },
+  "sources_form_autoDetectedSite": {
+    "message": "Webbplats identifierades automatiskt från URL:en."
+  },
   "sources_importTooltip": {
     "message": "Importera flöden från en OPML-fil (standardformat för export från RSS-läsare)"
   },
@@ -6971,6 +7529,270 @@
   "templates_visual_tab": {
     "message": "Visuell"
   },
+  "templates_visual_generateFailed": {
+    "message": "Det gick inte att skapa avsnittet"
+  },
+  "templates_visual_title": {
+    "message": "Visuell blockredigerare"
+  },
+  "templates_visual_addBlock": {
+    "message": "Lägg till {{label}}"
+  },
+  "templates_visual_addRawCode": {
+    "message": "Lägg till råkod"
+  },
+  "templates_visual_sectionGeneration": {
+    "message": "Avsnittsutkast från körningsdata (deterministiskt)"
+  },
+  "templates_visual_selectRunPlaceholder": {
+    "message": "Välj en körning att skapa avsnitt från"
+  },
+  "templates_visual_emptyTitle": {
+    "message": "Inga visuella block ännu"
+  },
+  "templates_visual_emptyDescription": {
+    "message": "Lägg till block ovan för att börja bygga mallen."
+  },
+  "templates_visual_generateSection": {
+    "message": "Skapa avsnitt"
+  },
+  "templates_visual_disabled": {
+    "message": "Inaktiverat"
+  },
+  "templates_visual_toggleBlock": {
+    "message": "Aktivera block: {{label}}"
+  },
+  "templates_visual_moveUp": {
+    "message": "Flytta upp {{label}}"
+  },
+  "templates_visual_moveDown": {
+    "message": "Flytta ned {{label}}"
+  },
+  "templates_visual_removeBlockAria": {
+    "message": "Ta bort block: {{label}}"
+  },
+  "templates_visual_promptPlaceholder": {
+    "message": "Prompt för det här avsnittet"
+  },
+  "templates_visual_stylePlaceholder": {
+    "message": "Stilanvisning"
+  },
+  "templates_visual_length_short": {
+    "message": "Kort"
+  },
+  "templates_visual_length_medium": {
+    "message": "Medel"
+  },
+  "templates_visual_length_long": {
+    "message": "Lång"
+  },
+  "templates_visual_sourcePlaceholder": {
+    "message": "Blockinnehåll/Jinja-källkod"
+  },
+  "templates_visual_generateDisabledHint": {
+    "message": "Välj en slutförd körning ovan för att skapa avsnittet med AI."
+  },
+  "templates_visual_blocks_CtaFooterBlock": {
+    "message": "CTA-sidfot"
+  },
+  "templates_visual_blocks_FinalFlowCheckBlock": {
+    "message": "Slutlig kontroll av textflyt"
+  },
+  "templates_visual_blocks_GroupSectionBlock": {
+    "message": "Gruppavsnitt"
+  },
+  "templates_visual_blocks_HeaderBlock": {
+    "message": "Sidhuvud"
+  },
+  "templates_visual_blocks_IntroSummaryBlock": {
+    "message": "Inledande sammanfattning"
+  },
+  "templates_visual_blocks_ItemLoopBlock": {
+    "message": "Loop över objekt"
+  },
+  "templates_visual_blocks_RawCodeBlock": {
+    "message": "Råkod"
+  },
+  "templates_visual_lengthAria": {
+    "message": "{{label}}: längd"
+  },
+  "templates_visual_promptAria": {
+    "message": "{{label}}: prompt"
+  },
+  "templates_visual_sourceAria": {
+    "message": "{{label}}: innehållets källkod"
+  },
+  "templates_visual_styleAria": {
+    "message": "{{label}}: stilanvisning"
+  },
+  "templates_flowCheck_title": {
+    "message": "Slutlig kontroll av textflyt"
+  },
+  "templates_flowCheck_suggestOnly": {
+    "message": "Endast förslag"
+  },
+  "templates_flowCheck_autoApply": {
+    "message": "Tillämpa automatiskt"
+  },
+  "templates_flowCheck_issuesTitle": {
+    "message": "Problem med textflytet"
+  },
+  "templates_flowCheck_diffAria": {
+    "message": "Jämförelse från kontrollen av mallens textflyt"
+  },
+  "templates_flowCheck_noDiffTitle": {
+    "message": "Ingen jämförelse tillgänglig ännu"
+  },
+  "templates_flowCheck_noDiffDescription": {
+    "message": "Kör kontrollen av textflyt för att få förslag."
+  },
+  "templates_flowCheck_accept": {
+    "message": "Acceptera"
+  },
+  "templates_flowCheck_reject": {
+    "message": "Avvisa"
+  },
+  "templates_flowCheck_revert": {
+    "message": "Återställ"
+  },
+  "templates_flowCheck_sampleEmptySections": {
+    "message": "Lägg till minst ett avsnitt för att köra kontrollen av textflyt med exempeldata."
+  },
+  "templates_flowCheck_run": {
+    "message": "Kör kontroll av textflyt"
+  },
+  "templates_flowCheck_selectCompletedRunTooltip": {
+    "message": "Välj en slutförd körning för att köra strukturkontrollen"
+  },
+  "templates_hideReferencePanel": {
+    "message": "Dölj variabler och kodavsnitt"
+  },
+  "templates_showReferencePanel": {
+    "message": "Visa variabler och kodavsnitt"
+  },
+  "templates_formatLockedHint": {
+    "message": "Formatet låses när mallen har skapats så att mallnycklarna förblir enhetliga."
+  },
+  "templates_snippets_searchPlaceholder": {
+    "message": "Sök kodavsnitt…"
+  },
+  "templates_snippets_empty": {
+    "message": "Inga matchande kodavsnitt hittades."
+  },
+  "templates_snippets_categories_basic": {
+    "message": "Grundläggande"
+  },
+  "templates_snippets_categories_conditional": {
+    "message": "Villkor"
+  },
+  "templates_snippets_categories_groups": {
+    "message": "Grupper"
+  },
+  "templates_snippets_categories_summary": {
+    "message": "Sammanfattning"
+  },
+  "templates_insert": {
+    "message": "Infoga"
+  },
+  "templates_variables_searchPlaceholder": {
+    "message": "Sök variabler…"
+  },
+  "templates_variables_empty": {
+    "message": "Inga matchande variabler hittades."
+  },
+  "templates_variables_categories_conditional": {
+    "message": "Villkor / Sammanfattning"
+  },
+  "templates_variables_categories_groups": {
+    "message": "Grupper"
+  },
+  "templates_variables_categories_item": {
+    "message": "Objekt (i loopen)"
+  },
+  "templates_variables_categories_job": {
+    "message": "Bevakare"
+  },
+  "templates_variables_categories_run": {
+    "message": "Körning"
+  },
+  "templates_variables_categories_top_level": {
+    "message": "Toppnivå"
+  },
+  "templates_assignedSuccess": {
+    "message": "Mallen ”{{template}}” har tilldelats bevakaren ”{{monitor}}”."
+  },
+  "templates_assignError": {
+    "message": "Det gick inte att tilldela mallen till bevakaren."
+  },
+  "templates_unused": {
+    "message": "Används inte"
+  },
+  "templates_usedByMore": {
+    "message": "+{{count}} till"
+  },
+  "templates_assignToMonitor": {
+    "message": "Tilldela till bevakare"
+  },
+  "templates_assignModalTitle": {
+    "message": "Tilldela mall till bevakare"
+  },
+  "templates_assignAction": {
+    "message": "Tilldela"
+  },
+  "templates_assignModalDescription": {
+    "message": "Välj en bevakare som ska använda ”{{name}}” för sina skriftliga briefingar."
+  },
+  "templates_assignMonitorPlaceholder": {
+    "message": "Välj en bevakare"
+  },
+  "templates_context": {
+    "message": "mallen"
+  },
+  "templates_readOnlyCannotDelete": {
+    "message": "Publicerade standardmallar är skrivskyddade"
+  },
+  "templates_readOnlyDefaultBadge": {
+    "message": "Skrivskyddad standardmall – spara som kopia"
+  },
+  "templates_readOnlyDefaultDescription": {
+    "message": "Publicerade standardmallar kan inte skrivas över. Spara en kopia för att anpassa mallen."
+  },
+  "templates_readOnlySaveError": {
+    "message": "Publicerade standardmallar är skrivskyddade. Klicka på ”Spara som kopia” för att spara ändringarna under ett nytt namn."
+  },
+  "templates_saveAsCopy": {
+    "message": "Spara som kopia"
+  },
+  "templates_saveAsCopyNotice": {
+    "message": "Sparas som en ny redigerbar kopia ({{name}}). Du kan ändra namnet innan du sparar."
+  },
+  "templates_saveCopyAction": {
+    "message": "Spara kopia"
+  },
+  "templates_validationContext": {
+    "message": "mallens syntax"
+  },
+  "templates_validationUnavailable": {
+    "message": "Det gick inte att nå servern för att kontrollera mallens syntax."
+  },
+  "templates_validationUnavailableWarning": {
+    "message": "Serverns syntaxkontroll var inte tillgänglig. Mallen sparas ändå."
+  },
+  "templates_validationWarningTitle": {
+    "message": "Syntaxkontrollen är inte tillgänglig"
+  },
+  "templates_viewOrCopy": {
+    "message": "Visa / Spara som kopia"
+  },
+  "templates_sharedWithCollectionsNotice": {
+    "message": "Mallar delas mellan dina bevakningslistor och utdata i Samlingar."
+  },
+  "templates_assignCurrentTemplate": {
+    "message": "Används just nu: {{current}}. När du tilldelar mallen ändras bevakarens format till {{format}} och en eventuell fäst version lossas."
+  },
+  "templates_assignNoCurrentTemplate": {
+    "message": "Standardmallen för briefingar används just nu. När du tilldelar mallen ändras formatet till {{format}}."
+  },
   "jobs_outputLinkage_audioRequested": {
     "message": "Ljud ({{format}}) med mållängd {{minutes}} minuter"
   },
@@ -6982,6 +7804,9 @@
   },
   "runs_exported": {
     "message": "Aktiviteten exporterades som CSV"
+  },
+  "runs_cancelConfirm": {
+    "message": "Avbryta den här körningen?"
   },
   "sources_emptyTableDescription": {
     "message": "Inga flöden ännu. Lägg till ett flöde eller importera OPML för att komma igång"
@@ -7013,11 +7838,56 @@
   "sources_checkNowSelectedTooltip_other": {
     "message": "Kontrollera {{count}} valda flöden nu"
   },
+  "sources_addFeed": {
+    "message": "Lägg till flöde"
+  },
+  "sources_feedTools": {
+    "message": "Flödesverktyg"
+  },
+  "sources_importFailedTableAria": {
+    "message": "Tabell över misslyckade OPML-importer"
+  },
+  "sources_importPreviewTableAria": {
+    "message": "Tabell över flöden i OPML-förhandskontrollen"
+  },
+  "sources_importPreviewTruncated": {
+    "message": "Visar {{shown}} av {{total}} flöden i förhandsvisningen. Alla flöden som är klara ({{ready}}) importeras ändå."
+  },
+  "sources_detachedTitle": {
+    "message": "{{name}} togs bort från den här bevakningslistan"
+  },
+  "sources_detachedDescription": {
+    "message": "Flödet är fortfarande aktivt i sina andra bevakningslistor. Ångra lägger tillbaka det i den här bevakningslistan."
+  },
+  "sources_detachError": {
+    "message": "Det gick inte att ta bort flödet från den här bevakningslistan"
+  },
+  "sources_deleteOrDetachTitle": {
+    "message": "Ta bort det delade flödet här eller överallt?"
+  },
+  "sources_sharedAcrossWatchlistsNotice": {
+    "message": "Det här flödet finns i {{count}} bevakningslistor. Du kan ta bort det bara från den här bevakningslistan eller ta bort det överallt."
+  },
+  "sources_detachFromWatchlist": {
+    "message": "Ta bort från den här bevakningslistan"
+  },
+  "sources_deleteEverywhere": {
+    "message": "Ta bort överallt"
+  },
   "sources_seen_resetSuccess_one": {
     "message": "{{count}} sett objekt rensades"
   },
   "sources_seen_resetSuccess_other": {
     "message": "{{count}} sedda objekt rensades"
+  },
+  "sources_seen_pausedBackoff": {
+    "message": "Pausat efter fel"
+  },
+  "sources_seen_errorBackoff": {
+    "message": "Väntar efter fel ({{n}})"
+  },
+  "sources_seen_deferredBackoff": {
+    "message": "Uppskjuten"
   },
   "catalog_pageOf": {
     "message": "Sida {{page}} av {{pages}}"
@@ -7028,8 +7898,17 @@
   "catalog_rulePages": {
     "message": "Sidor med regler"
   },
+  "starterLists_emptyCardDescription": {
+    "message": "Kom igång direkt med utvalda flödespaket för AI, cybersäkerhet, vetenskap och nyheter."
+  },
   "jobs_preview_loadError": {
     "message": "Det gick inte att läsa in förhandsgranskningen av bevakaren."
+  },
+  "jobs_preview_tableAria": {
+    "message": "Tabell över objekt i bevakarens förhandsvisning"
+  },
+  "jobs_preview_showingSample": {
+    "message": "Visar {{shown}} av {{total}} kandidater i förhandsvisningen."
   },
   "setupWizard_startModes_custom": {
     "message": "Anpassad bevakningslista"
@@ -7100,6 +7979,48 @@
   "overview_dismissReceipt": {
     "message": "Stäng"
   },
+  "overview_operation_repeatStage": {
+    "message": "Begära det här steget igen?"
+  },
+  "overview_operation_checkStage": {
+    "message": "Kontrollera körning #{{id}} i Aktivitet innan du upprepar steget."
+  },
+  "overview_operation_retryAgain": {
+    "message": "Begär igen"
+  },
+  "overview_operation_repeatRun": {
+    "message": "Starta en ny körning?"
+  },
+  "overview_operation_repeatWarning": {
+    "message": "En tidigare begäran kan redan ha körts. En ny körning kan ge dubbla rapporter eller leveranser."
+  },
+  "overview_operation_runAgain": {
+    "message": "Kör igen"
+  },
+  "overview_operation_unknown": {
+    "message": "Körningen har inte bekräftats. Kontrollera Aktivitet innan du försöker igen."
+  },
+  "overview_operation_regenerate": {
+    "message": "Nytt ljud begärt · Körning #{{id}}"
+  },
+  "overview_operation_retry": {
+    "message": "Nytt försök begärt · {{stage}} · Körning #{{id}}"
+  },
+  "overview_operation_run": {
+    "message": "Körning #{{id}} · {{status}}"
+  },
+  "overview_operation_accepted": {
+    "message": "Accepterad"
+  },
+  "overview_noMonitorBanner_cta": {
+    "message": "Skapa daglig bevakare för de här flödena"
+  },
+  "overview_noMonitorBanner_description": {
+    "message": "Ställ in ett dagligt schema och rapportformat i ett enda guidat steg."
+  },
+  "overview_noMonitorBanner_title": {
+    "message": "Flöden redo: {{count}} – skapa en bevakare för att börja samla in uppdateringar"
+  },
   "alerts_trial_action": {
     "message": "Testa på senaste poster"
   },
@@ -7163,11 +8084,50 @@
   "jobs_form_templateResolution": {
     "message": "Schemalagda rapporter hämtar mallen efter namn. Ändringar i mallen påverkar framtida rapporter även om en version har sparats tidigare."
   },
+  "jobs_form_retentionDefaultUnit": {
+    "message": "Enhet för standardlagringstid"
+  },
+  "jobs_form_retentionTemporaryUnit": {
+    "message": "Enhet för tillfällig lagringstid"
+  },
+  "jobs_form_basicFiltersTitle": {
+    "message": "Valfria innehållsfilter"
+  },
+  "jobs_form_basicFiltersHint": {
+    "message": "Inkludera, uteslut eller flagga matchande objekt utan att lämna grundläggande läge."
+  },
+  "jobs_form_basicFiltersHide": {
+    "message": "Dölj filter"
+  },
+  "jobs_form_basicFiltersShow": {
+    "message": "Konfigurera filter"
+  },
   "jobs_scope_incomplete": {
     "message": "Vissa flöden kunde inte läsas in. Listan kan vara ofullständig."
   },
+  "jobs_scope_showingGroupsOfTotal": {
+    "message": "Visar {{shown}} av {{total}} grupper."
+  },
+  "jobs_scope_showingTagsOfTotal": {
+    "message": "Visar {{shown}} av {{total}} taggar."
+  },
+  "jobs_scope_unionHelp": {
+    "message": "Val i Flöden, Grupper och Taggar kombineras (ELLER) – ett flöde tas med om det matchar något av valen."
+  },
+  "jobs_scope_resolvedFeedCount": {
+    "message": "Matchande unika flöden: {{count}}"
+  },
+  "jobs_scope_pausedSelectionWarning": {
+    "message": "Matchande flöden som är pausade och hoppas över tills de återupptas: {{count}}."
+  },
   "jobs_cloneReview": {
     "message": "En pausad kopia har skapats med samma omfattning, filter, schema och utdatainställningar. E-postmottagarna har tagits bort och leverans via e-post och Chatbook är avstängd. Granska innan du aktiverar."
+  },
+  "jobs_scopeCatalogTruncated": {
+    "message": "Visar {{shown}} av {{total}} flödesnamn."
+  },
+  "jobs_groupCatalogTruncated": {
+    "message": "Visar {{shown}} av {{total}} gruppnamn."
   },
   "filters_conditionalSummary": {
     "message": "{{ingestable}} att samla in, {{filtered}} bortfiltrerade, {{count}} beror på den ärvda inkluderingsprincipen."
@@ -7232,6 +8192,9 @@
   "reports_builder_excludedCount": {
     "message": "{{count}} uppdateringar utanför kön"
   },
+  "reports_builder_showingRunsOfTotal": {
+    "message": "Visar {{shown}} av de {{total}} senaste körningarna."
+  },
   "reports_only": {
     "message": "Spara bara i Rapporter. E-post, Chatbook och ljud är avstängda."
   },
@@ -7292,6 +8255,87 @@
   "outputs_latest": {
     "message": "senaste/standard"
   },
+  "outputs_untitledReplacement": {
+    "message": "Rapport utan titel"
+  },
+  "outputs_replacementHelp": {
+    "message": "Det ursprungliga underlaget för ”{{title}}” är inte tillgängligt. Välj uppdateringar för en ny rapport."
+  },
+  "outputs_cancelReplacement": {
+    "message": "Avbryt ersättningsrapport"
+  },
+  "outputs_createReplacement": {
+    "message": "Ny rapport från {{count}}"
+  },
+  "outputs_audioSkipBack": {
+    "message": "15 sekunder bakåt"
+  },
+  "outputs_audioSkipForward": {
+    "message": "15 sekunder framåt"
+  },
+  "outputs_audioSpeedAria": {
+    "message": "Uppspelningshastighet"
+  },
+  "outputs_audioSpeedLabel": {
+    "message": "Hastighet"
+  },
+  "outputs_inlineAudioError": {
+    "message": "Ljudet kunde inte spelas upp här. Öppna förhandsvisningen för mer information."
+  },
+  "outputs_searchAria": {
+    "message": "Sök rapporter"
+  },
+  "outputs_searchPlaceholder": {
+    "message": "Sök rapporter..."
+  },
+  "outputs_stageRecoveryAvailable": {
+    "message": "Steg kan åtgärdas"
+  },
+  "outputs_tabs_aria": {
+    "message": "Rapportens delar"
+  },
+  "outputs_tabs_audio": {
+    "message": "Ljud"
+  },
+  "outputs_tabs_deliveryStages": {
+    "message": "Leverans och steg"
+  },
+  "outputs_tabs_evidence": {
+    "message": "Underlag"
+  },
+  "outputs_tabs_report": {
+    "message": "Rapport"
+  },
+  "outputs_typeFilter_all": {
+    "message": "Alla"
+  },
+  "outputs_typeFilter_audio": {
+    "message": "Ljud"
+  },
+  "outputs_typeFilter_written": {
+    "message": "Skriftlig"
+  },
+  "outputs_typeFilterAria": {
+    "message": "Filtrera efter rapporttyp"
+  },
+  "outputs_deletedTitle": {
+    "message": "”{{title}}” togs bort"
+  },
+  "outputs_deletedUndoDescription": {
+    "message": "Ångra återställer rapporten i Rapporter."
+  },
+  "outputs_deleteError": {
+    "message": "Det gick inte att ta bort rapporten"
+  },
+  "outputs_deleteConfirmTitle": {
+    "message": "Ta bort rapporten?"
+  },
+  "outputs_deleteConfirmDescription": {
+    "message": "”{{title}}” tas bort från Rapporter. Du kan ångra direkt efter borttagningen."
+  },
+  "outputs_delete": {
+    "message": "Ta bort"
+  },
   "setup_scheduledSuccess": {
     "message": "Sammanställningen är schemalagd. Redigera flöden, filter eller leverans i Bevakare."
   },
@@ -7300,6 +8344,45 @@
   },
   "items_descriptionRows": {
     "message": "Beskrivningsrader"
+  },
+  "items_openNotes": {
+    "message": "Öppna Anteckningar"
+  },
+  "items_openReadingList": {
+    "message": "Öppna läslistan"
+  },
+  "items_queueForReport": {
+    "message": "Lägg i kö för rapport"
+  },
+  "items_queueForReportHint": {
+    "message": "Lägg i kö för rapport (s)"
+  },
+  "items_removeFromReportQueueHint": {
+    "message": "Ta bort från rapportkö (s)"
+  },
+  "items_saveToNotes": {
+    "message": "Spara i Anteckningar"
+  },
+  "items_saveToNotesError": {
+    "message": "Det gick inte att spara i Anteckningar."
+  },
+  "items_saveToNotesHint": {
+    "message": "Spara artikeln i Anteckningar"
+  },
+  "items_savedToNotes": {
+    "message": "Sparad i Anteckningar."
+  },
+  "items_savedToNotesButton": {
+    "message": "Sparad i Anteckningar"
+  },
+  "items_showHidden": {
+    "message": "Visa dolda"
+  },
+  "items_showHiddenTooltip": {
+    "message": "Ta med bortfiltrerade objekt och dubbletter som inte visas i standardvyn"
+  },
+  "items_articleImageAlt": {
+    "message": "Artikelbild"
   },
   "alerts_ruleSaved": {
     "message": "Regel sparad · {{name}}"
@@ -7436,6 +8519,9 @@
   "draft_briefingFields": {
     "message": "Spara valda flöden, schema och skrivinställningar. Granska flödena efter återställning. Webbadresser, leverans, röster, leverantörer och testresultat utelämnas. Leta efter tidigare testade utkast i Bevakare innan du skapar ett nytt."
   },
+  "allWatchlists_noResults": {
+    "message": "Inga matchande bevakningslistor"
+  },
   "reports_combined_one": {
     "message": "{{count}} körning ({{runs}}). Sparas under körning nr {{primary}}. Bara markerade artiklar ingår."
   },
@@ -7448,11 +8534,86 @@
   "alerts_caseHint": {
     "message": "Ignorerar skiftläge som standard."
   },
+  "alerts_showAllAlerts": {
+    "message": "Visa alla aviseringar"
+  },
+  "alerts_noRecordedAlerts": {
+    "message": "Inga aviseringar har registrerats för den här bevakningslistan."
+  },
+  "alerts_finishDraft": {
+    "message": "Slutför eller avbryt den aktuella regeln innan du skapar en från en uppdatering."
+  },
+  "alerts_historyUnavailable": {
+    "message": "Utvärderingshistoriken är inte tillgänglig. Kontrollera de senaste flödeskörningarna i Aktivitet eller granska dina regler och filter."
+  },
+  "alerts_allWatchlistsInboxTitle": {
+    "message": "Aviseringsinkorg för alla bevakningslistor"
+  },
+  "alerts_editRuleTitle": {
+    "message": "Redigera aviseringsregel"
+  },
+  "alerts_exactHintWord": {
+    "message": "Helt ord / exakt token (ignorerar skiftläge)"
+  },
+  "alerts_inboxZeroCalm": {
+    "message": "Allt lugnt – reglerna kontrollerar nya uppdateringar automatiskt när dina bevakare körs."
+  },
+  "alerts_invalidExpiryLocal": {
+    "message": "Välj ett framtida datum och klockslag (lokal tid) eller rensa slutdatumet."
+  },
+  "alerts_matchHelpHonest": {
+    "message": "Matchar mot objektets titel, sammanfattning, innehåll, URL och taggar. Nyckelord och Fras matchar text (hela ord i läget Exakt), CVE och IOC tar hänsyn till tokengränser och Regex kör reguljära uttryck som ignorerar skiftläge."
+  },
   "reports_fixedCount_one": {
     "message": "{{count}} vald uppdatering"
   },
   "filters_policyUnknown": {
-    "message": "Depends on inherited policy"
+    "message": "Beror på ärvd princip"
+  },
+  "filters_includeGatingLabel": {
+    "message": "Behåll endast inkluderingsträffar"
+  },
+  "filters_includeGatingOn": {
+    "message": "Kräv träff (inställt för den här bevakaren)"
+  },
+  "filters_includeGatingOff": {
+    "message": "Valfritt (inställt för den här bevakaren)"
+  },
+  "filters_includeGatingInheritOn": {
+    "message": "Ärvt (just nu: På)"
+  },
+  "filters_includeGatingInheritOff": {
+    "message": "Ärvt (just nu: Av)"
+  },
+  "filters_includeGatingInherit": {
+    "message": "Ärv standard"
+  },
+  "filters_includeGatingOptionOn": {
+    "message": "Kräv träff"
+  },
+  "filters_includeGatingOptionOff": {
+    "message": "Valfritt"
+  },
+  "filters_sampleTitlePlaceholder": {
+    "message": "Exempel på artikeltitel..."
+  },
+  "filters_sampleTitleAria": {
+    "message": "Testa filter på exempeltitel"
+  },
+  "filters_sampleSummaryPlaceholder": {
+    "message": "Exempel på sammanfattning eller brödtext (valfritt)..."
+  },
+  "filters_sampleSummaryAria": {
+    "message": "Testa filter på exempeltext"
+  },
+  "filters_sampleAuthorPlaceholder": {
+    "message": "Exempel på författare (valfritt)..."
+  },
+  "filters_sampleAuthorAria": {
+    "message": "Testa filter på exempelförfattare"
+  },
+  "filters_sampleDateAria": {
+    "message": "Testa filter på exemplets publiceringsdatum"
   },
   "overview_latest_actions_runDeliverHint": {
     "message": "Kör denna bevakning nu och skickar konfigurerade leveranser."
@@ -7473,307 +8634,307 @@
     "message": "Aktivera e-post- eller Chatbook-leverans i steg 4 för att skicka en testleverans."
   },
   "jobs_runNowAria": {
-    "message": "Run {{name}} now"
+    "message": "Kör {{name}} nu"
   },
   "jobs_runNowDisabledAria": {
-    "message": "Activate {{name}} to run it manually"
+    "message": "Aktivera {{name}} för att köra manuellt"
   },
   "jobs_previewMonitorAria": {
-    "message": "Preview {{name}}"
+    "message": "Förhandsgranska {{name}}"
   },
   "runs_viewDetailsAria": {
-    "message": "View details for run #{{id}}"
+    "message": "Visa detaljer för körning #{{id}}"
   },
   "runs_openReportsAria": {
-    "message": "Open reports for run #{{id}}"
+    "message": "Öppna rapporter för körning #{{id}}"
   },
   "runs_cancellingAria": {
-    "message": "Cancelling run #{{id}}"
+    "message": "Avbryter körning #{{id}}"
   },
   "runs_cancelFailedRetryAria": {
-    "message": "Cancel failed for run #{{id}}. Retry."
+    "message": "Det gick inte att avbryta körning #{{id}}. Försök igen."
   },
   "runs_cancelRunAria": {
-    "message": "Cancel run #{{id}}"
+    "message": "Avbryt körning #{{id}}"
   },
   "outputs_previewAria": {
-    "message": "Preview {{title}}"
+    "message": "Förhandsgranska {{title}}"
   },
   "outputs_regenerateAria": {
-    "message": "Regenerate {{title}}"
+    "message": "Återskapa {{title}}"
   },
   "templates_assignToMonitorAria": {
-    "message": "Assign {{name}} to monitor"
+    "message": "Tilldela {{name}} till bevakare"
   },
   "templates_viewOrCopyAria": {
-    "message": "View or copy {{name}}"
+    "message": "Visa eller kopiera {{name}}"
   },
   "templates_editAria": {
-    "message": "Edit {{name}}"
+    "message": "Redigera {{name}}"
   },
   "templates_deleteAria": {
-    "message": "Delete {{name}}"
+    "message": "Ta bort {{name}}"
   },
   "runs_cancelRunConfirm": {
-    "message": "Stop this active run now?"
+    "message": "Stoppa den här aktiva körningen nu?"
   },
   "header_moreActionsAria": {
-    "message": "Watchlist actions"
+    "message": "Åtgärder för bevakningslistan"
   },
   "jobs_allScheduledTasks": {
-    "message": "All scheduled tasks"
+    "message": "Alla schemalagda uppgifter"
   },
   "jobs_viewActivity": {
-    "message": "View Activity"
+    "message": "Visa Aktivitet"
   },
   "jobs_scope_inactiveFeedsHint": {
-    "message": "Inactive or paused feeds are disabled. Enable them in Feeds to include them here."
+    "message": "Inaktiva eller pausade flöden kan inte väljas här. Aktivera dem i Flöden för att ta med dem."
   },
   "jobs_form_topicSubscriptionError": {
-    "message": "Failed to update tracked topic subscription"
+    "message": "Det gick inte att uppdatera prenumerationen på det spårade ämnet"
   },
   "reports_builder_open": {
-    "message": "Create report"
+    "message": "Skapa rapport"
   },
   "jobs_searchPlaceholder": {
-    "message": "Search monitors..."
+    "message": "Sök bevakare..."
   },
   "jobs_searchAria": {
-    "message": "Search monitors"
+    "message": "Sök bevakare"
   },
   "jobs_statusFilterAria": {
-    "message": "Filter monitors by status"
+    "message": "Filtrera bevakare efter status"
   },
   "jobs_statusFilterAll": {
-    "message": "All statuses"
+    "message": "Alla statusar"
   },
   "jobs_statusActive": {
-    "message": "Active"
+    "message": "Aktiv"
   },
   "jobs_statusInactive": {
-    "message": "Inactive"
+    "message": "Inaktiv"
   },
   "jobs_clearFilters": {
-    "message": "Clear filters"
+    "message": "Rensa filter"
   },
   "jobs_emptyNoFeeds": {
-    "message": "Add feeds to this Watchlist first, then create a monitor to check them on a schedule."
+    "message": "Lägg först till flöden i den här bevakningslistan och skapa sedan en bevakare som kontrollerar dem enligt ett schema."
   },
   "jobs_emptyFiltered": {
-    "message": "No monitors match your current filter."
+    "message": "Inga bevakare matchar det aktuella filtret."
   },
   "jobs_empty": {
-    "message": "No monitors yet. Create one to check feeds on a schedule."
+    "message": "Inga bevakare ännu. Skapa en för att kontrollera flöden enligt ett schema."
   },
   "jobs_emptyGoToFeeds": {
-    "message": "Add feeds"
+    "message": "Lägg till flöden"
   },
   "jobs_form_savedPresetsCount": {
-    "message": "{{count}} saved"
+    "message": "Sparade: {{count}}"
   },
   "jobs_form_savedPresetsOptional": {
-    "message": "Optional"
+    "message": "Valfritt"
   },
   "runs_empty": {
-    "message": "No monitor activity yet. Run a monitor to see results here."
+    "message": "Ingen bevakaraktivitet ännu. Kör en bevakare för att se resultat här."
   },
   "runs_emptyFiltered": {
-    "message": "No activity runs match your current filters."
+    "message": "Inga körningar matchar de aktuella filtren."
   },
   "runs_statusFailedPartial": {
-    "message": "Failed & partial"
+    "message": "Misslyckade och delvis slutförda"
   },
   "runs_monitorFallback": {
-    "message": "Monitor #{{id}}"
+    "message": "Bevakare #{{id}}"
   },
   "runs_attention_partial": {
-    "message": "{{count}} partly completed."
+    "message": "{{count}} slutfördes delvis."
   },
   "runs_attention_viewNewestProblemRun": {
-    "message": "View newest problem run"
+    "message": "Visa senaste körning med problem"
   },
   "runs_hideAdvancedColumns": {
-    "message": "Hide advanced columns"
+    "message": "Dölj avancerade kolumner"
   },
   "runs_showAdvancedColumns": {
-    "message": "Show advanced columns"
+    "message": "Visa avancerade kolumner"
   },
   "runs_detail_audioStatusContext": {
-    "message": "audio status"
+    "message": "ljudstatus"
   },
   "runs_detail_filterLogsPlaceholder": {
-    "message": "Filter logs..."
+    "message": "Filtrera loggar..."
   },
   "runs_detail_filterLogsAria": {
-    "message": "Filter logs"
+    "message": "Filtrera loggar"
   },
   "runs_detail_logMatchCount": {
-    "message": "{{matched}} / {{total}} lines"
+    "message": "{{matched}} / {{total}} rader"
   },
   "runs_detail_copyLogs": {
-    "message": "Copy logs"
+    "message": "Kopiera loggar"
   },
   "runs_detail_noMatchingLogLines": {
-    "message": "No matching log lines."
+    "message": "Inga matchande loggrader."
   },
   "outputs_previewContext": {
-    "message": "report preview"
+    "message": "förhandsvisningen av rapporten"
   },
   "outputs_previewError": {
-    "message": "Failed to load report content"
+    "message": "Det gick inte att läsa in rapportens innehåll"
   },
   "outputs_emptyFiltered": {
-    "message": "No reports match your current filters."
+    "message": "Inga rapporter matchar de aktuella filtren."
   },
   "outputs_empty": {
-    "message": "No reports yet. Run a monitor or build a report from your Updates."
+    "message": "Inga rapporter ännu. Kör en bevakare eller skapa en rapport från dina uppdateringar."
   },
   "templates_preview_context": {
-    "message": "template preview"
+    "message": "förhandsvisningen av mallen"
   },
   "templates_preview_error": {
-    "message": "Preview failed"
+    "message": "Förhandsvisningen misslyckades"
   },
   "templates_preview_flowCheckContext": {
-    "message": "template flow check"
+    "message": "kontrollen av mallens textflyt"
   },
   "templates_preview_flowCheckError": {
-    "message": "Flow-check failed"
+    "message": "Kontrollen av textflyt misslyckades"
   },
   "items_moreViews": {
-    "message": "More views"
+    "message": "Fler vyer"
   },
   "items_moreActions": {
-    "message": "More actions"
+    "message": "Fler åtgärder"
   },
   "items_filtersAndDisplay": {
-    "message": "Filters"
+    "message": "Filter"
   },
   "items_markReadHint": {
-    "message": "Mark as read (m)"
+    "message": "Markera som läst (m)"
   },
   "items_markUnreadHint": {
-    "message": "Mark as unread (m)"
+    "message": "Markera som oläst (m)"
   },
   "items_openOriginalHint": {
-    "message": "Open original article (o)"
+    "message": "Öppna originalartikeln (o)"
   },
   "alerts_filters_moreFilters": {
-    "message": "More filters"
+    "message": "Fler filter"
   },
   "alerts_topics_context": {
-    "message": "tracked topics"
+    "message": "spårade ämnen"
   },
   "overview_stats_allCaughtUp": {
-    "message": "All caught up"
+    "message": "Allt är läst"
   },
   "overview_stats_noOpenAlerts": {
-    "message": "None open"
+    "message": "Inga öppna"
   },
   "healthBar_runsAttention": {
-    "message": "{{count}} need review"
+    "message": "{{count}} att granska"
   },
   "healthBar_runsAttention_one": {
-    "message": "{{count}} needs review"
+    "message": "{{count}} att granska"
   },
   "healthBar_runsAttention_other": {
-    "message": "{{count}} need review"
+    "message": "{{count}} att granska"
   },
   "healthBar_reportsCount": {
-    "message": "{{count}} saved"
+    "message": "Sparade: {{count}}"
   },
   "forms_discardTitle": {
-    "message": "Discard unsaved changes?"
+    "message": "Slänga osparade ändringar?"
   },
   "forms_discardBody": {
-    "message": "You have unsaved edits in this form. Closing now will discard them."
+    "message": "Formuläret innehåller osparade ändringar. Om du stänger det nu går de förlorade."
   },
   "forms_discardAction": {
-    "message": "Discard changes"
+    "message": "Släng ändringar"
   },
   "forms_keepEditing": {
-    "message": "Keep editing"
+    "message": "Fortsätt redigera"
   },
   "sources_filterByStatus": {
-    "message": "Filter by status"
+    "message": "Filtrera efter status"
   },
   "sources_allStatuses": {
-    "message": "All statuses"
+    "message": "Alla statusar"
   },
   "sources_healthOptions_healthy": {
-    "message": "Healthy"
+    "message": "Fungerar"
   },
   "sources_healthOptions_paused": {
-    "message": "Paused"
+    "message": "Pausat"
   },
   "sources_healthOptions_error": {
-    "message": "Error / Backoff"
+    "message": "Fel / Väntar före nytt försök"
   },
   "sources_healthOptions_inactive": {
-    "message": "Inactive"
+    "message": "Inaktivt"
   },
   "sources_resumePausedCount": {
-    "message": "Resume paused ({{count}})"
+    "message": "Återuppta pausade ({{count}})"
   },
   "sources_resumedPausedSuccess": {
-    "message": "Resumed {{count}} paused feeds"
+    "message": "Återupptagna pausade flöden: {{count}}"
   },
   "sources_resumedPausedSuccess_one": {
-    "message": "Resumed {{count}} paused feed"
+    "message": "{{count}} pausat flöde återupptogs"
   },
   "sources_resumedPausedSuccess_other": {
-    "message": "Resumed {{count}} paused feeds"
+    "message": "{{count}} pausade flöden återupptogs"
   },
   "sources_resumedPausedPartial": {
-    "message": "Resumed {{succeeded}} paused feeds, {{failed}} failed"
+    "message": "Återupptagna pausade flöden: {{succeeded}}, misslyckade: {{failed}}"
   },
   "sources_form_skipArticleFetch": {
-    "message": "Use feed summary only (skip full article fetch)"
+    "message": "Använd endast flödets sammanfattning (hämta inte hela artikeln)"
   },
   "sources_form_skipArticleFetchHelp": {
-    "message": "Keep RSS/Atom entry summaries without downloading each linked article page."
+    "message": "Behåll sammanfattningarna i RSS-/Atom-posterna utan att hämta varje länkad artikelsida."
   },
   "sources_form_groupsHelp": {
-    "message": "Assign this feed to one or more groups."
+    "message": "Tilldela flödet till en eller flera grupper."
   },
   "sources_seen_context": {
-    "message": "seen stats"
+    "message": "statistik över sedda objekt"
   },
   "sources_seen_loadError": {
-    "message": "Failed to load seen stats"
+    "message": "Det gick inte att läsa in statistik över sedda objekt"
   },
   "containers_emptyPresets_newsTitle": {
-    "message": "Daily News Digest"
+    "message": "Daglig nyhetsöversikt"
   },
   "containers_emptyPresets_newsDescription": {
-    "message": "Track developing news with a scheduled written briefing and optional spoken audio."
+    "message": "Följ aktuella nyheter med en schemalagd skriftlig briefing och valfri uppläsning."
   },
   "containers_emptyPresets_ctiTitle": {
-    "message": "CTI / Advisory Watch"
+    "message": "CTI / Säkerhetsmeddelanden"
   },
   "containers_emptyPresets_ctiDescription": {
-    "message": "Monitor advisories, CVEs, and threat feeds with briefings and content alert rules."
+    "message": "Bevaka säkerhetsmeddelanden, CVE:er och hotflöden med briefingar och aviseringsregler för innehåll."
   },
   "containers_emptyPresets_researchTitle": {
-    "message": "Research & Release Tracker"
+    "message": "Bevakning av forskning och nya versioner"
   },
   "containers_emptyPresets_researchDescription": {
-    "message": "Follow releases, papers, or blogs and turn new updates into a clean written digest."
+    "message": "Följ nya versioner, forskningsartiklar eller bloggar och gör nya uppdateringar till en tydlig skriftlig sammanställning."
   },
   "containers_emptyPresets_opmlDescription": {
-    "message": "Create a Watchlist and jump straight into importing your existing RSS feed subscriptions."
+    "message": "Skapa en bevakningslista och importera dina befintliga RSS-prenumerationer direkt."
   },
   "help_startTour": {
-    "message": "Start guided tour"
+    "message": "Starta guidad visning"
   },
   "keyboardShortcuts_readerTitle": {
-    "message": "Updates reader shortcuts"
+    "message": "Kortkommandon i läsvyn för uppdateringar"
   },
   "commandPalette_commands_switchWatchlist": {
-    "message": "Switch Watchlist: {{name}}"
+    "message": "Byt bevakningslista: {{name}}"
   },
   "outputs_deleteAria": {
-    "message": "Delete {{title}}"
+    "message": "Ta bort {{title}}"
   },
   "overview_latest_actions_generateNow": {
     "message": "Skapa sammanfattning nu"
