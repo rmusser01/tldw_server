@@ -14,6 +14,7 @@ from tldw_Server_API.app.api.v1.endpoints import vector_stores_openai as routes
 from tldw_Server_API.app.api.v1.endpoints.media import reprocess
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
+from tldw_Server_API.app.core.Embeddings import media_embeddings as embedding_service
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
 from tldw_Server_API.app.core.Embeddings.services import jobs_worker
 
@@ -318,8 +319,19 @@ def test_concurrent_source_removal_does_not_shift_the_next_page(library, monkeyp
     assert len(rows(manager, SOURCE)) == 4  # nosec B101
 
 
+@pytest.fixture
+def offline_vectors(monkeypatch):
+    """Use one deterministic two-dimensional provider with real Chroma storage."""
+    from tldw_Server_API.app.core.Embeddings import provider_runtime
+
+    async def vectors(texts, *args, **kwargs):
+        return [[0.5, 0.25] for _ in texts]
+
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_async", vectors)
+
+
 @pytest.mark.parametrize("operation", ["delete", "regenerate"])
-def test_progress_remains_readable_while_a_media_delete_waits_for_the_copy(library, monkeypatch, operation):
+def test_progress_remains_readable_while_a_media_delete_waits_for_the_copy(library, monkeypatch, operation, offline_vectors):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
 
@@ -328,7 +340,7 @@ def test_progress_remains_readable_while_a_media_delete_waits_for_the_copy(libra
     expected = rows(manager, SOURCE)
     paused, deleting, resume = Event(), Event(), Event()
     get = Collection.get
-    config = media_embeddings._media_embeddings._user_embedding_config
+    config = embedding_service._user_embedding_config
 
     def pause_second_page(self, *args, **kwargs):
         if self.name == SOURCE and kwargs.get("offset") == 2 and not paused.is_set():
@@ -340,22 +352,18 @@ def test_progress_remains_readable_while_a_media_delete_waits_for_the_copy(libra
         deleting.set()
         return config()
 
-    publish_off_loop = media_embeddings._media_embeddings._publish_off_loop
+    publish_off_loop = embedding_service._publish_off_loop
 
     async def publishing(operation, **kwargs):
         deleting.set()
         await publish_off_loop(operation, **kwargs)
 
-    async def fake_vectors(*, texts, **kwargs):
-        return [[0.5, 0.25] for _ in texts]
-
     monkeypatch.setattr(Collection, "get", pause_second_page)
     if operation == "delete":
-        monkeypatch.setattr(media_embeddings._media_embeddings, "_user_embedding_config", deletion_config)
+        monkeypatch.setattr(embedding_service, "_user_embedding_config", deletion_config)
     else:
         # Reprocessing preserves the old rows until the real generation writer publishes.
-        monkeypatch.setattr(media_embeddings._media_embeddings, "_publish_off_loop", publishing)
-        monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.provider_runtime.create_embeddings_batch_async", fake_vectors)
+        monkeypatch.setattr(embedding_service, "_publish_off_loop", publishing)
     with ThreadPoolExecutor(max_workers=3) as pool:
         copying = pool.submit(import_existing, client, dest, media_ids=[mid])
         try:
@@ -404,36 +412,171 @@ def test_new_destination_and_nullable_historical_documents(library):
     assert rows(manager, response.json()["store_id"]) == rows(manager, SOURCE)  # nosec B101
 
 
-@pytest.mark.pg_integration
-def test_pgvector_destination_imports_from_the_workers_chroma_source(library, pg_temp_db, monkeypatch):
+@pytest.fixture
+def vector_database(pg_temp_db):
+    """Use the isolated project fixture when pgvector is installed."""
     import psycopg
 
-    client, manager, mid, _ = library
     with psycopg.connect(pg_temp_db["dsn"]) as conn:
         if not conn.execute("SELECT 1 FROM pg_available_extensions WHERE name = 'vector'").fetchone():
             pytest.skip("pgvector extension unavailable in the isolated PostgreSQL fixture")
+    return pg_temp_db
+
+
+@pytest.mark.pg_integration
+def test_pgvector_destination_imports_from_the_workers_chroma_source(library, vector_database, monkeypatch):
+    import psycopg
+
+    client, manager, mid, _ = library
     store_worker_chunks(mid, 3)
-    pg_config = {"vector_store_type": "pgvector", "pgvector": {"dsn": pg_temp_db["dsn"]}}
+    pg_config = {"vector_store_type": "pgvector", "pgvector": {"dsn": vector_database["dsn"]}}
     monkeypatch.setitem(routes.settings, "RAG", pg_config)
     dest = client.post(PREFIX, json={"name": "PG destination", "dimensions": 2}).json()["id"]
     # Keep the import connection identifiable even on drivers with a pooled fallback.
     app_name = "tldw-existing-embedding-import"
-    pg_config["pgvector"]["dsn"] = psycopg.conninfo.make_conninfo(pg_temp_db["dsn"], application_name=app_name)
+    pg_config["pgvector"]["dsn"] = psycopg.conninfo.make_conninfo(vector_database["dsn"], application_name=app_name)
     response = import_existing(client, dest, media_ids=[mid], dimensions=1536)
     assert response.status_code == 200 and response.json()["upserted"] == 3  # nosec B101
-    with psycopg.connect(pg_temp_db["dsn"]) as conn:
+    with psycopg.connect(vector_database["dsn"]) as conn:
         active = conn.execute(
             "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND application_name = %s",
             (app_name,),
         ).fetchone()
     assert active == (0,)  # nosec B101
-    pg_config["pgvector"]["dsn"] = pg_temp_db["dsn"]
+    pg_config["pgvector"]["dsn"] = vector_database["dsn"]
     records = client.get(f"{PREFIX}/{dest}/vectors").json()["data"]
     expected = rows(manager, SOURCE)
     assert {record["id"]: (record["content"], record["metadata"]) for record in records} == {  # nosec B101
         key: (doc, meta) for key, (doc, meta, vector) in expected.items()
     }
-    with psycopg.connect(pg_temp_db["dsn"]) as conn:
+    with psycopg.connect(vector_database["dsn"]) as conn:
         table = psycopg.sql.Identifier(f"vs_u1_{dest}")
         stored = dict(conn.execute(psycopg.sql.SQL("SELECT id, embedding::real[] FROM {}").format(table)))
     assert stored == {key: vector for key, (_, _, vector) in expected.items()}  # nosec B101
+
+
+@pytest.mark.parametrize("width", [3, 768, 1536])
+def test_declared_width_survives_cold_native_chroma_reads_and_writes(library, width):
+    client, manager, _, _ = library
+    created = client.post(PREFIX, json={"name": f"width-{width}", "dimensions": width})
+    assert created.status_code == 200, created.text
+    store_id = created.json()["id"]
+    vectors = f"{PREFIX}/{store_id}/vectors"
+    query = f"{PREFIX}/{store_id}/query"
+    record = {"id": "good", "values": [0.25] * width}
+    wrong = {"id": "wrong", "values": [0.25] * (width - 1)}
+
+    for populated in (False, True):
+        routes._STORE_DIMENSIONS.pop(store_id, None)
+        assert client.post(vectors, json={"records": [wrong]}).status_code == 400
+        assert client.post(query, json={"vector": wrong["values"]}).status_code == 400
+        assert manager.get_collection(store_id).count() == int(populated)
+        result = client.post(vectors, json={"records": [record]})
+        assert result.status_code == 200, result.text
+    hits = client.post(query, json={"vector": record["values"], "top_k": 1})
+    assert hits.status_code == 200, hits.text
+    assert hits.json()["data"][0]["id"] == "good"
+
+
+def test_conflicting_chroma_metadata_blocks_without_relabeling(library):
+    client, manager, _, store_id = library
+    collection = manager.get_collection(store_id)
+    collection.upsert(ids=["old"], embeddings=[[1.0, 2.0, 3.0]], documents=["legacy"])
+    routes._STORE_DIMENSIONS.pop(store_id, None)
+    result = client.post(f"{PREFIX}/{store_id}/query", json={"vector": [1.0, 2.0, 3.0]})
+    assert result.status_code == 409, result.text
+    assert manager.get_collection(store_id).metadata["embedding_dimension"] == 2
+    assert collection.get()["ids"] == ["old"]
+
+
+def test_cold_text_query_on_real_store_returns_the_saved_record(library, offline_vectors):
+    client, _, _, dest = library
+    payload = {"records": [{"id": "saved", "values": [0.5, 0.25], "content": "source"}]}
+    saved = client.post(f"{PREFIX}/{dest}/vectors", json=payload)
+    assert saved.json()["upserted"] == 1
+    routes._STORE_DIMENSIONS.pop(dest, None)
+    result = client.post(f"{PREFIX}/{dest}/query", json={"query": "source", "top_k": 1})
+    assert result.status_code == 200, result.text
+    assert result.json()["data"][0]["id"] == "saved"
+
+
+@pytest.mark.asyncio
+@pytest.mark.pg_integration
+async def test_postgres_width_survives_new_adapter_with_default_config(vector_database):
+    from tldw_Server_API.app.core.RAG.rag_service.vector_stores.base import VectorStoreConfig, VectorStoreType
+    from tldw_Server_API.app.core.RAG.rag_service.vector_stores.pgvector_adapter import PGVectorAdapter
+
+    def adapter(width):
+        return PGVectorAdapter(
+            VectorStoreConfig(
+                store_type=VectorStoreType.PGVECTOR,
+                connection_params={"dsn": vector_database["dsn"]},
+                embedding_dim=width,
+                user_id="test",
+            )
+        )
+
+    first = adapter(3)
+    second = adapter(1536)
+    try:
+        await first.initialize()
+        await first.create_collection("saved")
+        await second.initialize()
+        assert (await second.get_collection_stats("saved"))["dimension"] == 3
+    finally:
+        await first.close()
+        await second.close()
+
+
+@pytest.mark.parametrize("conflicting_rows", [False, True])
+def test_copy_checks_durable_destination_width_before_first_write(library, conflicting_rows):
+    client, manager, mid, _ = library
+    store_worker_chunks(mid, 2)
+    dest = client.post(PREFIX, json={"name": "Wide", "dimensions": 1536}).json()["id"]
+    collection = manager.get_collection(dest)
+    if conflicting_rows:
+        collection.upsert(ids=["previous"], embeddings=[[1.0, 2.0]], documents=["legacy"])
+    routes._STORE_DIMENSIONS.pop(dest, None)
+    response = import_existing(client, dest, media_ids=[mid])
+    assert response.status_code == (409 if conflicting_rows else 422), response.text
+    detail = response.json()["detail"]
+    assert detail["upserted"] == 0
+    batch = client.get(f"{PREFIX}/{dest}/vectors/batches/{detail['batch_id']}").json()
+    assert (batch["status"], batch["upserted"]) == ("failed", 0)
+    assert collection.get()["ids"] == (["previous"] if conflicting_rows else [])
+    assert manager.get_collection(dest).metadata["embedding_dimension"] == 1536
+
+
+def test_copy_checks_every_vector_before_writing_the_page(library, monkeypatch):
+    client, manager, mid, dest = library
+    store_worker_chunks(mid, 4)
+    get = Collection.get
+
+    def damaged_page(self, *args, **kwargs):
+        data = get(self, *args, **kwargs)
+        if self.name == SOURCE and kwargs.get("offset") == 2 and data["ids"]:
+            data["embeddings"][-1][0] = float("nan")
+        return data
+
+    monkeypatch.setattr(Collection, "get", damaged_page)
+    response = import_existing(client, dest, media_ids=[mid])
+    assert response.status_code == 500, response.text
+    detail = response.json()["detail"]
+    assert detail["upserted"] == 2
+    batch = client.get(f"{PREFIX}/{dest}/vectors/batches/{detail['batch_id']}").json()
+    assert (batch["status"], batch["upserted"]) == ("failed", 2)
+    assert len(rows(manager, dest)) == 2
+
+
+@pytest.mark.parametrize(("width", "status"), [(2.5, 409), (True, 409), ("2", 200), (2.0, 200)])
+def test_cold_chroma_legacy_dimension_requires_an_exact_integer(library, width, status):
+    """Legacy integral metadata works, but a lossy declaration cannot admit a first write."""
+    client, manager, _, store_id = library
+    collection = manager.get_collection(store_id)
+    collection.modify(metadata={**collection.metadata, "embedding_dimension": width})
+    routes._STORE_DIMENSIONS.pop(store_id, None)
+    values = [1.0] if width is True else [1.0, 2.0]
+    response = client.post(f"{PREFIX}/{store_id}/vectors", json={"records": [{"values": values}]})
+    assert response.status_code == status, response.text
+    assert collection.count() == int(status == 200)
+    assert manager.get_collection(store_id).metadata["embedding_dimension"] == width
