@@ -1445,6 +1445,32 @@ class VNAssetPacksRepository:
         )
         return {int(row["pack_id"]): int(row["planned_output_count"]) for row in rows.fetchall()}
 
+    def import_candidate_ids(self, *, owner_user_id: int, title_key: str) -> tuple[int, ...]:
+        """Project visible same-title pack IDs in stable order for one import validation."""
+        if not title_key:
+            return ()
+        self._ensure_schema_initialized()
+        # Match import_staging_ids()["packs"] in this same read, including only
+        # unfinished create_new journals. In-place updates stay visible.
+        rows = self.db.execute_query(
+            """
+            SELECT id FROM vn_asset_packs
+            WHERE owner_user_id = ? AND deleted = 0 AND tldw_normalized_text_key(title) = ?
+              AND id NOT IN (
+                SELECT CAST(json_extract(created_records_json, '$.pack_id') AS INTEGER)
+                FROM vn_pack_import_journal
+                WHERE target_mode = 'create_new' AND completed_at IS NULL
+                  AND json_extract(created_records_json, '$.checkpoint_version') = 1
+                  AND json_extract(created_records_json, '$.pack_id') IS NOT NULL
+                  AND COALESCE(json_extract(cleanup_status_json, '$.status'), '') NOT IN ('completed', 'discarded')
+              )
+            ORDER BY id
+            """,
+            (owner_user_id, title_key),
+            log_params=False,
+        )
+        return tuple(int(row["id"]) for row in rows)
+
     def list_packs_for_setup(
         self,
         *,
@@ -4177,6 +4203,23 @@ class VNAssetPacksRepository:
             ).fetchone()
             if referenced:
                 return False
+            cast_rows = conn.execute(
+                "SELECT cast_json FROM vn_asset_packs WHERE id <> ? AND cast_json IS NOT NULL",
+                (pack_id,),
+            ).fetchall()
+            for cast_row in cast_rows:
+                raw_cast = cast_row["cast_json"] if hasattr(cast_row, "keys") else cast_row[0]
+                if not raw_cast:
+                    continue
+                try:
+                    parsed_cast = json.loads(raw_cast)
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(parsed_cast, Mapping) and any(
+                    isinstance(v, int) and not isinstance(v, bool) and v == character_id
+                    for v in (parsed_cast.get("guest"), parsed_cast.get("lead"))
+                ):
+                    return False
             # Deleted cards still occupy their unique name. Free it for retries
             # while preserving the deleted pack's foreign key and sync history.
             store = self.db.character_store

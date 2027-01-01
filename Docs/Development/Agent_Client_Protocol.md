@@ -232,6 +232,19 @@ for support-safe sharing. The current release posture is:
   `acp_sessions.db`; prompt and assistant raw payloads are also retained so
   session detail, event replay, artifacts, diagnostics, forking, and run-history
   inspection can reconstruct what happened.
+- Each worker probes registered agents every 60 seconds by default. Probes run
+  before the shared SQLite write transaction. A probe exception counts as one
+  failed reading and the pass continues with the remaining agents.
+- Workers sharing `acp_sessions.db` record one periodic reading per agent per
+  configured interval, measured from the last sample. A failure or recovery
+  that changes availability is recorded immediately and starts a new interval.
+  Consecutive failure counts follow the shared readings. Explicit checks still
+  record every observation.
+- Startup and five-minute maintenance keep the newest 1,440 health samples per
+  agent for at most seven days. At the default cadence this covers about one
+  day of steady availability. Transitions and explicit checks also count toward
+  the limit. Cleanup includes retired agents and leaves live monitor state
+  unchanged.
 - History reads check the stored owner before fetching messages and remain
   available after the runtime closes. A sandbox control record alone leaves
   `runtime_available` false. Route live requests to the worker running the

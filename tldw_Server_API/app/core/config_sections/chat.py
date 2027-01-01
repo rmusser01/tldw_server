@@ -5,6 +5,8 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from loguru import logger
+
 from tldw_Server_API.app.core.Utils.coercion import parse_bool
 
 from .precedence import resolve
@@ -59,16 +61,29 @@ def _parse_bool(raw: object, default: bool) -> bool:
     return default
 
 
-def _parse_int(raw: object, default: int, *, minimum: int | None = None) -> int:
-    text = str(raw).strip()
-    if not text:
-        return default
+def parse_chat_integer(
+    raw: object,
+    default: int,
+    *,
+    minimum: int,
+    maximum: int | None = None,
+    setting: str | None = None,
+) -> int:
+    """Validate chat integers and optionally diagnose a named setting without revealing its input."""
     try:
-        value = int(text)
-    except (TypeError, ValueError):
-        return default
-    if minimum is not None and value < minimum:
+        value = default if raw is None else int(str(raw).strip())
+    except ValueError:
+        if setting:
+            logger.warning("Invalid integer for {}. Using the default.", setting)
+        value = default
+    if value < minimum:
+        if setting:
+            logger.warning("{} is below its minimum. Using the minimum.", setting)
         return minimum
+    if maximum is not None and value > maximum:
+        if setting:
+            logger.warning("{} exceeds its maximum. Using the maximum.", setting)
+        return maximum
     return value
 
 
@@ -94,7 +109,7 @@ def load_chat_config(
         ),
         False,
     )
-    max_base64_image_size_mb = _parse_int(
+    max_base64_image_size_mb = parse_chat_integer(
         _get_raw(
             config_parser,
             env_map,
@@ -105,7 +120,7 @@ def load_chat_config(
         3,
         minimum=1,
     )
-    max_text_length_per_message = _parse_int(
+    max_text_length_per_message = parse_chat_integer(
         _get_raw(
             config_parser,
             env_map,
@@ -115,7 +130,7 @@ def load_chat_config(
         400000,
         minimum=1,
     )
-    max_messages_per_request = _parse_int(
+    max_messages_per_request = parse_chat_integer(
         _get_raw(
             config_parser,
             env_map,
@@ -125,7 +140,7 @@ def load_chat_config(
         1000,
         minimum=1,
     )
-    max_images_per_request = _parse_int(
+    max_images_per_request = parse_chat_integer(
         _get_raw(
             config_parser,
             env_map,
@@ -135,7 +150,7 @@ def load_chat_config(
         10,
         minimum=0,
     )
-    chat_stream_channel_maxsize = _parse_int(
+    chat_stream_channel_maxsize = parse_chat_integer(
         _get_raw(
             config_parser,
             env_map,
@@ -177,7 +192,7 @@ def load_chat_config(
         ),
         False,
     )
-    rate_limit_per_minute = _parse_int(
+    rate_limit_per_minute = parse_chat_integer(
         _get_raw(
             config_parser,
             env_map,
@@ -187,7 +202,7 @@ def load_chat_config(
         60,
         minimum=1,
     )
-    rate_limit_per_conversation_per_minute = _parse_int(
+    rate_limit_per_conversation_per_minute = parse_chat_integer(
         _get_raw(
             config_parser,
             env_map,
@@ -197,7 +212,7 @@ def load_chat_config(
         20,
         minimum=1,
     )
-    rate_limit_tokens_per_minute = _parse_int(
+    rate_limit_tokens_per_minute = parse_chat_integer(
         _get_raw(
             config_parser,
             env_map,
