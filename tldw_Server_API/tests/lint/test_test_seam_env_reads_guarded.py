@@ -139,7 +139,13 @@ ALLOWLIST: dict[str, tuple[str, tuple[str, ...]]] = {
         _NOT_A_SEAM,
         ("core/MCP_unified/modules/health_probe.py",),
     ),
-    "PROMPT_STUDIO_MAX_TEST_CASES": (_NOT_A_SEAM, ("api/v1/API_Deps/prompt_studio_deps.py",)),
+    "PROMPT_STUDIO_MAX_TEST_CASES": (
+        _NOT_A_SEAM,
+        (
+            "api/v1/API_Deps/prompt_studio_deps.py",
+            "core/DB_Management/prompt_studio_db/repositories/test_cases.py",
+        ),
+    ),
     "CONTESTED": (_NOT_A_SEAM, ("core/Claims_Extraction/claims_engine.py",)),
     "GREATEST": (_NOT_A_SEAM, ("core/DB_Management/chacha/flashcard_store.py",)),  # PostgreSQL clamp function
     "FVA_CONTESTED_THRESHOLD": (_NOT_A_SEAM, ("core/Claims_Extraction/fva_pipeline.py",)),
