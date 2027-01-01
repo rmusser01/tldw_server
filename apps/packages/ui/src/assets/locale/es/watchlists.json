@@ -1338,7 +1338,8 @@
     "matchHelpHonest": "Matches against item title, summary, content, URL, and tags. Keyword/Phrase match text (whole-word in Exact mode), CVE/IOC enforce token boundaries, and Regex runs case-insensitive regular expressions.",
     "topics": {
       "context": "tracked topics"
-    }
+    },
+    "itemDeleted": "Esta actualización se eliminó"
   },
   "healthBar": {
     "toggleLabel": "Mostrar u ocultar la barra de estado",
@@ -1774,7 +1775,20 @@
     "resumedPausedSuccess": "Resumed {{count}} paused feeds",
     "resumedPausedSuccess_one": "Resumed {{count}} paused feed",
     "resumedPausedSuccess_other": "Resumed {{count}} paused feeds",
-    "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed"
+    "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed",
+    "checkAllFeeds": "Comprobar todas las fuentes",
+    "checkAllConfirmTitle": "¿Comprobar ahora las {{count}} fuentes?",
+    "checkAllActiveConfirmTitle": "¿Comprobar ahora todas las fuentes activas de esta lista de seguimiento?",
+    "checkAllConfirmDescription": "Se buscarán actualizaciones nuevas en todas las fuentes activas de esta lista de seguimiento.",
+    "checkAllError": "No se pudieron comprobar las fuentes",
+    "viewInUpdates": "Ver en Actualizaciones",
+    "reloadList": "Recargar lista",
+    "notScheduled": "Sin programar",
+    "includeInMonitor": "Incluir en un monitor",
+    "includedInMonitor": "{{source}} se añadió a {{monitor}}",
+    "includeInMonitorError": "No se pudo añadir la fuente al monitor",
+    "setUpSchedule": "Configurar programación",
+    "createdNotScheduled": "Añadido · Aún sin programación"
   },
   "groups": {
     "title": "Grupos",
@@ -2036,7 +2050,9 @@
       "basicFiltersShow": "Configure filters",
       "savedPresetsCount": "{{count}} saved",
       "savedPresetsOptional": "Optional",
-      "topicSubscriptionError": "Failed to update tracked topic subscription"
+      "topicSubscriptionError": "Failed to update tracked topic subscription",
+      "unmonitoredFeedsNotice": "Fuentes activas de esta lista de seguimiento que no están incluidas en este monitor: {{count}}.",
+      "switchToAllWatchlistFeeds": "Cambiar a todas las fuentes de esta lista de seguimiento"
     },
     "noFeeds": "No hay fuentes seleccionadas",
     "scope": {
@@ -2050,6 +2066,7 @@
       "groupsHelp": "El monitor obtendrá contenido de todas las fuentes de los grupos seleccionados",
       "tagsHelp": "El monitor obtendrá contenido de todas las fuentes con las etiquetas seleccionadas",
       "summary": {
+        "allWatchlistFeeds": "Todas las fuentes de esta lista de seguimiento",
         "feedCount_one": "{{count}} fuente",
         "feedCount_other": "{{count}} fuentes",
         "groupCount_one": "{{count}} grupo",
@@ -2057,6 +2074,8 @@
         "tagCount_one": "{{count}} etiqueta",
         "tagCount_other": "{{count}} etiquetas"
       },
+      "allWatchlistFeedsDescription": "Incluye automáticamente todas las fuentes activas que hay ahora en esta lista de seguimiento y las que añadas más adelante.",
+      "allWatchlistFeedsHelp": "El monitor sigue de forma dinámica todas las fuentes activas de esta lista de seguimiento.",
       "incomplete": "No se pudieron cargar algunos canales. La lista podría estar incompleta.",
       "showingGroupsOfTotal": "Showing {{shown}} of {{total}} groups.",
       "showingTagsOfTotal": "Showing {{shown}} of {{total}} tags.",
@@ -2696,6 +2715,7 @@
       "queuedSelected": "Queued {{count}} selected updates for briefing.",
       "markSelectedUnread": "Mark selected unread",
       "queueSelected": "Queue for report",
+      "deleteSelected": "Eliminar selección",
       "report": "Informe a partir de {{count}} elementos",
       "pageOnly": "Cambiar de página o de filtros borra las marcas. La cola del informe se conserva.",
       "singleRun": "Elige novedades de una sola ejecución para crear un informe.",
@@ -2754,7 +2774,8 @@
       "toggleSelect": "Toggle checkbox selection for the selected update.",
       "markPageRead": "Mark all visible updates on this page as read.",
       "readerHelpHint": "Reader keyboard shortcuts",
-      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original."
+      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original.",
+      "deleteItem": "Eliminar la actualización seleccionada (se puede deshacer)."
     },
     "live": {
       "selectionChanged": "Seleccionada: {{title}} de {{source}} ({{state}}).",
@@ -2845,7 +2866,79 @@
     "markReadHint": "Mark as read (m)",
     "markUnreadHint": "Mark as unread (m)",
     "openOriginalHint": "Open original article (o)",
-    "moreActions": "More actions"
+    "moreActions": "More actions",
+    "deleteUpdate": "Eliminar actualización",
+    "quickActions": {
+      "markRead": "Marcar como leída: {{title}}",
+      "markUnread": "Marcar como no leída: {{title}}",
+      "delete": "Eliminar actualización: {{title}}"
+    },
+    "actionBar": {
+      "checkFeed": "Comprobar fuente",
+      "checkFeeds": "Comprobar fuentes",
+      "checkFeedTooltip": "Buscar actualizaciones nuevas en esta fuente",
+      "checkFeedsTooltip": "Buscar actualizaciones nuevas en las fuentes",
+      "markPageRead": "Marcar página como leída",
+      "markAllFilteredRead": "Marcar todas las filtradas como leídas",
+      "markRead": "Marcar como leída",
+      "markUnread": "Marcar como no leída",
+      "chatShort": "Chat"
+    },
+    "checkFeeds": {
+      "partialWithNew": "Fuentes comprobadas: {{count}} · Actualizaciones nuevas: {{ingested}} · Con error: {{failed}}",
+      "partial": "Fuentes comprobadas: {{count}} · Con error: {{failed}}",
+      "successWithNew": "Fuentes comprobadas: {{count}} · Actualizaciones nuevas: {{ingested}}",
+      "successUpToDate": "Fuentes comprobadas: {{count}} · Todo está al día",
+      "error": "No se pudieron comprobar las fuentes. Inténtalo de nuevo más tarde.",
+      "noActiveFeeds": "No hay fuentes activas en esta lista de seguimiento. Activa o añade fuentes en la pestaña Fuentes.",
+      "noActiveFeedsGlobal": "No hay fuentes activas que comprobar. Activa o añade fuentes en la pestaña Fuentes.",
+      "confirmTitle": "¿Comprobar {{count}} fuentes activas?",
+      "confirmContent": "Comprobar muchas fuentes a la vez puede tardar un minuto."
+    },
+    "cleanup": {
+      "button": "Limpiar",
+      "menuAria": "Acciones de limpieza",
+      "selectWatchlistFirst": "Selecciona primero una lista de seguimiento",
+      "markOlder7": "Marcar como leídas las de más de 7 días",
+      "markOlder30": "Marcar como leídas las de más de 30 días",
+      "deleteRead": "Eliminar elementos leídos",
+      "deleteOlder7": "Eliminar las de más de 7 días",
+      "deleteOlder30": "Eliminar las de más de 30 días",
+      "custom": "Limpieza personalizada…",
+      "title": "Limpiar actualizaciones",
+      "confirm": "Eliminar actualizaciones",
+      "scope": "Alcance",
+      "scopeMatching": "que coinciden con «{{query}}»",
+      "ageLabel": "Antigüedad",
+      "ageAny": "Cualquier antigüedad",
+      "age7": "Más de 7 días",
+      "age14": "Más de 14 días",
+      "age30": "Más de 30 días",
+      "age90": "Más de 90 días",
+      "readOnly": "Solo elementos leídos",
+      "excludeQueued": "Conservar los elementos en cola para un informe",
+      "loading": "Calculando actualizaciones coincidentes…",
+      "previewError": "No se pudo calcular cuántas se eliminarán. Ajusta las opciones o inténtalo de nuevo.",
+      "willDelete": "Actualizaciones que se eliminarán: {{count}}",
+      "skippedQueued": "Elementos en cola para un informe que se conservarán: {{skipped}}.",
+      "cappedNotice": "La vista previa está limitada a {{limit}} actualizaciones por limpieza. Repite la limpieza para eliminar las coincidencias restantes.",
+      "noOlderUnread": "No hay actualizaciones sin leer de más de {{days}} días.",
+      "markedOlderRead": "Actualizaciones de más de {{days}} días marcadas como leídas: {{count}}.",
+      "markedOlderIncomplete": "Actualizaciones de más de {{days}} días marcadas como leídas: {{count}}. Puede que queden más.",
+      "markedOlderPartial": "Actualizaciones de más de {{days}} días marcadas como leídas: {{count}}. Con error: {{failed}}.",
+      "error": "No se pudieron limpiar las actualizaciones."
+    },
+    "delete": {
+      "undoTitleOne": "Se eliminó 1 actualización",
+      "undoTitleMany": "Se eliminaron {{count}} actualizaciones",
+      "undoDescription": "Deshacer restaura las actualizaciones eliminadas.",
+      "undoExpired": "El plazo para deshacer ha terminado",
+      "undoPartial": "Actualizaciones restauradas: {{restored}}. Fuera de plazo: {{expired}}.",
+      "error": "No se pudieron eliminar las actualizaciones.",
+      "confirmSelectedTitle": "¿Eliminar las actualizaciones seleccionadas ({{count}})?",
+      "confirmSelectedQueuedContent": "Incluye actualizaciones en cola para un informe. Puedes deshacerlo justo después de eliminarlas.",
+      "confirmSelectedContent": "Puedes deshacerlo justo después de eliminarlas."
+    }
   },
   "reports": {
     "builder": {
@@ -3668,7 +3761,9 @@
     "appliedSummaryWithExisting_one": "Se añadió {{count}} fuente nueva ({{existing}} ya seguidas) a {{name}}.",
     "appliedSummaryWithExisting_other": "Se añadieron {{count}} fuentes nuevas ({{existing}} ya seguidas) a {{name}}.",
     "discoverMoreWithAi": "Descubrir más con IA",
-    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News."
+    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News.",
+    "createDailyMonitor": "Crear monitor diario",
+    "autoUpdateNote": "Las fuentes nuevas se actualizarán automáticamente con tu monitor programado actual."
   },
   "setup": {
     "scheduledSuccess": "Boletín programado. Edita los canales, los filtros o la entrega en Monitores.",

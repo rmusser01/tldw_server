@@ -8599,5 +8599,260 @@
   },
   "overview_latest_checkFeeds_noActiveFeeds": {
     "message": "لا توجد خلاصات نشطة لفحصها"
+  },
+  "alerts_itemDeleted": {
+    "message": "تم حذف هذا التحديث"
+  },
+  "sources_checkAllFeeds": {
+    "message": "التحقق من كل الخلاصات"
+  },
+  "sources_checkAllConfirmTitle": {
+    "message": "هل تريد التحقق من كل الخلاصات ({{count}}) الآن؟"
+  },
+  "sources_checkAllActiveConfirmTitle": {
+    "message": "هل تريد التحقق من كل الخلاصات النشطة في قائمة المراقبة هذه الآن؟"
+  },
+  "sources_checkAllConfirmDescription": {
+    "message": "سيتم التحقق من كل خلاصة نشطة في قائمة المراقبة هذه بحثًا عن تحديثات جديدة."
+  },
+  "sources_checkAllError": {
+    "message": "تعذر التحقق من الخلاصات"
+  },
+  "sources_viewInUpdates": {
+    "message": "عرض في التحديثات"
+  },
+  "sources_reloadList": {
+    "message": "إعادة تحميل القائمة"
+  },
+  "sources_notScheduled": {
+    "message": "غير مجدولة"
+  },
+  "sources_includeInMonitor": {
+    "message": "تضمين في مراقب"
+  },
+  "sources_includedInMonitor": {
+    "message": "تمت إضافة {{source}} إلى {{monitor}}"
+  },
+  "sources_includeInMonitorError": {
+    "message": "تعذرت إضافة الخلاصة إلى المراقب"
+  },
+  "sources_setUpSchedule": {
+    "message": "إعداد جدول زمني"
+  },
+  "sources_createdNotScheduled": {
+    "message": "تمت الإضافة · لا يوجد جدول زمني بعد"
+  },
+  "jobs_form_unmonitoredFeedsNotice": {
+    "message": "الخلاصات النشطة في قائمة المراقبة هذه وغير المضمّنة في هذا المراقب: {{count}}."
+  },
+  "jobs_form_switchToAllWatchlistFeeds": {
+    "message": "التبديل إلى كل الخلاصات في قائمة المراقبة هذه"
+  },
+  "jobs_scope_summary_allWatchlistFeeds": {
+    "message": "كل الخلاصات في قائمة المراقبة هذه"
+  },
+  "jobs_scope_allWatchlistFeedsDescription": {
+    "message": "يتضمن تلقائيًا كل خلاصة نشطة موجودة حاليًا في قائمة المراقبة هذه وأي خلاصات تضيفها لاحقًا."
+  },
+  "jobs_scope_allWatchlistFeedsHelp": {
+    "message": "يتابع المراقب ديناميكيًا كل الخلاصات النشطة في قائمة المراقبة هذه."
+  },
+  "items_batch_deleteSelected": {
+    "message": "حذف المحدد"
+  },
+  "items_shortcuts_deleteItem": {
+    "message": "حذف التحديث المحدد (مع إمكانية التراجع)."
+  },
+  "items_deleteUpdate": {
+    "message": "حذف التحديث"
+  },
+  "items_quickActions_markRead": {
+    "message": "تمييز كمقروء: {{title}}"
+  },
+  "items_quickActions_markUnread": {
+    "message": "تمييز كغير مقروء: {{title}}"
+  },
+  "items_quickActions_delete": {
+    "message": "حذف التحديث: {{title}}"
+  },
+  "items_actionBar_checkFeed": {
+    "message": "التحقق من الخلاصة"
+  },
+  "items_actionBar_checkFeeds": {
+    "message": "التحقق من الخلاصات"
+  },
+  "items_actionBar_checkFeedTooltip": {
+    "message": "التحقق من وجود تحديثات جديدة في هذه الخلاصة"
+  },
+  "items_actionBar_checkFeedsTooltip": {
+    "message": "التحقق من وجود تحديثات جديدة في الخلاصات"
+  },
+  "items_actionBar_markPageRead": {
+    "message": "تمييز الصفحة كمقروءة"
+  },
+  "items_actionBar_markAllFilteredRead": {
+    "message": "تمييز كل النتائج المصفّاة كمقروءة"
+  },
+  "items_actionBar_markRead": {
+    "message": "تمييز كمقروء"
+  },
+  "items_actionBar_markUnread": {
+    "message": "تمييز كغير مقروء"
+  },
+  "items_actionBar_chatShort": {
+    "message": "دردشة"
+  },
+  "items_checkFeeds_partialWithNew": {
+    "message": "الخلاصات التي تم التحقق منها: {{count}} · التحديثات الجديدة: {{ingested}} · الفاشلة: {{failed}}"
+  },
+  "items_checkFeeds_partial": {
+    "message": "الخلاصات التي تم التحقق منها: {{count}} · الفاشلة: {{failed}}"
+  },
+  "items_checkFeeds_successWithNew": {
+    "message": "الخلاصات التي تم التحقق منها: {{count}} · التحديثات الجديدة: {{ingested}}"
+  },
+  "items_checkFeeds_successUpToDate": {
+    "message": "الخلاصات التي تم التحقق منها: {{count}} · لا توجد تحديثات جديدة"
+  },
+  "items_checkFeeds_error": {
+    "message": "تعذر التحقق من الخلاصات. حاول مرة أخرى لاحقًا."
+  },
+  "items_checkFeeds_noActiveFeeds": {
+    "message": "لا توجد خلاصات نشطة في قائمة المراقبة هذه. فعّل الخلاصات أو أضفها من علامة تبويب الخلاصات."
+  },
+  "items_checkFeeds_noActiveFeedsGlobal": {
+    "message": "لا توجد خلاصات نشطة للتحقق منها. فعّل الخلاصات أو أضفها من علامة تبويب الخلاصات."
+  },
+  "items_checkFeeds_confirmTitle": {
+    "message": "هل تريد التحقق من الخلاصات النشطة ({{count}})؟"
+  },
+  "items_checkFeeds_confirmContent": {
+    "message": "قد يستغرق التحقق من خلاصات كثيرة دفعة واحدة نحو دقيقة."
+  },
+  "items_cleanup_button": {
+    "message": "تنظيف"
+  },
+  "items_cleanup_menuAria": {
+    "message": "إجراءات التنظيف"
+  },
+  "items_cleanup_selectWatchlistFirst": {
+    "message": "اختر قائمة مراقبة أولاً"
+  },
+  "items_cleanup_markOlder7": {
+    "message": "تمييز الأقدم من 7 أيام كمقروء"
+  },
+  "items_cleanup_markOlder30": {
+    "message": "تمييز الأقدم من 30 يومًا كمقروء"
+  },
+  "items_cleanup_deleteRead": {
+    "message": "حذف العناصر المقروءة"
+  },
+  "items_cleanup_deleteOlder7": {
+    "message": "حذف الأقدم من 7 أيام"
+  },
+  "items_cleanup_deleteOlder30": {
+    "message": "حذف الأقدم من 30 يومًا"
+  },
+  "items_cleanup_custom": {
+    "message": "تنظيف مخصص…"
+  },
+  "items_cleanup_title": {
+    "message": "تنظيف التحديثات"
+  },
+  "items_cleanup_confirm": {
+    "message": "حذف التحديثات"
+  },
+  "items_cleanup_scope": {
+    "message": "النطاق"
+  },
+  "items_cleanup_scopeMatching": {
+    "message": "مطابقة لـ «{{query}}»"
+  },
+  "items_cleanup_ageLabel": {
+    "message": "العمر"
+  },
+  "items_cleanup_ageAny": {
+    "message": "أي عمر"
+  },
+  "items_cleanup_age7": {
+    "message": "أقدم من 7 أيام"
+  },
+  "items_cleanup_age14": {
+    "message": "أقدم من 14 يومًا"
+  },
+  "items_cleanup_age30": {
+    "message": "أقدم من 30 يومًا"
+  },
+  "items_cleanup_age90": {
+    "message": "أقدم من 90 يومًا"
+  },
+  "items_cleanup_readOnly": {
+    "message": "العناصر المقروءة فقط"
+  },
+  "items_cleanup_excludeQueued": {
+    "message": "الاحتفاظ بالعناصر الموجودة في قائمة انتظار الإحاطة"
+  },
+  "items_cleanup_loading": {
+    "message": "جارٍ حساب التحديثات المطابقة…"
+  },
+  "items_cleanup_previewError": {
+    "message": "تعذرت معاينة عدد التحديثات. عدّل الخيارات أو حاول مرة أخرى."
+  },
+  "items_cleanup_willDelete": {
+    "message": "عدد التحديثات التي ستُحذف: {{count}}"
+  },
+  "items_cleanup_skippedQueued": {
+    "message": "العناصر الموجودة في قائمة انتظار الإحاطة التي سيُحتفظ بها: {{skipped}}."
+  },
+  "items_cleanup_cappedNotice": {
+    "message": "المعاينة محدودة بعدد {{limit}} من التحديثات لكل عملية تنظيف. أعد التنظيف لمعالجة النتائج المتبقية."
+  },
+  "items_cleanup_noOlderUnread": {
+    "message": "لا توجد تحديثات غير مقروءة يزيد عمرها بالأيام على {{days}}."
+  },
+  "items_cleanup_markedOlderRead": {
+    "message": "التحديثات التي يزيد عمرها بالأيام على {{days}} وتم تمييزها كمقروءة: {{count}}."
+  },
+  "items_cleanup_markedOlderIncomplete": {
+    "message": "التحديثات التي يزيد عمرها بالأيام على {{days}} وتم تمييزها كمقروءة: {{count}}. قد تبقى تحديثات أخرى."
+  },
+  "items_cleanup_markedOlderPartial": {
+    "message": "التحديثات التي يزيد عمرها بالأيام على {{days}} وتم تمييزها كمقروءة: {{count}}. وفشل: {{failed}}."
+  },
+  "items_cleanup_error": {
+    "message": "تعذر تنظيف التحديثات."
+  },
+  "items_delete_undoTitleOne": {
+    "message": "تم حذف تحديث واحد"
+  },
+  "items_delete_undoTitleMany": {
+    "message": "عدد التحديثات المحذوفة: {{count}}"
+  },
+  "items_delete_undoDescription": {
+    "message": "يؤدي التراجع إلى استعادة التحديثات المحذوفة."
+  },
+  "items_delete_undoExpired": {
+    "message": "انتهت مهلة التراجع"
+  },
+  "items_delete_undoPartial": {
+    "message": "التحديثات المستعادة: {{restored}}. التحديثات التي انتهت مهلتها: {{expired}}."
+  },
+  "items_delete_error": {
+    "message": "تعذر حذف التحديثات."
+  },
+  "items_delete_confirmSelectedTitle": {
+    "message": "هل تريد حذف التحديثات المحددة ({{count}})؟"
+  },
+  "items_delete_confirmSelectedQueuedContent": {
+    "message": "يشمل ذلك تحديثات في قائمة انتظار الإحاطة. يمكنك التراجع بعد الحذف مباشرة."
+  },
+  "items_delete_confirmSelectedContent": {
+    "message": "يمكنك التراجع بعد الحذف مباشرة."
+  },
+  "starterLists_createDailyMonitor": {
+    "message": "إنشاء مراقب يومي"
+  },
+  "starterLists_autoUpdateNote": {
+    "message": "ستُحدَّث الخلاصات المضافة حديثًا تلقائيًا ضمن المراقب المجدول الحالي."
   }
 }

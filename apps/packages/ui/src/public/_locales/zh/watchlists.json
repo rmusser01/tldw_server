@@ -7795,5 +7795,260 @@
   },
   "overview_latest_checkFeeds_noActiveFeeds": {
     "message": "没有可检查的活动订阅源"
+  },
+  "alerts_itemDeleted": {
+    "message": "此更新已删除"
+  },
+  "sources_checkAllFeeds": {
+    "message": "检查所有订阅源"
+  },
+  "sources_checkAllConfirmTitle": {
+    "message": "立即检查全部 {{count}} 个订阅源？"
+  },
+  "sources_checkAllActiveConfirmTitle": {
+    "message": "立即检查此监视列表中所有已启用的订阅源？"
+  },
+  "sources_checkAllConfirmDescription": {
+    "message": "将检查此监视列表中每个已启用的订阅源是否有新更新。"
+  },
+  "sources_checkAllError": {
+    "message": "检查订阅源失败"
+  },
+  "sources_viewInUpdates": {
+    "message": "在“更新”中查看"
+  },
+  "sources_reloadList": {
+    "message": "重新加载列表"
+  },
+  "sources_notScheduled": {
+    "message": "未安排"
+  },
+  "sources_includeInMonitor": {
+    "message": "加入监视器"
+  },
+  "sources_includedInMonitor": {
+    "message": "已将 {{source}} 添加到 {{monitor}}"
+  },
+  "sources_includeInMonitorError": {
+    "message": "无法将订阅源添加到监视器"
+  },
+  "sources_setUpSchedule": {
+    "message": "设置计划"
+  },
+  "sources_createdNotScheduled": {
+    "message": "已添加 · 尚未安排计划"
+  },
+  "jobs_form_unmonitoredFeedsNotice": {
+    "message": "此监视列表中有 {{count}} 个已启用的订阅源未包含在此监视器中。"
+  },
+  "jobs_form_switchToAllWatchlistFeeds": {
+    "message": "切换为此监视列表中的所有订阅源"
+  },
+  "jobs_scope_summary_allWatchlistFeeds": {
+    "message": "此监视列表中的所有订阅源"
+  },
+  "jobs_scope_allWatchlistFeedsDescription": {
+    "message": "自动包含此监视列表中当前所有已启用的订阅源，以及您以后添加的订阅源。"
+  },
+  "jobs_scope_allWatchlistFeedsHelp": {
+    "message": "监视器会动态跟踪此监视列表中所有已启用的订阅源。"
+  },
+  "items_batch_deleteSelected": {
+    "message": "删除所选"
+  },
+  "items_shortcuts_deleteItem": {
+    "message": "删除所选更新（可撤销）。"
+  },
+  "items_deleteUpdate": {
+    "message": "删除更新"
+  },
+  "items_quickActions_markRead": {
+    "message": "标为已读：{{title}}"
+  },
+  "items_quickActions_markUnread": {
+    "message": "标为未读：{{title}}"
+  },
+  "items_quickActions_delete": {
+    "message": "删除更新：{{title}}"
+  },
+  "items_actionBar_checkFeed": {
+    "message": "检查订阅源"
+  },
+  "items_actionBar_checkFeeds": {
+    "message": "检查订阅源"
+  },
+  "items_actionBar_checkFeedTooltip": {
+    "message": "检查此订阅源是否有新更新"
+  },
+  "items_actionBar_checkFeedsTooltip": {
+    "message": "检查订阅源是否有新更新"
+  },
+  "items_actionBar_markPageRead": {
+    "message": "将本页标为已读"
+  },
+  "items_actionBar_markAllFilteredRead": {
+    "message": "将所有筛选结果标为已读"
+  },
+  "items_actionBar_markRead": {
+    "message": "标为已读"
+  },
+  "items_actionBar_markUnread": {
+    "message": "标为未读"
+  },
+  "items_actionBar_chatShort": {
+    "message": "聊天"
+  },
+  "items_checkFeeds_partialWithNew": {
+    "message": "已检查 {{count}} 个订阅源 · {{ingested}} 条新更新 · {{failed}} 个失败"
+  },
+  "items_checkFeeds_partial": {
+    "message": "已检查 {{count}} 个订阅源 · {{failed}} 个失败"
+  },
+  "items_checkFeeds_successWithNew": {
+    "message": "已检查 {{count}} 个订阅源 · {{ingested}} 条新更新"
+  },
+  "items_checkFeeds_successUpToDate": {
+    "message": "已检查 {{count}} 个订阅源 · 全部为最新"
+  },
+  "items_checkFeeds_error": {
+    "message": "无法检查订阅源。请稍后重试。"
+  },
+  "items_checkFeeds_noActiveFeeds": {
+    "message": "此监视列表中没有已启用的订阅源。请在“订阅源”标签页中启用或添加订阅源。"
+  },
+  "items_checkFeeds_noActiveFeedsGlobal": {
+    "message": "没有可检查的已启用订阅源。请在“订阅源”标签页中启用或添加订阅源。"
+  },
+  "items_checkFeeds_confirmTitle": {
+    "message": "检查 {{count}} 个已启用的订阅源？"
+  },
+  "items_checkFeeds_confirmContent": {
+    "message": "一次检查大量订阅源可能需要一分钟。"
+  },
+  "items_cleanup_button": {
+    "message": "清理"
+  },
+  "items_cleanup_menuAria": {
+    "message": "清理操作"
+  },
+  "items_cleanup_selectWatchlistFirst": {
+    "message": "请先选择一个监视列表"
+  },
+  "items_cleanup_markOlder7": {
+    "message": "将超过 7 天的更新标为已读"
+  },
+  "items_cleanup_markOlder30": {
+    "message": "将超过 30 天的更新标为已读"
+  },
+  "items_cleanup_deleteRead": {
+    "message": "删除已读项目"
+  },
+  "items_cleanup_deleteOlder7": {
+    "message": "删除超过 7 天的更新"
+  },
+  "items_cleanup_deleteOlder30": {
+    "message": "删除超过 30 天的更新"
+  },
+  "items_cleanup_custom": {
+    "message": "自定义清理…"
+  },
+  "items_cleanup_title": {
+    "message": "清理更新"
+  },
+  "items_cleanup_confirm": {
+    "message": "删除更新"
+  },
+  "items_cleanup_scope": {
+    "message": "范围"
+  },
+  "items_cleanup_scopeMatching": {
+    "message": "匹配“{{query}}”"
+  },
+  "items_cleanup_ageLabel": {
+    "message": "时间"
+  },
+  "items_cleanup_ageAny": {
+    "message": "不限时间"
+  },
+  "items_cleanup_age7": {
+    "message": "超过 7 天"
+  },
+  "items_cleanup_age14": {
+    "message": "超过 14 天"
+  },
+  "items_cleanup_age30": {
+    "message": "超过 30 天"
+  },
+  "items_cleanup_age90": {
+    "message": "超过 90 天"
+  },
+  "items_cleanup_readOnly": {
+    "message": "仅已读项目"
+  },
+  "items_cleanup_excludeQueued": {
+    "message": "保留已加入简报队列的项目"
+  },
+  "items_cleanup_loading": {
+    "message": "正在计算匹配的更新…"
+  },
+  "items_cleanup_previewError": {
+    "message": "无法预览清理数量。请调整选项或重试。"
+  },
+  "items_cleanup_willDelete": {
+    "message": "将删除 {{count}} 条更新"
+  },
+  "items_cleanup_skippedQueued": {
+    "message": "将保留 {{skipped}} 条已加入简报队列的项目。"
+  },
+  "items_cleanup_cappedNotice": {
+    "message": "每次清理的预览上限为 {{limit}} 条更新。如需处理其余匹配项，请再次清理。"
+  },
+  "items_cleanup_noOlderUnread": {
+    "message": "没有超过 {{days}} 天的未读更新。"
+  },
+  "items_cleanup_markedOlderRead": {
+    "message": "已将 {{count}} 条超过 {{days}} 天的更新标为已读。"
+  },
+  "items_cleanup_markedOlderIncomplete": {
+    "message": "已将 {{count}} 条超过 {{days}} 天的更新标为已读；可能还有其他更新。"
+  },
+  "items_cleanup_markedOlderPartial": {
+    "message": "已将 {{count}} 条超过 {{days}} 天的更新标为已读；{{failed}} 条失败。"
+  },
+  "items_cleanup_error": {
+    "message": "清理更新失败。"
+  },
+  "items_delete_undoTitleOne": {
+    "message": "已删除 1 条更新"
+  },
+  "items_delete_undoTitleMany": {
+    "message": "已删除 {{count}} 条更新"
+  },
+  "items_delete_undoDescription": {
+    "message": "撤销可恢复已删除的更新。"
+  },
+  "items_delete_undoExpired": {
+    "message": "已超过可撤销的时间"
+  },
+  "items_delete_undoPartial": {
+    "message": "已恢复 {{restored}} 条更新；{{expired}} 条已超过可撤销的时间。"
+  },
+  "items_delete_error": {
+    "message": "删除更新失败。"
+  },
+  "items_delete_confirmSelectedTitle": {
+    "message": "删除所选的 {{count}} 条更新？"
+  },
+  "items_delete_confirmSelectedQueuedContent": {
+    "message": "其中包含已加入简报队列的更新。删除后可立即撤销。"
+  },
+  "items_delete_confirmSelectedContent": {
+    "message": "删除后可立即撤销。"
+  },
+  "starterLists_createDailyMonitor": {
+    "message": "创建每日监视器"
+  },
+  "starterLists_autoUpdateNote": {
+    "message": "新添加的订阅源将通过您现有的定时监视器自动更新。"
   }
 }

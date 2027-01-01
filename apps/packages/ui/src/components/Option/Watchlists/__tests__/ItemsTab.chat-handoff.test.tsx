@@ -562,20 +562,39 @@ describe("ItemsTab chat handoff", () => {
     fireEvent.click(screen.getByTestId("watchlists-item-select-101"))
     fireEvent.click(screen.getByTestId("watchlists-item-select-102"))
 
-    const chatSelectedButton = screen.getByTestId("watchlists-items-chat-selected")
+    const selectionBar = screen.getByTestId("watchlists-items-selection-bar")
+    expect(within(selectionBar).getByTestId("watchlists-items-selected-count")).toHaveTextContent(
+      "2 selected"
+    )
+    const chatSelectedButton = within(selectionBar).getByTestId("watchlists-items-chat-selected")
+    expect(chatSelectedButton).toHaveAccessibleName("Chat")
     expect(chatSelectedButton).not.toBeDisabled()
-    expect(chatSelectedButton).toHaveTextContent("Chat about selected (2)")
+
+    fireEvent.click(chatSelectedButton)
+
+    await waitFor(() => {
+      expect(navigationMocks.navigate).toHaveBeenCalledWith("/chat")
+    })
+    const payload = settingsMocks.setSetting.mock.calls[0][1]
+    expect(payload.articles.map((article: { title?: string }) => article.title)).toEqual([
+      "Item One",
+      "Item Two"
+    ])
   })
 
-  it("disables Chat about selected when no items are checked", async () => {
+  it("offers Chat about selected only while items are checked", async () => {
     render(<ItemsTab />)
 
     await waitFor(() => {
       expect(screen.getByTestId("watchlists-item-row-101")).toBeInTheDocument()
     })
 
-    const chatSelectedButton = screen.getByTestId("watchlists-items-chat-selected")
-    expect(chatSelectedButton).toBeDisabled()
-    expect(chatSelectedButton).toHaveTextContent("Chat about selected (0)")
+    expect(screen.queryByTestId("watchlists-items-chat-selected")).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("watchlists-item-select-101"))
+    expect(screen.getByTestId("watchlists-items-chat-selected")).not.toBeDisabled()
+
+    fireEvent.click(screen.getByTestId("watchlists-item-select-101"))
+    expect(screen.queryByTestId("watchlists-items-chat-selected")).not.toBeInTheDocument()
   })
 })

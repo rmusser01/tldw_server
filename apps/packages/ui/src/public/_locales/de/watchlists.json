@@ -7795,5 +7795,260 @@
   },
   "overview_latest_checkFeeds_noActiveFeeds": {
     "message": "Keine aktiven Feeds zum Prüfen"
+  },
+  "alerts_itemDeleted": {
+    "message": "Diese Aktualisierung wurde gelöscht"
+  },
+  "sources_checkAllFeeds": {
+    "message": "Alle Feeds prüfen"
+  },
+  "sources_checkAllConfirmTitle": {
+    "message": "Alle {{count}} Feeds jetzt prüfen?"
+  },
+  "sources_checkAllActiveConfirmTitle": {
+    "message": "Alle aktiven Feeds in dieser Watchlist jetzt prüfen?"
+  },
+  "sources_checkAllConfirmDescription": {
+    "message": "Dadurch wird jeder aktive Feed in dieser Watchlist auf neue Aktualisierungen geprüft."
+  },
+  "sources_checkAllError": {
+    "message": "Feeds konnten nicht geprüft werden"
+  },
+  "sources_viewInUpdates": {
+    "message": "In Aktualisierungen anzeigen"
+  },
+  "sources_reloadList": {
+    "message": "Liste neu laden"
+  },
+  "sources_notScheduled": {
+    "message": "Nicht geplant"
+  },
+  "sources_includeInMonitor": {
+    "message": "In Monitor aufnehmen"
+  },
+  "sources_includedInMonitor": {
+    "message": "{{source}} wurde zu {{monitor}} hinzugefügt"
+  },
+  "sources_includeInMonitorError": {
+    "message": "Feed konnte nicht zum Monitor hinzugefügt werden"
+  },
+  "sources_setUpSchedule": {
+    "message": "Zeitplan einrichten"
+  },
+  "sources_createdNotScheduled": {
+    "message": "Hinzugefügt · Noch kein Zeitplan"
+  },
+  "jobs_form_unmonitoredFeedsNotice": {
+    "message": "Aktive Feeds in dieser Watchlist, die dieser Monitor nicht einschließt: {{count}}."
+  },
+  "jobs_form_switchToAllWatchlistFeeds": {
+    "message": "Zu allen Feeds in dieser Watchlist wechseln"
+  },
+  "jobs_scope_summary_allWatchlistFeeds": {
+    "message": "Alle Feeds in dieser Watchlist"
+  },
+  "jobs_scope_allWatchlistFeedsDescription": {
+    "message": "Schließt automatisch jeden aktiven Feed ein, der derzeit in dieser Watchlist ist, sowie alle Feeds, die Sie später hinzufügen."
+  },
+  "jobs_scope_allWatchlistFeedsHelp": {
+    "message": "Der Monitor verfolgt dynamisch alle aktiven Feeds in dieser Watchlist."
+  },
+  "items_batch_deleteSelected": {
+    "message": "Auswahl löschen"
+  },
+  "items_shortcuts_deleteItem": {
+    "message": "Ausgewählte Aktualisierung löschen (kann rückgängig gemacht werden)."
+  },
+  "items_deleteUpdate": {
+    "message": "Aktualisierung löschen"
+  },
+  "items_quickActions_markRead": {
+    "message": "Als gelesen markieren: {{title}}"
+  },
+  "items_quickActions_markUnread": {
+    "message": "Als ungelesen markieren: {{title}}"
+  },
+  "items_quickActions_delete": {
+    "message": "Aktualisierung löschen: {{title}}"
+  },
+  "items_actionBar_checkFeed": {
+    "message": "Feed prüfen"
+  },
+  "items_actionBar_checkFeeds": {
+    "message": "Feeds prüfen"
+  },
+  "items_actionBar_checkFeedTooltip": {
+    "message": "Diesen Feed auf neue Aktualisierungen prüfen"
+  },
+  "items_actionBar_checkFeedsTooltip": {
+    "message": "Feeds auf neue Aktualisierungen prüfen"
+  },
+  "items_actionBar_markPageRead": {
+    "message": "Seite als gelesen markieren"
+  },
+  "items_actionBar_markAllFilteredRead": {
+    "message": "Alle gefilterten als gelesen markieren"
+  },
+  "items_actionBar_markRead": {
+    "message": "Als gelesen markieren"
+  },
+  "items_actionBar_markUnread": {
+    "message": "Als ungelesen markieren"
+  },
+  "items_actionBar_chatShort": {
+    "message": "Chat"
+  },
+  "items_checkFeeds_partialWithNew": {
+    "message": "Geprüfte Feeds: {{count}} · Neue Aktualisierungen: {{ingested}} · Fehlgeschlagen: {{failed}}"
+  },
+  "items_checkFeeds_partial": {
+    "message": "Geprüfte Feeds: {{count}} · Fehlgeschlagen: {{failed}}"
+  },
+  "items_checkFeeds_successWithNew": {
+    "message": "Geprüfte Feeds: {{count}} · Neue Aktualisierungen: {{ingested}}"
+  },
+  "items_checkFeeds_successUpToDate": {
+    "message": "Geprüfte Feeds: {{count}} · Alles auf dem neuesten Stand"
+  },
+  "items_checkFeeds_error": {
+    "message": "Feeds konnten nicht geprüft werden. Versuchen Sie es später erneut."
+  },
+  "items_checkFeeds_noActiveFeeds": {
+    "message": "Keine aktiven Feeds in dieser Watchlist. Aktivieren Sie Feeds im Tab „Feeds“ oder fügen Sie dort welche hinzu."
+  },
+  "items_checkFeeds_noActiveFeedsGlobal": {
+    "message": "Keine aktiven Feeds zum Prüfen. Aktivieren Sie Feeds im Tab „Feeds“ oder fügen Sie dort welche hinzu."
+  },
+  "items_checkFeeds_confirmTitle": {
+    "message": "{{count}} aktive Feeds prüfen?"
+  },
+  "items_checkFeeds_confirmContent": {
+    "message": "Das Prüfen vieler Feeds auf einmal kann eine Minute dauern."
+  },
+  "items_cleanup_button": {
+    "message": "Aufräumen"
+  },
+  "items_cleanup_menuAria": {
+    "message": "Aktionen zum Aufräumen"
+  },
+  "items_cleanup_selectWatchlistFirst": {
+    "message": "Wählen Sie zuerst eine Watchlist aus"
+  },
+  "items_cleanup_markOlder7": {
+    "message": "Als gelesen markieren: älter als 7 Tage"
+  },
+  "items_cleanup_markOlder30": {
+    "message": "Als gelesen markieren: älter als 30 Tage"
+  },
+  "items_cleanup_deleteRead": {
+    "message": "Gelesene Einträge löschen"
+  },
+  "items_cleanup_deleteOlder7": {
+    "message": "Älter als 7 Tage löschen"
+  },
+  "items_cleanup_deleteOlder30": {
+    "message": "Älter als 30 Tage löschen"
+  },
+  "items_cleanup_custom": {
+    "message": "Benutzerdefiniert aufräumen…"
+  },
+  "items_cleanup_title": {
+    "message": "Aktualisierungen aufräumen"
+  },
+  "items_cleanup_confirm": {
+    "message": "Aktualisierungen löschen"
+  },
+  "items_cleanup_scope": {
+    "message": "Umfang"
+  },
+  "items_cleanup_scopeMatching": {
+    "message": "passend zu „{{query}}“"
+  },
+  "items_cleanup_ageLabel": {
+    "message": "Alter"
+  },
+  "items_cleanup_ageAny": {
+    "message": "Beliebiges Alter"
+  },
+  "items_cleanup_age7": {
+    "message": "Älter als 7 Tage"
+  },
+  "items_cleanup_age14": {
+    "message": "Älter als 14 Tage"
+  },
+  "items_cleanup_age30": {
+    "message": "Älter als 30 Tage"
+  },
+  "items_cleanup_age90": {
+    "message": "Älter als 90 Tage"
+  },
+  "items_cleanup_readOnly": {
+    "message": "Nur gelesene Einträge"
+  },
+  "items_cleanup_excludeQueued": {
+    "message": "Für ein Briefing vorgemerkte Einträge behalten"
+  },
+  "items_cleanup_loading": {
+    "message": "Passende Aktualisierungen werden ermittelt…"
+  },
+  "items_cleanup_previewError": {
+    "message": "Die Vorschau der Anzahl konnte nicht erstellt werden. Passen Sie die Optionen an oder versuchen Sie es erneut."
+  },
+  "items_cleanup_willDelete": {
+    "message": "Zu löschende Aktualisierungen: {{count}}"
+  },
+  "items_cleanup_skippedQueued": {
+    "message": "Für ein Briefing vorgemerkte Einträge, die behalten werden: {{skipped}}."
+  },
+  "items_cleanup_cappedNotice": {
+    "message": "Die Vorschau ist auf {{limit}} Aktualisierungen pro Durchgang begrenzt. Räumen Sie erneut auf, um die restlichen Treffer zu entfernen."
+  },
+  "items_cleanup_noOlderUnread": {
+    "message": "Keine ungelesenen Aktualisierungen, die älter als {{days}} Tage sind."
+  },
+  "items_cleanup_markedOlderRead": {
+    "message": "Als gelesen markierte Aktualisierungen, die älter als {{days}} Tage sind: {{count}}."
+  },
+  "items_cleanup_markedOlderIncomplete": {
+    "message": "Als gelesen markierte Aktualisierungen, die älter als {{days}} Tage sind: {{count}}. Möglicherweise gibt es noch weitere."
+  },
+  "items_cleanup_markedOlderPartial": {
+    "message": "Als gelesen markierte Aktualisierungen, die älter als {{days}} Tage sind: {{count}}. Fehlgeschlagen: {{failed}}."
+  },
+  "items_cleanup_error": {
+    "message": "Aktualisierungen konnten nicht aufgeräumt werden."
+  },
+  "items_delete_undoTitleOne": {
+    "message": "1 Aktualisierung gelöscht"
+  },
+  "items_delete_undoTitleMany": {
+    "message": "{{count}} Aktualisierungen gelöscht"
+  },
+  "items_delete_undoDescription": {
+    "message": "„Rückgängig“ stellt gelöschte Aktualisierungen wieder her."
+  },
+  "items_delete_undoExpired": {
+    "message": "Die Frist zum Rückgängigmachen ist abgelaufen"
+  },
+  "items_delete_undoPartial": {
+    "message": "Wiederhergestellte Aktualisierungen: {{restored}}. Abgelaufen: {{expired}}."
+  },
+  "items_delete_error": {
+    "message": "Aktualisierungen konnten nicht gelöscht werden."
+  },
+  "items_delete_confirmSelectedTitle": {
+    "message": "Ausgewählte Aktualisierungen löschen ({{count}})?"
+  },
+  "items_delete_confirmSelectedQueuedContent": {
+    "message": "Darunter sind Aktualisierungen, die für ein Briefing vorgemerkt sind. Sie können das Löschen direkt danach rückgängig machen."
+  },
+  "items_delete_confirmSelectedContent": {
+    "message": "Sie können das Löschen direkt danach rückgängig machen."
+  },
+  "starterLists_createDailyMonitor": {
+    "message": "Täglichen Monitor erstellen"
+  },
+  "starterLists_autoUpdateNote": {
+    "message": "Neu hinzugefügte Feeds werden über Ihren bestehenden geplanten Monitor automatisch aktualisiert."
   }
 }

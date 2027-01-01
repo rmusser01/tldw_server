@@ -1338,7 +1338,8 @@
     "matchHelpHonest": "Matches against item title, summary, content, URL, and tags. Keyword/Phrase match text (whole-word in Exact mode), CVE/IOC enforce token boundaries, and Regex runs case-insensitive regular expressions.",
     "topics": {
       "context": "tracked topics"
-    }
+    },
+    "itemDeleted": "Cette mise à jour a été supprimée"
   },
   "healthBar": {
     "toggleLabel": "Afficher ou masquer la barre d’état",
@@ -1774,7 +1775,20 @@
     "resumedPausedSuccess": "Resumed {{count}} paused feeds",
     "resumedPausedSuccess_one": "Resumed {{count}} paused feed",
     "resumedPausedSuccess_other": "Resumed {{count}} paused feeds",
-    "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed"
+    "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed",
+    "checkAllFeeds": "Vérifier tous les flux",
+    "checkAllConfirmTitle": "Vérifier les {{count}} flux maintenant ?",
+    "checkAllActiveConfirmTitle": "Vérifier maintenant tous les flux actifs de cette liste de veille ?",
+    "checkAllConfirmDescription": "Tous les flux actifs de cette liste de veille seront vérifiés pour trouver de nouvelles mises à jour.",
+    "checkAllError": "Impossible de vérifier les flux",
+    "viewInUpdates": "Voir dans Mises à jour",
+    "reloadList": "Recharger la liste",
+    "notScheduled": "Non planifié",
+    "includeInMonitor": "Inclure dans un moniteur",
+    "includedInMonitor": "{{source}} a été ajouté à {{monitor}}",
+    "includeInMonitorError": "Impossible d’ajouter le flux au moniteur",
+    "setUpSchedule": "Configurer la planification",
+    "createdNotScheduled": "Ajouté · Pas encore planifié"
   },
   "groups": {
     "title": "Groupes",
@@ -2036,7 +2050,9 @@
       "basicFiltersShow": "Configure filters",
       "savedPresetsCount": "{{count}} saved",
       "savedPresetsOptional": "Optional",
-      "topicSubscriptionError": "Failed to update tracked topic subscription"
+      "topicSubscriptionError": "Failed to update tracked topic subscription",
+      "unmonitoredFeedsNotice": "Flux actifs de cette liste de veille qui ne sont pas inclus dans ce moniteur : {{count}}.",
+      "switchToAllWatchlistFeeds": "Passer à tous les flux de cette liste de veille"
     },
     "noFeeds": "Aucun flux sélectionné",
     "scope": {
@@ -2050,6 +2066,7 @@
       "groupsHelp": "Le moniteur récupère tous les flux des groupes sélectionnés",
       "tagsHelp": "Le moniteur récupère tous les flux portant les étiquettes sélectionnées",
       "summary": {
+        "allWatchlistFeeds": "Tous les flux de cette liste de veille",
         "feedCount_one": "{{count}} flux",
         "feedCount_other": "{{count}} flux",
         "groupCount_one": "{{count}} groupe",
@@ -2057,6 +2074,8 @@
         "tagCount_one": "{{count}} étiquette",
         "tagCount_other": "{{count}} étiquettes"
       },
+      "allWatchlistFeedsDescription": "Inclut automatiquement tous les flux actifs présents dans cette liste de veille et ceux que vous ajouterez plus tard.",
+      "allWatchlistFeedsHelp": "Le moniteur suit dynamiquement tous les flux actifs de cette liste de veille.",
       "incomplete": "Certains flux n’ont pas pu être chargés. La liste peut être incomplète.",
       "showingGroupsOfTotal": "Showing {{shown}} of {{total}} groups.",
       "showingTagsOfTotal": "Showing {{shown}} of {{total}} tags.",
@@ -2696,6 +2715,7 @@
       "queuedSelected": "Queued {{count}} selected updates for briefing.",
       "markSelectedUnread": "Mark selected unread",
       "queueSelected": "Queue for report",
+      "deleteSelected": "Supprimer la sélection",
       "report": "Rapport à partir de {{count}} éléments",
       "pageOnly": "Changer de page ou de filtres décoche les éléments. La file du rapport reste enregistrée.",
       "singleRun": "Sélectionnez les nouveautés d’une seule exécution pour créer un rapport.",
@@ -2754,7 +2774,8 @@
       "toggleSelect": "Toggle checkbox selection for the selected update.",
       "markPageRead": "Mark all visible updates on this page as read.",
       "readerHelpHint": "Reader keyboard shortcuts",
-      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original."
+      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original.",
+      "deleteItem": "Supprimer la mise à jour sélectionnée (annulation possible)."
     },
     "live": {
       "selectionChanged": "{{title}} de {{source}} sélectionné ({{state}}).",
@@ -2845,7 +2866,79 @@
     "markReadHint": "Mark as read (m)",
     "markUnreadHint": "Mark as unread (m)",
     "openOriginalHint": "Open original article (o)",
-    "moreActions": "More actions"
+    "moreActions": "More actions",
+    "deleteUpdate": "Supprimer la mise à jour",
+    "quickActions": {
+      "markRead": "Marquer comme lue : {{title}}",
+      "markUnread": "Marquer comme non lue : {{title}}",
+      "delete": "Supprimer la mise à jour : {{title}}"
+    },
+    "actionBar": {
+      "checkFeed": "Vérifier le flux",
+      "checkFeeds": "Vérifier les flux",
+      "checkFeedTooltip": "Rechercher de nouvelles mises à jour dans ce flux",
+      "checkFeedsTooltip": "Rechercher de nouvelles mises à jour dans les flux",
+      "markPageRead": "Marquer la page comme lue",
+      "markAllFilteredRead": "Marquer tous les résultats filtrés comme lus",
+      "markRead": "Marquer comme lu",
+      "markUnread": "Marquer comme non lu",
+      "chatShort": "Discuter"
+    },
+    "checkFeeds": {
+      "partialWithNew": "Flux vérifiés : {{count}} · Nouvelles mises à jour : {{ingested}} · Échecs : {{failed}}",
+      "partial": "Flux vérifiés : {{count}} · Échecs : {{failed}}",
+      "successWithNew": "Flux vérifiés : {{count}} · Nouvelles mises à jour : {{ingested}}",
+      "successUpToDate": "Flux vérifiés : {{count}} · Tout est à jour",
+      "error": "Impossible de vérifier les flux. Réessayez plus tard.",
+      "noActiveFeeds": "Aucun flux actif dans cette liste de veille. Activez ou ajoutez des flux dans l’onglet Flux.",
+      "noActiveFeedsGlobal": "Aucun flux actif à vérifier. Activez ou ajoutez des flux dans l’onglet Flux.",
+      "confirmTitle": "Vérifier {{count}} flux actifs ?",
+      "confirmContent": "La vérification de nombreux flux à la fois peut prendre une minute."
+    },
+    "cleanup": {
+      "button": "Nettoyer",
+      "menuAria": "Actions de nettoyage",
+      "selectWatchlistFirst": "Sélectionnez d’abord une liste de veille",
+      "markOlder7": "Marquer comme lues celles de plus de 7 jours",
+      "markOlder30": "Marquer comme lues celles de plus de 30 jours",
+      "deleteRead": "Supprimer les éléments lus",
+      "deleteOlder7": "Supprimer celles de plus de 7 jours",
+      "deleteOlder30": "Supprimer celles de plus de 30 jours",
+      "custom": "Nettoyage personnalisé…",
+      "title": "Nettoyer les mises à jour",
+      "confirm": "Supprimer les mises à jour",
+      "scope": "Portée",
+      "scopeMatching": "correspondant à « {{query}} »",
+      "ageLabel": "Ancienneté",
+      "ageAny": "Toute ancienneté",
+      "age7": "Plus de 7 jours",
+      "age14": "Plus de 14 jours",
+      "age30": "Plus de 30 jours",
+      "age90": "Plus de 90 jours",
+      "readOnly": "Éléments lus uniquement",
+      "excludeQueued": "Conserver les éléments en file d’attente pour un briefing",
+      "loading": "Calcul des mises à jour correspondantes…",
+      "previewError": "Impossible de prévisualiser le nombre de suppressions. Modifiez les options ou réessayez.",
+      "willDelete": "Mises à jour à supprimer : {{count}}",
+      "skippedQueued": "Éléments en file d’attente pour un briefing qui seront conservés : {{skipped}}.",
+      "cappedNotice": "L’aperçu est limité à {{limit}} mises à jour par nettoyage. Relancez le nettoyage pour traiter les résultats restants.",
+      "noOlderUnread": "Aucune mise à jour non lue de plus de {{days}} jours.",
+      "markedOlderRead": "Mises à jour de plus de {{days}} jours marquées comme lues : {{count}}.",
+      "markedOlderIncomplete": "Mises à jour de plus de {{days}} jours marquées comme lues : {{count}}. Il peut en rester d’autres.",
+      "markedOlderPartial": "Mises à jour de plus de {{days}} jours marquées comme lues : {{count}}. Échecs : {{failed}}.",
+      "error": "Impossible de nettoyer les mises à jour."
+    },
+    "delete": {
+      "undoTitleOne": "1 mise à jour supprimée",
+      "undoTitleMany": "{{count}} mises à jour supprimées",
+      "undoDescription": "« Annuler » restaure les mises à jour supprimées.",
+      "undoExpired": "Le délai d’annulation a expiré",
+      "undoPartial": "Mises à jour restaurées : {{restored}}. Délai expiré : {{expired}}.",
+      "error": "Impossible de supprimer les mises à jour.",
+      "confirmSelectedTitle": "Supprimer les mises à jour sélectionnées ({{count}}) ?",
+      "confirmSelectedQueuedContent": "La sélection comprend des mises à jour en file d’attente pour un briefing. Vous pouvez annuler juste après la suppression.",
+      "confirmSelectedContent": "Vous pouvez annuler juste après la suppression."
+    }
   },
   "reports": {
     "builder": {
@@ -3668,7 +3761,9 @@
     "appliedSummaryWithExisting_one": "{{count}} nouveau flux ajouté ({{existing}} déjà suivis) à {{name}}.",
     "appliedSummaryWithExisting_other": "{{count}} nouveaux flux ajoutés ({{existing}} déjà suivis) à {{name}}.",
     "discoverMoreWithAi": "Découvrir plus avec l'IA",
-    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News."
+    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News.",
+    "createDailyMonitor": "Créer un moniteur quotidien",
+    "autoUpdateNote": "Les nouveaux flux seront mis à jour automatiquement par votre moniteur planifié existant."
   },
   "setup": {
     "scheduledSuccess": "Bulletin planifié. Modifiez les flux, les filtres ou les envois dans Moniteurs.",

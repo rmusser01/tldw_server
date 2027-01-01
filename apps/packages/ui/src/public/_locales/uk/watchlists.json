@@ -8197,5 +8197,260 @@
   },
   "overview_latest_checkFeeds_noActiveFeeds": {
     "message": "Немає активних стрічок для перевірки"
+  },
+  "alerts_itemDeleted": {
+    "message": "Це оновлення видалено"
+  },
+  "sources_checkAllFeeds": {
+    "message": "Перевірити всі стрічки"
+  },
+  "sources_checkAllConfirmTitle": {
+    "message": "Перевірити всі стрічки ({{count}}) зараз?"
+  },
+  "sources_checkAllActiveConfirmTitle": {
+    "message": "Перевірити зараз усі активні стрічки в цьому списку спостереження?"
+  },
+  "sources_checkAllConfirmDescription": {
+    "message": "Усі активні стрічки в цьому списку спостереження буде перевірено на наявність нових оновлень."
+  },
+  "sources_checkAllError": {
+    "message": "Не вдалося перевірити стрічки"
+  },
+  "sources_viewInUpdates": {
+    "message": "Показати в «Оновленнях»"
+  },
+  "sources_reloadList": {
+    "message": "Перезавантажити список"
+  },
+  "sources_notScheduled": {
+    "message": "Без розкладу"
+  },
+  "sources_includeInMonitor": {
+    "message": "Включити до монітора"
+  },
+  "sources_includedInMonitor": {
+    "message": "Стрічку {{source}} додано до {{monitor}}"
+  },
+  "sources_includeInMonitorError": {
+    "message": "Не вдалося додати стрічку до монітора"
+  },
+  "sources_setUpSchedule": {
+    "message": "Налаштувати розклад"
+  },
+  "sources_createdNotScheduled": {
+    "message": "Додано · Поки що без розкладу"
+  },
+  "jobs_form_unmonitoredFeedsNotice": {
+    "message": "Активні стрічки цього списку спостереження, не включені до цього монітора: {{count}}."
+  },
+  "jobs_form_switchToAllWatchlistFeeds": {
+    "message": "Перемкнути на всі стрічки цього списку спостереження"
+  },
+  "jobs_scope_summary_allWatchlistFeeds": {
+    "message": "Усі стрічки цього списку спостереження"
+  },
+  "jobs_scope_allWatchlistFeedsDescription": {
+    "message": "Автоматично включає всі активні стрічки цього списку спостереження та ті, які ви додасте пізніше."
+  },
+  "jobs_scope_allWatchlistFeedsHelp": {
+    "message": "Монітор динамічно відстежує всі активні стрічки цього списку спостереження."
+  },
+  "items_batch_deleteSelected": {
+    "message": "Видалити вибрані"
+  },
+  "items_shortcuts_deleteItem": {
+    "message": "Видалити вибране оновлення (можна скасувати)."
+  },
+  "items_deleteUpdate": {
+    "message": "Видалити оновлення"
+  },
+  "items_quickActions_markRead": {
+    "message": "Позначити як прочитане: {{title}}"
+  },
+  "items_quickActions_markUnread": {
+    "message": "Позначити як непрочитане: {{title}}"
+  },
+  "items_quickActions_delete": {
+    "message": "Видалити оновлення: {{title}}"
+  },
+  "items_actionBar_checkFeed": {
+    "message": "Перевірити стрічку"
+  },
+  "items_actionBar_checkFeeds": {
+    "message": "Перевірити стрічки"
+  },
+  "items_actionBar_checkFeedTooltip": {
+    "message": "Перевірити цю стрічку на наявність нових оновлень"
+  },
+  "items_actionBar_checkFeedsTooltip": {
+    "message": "Перевірити стрічки на наявність нових оновлень"
+  },
+  "items_actionBar_markPageRead": {
+    "message": "Позначити сторінку як прочитану"
+  },
+  "items_actionBar_markAllFilteredRead": {
+    "message": "Позначити всі відфільтровані як прочитані"
+  },
+  "items_actionBar_markRead": {
+    "message": "Позначити як прочитані"
+  },
+  "items_actionBar_markUnread": {
+    "message": "Позначити як непрочитані"
+  },
+  "items_actionBar_chatShort": {
+    "message": "Чат"
+  },
+  "items_checkFeeds_partialWithNew": {
+    "message": "Перевірено стрічок: {{count}} · Нових оновлень: {{ingested}} · З помилкою: {{failed}}"
+  },
+  "items_checkFeeds_partial": {
+    "message": "Перевірено стрічок: {{count}} · З помилкою: {{failed}}"
+  },
+  "items_checkFeeds_successWithNew": {
+    "message": "Перевірено стрічок: {{count}} · Нових оновлень: {{ingested}}"
+  },
+  "items_checkFeeds_successUpToDate": {
+    "message": "Перевірено стрічок: {{count}} · Нових оновлень немає"
+  },
+  "items_checkFeeds_error": {
+    "message": "Не вдалося перевірити стрічки. Спробуйте пізніше."
+  },
+  "items_checkFeeds_noActiveFeeds": {
+    "message": "У цьому списку спостереження немає активних стрічок. Увімкніть або додайте стрічки на вкладці «Стрічки»."
+  },
+  "items_checkFeeds_noActiveFeedsGlobal": {
+    "message": "Немає активних стрічок для перевірки. Увімкніть або додайте стрічки на вкладці «Стрічки»."
+  },
+  "items_checkFeeds_confirmTitle": {
+    "message": "Перевірити активні стрічки ({{count}})?"
+  },
+  "items_checkFeeds_confirmContent": {
+    "message": "Перевірка великої кількості стрічок може тривати близько хвилини."
+  },
+  "items_cleanup_button": {
+    "message": "Очищення"
+  },
+  "items_cleanup_menuAria": {
+    "message": "Дії з очищення"
+  },
+  "items_cleanup_selectWatchlistFirst": {
+    "message": "Спочатку виберіть список спостереження"
+  },
+  "items_cleanup_markOlder7": {
+    "message": "Позначити прочитаними старші за 7 днів"
+  },
+  "items_cleanup_markOlder30": {
+    "message": "Позначити прочитаними старші за 30 днів"
+  },
+  "items_cleanup_deleteRead": {
+    "message": "Видалити прочитані"
+  },
+  "items_cleanup_deleteOlder7": {
+    "message": "Видалити старші за 7 днів"
+  },
+  "items_cleanup_deleteOlder30": {
+    "message": "Видалити старші за 30 днів"
+  },
+  "items_cleanup_custom": {
+    "message": "Налаштувати очищення…"
+  },
+  "items_cleanup_title": {
+    "message": "Очищення оновлень"
+  },
+  "items_cleanup_confirm": {
+    "message": "Видалити оновлення"
+  },
+  "items_cleanup_scope": {
+    "message": "Область"
+  },
+  "items_cleanup_scopeMatching": {
+    "message": "за запитом «{{query}}»"
+  },
+  "items_cleanup_ageLabel": {
+    "message": "Вік"
+  },
+  "items_cleanup_ageAny": {
+    "message": "Будь-який вік"
+  },
+  "items_cleanup_age7": {
+    "message": "Старші за 7 днів"
+  },
+  "items_cleanup_age14": {
+    "message": "Старші за 14 днів"
+  },
+  "items_cleanup_age30": {
+    "message": "Старші за 30 днів"
+  },
+  "items_cleanup_age90": {
+    "message": "Старші за 90 днів"
+  },
+  "items_cleanup_readOnly": {
+    "message": "Лише прочитані"
+  },
+  "items_cleanup_excludeQueued": {
+    "message": "Зберегти матеріали в черзі на брифінг"
+  },
+  "items_cleanup_loading": {
+    "message": "Підрахунок відповідних оновлень…"
+  },
+  "items_cleanup_previewError": {
+    "message": "Не вдалося підрахувати оновлення для очищення. Змініть параметри або спробуйте знову."
+  },
+  "items_cleanup_willDelete": {
+    "message": "Буде видалено оновлень: {{count}}"
+  },
+  "items_cleanup_skippedQueued": {
+    "message": "Матеріалів у черзі на брифінг буде збережено: {{skipped}}."
+  },
+  "items_cleanup_cappedNotice": {
+    "message": "Попередній перегляд обмежено: не більше {{limit}} оновлень за одне очищення. Повторіть очищення, щоб видалити решту."
+  },
+  "items_cleanup_noOlderUnread": {
+    "message": "Немає непрочитаних оновлень, старших за {{days}} днів."
+  },
+  "items_cleanup_markedOlderRead": {
+    "message": "Позначено прочитаними оновлень, старших за {{days}} днів: {{count}}."
+  },
+  "items_cleanup_markedOlderIncomplete": {
+    "message": "Позначено прочитаними оновлень, старших за {{days}} днів: {{count}}. Могли залишитися ще."
+  },
+  "items_cleanup_markedOlderPartial": {
+    "message": "Позначено прочитаними оновлень, старших за {{days}} днів: {{count}}. Не вдалося: {{failed}}."
+  },
+  "items_cleanup_error": {
+    "message": "Не вдалося очистити оновлення."
+  },
+  "items_delete_undoTitleOne": {
+    "message": "Видалено 1 оновлення"
+  },
+  "items_delete_undoTitleMany": {
+    "message": "Видалено оновлень: {{count}}"
+  },
+  "items_delete_undoDescription": {
+    "message": "Кнопка «Скасувати» відновлює видалені оновлення."
+  },
+  "items_delete_undoExpired": {
+    "message": "Час для скасування минув"
+  },
+  "items_delete_undoPartial": {
+    "message": "Відновлено оновлень: {{restored}}. Термін минув: {{expired}}."
+  },
+  "items_delete_error": {
+    "message": "Не вдалося видалити оновлення."
+  },
+  "items_delete_confirmSelectedTitle": {
+    "message": "Видалити вибрані оновлення ({{count}})?"
+  },
+  "items_delete_confirmSelectedQueuedContent": {
+    "message": "Серед вибраних є оновлення в черзі на брифінг. Видалення можна скасувати одразу після нього."
+  },
+  "items_delete_confirmSelectedContent": {
+    "message": "Видалення можна скасувати одразу після нього."
+  },
+  "starterLists_createDailyMonitor": {
+    "message": "Створити щоденний монітор"
+  },
+  "starterLists_autoUpdateNote": {
+    "message": "Нові стрічки автоматично оновлюватимуться за розкладом вашого поточного монітора."
   }
 }

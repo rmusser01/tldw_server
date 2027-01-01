@@ -2910,6 +2910,7 @@
       "title": "Clean up updates",
       "confirm": "Delete updates",
       "scope": "Scope",
+      "scopeMatching": "matching \"{{query}}\"",
       "ageLabel": "Age",
       "ageAny": "Any age",
       "age7": "Older than 7 days",

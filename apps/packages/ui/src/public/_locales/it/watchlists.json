@@ -7804,5 +7804,260 @@
   },
   "overview_latest_checkFeeds_noActiveFeeds": {
     "message": "Nessun feed attivo da controllare"
+  },
+  "alerts_itemDeleted": {
+    "message": "Questo aggiornamento è stato eliminato"
+  },
+  "sources_checkAllFeeds": {
+    "message": "Controlla tutti i feed"
+  },
+  "sources_checkAllConfirmTitle": {
+    "message": "Controllare ora tutti i {{count}} feed?"
+  },
+  "sources_checkAllActiveConfirmTitle": {
+    "message": "Controllare ora tutti i feed attivi di questa lista di controllo?"
+  },
+  "sources_checkAllConfirmDescription": {
+    "message": "Verranno cercati nuovi aggiornamenti in tutti i feed attivi di questa lista di controllo."
+  },
+  "sources_checkAllError": {
+    "message": "Impossibile controllare i feed"
+  },
+  "sources_viewInUpdates": {
+    "message": "Vedi in Aggiornamenti"
+  },
+  "sources_reloadList": {
+    "message": "Ricarica elenco"
+  },
+  "sources_notScheduled": {
+    "message": "Non pianificato"
+  },
+  "sources_includeInMonitor": {
+    "message": "Includi in un monitor"
+  },
+  "sources_includedInMonitor": {
+    "message": "{{source}} aggiunto a {{monitor}}"
+  },
+  "sources_includeInMonitorError": {
+    "message": "Impossibile aggiungere il feed al monitor"
+  },
+  "sources_setUpSchedule": {
+    "message": "Imposta pianificazione"
+  },
+  "sources_createdNotScheduled": {
+    "message": "Aggiunto · Non ancora pianificato"
+  },
+  "jobs_form_unmonitoredFeedsNotice": {
+    "message": "Feed attivi di questa lista di controllo non inclusi in questo monitor: {{count}}."
+  },
+  "jobs_form_switchToAllWatchlistFeeds": {
+    "message": "Passa a tutti i feed di questa lista di controllo"
+  },
+  "jobs_scope_summary_allWatchlistFeeds": {
+    "message": "Tutti i feed di questa lista di controllo"
+  },
+  "jobs_scope_allWatchlistFeedsDescription": {
+    "message": "Include automaticamente tutti i feed attivi presenti ora in questa lista di controllo e quelli che aggiungerai in seguito."
+  },
+  "jobs_scope_allWatchlistFeedsHelp": {
+    "message": "Il monitor segue in modo dinamico tutti i feed attivi di questa lista di controllo."
+  },
+  "items_batch_deleteSelected": {
+    "message": "Elimina selezionati"
+  },
+  "items_shortcuts_deleteItem": {
+    "message": "Elimina l’aggiornamento selezionato (operazione annullabile)."
+  },
+  "items_deleteUpdate": {
+    "message": "Elimina aggiornamento"
+  },
+  "items_quickActions_markRead": {
+    "message": "Segna come letto: {{title}}"
+  },
+  "items_quickActions_markUnread": {
+    "message": "Segna come non letto: {{title}}"
+  },
+  "items_quickActions_delete": {
+    "message": "Elimina aggiornamento: {{title}}"
+  },
+  "items_actionBar_checkFeed": {
+    "message": "Controlla feed"
+  },
+  "items_actionBar_checkFeeds": {
+    "message": "Controlla i feed"
+  },
+  "items_actionBar_checkFeedTooltip": {
+    "message": "Cerca nuovi aggiornamenti in questo feed"
+  },
+  "items_actionBar_checkFeedsTooltip": {
+    "message": "Cerca nuovi aggiornamenti nei feed"
+  },
+  "items_actionBar_markPageRead": {
+    "message": "Segna la pagina come letta"
+  },
+  "items_actionBar_markAllFilteredRead": {
+    "message": "Segna tutti i filtrati come letti"
+  },
+  "items_actionBar_markRead": {
+    "message": "Segna come letto"
+  },
+  "items_actionBar_markUnread": {
+    "message": "Segna come non letto"
+  },
+  "items_actionBar_chatShort": {
+    "message": "Chat"
+  },
+  "items_checkFeeds_partialWithNew": {
+    "message": "Feed controllati: {{count}} · Nuovi aggiornamenti: {{ingested}} · Non riusciti: {{failed}}"
+  },
+  "items_checkFeeds_partial": {
+    "message": "Feed controllati: {{count}} · Non riusciti: {{failed}}"
+  },
+  "items_checkFeeds_successWithNew": {
+    "message": "Feed controllati: {{count}} · Nuovi aggiornamenti: {{ingested}}"
+  },
+  "items_checkFeeds_successUpToDate": {
+    "message": "Feed controllati: {{count}} · Tutto aggiornato"
+  },
+  "items_checkFeeds_error": {
+    "message": "Impossibile controllare i feed. Riprova più tardi."
+  },
+  "items_checkFeeds_noActiveFeeds": {
+    "message": "Nessun feed attivo in questa lista di controllo. Attiva o aggiungi feed nella scheda Feed."
+  },
+  "items_checkFeeds_noActiveFeedsGlobal": {
+    "message": "Nessun feed attivo da controllare. Attiva o aggiungi feed nella scheda Feed."
+  },
+  "items_checkFeeds_confirmTitle": {
+    "message": "Controllare {{count}} feed attivi?"
+  },
+  "items_checkFeeds_confirmContent": {
+    "message": "Controllare molti feed insieme può richiedere un minuto."
+  },
+  "items_cleanup_button": {
+    "message": "Pulisci"
+  },
+  "items_cleanup_menuAria": {
+    "message": "Azioni di pulizia"
+  },
+  "items_cleanup_selectWatchlistFirst": {
+    "message": "Seleziona prima una lista di controllo"
+  },
+  "items_cleanup_markOlder7": {
+    "message": "Segna come letti quelli più vecchi di 7 giorni"
+  },
+  "items_cleanup_markOlder30": {
+    "message": "Segna come letti quelli più vecchi di 30 giorni"
+  },
+  "items_cleanup_deleteRead": {
+    "message": "Elimina gli elementi letti"
+  },
+  "items_cleanup_deleteOlder7": {
+    "message": "Elimina quelli più vecchi di 7 giorni"
+  },
+  "items_cleanup_deleteOlder30": {
+    "message": "Elimina quelli più vecchi di 30 giorni"
+  },
+  "items_cleanup_custom": {
+    "message": "Pulizia personalizzata…"
+  },
+  "items_cleanup_title": {
+    "message": "Pulisci aggiornamenti"
+  },
+  "items_cleanup_confirm": {
+    "message": "Elimina aggiornamenti"
+  },
+  "items_cleanup_scope": {
+    "message": "Ambito"
+  },
+  "items_cleanup_scopeMatching": {
+    "message": "corrispondenti a «{{query}}»"
+  },
+  "items_cleanup_ageLabel": {
+    "message": "Età"
+  },
+  "items_cleanup_ageAny": {
+    "message": "Qualsiasi età"
+  },
+  "items_cleanup_age7": {
+    "message": "Più vecchi di 7 giorni"
+  },
+  "items_cleanup_age14": {
+    "message": "Più vecchi di 14 giorni"
+  },
+  "items_cleanup_age30": {
+    "message": "Più vecchi di 30 giorni"
+  },
+  "items_cleanup_age90": {
+    "message": "Più vecchi di 90 giorni"
+  },
+  "items_cleanup_readOnly": {
+    "message": "Solo elementi letti"
+  },
+  "items_cleanup_excludeQueued": {
+    "message": "Mantieni gli elementi in coda per un briefing"
+  },
+  "items_cleanup_loading": {
+    "message": "Calcolo degli aggiornamenti corrispondenti…"
+  },
+  "items_cleanup_previewError": {
+    "message": "Impossibile calcolare l’anteprima del numero di elementi. Modifica le opzioni o riprova."
+  },
+  "items_cleanup_willDelete": {
+    "message": "Aggiornamenti che verranno eliminati: {{count}}"
+  },
+  "items_cleanup_skippedQueued": {
+    "message": "Elementi in coda per un briefing che verranno mantenuti: {{skipped}}."
+  },
+  "items_cleanup_cappedNotice": {
+    "message": "L’anteprima è limitata a {{limit}} aggiornamenti per pulizia. Ripeti la pulizia per i risultati rimanenti."
+  },
+  "items_cleanup_noOlderUnread": {
+    "message": "Nessun aggiornamento non letto più vecchio di {{days}} giorni."
+  },
+  "items_cleanup_markedOlderRead": {
+    "message": "Aggiornamenti più vecchi di {{days}} giorni segnati come letti: {{count}}."
+  },
+  "items_cleanup_markedOlderIncomplete": {
+    "message": "Aggiornamenti più vecchi di {{days}} giorni segnati come letti: {{count}}. Potrebbero essercene altri."
+  },
+  "items_cleanup_markedOlderPartial": {
+    "message": "Aggiornamenti più vecchi di {{days}} giorni segnati come letti: {{count}}. Non riusciti: {{failed}}."
+  },
+  "items_cleanup_error": {
+    "message": "Impossibile pulire gli aggiornamenti."
+  },
+  "items_delete_undoTitleOne": {
+    "message": "1 aggiornamento eliminato"
+  },
+  "items_delete_undoTitleMany": {
+    "message": "{{count}} aggiornamenti eliminati"
+  },
+  "items_delete_undoDescription": {
+    "message": "Annulla ripristina gli aggiornamenti eliminati."
+  },
+  "items_delete_undoExpired": {
+    "message": "Il tempo per annullare è scaduto"
+  },
+  "items_delete_undoPartial": {
+    "message": "Aggiornamenti ripristinati: {{restored}}. Scaduti: {{expired}}."
+  },
+  "items_delete_error": {
+    "message": "Impossibile eliminare gli aggiornamenti."
+  },
+  "items_delete_confirmSelectedTitle": {
+    "message": "Eliminare gli aggiornamenti selezionati ({{count}})?"
+  },
+  "items_delete_confirmSelectedQueuedContent": {
+    "message": "Sono inclusi aggiornamenti in coda per un briefing. Puoi annullare subito dopo l’eliminazione."
+  },
+  "items_delete_confirmSelectedContent": {
+    "message": "Puoi annullare subito dopo l’eliminazione."
+  },
+  "starterLists_createDailyMonitor": {
+    "message": "Crea monitor giornaliero"
+  },
+  "starterLists_autoUpdateNote": {
+    "message": "I nuovi feed si aggiorneranno automaticamente con il monitor pianificato esistente."
   }
 }

@@ -1335,7 +1335,8 @@
     "matchHelpHonest": "Matches against item title, summary, content, URL, and tags. Keyword/Phrase match text (whole-word in Exact mode), CVE/IOC enforce token boundaries, and Regex runs case-insensitive regular expressions.",
     "topics": {
       "context": "tracked topics"
-    }
+    },
+    "itemDeleted": "此更新已删除"
   },
   "healthBar": {
     "toggleLabel": "切换状态栏",
@@ -1771,7 +1772,20 @@
     "resumedPausedSuccess": "Resumed {{count}} paused feeds",
     "resumedPausedSuccess_one": "Resumed {{count}} paused feed",
     "resumedPausedSuccess_other": "Resumed {{count}} paused feeds",
-    "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed"
+    "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed",
+    "checkAllFeeds": "检查所有订阅源",
+    "checkAllConfirmTitle": "立即检查全部 {{count}} 个订阅源？",
+    "checkAllActiveConfirmTitle": "立即检查此监视列表中所有已启用的订阅源？",
+    "checkAllConfirmDescription": "将检查此监视列表中每个已启用的订阅源是否有新更新。",
+    "checkAllError": "检查订阅源失败",
+    "viewInUpdates": "在“更新”中查看",
+    "reloadList": "重新加载列表",
+    "notScheduled": "未安排",
+    "includeInMonitor": "加入监视器",
+    "includedInMonitor": "已将 {{source}} 添加到 {{monitor}}",
+    "includeInMonitorError": "无法将订阅源添加到监视器",
+    "setUpSchedule": "设置计划",
+    "createdNotScheduled": "已添加 · 尚未安排计划"
   },
   "groups": {
     "title": "分组",
@@ -2033,7 +2047,9 @@
       "basicFiltersShow": "Configure filters",
       "savedPresetsCount": "{{count}} saved",
       "savedPresetsOptional": "Optional",
-      "topicSubscriptionError": "Failed to update tracked topic subscription"
+      "topicSubscriptionError": "Failed to update tracked topic subscription",
+      "unmonitoredFeedsNotice": "此监视列表中有 {{count}} 个已启用的订阅源未包含在此监视器中。",
+      "switchToAllWatchlistFeeds": "切换为此监视列表中的所有订阅源"
     },
     "noFeeds": "未选择订阅源",
     "scope": {
@@ -2047,6 +2063,7 @@
       "groupsHelp": "监视器将从所选分组中的所有订阅源获取内容",
       "tagsHelp": "监视器将从带有所选标签的所有订阅源获取内容",
       "summary": {
+        "allWatchlistFeeds": "此监视列表中的所有订阅源",
         "feedCount_one": "{{count}} 个订阅源",
         "feedCount_other": "{{count}} 个订阅源",
         "groupCount_one": "{{count}} 个分组",
@@ -2054,6 +2071,8 @@
         "tagCount_one": "{{count}} 个标签",
         "tagCount_other": "{{count}} 个标签"
       },
+      "allWatchlistFeedsDescription": "自动包含此监视列表中当前所有已启用的订阅源，以及您以后添加的订阅源。",
+      "allWatchlistFeedsHelp": "监视器会动态跟踪此监视列表中所有已启用的订阅源。",
       "incomplete": "部分订阅源加载失败，列表可能不完整。",
       "showingGroupsOfTotal": "Showing {{shown}} of {{total}} groups.",
       "showingTagsOfTotal": "Showing {{shown}} of {{total}} tags.",
@@ -2693,6 +2712,7 @@
       "queuedSelected": "Queued {{count}} selected updates for briefing.",
       "markSelectedUnread": "Mark selected unread",
       "queueSelected": "Queue for report",
+      "deleteSelected": "删除所选",
       "report": "用 {{count}} 项生成报告",
       "pageOnly": "切换页面或筛选条件会清除勾选。报告队列会保留。",
       "singleRun": "请选择同一次运行的更新来创建报告。",
@@ -2751,7 +2771,8 @@
       "toggleSelect": "Toggle checkbox selection for the selected update.",
       "markPageRead": "Mark all visible updates on this page as read.",
       "readerHelpHint": "Reader keyboard shortcuts",
-      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original."
+      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original.",
+      "deleteItem": "删除所选更新（可撤销）。"
     },
     "live": {
       "selectionChanged": "已选择来自 {{source}} 的 {{title}}（{{state}}）。",
@@ -2842,7 +2863,79 @@
     "markReadHint": "Mark as read (m)",
     "markUnreadHint": "Mark as unread (m)",
     "openOriginalHint": "Open original article (o)",
-    "moreActions": "More actions"
+    "moreActions": "More actions",
+    "deleteUpdate": "删除更新",
+    "quickActions": {
+      "markRead": "标为已读：{{title}}",
+      "markUnread": "标为未读：{{title}}",
+      "delete": "删除更新：{{title}}"
+    },
+    "actionBar": {
+      "checkFeed": "检查订阅源",
+      "checkFeeds": "检查订阅源",
+      "checkFeedTooltip": "检查此订阅源是否有新更新",
+      "checkFeedsTooltip": "检查订阅源是否有新更新",
+      "markPageRead": "将本页标为已读",
+      "markAllFilteredRead": "将所有筛选结果标为已读",
+      "markRead": "标为已读",
+      "markUnread": "标为未读",
+      "chatShort": "聊天"
+    },
+    "checkFeeds": {
+      "partialWithNew": "已检查 {{count}} 个订阅源 · {{ingested}} 条新更新 · {{failed}} 个失败",
+      "partial": "已检查 {{count}} 个订阅源 · {{failed}} 个失败",
+      "successWithNew": "已检查 {{count}} 个订阅源 · {{ingested}} 条新更新",
+      "successUpToDate": "已检查 {{count}} 个订阅源 · 全部为最新",
+      "error": "无法检查订阅源。请稍后重试。",
+      "noActiveFeeds": "此监视列表中没有已启用的订阅源。请在“订阅源”标签页中启用或添加订阅源。",
+      "noActiveFeedsGlobal": "没有可检查的已启用订阅源。请在“订阅源”标签页中启用或添加订阅源。",
+      "confirmTitle": "检查 {{count}} 个已启用的订阅源？",
+      "confirmContent": "一次检查大量订阅源可能需要一分钟。"
+    },
+    "cleanup": {
+      "button": "清理",
+      "menuAria": "清理操作",
+      "selectWatchlistFirst": "请先选择一个监视列表",
+      "markOlder7": "将超过 7 天的更新标为已读",
+      "markOlder30": "将超过 30 天的更新标为已读",
+      "deleteRead": "删除已读项目",
+      "deleteOlder7": "删除超过 7 天的更新",
+      "deleteOlder30": "删除超过 30 天的更新",
+      "custom": "自定义清理…",
+      "title": "清理更新",
+      "confirm": "删除更新",
+      "scope": "范围",
+      "scopeMatching": "匹配“{{query}}”",
+      "ageLabel": "时间",
+      "ageAny": "不限时间",
+      "age7": "超过 7 天",
+      "age14": "超过 14 天",
+      "age30": "超过 30 天",
+      "age90": "超过 90 天",
+      "readOnly": "仅已读项目",
+      "excludeQueued": "保留已加入简报队列的项目",
+      "loading": "正在计算匹配的更新…",
+      "previewError": "无法预览清理数量。请调整选项或重试。",
+      "willDelete": "将删除 {{count}} 条更新",
+      "skippedQueued": "将保留 {{skipped}} 条已加入简报队列的项目。",
+      "cappedNotice": "每次清理的预览上限为 {{limit}} 条更新。如需处理其余匹配项，请再次清理。",
+      "noOlderUnread": "没有超过 {{days}} 天的未读更新。",
+      "markedOlderRead": "已将 {{count}} 条超过 {{days}} 天的更新标为已读。",
+      "markedOlderIncomplete": "已将 {{count}} 条超过 {{days}} 天的更新标为已读；可能还有其他更新。",
+      "markedOlderPartial": "已将 {{count}} 条超过 {{days}} 天的更新标为已读；{{failed}} 条失败。",
+      "error": "清理更新失败。"
+    },
+    "delete": {
+      "undoTitleOne": "已删除 1 条更新",
+      "undoTitleMany": "已删除 {{count}} 条更新",
+      "undoDescription": "撤销可恢复已删除的更新。",
+      "undoExpired": "已超过可撤销的时间",
+      "undoPartial": "已恢复 {{restored}} 条更新；{{expired}} 条已超过可撤销的时间。",
+      "error": "删除更新失败。",
+      "confirmSelectedTitle": "删除所选的 {{count}} 条更新？",
+      "confirmSelectedQueuedContent": "其中包含已加入简报队列的更新。删除后可立即撤销。",
+      "confirmSelectedContent": "删除后可立即撤销。"
+    }
   },
   "reports": {
     "builder": {
@@ -3665,7 +3758,9 @@
     "appliedSummaryWithExisting_one": "已向 {{name}} 添加 {{count}} 个新订阅源（{{existing}} 个已在跟踪）。",
     "appliedSummaryWithExisting_other": "已向 {{name}} 添加 {{count}} 个新订阅源（{{existing}} 个已在跟踪）。",
     "discoverMoreWithAi": "使用 AI 发现更多",
-    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News."
+    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News.",
+    "createDailyMonitor": "创建每日监视器",
+    "autoUpdateNote": "新添加的订阅源将通过您现有的定时监视器自动更新。"
   },
   "setup": {
     "scheduledSuccess": "简报已排期。可在“监控器”中编辑订阅源、筛选条件或投递设置。",

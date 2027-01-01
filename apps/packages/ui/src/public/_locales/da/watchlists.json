@@ -7795,5 +7795,260 @@
   },
   "overview_latest_checkFeeds_noActiveFeeds": {
     "message": "Ingen aktive feeds at tjekke"
+  },
+  "alerts_itemDeleted": {
+    "message": "Denne opdatering er slettet"
+  },
+  "sources_checkAllFeeds": {
+    "message": "Kontrollér alle feeds"
+  },
+  "sources_checkAllConfirmTitle": {
+    "message": "Kontrollér alle {{count}} feeds nu?"
+  },
+  "sources_checkAllActiveConfirmTitle": {
+    "message": "Kontrollér alle aktive feeds på denne overvågningsliste nu?"
+  },
+  "sources_checkAllConfirmDescription": {
+    "message": "Alle aktive feeds på denne overvågningsliste kontrolleres for nye opdateringer."
+  },
+  "sources_checkAllError": {
+    "message": "Feeds kunne ikke kontrolleres"
+  },
+  "sources_viewInUpdates": {
+    "message": "Vis i Opdateringer"
+  },
+  "sources_reloadList": {
+    "message": "Genindlæs listen"
+  },
+  "sources_notScheduled": {
+    "message": "Ikke planlagt"
+  },
+  "sources_includeInMonitor": {
+    "message": "Medtag i overvågning"
+  },
+  "sources_includedInMonitor": {
+    "message": "{{source}} er føjet til {{monitor}}"
+  },
+  "sources_includeInMonitorError": {
+    "message": "Feedet kunne ikke føjes til overvågningen"
+  },
+  "sources_setUpSchedule": {
+    "message": "Opret tidsplan"
+  },
+  "sources_createdNotScheduled": {
+    "message": "Tilføjet · Endnu ikke på en tidsplan"
+  },
+  "jobs_form_unmonitoredFeedsNotice": {
+    "message": "Aktive feeds på denne overvågningsliste, som ikke er med i denne overvågning: {{count}}."
+  },
+  "jobs_form_switchToAllWatchlistFeeds": {
+    "message": "Skift til alle feeds på denne overvågningsliste"
+  },
+  "jobs_scope_summary_allWatchlistFeeds": {
+    "message": "Alle feeds på denne overvågningsliste"
+  },
+  "jobs_scope_allWatchlistFeedsDescription": {
+    "message": "Medtager automatisk alle aktive feeds, der er på denne overvågningsliste nu, og alle feeds, du tilføjer senere."
+  },
+  "jobs_scope_allWatchlistFeedsHelp": {
+    "message": "Overvågningen følger dynamisk alle aktive feeds på denne overvågningsliste."
+  },
+  "items_batch_deleteSelected": {
+    "message": "Slet valgte"
+  },
+  "items_shortcuts_deleteItem": {
+    "message": "Slet den valgte opdatering (kan fortrydes)."
+  },
+  "items_deleteUpdate": {
+    "message": "Slet opdatering"
+  },
+  "items_quickActions_markRead": {
+    "message": "Markér som læst: {{title}}"
+  },
+  "items_quickActions_markUnread": {
+    "message": "Markér som ulæst: {{title}}"
+  },
+  "items_quickActions_delete": {
+    "message": "Slet opdatering: {{title}}"
+  },
+  "items_actionBar_checkFeed": {
+    "message": "Kontrollér feed"
+  },
+  "items_actionBar_checkFeeds": {
+    "message": "Kontrollér feeds"
+  },
+  "items_actionBar_checkFeedTooltip": {
+    "message": "Kontrollér dette feed for nye opdateringer"
+  },
+  "items_actionBar_checkFeedsTooltip": {
+    "message": "Kontrollér feeds for nye opdateringer"
+  },
+  "items_actionBar_markPageRead": {
+    "message": "Markér siden som læst"
+  },
+  "items_actionBar_markAllFilteredRead": {
+    "message": "Markér alle filtrerede som læst"
+  },
+  "items_actionBar_markRead": {
+    "message": "Markér som læst"
+  },
+  "items_actionBar_markUnread": {
+    "message": "Markér som ulæst"
+  },
+  "items_actionBar_chatShort": {
+    "message": "Chat"
+  },
+  "items_checkFeeds_partialWithNew": {
+    "message": "Kontrollerede feeds: {{count}} · Nye opdateringer: {{ingested}} · Mislykkedes: {{failed}}"
+  },
+  "items_checkFeeds_partial": {
+    "message": "Kontrollerede feeds: {{count}} · Mislykkedes: {{failed}}"
+  },
+  "items_checkFeeds_successWithNew": {
+    "message": "Kontrollerede feeds: {{count}} · Nye opdateringer: {{ingested}}"
+  },
+  "items_checkFeeds_successUpToDate": {
+    "message": "Kontrollerede feeds: {{count}} · Alt er opdateret"
+  },
+  "items_checkFeeds_error": {
+    "message": "Feeds kunne ikke kontrolleres. Prøv igen senere."
+  },
+  "items_checkFeeds_noActiveFeeds": {
+    "message": "Ingen aktive feeds på denne overvågningsliste. Aktivér eller tilføj feeds på fanen Feeds."
+  },
+  "items_checkFeeds_noActiveFeedsGlobal": {
+    "message": "Ingen aktive feeds at kontrollere. Aktivér eller tilføj feeds på fanen Feeds."
+  },
+  "items_checkFeeds_confirmTitle": {
+    "message": "Kontrollér {{count}} aktive feeds?"
+  },
+  "items_checkFeeds_confirmContent": {
+    "message": "Det kan tage et minut at kontrollere mange feeds på én gang."
+  },
+  "items_cleanup_button": {
+    "message": "Ryd op"
+  },
+  "items_cleanup_menuAria": {
+    "message": "Oprydningshandlinger"
+  },
+  "items_cleanup_selectWatchlistFirst": {
+    "message": "Vælg først en overvågningsliste"
+  },
+  "items_cleanup_markOlder7": {
+    "message": "Markér ældre end 7 dage som læst"
+  },
+  "items_cleanup_markOlder30": {
+    "message": "Markér ældre end 30 dage som læst"
+  },
+  "items_cleanup_deleteRead": {
+    "message": "Slet læste elementer"
+  },
+  "items_cleanup_deleteOlder7": {
+    "message": "Slet ældre end 7 dage"
+  },
+  "items_cleanup_deleteOlder30": {
+    "message": "Slet ældre end 30 dage"
+  },
+  "items_cleanup_custom": {
+    "message": "Tilpasset oprydning…"
+  },
+  "items_cleanup_title": {
+    "message": "Ryd op i opdateringer"
+  },
+  "items_cleanup_confirm": {
+    "message": "Slet opdateringer"
+  },
+  "items_cleanup_scope": {
+    "message": "Omfang"
+  },
+  "items_cleanup_scopeMatching": {
+    "message": "matcher \"{{query}}\""
+  },
+  "items_cleanup_ageLabel": {
+    "message": "Alder"
+  },
+  "items_cleanup_ageAny": {
+    "message": "Alle aldre"
+  },
+  "items_cleanup_age7": {
+    "message": "Ældre end 7 dage"
+  },
+  "items_cleanup_age14": {
+    "message": "Ældre end 14 dage"
+  },
+  "items_cleanup_age30": {
+    "message": "Ældre end 30 dage"
+  },
+  "items_cleanup_age90": {
+    "message": "Ældre end 90 dage"
+  },
+  "items_cleanup_readOnly": {
+    "message": "Kun læste elementer"
+  },
+  "items_cleanup_excludeQueued": {
+    "message": "Behold elementer, der er sat i kø til en briefing"
+  },
+  "items_cleanup_loading": {
+    "message": "Finder opdateringer, der matcher…"
+  },
+  "items_cleanup_previewError": {
+    "message": "Antallet kunne ikke vises på forhånd. Justér indstillingerne, eller prøv igen."
+  },
+  "items_cleanup_willDelete": {
+    "message": "Opdateringer, der slettes: {{count}}"
+  },
+  "items_cleanup_skippedQueued": {
+    "message": "Elementer i kø til en briefing, som beholdes: {{skipped}}."
+  },
+  "items_cleanup_cappedNotice": {
+    "message": "Forhåndsvisningen er begrænset til {{limit}} opdateringer pr. oprydning. Kør oprydningen igen for at få resten med."
+  },
+  "items_cleanup_noOlderUnread": {
+    "message": "Ingen ulæste opdateringer, der er ældre end {{days}} dage."
+  },
+  "items_cleanup_markedOlderRead": {
+    "message": "Opdateringer ældre end {{days}} dage markeret som læst: {{count}}."
+  },
+  "items_cleanup_markedOlderIncomplete": {
+    "message": "Opdateringer ældre end {{days}} dage markeret som læst: {{count}}. Der kan være flere tilbage."
+  },
+  "items_cleanup_markedOlderPartial": {
+    "message": "Opdateringer ældre end {{days}} dage markeret som læst: {{count}}. Mislykkedes: {{failed}}."
+  },
+  "items_cleanup_error": {
+    "message": "Der kunne ikke ryddes op i opdateringerne."
+  },
+  "items_delete_undoTitleOne": {
+    "message": "1 opdatering slettet"
+  },
+  "items_delete_undoTitleMany": {
+    "message": "{{count}} opdateringer slettet"
+  },
+  "items_delete_undoDescription": {
+    "message": "Fortryd gendanner slettede opdateringer."
+  },
+  "items_delete_undoExpired": {
+    "message": "Fristen for at fortryde er udløbet"
+  },
+  "items_delete_undoPartial": {
+    "message": "Gendannede opdateringer: {{restored}}. Udløbet: {{expired}}."
+  },
+  "items_delete_error": {
+    "message": "Opdateringerne kunne ikke slettes."
+  },
+  "items_delete_confirmSelectedTitle": {
+    "message": "Slet valgte opdateringer ({{count}})?"
+  },
+  "items_delete_confirmSelectedQueuedContent": {
+    "message": "Markeringen omfatter opdateringer i kø til en briefing. Du kan fortryde lige efter sletningen."
+  },
+  "items_delete_confirmSelectedContent": {
+    "message": "Du kan fortryde lige efter sletningen."
+  },
+  "starterLists_createDailyMonitor": {
+    "message": "Opret daglig overvågning"
+  },
+  "starterLists_autoUpdateNote": {
+    "message": "Nye feeds opdateres automatisk via din eksisterende planlagte overvågning."
   }
 }

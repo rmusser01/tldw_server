@@ -7804,5 +7804,260 @@
   },
   "overview_latest_checkFeeds_noActiveFeeds": {
     "message": "Aucun flux actif à vérifier"
+  },
+  "alerts_itemDeleted": {
+    "message": "Cette mise à jour a été supprimée"
+  },
+  "sources_checkAllFeeds": {
+    "message": "Vérifier tous les flux"
+  },
+  "sources_checkAllConfirmTitle": {
+    "message": "Vérifier les {{count}} flux maintenant ?"
+  },
+  "sources_checkAllActiveConfirmTitle": {
+    "message": "Vérifier maintenant tous les flux actifs de cette liste de veille ?"
+  },
+  "sources_checkAllConfirmDescription": {
+    "message": "Tous les flux actifs de cette liste de veille seront vérifiés pour trouver de nouvelles mises à jour."
+  },
+  "sources_checkAllError": {
+    "message": "Impossible de vérifier les flux"
+  },
+  "sources_viewInUpdates": {
+    "message": "Voir dans Mises à jour"
+  },
+  "sources_reloadList": {
+    "message": "Recharger la liste"
+  },
+  "sources_notScheduled": {
+    "message": "Non planifié"
+  },
+  "sources_includeInMonitor": {
+    "message": "Inclure dans un moniteur"
+  },
+  "sources_includedInMonitor": {
+    "message": "{{source}} a été ajouté à {{monitor}}"
+  },
+  "sources_includeInMonitorError": {
+    "message": "Impossible d’ajouter le flux au moniteur"
+  },
+  "sources_setUpSchedule": {
+    "message": "Configurer la planification"
+  },
+  "sources_createdNotScheduled": {
+    "message": "Ajouté · Pas encore planifié"
+  },
+  "jobs_form_unmonitoredFeedsNotice": {
+    "message": "Flux actifs de cette liste de veille qui ne sont pas inclus dans ce moniteur : {{count}}."
+  },
+  "jobs_form_switchToAllWatchlistFeeds": {
+    "message": "Passer à tous les flux de cette liste de veille"
+  },
+  "jobs_scope_summary_allWatchlistFeeds": {
+    "message": "Tous les flux de cette liste de veille"
+  },
+  "jobs_scope_allWatchlistFeedsDescription": {
+    "message": "Inclut automatiquement tous les flux actifs présents dans cette liste de veille et ceux que vous ajouterez plus tard."
+  },
+  "jobs_scope_allWatchlistFeedsHelp": {
+    "message": "Le moniteur suit dynamiquement tous les flux actifs de cette liste de veille."
+  },
+  "items_batch_deleteSelected": {
+    "message": "Supprimer la sélection"
+  },
+  "items_shortcuts_deleteItem": {
+    "message": "Supprimer la mise à jour sélectionnée (annulation possible)."
+  },
+  "items_deleteUpdate": {
+    "message": "Supprimer la mise à jour"
+  },
+  "items_quickActions_markRead": {
+    "message": "Marquer comme lue : {{title}}"
+  },
+  "items_quickActions_markUnread": {
+    "message": "Marquer comme non lue : {{title}}"
+  },
+  "items_quickActions_delete": {
+    "message": "Supprimer la mise à jour : {{title}}"
+  },
+  "items_actionBar_checkFeed": {
+    "message": "Vérifier le flux"
+  },
+  "items_actionBar_checkFeeds": {
+    "message": "Vérifier les flux"
+  },
+  "items_actionBar_checkFeedTooltip": {
+    "message": "Rechercher de nouvelles mises à jour dans ce flux"
+  },
+  "items_actionBar_checkFeedsTooltip": {
+    "message": "Rechercher de nouvelles mises à jour dans les flux"
+  },
+  "items_actionBar_markPageRead": {
+    "message": "Marquer la page comme lue"
+  },
+  "items_actionBar_markAllFilteredRead": {
+    "message": "Marquer tous les résultats filtrés comme lus"
+  },
+  "items_actionBar_markRead": {
+    "message": "Marquer comme lu"
+  },
+  "items_actionBar_markUnread": {
+    "message": "Marquer comme non lu"
+  },
+  "items_actionBar_chatShort": {
+    "message": "Discuter"
+  },
+  "items_checkFeeds_partialWithNew": {
+    "message": "Flux vérifiés : {{count}} · Nouvelles mises à jour : {{ingested}} · Échecs : {{failed}}"
+  },
+  "items_checkFeeds_partial": {
+    "message": "Flux vérifiés : {{count}} · Échecs : {{failed}}"
+  },
+  "items_checkFeeds_successWithNew": {
+    "message": "Flux vérifiés : {{count}} · Nouvelles mises à jour : {{ingested}}"
+  },
+  "items_checkFeeds_successUpToDate": {
+    "message": "Flux vérifiés : {{count}} · Tout est à jour"
+  },
+  "items_checkFeeds_error": {
+    "message": "Impossible de vérifier les flux. Réessayez plus tard."
+  },
+  "items_checkFeeds_noActiveFeeds": {
+    "message": "Aucun flux actif dans cette liste de veille. Activez ou ajoutez des flux dans l’onglet Flux."
+  },
+  "items_checkFeeds_noActiveFeedsGlobal": {
+    "message": "Aucun flux actif à vérifier. Activez ou ajoutez des flux dans l’onglet Flux."
+  },
+  "items_checkFeeds_confirmTitle": {
+    "message": "Vérifier {{count}} flux actifs ?"
+  },
+  "items_checkFeeds_confirmContent": {
+    "message": "La vérification de nombreux flux à la fois peut prendre une minute."
+  },
+  "items_cleanup_button": {
+    "message": "Nettoyer"
+  },
+  "items_cleanup_menuAria": {
+    "message": "Actions de nettoyage"
+  },
+  "items_cleanup_selectWatchlistFirst": {
+    "message": "Sélectionnez d’abord une liste de veille"
+  },
+  "items_cleanup_markOlder7": {
+    "message": "Marquer comme lues celles de plus de 7 jours"
+  },
+  "items_cleanup_markOlder30": {
+    "message": "Marquer comme lues celles de plus de 30 jours"
+  },
+  "items_cleanup_deleteRead": {
+    "message": "Supprimer les éléments lus"
+  },
+  "items_cleanup_deleteOlder7": {
+    "message": "Supprimer celles de plus de 7 jours"
+  },
+  "items_cleanup_deleteOlder30": {
+    "message": "Supprimer celles de plus de 30 jours"
+  },
+  "items_cleanup_custom": {
+    "message": "Nettoyage personnalisé…"
+  },
+  "items_cleanup_title": {
+    "message": "Nettoyer les mises à jour"
+  },
+  "items_cleanup_confirm": {
+    "message": "Supprimer les mises à jour"
+  },
+  "items_cleanup_scope": {
+    "message": "Portée"
+  },
+  "items_cleanup_scopeMatching": {
+    "message": "correspondant à « {{query}} »"
+  },
+  "items_cleanup_ageLabel": {
+    "message": "Ancienneté"
+  },
+  "items_cleanup_ageAny": {
+    "message": "Toute ancienneté"
+  },
+  "items_cleanup_age7": {
+    "message": "Plus de 7 jours"
+  },
+  "items_cleanup_age14": {
+    "message": "Plus de 14 jours"
+  },
+  "items_cleanup_age30": {
+    "message": "Plus de 30 jours"
+  },
+  "items_cleanup_age90": {
+    "message": "Plus de 90 jours"
+  },
+  "items_cleanup_readOnly": {
+    "message": "Éléments lus uniquement"
+  },
+  "items_cleanup_excludeQueued": {
+    "message": "Conserver les éléments en file d’attente pour un briefing"
+  },
+  "items_cleanup_loading": {
+    "message": "Calcul des mises à jour correspondantes…"
+  },
+  "items_cleanup_previewError": {
+    "message": "Impossible de prévisualiser le nombre de suppressions. Modifiez les options ou réessayez."
+  },
+  "items_cleanup_willDelete": {
+    "message": "Mises à jour à supprimer : {{count}}"
+  },
+  "items_cleanup_skippedQueued": {
+    "message": "Éléments en file d’attente pour un briefing qui seront conservés : {{skipped}}."
+  },
+  "items_cleanup_cappedNotice": {
+    "message": "L’aperçu est limité à {{limit}} mises à jour par nettoyage. Relancez le nettoyage pour traiter les résultats restants."
+  },
+  "items_cleanup_noOlderUnread": {
+    "message": "Aucune mise à jour non lue de plus de {{days}} jours."
+  },
+  "items_cleanup_markedOlderRead": {
+    "message": "Mises à jour de plus de {{days}} jours marquées comme lues : {{count}}."
+  },
+  "items_cleanup_markedOlderIncomplete": {
+    "message": "Mises à jour de plus de {{days}} jours marquées comme lues : {{count}}. Il peut en rester d’autres."
+  },
+  "items_cleanup_markedOlderPartial": {
+    "message": "Mises à jour de plus de {{days}} jours marquées comme lues : {{count}}. Échecs : {{failed}}."
+  },
+  "items_cleanup_error": {
+    "message": "Impossible de nettoyer les mises à jour."
+  },
+  "items_delete_undoTitleOne": {
+    "message": "1 mise à jour supprimée"
+  },
+  "items_delete_undoTitleMany": {
+    "message": "{{count}} mises à jour supprimées"
+  },
+  "items_delete_undoDescription": {
+    "message": "« Annuler » restaure les mises à jour supprimées."
+  },
+  "items_delete_undoExpired": {
+    "message": "Le délai d’annulation a expiré"
+  },
+  "items_delete_undoPartial": {
+    "message": "Mises à jour restaurées : {{restored}}. Délai expiré : {{expired}}."
+  },
+  "items_delete_error": {
+    "message": "Impossible de supprimer les mises à jour."
+  },
+  "items_delete_confirmSelectedTitle": {
+    "message": "Supprimer les mises à jour sélectionnées ({{count}}) ?"
+  },
+  "items_delete_confirmSelectedQueuedContent": {
+    "message": "La sélection comprend des mises à jour en file d’attente pour un briefing. Vous pouvez annuler juste après la suppression."
+  },
+  "items_delete_confirmSelectedContent": {
+    "message": "Vous pouvez annuler juste après la suppression."
+  },
+  "starterLists_createDailyMonitor": {
+    "message": "Créer un moniteur quotidien"
+  },
+  "starterLists_autoUpdateNote": {
+    "message": "Les nouveaux flux seront mis à jour automatiquement par votre moniteur planifié existant."
   }
 }

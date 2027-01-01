@@ -1798,6 +1798,8 @@ describe("ItemsTab batch throughput controls", () => {
     })
 
     expect(screen.getByTestId("watchlists-items-selected-count")).toHaveTextContent("0 selected")
+    // The bar stays open to show the result, so Chat must not act on an empty selection.
+    expect(screen.getByTestId("watchlists-items-chat-selected")).toBeDisabled()
     expect(screen.getByTestId("watchlists-items-batch-progress-summary")).toHaveTextContent(
       "Batch review complete: 1 succeeded, 0 failed."
     )

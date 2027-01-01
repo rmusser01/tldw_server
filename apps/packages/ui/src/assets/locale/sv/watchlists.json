@@ -1335,7 +1335,8 @@
     "matchHelpHonest": "Matches against item title, summary, content, URL, and tags. Keyword/Phrase match text (whole-word in Exact mode), CVE/IOC enforce token boundaries, and Regex runs case-insensitive regular expressions.",
     "topics": {
       "context": "tracked topics"
-    }
+    },
+    "itemDeleted": "Den här uppdateringen har raderats"
   },
   "healthBar": {
     "toggleLabel": "Visa/dölj statusfältet",
@@ -1771,7 +1772,20 @@
     "resumedPausedSuccess": "Resumed {{count}} paused feeds",
     "resumedPausedSuccess_one": "Resumed {{count}} paused feed",
     "resumedPausedSuccess_other": "Resumed {{count}} paused feeds",
-    "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed"
+    "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed",
+    "checkAllFeeds": "Kontrollera alla flöden",
+    "checkAllConfirmTitle": "Kontrollera alla {{count}} flöden nu?",
+    "checkAllActiveConfirmTitle": "Kontrollera alla aktiva flöden i den här bevakningslistan nu?",
+    "checkAllConfirmDescription": "Alla aktiva flöden i den här bevakningslistan kontrolleras för nya uppdateringar.",
+    "checkAllError": "Det gick inte att kontrollera flödena",
+    "viewInUpdates": "Visa i Uppdateringar",
+    "reloadList": "Läs in listan igen",
+    "notScheduled": "Inte schemalagt",
+    "includeInMonitor": "Ta med i bevakare",
+    "includedInMonitor": "{{source}} har lagts till i {{monitor}}",
+    "includeInMonitorError": "Det gick inte att lägga till flödet i bevakaren",
+    "setUpSchedule": "Skapa schema",
+    "createdNotScheduled": "Tillagt · Har inget schema än"
   },
   "groups": {
     "title": "Grupper",
@@ -2033,7 +2047,9 @@
       "basicFiltersShow": "Configure filters",
       "savedPresetsCount": "{{count}} saved",
       "savedPresetsOptional": "Optional",
-      "topicSubscriptionError": "Failed to update tracked topic subscription"
+      "topicSubscriptionError": "Failed to update tracked topic subscription",
+      "unmonitoredFeedsNotice": "Aktiva flöden i den här bevakningslistan som inte ingår i den här bevakaren: {{count}}.",
+      "switchToAllWatchlistFeeds": "Byt till alla flöden i den här bevakningslistan"
     },
     "noFeeds": "Inga flöden valda",
     "scope": {
@@ -2047,6 +2063,7 @@
       "groupsHelp": "Bevakaren hämtar från alla flöden i valda grupper",
       "tagsHelp": "Bevakaren hämtar från alla flöden med valda taggar",
       "summary": {
+        "allWatchlistFeeds": "Alla flöden i den här bevakningslistan",
         "feedCount_one": "{{count}} flöde",
         "feedCount_other": "{{count}} flöden",
         "groupCount_one": "{{count}} grupp",
@@ -2054,6 +2071,8 @@
         "tagCount_one": "{{count}} tagg",
         "tagCount_other": "{{count}} taggar"
       },
+      "allWatchlistFeedsDescription": "Tar automatiskt med alla aktiva flöden som finns i den här bevakningslistan nu och alla flöden du lägger till senare.",
+      "allWatchlistFeedsHelp": "Bevakaren följer dynamiskt alla aktiva flöden i den här bevakningslistan.",
       "incomplete": "Vissa flöden kunde inte läsas in. Listan kan vara ofullständig.",
       "showingGroupsOfTotal": "Showing {{shown}} of {{total}} groups.",
       "showingTagsOfTotal": "Showing {{shown}} of {{total}} tags.",
@@ -2693,6 +2712,7 @@
       "queuedSelected": "Queued {{count}} selected updates for briefing.",
       "markSelectedUnread": "Mark selected unread",
       "queueSelected": "Queue for report",
+      "deleteSelected": "Radera valda",
       "report": "Rapport från {{count}}",
       "pageOnly": "Om du byter sida eller filter rensas markeringarna. Rapportkön finns kvar.",
       "singleRun": "Välj uppdateringar från en enda körning för att skapa en rapport.",
@@ -2751,7 +2771,8 @@
       "toggleSelect": "Toggle checkbox selection for the selected update.",
       "markPageRead": "Mark all visible updates on this page as read.",
       "readerHelpHint": "Reader keyboard shortcuts",
-      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original."
+      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original.",
+      "deleteItem": "Radera den valda uppdateringen (kan ångras)."
     },
     "live": {
       "selectionChanged": "{{title}} från {{source}} har valts ({{state}}).",
@@ -2842,7 +2863,79 @@
     "markReadHint": "Mark as read (m)",
     "markUnreadHint": "Mark as unread (m)",
     "openOriginalHint": "Open original article (o)",
-    "moreActions": "More actions"
+    "moreActions": "More actions",
+    "deleteUpdate": "Radera uppdatering",
+    "quickActions": {
+      "markRead": "Markera som läst: {{title}}",
+      "markUnread": "Markera som oläst: {{title}}",
+      "delete": "Radera uppdatering: {{title}}"
+    },
+    "actionBar": {
+      "checkFeed": "Kontrollera flöde",
+      "checkFeeds": "Kontrollera flöden",
+      "checkFeedTooltip": "Kontrollera om det här flödet har nya uppdateringar",
+      "checkFeedsTooltip": "Kontrollera om flödena har nya uppdateringar",
+      "markPageRead": "Markera sidan som läst",
+      "markAllFilteredRead": "Markera alla filtrerade som lästa",
+      "markRead": "Markera som läst",
+      "markUnread": "Markera som oläst",
+      "chatShort": "Chatt"
+    },
+    "checkFeeds": {
+      "partialWithNew": "Kontrollerade flöden: {{count}} · Nya uppdateringar: {{ingested}} · Misslyckades: {{failed}}",
+      "partial": "Kontrollerade flöden: {{count}} · Misslyckades: {{failed}}",
+      "successWithNew": "Kontrollerade flöden: {{count}} · Nya uppdateringar: {{ingested}}",
+      "successUpToDate": "Kontrollerade flöden: {{count}} · Allt är uppdaterat",
+      "error": "Det gick inte att kontrollera flödena. Försök igen senare.",
+      "noActiveFeeds": "Det finns inga aktiva flöden i den här bevakningslistan. Aktivera eller lägg till flöden på fliken Flöden.",
+      "noActiveFeedsGlobal": "Det finns inga aktiva flöden att kontrollera. Aktivera eller lägg till flöden på fliken Flöden.",
+      "confirmTitle": "Kontrollera {{count}} aktiva flöden?",
+      "confirmContent": "Det kan ta en minut att kontrollera många flöden samtidigt."
+    },
+    "cleanup": {
+      "button": "Rensa",
+      "menuAria": "Rensningsåtgärder",
+      "selectWatchlistFirst": "Välj en bevakningslista först",
+      "markOlder7": "Markera äldre än 7 dagar som lästa",
+      "markOlder30": "Markera äldre än 30 dagar som lästa",
+      "deleteRead": "Radera lästa objekt",
+      "deleteOlder7": "Radera äldre än 7 dagar",
+      "deleteOlder30": "Radera äldre än 30 dagar",
+      "custom": "Anpassad rensning…",
+      "title": "Rensa uppdateringar",
+      "confirm": "Radera uppdateringar",
+      "scope": "Omfattning",
+      "scopeMatching": "matchar ”{{query}}”",
+      "ageLabel": "Ålder",
+      "ageAny": "Alla åldrar",
+      "age7": "Äldre än 7 dagar",
+      "age14": "Äldre än 14 dagar",
+      "age30": "Äldre än 30 dagar",
+      "age90": "Äldre än 90 dagar",
+      "readOnly": "Endast lästa objekt",
+      "excludeQueued": "Behåll objekt som står i kö till en briefing",
+      "loading": "Beräknar matchande uppdateringar…",
+      "previewError": "Det gick inte att förhandsvisa antalet. Justera alternativen eller försök igen.",
+      "willDelete": "Uppdateringar som raderas: {{count}}",
+      "skippedQueued": "Objekt i kö till en briefing som behålls: {{skipped}}.",
+      "cappedNotice": "Förhandsvisningen är begränsad till {{limit}} uppdateringar per rensning. Kör rensningen igen för återstående träffar.",
+      "noOlderUnread": "Det finns inga olästa uppdateringar som är äldre än {{days}} dagar.",
+      "markedOlderRead": "Uppdateringar äldre än {{days}} dagar som markerats som lästa: {{count}}.",
+      "markedOlderIncomplete": "Uppdateringar äldre än {{days}} dagar som markerats som lästa: {{count}}. Det kan finnas fler kvar.",
+      "markedOlderPartial": "Uppdateringar äldre än {{days}} dagar som markerats som lästa: {{count}}. Misslyckades: {{failed}}.",
+      "error": "Det gick inte att rensa uppdateringarna."
+    },
+    "delete": {
+      "undoTitleOne": "1 uppdatering raderades",
+      "undoTitleMany": "{{count}} uppdateringar raderades",
+      "undoDescription": "Ångra återställer raderade uppdateringar.",
+      "undoExpired": "Tiden för att ångra har gått ut",
+      "undoPartial": "Återställda uppdateringar: {{restored}}. För sent för: {{expired}}.",
+      "error": "Det gick inte att radera uppdateringarna.",
+      "confirmSelectedTitle": "Radera valda uppdateringar ({{count}})?",
+      "confirmSelectedQueuedContent": "Urvalet innehåller uppdateringar som står i kö till en briefing. Du kan ångra direkt efter raderingen.",
+      "confirmSelectedContent": "Du kan ångra direkt efter raderingen."
+    }
   },
   "reports": {
     "builder": {
@@ -3665,7 +3758,9 @@
     "appliedSummaryWithExisting_one": "Lade till {{count}} nytt flöde ({{existing}} bevakas redan) i {{name}}.",
     "appliedSummaryWithExisting_other": "Lade till {{count}} nya flöden ({{existing}} bevakas redan) i {{name}}.",
     "discoverMoreWithAi": "Upptäck mer med AI",
-    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News."
+    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News.",
+    "createDailyMonitor": "Skapa daglig bevakare",
+    "autoUpdateNote": "Nya flöden uppdateras automatiskt via din befintliga schemalagda bevakare."
   },
   "setup": {
     "scheduledSuccess": "Sammanställningen är schemalagd. Redigera flöden, filter eller leverans i Bevakare.",

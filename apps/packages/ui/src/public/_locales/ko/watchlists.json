@@ -7795,5 +7795,260 @@
   },
   "overview_latest_checkFeeds_noActiveFeeds": {
     "message": "확인할 활성 피드가 없습니다"
+  },
+  "alerts_itemDeleted": {
+    "message": "이 업데이트는 삭제되었습니다"
+  },
+  "sources_checkAllFeeds": {
+    "message": "모든 피드 확인"
+  },
+  "sources_checkAllConfirmTitle": {
+    "message": "피드 {{count}}개를 모두 지금 확인할까요?"
+  },
+  "sources_checkAllActiveConfirmTitle": {
+    "message": "이 관심 목록의 활성 피드를 모두 지금 확인할까요?"
+  },
+  "sources_checkAllConfirmDescription": {
+    "message": "이 관심 목록의 모든 활성 피드에 새 업데이트가 있는지 확인합니다."
+  },
+  "sources_checkAllError": {
+    "message": "피드를 확인하지 못했습니다"
+  },
+  "sources_viewInUpdates": {
+    "message": "업데이트에서 보기"
+  },
+  "sources_reloadList": {
+    "message": "목록 다시 불러오기"
+  },
+  "sources_notScheduled": {
+    "message": "예약되지 않음"
+  },
+  "sources_includeInMonitor": {
+    "message": "모니터에 포함"
+  },
+  "sources_includedInMonitor": {
+    "message": "{{monitor}}에 {{source}} 추가됨"
+  },
+  "sources_includeInMonitorError": {
+    "message": "피드를 모니터에 추가하지 못했습니다"
+  },
+  "sources_setUpSchedule": {
+    "message": "일정 설정"
+  },
+  "sources_createdNotScheduled": {
+    "message": "추가됨 · 아직 일정이 없습니다"
+  },
+  "jobs_form_unmonitoredFeedsNotice": {
+    "message": "이 관심 목록의 활성 피드 {{count}}개가 이 모니터에 포함되어 있지 않습니다."
+  },
+  "jobs_form_switchToAllWatchlistFeeds": {
+    "message": "이 관심 목록의 모든 피드로 전환"
+  },
+  "jobs_scope_summary_allWatchlistFeeds": {
+    "message": "이 관심 목록의 모든 피드"
+  },
+  "jobs_scope_allWatchlistFeedsDescription": {
+    "message": "현재 이 관심 목록에 있는 모든 활성 피드와 나중에 추가하는 피드를 자동으로 포함합니다."
+  },
+  "jobs_scope_allWatchlistFeedsHelp": {
+    "message": "모니터가 이 관심 목록의 모든 활성 피드를 동적으로 추적합니다."
+  },
+  "items_batch_deleteSelected": {
+    "message": "선택 항목 삭제"
+  },
+  "items_shortcuts_deleteItem": {
+    "message": "선택한 업데이트를 삭제합니다(실행 취소 가능)."
+  },
+  "items_deleteUpdate": {
+    "message": "업데이트 삭제"
+  },
+  "items_quickActions_markRead": {
+    "message": "읽음으로 표시: {{title}}"
+  },
+  "items_quickActions_markUnread": {
+    "message": "읽지 않음으로 표시: {{title}}"
+  },
+  "items_quickActions_delete": {
+    "message": "업데이트 삭제: {{title}}"
+  },
+  "items_actionBar_checkFeed": {
+    "message": "피드 확인"
+  },
+  "items_actionBar_checkFeeds": {
+    "message": "피드 확인"
+  },
+  "items_actionBar_checkFeedTooltip": {
+    "message": "이 피드에 새 업데이트가 있는지 확인"
+  },
+  "items_actionBar_checkFeedsTooltip": {
+    "message": "피드에 새 업데이트가 있는지 확인"
+  },
+  "items_actionBar_markPageRead": {
+    "message": "페이지를 읽음으로 표시"
+  },
+  "items_actionBar_markAllFilteredRead": {
+    "message": "필터링된 항목 모두 읽음으로 표시"
+  },
+  "items_actionBar_markRead": {
+    "message": "읽음으로 표시"
+  },
+  "items_actionBar_markUnread": {
+    "message": "읽지 않음으로 표시"
+  },
+  "items_actionBar_chatShort": {
+    "message": "채팅"
+  },
+  "items_checkFeeds_partialWithNew": {
+    "message": "피드 {{count}}개 확인 · 새 업데이트 {{ingested}}개 · 실패 {{failed}}개"
+  },
+  "items_checkFeeds_partial": {
+    "message": "피드 {{count}}개 확인 · 실패 {{failed}}개"
+  },
+  "items_checkFeeds_successWithNew": {
+    "message": "피드 {{count}}개 확인 · 새 업데이트 {{ingested}}개"
+  },
+  "items_checkFeeds_successUpToDate": {
+    "message": "피드 {{count}}개 확인 · 모두 최신 상태입니다"
+  },
+  "items_checkFeeds_error": {
+    "message": "피드를 확인하지 못했습니다. 나중에 다시 시도하세요."
+  },
+  "items_checkFeeds_noActiveFeeds": {
+    "message": "이 관심 목록에 활성 피드가 없습니다. 피드 탭에서 피드를 활성화하거나 추가하세요."
+  },
+  "items_checkFeeds_noActiveFeedsGlobal": {
+    "message": "확인할 활성 피드가 없습니다. 피드 탭에서 피드를 활성화하거나 추가하세요."
+  },
+  "items_checkFeeds_confirmTitle": {
+    "message": "활성 피드 {{count}}개를 확인할까요?"
+  },
+  "items_checkFeeds_confirmContent": {
+    "message": "많은 피드를 한 번에 확인하면 1분 정도 걸릴 수 있습니다."
+  },
+  "items_cleanup_button": {
+    "message": "정리"
+  },
+  "items_cleanup_menuAria": {
+    "message": "정리 작업"
+  },
+  "items_cleanup_selectWatchlistFirst": {
+    "message": "먼저 관심 목록을 선택하세요"
+  },
+  "items_cleanup_markOlder7": {
+    "message": "7일이 지난 업데이트를 읽음으로 표시"
+  },
+  "items_cleanup_markOlder30": {
+    "message": "30일이 지난 업데이트를 읽음으로 표시"
+  },
+  "items_cleanup_deleteRead": {
+    "message": "읽은 항목 삭제"
+  },
+  "items_cleanup_deleteOlder7": {
+    "message": "7일이 지난 업데이트 삭제"
+  },
+  "items_cleanup_deleteOlder30": {
+    "message": "30일이 지난 업데이트 삭제"
+  },
+  "items_cleanup_custom": {
+    "message": "사용자 지정 정리…"
+  },
+  "items_cleanup_title": {
+    "message": "업데이트 정리"
+  },
+  "items_cleanup_confirm": {
+    "message": "업데이트 삭제"
+  },
+  "items_cleanup_scope": {
+    "message": "범위"
+  },
+  "items_cleanup_scopeMatching": {
+    "message": "\"{{query}}\"와(과) 일치"
+  },
+  "items_cleanup_ageLabel": {
+    "message": "경과 기간"
+  },
+  "items_cleanup_ageAny": {
+    "message": "모든 기간"
+  },
+  "items_cleanup_age7": {
+    "message": "7일 지남"
+  },
+  "items_cleanup_age14": {
+    "message": "14일 지남"
+  },
+  "items_cleanup_age30": {
+    "message": "30일 지남"
+  },
+  "items_cleanup_age90": {
+    "message": "90일 지남"
+  },
+  "items_cleanup_readOnly": {
+    "message": "읽은 항목만"
+  },
+  "items_cleanup_excludeQueued": {
+    "message": "브리핑 대기열에 있는 항목 유지"
+  },
+  "items_cleanup_loading": {
+    "message": "일치하는 업데이트를 계산하는 중…"
+  },
+  "items_cleanup_previewError": {
+    "message": "정리할 개수를 미리 볼 수 없습니다. 옵션을 조정하거나 다시 시도하세요."
+  },
+  "items_cleanup_willDelete": {
+    "message": "업데이트 {{count}}개가 삭제됩니다"
+  },
+  "items_cleanup_skippedQueued": {
+    "message": "브리핑 대기열에 있는 항목 {{skipped}}개는 유지됩니다."
+  },
+  "items_cleanup_cappedNotice": {
+    "message": "미리보기는 정리 한 번에 업데이트 {{limit}}개로 제한됩니다. 남은 항목을 처리하려면 정리를 다시 실행하세요."
+  },
+  "items_cleanup_noOlderUnread": {
+    "message": "{{days}}일이 지난 읽지 않은 업데이트가 없습니다."
+  },
+  "items_cleanup_markedOlderRead": {
+    "message": "{{days}}일이 지난 업데이트 {{count}}개를 읽음으로 표시했습니다."
+  },
+  "items_cleanup_markedOlderIncomplete": {
+    "message": "{{days}}일이 지난 업데이트 {{count}}개를 읽음으로 표시했습니다. 더 남아 있을 수 있습니다."
+  },
+  "items_cleanup_markedOlderPartial": {
+    "message": "{{days}}일이 지난 업데이트 {{count}}개를 읽음으로 표시했습니다. {{failed}}개는 실패했습니다."
+  },
+  "items_cleanup_error": {
+    "message": "업데이트를 정리하지 못했습니다."
+  },
+  "items_delete_undoTitleOne": {
+    "message": "업데이트 1개를 삭제했습니다"
+  },
+  "items_delete_undoTitleMany": {
+    "message": "업데이트 {{count}}개를 삭제했습니다"
+  },
+  "items_delete_undoDescription": {
+    "message": "실행 취소하면 삭제한 업데이트가 복원됩니다."
+  },
+  "items_delete_undoExpired": {
+    "message": "실행 취소 가능 시간이 지났습니다"
+  },
+  "items_delete_undoPartial": {
+    "message": "업데이트 {{restored}}개를 복원했습니다. {{expired}}개는 시간이 지났습니다."
+  },
+  "items_delete_error": {
+    "message": "업데이트를 삭제하지 못했습니다."
+  },
+  "items_delete_confirmSelectedTitle": {
+    "message": "선택한 업데이트 {{count}}개를 삭제할까요?"
+  },
+  "items_delete_confirmSelectedQueuedContent": {
+    "message": "브리핑 대기열에 있는 업데이트가 포함되어 있습니다. 삭제 직후에 실행 취소할 수 있습니다."
+  },
+  "items_delete_confirmSelectedContent": {
+    "message": "삭제 직후에 실행 취소할 수 있습니다."
+  },
+  "starterLists_createDailyMonitor": {
+    "message": "일일 모니터 만들기"
+  },
+  "starterLists_autoUpdateNote": {
+    "message": "새로 추가한 피드는 기존의 예약된 모니터를 통해 자동으로 업데이트됩니다."
   }
 }

@@ -1335,7 +1335,8 @@
     "matchHelpHonest": "Matches against item title, summary, content, URL, and tags. Keyword/Phrase match text (whole-word in Exact mode), CVE/IOC enforce token boundaries, and Regex runs case-insensitive regular expressions.",
     "topics": {
       "context": "tracked topics"
-    }
+    },
+    "itemDeleted": "این به‌روزرسانی حذف شده است"
   },
   "healthBar": {
     "toggleLabel": "نمایش/پنهان کردن نوار وضعیت",
@@ -1771,7 +1772,20 @@
     "resumedPausedSuccess": "Resumed {{count}} paused feeds",
     "resumedPausedSuccess_one": "Resumed {{count}} paused feed",
     "resumedPausedSuccess_other": "Resumed {{count}} paused feeds",
-    "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed"
+    "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed",
+    "checkAllFeeds": "بررسی همهٔ خوراک‌ها",
+    "checkAllConfirmTitle": "همهٔ {{count}} خوراک اکنون بررسی شوند؟",
+    "checkAllActiveConfirmTitle": "همهٔ خوراک‌های فعال این فهرست پایش اکنون بررسی شوند؟",
+    "checkAllConfirmDescription": "همهٔ خوراک‌های فعال این فهرست پایش برای یافتن به‌روزرسانی‌های جدید بررسی می‌شوند.",
+    "checkAllError": "بررسی خوراک‌ها ناموفق بود",
+    "viewInUpdates": "مشاهده در به‌روزرسانی‌ها",
+    "reloadList": "بارگذاری دوبارهٔ فهرست",
+    "notScheduled": "زمان‌بندی نشده",
+    "includeInMonitor": "افزودن به پایشگر",
+    "includedInMonitor": "{{source}} به {{monitor}} افزوده شد",
+    "includeInMonitorError": "افزودن خوراک به پایشگر ناموفق بود",
+    "setUpSchedule": "تنظیم زمان‌بندی",
+    "createdNotScheduled": "افزوده شد · هنوز زمان‌بندی ندارد"
   },
   "groups": {
     "title": "گروه‌ها",
@@ -2033,7 +2047,9 @@
       "basicFiltersShow": "Configure filters",
       "savedPresetsCount": "{{count}} saved",
       "savedPresetsOptional": "Optional",
-      "topicSubscriptionError": "Failed to update tracked topic subscription"
+      "topicSubscriptionError": "Failed to update tracked topic subscription",
+      "unmonitoredFeedsNotice": "{{count}} خوراک فعال این فهرست پایش در این پایشگر گنجانده نشده است.",
+      "switchToAllWatchlistFeeds": "تغییر به همهٔ خوراک‌های این فهرست پایش"
     },
     "noFeeds": "خوراکی انتخاب نشده",
     "scope": {
@@ -2047,6 +2063,7 @@
       "groupsHelp": "پایشگر از همهٔ خوراک‌های گروه‌های انتخاب‌شده دریافت می‌کند",
       "tagsHelp": "پایشگر از همهٔ خوراک‌های دارای برچسب‌های انتخاب‌شده دریافت می‌کند",
       "summary": {
+        "allWatchlistFeeds": "همهٔ خوراک‌های این فهرست پایش",
         "feedCount_one": "{{count}} خوراک",
         "feedCount_other": "{{count}} خوراک",
         "groupCount_one": "{{count}} گروه",
@@ -2054,6 +2071,8 @@
         "tagCount_one": "{{count}} برچسب",
         "tagCount_other": "{{count}} برچسب"
       },
+      "allWatchlistFeedsDescription": "همهٔ خوراک‌های فعال کنونی این فهرست پایش و هر خوراکی که بعداً اضافه کنید به‌طور خودکار گنجانده می‌شوند.",
+      "allWatchlistFeedsHelp": "پایشگر همهٔ خوراک‌های فعال این فهرست پایش را به‌صورت پویا دنبال می‌کند.",
       "incomplete": "برخی خوراک‌ها بارگیری نشدند. ممکن است فهرست ناقص باشد.",
       "showingGroupsOfTotal": "Showing {{shown}} of {{total}} groups.",
       "showingTagsOfTotal": "Showing {{shown}} of {{total}} tags.",
@@ -2693,6 +2712,7 @@
       "queuedSelected": "Queued {{count}} selected updates for briefing.",
       "markSelectedUnread": "Mark selected unread",
       "queueSelected": "Queue for report",
+      "deleteSelected": "حذف انتخاب‌شده‌ها",
       "report": "گزارش از {{count}} مورد",
       "pageOnly": "تغییر صفحه یا فیلترها انتخاب را پاک می‌کند. صف گزارش حفظ می‌شود.",
       "singleRun": "برای ساخت گزارش به‌روزرسانی‌های یک اجرا را انتخاب کنید.",
@@ -2751,7 +2771,8 @@
       "toggleSelect": "Toggle checkbox selection for the selected update.",
       "markPageRead": "Mark all visible updates on this page as read.",
       "readerHelpHint": "Reader keyboard shortcuts",
-      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original."
+      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original.",
+      "deleteItem": "حذف به‌روزرسانی انتخاب‌شده (با امکان واگرد)."
     },
     "live": {
       "selectionChanged": "{{title}} از {{source}} انتخاب شد ({{state}}).",
@@ -2842,7 +2863,79 @@
     "markReadHint": "Mark as read (m)",
     "markUnreadHint": "Mark as unread (m)",
     "openOriginalHint": "Open original article (o)",
-    "moreActions": "More actions"
+    "moreActions": "More actions",
+    "deleteUpdate": "حذف به‌روزرسانی",
+    "quickActions": {
+      "markRead": "علامت‌گذاری به‌عنوان خوانده‌شده: {{title}}",
+      "markUnread": "علامت‌گذاری به‌عنوان خوانده‌نشده: {{title}}",
+      "delete": "حذف به‌روزرسانی: {{title}}"
+    },
+    "actionBar": {
+      "checkFeed": "بررسی خوراک",
+      "checkFeeds": "بررسی خوراک‌ها",
+      "checkFeedTooltip": "بررسی این خوراک برای به‌روزرسانی‌های جدید",
+      "checkFeedsTooltip": "بررسی خوراک‌ها برای به‌روزرسانی‌های جدید",
+      "markPageRead": "علامت‌گذاری صفحه به‌عنوان خوانده‌شده",
+      "markAllFilteredRead": "علامت‌گذاری همهٔ موارد پالایش‌شده به‌عنوان خوانده‌شده",
+      "markRead": "علامت‌گذاری به‌عنوان خوانده‌شده",
+      "markUnread": "علامت‌گذاری به‌عنوان خوانده‌نشده",
+      "chatShort": "گفت‌وگو"
+    },
+    "checkFeeds": {
+      "partialWithNew": "{{count}} خوراک بررسی شد · {{ingested}} به‌روزرسانی جدید · {{failed}} مورد ناموفق",
+      "partial": "{{count}} خوراک بررسی شد · {{failed}} مورد ناموفق",
+      "successWithNew": "{{count}} خوراک بررسی شد · {{ingested}} به‌روزرسانی جدید",
+      "successUpToDate": "{{count}} خوراک بررسی شد · همه به‌روز هستند",
+      "error": "بررسی خوراک‌ها ممکن نشد. بعداً دوباره تلاش کنید.",
+      "noActiveFeeds": "این فهرست پایش خوراک فعالی ندارد. در زبانهٔ خوراک‌ها، خوراکی را فعال یا اضافه کنید.",
+      "noActiveFeedsGlobal": "خوراک فعالی برای بررسی وجود ندارد. در زبانهٔ خوراک‌ها، خوراکی را فعال یا اضافه کنید.",
+      "confirmTitle": "{{count}} خوراک فعال بررسی شود؟",
+      "confirmContent": "بررسی هم‌زمان خوراک‌های زیاد ممکن است یک دقیقه طول بکشد."
+    },
+    "cleanup": {
+      "button": "پاک‌سازی",
+      "menuAria": "کنش‌های پاک‌سازی",
+      "selectWatchlistFirst": "ابتدا یک فهرست پایش انتخاب کنید",
+      "markOlder7": "علامت‌گذاری موارد قدیمی‌تر از ۷ روز به‌عنوان خوانده‌شده",
+      "markOlder30": "علامت‌گذاری موارد قدیمی‌تر از ۳۰ روز به‌عنوان خوانده‌شده",
+      "deleteRead": "حذف موارد خوانده‌شده",
+      "deleteOlder7": "حذف موارد قدیمی‌تر از ۷ روز",
+      "deleteOlder30": "حذف موارد قدیمی‌تر از ۳۰ روز",
+      "custom": "پاک‌سازی سفارشی…",
+      "title": "پاک‌سازی به‌روزرسانی‌ها",
+      "confirm": "حذف به‌روزرسانی‌ها",
+      "scope": "دامنه",
+      "scopeMatching": "مطابق با «{{query}}»",
+      "ageLabel": "قدمت",
+      "ageAny": "هر قدمتی",
+      "age7": "قدیمی‌تر از ۷ روز",
+      "age14": "قدیمی‌تر از ۱۴ روز",
+      "age30": "قدیمی‌تر از ۳۰ روز",
+      "age90": "قدیمی‌تر از ۹۰ روز",
+      "readOnly": "فقط موارد خوانده‌شده",
+      "excludeQueued": "نگه داشتن مواردی که در صف گزارش هستند",
+      "loading": "در حال محاسبهٔ به‌روزرسانی‌های مطابق…",
+      "previewError": "پیش‌نمایش تعداد موارد پاک‌سازی ممکن نشد. گزینه‌ها را تغییر دهید یا دوباره تلاش کنید.",
+      "willDelete": "{{count}} به‌روزرسانی حذف خواهد شد",
+      "skippedQueued": "{{skipped}} مورد که در صف گزارش است حذف نمی‌شود.",
+      "cappedNotice": "پیش‌نمایش در هر پاک‌سازی به {{limit}} به‌روزرسانی محدود است. برای موارد مطابق باقی‌مانده، پاک‌سازی را دوباره اجرا کنید.",
+      "noOlderUnread": "هیچ به‌روزرسانی خوانده‌نشده‌ای قدیمی‌تر از {{days}} روز وجود ندارد.",
+      "markedOlderRead": "{{count}} به‌روزرسانی قدیمی‌تر از {{days}} روز به‌عنوان خوانده‌شده علامت خورد.",
+      "markedOlderIncomplete": "{{count}} به‌روزرسانی قدیمی‌تر از {{days}} روز به‌عنوان خوانده‌شده علامت خورد؛ شاید موارد دیگری هم باقی مانده باشد.",
+      "markedOlderPartial": "{{count}} به‌روزرسانی قدیمی‌تر از {{days}} روز به‌عنوان خوانده‌شده علامت خورد؛ {{failed}} مورد ناموفق بود.",
+      "error": "پاک‌سازی به‌روزرسانی‌ها ناموفق بود."
+    },
+    "delete": {
+      "undoTitleOne": "۱ به‌روزرسانی حذف شد",
+      "undoTitleMany": "{{count}} به‌روزرسانی حذف شد",
+      "undoDescription": "واگرد، به‌روزرسانی‌های حذف‌شده را بازیابی می‌کند.",
+      "undoExpired": "مهلت واگرد به پایان رسیده است",
+      "undoPartial": "{{restored}} به‌روزرسانی بازیابی شد؛ مهلت {{expired}} مورد به پایان رسیده است.",
+      "error": "حذف به‌روزرسانی‌ها ناموفق بود.",
+      "confirmSelectedTitle": "{{count}} به‌روزرسانی انتخاب‌شده حذف شود؟",
+      "confirmSelectedQueuedContent": "موارد انتخاب‌شده شامل به‌روزرسانی‌های در صف گزارش است. می‌توانید بلافاصله پس از حذف، آن را واگرد کنید.",
+      "confirmSelectedContent": "می‌توانید بلافاصله پس از حذف، آن را واگرد کنید."
+    }
   },
   "reports": {
     "builder": {
@@ -3665,7 +3758,9 @@
     "appliedSummaryWithExisting_one": "{{count}} خوراک جدید ({{existing}} مورد از پیش دنبال‌شده) به {{name}} افزوده شد.",
     "appliedSummaryWithExisting_other": "{{count}} خوراک جدید ({{existing}} مورد از پیش دنبال‌شده) به {{name}} افزوده شد.",
     "discoverMoreWithAi": "کشف موارد بیشتر با هوش مصنوعی",
-    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News."
+    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News.",
+    "createDailyMonitor": "ایجاد پایشگر روزانه",
+    "autoUpdateNote": "خوراک‌های تازه‌افزوده با پایشگر زمان‌بندی‌شدهٔ کنونی شما به‌طور خودکار به‌روز می‌شوند."
   },
   "setup": {
     "scheduledSuccess": "خلاصه زمان‌بندی شد. خوراک‌ها، فیلترها یا تحویل را در پایشگرها ویرایش کنید.",

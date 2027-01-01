@@ -7795,5 +7795,260 @@
   },
   "overview_latest_checkFeeds_noActiveFeeds": {
     "message": "沒有可檢查的啟用訂閱來源"
+  },
+  "alerts_itemDeleted": {
+    "message": "此更新已刪除"
+  },
+  "sources_checkAllFeeds": {
+    "message": "檢查所有訂閱來源"
+  },
+  "sources_checkAllConfirmTitle": {
+    "message": "要立即檢查全部 {{count}} 個訂閱來源嗎？"
+  },
+  "sources_checkAllActiveConfirmTitle": {
+    "message": "要立即檢查此監視清單中所有啟用的訂閱來源嗎？"
+  },
+  "sources_checkAllConfirmDescription": {
+    "message": "將檢查此監視清單中每個啟用的訂閱來源是否有新的更新。"
+  },
+  "sources_checkAllError": {
+    "message": "檢查訂閱來源失敗"
+  },
+  "sources_viewInUpdates": {
+    "message": "在「更新」中檢視"
+  },
+  "sources_reloadList": {
+    "message": "重新載入清單"
+  },
+  "sources_notScheduled": {
+    "message": "未排程"
+  },
+  "sources_includeInMonitor": {
+    "message": "加入監視器"
+  },
+  "sources_includedInMonitor": {
+    "message": "已將 {{source}} 加入 {{monitor}}"
+  },
+  "sources_includeInMonitorError": {
+    "message": "無法將訂閱來源加入監視器"
+  },
+  "sources_setUpSchedule": {
+    "message": "設定排程"
+  },
+  "sources_createdNotScheduled": {
+    "message": "已新增 · 尚未排程"
+  },
+  "jobs_form_unmonitoredFeedsNotice": {
+    "message": "此監視清單中有 {{count}} 個啟用的訂閱來源未包含在此監視器中。"
+  },
+  "jobs_form_switchToAllWatchlistFeeds": {
+    "message": "切換為此監視清單中的所有訂閱來源"
+  },
+  "jobs_scope_summary_allWatchlistFeeds": {
+    "message": "此監視清單中的所有訂閱來源"
+  },
+  "jobs_scope_allWatchlistFeedsDescription": {
+    "message": "自動包含此監視清單中目前所有啟用的訂閱來源，以及您日後新增的訂閱來源。"
+  },
+  "jobs_scope_allWatchlistFeedsHelp": {
+    "message": "監視器會動態追蹤此監視清單中所有啟用的訂閱來源。"
+  },
+  "items_batch_deleteSelected": {
+    "message": "刪除所選"
+  },
+  "items_shortcuts_deleteItem": {
+    "message": "刪除所選更新（可復原）。"
+  },
+  "items_deleteUpdate": {
+    "message": "刪除更新"
+  },
+  "items_quickActions_markRead": {
+    "message": "標為已讀：{{title}}"
+  },
+  "items_quickActions_markUnread": {
+    "message": "標為未讀：{{title}}"
+  },
+  "items_quickActions_delete": {
+    "message": "刪除更新：{{title}}"
+  },
+  "items_actionBar_checkFeed": {
+    "message": "檢查訂閱來源"
+  },
+  "items_actionBar_checkFeeds": {
+    "message": "檢查訂閱來源"
+  },
+  "items_actionBar_checkFeedTooltip": {
+    "message": "檢查此訂閱來源是否有新的更新"
+  },
+  "items_actionBar_checkFeedsTooltip": {
+    "message": "檢查訂閱來源是否有新的更新"
+  },
+  "items_actionBar_markPageRead": {
+    "message": "將本頁標為已讀"
+  },
+  "items_actionBar_markAllFilteredRead": {
+    "message": "將所有篩選結果標為已讀"
+  },
+  "items_actionBar_markRead": {
+    "message": "標為已讀"
+  },
+  "items_actionBar_markUnread": {
+    "message": "標為未讀"
+  },
+  "items_actionBar_chatShort": {
+    "message": "聊天"
+  },
+  "items_checkFeeds_partialWithNew": {
+    "message": "已檢查 {{count}} 個訂閱來源 · {{ingested}} 則新更新 · {{failed}} 個失敗"
+  },
+  "items_checkFeeds_partial": {
+    "message": "已檢查 {{count}} 個訂閱來源 · {{failed}} 個失敗"
+  },
+  "items_checkFeeds_successWithNew": {
+    "message": "已檢查 {{count}} 個訂閱來源 · {{ingested}} 則新更新"
+  },
+  "items_checkFeeds_successUpToDate": {
+    "message": "已檢查 {{count}} 個訂閱來源 · 全部都是最新"
+  },
+  "items_checkFeeds_error": {
+    "message": "無法檢查訂閱來源。請稍後再試。"
+  },
+  "items_checkFeeds_noActiveFeeds": {
+    "message": "此監視清單中沒有啟用的訂閱來源。請在「訂閱來源」分頁啟用或新增訂閱來源。"
+  },
+  "items_checkFeeds_noActiveFeedsGlobal": {
+    "message": "沒有可檢查的啟用訂閱來源。請在「訂閱來源」分頁啟用或新增訂閱來源。"
+  },
+  "items_checkFeeds_confirmTitle": {
+    "message": "要檢查 {{count}} 個啟用的訂閱來源嗎？"
+  },
+  "items_checkFeeds_confirmContent": {
+    "message": "一次檢查大量訂閱來源可能需要一分鐘。"
+  },
+  "items_cleanup_button": {
+    "message": "清理"
+  },
+  "items_cleanup_menuAria": {
+    "message": "清理動作"
+  },
+  "items_cleanup_selectWatchlistFirst": {
+    "message": "請先選擇一個監視清單"
+  },
+  "items_cleanup_markOlder7": {
+    "message": "將超過 7 天的更新標為已讀"
+  },
+  "items_cleanup_markOlder30": {
+    "message": "將超過 30 天的更新標為已讀"
+  },
+  "items_cleanup_deleteRead": {
+    "message": "刪除已讀項目"
+  },
+  "items_cleanup_deleteOlder7": {
+    "message": "刪除超過 7 天的更新"
+  },
+  "items_cleanup_deleteOlder30": {
+    "message": "刪除超過 30 天的更新"
+  },
+  "items_cleanup_custom": {
+    "message": "自訂清理…"
+  },
+  "items_cleanup_title": {
+    "message": "清理更新"
+  },
+  "items_cleanup_confirm": {
+    "message": "刪除更新"
+  },
+  "items_cleanup_scope": {
+    "message": "範圍"
+  },
+  "items_cleanup_scopeMatching": {
+    "message": "符合「{{query}}」"
+  },
+  "items_cleanup_ageLabel": {
+    "message": "時間"
+  },
+  "items_cleanup_ageAny": {
+    "message": "不限時間"
+  },
+  "items_cleanup_age7": {
+    "message": "超過 7 天"
+  },
+  "items_cleanup_age14": {
+    "message": "超過 14 天"
+  },
+  "items_cleanup_age30": {
+    "message": "超過 30 天"
+  },
+  "items_cleanup_age90": {
+    "message": "超過 90 天"
+  },
+  "items_cleanup_readOnly": {
+    "message": "僅限已讀項目"
+  },
+  "items_cleanup_excludeQueued": {
+    "message": "保留已加入簡報佇列的項目"
+  },
+  "items_cleanup_loading": {
+    "message": "正在計算符合的更新…"
+  },
+  "items_cleanup_previewError": {
+    "message": "無法預覽清理數量。請調整選項或再試一次。"
+  },
+  "items_cleanup_willDelete": {
+    "message": "將刪除 {{count}} 則更新"
+  },
+  "items_cleanup_skippedQueued": {
+    "message": "將保留 {{skipped}} 則已加入簡報佇列的項目。"
+  },
+  "items_cleanup_cappedNotice": {
+    "message": "每次清理的預覽上限為 {{limit}} 則更新。若要處理其餘符合的項目，請再次清理。"
+  },
+  "items_cleanup_noOlderUnread": {
+    "message": "沒有超過 {{days}} 天的未讀更新。"
+  },
+  "items_cleanup_markedOlderRead": {
+    "message": "已將 {{count}} 則超過 {{days}} 天的更新標為已讀。"
+  },
+  "items_cleanup_markedOlderIncomplete": {
+    "message": "已將 {{count}} 則超過 {{days}} 天的更新標為已讀；可能還有其他更新。"
+  },
+  "items_cleanup_markedOlderPartial": {
+    "message": "已將 {{count}} 則超過 {{days}} 天的更新標為已讀；{{failed}} 則失敗。"
+  },
+  "items_cleanup_error": {
+    "message": "清理更新失敗。"
+  },
+  "items_delete_undoTitleOne": {
+    "message": "已刪除 1 則更新"
+  },
+  "items_delete_undoTitleMany": {
+    "message": "已刪除 {{count}} 則更新"
+  },
+  "items_delete_undoDescription": {
+    "message": "復原可還原已刪除的更新。"
+  },
+  "items_delete_undoExpired": {
+    "message": "已超過可復原的時間"
+  },
+  "items_delete_undoPartial": {
+    "message": "已還原 {{restored}} 則更新；{{expired}} 則已超過可復原的時間。"
+  },
+  "items_delete_error": {
+    "message": "刪除更新失敗。"
+  },
+  "items_delete_confirmSelectedTitle": {
+    "message": "要刪除所選的 {{count}} 則更新嗎？"
+  },
+  "items_delete_confirmSelectedQueuedContent": {
+    "message": "其中包含已加入簡報佇列的更新。刪除後可立即復原。"
+  },
+  "items_delete_confirmSelectedContent": {
+    "message": "刪除後可立即復原。"
+  },
+  "starterLists_createDailyMonitor": {
+    "message": "建立每日監視器"
+  },
+  "starterLists_autoUpdateNote": {
+    "message": "新加入的訂閱來源會透過您現有的排程監視器自動更新。"
   }
 }

@@ -8173,5 +8173,8 @@
   },
   "starterLists_autoUpdateNote": {
     "message": "Newly added feeds will auto-update on your existing scheduled monitor."
+  },
+  "items_cleanup_scopeMatching": {
+    "message": "matching \"{{query}}\""
   }
 }
