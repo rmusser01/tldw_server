@@ -387,8 +387,7 @@ def _convert_db_char_to_response_model(
             response_data['image_present'] = True
     else:
         response_data['image_base64'] = None
-        response_data['image_present'] = bool(
-            response_data.get('image') and isinstance(response_data.get('image'), bytes))
+        response_data['image_present'] = bool(response_data.get("image_present", False))
     if response_data.get("updated_at") is None:
         response_data["updated_at"] = response_data.get("last_modified")
     if response_data.get("last_modified") is None:
@@ -972,6 +971,7 @@ async def query_characters(
     try:
         offset = (page - 1) * page_size
         raw_cards, total = db.query_character_cards(
+            include_image=include_image_base64,
             query=query,
             tags=tags,
             match_all_tags=match_all_tags,
@@ -1100,42 +1100,8 @@ async def filter_characters_by_tags(
         List of characters matching the tag criteria
     """
     try:
-        # If no tags specified, return all characters
-        if not tags:
-            results = db.list_character_cards(limit=limit, offset=offset)
-            return [_convert_db_char_to_response_model(char, backend_type=db.backend_type) for char in results]
-
-        # Get all characters (we'll filter in memory for now)
-        all_characters = db.list_character_cards(limit=1000, offset=0)
-
-        filtered = []
-        for char in all_characters:
-            char_tags = char.get('tags', [])
-            if isinstance(char_tags, str):
-                import json
-                try:
-                    char_tags = json.loads(char_tags)
-                except _CHARACTERS_NONCRITICAL_EXCEPTIONS as e:
-                    logger.debug(f"Failed to decode character tags JSON; skipping tags. error={e}")
-                    char_tags = []
-
-            if not char_tags:
-                continue
-
-            # Check tag matching
-            if match_all:
-                # All specified tags must be present
-                if all(tag in char_tags for tag in tags):
-                    filtered.append(char)
-            else:
-                # Any specified tag must be present
-                if any(tag in char_tags for tag in tags):
-                    filtered.append(char)
-
-        # Apply pagination
-        paginated = filtered[offset:offset+limit]
-
-        return [_convert_db_char_to_response_model(char, backend_type=db.backend_type) for char in paginated]
+        results = db.list_character_cards(limit=limit, offset=offset, tags=tags, match_all=match_all)
+        return [_convert_db_char_to_response_model(char, backend_type=db.backend_type) for char in results]
 
     except _CHARACTERS_NONCRITICAL_EXCEPTIONS as e:
         logger.error(f"Error filtering characters by tags: {e}", exc_info=True)
