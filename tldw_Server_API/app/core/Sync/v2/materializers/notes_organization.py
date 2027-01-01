@@ -170,13 +170,20 @@ class NotesOrganizationMaterializer:
             group = store.list_mutation_group(envelope.dataset_id, group_id)
             cid = intent["conversation_id"]
             version = intent["expected_version"]
-            with store.conflict_resolution_savepoint(), self.note_db.transaction():
+            with store.conflict_resolution_savepoint(), self.note_db.transaction() as conn:
                 row = self.note_db.conversation_store.get_conversation_by_id(cid)
                 if not row or str(row.get("client_id")) != str(self.note_db.client_id):
                     raise ConflictError("Conversation missing or owner changed")
                 if row["version"] == version:
                     if not self.note_db.conversation_store.update_conversation(cid, intent["fields"], version):
                         raise ConflictError("Conversation version changed")
+                    # Only a replayed CAS lost its original outbox row. A pure
+                    # acknowledgement must not enqueue a second generation.
+                    if intent.get("queue_chat_update") is True and row.get("scope_type") == "global":
+                        self.note_db.sync_outbox.enqueue(
+                            conn, owner_id=str(self.note_db.client_id), domain="chat.conversation",
+                            object_id=cid, kind="update",
+                        )
                 else:
                     # A later scalar edit may already have followed a committed keyword
                     # update. Only acknowledge the complete committed set at a newer version.

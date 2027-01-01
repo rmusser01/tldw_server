@@ -8,7 +8,12 @@ from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.DB_Management.chacha import message_order_schema, persona_transcript_store, schema_sql, sqlite_schema
+from tldw_Server_API.app.core.DB_Management.chacha import (
+    message_order_schema,
+    persona_transcript_store,
+    schema_sql,
+    sqlite_schema,
+)
 from tldw_Server_API.app.core.DB_Management.chacha.migrations import support as migration_support
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import _CHACHA_NONCRITICAL_EXCEPTIONS, SchemaError
 from tldw_Server_API.app.core.DB_Management.sql_utils import split_sql_statements
@@ -2742,6 +2747,34 @@ def _migrate_from_v103_to_v104_sqlite(ctx, conn: sqlite3.Connection) -> None:
     conn.execute("UPDATE db_schema_version SET version=104 WHERE schema_name=? AND version=103", (ctx.schema_name,))
 
 
+SQLITE_OUTBOX_V105 = (
+    SQLITE_OUTBOX[0]
+    .replace("('create', 'tombstone')", "('create', 'update', 'tombstone')")
+    .replace("created_at TEXT NOT NULL,", "created_at TEXT NOT NULL, update_generation INTEGER NOT NULL DEFAULT 0,"),
+    SQLITE_OUTBOX[1],
+)
+
+
+def _migrate_from_v104_to_v105_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Add update generations without reusing a drained publication's sequence."""
+    from .sync_history import sqlite_outbox_present
+
+    if not sqlite_outbox_present(conn):
+        raise SchemaError("Missing SQLite Sync outbox.")
+    table, index = SQLITE_OUTBOX_V105
+    conn.execute(table.replace("CREATE TABLE sync_outbox ", "CREATE TABLE sync_outbox_v105 "))
+    # MAX(seq) can be lower than the last allocated id, even for an empty outbox.
+    conn.execute(
+        "INSERT INTO sqlite_sequence(name, seq) "
+        "SELECT 'sync_outbox_v105', seq FROM sqlite_sequence WHERE name='sync_outbox'"
+    )
+    conn.execute("INSERT INTO sync_outbox_v105 SELECT *, 0 FROM sync_outbox")
+    conn.execute("DROP TABLE sync_outbox")
+    conn.execute("ALTER TABLE sync_outbox_v105 RENAME TO sync_outbox")
+    conn.execute(index)
+    conn.execute("UPDATE db_schema_version SET version=105 WHERE schema_name=? AND version=104", (ctx.schema_name,))
+
+
 # Source schema version -> step name, in upgrade order (R3, R12). Names are resolved on this module at call time, so one module
 # patch serves the class's step map and the legacy ladder's direct calls. Pinned by test_chacha_structure_pins.py (FROZEN_SQLITE).
 # To add a migration: write `_migrate_from_v<N>_to_v<N+1>(ctx, conn)` here, add its key below, raise `_CURRENT_SCHEMA_VERSION`
@@ -2847,4 +2880,5 @@ SQLITE_STEPS: dict[int, str] = {
     101: "_migrate_from_v101_to_v102_sqlite",
     102: "_migrate_from_v102_to_v103_sqlite",
     103: "_migrate_from_v103_to_v104_sqlite",
+    104: "_migrate_from_v104_to_v105_sqlite",
 }

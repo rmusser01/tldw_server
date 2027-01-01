@@ -1745,6 +1745,8 @@ class ConversationStore:
         *,
         allow_opt_out: bool = False,
         opt_out_value: str = "opt-out",
+        global_owner_id: str | None = None,
+        updated_ids_out: list[str] | None = None,
         conn: Any | None = None,
     ) -> int:
         """Assign ``cluster_id`` to active conversations in chunked transactions.
@@ -1752,7 +1754,8 @@ class ConversationStore:
         Increments ``version`` and updates ``last_modified`` on every updated row
         so optimistic concurrency and sync triggers stay consistent. When
         ``allow_opt_out`` is True, rows currently marked with ``opt_out_value``
-        are left untouched.
+        are left untouched. Recheck the global owner's scope at write time
+        when supplied. Only rows actually changed reach ``updated_ids_out``.
         """
         unique_ids = list(dict.fromkeys(str(cid) for cid in (conversation_ids or []) if cid))
         if not unique_ids:
@@ -1770,6 +1773,9 @@ class ConversationStore:
                 f"WHERE id IN ({placeholders}) AND deleted = {deleted_false}"  # nosec B608 - placeholders only; values bound
             )
             params: list[Any] = [normalized_cluster_id, now, *chunk]
+            if global_owner_id is not None:
+                sql += " AND client_id = ? AND scope_type = 'global'"
+                params.append(global_owner_id)
             # Forced passes include rows already in this cluster at discovery.
             # Avoid incrementing their versions if they still match at write time.
             if normalized_cluster_id is not None:
@@ -1780,8 +1786,13 @@ class ConversationStore:
                 params.append(opt_out_value)
             tx = nullcontext(conn) if conn is not None else self._ctx.transaction()
             with tx as tx_conn:
-                cursor = tx_conn.execute(sql, tuple(params))
-                updated += int(getattr(cursor, "rowcount", 0) or 0)
+                if updated_ids_out is None:
+                    cursor = tx_conn.execute(sql, tuple(params))
+                    updated += int(getattr(cursor, "rowcount", 0) or 0)
+                else:
+                    rows = tx_conn.execute(sql + " RETURNING id", tuple(params)).fetchall()
+                    updated_ids_out.extend(row["id"] for row in rows)
+                    updated += len(rows)
         return updated
 
     def global_cluster_sizes(self, *, client_id: str | None = None) -> dict[str, int]:

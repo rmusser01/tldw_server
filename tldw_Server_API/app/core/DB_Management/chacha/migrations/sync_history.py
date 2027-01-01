@@ -186,9 +186,9 @@ def _review_undo_columns(conn: sqlite3.Connection) -> bool:
     return True
 
 
-def sqlite_outbox_present(conn: sqlite3.Connection) -> bool:
+def sqlite_outbox_present(conn: sqlite3.Connection, *, updates: bool = False) -> bool:
     """Require the released table, owner index and no extra triggers."""
-    from .sqlite_steps import SQLITE_OUTBOX
+    from .sqlite_steps import SQLITE_OUTBOX, SQLITE_OUTBOX_V105
 
     found = {
         name: _sql_tokens(sql)
@@ -197,14 +197,14 @@ def sqlite_outbox_present(conn: sqlite3.Connection) -> bool:
             "OR name='idx_sync_outbox_owner_state_seq') AND sql IS NOT NULL"
         )
     }
-    if found and found != _sqlite_definitions(SQLITE_OUTBOX):
+    if found and found != _sqlite_definitions(SQLITE_OUTBOX_V105 if updates else SQLITE_OUTBOX):
         raise SchemaError("Unexpected SQLite Sync outbox schema.")
     return bool(found)
 
 
 def incoming_sqlite_history(conn: sqlite3.Connection, version: int) -> str:
     """Dev v93 is v92 plus the outbox. The product v93 joined the two histories."""
-    outbox = sqlite_outbox_present(conn)
+    outbox = sqlite_outbox_present(conn, updates=version >= 105)
     if outbox and version != 93 and version < 102:
         raise SchemaError("Unexpected SQLite outbox before the published version.")
     if version >= 102 and not outbox:

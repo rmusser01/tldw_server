@@ -31,7 +31,7 @@ How each row ends:
   dataset itself refuses its domain, by a client-private policy or by not
   enrolling it), and its outbox row goes.
 * **failed**: it can never be published as it stands (an adapter that
-  refuses it, or none that supports it; a note create; an unreadable
+  refuses it, or none that supports it; a missing note create; an unreadable
   payload; an error of its own ten drains in a row on a row queued an hour;
   a database error, publishing it, that has not cleared in a hundred
   attempts over a week). It is logged once, never retried, and kept for
@@ -73,7 +73,11 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
     NotSupportedError,
 )
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError, ConflictError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
+    CharactersRAGDBError,
+    ConflictError,
+    NoteAlreadyExistsError,
+)
 
 from .chat_payloads import (
     conversation_sync_payload,
@@ -82,6 +86,7 @@ from .chat_payloads import (
     message_tombstone_payload,
 )
 from .errors import SyncMaterializationBusyError, SyncMaterializationPredecessorError
+from .notes_payloads import note_sync_payload
 from .server_origin import (
     CLIENT_PRIVATE_SERVER_FRONTEND_LIMITATION_CODE,
     HISTORY_NOT_APPLIED_CODE,
@@ -104,8 +109,6 @@ if TYPE_CHECKING:
     from .service import SyncV2Service
 
 SYNC_OUTBOX_SOURCE = "sync_outbox"
-# The outbox does not know what a note create publishes; no Wave 12 writer enqueues one.
-_CREATE_UNSUPPORTED = "sync_outbox_create_unsupported"
 _SETTLED_OUTCOMES = frozenset({"published", "already_published", "held_by_another_dataset", "withheld"})
 # Refusals by the owner's default dataset itself (its policy, the domains it enrols): every row of such a domain is
 # refused the same way for as long as the dataset stays as it is, so the row is dropped rather than kept as failed.
@@ -265,7 +268,7 @@ def drain_sync_outbox(
         )
     except Exception as exc:  # noqa: BLE001 - Sync never fails the caller; the rows wait
         result = _leave_pending(db, owner_id, publishable, exc)
-        return SyncOutboxDrainResult(dropped=dropped, failed=failed + result.failed, pending=result.pending)
+        return SyncOutboxDrainResult(dropped=dropped + result.dropped, failed=failed + result.failed, pending=result.pending)
     return _settle(db, owner_id, publishable, results, dropped=dropped, failed=failed)
 
 
@@ -338,6 +341,8 @@ def _unpublished_object(row: SyncOutboxRow) -> UnpublishedServerOriginObject:
         object_id=row["object_id"],
         parent_id=row["conversation_id"],
         deleted=row["kind"] == "tombstone",
+        update=row["kind"] == "update",
+        edited_create=row["kind"] == "create" and row["update_generation"] > 0,
     )
 
 
@@ -349,8 +354,6 @@ def _split_unpublishable(
     publishable: list[SyncOutboxRow] = []
     for row in rows:
         code = applied_capture_refusal(service, dataset, row["domain"])
-        if code is None and row["domain"] == "notes.note" and row["kind"] == "create":
-            code = _CREATE_UNSUPPORTED
         if code is None:
             publishable.append(row)
         else:
@@ -417,13 +420,13 @@ def _settle(
 
 
 def _delete_settled(db: CharactersRAGDB, owner_id: str, rows: Sequence[SyncOutboxRow]) -> None:
-    """Delete settled rows, each only while it still has the kind the drain listed."""
-    for kind in ("create", "tombstone"):
-        seqs = [row["seq"] for row in rows if row["kind"] == kind]
-        if not seqs:
-            continue
+    """A later edit may have folded into a listed row without changing its sequence or kind."""
+    batches: dict[tuple[str, int], list[int]] = {}
+    for row in rows:
+        batches.setdefault((row["kind"], row["update_generation"]), []).append(row["seq"])
+    for (kind, generation), seqs in batches.items():
         try:
-            db.sync_outbox.delete(owner_id, seqs, kind=kind)
+            db.sync_outbox.delete(owner_id, seqs, kind=kind, update_generation=generation)
         except Exception as exc:  # noqa: BLE001 - the next drain settles them again
             logger.warning(
                 "Sync outbox: owner {} rows were settled, but their outbox rows were not deleted; "
@@ -527,7 +530,11 @@ def _mark_failed(
             code,
         )
         try:
-            db.sync_outbox.record_attempt(owner_id, row["seq"], error_code=code, failed=True, kind=row["kind"])
+            if not db.sync_outbox.record_attempt(
+                owner_id, row["seq"], error_code=code, failed=True, kind=row["kind"],
+                update_generation=row["update_generation"],
+            ):
+                continue
         except Exception as exc:  # noqa: BLE001 - the row stays pending and is refused again next time
             logger.warning(
                 "Sync outbox: owner {} row {} could not be marked failed ({}).", owner_id, row["seq"], type(exc).__name__
@@ -602,7 +609,8 @@ def _record_retry(
         )
     try:
         found = db.sync_outbox.record_attempt(
-            owner_id, row["seq"], error_code=error_code, failed=give_up, kind=row["kind"]
+            owner_id, row["seq"], error_code=error_code, failed=give_up, kind=row["kind"],
+            update_generation=row["update_generation"],
         )
     except Exception as exc:  # noqa: BLE001 - only the attempt count is lost
         logger.warning(
@@ -660,6 +668,15 @@ def _leave_pending(
         SYNC_OUTBOX_TRANSIENT_ERROR if infrastructure else str(getattr(exc, "error_code", None) or type(exc).__name__)
     )
     index = exc.index if isinstance(exc, SyncUnpublishedObjectError) and 0 <= exc.index < len(rows) else None
+    if index is not None:
+        target = rows[index]
+        if target["domain"] == "notes.note" and target["kind"] == "create" and (
+            error_code == "notes_note_already_exists"
+            or any(isinstance(cause, NoteAlreadyExistsError) for cause in _error_chain(exc))
+        ):
+            # The fence rolled back the whole pass. Only the duplicate is settled.
+            _delete_settled(db, owner_id, [target])
+            return SyncOutboxDrainResult(dropped=1, pending=len(rows) - 1)
     # A busy fence is ordinary contention; anything else (an outage, an unreadable row) is worth a warning.
     log = logger.info if isinstance(exc, SyncMaterializationBusyError) else logger.warning
     log(
@@ -788,7 +805,7 @@ class _StoredRowReader:
                 object_id=item.object_id,
                 payload=conversation_sync_payload(row),
             )
-        if live:
+        if live or item.update or item.edited_create:
             return None
         return self._tombstone(item, conversation_tombstone_payload(item.object_id, self._owner_id))
 
@@ -817,10 +834,13 @@ class _StoredRowReader:
         )
 
     def _note(self, item: UnpublishedServerOriginObject) -> AppliedServerOriginObject | None:
-        # Only tombstone rows get this far (a note create is refused before the fence).
         row = self._db.note_store.get_note_by_id(item.object_id, include_deleted=True)
         if row is not None and not bool(row.get("deleted")):
-            return None
+            if item.deleted:
+                return None
+            return AppliedServerOriginObject(
+                domain="notes.note", operation="upsert", object_id=item.object_id, payload=note_sync_payload(row)
+            )
         payload = self._tombstones.get((item.domain, item.object_id))
         if payload is None:
             return None

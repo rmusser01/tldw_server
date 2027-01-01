@@ -273,6 +273,7 @@ from tldw_Server_API.app.core.Sync.v2.notes_organization_coordinator import (
     NotesOrganizationVersionConflictError,
     PlannedNotesMutation,
 )
+from tldw_Server_API.app.core.Sync.v2.notes_payloads import note_sync_payload as _note_payload_from_row
 from tldw_Server_API.app.core.Sync.v2.notes_provenance import require_notes_provenance_read_policy
 from tldw_Server_API.app.core.Sync.v2.notes_provenance_contract import (
     read_notes_provenance,
@@ -565,15 +566,6 @@ def _note_keywords_sync_unsupported_error() -> HTTPException:
             "message": "Sync v2 M1 does not support note keyword mutations.",
         },
     )
-
-
-def _note_payload_from_row(note: dict[str, Any]) -> dict[str, object]:
-    return {
-        "title": str(note.get("title") or ""),
-        "content": str(note.get("content") or ""),
-        "conversation_id": note.get("conversation_id"),
-        "message_id": note.get("message_id"),
-    }
 
 
 def _require_quick_note_workspace(db: CharactersRAGDB, workspace_id: str | None, user: User) -> None:

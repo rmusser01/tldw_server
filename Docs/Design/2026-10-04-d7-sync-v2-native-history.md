@@ -1,7 +1,7 @@
 # D7: native history for Sync v2 owners
 
 - **Date:** 2026-10-04
-- **Status:** §3 is implemented on `feat/chat-sync-v2-native-history`. §5.2 and §5.3 are fixed on `fix/sync-v2-unenrolled-delete` (#3181, #3182). The migration in §5.3 and the tombstone rule in §5.4 are on `fix/sync-v2-placeholder-and-device-tombstone`. The owner's decisions Q7 and Q8 of 2026-10-19 (the §5.4 rule for chats and notes, and the id-only tombstone of a direct delete in §5.2) are on `fix/sync-v2-satisfied-tombstones-all`. §4.2 (the outbox) and the fix for §5.1 are built in Wave 12 of #3101 (#3182, `ux/burndown-wave12`), with decision 35's durable tombstones for §5.2, the periodic sweep and the drain at a device's push or pull. Wave 12b implements §4.1 through that outbox. Other writers are deferred to Wave 12c. §6 records what the owner has decided and what is still open.
+- **Status:** §3 is implemented on `feat/chat-sync-v2-native-history`. §5.2 and §5.3 are fixed on `fix/sync-v2-unenrolled-delete` (#3181, #3182). The migration in §5.3 and the tombstone rule in §5.4 are on `fix/sync-v2-placeholder-and-device-tombstone`. The owner's decisions Q7 and Q8 of 2026-10-19 (the §5.4 rule for chats and notes, and the id-only tombstone of a direct delete in §5.2) are on `fix/sync-v2-satisfied-tombstones-all`. §4.2 (the outbox) and the fix for §5.1 are built in Wave 12 of #3101 (#3182, `ux/burndown-wave12`), with decision 35's durable tombstones for §5.2, the periodic sweep and the drain at a device's push or pull. Wave 12b implements §4.1 through that outbox. Wave 12c-A/B adds updates to already-synced conversations. §6 records what the owner has decided and what is still open.
 - **Tracking:** epic #3101 · E2 #3126 · D7 design PR #3165, §8 Q4 ("Sync v2 users are in scope")
 - **Builds on:** P3 (PR #3174, client-supplied chat id). Independent of P1 (#3171) and P2; see §8 for the merge.
 - **Code base:** `origin/feat/chat-idempotent-create-p3 @ a96114f238`. Line numbers are on that commit.
@@ -164,24 +164,27 @@ The owner retains generation metadata, including the finish reason. Sync publish
 
 **Problem.** §3.4 relies on a client retry. Three cases have none: a client that goes away, server-settled turns (§4.1), and the unversioned completion save (§5.1).
 
-**The table.** `sync_outbox` in ChaChaNotes (SQLite v93, PostgreSQL v99). It is not called `chat_sync_outbox` as first proposed, because it also holds `notes.note` tombstones.
+**The table.** ChaChaNotes introduced `sync_outbox` in SQLite v93 and PostgreSQL v99. SQLite v105 and PostgreSQL v111 add `update` without changing existing sequence numbers, retry state or PostgreSQL owner policies.
 
-- One row per owner and object, with its domain (`chat.conversation`, `chat.message` or `notes.note`), the parent chat of a message, and a kind: `create`, or `tombstone` with an id-only payload that carries no content.
+- One row per owner and object, with its domain (`chat.conversation`, `chat.message` or `notes.note`), the parent chat of a message, and a kind: `create`, `update` (conversations and notes only), or `tombstone` with an id-only payload. Updates refer to stored state; no text is copied into the outbox.
 - A state (`pending` or `failed`), the attempts and the last error code.
 - No foreign keys, so a row outlives a hard delete of its object. On PostgreSQL, row-level security is forced, by owner.
 - There is no backfill: rows written before the migration are enrollment (§4.3).
 
 **Who writes it.** Every row is written in the ChaChaNotes transaction of the row it names, so neither commits without the other:
 
-- `/chat/completions` with `save_to_db` and no selection, for an owner with an active profile, in a global chat: the chat if the request creates it, and every system, user, retry-instruction, assistant and tool row it saves. An in-place update (the legacy regenerate re-parent) is not recorded; Wave 12c routes updates. The request decides once, before its first write (`api/core/Chat/sync_outbox_arming.py`). A save into an existing chat also records that chat, in each of its message transactions and ahead of the messages, under a savepoint so that a chat row that cannot be written never takes the messages' rows with it; the chat keeps the row and sequence of its first enqueue (§4.3). A workspace-scoped save is not recorded, unless it forks its workspace chat into a new global chat (the chat's assistant does not match): the owner's profile is looked up then, and the new chat and its rows are recorded as any global save's.
+- `/chat/completions` with `save_to_db` and no selection, for an owner with an active profile, in a global chat: the chat if the request creates it, and every system, user, retry-instruction, assistant and tool row it saves. The legacy regenerate re-parent stays local (§4.5). The request decides once, before its first write (`api/core/Chat/sync_outbox_arming.py`). A save into an existing chat also records that chat, in each of its message transactions and ahead of the messages, under a savepoint so that a chat row that cannot be written never takes the messages' rows with it; the chat keeps the row and sequence of its first enqueue (§4.3). A workspace-scoped save is not recorded, unless it forks its workspace chat into a new global chat (the chat's assistant does not match): the owner's profile is looked up then, and the new chat and its rows are recorded as any global save's.
+- Both conversation PATCH aliases, including keyword replacement, and the auto-tag and clustering workers enqueue global conversation updates for active Chat owners. They start a best-effort drain after commit. Keyword projections keep their separate Notes authority. Workspace and document-linked conversations are not published.
 - A direct delete of a message or chat Sync never saw, and a Notes Trash purge whose tombstone Sync cannot take now: the id-only tombstone (§5.2).
 
 **The drain** (`drain_sync_outbox` in `api/core/Sync/v2/outbox.py`) publishes an owner's pending rows in order as applied server-origin envelopes, as an applied capture records a create (§3.1), under the dataset fence.
 
 - Rows are published as stored, as text; image bytes stay on the server (decision 34).
-- A row deleted before its drain is published as an id-only tombstone, never with its content.
+- A deleted create can publish an id-only tombstone, never its content. An update never creates a tombstone, enrolls an unseen object, or revives a deleted object.
+- Under the projection fence an update waits for a matching applied head and state. A changed payload becomes the next revision on that base. A matching hash settles without another revision, including after a lost acknowledgement. The Notes create and update reader uses the same four fields as the routed writer.
 - It drops what must never be published: a workspace chat, an object another dataset of the owner holds (Q9), a tombstone of a row that is still live in the owner's database, and every row the owner's default dataset itself refuses (a client-private policy, or a domain it does not enrol).
-- Rows drain in outbox order. A tombstone replaces its object's pending create under a new sequence, so it orders after everything recorded before it: a chat's tombstone follows its messages'.
+- A pending create or update covers further edits. A completion can promote an update into a create for enrollment. Each edit advances an internal generation without changing queue order. The drain settles only the kind and generation it listed, so an edit that arrived after publication stays pending. A tombstone replaces either kind under a new sequence so that a chat's tombstone follows its messages.
+- A device replacing the whole object before the drain can supersede the pending edit. The drain publishes current state, not an edit history. A local version can advance without a Sync revision (for example, a tagging watermark); a later device projection can reset it to the Sync revision, requiring a stale editor to reload.
 - A blocked dataset or a Sync failure leaves the row pending, with an attempt counted on the row at fault. A history that has not applied yet under a delete also waits, since it may still apply.
 - A row fails (`failed`, never retried) when an adapter refuses it, or when its own publication fails with the same error 10 drains in a row once it has been queued an hour, so the rows after it go on. Only an error of the row's own counts: a blocked dataset, or a database or network error (a driver, connection or timeout error, wherever it happened), never fails a row in an ordinary outage. Both backends raise most statement errors as the same bare `DatabaseError` as a lost connection, so the drain cannot tell a statement that fails the same way every time from an outage: such an error met publishing a row fails that row once it has repeated 100 attempts in a row over at least 7 days (`error_since` on the row), with an ERROR log naming the owner and the error classes. A failed row is kept 30 days for diagnosis, then a drain deletes it.
 - A message create never goes ahead of its chat. A chat create that fails takes its pending message creates with it, and a message create whose chat the dataset holds no history of is refused (`sync_parent_not_published`). Such a refusal is retried: a later pass that lists the chat's create (a later save into the chat writes it when the first one's row was lost) reopens those messages and publishes them right after the chat, whether it publishes the chat or finds Sync already has it; within a pass, a chat create always goes ahead of the message creates listed with it. Message tombstones still publish: a device holding a copy outside Sync applies them.
@@ -245,6 +248,10 @@ So two devices can take turns in one conversation, but each hand-over from the d
 **Recommendation: B**, as its own change with its own contract tests.
 
 ### 4.5 Character routes and edits
+
+The legacy regenerate path can fill in a missing parent on an existing reply.
+This stays server-local: M1 message appends cannot carry an edit to an existing
+message (Wave 12c decision 54). Conversation updates do not change that rule.
 
 `complete-v2`, `completions/persist` (`character_chat_sessions.py:6420, 8505`) and message edit (`character_messages.py:1014-1020`) stay refused under Sync v2. For D7's CM-01, Edit & resend is an admission at the edited message's parent, which this change supports. An in-place edit is still refused. No change is proposed here.
 

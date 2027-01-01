@@ -4,14 +4,18 @@
 still has to be published to Sync v2. The drain (lane 12B) lists an owner's
 pending rows in sequence order, records failed attempts and deletes what it
 published. The object is the identity: enqueueing it again does nothing, and a
-tombstone upgrades a create that has not been published yet.
+tombstone replaces a queued create or update.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+from queue import Queue
+from time import monotonic, sleep
+from typing import Any
 
 import pytest
 
@@ -110,6 +114,7 @@ def test_an_enqueue_commits_and_rolls_back_with_its_message(db_factory: Callable
         "object_id": kept,
         "conversation_id": conversation_id,
         "kind": "create",
+        "update_generation": 0,
         "tombstone_payload": None,
         "state": "pending",
         "attempts": 0,
@@ -127,6 +132,228 @@ def test_a_duplicate_enqueue_does_nothing(db_factory: Callable[..., CharactersRA
 
     assert _enqueue(db, domain="chat.conversation", object_id="chat-1") is False
     assert db.sync_outbox.list_pending(OWNER, 10) == [first]
+
+
+def test_updates_keep_the_existing_create_update_or_tombstone_and_its_attempts(
+    db_factory: Callable[..., CharactersRAGDB],
+) -> None:
+    db = db_factory()
+    _enqueue(db, domain="chat.conversation", object_id="new")
+    assert _enqueue(db, domain="notes.note", object_id="edited", kind="update") is True
+    _enqueue(db, domain="chat.conversation", object_id="gone", tombstone_payload={"id": "gone"})
+    rows = db.sync_outbox.list_pending(OWNER, 10)
+    assert [row["kind"] for row in rows] == ["create", "update", "tombstone"]
+    assert [row["update_generation"] for row in rows] == [0, 1, 0]
+    for row in rows:
+        assert db.sync_outbox.record_attempt(
+            OWNER, row["seq"], error_code="dataset_blocked", failed=False, kind=row["kind"]
+        )
+    before = db.sync_outbox.list_pending(OWNER, 10)
+    for row in before:
+        assert _enqueue(db, domain=row["domain"], object_id=row["object_id"], kind="update") is False
+    create, update, tombstone = before
+    assert db.sync_outbox.list_pending(OWNER, 10) == [
+        {**create, "update_generation": 1},
+        {**update, "update_generation": 2},
+        tombstone,
+    ]
+
+
+def test_update_generation_guards_attempt_and_batch_delete(db_factory: Callable[..., CharactersRAGDB]) -> None:
+    db = db_factory()
+    store = db.sync_outbox
+    _enqueue(db, domain="notes.note", object_id="one", kind="update")
+    _enqueue(db, domain="notes.note", object_id="two", kind="update")
+    [one, two] = store.list_pending(OWNER, 10)
+    assert not _enqueue(db, domain="notes.note", object_id="one", kind="update")
+    assert not store.record_attempt(OWNER, one["seq"], error_code="x", failed=True, kind="update", update_generation=1)
+    assert store.delete(OWNER, [one["seq"], two["seq"]], kind="update", update_generation=1) == 1
+    assert store.list_pending(OWNER, 10) == [{**one, "update_generation": 2}]
+    assert store.record_attempt(OWNER, one["seq"], error_code="x", failed=False, update_generation=2)
+    assert store.delete(OWNER, [one["seq"]], update_generation=2) == 1
+
+
+def test_create_promotes_pending_update_and_keeps_generation(db_factory: Callable[..., CharactersRAGDB]) -> None:
+    db = db_factory()
+    _enqueue(db, domain="chat.conversation", object_id="chat", kind="update")
+    _enqueue(db, domain="chat.conversation", object_id="chat", kind="update")
+    [update] = db.sync_outbox.list_pending(OWNER, 1)
+    assert _enqueue(db, domain="chat.conversation", object_id="chat")
+    assert db.sync_outbox.delete(OWNER, [update["seq"]], kind="update", update_generation=2) == 0
+    assert db.sync_outbox.list_pending(OWNER, 10) == [{**update, "kind": "create", "update_generation": 2}]
+
+
+def test_create_and_update_replace_failed_updates(db_factory: Callable[..., CharactersRAGDB]) -> None:
+    db = db_factory()
+    for kind, generation in (("create", 0), ("update", 1)):
+        _enqueue(db, domain="notes.note", object_id=kind, kind="update")
+        seq = _row(db, kind)["seq"]
+        assert db.sync_outbox.record_attempt(OWNER, seq, kind="update", failed=True, error_code="permanent")
+        assert _enqueue(db, domain="notes.note", object_id=kind, kind=kind)
+        [row] = db.sync_outbox.list_pending(OWNER, 10)
+        assert row["seq"] > seq
+        assert (row["kind"], row["update_generation"], row["attempts"]) == (kind, generation, 0)
+        assert all(row[key] is None for key in ("last_error_code", "last_attempt_at", "error_since"))
+        assert db.sync_outbox.delete(OWNER, [row["seq"]]) == 1
+
+
+def test_fresh_writes_replace_failed_creates_without_enrolling_on_update(
+    db_factory: Callable[..., CharactersRAGDB],
+) -> None:
+    db = db_factory()
+    for promoted, fresh_kind in ((True, "update"), (True, "create"), (False, "update")):
+        chat = f"chat-{promoted}-{fresh_kind}"
+        if promoted:
+            _enqueue(db, domain="chat.conversation", object_id=chat, kind="update")
+        _enqueue(db, domain="chat.conversation", object_id=chat)
+        [create] = db.sync_outbox.list_pending(OWNER, 1)
+        assert (create["kind"], create["update_generation"]) == ("create", int(promoted))
+        seq = create["seq"]
+        assert db.sync_outbox.record_attempt(OWNER, seq, kind="create", failed=True, error_code="permanent")
+        if not promoted:
+            assert not _enqueue(db, domain="chat.conversation", object_id=chat)
+        assert _enqueue(db, domain="chat.conversation", object_id=chat, kind=fresh_kind)
+        [fresh] = db.sync_outbox.list_pending(OWNER, 1)
+        assert fresh["seq"] > seq
+        assert (fresh["kind"], fresh["update_generation"], fresh["attempts"]) == (
+            fresh_kind,
+            int(fresh_kind == "update"),
+            0,
+        )
+        assert db.sync_outbox.delete(OWNER, [fresh["seq"]]) == 1
+
+    _enqueue(db, domain="chat.conversation", object_id="gone", tombstone_payload={"id": "gone"})
+    [tombstone] = db.sync_outbox.list_pending(OWNER, 1)
+    assert db.sync_outbox.record_attempt(OWNER, tombstone["seq"], failed=True, error_code="permanent")
+    failed = _row(db, "gone")
+    for kind in ("create", "update"):
+        assert not _enqueue(db, domain="chat.conversation", object_id="gone", kind=kind)
+    assert _row(db, "gone") == failed
+
+
+def test_update_product_filters_precede_limit_and_settlement_checks_kind(
+    db_factory: Callable[..., CharactersRAGDB],
+) -> None:
+    db = db_factory()
+    for domain in ("chat.conversation", "notes.note"):
+        assert _enqueue(db, domain=domain, object_id="same-id", kind="update")
+    [chat, note] = db.sync_outbox.list_pending(OWNER, 10)
+    assert [row["domain"] for row in (chat, note)] == ["chat.conversation", "notes.note"]
+    assert all(row["kind"] == "update" and row["tombstone_payload"] is None for row in (chat, note))
+    assert db.sync_outbox.list_pending(OWNER, 1, include_chat=False) == [note]
+    assert db.sync_outbox.list_pending(OWNER, 1, include_notes=False) == [chat]
+    assert db.sync_outbox.list_pending(OWNER, 1, include_chat=False, include_notes=False) == []
+    assert not db.sync_outbox.record_attempt(OWNER, chat["seq"], error_code="x", failed=True, kind="create")
+    assert db.sync_outbox.delete(OWNER, [chat["seq"]], kind="create") == 0
+    assert db.sync_outbox.delete(OWNER, [chat["seq"]], kind="update") == 1
+    assert db.sync_outbox.list_pending(OWNER, 10) == [note]
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_tombstone_replaces_update_with_fresh_sequence_and_retry_state(
+    db_factory: Callable[..., CharactersRAGDB],
+    failed: bool,
+) -> None:
+    db = db_factory()
+    _enqueue(db, domain="chat.conversation", object_id="chat-1", kind="update")
+    [update] = db.sync_outbox.list_pending(OWNER, 10)
+    seq = update["seq"]
+    assert db.sync_outbox.record_attempt(OWNER, seq, error_code="x", failed=failed, kind="update")
+    _enqueue(db, domain="notes.note", object_id="note-1")
+    assert _enqueue(db, domain="chat.conversation", object_id="chat-1", tombstone_payload={"id": "chat-1"})
+
+    assert not db.sync_outbox.record_attempt(OWNER, seq, error_code="x", failed=True, kind="update")
+    assert db.sync_outbox.delete(OWNER, [seq]) == 0
+    [note, tombstone] = db.sync_outbox.list_pending(OWNER, 10)
+    assert tombstone["seq"] > note["seq"] > seq
+    assert tombstone["update_generation"] == 0
+    assert (tombstone["kind"], tombstone["tombstone_payload"]) == ("tombstone", {"id": "chat-1"})
+    assert tombstone["attempts"] == 0
+    assert all(tombstone[key] is None for key in ("last_error_code", "last_attempt_at", "error_since"))
+
+
+def _assert_waits_for_commit(
+    writer: CharactersRAGDB,
+    contender: CharactersRAGDB,
+    write: Callable[[Any], None],
+    compete: Callable[[Any], int],
+) -> int:
+    """Confirm the competing statement waits for the writer using PostgreSQL's lock graph."""
+    worker_pid: Queue[int] = Queue()
+
+    def run() -> int:
+        with contender.transaction() as conn:
+            conn.execute("SET LOCAL statement_timeout = '15s'")
+            worker_pid.put(conn.execute("SELECT pg_backend_pid() AS pid").fetchone()["pid"])
+            return compete(conn)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with writer.transaction() as conn:
+            write(conn)
+            future = pool.submit(run)
+            pid = worker_pid.get(timeout=10)
+            deadline = monotonic() + 10
+            while monotonic() < deadline and not future.done():
+                row = conn.execute("SELECT pg_backend_pid() = ANY(pg_blocking_pids(?)) AS waiting", (pid,)).fetchone()
+                if row["waiting"]:
+                    break
+                sleep(0.02)
+            else:
+                if future.done():
+                    future.result()
+                pytest.fail("Competing statement did not wait for the uncommitted update")
+        return future.result(timeout=20)
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("db_factory", ["postgres"], indirect=True)
+def test_postgres_tombstone_wins_against_uncommitted_update_insert(
+    db_factory: Callable[..., CharactersRAGDB],
+) -> None:
+    """The update is invisible to a DELETE but conflicts with the tombstone INSERT."""
+    writer, deleter = db_factory(), db_factory()
+    seqs: list[int] = []
+
+    def insert_update(conn: Any) -> None:
+        assert writer.sync_outbox.enqueue(
+            conn, owner_id=OWNER, domain="chat.conversation", object_id="chat", kind="update"
+        )
+        [update] = writer.sync_outbox.list_pending(OWNER, 1)
+        seqs.append(update["seq"])
+
+    def enqueue_tombstone(conn: Any) -> bool:
+        return deleter.sync_outbox.enqueue(
+            conn, owner_id=OWNER, domain="chat.conversation", object_id="chat", tombstone_payload={"id": "chat"}
+        )
+
+    assert _assert_waits_for_commit(writer, deleter, insert_update, enqueue_tombstone) is True
+    [row] = writer.sync_outbox.list_pending(OWNER, 10)
+    assert (row["kind"], row["tombstone_payload"]) == ("tombstone", {"id": "chat"})
+    assert row["seq"] > seqs[0]
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("db_factory", ["postgres"], indirect=True)
+@pytest.mark.parametrize("pending_kind", ["create", "update"])
+def test_postgres_coalesced_update_holds_row_until_commit(
+    db_factory: Callable[..., CharactersRAGDB], pending_kind: str
+) -> None:
+    """Settlement must see the committed edit before deciding whether to requeue."""
+    writer, drain = db_factory(), db_factory()
+    _enqueue(writer, domain="notes.note", object_id="note", kind=pending_kind)
+    [pending] = writer.sync_outbox.list_pending(OWNER, 1)
+    generation = pending["update_generation"]
+
+    def coalesce(conn: Any) -> None:
+        added = writer.sync_outbox.enqueue(conn, owner_id=OWNER, domain="notes.note", object_id="note", kind="update")
+        assert added is False
+        assert writer.sync_outbox.list_pending(OWNER, 1) == [{**pending, "update_generation": generation + 1}]
+
+    def settle(conn: Any) -> int:
+        return drain.sync_outbox.delete(OWNER, [pending["seq"]], kind=pending_kind, update_generation=generation)
+
+    assert _assert_waits_for_commit(writer, drain, coalesce, settle) == 0
+    assert writer.sync_outbox.list_pending(OWNER, 1) == [{**pending, "update_generation": generation + 1}]
 
 
 def test_pending_rows_list_in_sequence_order_and_skip_failed_rows(db_factory: Callable[..., CharactersRAGDB]) -> None:
@@ -571,6 +798,11 @@ def test_peek_head_reads_the_next_pending_row_without_its_payload_and_writes_not
         ({"domain": "notes.note", "object_id": ""}, "object_id"),
         ({"domain": "notes.note", "object_id": "x", "owner_id": ""}, "owner_id"),
         ({"domain": "chat.message", "object_id": "x"}, "conversation_id"),
+        ({"domain": "chat.message", "object_id": "x", "conversation_id": "c", "kind": "update"}, "chat.message"),
+        ({"domain": "notes.note", "object_id": "x", "kind": "unknown"}, "kind"),
+        ({"domain": "notes.note", "object_id": "x", "kind": "tombstone"}, "tombstone_payload"),
+        ({"domain": "notes.note", "object_id": "x", "kind": "update", "tombstone_payload": {}}, "tombstone_payload"),
+        ({"domain": "notes.note", "object_id": "x", "kind": "create", "tombstone_payload": {}}, "tombstone_payload"),
         ({"domain": "notes.note", "object_id": "x", "tombstone_payload": ["x"]}, "tombstone_payload"),
     ],
 )

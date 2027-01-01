@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 
 from loguru import logger
 
+from tldw_Server_API.app.core.Chat import sync_outbox_arming
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
@@ -152,6 +153,15 @@ def auto_tag_conversation(
     return result
 
 
+def _drain_committed_updates(
+    db: CharactersRAGDB,
+    arming: sync_outbox_arming.SyncOutboxArming | None,
+) -> None:
+    """Leave inline jobs inside a caller's open transaction to the next sweep."""
+    if arming is not None and not db.get_connection().in_transaction:
+        sync_outbox_arming.start_owner_drain(db, arming)
+
+
 def _auto_tag_snapshot(
     db: CharactersRAGDB,
     conversation_id: str,
@@ -178,15 +188,27 @@ def _auto_tag_snapshot(
 
     now = datetime.now(timezone.utc).isoformat()
     last_message_id = messages[0]["id"]
+    owner_id = str(owner_user_id)
+    arming = None
+    if conversation.get("scope_type") == "global" and conversation.get("client_id") == owner_id:
+        arming = sync_outbox_arming.arm_owner_save_blocking(db, owner_id)
 
     if manual_override and not force:
         try:
-            db.update_conversation(conversation_id, {
-                "topic_last_tagged_at": now,
-                "topic_last_tagged_message_id": last_message_id,
-            }, conversation["version"])
+            with db.transaction() as conn:
+                updated = db.update_conversation(conversation_id, {
+                    "topic_last_tagged_at": now,
+                    "topic_last_tagged_message_id": last_message_id,
+                }, conversation["version"])
+                if updated and arming is not None and db.conversation_store.lock_owned_global_conversation(
+                    conversation_id, owner_id, conn=conn
+                ):
+                    arming.enqueue_update(db, conn, domain="chat.conversation", object_id=conversation_id)
+                else:
+                    arming = None
         except ConflictError:
             return AutoTagResult(conversation_id, False, "update_failed", None, [])
+        _drain_committed_updates(db, arming)
         return AutoTagResult(conversation_id, False, "manual_override", None, [])
 
     texts = [row["content"] for row in messages[:AUTO_TAG_MESSAGE_WINDOW] if isinstance(row["content"], str)]
@@ -205,10 +227,13 @@ def _auto_tag_snapshot(
                 "topic_last_tagged_at": now,
                 "topic_last_tagged_message_id": last_message_id,
             }, conversation["version"], keywords, owner_user_id=owner_user_id, source="conversation-enrichment",
+            arming=arming,
         ):
             update_ok = True
     except ConflictError:
         update_ok = False
+    else:
+        _drain_committed_updates(db, arming)
 
     return AutoTagResult(conversation_id, update_ok, "updated" if update_ok else "update_failed", topic_label, keywords)
 
@@ -256,6 +281,9 @@ def cluster_conversations_for_user(
     # Batched writes: one chunked transactional UPDATE per cluster inside a
     # single transaction instead of one CAS round-trip per conversation.
     if changed_by_cluster:
+        owner_id = db.client_id if client_id is None else client_id
+        arming = sync_outbox_arming.arm_owner_save_blocking(db, owner_id)
+        updated_ids: list[str] = []
         with db.transaction() as conn:
             for cluster_id, conv_ids in changed_by_cluster.items():
                 updated += db.conversation_store.assign_cluster_to_conversations(
@@ -263,8 +291,15 @@ def cluster_conversations_for_user(
                     cluster_id,
                     allow_opt_out=allow_opt_out,
                     opt_out_value=CLUSTER_ID_OPT_OUT,
+                    global_owner_id=owner_id,
+                    updated_ids_out=updated_ids if arming is not None else None,
                     conn=conn,
                 )
+            if arming is not None:
+                for conversation_id in updated_ids:
+                    arming.enqueue_update(db, conn, domain="chat.conversation", object_id=conversation_id)
+        if updated_ids:
+            _drain_committed_updates(db, arming)
 
     # The batched UPDATE respects opt-outs committed since discovery. Count actual
     # membership once, including opt-outs from rows that needed no assignment.

@@ -2475,6 +2475,8 @@ async def update_chat_conversation(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
 ):
+    from tldw_Server_API.app.core.Chat import sync_outbox_arming
+
     try:
         scope = _resolve_conversation_scope(scope_type, workspace_id)
         conversation = _verify_conversation_ownership(db, conversation_id, current_user, scope)
@@ -2516,17 +2518,31 @@ async def update_chat_conversation(
             "source",
         }
         update_data = {k: v for k, v in update_fields.items() if k in allowed_fields}
+        # Defer chat publication until after commit; keyword edits still use their Notes Sync fence.
+        arming = (
+            await sync_outbox_arming.arm_owner_save(db, str(current_user.id))
+            if scope.scope_type == "global"
+            else None
+        )
         if "keywords" in payload.model_fields_set:
             with conversation_keyword_update(
                 db, conversation_id, update_data, payload.version, keywords_payload or [],
-                owner_user_id=current_user.id, source="chat-api",
+                owner_user_id=current_user.id, source="chat-api", arming=arming,
             ):
                 updated = db.get_conversation_by_id(conversation_id) or conversation
                 keyword_rows = db.get_keywords_for_conversation(conversation_id)
         else:
-            db.update_conversation(conversation_id, update_data, payload.version)
+            if arming is None:
+                db.update_conversation(conversation_id, update_data, payload.version)
+            else:
+                with db.transaction() as conn:
+                    db.update_conversation(conversation_id, update_data, payload.version)
+                    arming.enqueue_update(db, conn, domain="chat.conversation", object_id=conversation_id)
             updated = db.get_conversation_by_id(conversation_id) or conversation
             keyword_rows = db.get_keywords_for_conversation(conversation_id)
+
+        if arming is not None:
+            sync_outbox_arming.start_owner_drain(db, arming)
 
         if topic_label_changed:
             try:

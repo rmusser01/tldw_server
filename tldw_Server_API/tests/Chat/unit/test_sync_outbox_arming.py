@@ -16,13 +16,14 @@ import sqlite3
 import threading
 import time
 from collections.abc import Iterator
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from loguru import logger
 
+from tldw_Server_API.app.core.Chat import sync_outbox_arming
 from tldw_Server_API.app.core.Chat.sync_outbox_arming import (
     PROFILE_LOOKUP_THREADS,
     SyncOutboxArming,
@@ -49,6 +50,7 @@ from tldw_Server_API.app.core.Sync.v2.errors import (
 )
 from tldw_Server_API.app.core.Sync.v2.models import M1_SYNC_DOMAINS, SyncDataset
 from tldw_Server_API.app.core.Sync.v2.outbox_drainer import release_owner_drain, try_claim_owner_drain
+from tldw_Server_API.app.core.Sync_Contracts.manual_products import PRODUCT_SELECTIONS
 
 pytestmark = pytest.mark.unit
 
@@ -494,6 +496,123 @@ async def test_a_database_bound_to_the_owner_is_armed() -> None:
     assert arming == SyncOutboxArming("7")
 
 
+# Explicit global writers use the Chat enrollment check without taking over a completion's context.
+@pytest.fixture(params=["async", "blocking"])
+def arm_writer(request: pytest.FixtureRequest) -> Any:
+    async def arm(db: Any, owner_id: str = "7") -> SyncOutboxArming | None:
+        if request.param == "blocking":
+            return sync_outbox_arming.arm_owner_save_blocking(db, owner_id)
+        return await sync_outbox_arming.arm_owner_save(db, owner_id)
+
+    return arm
+
+
+@pytest.fixture
+def owner_lookup(monkeypatch: pytest.MonkeyPatch) -> _Lookup:
+    """Substitute storage only: the actual Chat device and dataset checks still run."""
+    lookup = _Lookup()
+
+    def existing(user_id: str) -> object | None:
+        assert user_id == "7"
+        assert threading.current_thread().name.startswith("sync-outbox-profile-lookup")
+        return lookup()
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Sync.v2.factory.existing_sync_v2_service_for_user", existing)
+    return lookup
+
+
+def _selected_service(*, selected: tuple[str, ...] = _CHAT, policy: str = "server_trusted_v1") -> Any:
+    service = _service(policy=policy)
+    [dataset] = service.store.list_datasets_for_user("7")
+    dataset.metadata[PRODUCT_SELECTIONS] = {"device": list(selected)}
+    device = SimpleNamespace(
+        device_id="device", client_type="chatbook", status="active", capabilities={"requested_domains": list(_CHAT)}
+    )
+    service.store.list_devices_for_user = lambda _owner: [device]
+    service._profile_manager = lambda: SimpleNamespace(_default_personal_dataset=lambda _owner, **kwargs: dataset)
+    return service
+
+
+async def test_owner_save_uses_chat_selection_without_replacing_completion_context(
+    arm_writer: Any, owner_lookup: _Lookup
+) -> None:
+    await arm_completion_save(
+        **{**_SAVE, "scope_type": "workspace"}, lookup_active_profile=_Lookup(), lookup_global_profile=_Lookup()
+    )
+    fork = current_sync_outbox_fork_arming.get()
+    previous = SyncOutboxArming("8")
+    current_sync_outbox_arming.set(previous)
+    owner_lookup.result = _selected_service()
+
+    armed = await arm_writer(SimpleNamespace(client_id="7", owner_user_id="7"))
+
+    assert armed is not None and armed.owner_id == "7" and armed.sync_service is owner_lookup.result
+    assert owner_lookup.calls == 1
+    assert current_sync_outbox_arming.get() is previous
+    assert fork is not None and current_sync_outbox_fork_arming.get() is fork
+
+
+@pytest.mark.parametrize(
+    ("db", "owner_id"),
+    [
+        (None, "7"),
+        (SimpleNamespace(client_id=""), ""),
+        (SimpleNamespace(client_id="8", owner_user_id="7"), "7"),
+        (SimpleNamespace(client_id="7", owner_user_id="8"), "7"),
+    ],
+)
+async def test_owner_save_requires_its_own_database_before_lookup(
+    arm_writer: Any, owner_lookup: _Lookup, db: Any, owner_id: str
+) -> None:
+    assert await arm_writer(db, owner_id) is None
+    assert owner_lookup.calls == 0
+
+
+@pytest.mark.parametrize(
+    "service",
+    [None, _selected_service(selected=("notes.note",)), _selected_service(policy="client_private_v1")],
+    ids=["no-profile", "chat-not-selected", "client-private"],
+)
+async def test_owner_save_requires_publishable_selected_chat(
+    arm_writer: Any, owner_lookup: _Lookup, service: Any
+) -> None:
+    owner_lookup.result = service
+    assert await arm_writer(SimpleNamespace(client_id="7")) is None
+    assert owner_lookup.calls == 1
+
+
+@pytest.mark.parametrize("transient", [True, False])
+async def test_owner_save_leaves_only_transient_lookup_failures_for_sweep(
+    arm_writer: Any, owner_lookup: _Lookup, transient: bool
+) -> None:
+    owner_lookup.error = SyncStoreError("unavailable") if transient else SyncStoreConfigurationError("refused")
+    armed = await arm_writer(SimpleNamespace(client_id="7"))
+    if transient:
+        assert armed is not None and armed.owner_id == "7" and armed.sync_service is None
+    else:
+        assert armed is None
+    assert owner_lookup.calls == 1
+
+
+async def test_owner_save_cancels_a_queued_lookup_at_its_bound(
+    arm_writer: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    queued: Future[Any] = Future()
+    monkeypatch.setattr(sync_outbox_arming, "PROFILE_LOOKUP_TIMEOUT_SEC", 0.01)
+    monkeypatch.setattr(sync_outbox_arming._PROFILE_LOOKUP_POOL, "submit", lambda *args: queued)
+    armed = await arm_writer(SimpleNamespace(client_id="7"))
+    assert queued.cancelled()
+    assert armed is not None and armed.sync_service is None
+
+
+def test_owner_update_uses_the_writers_transaction_and_explicit_owner() -> None:
+    db, conn = _Db(), object()
+    current_sync_outbox_arming.set(SyncOutboxArming("8"))
+    SyncOutboxArming("7").enqueue_update(db, conn, domain="chat.conversation", object_id="chat-1")
+    assert db.sync_outbox.calls == [(conn, {**_CHAT_ROW, "kind": "update"})]
+    assert db.transactions == []
+
+
 # ---------------------------------------------------------------------------
 # The inline drain, after the request's last save
 # ---------------------------------------------------------------------------
@@ -559,6 +678,22 @@ async def _drained(db: Any) -> None:
     """Start the inline drain, then wait for it to end (the reply itself does not wait)."""
     await drain_after_completion_save(db)
     _wait_until_released("7")
+
+
+def test_owner_drain_only_starts_for_an_explicit_service(drain: _FakeDrain) -> None:
+    db, service = _OwnerDb(), _service()
+    previous = SyncOutboxArming("7", sync_service=_service())
+    current_sync_outbox_arming.set(previous)
+    sync_outbox_arming.start_owner_drain(db, None)
+    sync_outbox_arming.start_owner_drain(db, SyncOutboxArming("7"))
+    _wait_until_released("7")
+    assert drain.calls == []
+
+    sync_outbox_arming.start_owner_drain(db, SyncOutboxArming("7", sync_service=service))
+    _wait_until_released("7")
+    [call] = drain.calls
+    assert call["db"] is db and call["user_id"] == "7" and call["sync_service"] is service
+    assert current_sync_outbox_arming.get() is previous
 
 
 async def test_an_armed_save_drains_its_owner_with_the_service_the_arming_found(drain: _FakeDrain) -> None:

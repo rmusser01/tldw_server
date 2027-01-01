@@ -117,7 +117,9 @@ def test_upgrade_creates_an_empty_outbox_and_bumps_the_version(
 
     db = db_factory()
     assert _schema_version(db) == _current_version(postgres)
-    assert {column["name"] for column in db.backend.get_table_info("sync_outbox")} == _OUTBOX_COLUMNS
+    assert {column["name"] for column in db.backend.get_table_info("sync_outbox")} == _OUTBOX_COLUMNS | {
+        "update_generation"
+    }
     assert _outbox_count(db) == 0
 
 
