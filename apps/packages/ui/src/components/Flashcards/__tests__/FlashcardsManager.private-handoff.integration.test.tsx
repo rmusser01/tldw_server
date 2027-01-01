@@ -205,8 +205,8 @@ describe("actual Flashcards generation private handoff", () => {
     const route = await createStudyRoute()
     const view = mount(route, true)
     expect(await screen.findByDisplayValue(studyIntent.title)).toBeVisible()
-    const cleanRoute = screen.getByTestId("location").textContent!
-    expect(cleanRoute).toBe("/flashcards?tab=create")
+    const cleanRoute = "/flashcards?tab=create"
+    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe(cleanRoute))
     view.unmount()
     const reload = mount(cleanRoute)
     await act(async () => {})
@@ -300,8 +300,8 @@ describe("actual Flashcards generation private handoff", () => {
     mount(route, true)
     await waitFor(() => expect(screen.getByTestId("flashcards-generate-text")).toHaveValue(privateIntent.text))
     const input = screen.getByTestId("flashcards-generate-text")
-    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/flashcards?tab=create&tool=generate"))
-    expect(screen.getByTestId("location")).not.toHaveTextContent("generate_handoff")
+    await waitFor(() => expect(screen.getByTestId("location")).not.toHaveTextContent("generate_handoff"))
+    expect(screen.getByTestId("location")).toHaveTextContent("/flashcards?tab=create&tool=generate")
     fireEvent.change(input, { target: { value: "My later edit" } })
     await act(async () => {})
     expect(input).toHaveValue("My later edit")

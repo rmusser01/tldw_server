@@ -5839,6 +5839,71 @@ def _persist_doc_media_with_visuals(
     return media_id_local, media_uuid_local, db_message_local
 
 
+def _persist_email_child(
+    worker_db: MediaDatabase,
+    *,
+    source_key: str,
+    path_kind: str,
+    archive_worker: bool,
+    title: str,
+    content: str,
+    safe_metadata: str | None,
+    author: str,
+    chunks: list[dict[str, Any]] | None,
+    tenant_id: str,
+    form_data: Any,
+    keywords: list[str],
+    transcription_model: str | None,
+    chunk_options: dict[str, Any] | None,
+) -> tuple[Any, Any, Any]:
+    """Save a child and populate the native graph from the accepted Media version."""
+    media_id, media_uuid, message = _resolve_media_writer(worker_db).add_media_with_keywords(
+        url=_normalize_dedupe_url_for_db(source_key),
+        title=title,
+        media_type="email",
+        content=content,
+        keywords=keywords,
+        prompt=getattr(form_data, "custom_prompt", None),
+        analysis_content=None,
+        safe_metadata=safe_metadata,
+        transcription_model=transcription_model,
+        author=author,
+        overwrite=getattr(form_data, "overwrite_existing", False),
+        chunk_options=chunk_options,
+        chunks=chunks,
+    )
+    if not media_id:
+        return media_id, media_uuid, message
+
+    started = time.perf_counter()
+    outcome = "skipped_flag"
+    if _is_email_native_persist_enabled():
+        try:
+            # Archive workers reuse the handle even for nested attachments. Keep
+            # each graph transaction separate from the already accepted media.
+            with worker_db.transaction() if archive_worker else contextlib.nullcontext():
+                saved_metadata, saved_body = read_persisted_email_content(worker_db, int(media_id), tenant_id=tenant_id)
+                graph = worker_db.upsert_email_message_graph(
+                    media_id=int(media_id),
+                    metadata=saved_metadata,
+                    body_text=saved_body,
+                    tenant_id=tenant_id,
+                    provider="upload",
+                    source_key=source_key,
+                )
+            outcome = "success" if isinstance(graph, dict) and graph.get("email_message_id") else "noop"
+        except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as exc:
+            outcome = "error"
+            error_type = type(exc).__name__[:80]
+            logger.bind(path_kind=path_kind, error_type=error_type).warning(
+                "Email native persistence failed (error_type={})", error_type
+            )
+    _emit_email_native_persist_metric(
+        path_kind=path_kind, outcome=outcome, duration_seconds=time.perf_counter() - started
+    )
+    return media_id, media_uuid, message
+
+
 async def persist_doc_item_and_children(
     *,
     final_result: dict[str, Any],
@@ -5955,6 +6020,16 @@ async def persist_doc_item_and_children(
     model_used = metadata_for_db.get("parser_used", "Imported")
     if not model_used and media_type == "pdf":
         model_used = (final_result.get("analysis_details") or {}).get("parser", "Imported")
+
+    if media_type == "email":
+        write_email_child = functools.partial(
+            _persist_email_child,
+            tenant_id=resolved_email_tenant_id,
+            form_data=form_data,
+            keywords=final_keywords_list,
+            transcription_model=model_used,
+            chunk_options=resolved_chunk_options,
+        )
 
     default_title = FilePath(item_input_ref).stem if item_input_ref else "Untitled"
 
@@ -6271,98 +6346,27 @@ async def persist_doc_item_and_children(
                                         f"{parent_source}::child::" f"{child_meta.get('filename') or child_title}"
                                     )
 
-                                    def _db_child_worker(
-                                        child_url: str = child_url,
-                                        child_title: str = child_title,
-                                        child_content: str = child_content,
-                                        child_metadata_local: dict[str, Any] = (
-                                            child_meta if isinstance(child_meta, dict) else {}
-                                        ),
-                                        final_keywords: list[str] = final_keywords_list,
-                                        safe_child_meta_json_local: str | None = safe_child_meta_json,
-                                        model_used_local: str | None = model_used,
-                                        child_author_local: str = child_author,
-                                        child_chunks_for_sql_local: list[dict[str, Any]] | None = child_chunks_for_sql,
-                                        chunk_options_local: dict[str, Any] | None = resolved_chunk_options,
-                                        form_data_local: Any = form_data,
-                                        media_type_local: str = media_type,
-                                        client_id_local: str = client_id,
-                                        db_path_local: str = db_path,
-                                    ) -> Any:
-                                        def _persist_child(worker_db: MediaDatabase) -> Any:
-                                            media_writer = _resolve_media_writer(worker_db)
-                                            child_id_local, child_uuid_local, child_msg_local = (
-                                                media_writer.add_media_with_keywords(
-                                                    url=_normalize_dedupe_url_for_db(child_url),
-                                                    title=child_title,
-                                                    media_type=media_type_local,
-                                                    content=child_content,
-                                                    keywords=final_keywords,
-                                                    prompt=getattr(form_data_local, "custom_prompt", None),
-                                                    analysis_content=None,
-                                                    safe_metadata=safe_child_meta_json_local,
-                                                    transcription_model=model_used_local,
-                                                    author=child_author_local,
-                                                    overwrite=getattr(form_data_local, "overwrite_existing", False),
-                                                    chunk_options=chunk_options_local,
-                                                    chunks=child_chunks_for_sql_local,
-                                                )
-                                            )
-                                            if media_type_local == "email" and child_id_local:
-                                                native_persist_started = time.perf_counter()
-                                                if _is_email_native_persist_enabled():
-                                                    try:
-                                                        saved_metadata, saved_body = read_persisted_email_content(
-                                                            worker_db, int(child_id_local), tenant_id=resolved_email_tenant_id,
-                                                        )
-                                                        child_email_graph_local = worker_db.upsert_email_message_graph(
-                                                            media_id=int(child_id_local),
-                                                            metadata=saved_metadata,
-                                                            body_text=saved_body,
-                                                            tenant_id=resolved_email_tenant_id,
-                                                            provider="upload",
-                                                            source_key=str(child_url),
-                                                        )
-                                                        _emit_email_native_persist_metric(
-                                                            path_kind="attachment_child",
-                                                            duration_seconds=time.perf_counter() - native_persist_started,
-                                                            outcome=(
-                                                                "success"
-                                                                if isinstance(child_email_graph_local, dict)
-                                                                and child_email_graph_local.get("email_message_id")
-                                                                else "noop"
-                                                            ),
-                                                        )
-                                                    except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as exc:
-                                                        logger.bind(path_kind="attachment_child", error_type=type(exc).__name__[:80]).warning("Email native persistence failed (error_type={})", type(exc).__name__[:80])
-                                                        _emit_email_native_persist_metric(
-                                                            path_kind="attachment_child",
-                                                            duration_seconds=time.perf_counter() - native_persist_started,
-                                                            outcome="error",
-                                                        )
-                                                else:
-                                                    _emit_email_native_persist_metric(
-                                                        path_kind="attachment_child",
-                                                        duration_seconds=time.perf_counter() - native_persist_started,
-                                                        outcome="skipped_flag",
-                                                    )
-                                            return child_id_local, child_uuid_local, child_msg_local
-
-                                        return _with_media_db_session(
-                                            db_path=db_path_local,
-                                            client_id=client_id_local,
-                                            operation=_persist_child,
-                                            scope=email_scope,
-                                        )
-
-                                    (
-                                        child_id,
-                                        child_uuid,
-                                        child_msg,
-                                    ) = await loop.run_in_executor(  # type: ignore[arg-type]
+                                    write_child = functools.partial(
+                                        write_email_child,
+                                        source_key=child_url,
+                                        path_kind="attachment_child",
+                                        archive_worker=False,
+                                        title=child_title,
+                                        content=child_content,
+                                        safe_metadata=safe_child_meta_json,
+                                        author=child_author,
+                                        chunks=child_chunks_for_sql,
+                                    )
+                                    child_id, child_uuid, child_msg = await loop.run_in_executor(
                                         None,
                                         contextvars.copy_context().run,
-                                        _db_child_worker,
+                                        functools.partial(
+                                            _with_media_db_session,
+                                            db_path=db_path,
+                                            client_id=client_id,
+                                            operation=write_child,
+                                            scope=email_scope,
+                                        ),
                                     )
                                     await _enforce_chunk_consistency_after_persist(
                                         result=final_result,
@@ -6558,91 +6562,18 @@ async def persist_doc_item_and_children(
                                     )
                                     native_path_kind = "attachment_child" if parent_media_uuid else "archive_child"
 
-                                    def _db_child_arch_worker(
-                                        worker_db: MediaDatabase,
-                                        child_url_local: str = child_url,
-                                        child_title_local: str = child_title,
-                                        child_content_local: str = child_content,
-                                        child_metadata_local: dict[str, Any] = (
-                                            child_meta if isinstance(child_meta, dict) else {}
-                                        ),
-                                        final_keywords_local: list[str] = final_keywords_list,
-                                        safe_child_meta_json_local: str | None = safe_child_meta_json,
-                                        model_used_local: str | None = model_used,
-                                        child_author_local: str = child_author,
-                                        child_chunks_for_sql_local: list[dict[str, Any]] | None = child_chunks_for_sql,
-                                        media_type_local: str = media_type,
-                                        form_data_local: Any = form_data,
-                                        chunk_options_local: dict[str, Any] | None = resolved_chunk_options,
-                                        native_path_kind_local: str = native_path_kind,
-                                    ) -> Any:
-                                        def _persist_archive_child(worker_db: MediaDatabase) -> Any:
-                                            media_writer = _resolve_media_writer(worker_db)
-                                            child_id_local, child_uuid_local, child_msg_local = (
-                                                media_writer.add_media_with_keywords(
-                                                    url=_normalize_dedupe_url_for_db(child_url_local),
-                                                    title=child_title_local,
-                                                    media_type=media_type_local,
-                                                    content=child_content_local,
-                                                    keywords=final_keywords_local,
-                                                    prompt=getattr(form_data_local, "custom_prompt", None),
-                                                    analysis_content=None,
-                                                    safe_metadata=safe_child_meta_json_local,
-                                                    transcription_model=model_used_local,
-                                                    author=child_author_local,
-                                                    overwrite=getattr(form_data_local, "overwrite_existing", False),
-                                                    chunk_options=chunk_options_local,
-                                                    chunks=child_chunks_for_sql_local,
-                                                )
-                                            )
-                                            if media_type_local == "email" and child_id_local:
-                                                native_persist_started = time.perf_counter()
-                                                if _is_email_native_persist_enabled():
-                                                    try:
-                                                        with worker_db.transaction():
-                                                            saved_metadata, saved_body = read_persisted_email_content(
-                                                                worker_db, int(child_id_local), tenant_id=resolved_email_tenant_id,
-                                                            )
-                                                            child_email_graph_local = worker_db.upsert_email_message_graph(
-                                                                media_id=int(child_id_local),
-                                                                metadata=saved_metadata,
-                                                                body_text=saved_body,
-                                                                tenant_id=resolved_email_tenant_id,
-                                                                provider="upload",
-                                                                source_key=str(child_url_local),
-                                                            )
-                                                        _emit_email_native_persist_metric(
-                                                            path_kind=native_path_kind_local,
-                                                            duration_seconds=time.perf_counter() - native_persist_started,
-                                                            outcome=(
-                                                                "success"
-                                                                if isinstance(child_email_graph_local, dict)
-                                                                and child_email_graph_local.get("email_message_id")
-                                                                else "noop"
-                                                            ),
-                                                        )
-                                                    except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as exc:
-                                                        logger.bind(path_kind=native_path_kind_local, error_type=type(exc).__name__[:80]).warning("Email native persistence failed (error_type={})", type(exc).__name__[:80])
-                                                        _emit_email_native_persist_metric(
-                                                            path_kind=native_path_kind_local,
-                                                            duration_seconds=time.perf_counter() - native_persist_started,
-                                                            outcome="error",
-                                                        )
-                                                else:
-                                                    _emit_email_native_persist_metric(
-                                                        path_kind=native_path_kind_local,
-                                                        duration_seconds=time.perf_counter() - native_persist_started,
-                                                        outcome="skipped_flag",
-                                                    )
-                                            return child_id_local, child_uuid_local, child_msg_local
-
-                                        return _persist_archive_child(worker_db)
-
-                                    (
-                                        child_id,
-                                        child_uuid,
-                                        child_msg,
-                                    ) = await run_archive_operation(_db_child_arch_worker)
+                                    write_child = functools.partial(
+                                        write_email_child,
+                                        source_key=child_url,
+                                        path_kind=native_path_kind,
+                                        archive_worker=True,
+                                        title=child_title,
+                                        content=child_content,
+                                        safe_metadata=safe_child_meta_json,
+                                        author=child_author,
+                                        chunks=child_chunks_for_sql,
+                                    )
+                                    child_id, child_uuid, child_msg = await run_archive_operation(write_child)
                                     await _enforce_chunk_consistency_after_persist(
                                         result=final_result,
                                         form_data=form_data,

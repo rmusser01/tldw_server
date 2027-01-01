@@ -593,6 +593,20 @@ class PrototypeWorkspacesRepo:
         )
         return self._normalize_shared_actor_row(self._row_to_dict(row) if row else None)
 
+    @asynccontextmanager
+    async def branch_transaction(self, workspace_id: str) -> AsyncIterator[PrototypeWorkspacesRepo]:
+        """Serialize branch selection and insertion against one workspace.
+
+        SQLite starts write transactions with BEGIN IMMEDIATE. PostgreSQL
+        writers lock the workspace before reading its base and active sessions.
+        """
+        async with self._transaction_if_needed() as writer:
+            if writer._is_postgres_backend():
+                await writer.db_pool.fetchone(
+                    "SELECT id FROM prototype_workspaces WHERE id = ? FOR UPDATE", (workspace_id,)
+                )
+            yield writer
+
     async def create_session(
         self,
         *,
@@ -685,7 +699,7 @@ class PrototypeWorkspacesRepo:
                 "pending",
                 "uninitialized",
                 ts,
-                expires_at,
+                self._session_timestamp(expires_at),
                 ts,
                 ts,
             ),
@@ -771,12 +785,14 @@ class PrototypeWorkspacesRepo:
         actor_user_id: int | None = None,
         actor_shared_actor_id: str | None = None,
         share_link_id: int | None = None,
+        prototype_session_id: str | None = None,
     ) -> dict[str, Any] | None:
+        """Match the whole actor/link identity and, for pinned jobs, the exact session."""
         actor_type_value = _normalize_actor_type(actor_type)
         actor_user_param = int(actor_user_id) if actor_user_id is not None else None
         share_link_param = int(share_link_id) if share_link_id is not None else None
         row = await self.db_pool.fetchone(
-            """
+            f"""
             SELECT id, prototype_workspace_id, base_snapshot_id, actor_user_id,
                    actor_shared_actor_id, actor_type, share_link_id, acp_session_id,
                    sandbox_session_id, sandbox_run_id, runtime_status, preview_handle,
@@ -786,15 +802,15 @@ class PrototypeWorkspacesRepo:
             WHERE prototype_workspace_id = ?
               AND base_snapshot_id = ?
               AND actor_type = ?
-              AND (? IS NULL OR actor_user_id = ?)
-              AND (? IS NULL OR actor_shared_actor_id = ?)
-              AND (? IS NULL OR share_link_id = ?)
-              AND revoked_at IS NULL
+              AND (actor_user_id = ? OR (actor_user_id IS NULL AND CAST(? AS BIGINT) IS NULL))
+              AND (actor_shared_actor_id = ? OR (actor_shared_actor_id IS NULL AND CAST(? AS TEXT) IS NULL))
+              AND (share_link_id = ? OR (share_link_id IS NULL AND CAST(? AS BIGINT) IS NULL))
+              AND (CAST(? AS TEXT) IS NULL OR id = ?)
               AND (runtime_status IS NULL OR LOWER(runtime_status) NOT IN ('failed', 'revoked', 'closed'))
-              AND (expires_at IS NULL OR expires_at > ?)
+              AND ({self._active_session_condition()})
             ORDER BY updated_at DESC, created_at DESC
             LIMIT 1
-            """,
+            """,  # nosec B608 - only the backend clock predicate is interpolated
             (
                 prototype_workspace_id,
                 base_snapshot_id,
@@ -805,7 +821,8 @@ class PrototypeWorkspacesRepo:
                 actor_shared_actor_id,
                 share_link_param,
                 share_link_param,
-                self._ts(),
+                prototype_session_id,
+                prototype_session_id,
             ),
         )
         return self._normalize_session_row(self._row_to_dict(row) if row else None)
