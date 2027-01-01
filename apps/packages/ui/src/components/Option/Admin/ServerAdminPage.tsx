@@ -929,6 +929,7 @@ const ServerAdminWorkspace: React.FC<{ config: TldwConfig }> = ({ config }) => {
                 <Table<AdminUserSummary>
                   size="small"
                   rowKey="id"
+                  scroll={{ x: "max-content" }}
                   loading={usersLoading}
                   dataSource={usersData?.users || []}
                   columns={userColumns as any}
@@ -985,6 +986,7 @@ const ServerAdminWorkspace: React.FC<{ config: TldwConfig }> = ({ config }) => {
                   <Table<AdminRole>
                     size="small"
                     rowKey="id"
+                    scroll={{ x: "max-content" }}
                     loading={rolesLoading}
                     dataSource={roles}
                     pagination={false}
