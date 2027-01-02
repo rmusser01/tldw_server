@@ -589,6 +589,12 @@ def _patch_omnivoice_sidecar_installer(
     )
     monkeypatch.setattr(
         installer,
+        "validate_source_checkout",
+        lambda source_dir: calls.append(("validate_source_checkout", source_dir)),
+        raising=True,
+    )
+    monkeypatch.setattr(
+        installer,
         "create_virtualenv",
         lambda venv_dir: calls.append(("create_virtualenv", venv_dir)),
         raising=True,
@@ -638,6 +644,7 @@ def test_omnivoice_install_routes_to_sidecar_installer(monkeypatch, tmp_path):
         "build_runtime_layout",
         "create_runtime_layout",
         "clone_repository",
+        "validate_source_checkout",
         "create_virtualenv",
         "install_sidecar_runtime",
         "validate_runtime_layout",
@@ -683,6 +690,40 @@ def test_omnivoice_install_normalizes_config_patch_system_exit(monkeypatch, tmp_
         install_manager._install_omnivoice()
 
     assert [entry[0] for entry in calls][-1] == "patch_tts_config"
+
+
+@pytest.mark.parametrize(
+    ("failing_step", "error_text"),
+    [
+        ("clone_repository", "git clone failed"),
+        ("validate_source_checkout", "Incomplete OmniVoice checkout"),
+        ("create_virtualenv", "failed interpreter at .venv"),
+    ],
+)
+def test_omnivoice_install_normalizes_provisioning_system_exit(
+    monkeypatch,
+    tmp_path,
+    failing_step,
+    error_text,
+):
+    calls = _patch_omnivoice_sidecar_installer(
+        monkeypatch,
+        tmp_path,
+        config_patched=True,
+    )
+
+    def _raise_system_exit(*_args, **_kwargs):
+        calls.append((failing_step,))
+        raise SystemExit(error_text)
+
+    from Helper_Scripts.TTS_Installers import install_tts_omnivoice_sidecar as installer
+
+    monkeypatch.setattr(installer, failing_step, _raise_system_exit, raising=True)
+
+    with pytest.raises(RuntimeError, match=error_text):
+        install_manager._install_omnivoice()
+
+    assert [entry[0] for entry in calls][-1] == failing_step
 
 
 def test_omnivoice_install_requires_explicit_model_path(monkeypatch):
