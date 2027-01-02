@@ -43,7 +43,7 @@ from tldw_Server_API.app.core.AuthNZ.api_key_manager import (
     invalidate_api_key_verify_cache,
 )
 from tldw_Server_API.app.core.AuthNZ.api_key_workers import run_api_key_kdf
-from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
+from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, _apply_single_user_fallback, get_db_pool
 from tldw_Server_API.app.core.AuthNZ.db_config import get_configured_user_database, is_postgresql
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError as AuthNZDatabaseError
 from tldw_Server_API.app.core.AuthNZ.migrations import check_migration_status, ensure_authnz_tables
@@ -441,7 +441,7 @@ def check_environment():
 
     print("✅ Environment configuration valid")
     print(f"   Mode: {settings.AUTH_MODE}")
-    db_url_safe = _sanitize_db_url(settings.DATABASE_URL)
+    db_url_safe = _sanitize_db_url(_apply_single_user_fallback(settings.DATABASE_URL, settings.AUTH_MODE))
     print(f"   Database: {db_url_safe}")
 
     return {
@@ -511,7 +511,7 @@ async def setup_database():
     settings = get_settings()
 
     # Extract database path
-    db_url = settings.DATABASE_URL
+    db_url = _apply_single_user_fallback(settings.DATABASE_URL, settings.AUTH_MODE)
     db_path = _resolve_sqlite_db_path(db_url)
     if db_path is not None:
         # Ensure directory exists
@@ -535,7 +535,7 @@ async def setup_database():
         try:
             # Before anything is opened: the store would use the URL, password included, as a file name.
             if not is_postgresql():
-                raise RuntimeError("TLDW_USER_DB_BACKEND selects another database than DATABASE_URL")
+                raise RuntimeError("DATABASE_URL is neither a SQLite file nor a PostgreSQL URL")
 
             # Ensure connection pool and users table
             users_db = await get_users_db()
@@ -988,7 +988,7 @@ async def ensure_single_user_rbac_seed_if_needed() -> None:
                 "Single-user admin role assignment skipped in ensure_single_user_rbac_seed_if_needed "
                 "(AUTH_MODE={}, db_url={}): {}",
                 settings.AUTH_MODE,
-                _sanitize_db_url(settings.DATABASE_URL),
+                _sanitize_db_url(_apply_single_user_fallback(settings.DATABASE_URL, settings.AUTH_MODE)),
                 role_assign_err,
             )
     except _AUTHNZ_INIT_NONCRITICAL_EXCEPTIONS as e:
@@ -997,7 +997,7 @@ async def ensure_single_user_rbac_seed_if_needed() -> None:
             "Single-user RBAC seed ensure skipped or failed in ensure_single_user_rbac_seed_if_needed "
             "(AUTH_MODE={}, db_url={}): {}",
             settings.AUTH_MODE,
-            _sanitize_db_url(settings.DATABASE_URL),
+            _sanitize_db_url(_apply_single_user_fallback(settings.DATABASE_URL, settings.AUTH_MODE)),
             e,
         )
 

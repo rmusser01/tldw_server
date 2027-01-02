@@ -37,9 +37,9 @@ def test_every_server_log_sink_turns_variable_values_off(source):
     ] == []
 
 
-@pytest.mark.parametrize("backend", ["postgres", "sqlite"])
-def test_a_failed_owner_command_does_not_print_the_database_password(tmp_path, backend):
-    env = _runtime_env(tmp_path, "postgresql://u:hidden-pw@127.0.0.1:9/x", backend=backend, mode="multi_user")
+@pytest.mark.parametrize("scheme", ["postgresql", "mysql"])
+def test_a_failed_owner_command_does_not_print_the_database_password(tmp_path, scheme):
+    env = _runtime_env(tmp_path, f"{scheme}://u:hidden-pw@127.0.0.1:9/x", mode="multi_user")
     result = subprocess.run(
         [sys.executable, "-m", "tldw_Server_API.app.core.AuthNZ.initialize", "--non-interactive"],
         cwd=tmp_path, env=env, capture_output=True, text=True, encoding="utf-8", timeout=120, check=False,
@@ -50,5 +50,5 @@ def test_a_failed_owner_command_does_not_print_the_database_password(tmp_path, b
     assert "Database setup failed" in output
     assert "Traceback" in output  # The reason stays in the log, without the variable values.
     assert output.count("hidden-pw") == 0
-    assert ("TLDW_USER_DB_BACKEND" in output) == (backend == "sqlite")
+    assert ("neither a SQLite file nor a PostgreSQL URL" in output) == (scheme == "mysql")
     assert [path for path in tmp_path.rglob("*") if "hidden-pw" in str(path)] == []

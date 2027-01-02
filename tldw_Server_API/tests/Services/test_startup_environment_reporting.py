@@ -37,8 +37,10 @@ class _FakeLogger:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("database_url", ["sqlite:///tmp/users.db", "postgresql://ignored.invalid/auth"])
 async def test_report_startup_environment_logs_single_user_banner_and_preflight(
     monkeypatch: pytest.MonkeyPatch,
+    database_url: str,
 ) -> None:
     reporting = _import_startup_environment_reporting()
     logger = _FakeLogger()
@@ -50,7 +52,7 @@ async def test_report_startup_environment_logs_single_user_banner_and_preflight(
         lambda: SimpleNamespace(
             SINGLE_USER_API_KEY="secret-key-123",
             AUTH_MODE="single_user",
-            DATABASE_URL="sqlite:///tmp/users.db",
+            DATABASE_URL=database_url,
             REDIS_URL="redis://localhost:6379/0",
         ),
     )

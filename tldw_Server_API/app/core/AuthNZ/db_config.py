@@ -11,7 +11,7 @@ import os
 import threading
 from pathlib import Path
 from typing import Any, Optional
-from urllib.parse import unquote, urlparse
+from urllib.parse import urlparse
 
 from loguru import logger
 
@@ -57,29 +57,17 @@ class AuthDatabaseConfig:
                     self._initialized = True
 
     def _detect_backend(self):
-        """Detect database backend from environment or settings."""
+        """Follow DatabasePool's choice, so accounts, roles and permissions share one database."""
+        # Imported here because AuthNZ.database imports this module.
+        from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+
         # Always refresh settings snapshot in case reset_settings() was called
         try:
             self.settings = get_settings()
         except Exception as exc:  # pragma: no cover - defensive
             logger.warning(f"AuthDatabaseConfig: falling back to existing settings snapshot: {exc}")
 
-        # Check environment variable first
-        self.backend_type = os.getenv("TLDW_USER_DB_BACKEND", "").lower()
-
-        # If not set, try to infer from DATABASE_URL
-        if not self.backend_type:
-            db_url = self.settings.DATABASE_URL
-            parsed = urlparse(db_url)
-            scheme = (parsed.scheme or "").lower()
-            base_scheme = scheme.split("+", 1)[0]
-            if base_scheme in {"postgresql", "postgres"}:
-                self.backend_type = "postgresql"
-            elif base_scheme in {"sqlite", "file"}:
-                self.backend_type = "sqlite"
-            else:
-                # Default to SQLite
-                self.backend_type = "sqlite"
+        self.backend_type = "postgresql" if DatabasePool(self.settings).backend_type == "postgres" else "sqlite"
 
         logger.info(f"Detected database backend: {self.backend_type}")
 
@@ -102,51 +90,15 @@ class AuthDatabaseConfig:
         Returns:
             DatabaseConfig: SQLite-specific configuration
         """
-        raw_url = self.settings.DATABASE_URL
-        # Extract path from sqlite:/// URL or use as-is
-        parsed = urlparse(raw_url)
-        scheme = (parsed.scheme or "").lower()
-        base_scheme = scheme.split("+", 1)[0]
+        # Imported here because AuthNZ.database imports this module.
+        from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, _apply_single_user_fallback
 
-        def _combine_path() -> str:
-            netloc = parsed.netloc or ""
-            path_part = parsed.path or ""
-            combined = f"{netloc}{path_part}" if netloc else path_part
-            combined = unquote(combined or "")
-
-            # Handle sqlite:///:memory: and variants.
-            if combined in {":memory:", "/:memory:"}:
-                return ":memory:"
-
-            # Keep path interpretation aligned with DatabasePool._resolve_sqlite_paths:
-            # - sqlite:///relative.db      -> relative path (cwd/relative.db)
-            # - sqlite:///./relative.db    -> relative path (cwd/./relative.db)
-            # - sqlite:////absolute.db     -> absolute path (/absolute.db)
-            if path_part.startswith("//") or netloc:
-                filesystem_path = "/" + combined.lstrip("/")
-            elif combined.startswith("/"):
-                filesystem_path = combined.lstrip("/")
-            else:
-                filesystem_path = combined
-
-            if filesystem_path.startswith("///"):
-                filesystem_path = filesystem_path.lstrip("/")
-
-            if not filesystem_path:
-                return str(Path.cwd().resolve())
-
-            candidate = Path(filesystem_path)
-            if candidate.is_absolute():
-                try:
-                    return str(candidate.resolve())
-                except Exception:
-                    return str(candidate)
-
-            return str((Path.cwd() / candidate).resolve())
-
+        # Use the same file as DatabasePool when single-user mode ignores another database's URL.
+        raw_url = _apply_single_user_fallback(self.settings.DATABASE_URL, auth_mode=self.settings.AUTH_MODE)
+        base_scheme = (urlparse(raw_url).scheme or "").lower().split("+", 1)[0]
         if base_scheme in {"sqlite", "file", ""}:
-            combined = _combine_path()
-            sqlite_path = ":memory:" if combined == ":memory:" else combined
+            path = DatabasePool._resolve_sqlite_paths(raw_url)[2] or ""
+            sqlite_path = path if path == ":memory:" else str(Path(path).resolve())
         else:
             # Fallback for unexpected schemes, treat as direct path
             sqlite_path = raw_url
@@ -323,7 +275,7 @@ class AuthDatabaseConfig:
         }
 
         if self.backend_type == "sqlite":
-            info["database_path"] = self.settings.DATABASE_URL.replace("sqlite:///", "")
+            info["database_path"] = self._get_sqlite_config().sqlite_path
         else:
             parsed = urlparse(self.settings.DATABASE_URL)
             info["database_host"] = parsed.hostname
@@ -408,7 +360,8 @@ def is_sqlite() -> bool:
 Environment Variables for AuthNZ Database Configuration:
 
 Common:
-    TLDW_USER_DB_BACKEND: Database backend type ("sqlite" or "postgresql")
+    TLDW_USER_DB_BACKEND: "postgresql" makes single-user mode use a PostgreSQL DATABASE_URL, which it
+        otherwise ignores. DATABASE_URL alone chooses the backend in multi-user mode.
     TLDW_DB_ECHO: Enable SQL query logging (true/false)
     DATABASE_URL: Full database connection URL
 

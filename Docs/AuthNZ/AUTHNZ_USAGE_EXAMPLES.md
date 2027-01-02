@@ -379,10 +379,10 @@ for user in users:
 
 ### Common Variables
 ```bash
-# Backend selection
-export TLDW_USER_DB_BACKEND=postgresql  # or "sqlite"
+# Single-user mode ignores a PostgreSQL URL without this; multi-user mode follows the URL alone
+export TLDW_USER_DB_BACKEND=postgresql
 
-# Database URL
+# Database URL (selects the backend)
 export DATABASE_URL=postgresql://user:password@localhost:5432/tldw_users
 
 # Enable SQL logging
@@ -416,7 +416,8 @@ export TLDW_PG_SSLMODE=require  # or "prefer", "disable"
 
 1. **"Database backend not detected"**
    ```python
-   # Explicitly set backend
+   # The URL selects the backend; single-user mode also needs the explicit selection
+   os.environ["DATABASE_URL"] = "postgresql://user:password@localhost:5432/tldw_users"
    os.environ["TLDW_USER_DB_BACKEND"] = "postgresql"
    ```
 

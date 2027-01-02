@@ -88,6 +88,16 @@ def _validate_database_url(db_url: str) -> tuple[bool, str]:
     return False, f"unsupported scheme '{scheme}'"
 
 
+def _database_url_in_use(db_url: str, auth_mode: str, backend: str) -> str:
+    if auth_mode == "multi_user":
+        return db_url
+    try:
+        from tldw_Server_API.app.core.AuthNZ.database import _apply_single_user_fallback
+    except ImportError:
+        return db_url
+    return _apply_single_user_fallback(db_url, auth_mode, backend)
+
+
 def _resolve_sqlite_db_path(db_url: str, root: Path) -> Path | None:
     try:
         from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
@@ -1134,7 +1144,9 @@ def db(
     existing_env = env_utils.load_env(env_path)
     root = profile_utils.resolve_repo_root() or Path.cwd()
     auth_mode = existing_env.get("AUTH_MODE") or os.getenv("AUTH_MODE") or "single_user"
-    db_url = _resolve_database_url(existing_env)
+    # Only multi-user deployments build the URL from the POSTGRES_* fields.
+    url_fields = ("DATABASE_URL",) if auth_mode != "multi_user" else tuple(existing_env)
+    db_url = _resolve_database_url({key: existing_env[key] for key in url_fields if key in existing_env})
 
     if auth_mode == "multi_user":
         if not db_url:
@@ -1165,21 +1177,6 @@ def db(
         db_url = "sqlite:///./Databases/users.db"
         notes.append("DATABASE_URL not set; using default sqlite path for AuthNZ.")
 
-    scheme = (urlsplit(db_url).scheme or "").split("+", 1)[0].lower()
-    if scheme and scheme not in {"sqlite", "file", "postgres", "postgresql"}:
-        result = {
-            "command": "db",
-            "status": "error",
-            "actions": [
-                {"validate_database_url": {"present": True, "valid": False, "reason": f"unsupported scheme '{scheme}'"}}
-            ],
-            "notes": [f"Unsupported DATABASE_URL scheme: {scheme}"],
-            "dry_run": dry_run,
-        }
-        result["paths"] = {"env": str(env_path)}
-        _emit(result, json_out)
-        raise typer.Exit(2)
-
     if auth_mode == "multi_user" and _structured_postgres(existing_env):
         actions.append({"postgres_check": {"status": "deferred_to_docker"}})
         _emit(
@@ -1188,6 +1185,7 @@ def db(
         )
         return
 
+    # Read before the server code below is imported, which loads the default env file into the process.
     try:
         fixed_id = existing_env.get("SINGLE_USER_FIXED_ID") or os.getenv("SINGLE_USER_FIXED_ID", "1")
         user_id = int(fixed_id)
@@ -1205,6 +1203,31 @@ def db(
             json_out,
         )
         raise typer.Exit(2) from exc
+
+    backend = existing_env.get("TLDW_USER_DB_BACKEND") or os.getenv("TLDW_USER_DB_BACKEND") or ""
+    used_url = _database_url_in_use(db_url, auth_mode, backend)
+    if used_url != db_url:
+        db_url = used_url
+        notes.append(
+            "Single-user mode ignores this DATABASE_URL; using the default sqlite path for AuthNZ. "
+            "To use PostgreSQL, set TLDW_USER_DB_BACKEND=postgresql."
+        )
+
+    scheme = (urlsplit(db_url).scheme or "").split("+", 1)[0].lower()
+    if scheme and scheme not in {"sqlite", "file", "postgres", "postgresql"}:
+        result = {
+            "command": "db",
+            "status": "error",
+            "actions": [
+                {"validate_database_url": {"present": True, "valid": False, "reason": f"unsupported scheme '{scheme}'"}}
+            ],
+            "notes": [f"Unsupported DATABASE_URL scheme: {scheme}"],
+            "dry_run": dry_run,
+        }
+        result["paths"] = {"env": str(env_path)}
+        _emit(result, json_out)
+        raise typer.Exit(2)
+
     if scheme in {"postgres", "postgresql"}:
         if dry_run:
             actions.append({"postgres_check": {"status": "skipped_dry_run"}})

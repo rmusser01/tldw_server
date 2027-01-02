@@ -39,9 +39,23 @@ class _FailingAPIKeyManager:
 
 @pytest.mark.asyncio
 @pytest.mark.unit
+@pytest.mark.parametrize(
+    "database_settings",
+    [
+        {"DATABASE_URL": "sqlite:///tmp/authnz-test.db"},
+        # Single-user mode ignores this URL and uses SQLite, so the default key is created too.
+        {"DATABASE_URL": "postgresql://unused.invalid/auth", "AUTH_MODE": "single_user"},
+    ],
+    ids=["sqlite", "ignored-postgres"],
+)
 async def test_register_returns_503_when_default_api_key_audit_fails(
     monkeypatch: pytest.MonkeyPatch,
+    database_settings: dict[str, str],
 ) -> None:
+    # Outside tests: the fallback keeps a PostgreSQL URL under pytest.
+    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.database.is_test_mode", lambda: False)
+    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.database.is_explicit_pytest_runtime", lambda: False)
+    monkeypatch.delenv("TLDW_USER_DB_BACKEND", raising=False)
     registration_service = _FakeRegistrationService()
 
     async def _fake_get_api_key_manager():
@@ -49,7 +63,7 @@ async def test_register_returns_503_when_default_api_key_audit_fails(
 
     monkeypatch.setattr(
         "tldw_Server_API.app.core.AuthNZ.settings.get_settings",
-        lambda: SimpleNamespace(DATABASE_URL="sqlite:///tmp/authnz-test.db", PII_REDACT_LOGS=False),
+        lambda: SimpleNamespace(**database_settings, PII_REDACT_LOGS=False),
     )
     monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.settings.get_profile", lambda: "multi_user")
     monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.api_key_manager.get_api_key_manager", _fake_get_api_key_manager)
