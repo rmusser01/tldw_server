@@ -7,12 +7,17 @@ import hashlib
 import json
 import mimetypes
 import re
-from collections.abc import Callable, Mapping
+import sqlite3
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, cast
 from urllib.parse import quote
+from uuid import uuid4
+
+from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.backends.base import UniqueConstraintError
@@ -22,6 +27,9 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDBError,
     ConflictError,
     InputError,
+    KeywordPublicationBusyError,
+    KeywordPublicationCommittedCleanupError,
+    MergedKeywordIdentityConflict,
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.legacy_attachment_source import (
@@ -125,6 +133,25 @@ def _attachment_bytes(attachment: WebClipperSaveRequest.AttachmentPayload, max_b
     return text.encode("utf-8")
 
 
+_PENDING_SAVE_KEY = "_pending_save"
+
+
+@contextmanager
+def _local_clip_publication(db: CharactersRAGDB) -> Iterator[Any]:
+    """Settle a local clip, note and pending indexing work before optional effects."""
+    body_finished = False
+    try:
+        with db._keyword_publication() as conn:
+            yield conn
+            body_finished = True
+    except KeywordPublicationCommittedCleanupError:
+        if not body_finished:
+            raise
+        logger.warning("Local WebClipper write committed but database checkout cleanup failed")
+    except (sqlite3.Error, BackendDatabaseError):
+        raise CharactersRAGDBError("Local WebClipper database write failed.") from None
+
+
 class _ClipIdCollisionError(ConflictError):
     """Raised when a WebClipper request attempts to claim a non-clipper note."""
 
@@ -162,6 +189,7 @@ class WebClipperService:
         note_title = self._resolve_note_title(request)
         note_id = self._note_id_for_clip(request.clip_id, existing_document)
         coordinator = active_coordinator(self.db, user_id=self.user_id)
+        pending_content_budget = None
         replay = None
         try:
             if coordinator is not None:
@@ -231,7 +259,7 @@ class WebClipperService:
                 except CharactersRAGDBError as exc:
                     raise SyncStoreError("WebClipper sidecar projection is incomplete") from exc
             else:
-                with self.db.transaction() as conn:
+                with _local_clip_publication(self.db) as conn:
                     existing_document = self._document_for_save(
                         request.clip_id,
                         conn=conn,
@@ -284,10 +312,11 @@ class WebClipperService:
                     if persisted_note is None:
                         raise CharactersRAGDBError("Canonical clip note could not be reloaded after save.")  # noqa: TRY003
 
+                    pending_content_budget = {**content_budget, _PENDING_SAVE_KEY: uuid4().hex}
                     self._save_capture_sidecar(
-                        conn, request, note_id, capture_metadata, content_budget, int(persisted_note["version"]),
+                        conn, request, note_id, capture_metadata, pending_content_budget, int(persisted_note["version"]),
                     )
-        except _ClipIdCollisionError:
+        except (_ClipIdCollisionError, KeywordPublicationBusyError):
             raise
         except (CharactersRAGDBError, ConflictError) as exc:
             return WebClipperSaveResponse(
@@ -354,17 +383,33 @@ class WebClipperService:
             "run_ocr": request.enhancements.run_ocr,
             "run_vlm": request.enhancements.run_vlm,
         }
-        try:
-            with self.db.savepoint_transaction() as conn:
-                self._save_capture_sidecar(
-                    conn, request, note_id, capture_metadata, final_content_budget, note_summary.version, final=True,
+        if pending_content_budget is not None:
+            try:
+                self.db.note_clipper_store.record_note_clipper_save_outcome(
+                    clip_id=request.clip_id,
+                    note_id=note_id,
+                    expected_pending_budget=pending_content_budget,
+                    content_budget=final_content_budget,
                 )
-        except ConflictError:
-            raise
-        except CharactersRAGDBError as exc:
-            if coordinator is not None:
-                raise SyncStoreError("WebClipper sidecar projection is incomplete") from exc
-            raise
+            except (CharactersRAGDBError, BackendDatabaseError, sqlite3.Error):
+                warnings.append("Clip saved, but its final status could not be recorded.")
+                status = self._derive_save_status(
+                    warnings=warnings,
+                    workspace_requested=workspace_requested,
+                    workspace_saved=workspace_placement is not None,
+                )
+        else:
+            try:
+                with self.db.savepoint_transaction() as conn:
+                    self._save_capture_sidecar(
+                        conn, request, note_id, capture_metadata, final_content_budget, note_summary.version, final=True,
+                    )
+            except ConflictError:
+                raise
+            except CharactersRAGDBError as exc:
+                if coordinator is not None:
+                    raise SyncStoreError("WebClipper sidecar projection is incomplete") from exc
+                raise
         return WebClipperSaveResponse(
             clip_id=request.clip_id,
             status=status,
@@ -389,6 +434,7 @@ class WebClipperService:
         attachments = self._list_attachments(note_id=note_id)
         analysis = self._normalize_json_dict(clip_document.get("analysis_json"))
         content_budget = self._normalize_json_dict(clip_document.get("content_budget_json"))
+        content_budget.pop(_PENDING_SAVE_KEY, None)
         status = str(content_budget.get("last_save_status") or "saved")
         if status not in {"saved", "saved_with_warnings", "partially_saved", "failed"}:
             status = "saved"
@@ -412,7 +458,7 @@ class WebClipperService:
         if payload.clip_id != clip_id:
             raise InputError("clip_id path and payload clip_id must match.")  # noqa: TRY003
 
-        with self.db.savepoint_transaction() as conn:
+        with _local_clip_publication(self.db) as conn:
             note, document = self._locked_clip(clip_id, conn)
             version = int(note["version"])
             content = str(note.get("content") or "")
@@ -551,7 +597,7 @@ class WebClipperService:
             return
         analysis = self._normalize_json_dict(document.get("analysis_json"))
         self._record_requested_enhancements(analysis, request)
-        self.db.upsert_note_clipper_document(
+        self.db.note_clipper_store.upsert_note_clipper_document(
             clip_id=request.clip_id,
             note_id=note_id,
             clip_type=request.clip_type,
@@ -565,14 +611,9 @@ class WebClipperService:
         )
 
     def _write_analysis(self, conn: Any, document: dict[str, Any], analysis: dict[str, Any], version: int) -> None:
-        self.db.upsert_note_clipper_document(
+        self.db.note_clipper_store.update_note_clipper_analysis(
             clip_id=document["clip_id"],
             note_id=document["note_id"],
-            clip_type=document["clip_type"],
-            source_url=document.get("source_url"),
-            source_title=document.get("source_title"),
-            capture_metadata=document.get("capture_metadata_json"),
-            content_budget=document.get("content_budget_json"),
             enrichments=analysis,
             source_note_version=version,
             conn=conn,
@@ -720,7 +761,7 @@ class WebClipperService:
         *,
         conn: Any | None = None,
     ) -> dict[str, Any] | None:
-        document = self.db._fetch_note_clipper_document_row(
+        document = self.db.note_clipper_store._fetch_note_clipper_document_row(
             column="clip_id",
             value=self._normalized_clip_id(clip_id),
             conn=conn,
@@ -786,7 +827,7 @@ class WebClipperService:
             raise InputError(str(exc)) from exc  # noqa: TRY003
 
     def _current_analysis_state(self, clip_id: str) -> dict[str, Any]:
-        current_document = self.db.get_note_clipper_document_by_clip_id(clip_id)
+        current_document = self.db.note_clipper_store.get_note_clipper_document_by_clip_id(clip_id)
         if current_document is None:
             return {}
         return self._normalize_json_dict(current_document.get("analysis_json"))
@@ -900,6 +941,7 @@ class WebClipperService:
         existing_ids_by_text = {
             normalize_keyword_identity(str(row["keyword"])): int(row["id"]) for row in existing_keywords
         }
+        existing_ids = set(existing_ids_by_text.values())
         desired_keyword_ids: set[int] = set()
 
         for identity, text in normalized_keywords.items():
@@ -911,8 +953,9 @@ class WebClipperService:
                 if keyword_id is None:
                     warnings.append(f"Keyword '{text}' could not be created.")
                     continue
+                if keyword_id not in desired_keyword_ids and keyword_id not in existing_ids:
+                    self.db.link_note_to_keyword(note_id, keyword_id)
                 desired_keyword_ids.add(keyword_id)
-                self.db.link_note_to_keyword(note_id, keyword_id)
             except (CharactersRAGDBError, UniqueConstraintError) as exc:
                 warnings.append(f"Keyword '{text}' could not be linked: {exc}")
 
@@ -932,6 +975,10 @@ class WebClipperService:
         if row is None:
             try:
                 return self.db.add_keyword(text)
+            except MergedKeywordIdentityConflict:
+                with self.db._keyword_publication() as conn:
+                    survivor, = self.db.keyword_store.resolve_desired_keywords(conn, [text])
+                    return int(survivor["id"])
             except (ConflictError, UniqueConstraintError):
                 row = self.db.get_keyword_by_text(text)
                 if row is None:
@@ -1200,7 +1247,7 @@ class WebClipperService:
         return note
 
     def _require_clip_document(self, clip_id: str) -> dict[str, Any]:
-        document = self.db.get_note_clipper_document_by_clip_id(clip_id)
+        document = self.db.note_clipper_store.get_note_clipper_document_by_clip_id(clip_id)
         if document is None:
             raise ConflictError("Clip document not found.", entity="note_clipper_documents", entity_id=clip_id)  # noqa: TRY003
         return document

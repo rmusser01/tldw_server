@@ -18,6 +18,9 @@ from typing import Any, TypeVar
 from loguru import logger
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from ..backends.base import BackendType
+from ..backends.publication_control import guard_publication_lifecycle
+
 
 class ClosedChaChaOperationError(RuntimeError):
     """An inherited operation no longer admits new commands."""
@@ -35,6 +38,7 @@ class ConnectionState:
     backend_ref: Any = None
     tx_depth: int = 0
     borrowed: bool = False
+    publication_admission: Any = None
     lock: Any = field(default_factory=RLock)
     allocation_lock: Any = field(default_factory=RLock)
     retiring: bool = False
@@ -117,9 +121,11 @@ class ConnectionState:
                     logger.error("ChaCha last-use cleanup failed while handling an earlier error")
 
     def _return_checkout(self) -> None:
+        guard_publication_lifecycle(self.conn, self)
         if self.borrowed or self.conn is None:
             return
         connection, backend = self.conn, self.backend_ref
+        self._reserve_pg_retirement()
         self.conn = self.backend_ref = None
         self.tx_depth = 0
         return_pin, self._return_pin = self._return_pin, None
@@ -128,9 +134,25 @@ class ConnectionState:
         else:
             backend.get_pool().return_connection(connection)
 
-    def release(self) -> None:
+    def _reserve_pg_retirement(self) -> None:
+        """Reserve supported PG leases without extending the generic pool contract."""
+        if (
+            self.conn is not None
+            and not self.borrowed
+            and getattr(self.backend_ref, "backend_type", None) == BackendType.POSTGRESQL
+        ):
+            reserve = getattr(self.backend_ref.get_pool(), "_reserve_lifecycle", None)
+            if callable(reserve):
+                reserve(self.conn, self)
+
+    def release(self, *, operation_closed: bool = False) -> None:
         """Return an owned checkout at most once, leaving borrowed state intact."""
         with self.lock:
+            if operation_closed and self._uses:
+                # A closed operation cannot retry; let its last use finish the return.
+                self.retiring = True
+            self._reserve_pg_retirement()
+            guard_publication_lifecycle(self.conn, self)
             self.retiring = True
             if not self._uses:
                 self._return_checkout()
@@ -184,7 +206,7 @@ class ChaChaOperation:
         first_error = None
         for state in states:
             try:
-                state.release()
+                state.release(operation_closed=True)
             except Exception as exc:  # noqa: BLE001 - finish every captured checkout before propagating
                 # Finish other owned checkouts too; never log connection details.
                 logger.error("ChaCha operation cleanup failed ({})", type(exc).__name__)

@@ -1,4 +1,6 @@
 import type { Page, Route } from '@playwright/test';
+import type { AdminRole, AdminUserListResponse } from '../../../packages/ui/src/services/tldw/TldwApiClient';
+import type { McpToolsRecoveryStatusResponse } from '../../../packages/ui/src/types/setup-onboarding';
 import {
   test,
   expect,
@@ -31,7 +33,6 @@ const RESPONSIVE_ROUTE_PATHS = [
   '/mcp-hub',
   '/stt',
   '/tts',
-  '/chat-workspace',
   '/scheduled-tasks',
 ] as const;
 
@@ -127,7 +128,20 @@ const emptyPaginatedResponse = () => ({
   },
 });
 
-async function installResponsiveGovernanceBackend(page: Page): Promise<void> {
+const adminUsers: AdminUserListResponse['users'] = [{
+  id: 101,
+  uuid: 'fixture-user-101',
+  username: 'fixture_admin',
+  email: 'fixture_admin@example.test',
+  role: 'admin',
+  is_active: true,
+  is_verified: true,
+  created_at: '2026-02-16T00:00:00Z',
+  storage_quota_mb: 5120,
+  storage_used_mb: 64,
+}];
+
+async function installResponsiveGovernanceBackend(page: Page, users = adminUsers): Promise<void> {
   await page.addInitScript(() => {
     localStorage.removeItem('__tldwServerCapabilitiesCacheV5');
     sessionStorage.removeItem('__tldwServerCapabilitiesCacheV5');
@@ -201,6 +215,36 @@ async function installResponsiveGovernanceBackend(page: Page): Promise<void> {
       return;
     }
 
+    if (pathname === '/api/v1/admin/users') {
+      await json(route, 200, {
+        users,
+        total: users.length,
+        page: 1,
+        limit: 20,
+        pages: 1,
+      } satisfies AdminUserListResponse);
+      return;
+    }
+
+    if (pathname === '/api/v1/admin/roles') {
+      await json(route, 200, [
+        { id: 1, name: 'Research reviewer', is_system: false },
+      ] satisfies AdminRole[]);
+      return;
+    }
+
+    if (pathname === '/api/v1/setup/admin/mcp-tools/status') {
+      await json(route, 200, {
+        status: 'saved',
+        validation_state: 'not_run',
+        profile_id: 7,
+        assignment_id: 9,
+        selected_pack_ids: ['research'],
+        selected_addon_ids: [],
+      } satisfies McpToolsRecoveryStatusResponse);
+      return;
+    }
+
     if (pathname === '/api/v1/mcp/hub/tool-registry/summary') {
       await json(route, 200, { entries: [], modules: [] });
       return;
@@ -233,10 +277,11 @@ async function installResponsiveGovernanceBackend(page: Page): Promise<void> {
 async function visitGovernedRoute(
   page: Page,
   path: string,
-  viewport: { width: number; height: number }
+  viewport: { width: number; height: number },
+  users = adminUsers
 ): Promise<void> {
   await page.setViewportSize(viewport);
-  await installResponsiveGovernanceBackend(page);
+  await installResponsiveGovernanceBackend(page, users);
   await seedAuth(page);
 
   await page.goto(path, {
@@ -252,6 +297,14 @@ async function expectGovernedRouteRendered(
   diagnostics: DiagnosticsData,
   path: string
 ): Promise<void> {
+  // Measure the populated view, not the shell before these requests settle.
+  if (path === '/admin/server') {
+    await expect(page.getByRole('cell', { name: 'Research reviewer', exact: true })).toBeVisible();
+  }
+  if (path === '/mcp-hub') {
+    await expect(page.getByTestId('mcp-tools-recovery-status')).toBeVisible();
+  }
+
   await expect(
     page.locator('[data-testid="error-boundary"], [data-testid^="route-error-boundary-"]'),
     `${path} rendered an error boundary instead of governed route content`
@@ -282,6 +335,24 @@ test.describe('responsive route governance', () => {
     expect(getResponsiveMetadataProblems()).toEqual([]);
   });
 
+  test('/chat-workspace preserves the workspace on the canonical 390px chat route', async ({
+    page,
+    diagnostics,
+  }) => {
+    expect(getRouteMetadata('/chat-workspace')).toMatchObject({
+      surface: 'redirect',
+      canonicalPath: '/chat',
+    });
+    await visitGovernedRoute(page, '/chat-workspace?workspace=research', PAGE_LEVEL_VIEWPORT);
+    await expect(page).toHaveURL((url) =>
+      url.pathname === '/chat' &&
+      url.searchParams.get('workspace') === 'research' &&
+      url.searchParams.get('mode') === 'workspace'
+    );
+    await expectGovernedRouteRendered(page, diagnostics, '/chat');
+    expect(await getPageLevelHorizontalOverflow(page)).toBeLessThanOrEqual(MAX_HORIZONTAL_OVERFLOW_PX);
+  });
+
   test('sidepanel-width routes are backed by extension sidepanel metadata', () => {
     expect(getSidepanelMetadataProblems()).toEqual([]);
   });
@@ -292,12 +363,22 @@ test.describe('responsive route governance', () => {
       .toBe(`${path} metadata does not include extension_sidepanel availability`);
   });
 
+  test('/admin/server keeps an empty users table within the 390px page', async ({ page, diagnostics }) => {
+    await visitGovernedRoute(page, '/admin/server', PAGE_LEVEL_VIEWPORT, []);
+    await expect(page.getByText('No users found', { exact: true })).toBeVisible();
+    await expectGovernedRouteRendered(page, diagnostics, '/admin/server');
+    expect(await getPageLevelHorizontalOverflow(page)).toBeLessThanOrEqual(MAX_HORIZONTAL_OVERFLOW_PX);
+  });
+
   for (const route of responsiveRoutes) {
     test(`${route.path} (${route.label}) has no page-level overflow at 390px`, async ({
       page,
       diagnostics,
     }) => {
       await visitGovernedRoute(page, route.path, PAGE_LEVEL_VIEWPORT);
+      if (route.path === '/admin/server') {
+        await expect(page.getByRole('cell', { name: 'fixture_admin', exact: true })).toBeVisible();
+      }
       await expectGovernedRouteRendered(page, diagnostics, route.path);
 
       const horizontalOverflow = await getPageLevelHorizontalOverflow(page);

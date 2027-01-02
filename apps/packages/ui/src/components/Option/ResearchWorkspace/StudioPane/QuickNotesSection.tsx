@@ -23,7 +23,7 @@ import {
   retainKnowledgeNoteProvenance,
   stripKnowledgeNoteProvenance
 } from "@/utils/knowledge-note-provenance"
-import React, { useState, useCallback, useRef, useEffect } from "react"
+import React, { useState, useCallback, useRef, useEffect, useMemo } from "react"
 import { SafeRouterLink as Link } from "../SafeRouterLink"
 import { useTranslation } from "react-i18next"
 import { Input, Button, Modal, AutoComplete, message, Tag, Empty, Spin } from "antd"
@@ -40,7 +40,8 @@ import {
   ChevronUp,
   Eye,
   PencilLine,
-  Download
+  Download,
+  RefreshCw
 } from "lucide-react"
 import {
   flushWorkspacePersistence,
@@ -68,6 +69,7 @@ import {
   undoWorkspaceAction
 } from "../undo-manager"
 import { renderWorkspaceMessageActionContent } from "../workspace-message-content"
+import { ownedNoteForEditor, useOwnedQuickNotes } from "./hooks/useOwnedQuickNotes"
 
 const { TextArea } = Input
 
@@ -330,12 +332,31 @@ interface QuickNotesSectionProps {
   onCollapse?: () => void
 }
 
+const editorMounts = new WeakMap<object, number>()
+let nextEditorMount = 0
+
 /**
  * QuickNotesSection - Enhanced notes editor with load/save functionality
  */
-export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse, serverWorkspaceId, noteWriteWorkspaceId = serverWorkspaceId }) => {
+export const QuickNotesSection: React.FC<QuickNotesSectionProps> = (props) => {
+  const origin = useWorkspaceStore((s) => s.activeWorkspaceOrigin)
+  const workspaceId = useWorkspaceStore((s) => s.workspaceId)
+  if (origin && !editorMounts.has(origin)) {
+    editorMounts.set(origin, ++nextEditorMount)
+  }
+  const key = JSON.stringify([
+    origin?.kind === "server-owned" ? origin.scope : "legacy",
+    workspaceId,
+    origin ? editorMounts.get(origin) : null
+  ])
+  return <QuickNotesEditor key={key} {...props} />
+}
+
+const QuickNotesEditor: React.FC<QuickNotesSectionProps> = ({ onCollapse, serverWorkspaceId, noteWriteWorkspaceId = serverWorkspaceId }) => {
   const { t } = useTranslation(["playground", "common"])
   const [messageApi, contextHolder] = message.useMessage()
+  const owned = useOwnedQuickNotes()
+  const isEditorCurrent = owned.isCurrent
   const messageApiRef = useRef(messageApi)
   messageApiRef.current = messageApi
 
@@ -349,6 +370,7 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
 
   // Store actions
   const updateNoteTitle = useWorkspaceStore((s) => s.updateNoteTitle)
+  const updateNoteContent = useWorkspaceStore((s) => s.updateNoteContent)
   const updateNoteKeywords = useWorkspaceStore((s) => s.updateNoteKeywords)
   const setCurrentNote = useWorkspaceStore((s) => s.setCurrentNote)
   const clearCurrentNote = useWorkspaceStore((s) => s.clearCurrentNote)
@@ -465,7 +487,7 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
     const expected = useWorkspaceStore.getState();
     const key = expected.currentNote.pendingNoteWriteKey;
     const prefix = `surface:quick-notes:${JSON.stringify([expected.workspaceId, expected.workspaceTag])}:`;
-    if (notesReadOnly || !key?.startsWith(prefix) || draftBindingRef.current?.active) return;
+    if (owned.enabled || notesReadOnly || !key?.startsWith(prefix) || draftBindingRef.current?.active) return;
     const controller = new AbortController();
     const unchanged = () => {
       const state = useWorkspaceStore.getState();
@@ -555,7 +577,7 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
       stopDraft();
       stopOwner();
     };
-  }, [flushBoundDraft, notesReadOnly]);
+  }, [flushBoundDraft, notesReadOnly, owned.enabled]);
 
   const blankDraft =
     !currentNote.id && !currentNote.title && !currentNote.content;
@@ -567,6 +589,7 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
       : null;
   useEffect(() => {
     if (
+      owned.enabled ||
       notesReadOnly ||
       (!blankDraft && !canonicalRecoveryNoteId) ||
       !activeWorkspaceId ||
@@ -646,6 +669,7 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
     blankDraft,
     canonicalRecoveryNoteId,
     notesReadOnly,
+    owned.enabled,
     recoveryRevision,
   ]);
 
@@ -654,16 +678,24 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
   const [isLoadModalOpen, setIsLoadModalOpen] = useState(false)
   const [isSearching, setIsSearching] = useState(false)
   const [searchQuery, setSearchQuery] = useState("")
-  const [notesList, setNotesList] = useState<NoteListItem[]>([])
-  const [workspaceNotes, setWorkspaceNotes] = useState<NoteListItem[]>([])
+  const [legacyNotesList, setNotesList] = useState<NoteListItem[]>([])
+  const [legacyWorkspaceNotes, setWorkspaceNotes] = useState<NoteListItem[]>([])
   const [isLoadingWorkspaceNotes, setIsLoadingWorkspaceNotes] = useState(false)
   const [editorMode, setEditorMode] = useState<"edit" | "preview">("edit")
   const [keywordsInput, setKeywordsInput] = useState("")
-  const [keywordCatalog, setKeywordCatalog] = useState<string[]>([])
+  const [legacyKeywordCatalog, setKeywordCatalog] = useState<string[]>([])
   const [keywordSuggestions, setKeywordSuggestions] = useState<string[]>([])
   const searchDebounceRef = useRef<NodeJS.Timeout | null>(null)
   const titleInputRef = useRef<InputRef | null>(null)
   const contentInputRef = useRef<TextAreaRef | null>(null)
+  const canonicalNotes = useMemo(() => (owned.bundle?.notes || []).map(ownedNoteForEditor), [owned.bundle])
+  const workspaceNotes = owned.enabled ? canonicalNotes : legacyWorkspaceNotes
+  const notesList = owned.enabled
+    ? canonicalNotes.filter((note) => [note.title, note.content, ...note.keywords].join(" ").toLowerCase().includes(searchQuery.trim().toLowerCase()))
+    : legacyNotesList
+  const keywordCatalog = useMemo(() => owned.enabled
+    ? normalizeKeywords(canonicalNotes.flatMap((note) => note.keywords))
+    : legacyKeywordCatalog, [owned.enabled, canonicalNotes, legacyKeywordCatalog])
   const latestFrame = useRef({ workspaceId: activeWorkspaceId, workspaceTag, serverWorkspace })
   const settlement = useRef({ mounted: true, generation: 0, request: 0, save: 0 })
   const listings = useRef({ search: 0, pinned: 0 })
@@ -783,12 +815,12 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
       }
 
       const ranked = rankKeywordSuggestions(fragment, keywordCatalog)
-      const filtered = workspaceTag.trim()
+      const filtered = !owned.enabled && workspaceTag.trim()
         ? ranked.filter((keyword) => !isKeywordMatch(keyword, workspaceTag))
         : ranked
       setKeywordSuggestions(filtered.slice(0, 8))
     },
-    [keywordCatalog, workspaceTag]
+    [keywordCatalog, workspaceTag, owned.enabled]
   )
 
   // Handle keywords input change
@@ -818,12 +850,14 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
 
   // Track if keywords were just loaded from a note (to avoid sync loops)
   const lastLoadedNoteId = useRef<string | number | undefined>(undefined)
+  const lastEditorSession = useRef<number | undefined>(undefined)
 
   // Sync keywords input when note is loaded or cleared
   useEffect(() => {
     // Only sync when the note ID changes (load or clear)
-    if (currentNote.id !== lastLoadedNoteId.current) {
+    if (currentNote.id !== lastLoadedNoteId.current || (owned.enabled && owned.editorSession !== lastEditorSession.current)) {
       lastLoadedNoteId.current = currentNote.id
+      lastEditorSession.current = owned.editorSession
       if (currentNote.keywords.length > 0) {
         setKeywordsInput(currentNote.keywords.join(", "))
       } else {
@@ -832,7 +866,7 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
       setKeywordSuggestions([])
       hideSavedIndicator()
     }
-  }, [currentNote.id, currentNote.keywords, hideSavedIndicator])
+  }, [currentNote.id, currentNote.keywords, hideSavedIndicator, owned.enabled, owned.editorSession])
 
   useEffect(() => {
     if (!noteFocusTarget) return
@@ -877,9 +911,10 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
 
   // Search/list notes
   const searchNotes = useCallback(async (query?: string) => {
+    if (owned.enabled || !isEditorCurrent()) return
     const request = ++listings.current.search
     const currentWorkspace = captureWorkspaceSettlement()
-    const canCommit = () => currentWorkspace() && listings.current.search === request
+    const canCommit = () => isEditorCurrent() && currentWorkspace() && listings.current.search === request
     if (serverWorkspace) {
       setIsSearching(false)
       const queryText = query?.trim().toLowerCase() || ""
@@ -892,6 +927,7 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
     try {
       const linked = serverWorkspaceId && serverWorkspaceId === activeWorkspaceId
       if (linked) scope = await loadServicePromptSnapshot([])
+      if (!canCommit() || scope?.scopeInvalidatedSignal.aborted) return
       const request = scope ? { ...requestScopeFields(scope.requestScope), abortSignal: scope.scopeSignal } : {}
       const normalizedQuery = query?.trim() || ""
       const fallbackPath = normalizedQuery
@@ -903,7 +939,7 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
         path: fallbackPath,
         method: "GET"
       })
-      if (!canCommit()) return
+      if (!canCommit() || scope?.scopeInvalidatedSignal.aborted) return
       const fallbackNotes = pickNotesArray(fallbackResponse)
 
       let mergedNotes = fallbackNotes
@@ -920,6 +956,7 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
             }),
             method: "GET"
           })
+          if (!isEditorCurrent()) return
           const workspaceMatches = pickNotesArray(workspaceResponse)
           mergedNotes = mergeUniqueNotes(workspaceMatches, fallbackNotes)
         } catch {
@@ -931,7 +968,7 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
       const readAuthority = scope && servicePromptAuthorityKey(scope.requestScope)
       const prioritized = prioritizeWorkspaceNotes(mergedNotes.map(note => ({ ...note, readAuthority })), workspaceTag)
       setNotesList(normalizeNotesForDisplay(prioritized, workspaceTag, activeWorkspaceId))
-    } catch (error) {
+    } catch {
       if (!canCommit()) return
       messageApi.error(
         t("playground:studio.loadNotesError", "Failed to load notes")
@@ -941,7 +978,7 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
       scope?.release()
       if (canCommit()) setIsSearching(false)
     }
-  }, [activeWorkspaceId, canonicalNotesReady, captureWorkspaceSettlement, messageApi, serverWorkspace, serverWorkspaceId, t, workspaceTag])
+  }, [owned.enabled, isEditorCurrent, activeWorkspaceId, canonicalNotesReady, captureWorkspaceSettlement, messageApi, serverWorkspace, serverWorkspaceId, t, workspaceTag])
 
   const loadWorkspaceNotes = useCallback(
     async (operation?: {
@@ -951,11 +988,11 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
       >
       isCurrent: () => boolean
     }) => {
-      if (operation && !operation.isCurrent()) return
+      if (owned.enabled || !isEditorCurrent() || (operation && !operation.isCurrent())) return
       const currentWorkspace = captureWorkspaceSettlement()
       const request = ++listings.current.pinned
       const canCommit = () =>
-        currentWorkspace() && listings.current.pinned === request &&
+        isEditorCurrent() && currentWorkspace() && listings.current.pinned === request &&
         (operation?.isCurrent() ?? true)
       if (!canCommit()) return
       if (serverWorkspace) {
@@ -975,6 +1012,7 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
         if (linked) scope = await loadServicePromptSnapshot([])
         const current = () => canCommit() && !scope?.scopeInvalidatedSignal.aborted &&
           useWorkspaceStore.getState().workspaceId === activeWorkspaceId
+        if (!current()) return
         const response = await bgRequest<NotesSearchResponse | NoteListItem[]>({
           ...(scope ? { ...requestScopeFields(scope.requestScope), abortSignal: scope.scopeSignal } : {}),
           ...operation?.request,
@@ -996,7 +1034,7 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
         if (canCommit()) setIsLoadingWorkspaceNotes(false)
       }
     },
-    [activeWorkspaceId, canonicalNotesReady, captureWorkspaceSettlement, serverWorkspace, serverWorkspaceId, workspaceTag]
+    [owned.enabled, isEditorCurrent, activeWorkspaceId, canonicalNotesReady, captureWorkspaceSettlement, serverWorkspace, serverWorkspaceId, workspaceTag]
   )
 
   // Debounced search for typing
@@ -1023,6 +1061,7 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
   }, [loadWorkspaceNotes])
 
   useEffect(() => {
+    if (owned.enabled) return
     let isMounted = true
     const currentWorkspace = captureWorkspaceSettlement()
     if (serverWorkspace) {
@@ -1050,7 +1089,7 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
     return () => {
       isMounted = false
     }
-  }, [captureWorkspaceSettlement, serverWorkspace, workspaceTag])
+  }, [owned.enabled, captureWorkspaceSettlement, serverWorkspace, workspaceTag])
 
   // Open load modal and fetch notes
   const handleOpenLoadModal = () => {
@@ -1146,6 +1185,19 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
   // Confirmation and its eventual GET both belong to the exact draft being replaced.
   const handleSelectNote = useCallback(
     (note: NoteListItem) => {
+      if (!isEditorCurrent()) return
+      if (owned.enabled) {
+        if (!owned.isCurrent()) return
+        const canonical = useWorkspaceStore.getState().ownedWorkspaceBundle?.notes.find((row) => row.id === note.id)
+        if (!canonical) {
+          messageApi.error(t("playground:studio.ownedNotes.noteMissing"))
+          return
+        }
+        hideSavedIndicator()
+        loadNote(ownedNoteForEditor(canonical))
+        setIsLoadModalOpen(false)
+        return
+      }
       const expected = useWorkspaceStore.getState();
       const canonical = expected.serverWorkspace;
       if (canonical) {
@@ -1198,6 +1250,8 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
       canonicalNotesReady,
       hideSavedIndicator,
       loadNote,
+      owned,
+      isEditorCurrent,
       messageApi,
       readCurrentNoteDetails,
       serializeNoteForEditor,
@@ -1279,7 +1333,7 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
         scopeKey,
       );
     } catch {
-      if (!intent.unchanged()) return
+      if (!isEditorCurrent() || !intent.unchanged()) return
       messageApi.error(
         t(
           "playground:studio.reloadLatestFailed",
@@ -1289,6 +1343,7 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
     }
   }, [
     hideSavedIndicator,
+    isEditorCurrent,
     messageApi,
     readCurrentNoteDetails,
     beginCurrentNoteRead,
@@ -1298,6 +1353,70 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
   ]);
 
   // Save one captured draft under one owner through version lookup and write.
+  const refreshOwnedNotes = async () => {
+    if (!owned.isCurrent()) return
+    setIsSearching(true)
+    try {
+      const notes = await owned.refresh()
+      if (notes && owned.isCurrent()) setIsLoadModalOpen(true)
+    } catch (error) {
+      if (owned.isCurrent()) messageApi.error(error instanceof Error ? error.message : t("playground:studio.ownedNotes.refreshFailed"))
+    } finally {
+      if (owned.isCurrent()) setIsSearching(false)
+    }
+  }
+
+  const showUncertainCreate = () => messageApi.open({
+    type: "error",
+    duration: 0,
+    key: "owned-note-create-uncertain",
+    content: renderWorkspaceMessageActionContent(
+      t("playground:studio.ownedNotes.createUncertain"),
+      <Button size="small" type="link" onClick={() => void refreshOwnedNotes()}>{t("playground:studio.ownedNotes.refresh")}</Button>
+    )
+  })
+
+  const saveOwnedNote = async () => {
+    if (!owned.isCurrent()) return
+    const { currentNote: submitted, ownedNoteEditorSession: session } = useWorkspaceStore.getState()
+    try {
+      const result = await owned.save()
+      if (!owned.isCurrent()) return
+      if (result === "saved") {
+        showSavedIndicatorTemporarily()
+        messageApi.success(t("playground:studio.noteSaved", "Note saved"))
+      } else if (result === "uncertain" && useWorkspaceStore.getState().ownedNoteEditorSession === session) {
+        showUncertainCreate()
+      }
+    } catch (error) {
+      if (!owned.isCurrent() || useWorkspaceStore.getState().ownedNoteEditorSession !== session) return
+      const status = (error as { status?: number })?.status
+      if (typeof submitted.id === "number" && status === 409) {
+        const noteId = submitted.id
+        messageApi.open({
+          type: "error", duration: 8, key: "owned-note-version-conflict",
+          content: renderWorkspaceMessageActionContent(
+            t("playground:studio.ownedNotes.versionConflict"),
+            <Button size="small" type="link" onClick={async () => {
+              try {
+                if (await owned.recover(noteId, session)) {
+                  hideSavedIndicator()
+                  messageApi.destroy("owned-note-version-conflict")
+                }
+              } catch (recoveryError) {
+                if (owned.isCurrent()) messageApi.error(recoveryError instanceof Error ? recoveryError.message : t("playground:studio.ownedNotes.reloadFailed"))
+              }
+            }}>{t("playground:studio.ownedNotes.reloadLatest")}</Button>
+          )
+        })
+      } else {
+        messageApi.error(status === 412
+          ? t("playground:studio.ownedNotes.accountChanged")
+          : error instanceof Error ? error.message : t("playground:studio.ownedNotes.saveFailed"))
+      }
+    }
+  }
+
   const handleSave = async (recovery?: { key: string; workspaceId: string | null; workspaceTag: string | null }) => {
     if (saveControllerRef.current && !saveControllerRef.current.signal.aborted)
       return
@@ -1319,6 +1438,7 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
       );
       return;
     }
+    if (!isEditorCurrent()) return
     if (!recovery && !draft.content.trim() && !draft.title.trim()) {
       messageApi.warning(
         t(
@@ -1327,6 +1447,11 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
         ),
       );
       return;
+    }
+
+    if (owned.enabled) {
+      await saveOwnedNote()
+      return
     }
 
     readControllerRef.current?.abort()
@@ -1350,6 +1475,7 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
     const hasCurrentIdentity = () => {
       const latest = useWorkspaceStore.getState()
       return (
+        isEditorCurrent() &&
         latest.workspaceId === workspaceId &&
         latest.workspaceTag === draftWorkspaceTag &&
         !latest.serverWorkspace &&
@@ -2141,6 +2267,27 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
 
   // Handle clear
   const clearNoteWithUndo = () => {
+    if (!isEditorCurrent()) return
+    if (owned.enabled) {
+      // A confirmation can outlive the draft it was opened for.
+      if (!owned.isCurrent() || useWorkspaceStore.getState().currentNote !== currentNote) return
+      const undo = owned.clear()
+      if (!undo) return
+      hideSavedIndicator()
+      setKeywordsInput("")
+      const key = `owned-note-clear-${owned.editorSession}`
+      messageApi.open({
+        key, type: "warning", duration: WORKSPACE_UNDO_WINDOW_MS / 1000,
+        content: renderWorkspaceMessageActionContent(
+          t("playground:studio.noteCleared", "Note cleared."),
+          <Button size="small" type="link" onClick={() => {
+            if (undo()) messageApi.success(t("playground:studio.noteRestored", "Note restored"))
+            messageApi.destroy(key)
+          }}>{t("common:undo", "Undo")}</Button>
+        )
+      })
+      return
+    }
     const previousNote = {
       ...currentNote,
       keywords: [...currentNote.keywords]
@@ -2153,6 +2300,7 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
         setKeywordsInput("")
       },
       undo: () => {
+        if (!isEditorCurrent()) return
         setCurrentNote(previousNote)
         setKeywordsInput(previousKeywordsInput)
       }
@@ -2174,6 +2322,7 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
           size="small"
           type="link"
           onClick={() => {
+            if (!isEditorCurrent()) return
             if (undoWorkspaceAction(undoHandle.id)) {
               messageApi.success(
                 t("playground:studio.noteRestored", "Note restored")
@@ -2219,7 +2368,8 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
   const removeWorkspaceNote = (note: NoteListItem) => {
     if (!serverWorkspaceId || note.workspace_note_id == null || note.membership_version == null || !note.readAuthority) return
     const expectedId = serverWorkspaceId
-    const current = () => useWorkspaceStore.getState().workspaceId === expectedId
+    const current = () => !owned.enabled && !notesReadOnly && isEditorCurrent() &&
+      noteOwnerCurrent() && useWorkspaceStore.getState().workspaceId === expectedId
     Modal.confirm({
       title: "Remove this note from the workspace?",
       content: "The note stays in your Notes library and in its other workspaces. Unsaved edits in this editor will stay as a separate draft.",
@@ -2347,7 +2497,7 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
       </div>
 
       {noteOwnerReady ? <>
-      {workspaceTag && (
+      {(owned.enabled || workspaceTag) && (
         <div className="mb-3 shrink-0 rounded-md border border-border/80 bg-surface2/40 p-2">
           <div className="mb-2 flex items-center justify-between">
             <p className="text-[11px] font-semibold uppercase tracking-wide text-text-muted">
@@ -2521,6 +2671,10 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
             onChange={(e) => {
               if (notesReadOnly) return
               hideSavedIndicator()
+              if (owned.enabled) {
+                updateNoteContent(e.target.value)
+                return
+              }
               setCurrentNote({
                 ...currentNote,
                 ...knowledgeNoteHead(currentNote),
@@ -2609,7 +2763,7 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
             type="primary"
             icon={<Save className="h-3.5 w-3.5" />}
             onClick={() => void handleSave()}
-            loading={isSaving}
+            loading={owned.enabled ? owned.saving : isSaving}
             disabled={notesReadOnly}
             title={notesReadOnly ? "Server notes are view-only" : undefined}
           >
@@ -2633,6 +2787,11 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
         footer={null}
         width={500}
       >
+        {owned.enabled && (
+          <Button type="text" size="small" icon={<RefreshCw className="h-3.5 w-3.5" />}
+            aria-label={t("playground:studio.ownedNotes.refresh")} title={t("playground:studio.ownedNotes.refresh")} loading={isSearching}
+            onClick={() => void refreshOwnedNotes()} />
+        )}
         {/* Search input */}
         <Input
           prefix={<Search className="h-4 w-4 text-text-muted" />}
@@ -2677,7 +2836,7 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
             <div className="space-y-2">
               {notesList.map((note) => {
                 const noteKeywords = extractNoteKeywords(note)
-                const workspaceScoped = isWorkspaceTaggedNote(note, workspaceTag)
+                const workspaceScoped = owned.enabled || isWorkspaceTaggedNote(note, workspaceTag)
                 return (
                   <button
                     key={note.id}

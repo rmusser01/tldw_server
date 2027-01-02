@@ -143,6 +143,32 @@ def test_a_collected_guard_never_calls_the_pool_itself(ledger_backend, tmp_path)
     assert _outstanding(ledger_backend) == 0
 
 
+def test_same_thread_legacy_finalizer_never_reserves_pool_lifecycle(ledger_backend, monkeypatch):
+    pool = ledger_backend.get_pool()
+    raw = pool.get_connection()
+    dropped = queue.SimpleQueue()
+    monkeypatch.setattr(chacha_module, "_DROPPED_CHECKOUTS", dropped)
+    reserve = pool._reserve_lifecycle
+    reservations = []
+
+    def record_reservation(*args):
+        reservations.append(args)
+        reserve(*args)
+
+    guard = chacha_module._LegacyCheckout(raw, ledger_backend)
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(pool, "_reserve_lifecycle", record_reservation)
+            del guard
+        assert raw.closed
+        assert reservations == []
+    finally:
+        if dropped.empty():
+            pool.return_connection(raw)
+        else:
+            chacha_module._return_dropped_checkouts()
+
+
 def test_an_explicitly_returned_checkout_is_returned_once(ledger_backend, tmp_path):
     """Every explicit return disarms the guard, so a later thread exit returns nothing twice."""
     db = CharactersRAGDB(tmp_path / "once.db", client_id="1", backend=ledger_backend)

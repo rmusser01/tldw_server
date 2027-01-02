@@ -13,7 +13,11 @@ import pytest
 from tldw_Server_API.app.api.v1.schemas.native_fork_schemas import NativeScopeV1
 from tldw_Server_API.app.core.Chat.native_fork_projection import AuthorizedNativeOwner
 from tldw_Server_API.app.core.DB_Management.chacha.workspace_chat_startup_store import WorkspaceStartupError
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
+    CharactersRAGDB,
+    ConflictError,
+    TransactionContextManager,
+)
 from tldw_Server_API.app.core.Workspaces import chat_startup
 from tldw_Server_API.tests.DB_Management.test_conversation_assistant_startup import db_factory as db_factory
 from tldw_Server_API.tests.DB_Management.test_workspace_assistant_creation_atomic import creation_db as creation_db
@@ -42,7 +46,6 @@ def test_receipt_admission_committing_before_closure_is_cascaded(
     admitted, closing, release = Event(), Event(), Event()
     pids: list[int | None] = [None, None]
     recheck = creation_db.conversation_store._recheck_receipt_admission
-    lock_close = closer.workspace_store._lock_native_workspace_delete
 
     def pause_admitted(*args: Any, **kwargs: Any) -> None:
         """Keep actual Workspace/chat locks until the closure contender is observed."""
@@ -50,22 +53,21 @@ def test_receipt_admission_committing_before_closure_is_cascaded(
         admitted.set()
         assert release.wait(20), "admission was not released"
 
-    def observe_close(*args: Any, **kwargs: Any) -> Any:
-        """Observe the real PostgreSQL closure lock, without changing its strength."""
-        closing.set()
-        return lock_close(*args, **kwargs)
+    if not postgres:
+        enter = TransactionContextManager.__enter__
 
-    def trace_begin(statement: str) -> None:
-        """SQLite's closure contender blocks before it reaches the Workspace helper."""
-        if statement.strip().upper() == "BEGIN IMMEDIATE":
-            closing.set()
+        def observe_begin(manager: TransactionContextManager) -> Any:
+            """Observe the closure contender's immediate transaction without a driver callback."""
+            if manager.db is closer and start[1].is_set():
+                closing.set()
+            return enter(manager)
+
+        monkeypatch.setattr(TransactionContextManager, "__enter__", observe_begin)
 
     def run(index: int) -> None:
         """Initialize both thread-local connections before entering the critical interval."""
         db = creation_db if index == 0 else closer
         pids[index] = _warm_worker(db)
-        if index == 1 and not postgres:
-            db.get_connection().set_trace_callback(trace_begin)
         ready[index].set()
         try:
             assert start[index].wait(20)
@@ -76,11 +78,9 @@ def test_receipt_admission_committing_before_closure_is_cascaded(
             else:
                 assert db.workspace_store.delete_workspace("ws", expected_version=2)
         finally:
-            if index == 1 and not postgres:
-                db.get_connection().set_trace_callback(None)
+            db.close_connection()
 
     monkeypatch.setattr(creation_db.conversation_store, "_recheck_receipt_admission", pause_admitted)
-    monkeypatch.setattr(closer.workspace_store, "_lock_native_workspace_delete", observe_close)
     with ThreadPoolExecutor(max_workers=2) as executor:
         accepting, deleting = executor.submit(run, 0), executor.submit(run, 1)
         try:
@@ -88,11 +88,11 @@ def test_receipt_admission_committing_before_closure_is_cascaded(
             start[0].set()
             assert admitted.wait(20)
             start[1].set()
-            assert closing.wait(20)
             if postgres:
                 with observer.transaction() as conn:
-                    _assert_pg_blocker(conn, pids[1], pids[0], deleting)
+                    _assert_pg_blocker(conn, pids[1], pids[0], deleting, owner_lock=True)
             else:
+                assert closing.wait(20)
                 conn = observer.get_connection()
                 conn.execute("PRAGMA busy_timeout = 0")
                 with pytest.raises(sqlite3.OperationalError) as blocked:
@@ -129,31 +129,18 @@ def test_committed_workspace_closure_blocks_receipt_resurrection_before_insert(
     assert creation_db.workspace_store._begin_native_workspace_delete("ws", expected_version=2, hard=False)
     conn_type = type(creation_db.get_connection())
     inserted = False
-    if creation_db.backend_type.value == "postgresql":
-        execute = conn_type.execute
+    execute = conn_type.execute
 
-        def observe_execute(conn: Any, query: str, *args: Any, **kwargs: Any) -> Any:
-            """Keep real execution; flag only attempts to insert the conversation."""
-            nonlocal inserted
-            if query.strip().startswith("INSERT INTO conversations"):
-                inserted = True
-            return execute(conn, query, *args, **kwargs)
+    def observe_execute(conn: Any, query: str, *args: Any, **kwargs: Any) -> Any:
+        """Keep real execution; flag only attempts to insert the conversation."""
+        nonlocal inserted
+        if query.strip().startswith("INSERT INTO conversations"):
+            inserted = True
+        return execute(conn, query, *args, **kwargs)
 
-        monkeypatch.setattr(conn_type, "execute", observe_execute)
-    else:
-        def trace_insert(statement: str) -> None:
-            """Trace the real SQLite statement rather than a mocked writer."""
-            nonlocal inserted
-            if statement.strip().startswith("INSERT INTO conversations"):
-                inserted = True
-
-        creation_db.get_connection().set_trace_callback(trace_insert)
-    try:
-        with pytest.raises(ConflictError, match="workspace_chat_admission_unavailable"):
-            _resurrect(creation_db, cid, writer, 2)
-    finally:
-        if creation_db.backend_type.value == "sqlite":
-            creation_db.get_connection().set_trace_callback(None)
+    monkeypatch.setattr(conn_type, "execute", observe_execute)
+    with pytest.raises(ConflictError, match="workspace_chat_admission_unavailable"):
+        _resurrect(creation_db, cid, writer, 2)
     assert not inserted
     with creation_db.transaction():
         row = creation_db.get_conversation_by_id(cid, include_deleted=True)
@@ -245,8 +232,8 @@ def test_postgres_receipt_appearing_after_sync_preflight_requires_fresh_admissio
     def pause_unassociated(*args: Any, **kwargs: Any) -> bool:
         """Observe actual association, then let strict startup commit before INSERT."""
         nonlocal attempts
-        associated = admit(*args, **kwargs)
         attempts += 1
+        associated = admit(*args, **kwargs)
         if attempts == 1:
             assert not associated
             preflight.set()
@@ -270,7 +257,10 @@ def test_postgres_receipt_appearing_after_sync_preflight_requires_fresh_admissio
             first = _start(creation_db)
             assert first.conversation["id"] == cid
             if closed:
-                assert creation_db.workspace_store._begin_native_workspace_delete("ws", expected_version=2, hard=False)
+                # The real closure writer waits on Sync admission now. Seed this
+                # late closure independently to exercise the gate on fresh retry.
+                with creation_db.transaction() as conn:
+                    conn.execute("UPDATE workspaces SET native_chat_admission_closed = TRUE WHERE id = ?", ("ws",))
         finally:
             release.set()
             start.set()
@@ -279,7 +269,7 @@ def test_postgres_receipt_appearing_after_sync_preflight_requires_fresh_admissio
                 future.result(timeout=20)
         else:
             future.result(timeout=20)
-    assert attempts == (1 if closed else 2)
+    assert attempts == 2
     with creation_db.transaction():
         row = creation_db.get_conversation_by_id(cid)
         assert (row["version"], row["title"]) == (
@@ -288,15 +278,19 @@ def test_postgres_receipt_appearing_after_sync_preflight_requires_fresh_admissio
     assert _receipt(creation_db)["invalidated_at"] is None
 
 
-def test_postgres_hard_delete_waits_for_native_operation_before_chat_lock(
+@pytest.mark.parametrize("workspace_delete", [False, True], ids=["hard-chat", "soft-workspace"])
+def test_postgres_delete_waits_for_native_operation_before_chat_lock(
     creation_db: CharactersRAGDB, db_factory: Callable[[], CharactersRAGDB],
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, workspace_delete: bool,
 ) -> None:
-    """Native soft and hard deletion cannot invert operation/chat row locks."""
+    """Even native receipt traffic outside publication cannot invert operation/chat locks."""
     if creation_db.backend_type.value != "postgresql":
         pytest.skip("PostgreSQL row-lock ordering")
-    cid = creation_db.add_conversation({"title": "Native child", "character_id": 1})
-    owner = AuthorizedNativeOwner("user-1", "native:user-1", NativeScopeV1(kind="global"))
+    scope = NativeScopeV1(kind="workspace", workspace_id="ws") if workspace_delete else NativeScopeV1(kind="global")
+    cid = creation_db.add_conversation({
+        "title": "Native child", "character_id": 1, "scope_type": scope.kind, "workspace_id": scope.workspace_id,
+    })
+    owner = AuthorizedNativeOwner("user-1", "native:user-1", scope)
     with creation_db.transaction() as conn:
         creation_db.native_forks.reserve_operation(
             owner, "native_fork_v1", "operation-1", "sha256:one", {"title": "Native child"}, conn=conn,
@@ -310,63 +304,55 @@ def test_postgres_hard_delete_waits_for_native_operation_before_chat_lock(
             "native_creation_operation_id = 'operation-1', required_projection_version = 'native-fork-v1' "
             "WHERE id = ?", (cid,),
         )
-    soft, hard, observer = db_factory(), db_factory(), db_factory()
+    native, closer, observer = db_factory(), db_factory(), db_factory()
     _warm_worker(observer)
     ready = [Event(), Event()]
     start = [Event(), Event()]
-    soft_operation_locked, hard_operation_attempted, hard_chat_locked, release = Event(), Event(), Event(), Event()
+    receipt_locked, receipt_attempted, release = Event(), Event(), Event()
     pids: list[int | None] = [None, None]
-    soft_mark = soft.native_forks.mark_child_gone
-    hard_mark = hard.native_forks.mark_child_gone
-    hard_lock = hard.workspace_chat_startups.lock_conversation
+    original = closer.native_forks.mark_child_gone
 
-    def hold_soft_operation(*args: Any, **kwargs: Any) -> None:
-        """Hold the actual committed native operation lock before soft chat update."""
-        soft_mark(*args, **kwargs)
-        soft_operation_locked.set()
-        assert release.wait(20)
-
-    def observe_hard_operation(*args: Any, **kwargs: Any) -> None:
+    def observe_receipt(*args: Any, **kwargs: Any) -> None:
         """Signal immediately before the real native operation FOR UPDATE."""
-        hard_operation_attempted.set()
-        hard_mark(*args, **kwargs)
-
-    def observe_hard_chat(*args: Any, **kwargs: Any) -> Any:
-        """A hard delete must not hold this lock while blocked on operation."""
-        row = hard_lock(*args, **kwargs)
-        hard_chat_locked.set()
-        return row
+        receipt_attempted.set()
+        original(*args, **kwargs)
 
     def run(index: int) -> None:
-        """Use independent warm driver connections and the public delete writers."""
-        db = soft if index == 0 else hard
-        pids[index] = _warm_worker(db)
-        ready[index].set()
-        assert start[index].wait(20)
-        if index == 0:
-            assert db.soft_delete_conversation(cid, 1)
-        else:
-            assert db.hard_delete_conversation(cid)
+        """Hold the real receipt lock independently of the product guard."""
+        db = native if index == 0 else closer
+        try:
+            pids[index] = _warm_worker(db)
+            ready[index].set()
+            assert start[index].wait(20)
+            if index == 0:
+                with db.transaction() as conn:
+                    db.native_forks.mark_child_gone("user-1", cid, conn=conn)
+                    receipt_locked.set()
+                    assert release.wait(20)
+            elif workspace_delete:
+                assert db.workspace_store.delete_workspace("ws", expected_version=2)
+            else:
+                assert db.hard_delete_conversation(cid)
+        finally:
+            db.close_connection()
 
-    monkeypatch.setattr(soft.native_forks, "mark_child_gone", hold_soft_operation)
-    monkeypatch.setattr(hard.native_forks, "mark_child_gone", observe_hard_operation)
-    monkeypatch.setattr(hard.workspace_chat_startups, "lock_conversation", observe_hard_chat)
+    monkeypatch.setattr(closer.native_forks, "mark_child_gone", observe_receipt)
     with ThreadPoolExecutor(max_workers=2) as executor:
-        deleting_soft, deleting_hard = executor.submit(run, 0), executor.submit(run, 1)
+        holding, deleting = executor.submit(run, 0), executor.submit(run, 1)
         try:
             assert all(event.wait(20) for event in ready)
             start[0].set()
-            assert soft_operation_locked.wait(20)
+            assert receipt_locked.wait(20)
             start[1].set()
-            assert hard_operation_attempted.wait(20)
+            assert receipt_attempted.wait(20)
             with observer.transaction() as conn:
-                _assert_pg_blocker(conn, pids[1], pids[0], deleting_hard)
-            assert not hard_chat_locked.is_set(), "hard delete locked the chat before the native operation"
+                _assert_pg_blocker(conn, pids[1], pids[0], deleting)
+                assert conn.execute("SELECT id FROM conversations WHERE id = ? FOR UPDATE NOWAIT", (cid,)).fetchone()
         finally:
             release.set()
             for event in start:
                 event.set()
-        deleting_soft.result(timeout=20)
-        deleting_hard.result(timeout=20)
-    assert hard_chat_locked.is_set()
-    assert observer.get_conversation_by_id(cid, include_deleted=True) is None
+        holding.result(timeout=20)
+        deleting.result(timeout=20)
+    row = observer.get_conversation_by_id(cid, include_deleted=True)
+    assert bool(row["deleted"]) if workspace_delete else row is None

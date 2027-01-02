@@ -1276,7 +1276,8 @@ class NotesOrganizationCoordinator:
 
     def _folder_path(self, local_id: int) -> str:
         row = self.note_db.execute_query(
-            "SELECT path FROM note_folders WHERE id = ?", (local_id,)
+            "SELECT path FROM note_folders WHERE id = ?", (local_id,),
+            read_only=True,
         ).fetchone()
         if row is None:
             raise SyncStoreError("Materialized folder was not found")

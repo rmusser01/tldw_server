@@ -12,11 +12,16 @@ import re
 from collections import OrderedDict
 from collections.abc import Iterable
 from datetime import date
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from loguru import logger
 
-from ....DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
+from ....DB_Management.ChaChaNotes_DB import (
+    CharactersRAGDB,
+    CharactersRAGDBError,
+    ConflictError,
+    KeywordPublicationCommittedCleanupError,
+)
 from ....Notes.organization_capture import (
     active_coordinator,
     capture_note_tombstone,
@@ -24,6 +29,7 @@ from ....Notes.organization_capture import (
     replace_keywords,
     stable_note_id,
 )
+from ....Notes.provenance import save_local_note
 from ....Notes.trash_purge import purge_sync_service_for_user, purge_trashed_note
 from ....Notes_Tasks import NotesTaskService, TaskActor
 from ....Notes_Tasks.service import TaskStoreScope, resolve_task_compatibility_scope
@@ -1735,17 +1741,17 @@ class NotesModule(BaseModule):
     async def _tags_add(self, args: dict[str, Any], context: Any | None) -> dict[str, Any]:
         note_id = args.get("note_id")
         tags = args.get("tags") or []
-        return await asyncio.to_thread(self._tags_add_sync, context, note_id, tags)
+        return await asyncio.to_thread(self._edit_tags_sync, context, note_id, tags, "add")
 
     async def _tags_remove(self, args: dict[str, Any], context: Any | None) -> dict[str, Any]:
         note_id = args.get("note_id")
         tags = args.get("tags") or []
-        return await asyncio.to_thread(self._tags_remove_sync, context, note_id, tags)
+        return await asyncio.to_thread(self._edit_tags_sync, context, note_id, tags, "remove")
 
     async def _tags_set(self, args: dict[str, Any], context: Any | None) -> dict[str, Any]:
         note_id = args.get("note_id")
         tags = args.get("tags") or []
-        return await asyncio.to_thread(self._tags_set_sync, context, note_id, tags)
+        return await asyncio.to_thread(self._edit_tags_sync, context, note_id, tags, "set")
 
     async def _tags_list(self, args: dict[str, Any], context: Any | None) -> dict[str, Any]:
         note_id = args.get("note_id")
@@ -1936,12 +1942,25 @@ class NotesModule(BaseModule):
                     key=key,
                     request_fingerprint=key,
                 )
+            elif norm_tags:
+                def attach_and_describe(saved_id: str, conn: Any) -> dict[str, Any]:
+                    for keyword in db.keyword_store.resolve_desired_keywords(conn, norm_tags):
+                        if not db.link_note_to_keyword(saved_id, keyword["id"]):
+                            raise CharactersRAGDBError("Note keyword link was not created")
+                    saved = db.get_note_by_id(saved_id)
+                    if not saved:
+                        raise CharactersRAGDBError("Created note not found")
+                    meta = self._build_note_meta(saved)
+                    meta["tags"] = self._tags_for_note(db, saved_id)
+                    return {"note_id": saved_id, "success": True, "meta": meta}
+
+                return save_local_note(
+                    db, note_id=None, fields={"title": title, "content": content}, load_result=attach_and_describe,
+                )
             else:
                 note_id = db.add_note(title=title, content=content)
                 if not note_id:
                     raise ValueError("Failed to create note")
-                if norm_tags:
-                    self._apply_tags(db, note_id, norm_tags)
             row = db.get_note_by_id(note_id)
             if not row:
                 raise ValueError("Created note not found")
@@ -2062,113 +2081,66 @@ class NotesModule(BaseModule):
             "sync_tombstone_published": result.tombstone_published,
         }
 
-    def _tags_add_sync(self, context: Any | None, note_id: str, tags: Iterable[str]) -> dict[str, Any]:
+    def _edit_tags_sync(
+        self, context: Any | None, note_id: str, tags: Iterable[str], operation: Literal["add", "remove", "set"],
+    ) -> dict[str, Any]:
+        """Capture through Sync or commit the complete local edit and its response together."""
         assert_identifier_in_scope(context, "note_id", note_id, label="Note")
         db = self._open_db(context)
         try:
-            if not db.get_note_by_id(note_id):
-                raise ValueError(f"Note not found: {note_id}")
-            norm_tags = self._normalize_tags(tags)
+            requested = self._normalize_tags(tags)
             coordinator = active_coordinator(db, user_id=getattr(context, "user_id", None))
             if coordinator is not None:
-                desired = [*self._tags_for_note(db, note_id), *norm_tags]
+                if not db.get_note_by_id(note_id):
+                    raise ValueError(f"Note not found: {note_id}")
+                if operation == "add":
+                    desired = [*self._tags_for_note(db, note_id), *requested]
+                elif operation == "remove":
+                    removed = {normalize_keyword_identity(tag) for tag in requested}
+                    desired = [
+                        tag for tag in self._tags_for_note(db, note_id) if normalize_keyword_identity(tag) not in removed
+                    ]
+                else:
+                    desired = sorted(requested)
                 replace_keywords(
-                    coordinator,
-                    subject_type="note",
-                    subject_id=note_id,
-                    keywords=desired,
-                    source="mcp-notes",
-                )
-            elif norm_tags:
-                existing = {normalize_keyword_identity(t) for t in self._tags_for_note(db, note_id)}
-                for tag in norm_tags:
-                    if normalize_keyword_identity(tag) in existing:
-                        continue
-                    kid = self._ensure_keyword(db, tag)
-                    if kid is not None:
-                        db.link_note_to_keyword(note_id, int(kid))
-            return {"note_id": note_id, "tags": self._tags_for_note(db, note_id), "success": True}
-        finally:
-            try:
-                db.close_all_connections()
-            except _NOTES_MODULE_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug("Failed to close ChaChaNotes DB connections after tags add: {}", exc)
-
-    def _tags_remove_sync(self, context: Any | None, note_id: str, tags: Iterable[str]) -> dict[str, Any]:
-        assert_identifier_in_scope(context, "note_id", note_id, label="Note")
-        db = self._open_db(context)
-        try:
-            if not db.get_note_by_id(note_id):
-                raise ValueError(f"Note not found: {note_id}")
-            norm_tags = self._normalize_tags(tags)
-            coordinator = active_coordinator(db, user_id=getattr(context, "user_id", None))
-            if coordinator is not None:
-                removed = {normalize_keyword_identity(tag) for tag in norm_tags}
-                desired = [
-                    tag for tag in self._tags_for_note(db, note_id) if normalize_keyword_identity(tag) not in removed
-                ]
-                replace_keywords(
-                    coordinator,
-                    subject_type="note",
-                    subject_id=note_id,
-                    keywords=desired,
-                    source="mcp-notes",
-                )
-            else:
-                for tag in norm_tags:
-                    kw = db.get_keyword_by_text(tag)
-                    if kw and kw.get("id") is not None:
-                        db.unlink_note_from_keyword(note_id, int(kw["id"]))
-            return {"note_id": note_id, "tags": self._tags_for_note(db, note_id), "success": True}
-        finally:
-            try:
-                db.close_all_connections()
-            except _NOTES_MODULE_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug("Failed to close ChaChaNotes DB connections after tags remove: {}", exc)
-
-    def _tags_set_sync(self, context: Any | None, note_id: str, tags: Iterable[str]) -> dict[str, Any]:
-        assert_identifier_in_scope(context, "note_id", note_id, label="Note")
-        db = self._open_db(context)
-        try:
-            if not db.get_note_by_id(note_id):
-                raise ValueError(f"Note not found: {note_id}")
-            desired = {normalize_keyword_identity(tag): tag for tag in self._normalize_tags(tags)}
-            coordinator = active_coordinator(db, user_id=getattr(context, "user_id", None))
-            if coordinator is not None:
-                replace_keywords(
-                    coordinator,
-                    subject_type="note",
-                    subject_id=note_id,
-                    keywords=sorted(desired.values()),
-                    source="mcp-notes",
+                    coordinator, subject_type="note", subject_id=note_id, keywords=desired, source="mcp-notes",
                 )
                 return {"note_id": note_id, "tags": self._tags_for_note(db, note_id), "success": True}
-            existing_rows = db.get_keywords_for_note(note_id)
-            existing = {
-                normalize_keyword_identity(str(r.get("keyword"))): int(r["id"])
-                for r in existing_rows
-                if r.get("keyword") is not None
-            }
 
-            # Remove tags not desired
-            for identity, kid in existing.items():
-                if identity not in desired:
-                    db.unlink_note_from_keyword(note_id, int(kid))
-
-            # Add missing tags
-            for identity, tag in desired.items():
-                if identity in existing:
-                    continue
-                kid = self._ensure_keyword(db, tag)
-                if kid is not None:
-                    db.link_note_to_keyword(note_id, int(kid))
-
-            return {"note_id": note_id, "tags": self._tags_for_note(db, note_id), "success": True}
+            saved_tags = None
+            try:
+                with db._keyword_publication() as conn:
+                    if not db.get_note_by_id(note_id):
+                        raise ValueError(f"Note not found: {note_id}")
+                    if operation == "remove":
+                        requested_ids = db.keyword_store.resolve_removal_keyword_ids(conn, requested)
+                    else:
+                        requested_ids = {row["id"] for row in db.keyword_store.resolve_desired_keywords(conn, requested)}
+                    # Restoring a keyword may expose a retained link.
+                    current = {row["id"] for row in db.get_keywords_for_note(note_id)}
+                    if operation == "add":
+                        target = current | requested_ids
+                    elif operation == "remove":
+                        target = current - requested_ids
+                    else:
+                        target = requested_ids
+                    for kid in sorted(current - target):
+                        if not db.unlink_note_from_keyword(note_id, kid):
+                            raise CharactersRAGDBError("Note keyword unlink did not change the relationship")
+                    for kid in sorted(target - current):
+                        if not db.link_note_to_keyword(note_id, kid):
+                            raise CharactersRAGDBError("Note keyword link did not change the relationship")
+                    saved_tags = self._tags_for_note(db, note_id)
+            except KeywordPublicationCommittedCleanupError:
+                if saved_tags is None:
+                    raise
+                logger.warning("MCP note tag edit committed but checkout cleanup failed")
+            return {"note_id": note_id, "tags": saved_tags, "success": True}
         finally:
             try:
                 db.close_all_connections()
             except _NOTES_MODULE_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug("Failed to close ChaChaNotes DB connections after tags set: {}", exc)
+                logger.debug("Failed to close ChaChaNotes DB connections after tags edit: {}", exc)
 
     def _tags_list_sync(self, context: Any | None, note_id: Optional[str], limit: int, offset: int) -> dict[str, Any]:
         scoped_note_ids = get_explicit_scope_ids(context, "note_id")
@@ -2256,23 +2228,6 @@ class NotesModule(BaseModule):
             if len(out) > 50:
                 raise ValueError("tags must contain <= 50 items")
         return out
-
-    def _ensure_keyword(self, db: CharactersRAGDB, tag: str) -> Optional[int]:
-        try:
-            existing = db.get_keyword_by_text(tag)
-            if existing and existing.get("id") is not None:
-                return int(existing["id"])
-            kid = db.add_keyword(tag)
-            return int(kid) if kid is not None else None
-        except _NOTES_MODULE_NONCRITICAL_EXCEPTIONS:
-            return None
-
-    def _apply_tags(self, db: CharactersRAGDB, note_id: str, tags: list[str]) -> None:
-        for tag in tags:
-            kid = self._ensure_keyword(db, tag)
-            if kid is None:
-                continue
-            db.link_note_to_keyword(note_id, int(kid))
 
     def _tags_for_note(self, db: CharactersRAGDB, note_id: str) -> list[str]:
         rows = db.get_keywords_for_note(note_id)

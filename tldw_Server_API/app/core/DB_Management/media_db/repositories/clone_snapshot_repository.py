@@ -11,7 +11,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, Callable, TypeVar
+from typing import TYPE_CHECKING, Any, Callable, Protocol, TypeVar, cast
 from uuid import UUID, uuid4
 
 from loguru import logger
@@ -34,6 +34,8 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import (
 )
 
 if TYPE_CHECKING:
+    import sqlite3
+
     from tldw_Server_API.app.core.Sharing.clone_models import MediaCloneSnapshot
 
 _SnapshotResult = TypeVar("_SnapshotResult")
@@ -460,6 +462,14 @@ def _json_column(value: Any) -> str | None:
         separators=(",", ":"),
         sort_keys=True,
     )
+
+
+class _MediaFtsWriter(Protocol):
+    """Additional session capability required when publishing a clone."""
+
+    def _update_fts_media(
+        self, conn: sqlite3.Connection, media_id: int, title: str, content: str | None,
+    ) -> None: ...
 
 
 class CloneSnapshotRepository:
@@ -1573,7 +1583,7 @@ class CloneSnapshotRepository:
             )
             if candidate is None:
                 return 0
-            self._verify_persisted_logical_copy(
+            projection = self._verify_persisted_logical_copy(
                 connection,
                 media_id=int(candidate["id"]),
                 operation_id=operation_id,
@@ -1611,6 +1621,12 @@ class CloneSnapshotRepository:
             )
             if cursor.rowcount != 1:
                 raise _operation_conflict()
+            cast(_MediaFtsWriter, self.session)._update_fts_media(
+                connection,
+                media_id,
+                projection["media"]["title"],
+                projection["media"]["content"],
+            )
             return 1
 
     def read(self, media_ids: Sequence[int]) -> dict[int, MediaCloneSnapshot]:

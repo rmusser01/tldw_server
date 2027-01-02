@@ -311,6 +311,7 @@ class PersonaStateStore:
                 WHERE user_id = ? AND persona_id = ? AND session_id = ?
                 """,
                 (user_id, persona_id, session_id),
+                read_only=True,
             ).fetchone()
 
             if row is None:
@@ -475,6 +476,7 @@ class PersonaStateStore:
             LIMIT ?
             """,  # nosec B608 - fixed timestamp expressions selected by backend
             (user_id, persona_id, utc_iso_sort_key(cutoff), max(1, int(limit))),
+            read_only=True,
         )
         return [dict(row) for row in cursor.fetchall() if row]
 
@@ -493,6 +495,7 @@ class PersonaStateStore:
             WHERE user_id = ? AND persona_id = ? AND session_id = ?
             """,
             (user_id, persona_id, session_id),
+            read_only=True,
         ).fetchone()
         return dict(row) if row else None
 
@@ -696,6 +699,7 @@ class PersonaStateStore:
                        )
                     """,
                     (user_id, persona_id, event_id, run_id, event_key, event_id),
+                    read_only=True,
                 ).fetchall()
                 if len(matches) != 1:
                     raise ConflictError("Conflicting persona setup event identities.")
@@ -1052,33 +1056,6 @@ class PersonaStateStore:
             if len(normalized) >= 20:
                 break
         return normalized
-
-    def _require_persona_visual_library_item_owner(
-        self,
-        conn: Any,
-        *,
-        item_id: str,
-        user_id: str,
-        include_deleted: bool = False,
-    ) -> dict[str, Any]:
-        row = conn.execute(
-            "SELECT * FROM persona_visual_library_items WHERE id = ? AND user_id = ? LIMIT 1",
-            (item_id, user_id),
-        ).fetchone()
-        if not row:
-            raise ConflictError(  # noqa: TRY003
-                "Persona visual library item not found for user.",
-                entity="persona_visual_library_items",
-                entity_id=item_id,
-            )
-        item = dict(row)
-        if not include_deleted and self._as_bool(item.get("deleted")):
-            raise ConflictError(  # noqa: TRY003
-                "Persona visual library item is soft-deleted.",
-                entity="persona_visual_library_items",
-                entity_id=item_id,
-            )
-        return item
 
     def _normalize_persona_visual_enum(
         self,
@@ -1525,7 +1502,7 @@ class PersonaStateStore:
             bool(include_deleted),
             bool(include_deleted_personas),
         )
-        cursor = self.execute_query(query, params)
+        cursor = self.execute_query(query, params, read_only=True)
         return self._persona_exemplar_row_to_dict(cursor.fetchone())
 
     def list_persona_exemplars(
@@ -1563,7 +1540,7 @@ class PersonaStateStore:
             max(1, int(limit)),
             max(0, int(offset)),
         )
-        cursor = self.execute_query(query, params)
+        cursor = self.execute_query(query, params, read_only=True)
         return [self._persona_exemplar_row_to_dict(row) for row in cursor.fetchall() if row]
 
     def update_persona_exemplar(
@@ -1938,7 +1915,7 @@ class PersonaStateStore:
             clauses.append("deleted = 0")
         where_sql = " AND ".join(clauses)
         query = f"SELECT * FROM persona_profiles WHERE {where_sql}"  # nosec B608
-        cursor = self.execute_query(query, tuple(params))
+        cursor = self.execute_query(query, tuple(params), read_only=True)
         profiles: dict[str, dict[str, Any]] = {}
         for row in cursor.fetchall():
             profile = self._persona_profile_row_to_dict(row)
@@ -2136,7 +2113,7 @@ class PersonaStateStore:
             bool(include_deleted_personas),
             deleted_false,
         )
-        cursor = self.execute_query(query, params)
+        cursor = self.execute_query(query, params, read_only=True)
         return self._persona_buddy_row_to_dict(cursor.fetchone())
 
     def list_persona_buddies(
@@ -2287,6 +2264,7 @@ class PersonaStateStore:
         row = self.execute_query(
             "SELECT * FROM persona_buddy_preferences WHERE user_id = ? LIMIT 1",
             (str(user_id or "").strip(),),
+            read_only=True,
         ).fetchone()
         if not row:
             return None
@@ -2831,6 +2809,7 @@ class PersonaStateStore:
              LIMIT 1
             """,
             (pack_id, persona_id, user_id, bool_cast(False)),
+            read_only=True,
         ).fetchone()
         if not row:
             return None
@@ -2857,6 +2836,7 @@ class PersonaStateStore:
              ORDER BY r.pack_id ASC, r.pack_version DESC, r.reviewed_at DESC, r.id DESC
             """,
             (persona_id, user_id, bool_cast(False)),
+            read_only=True,
         ).fetchall()
         reviews: dict[str, dict[str, Any]] = {}
         for row in rows:
@@ -3374,7 +3354,7 @@ class PersonaStateStore:
             max(1, int(limit)),
             max(0, int(offset)),
         )
-        cursor = self.execute_query(query, params)
+        cursor = self.execute_query(query, params, read_only=True)
         return [
             item
             for row in cursor.fetchall()
@@ -3431,6 +3411,7 @@ class PersonaStateStore:
                 bool(include_deleted),
                 deleted_false,
             ),
+            read_only=True,
         )
         return self._persona_visual_library_item_row_to_dict(cursor.fetchone())
 
@@ -3488,6 +3469,7 @@ class PersonaStateStore:
                 bool(include_deleted),
                 deleted_false,
             ),
+            read_only=True,
         )
         return self._persona_visual_library_item_row_to_dict(cursor.fetchone())
 
@@ -3716,6 +3698,7 @@ class PersonaStateStore:
                 deleted_false,
                 deleted_false,
             ),
+            read_only=True,
         )
         return self._persona_visual_asset_row_to_dict(cursor.fetchone())
 
@@ -3930,6 +3913,7 @@ class PersonaStateStore:
                 deleted_false,
                 deleted_false,
             ),
+            read_only=True,
         )
         return self._persona_visual_candidate_row_to_dict(cursor.fetchone())
 
@@ -4003,6 +3987,7 @@ class PersonaStateStore:
                 max(1, int(limit)),
                 max(0, int(offset)),
             ),
+            read_only=True,
         )
         return [
             item
@@ -4142,7 +4127,7 @@ class PersonaStateStore:
         if not include_deleted:
             query += " AND deleted = 0"
         query += " ORDER BY rule_type ASC, rule_value ASC, id ASC"
-        cursor = self.execute_query(query, tuple(params))
+        cursor = self.execute_query(query, tuple(params), read_only=True)
         return [self._persona_scope_rule_row_to_dict(row) for row in cursor.fetchall() if row]
 
     def replace_persona_scope_rules(
@@ -4228,7 +4213,7 @@ class PersonaStateStore:
         if not include_deleted:
             query += " AND deleted = 0"
         query += " ORDER BY rule_kind ASC, rule_name ASC, id ASC"
-        cursor = self.execute_query(query, tuple(params))
+        cursor = self.execute_query(query, tuple(params), read_only=True)
         return [self._persona_policy_rule_row_to_dict(row) for row in cursor.fetchall() if row]
 
     def list_current_persona_policy_rules(
@@ -4505,7 +4490,7 @@ class PersonaStateStore:
         params: list[Any] = [session_id, user_id]
         if not include_deleted:
             query += " AND deleted = 0"
-        cursor = self.execute_query(query, tuple(params))
+        cursor = self.execute_query(query, tuple(params), read_only=True)
         return self._persona_session_row_to_dict(cursor.fetchone())
 
     def list_persona_sessions(
@@ -4540,7 +4525,7 @@ class PersonaStateStore:
             "ORDER BY last_modified DESC, id ASC LIMIT ? OFFSET ?"
         )
         params.extend([max(1, int(limit)), max(0, int(offset))])
-        cursor = self.execute_query(query, tuple(params))
+        cursor = self.execute_query(query, tuple(params), read_only=True)
         return [self._persona_session_row_to_dict(row) for row in cursor.fetchall() if row]
 
     def find_live_session_id(
@@ -4595,7 +4580,7 @@ class PersonaStateStore:
             "AND deleted = FALSE AND status IN ('active', 'paused') "
             f"AND ({match}) ORDER BY last_modified DESC, id ASC LIMIT 1"
         )
-        row = self.execute_query(query, tuple(params)).fetchone()
+        row = self.execute_query(query, tuple(params), read_only=True).fetchone()
         return str(row["id"]) if row else None
 
     def list_focused_persona_sessions(
@@ -4641,7 +4626,7 @@ class PersonaStateStore:
             "ORDER BY last_modified DESC, id ASC LIMIT ?"
         )
         params.append(max(1, int(limit)))
-        cursor = self.execute_query(query, tuple(params))
+        cursor = self.execute_query(query, tuple(params), read_only=True)
         rows = [self._persona_session_row_to_dict(row) for row in cursor.fetchall() if row]
         focused_rows: list[dict[str, Any]] = []
         for row in rows:
@@ -5017,7 +5002,7 @@ class PersonaStateStore:
             include_deleted=include_deleted,
         )
         query = f"SELECT * FROM persona_memory_entries WHERE {where_sql}"  # nosec B608
-        cursor = self.execute_query(query, tuple(params))
+        cursor = self.execute_query(query, tuple(params), read_only=True)
         return self._persona_memory_row_to_dict(cursor.fetchone())
 
     def count_persona_memory_entries(
@@ -5039,7 +5024,7 @@ class PersonaStateStore:
             include_deleted=include_deleted,
         )
         query = f"SELECT COUNT(*) AS cnt FROM persona_memory_entries WHERE {where_sql}"  # nosec B608
-        cursor = self.execute_query(query, tuple(params))
+        cursor = self.execute_query(query, tuple(params), read_only=True)
         row = cursor.fetchone()
         return int(row["cnt"]) if row is not None else 0
 
@@ -5076,6 +5061,7 @@ class PersonaStateStore:
             target = self.execute_query(
                 f"SELECT persona_id FROM persona_memory_entries WHERE {where_sql} AND memory_type IN (?, ?, ?)",  # nosec B608
                 (*params, *state_types),
+                read_only=True,
             ).fetchone()
             if target is None:
                 return False

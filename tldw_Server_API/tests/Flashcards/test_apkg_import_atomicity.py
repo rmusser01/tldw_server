@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+from contextlib import contextmanager
 import json
 import zipfile
 from collections.abc import Iterator
@@ -20,7 +21,11 @@ from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_
 from tldw_Server_API.app.api.v1.endpoints.flashcards import router
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
+    CharactersRAGDB,
+    CharactersRAGDBError,
+    KeywordPublicationCommittedCleanupError,
+)
 from tldw_Server_API.app.core.Flashcards.apkg_exporter import export_apkg_from_rows
 from tldw_Server_API.app.core.Flashcards.asset_refs import extract_flashcard_asset_uuids
 
@@ -172,6 +177,24 @@ def test_stored_image_cap_counts_each_accepted_card_once(
     assert mixed.json()["imported"] == 1 and len(mixed.json()["errors"]) == 1  # nosec B101
     saved = _counts(db)
     assert saved["images"] == saved["cards"] == 1 and saved["unattached"] == 0  # nosec B101
+
+
+def test_committed_archive_cleanup_error_does_not_invite_duplicate_import(
+    db: CharactersRAGDB, client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    publication = db._keyword_publication
+
+    @contextmanager
+    def cleanup_failure(*args: Any, **kwargs: Any) -> Iterator[Any]:
+        with publication(*args, **kwargs) as conn:
+            yield conn
+        raise KeywordPublicationCommittedCleanupError("committed")
+
+    monkeypatch.setattr(db, "_keyword_publication", cleanup_failure)
+    response = client.post(_URL, files=_upload(_package(shared=True)))
+    assert _counts(db)["cards"] == 2, response.text  # nosec B101
+    assert response.status_code == 200, response.text  # nosec B101
+    assert response.json()["imported"] == 2  # nosec B101
 
 
 def test_all_invalid_notes_leave_no_decks_or_assets(db: CharactersRAGDB, client: TestClient) -> None:

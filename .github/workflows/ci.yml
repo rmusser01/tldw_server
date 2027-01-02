@@ -700,6 +700,7 @@ jobs:
           - name: chacha-core-stores
           - name: chacha-character-conversation
           - name: chacha-content-persona
+          - name: chacha-workspaces
           # Cold ChaCha bootstraps stay in chacha-core-stores; split remaining database cases.
           - name: db-management-a-c
           - name: db-management-d-l
@@ -708,7 +709,8 @@ jobs:
           - name: db-management-n-assets-notes
           - name: db-management-n-forks-retention
           - name: db-management-o-r
-          - name: db-management-s-z
+          - name: db-management-s-v
+          - name: db-management-w-z
           - name: db-privileges
           - name: ai-chromadb
           - name: ai-chunking-core
@@ -1315,6 +1317,7 @@ jobs:
           - name: chacha-core-stores
           - name: chacha-character-conversation
           - name: chacha-content-persona
+          - name: chacha-workspaces
           # Cold ChaCha bootstraps stay in chacha-core-stores; split remaining database cases.
           - name: db-management-a-c
           - name: db-management-d-l
@@ -1323,7 +1326,8 @@ jobs:
           - name: db-management-n-assets-notes
           - name: db-management-n-forks-retention
           - name: db-management-o-r
-          - name: db-management-s-z
+          - name: db-management-s-v
+          - name: db-management-w-z
           - name: db-privileges
           - name: ai-chromadb
           - name: ai-chunking-core
@@ -1844,6 +1848,7 @@ jobs:
           - name: chacha-core-stores
           - name: chacha-character-conversation
           - name: chacha-content-persona
+          - name: chacha-workspaces
           # Cold ChaCha bootstraps stay in chacha-core-stores; split remaining database cases.
           - name: db-management-a-c
           - name: db-management-d-l
@@ -1852,7 +1857,8 @@ jobs:
           - name: db-management-n-assets-notes
           - name: db-management-n-forks-retention
           - name: db-management-o-r
-          - name: db-management-s-z
+          - name: db-management-s-v
+          - name: db-management-w-z
           - name: db-privileges
           - name: ai-chromadb
           - name: ai-chunking-core

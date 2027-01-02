@@ -557,9 +557,10 @@ async def test_saved_lore_preview_rechecks_locked_scope_after_sync_move(frozen_c
     frozen_chat.db.workspace_store.upsert_workspace(
         "preview-scope-workspace", "Preview scope workspace", initial_assistant_opt_out=True
     )
-    original = frozen_chat.db.get_conversation_history_snapshot
+    original = frozen_chat.db.transaction
 
-    def move_before_snapshot(*args, **kwargs):
+    def move_before_locked_read(*args, **kwargs):
+        monkeypatch.setattr(frozen_chat.db, "transaction", original)
         current = frozen_chat.db.get_conversation_by_id(frozen_chat.conversation_id)
         assert frozen_chat.db.upsert_conversation_from_sync(  # nosec B101 - real supported Sync writer models the concurrent scope change.
             conversation_id=frozen_chat.conversation_id,
@@ -573,7 +574,7 @@ async def test_saved_lore_preview_rechecks_locked_scope_after_sync_move(frozen_c
         )
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(frozen_chat.db, "get_conversation_history_snapshot", move_before_snapshot)
+    monkeypatch.setattr(frozen_chat.db, "transaction", move_before_locked_read)
     with pytest.raises(HTTPException) as failure:
         await saved_lore_preview(frozen_chat)
     assert failure.value.status_code == 404  # nosec B101 - global preview cannot return lore from the authoritative workspace binding.

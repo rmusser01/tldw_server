@@ -585,6 +585,19 @@ const restoreCaptureFixture = async () => {
   return { pin, ctx };
 };
 
+const persistAndReloadCapture = async () => {
+  // Reset leaves the store unhydrated. Writes are blocked until hydration completes.
+  useWorkspaceStore.setState({ storeHydrated: true });
+  await flushWorkspacePersistence();
+  const persistence = useWorkspaceStore.persist.getOptions();
+  await persistence.storage!.setItem(persistence.name, {
+    state: persistence.partialize!(useWorkspaceStore.getState()),
+    version: persistence.version,
+  });
+  await flushWorkspacePersistence();
+  await useWorkspaceStore.persist.rehydrate();
+};
+
 it.each(["current", "persisted", "inactive"])(
   "canonical restore retains a known capture refusal from %s display state",
   async (display) => {
@@ -603,13 +616,7 @@ it.each(["current", "persisted", "inactive"])(
           }),
         }),
       );
-      // Await the public native persistence write; the earlier identical-ID tombstone suppressed it.
-      const persistence = useWorkspaceStore.persist.getOptions();
-      await persistence.storage!.setItem(persistence.name, {
-        state: persistence.partialize!(useWorkspaceStore.getState()),
-        version: persistence.version,
-      });
-      await useWorkspaceStore.persist.rehydrate();
+      await persistAndReloadCapture();
     }
     if (display === "inactive") {
       useWorkspaceStore.getState().saveCurrentWorkspace();
@@ -696,11 +703,7 @@ it("refuses Bob installation over Alice's protected same-ID cache, then activate
   localStorage.setItem(receiptKey, JSON.stringify({
     ...JSON.parse(localStorage.getItem(receiptKey)!), serverScopeKey: boundary.scopeKey,
   }));
-  const persistence = useWorkspaceStore.persist.getOptions();
-  await persistence.storage!.setItem(persistence.name, {
-    state: persistence.partialize!(cached), version: persistence.version,
-  });
-  await useWorkspaceStore.persist.rehydrate();
+  await persistAndReloadCapture();
   const retained = useWorkspaceStore.getState();
   expect(retained.serverWorkspace?.scopeKey).toBe("original-alice");
   expect(retained.sources).toEqual(cached.sources);
@@ -724,12 +727,7 @@ it("canonical restore never revives refusal display from a deleted legacy same-I
   // A retired legacy cache has no installed canonical ownership baseline.
   useWorkspaceStore.setState({ serverWorkspace: null });
   useWorkspaceStore.getState().saveCurrentWorkspace();
-  const persistence = useWorkspaceStore.persist.getOptions();
-  await persistence.storage!.setItem(persistence.name, {
-    state: persistence.partialize!(useWorkspaceStore.getState()),
-    version: persistence.version,
-  });
-  await useWorkspaceStore.persist.rehydrate();
+  await persistAndReloadCapture();
   expect(
     useWorkspaceStore
       .getState()
@@ -746,13 +744,31 @@ it("canonical restore never revives refusal display from a deleted legacy same-I
   );
 });
 
+it.each(["legacy", "canonical"])(
+  "honors the deletion receipt for a %s cache when no workspace index was written",
+  async (kind) => {
+    await restoreCaptureFixture();
+    if (kind === "legacy") useWorkspaceStore.setState({ serverWorkspace: null });
+    useWorkspaceStore.getState().saveCurrentWorkspace();
+    const { name } = useWorkspaceStore.persist.getOptions();
+    expect(localStorage.getItem(name)).toBeNull();
+    await useWorkspaceStore.persist.rehydrate();
+    const state = useWorkspaceStore.getState();
+    if (kind === "legacy") {
+      expect(state.workspaceId).toBe("");
+      expect(state.workspaceSnapshots.original).toBeUndefined();
+      expect(state.sources).toEqual([]);
+    } else {
+      expect(state.workspaceId).toBe("original");
+      expect(state.serverWorkspace?.scopeKey).toBe("original-alice");
+      expect(state.sources[0].statusDetails?.statusReason).toBe("capture_head_changed");
+    }
+  },
+);
+
 it("preserves a verified canonical same-ID cache and refusal despite a legacy tombstone", async () => {
   const { pin } = await restoreCaptureFixture();
-  const persistence = useWorkspaceStore.persist.getOptions();
-  await persistence.storage!.setItem(persistence.name, {
-    state: persistence.partialize!(useWorkspaceStore.getState()), version: persistence.version,
-  });
-  await useWorkspaceStore.persist.rehydrate();
+  await persistAndReloadCapture();
   expect(useWorkspaceStore.getState().serverWorkspace?.scopeKey).toBe("original-alice");
   expect(useWorkspaceStore.getState().sources[0]).toMatchObject({
     webCapture: pin, statusDetails: { statusReason: "capture_head_changed" },

@@ -22,6 +22,9 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDBError,
     ConflictError,
     InputError,
+    KeywordPublicationBusyError,
+    KeywordPublicationCommittedCleanupError,
+    MergedKeywordIdentityConflict,
 )
 
 from ..models import (
@@ -29,6 +32,7 @@ from ..models import (
     SyncDomain,
     SyncEnvelope,
     SyncObjectState,
+    workspace_tags_ready,
 )
 from ..notes_organization import (
     NotesOrganizationValidationError,
@@ -36,7 +40,7 @@ from ..notes_organization import (
     validate_organization_object_id,
 )
 from ..store import SyncV2Store
-from .base import MaterializationResult
+from .base import MaterializationResult, require_outside_product_publication
 from .guarded_product_mutation import GuardedProductMutation
 
 _RESOURCE_DOMAINS = frozenset(
@@ -170,7 +174,7 @@ class NotesOrganizationMaterializer:
             group = store.list_mutation_group(envelope.dataset_id, group_id)
             cid = intent["conversation_id"]
             version = intent["expected_version"]
-            with store.conflict_resolution_savepoint(), self.note_db.transaction():
+            with store.conflict_resolution_savepoint(), self.note_db._keyword_publication():
                 row = self.note_db.conversation_store.get_conversation_by_id(cid)
                 if not row or str(row.get("client_id")) != str(self.note_db.client_id):
                     raise ConflictError("Conversation missing or owner changed")
@@ -193,7 +197,7 @@ class NotesOrganizationMaterializer:
                 for part in group:
                     if part.domain not in {"notes.keyword", "notes.keyword_link"}:
                         raise InputError("Unexpected conversation keyword recovery domain")
-                    outcome = replace(self, domain=part.domain)._apply_envelope(part, store=store)
+                    outcome = replace(self, domain=part.domain)._apply_envelope(part, store=store, recovering=True)
                     if outcome.status == "conflict":
                         raise ConflictError(outcome.message or "Conversation keyword recovery conflicted")
                     if outcome.status != "applied":
@@ -248,9 +252,16 @@ class NotesOrganizationMaterializer:
         *,
         store: SyncV2Store,
         guarded_mutation: GuardedProductMutation | None = None,
+        recovering: bool = False,
     ) -> MaterializationResult:
         if envelope.domain != self.domain:
             return MaterializationResult(status="skipped")
+        if not recovering and not (
+            store.projection_checkpoints_deferred
+            and envelope.device_id == _SERVER_ORIGIN_DEVICE_ID
+            and envelope.routing_metadata.get("source") == "conversation-keyword-update"
+        ):
+            require_outside_product_publication(self.note_db)
         if envelope.server_cursor is None:
             return MaterializationResult(
                 status="failed",
@@ -263,6 +274,11 @@ class NotesOrganizationMaterializer:
             guarded_mutation.require_identity(envelope.domain, envelope.object_id)
             if envelope.operation != "upsert":
                 raise ValueError("Guarded Notes organization mutation must be an upsert")
+        # The input may have been scanned before the Sync authority was acquired.
+        stored = store.get_envelope_by_server_cursor(envelope.server_cursor)
+        already_applied = (stored or envelope).apply_status == "applied"
+        if guarded_mutation is None and already_applied:
+            return MaterializationResult(status="applied")
 
         current_state = store.get_object_state(
             envelope.dataset_id,
@@ -275,14 +291,23 @@ class NotesOrganizationMaterializer:
 
         conflict = None if already_materialized else self._detect_conflict(envelope, current_state)
         if conflict is not None:
-            store.mark_envelope_apply_status(
-                envelope.server_cursor,
-                apply_status="conflict",
-                apply_error_code="whole_object_conflict",
-                apply_error_message=conflict.message,
-            )
+            if not already_applied:
+                store.mark_envelope_apply_status(
+                    envelope.server_cursor,
+                    apply_status="conflict",
+                    apply_error_code="whole_object_conflict",
+                    apply_error_message=conflict.message,
+                )
             return conflict
 
+        object_id = envelope.object_id
+        if object_id is None:
+            return self._mark_projection_failed(
+                envelope,
+                store=store,
+                exc=ValueError("Stored Sync envelope is missing an object ID"),
+                record_status=not already_applied,
+            )
         try:
             if envelope.schema_version != 1:
                 raise ValueError("Notes organization schema version must be 1")
@@ -291,23 +316,48 @@ class NotesOrganizationMaterializer:
                 envelope.operation,
                 envelope.payload,
             )
-            validate_organization_object_id(envelope.domain, envelope.object_id, payload)
+            validate_organization_object_id(envelope.domain, object_id, payload)
 
-            projection = NotesOrganizationSyncStore(self.note_db)
+            if envelope.device_id == "server-origin" and envelope.routing_metadata.get("source") == "workspace-auto-tag":
+                dataset = store.get_dataset(envelope.dataset_id)
+                if (
+                    dataset is None or not workspace_tags_ready(dataset)
+                    or dataset.owner_user_id != self.note_db.owner_user_id
+                    or (envelope.domain == "notes.keyword_link"
+                        and dataset.workspace_id != envelope.routing_metadata.get("workspace_id"))
+                ):
+                    raise InputError("Invalid Workspace tag projection")
+                projection = NotesOrganizationSyncStore(self.note_db, workspace_tag=envelope.routing_metadata)
+            else:
+                projection = NotesOrganizationSyncStore(self.note_db)
+            before = guarded_mutation.before if guarded_mutation is not None else None
+            if already_applied and before is not None:
+                guard_before = before
+
+                def recheck_before(conn: Any) -> None:
+                    guard_before(conn)
+                    # Recheck under the same product locks without repairing newer local state.
+                    if envelope.domain == "notes.keyword":
+                        resource = projection.get_resource(envelope.domain, object_id, conn=conn)
+                        matches = resource is not None and not resource.deleted and resource.name == payload["keyword"]
+                    else:
+                        matches = projection.relationship_present(
+                            domain=envelope.domain, object_id=object_id, payload=payload,
+                        )
+                    if not matches:
+                        raise ConflictError("Applied Notes organization projection no longer matches")
+
+                before = recheck_before
             if envelope.domain in _RESOURCE_DOMAINS:
                 projection.apply_resource(
                     domain=envelope.domain,
-                    object_id=envelope.object_id,
+                    object_id=object_id,
                     operation=envelope.operation,
                     payload=payload,
                     merge_relationship_set_hash=(
                         _trusted_keyword_merge_precondition(envelope, self.note_db)
                     ),
-                    before=(
-                        guarded_mutation.before
-                        if guarded_mutation is not None
-                        else None
-                    ),
+                    before=before,
                     after=(
                         guarded_mutation.after
                         if guarded_mutation is not None
@@ -318,7 +368,7 @@ class NotesOrganizationMaterializer:
             else:
                 projection.apply_relationship(
                     domain=envelope.domain,
-                    object_id=envelope.object_id,
+                    object_id=object_id,
                     operation=envelope.operation,
                     payload=payload,
                     routing_metadata=envelope.routing_metadata,
@@ -326,43 +376,85 @@ class NotesOrganizationMaterializer:
                         envelope, self.note_db
                     ),
                     source_transition_identity=envelope.mutation_group_id,
-                    before=(
-                        guarded_mutation.before
-                        if guarded_mutation is not None
-                        else None
-                    ),
+                    before=before,
                     after=(
                         guarded_mutation.after
                         if guarded_mutation is not None
                         else None
                     ),
                 )
+        except GuardedKeywordIdentityCollision as exc:
+            if already_applied:
+                return self._mark_projection_failed(envelope, store=store, exc=exc, record_status=False)
+            store.mark_envelope_apply_status(
+                envelope.server_cursor,
+                apply_status="superseded",
+            )
+            return MaterializationResult(status="applied")
+        except MergedKeywordIdentityConflict:
+            result = MaterializationResult(
+                status="conflict",
+                conflict_type="whole_object_conflict",
+                message="Keyword identity was merged",
+                metadata={"reason": "keyword_merged"},
+            )
+            if not already_applied:
+                store.mark_envelope_apply_status(
+                    envelope.server_cursor,
+                    apply_status="conflict",
+                    apply_error_code="whole_object_conflict",
+                    apply_error_message=result.message,
+                )
+            return result
+        except KeywordPublicationCommittedCleanupError:
+            logger.warning("Notes organization product projection committed but checkout cleanup failed")
+        except Exception as exc:  # noqa: BLE001 - product failures remain replayable.
+            return self._mark_projection_failed(envelope, store=store, exc=exc, record_status=not already_applied)
 
+        if already_applied:
+            return MaterializationResult(status="applied")
+        try:
             object_revision = self._next_object_revision(envelope, current_state)
             store.upsert_object_state(
                 SyncObjectState(
                     dataset_id=envelope.dataset_id,
                     domain=envelope.domain,
-                    object_id=envelope.object_id,
+                    object_id=object_id,
                     object_revision=object_revision,
                     object_hash=envelope.payload_hash or "",
                     latest_server_cursor=envelope.server_cursor,
                     deleted=envelope.operation == "tombstone",
                 )
             )
-            store.mark_envelope_apply_status(
-                envelope.server_cursor,
-                apply_status="applied",
-            )
-        except GuardedKeywordIdentityCollision:
-            store.mark_envelope_apply_status(
-                envelope.server_cursor,
-                apply_status="superseded",
-            )
-            return MaterializationResult(status="applied")
-        except Exception as exc:  # noqa: BLE001 - every projection failure is replayable state.
-            return self._record_projection_failure(envelope, exc, store=store)
+            store.mark_envelope_apply_status(envelope.server_cursor, apply_status="applied")
+        except Exception as exc:  # noqa: BLE001 - checkpoint failures remain replayable.
+            return self._mark_projection_failed(envelope, store=store, exc=exc)
         return MaterializationResult(status="applied")
+
+    @staticmethod
+    def _mark_projection_failed(
+        envelope: SyncEnvelope,
+        *,
+        store: SyncV2Store,
+        exc: Exception,
+        record_status: bool = True,
+    ) -> MaterializationResult:
+        message = _safe_error_message(exc)
+        logger.warning(
+            "Failed to materialize {} envelope {} for object {}: {}",
+            envelope.domain,
+            envelope.client_envelope_id,
+            envelope.object_id,
+            type(exc).__name__,
+        )
+        if record_status and envelope.server_cursor is not None:
+            store.mark_envelope_apply_status(
+                envelope.server_cursor,
+                apply_status="failed",
+                apply_error_code=_ERROR_CODE,
+                apply_error_message=message,
+            )
+        return MaterializationResult(status="failed", error_code=_ERROR_CODE, message=message)
 
     def _mark_applied(
         self,
@@ -486,6 +578,8 @@ def _safe_error_message(exc: Exception) -> str:
         return "Notes organization envelope validation failed"
     if isinstance(exc, InputError):
         return "Notes organization dependency or hierarchy validation failed"
+    if isinstance(exc, KeywordPublicationBusyError):
+        return "Notes organization projection is busy; retry later"
     if isinstance(exc, ConflictError):
         return "Notes organization projection conflicts with existing state"
     if isinstance(

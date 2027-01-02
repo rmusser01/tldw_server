@@ -7,6 +7,10 @@ from tldw_Server_API.app.core.Sync.v2.server_origin_batch import load_server_ori
 from .sinks.notes_sink import _active_organization_coordinator, _expected_version
 
 
+class _DetachedConflict(Exception):
+    """Leave a publication that a note conflict has already made rollback-only."""
+
+
 def commit_product(receipts, attempt, apply, *, binding, previous, change, policy, pending=None):
     """Use the native transaction or the idempotent canonical Notes command."""
     product = receipts.product
@@ -72,7 +76,16 @@ def commit_product(receipts, attempt, apply, *, binding, previous, change, polic
             with product.transaction() as conn:
                 receipts.save(conn, complete)
         else:
-            with product.transaction() as conn:
-                complete = {**receipt, **apply(**args)}
-                receipts.save(conn, complete)
+            # Note writes refuse a plain outer transaction: they must join a keyword publication.
+            scope = product.transaction() if receipts.media else product._keyword_publication()
+            try:
+                with scope as conn:
+                    complete = {**receipt, **apply(**args)}
+                    if complete["action"] == "detached_conflict":
+                        raise _DetachedConflict
+                    receipts.save(conn, complete)
+            except _DetachedConflict:
+                # The note was left unchanged, so only the detached handoff needs to commit.
+                with product.transaction() as conn:
+                    receipts.save(conn, complete)
     return complete

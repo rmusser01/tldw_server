@@ -344,6 +344,7 @@ type WorkspaceNoteSearchItem = ResearchQuickNoteLinkFields & {
   content?: string
   version?: number
   keywords?: WorkspaceNoteKeywordLike[]
+  keywords_json?: string
   metadata?: {
     keywords?: WorkspaceNoteKeywordLike[]
   }
@@ -448,11 +449,21 @@ const extractNoteKeywords = (
   note: WorkspaceNoteSearchItem | null | undefined
 ): string[] => {
   if (!note) return []
+  let canonicalKeywords: unknown = []
+  if (typeof note.keywords_json === "string") {
+    try {
+      canonicalKeywords = JSON.parse(note.keywords_json)
+    } catch {
+      // Invalid keyword metadata must not prevent opening the note content.
+    }
+  }
   const raw = Array.isArray(note.metadata?.keywords)
     ? note.metadata?.keywords
     : Array.isArray(note.keywords)
       ? note.keywords
-      : []
+      : Array.isArray(canonicalKeywords)
+        ? canonicalKeywords
+        : []
 
   return normalizeNoteKeywords(
     raw
@@ -1275,6 +1286,24 @@ const ResearchWorkspaceBody: React.FC = () => {
   // Workspace store
   const workspaceId = useWorkspaceStore((s) => s.workspaceId)
   const webCapture = useResearchWebCapture(workspaceId)
+  const activeWorkspaceOrigin = useWorkspaceStore((s) => s.activeWorkspaceOrigin)
+  const ownedWorkspaceBundle = useWorkspaceStore((s) => s.ownedWorkspaceBundle)
+  const ownedWorkspaceAttempt = useWorkspaceStore((s) => s.ownedWorkspaceAttempt)
+  const isOwnedWorkspace = activeWorkspaceOrigin?.kind === "server-owned"
+  const workspaceViewKey = JSON.stringify([
+    workspaceId,
+    activeWorkspaceOrigin?.kind || "legacy-local",
+    isOwnedWorkspace ? activeWorkspaceOrigin.scope.serverBase : null,
+    isOwnedWorkspace ? activeWorkspaceOrigin.scope.principalId : null,
+    isOwnedWorkspace ? activeWorkspaceOrigin.scope.organizationId : null
+  ])
+  // Distinguish same-ID account changes and A -> B -> A transitions.
+  const workspaceView = React.useMemo(
+    () => ({ key: workspaceViewKey, attempt: ownedWorkspaceAttempt }),
+    [workspaceViewKey, ownedWorkspaceAttempt]
+  )
+  const currentWorkspaceViewRef = React.useRef(workspaceView)
+  currentWorkspaceViewRef.current = workspaceView
   const workspaceName = useWorkspaceStore((s) => s.workspaceName) || ""
   const serverWorkspace = useWorkspaceStore((s) => s.serverWorkspace)
   const workspaceScopeKey = serverWorkspace?.scopeKey
@@ -1292,7 +1321,7 @@ const ResearchWorkspaceBody: React.FC = () => {
   React.useLayoutEffect(() => {
     setCitationPreviewRequest(null)
     setDiscussion(null)
-  }, [workspaceId, workspaceScopeKey])
+  }, [workspaceView, workspaceScopeKey])
   const studyMaterialsPolicy = useWorkspaceStore((s) => s.studyMaterialsPolicy)
   const activeDeepResearchReturnContext =
     isResearchWorkspaceDeepResearchReturnForWorkspace(
@@ -1397,6 +1426,14 @@ const ResearchWorkspaceBody: React.FC = () => {
     workspaceId && serverWorkspaceIdentity === workspaceId &&
     workspaceCapabilities?.workspace_id === workspaceId && workspaceCapabilities.versioned_quick_note_unlink
       ? workspaceId : null
+  const ownedWorkspaceReady =
+    isOwnedWorkspace &&
+    storeHydrated === true &&
+    ownedWorkspaceBundle?.workspace.id === workspaceId &&
+    !ownedWorkspaceAttempt
+  const workspaceServerReady = isOwnedWorkspace
+    ? ownedWorkspaceReady
+    : workspaceId != null && serverWorkspaceIdentity === workspaceId
   const isMountedRef = React.useRef(false)
   const deepResearchBundleImportRequestSeqRef = React.useRef(0)
   const [deepResearchBundleImportState, setDeepResearchBundleImportState] =
@@ -1428,9 +1465,10 @@ const ResearchWorkspaceBody: React.FC = () => {
   } = useSourceListViewState()
   const sourceSavedViewsController = useSourceSavedViews(
     workspaceId,
-    workspaceId !== null && serverWorkspaceIdentity === workspaceId,
+    workspaceServerReady,
     sourceListViewState,
-    applySourceListViewState
+    applySourceListViewState,
+    workspaceView
   )
   const [sourceViewOverlayRequest, setSourceViewOverlayRequest] =
     React.useState<SourceViewOverlayRequest | null>(null)
@@ -1472,12 +1510,13 @@ const ResearchWorkspaceBody: React.FC = () => {
   React.useLayoutEffect(() => {
     workspaceServerReconcileRequestSeqRef.current += 1
     workspaceServerReconcileSignatureRef.current = null
+    sourceStatusFailureRef.current = {}
     setServerWorkspaceIdentity(null)
     sourceLayoutWitness.current = null
-  }, [workspaceId, workspaceScopeKey])
+  }, [workspaceView, workspaceScopeKey])
 
   React.useEffect(() => {
-    if (!isStoreHydrated || !workspaceId) return
+    if (isOwnedWorkspace || !isStoreHydrated || !workspaceId) return
 
     if (!canReconcileWorkspaceServer) {
       if (statusGuardrailsEnabled) {
@@ -1576,6 +1615,10 @@ const ResearchWorkspaceBody: React.FC = () => {
             studyMaterialsPolicy,
             sources: sourcesToReconcile,
             selectedSourceIds,
+            isCurrent: () =>
+              !cancelled &&
+              currentWorkspaceViewRef.current === workspaceView &&
+              requestSeq === workspaceServerReconcileRequestSeqRef.current,
             onWorkspaceReady: workspace => {
               // Advance only on our own acknowledgement, never rebase an edit
               // onto a newer version returned by an unrelated source read.
@@ -1660,6 +1703,8 @@ const ResearchWorkspaceBody: React.FC = () => {
     }
   }, [
     canReconcileWorkspaceServer,
+    isOwnedWorkspace,
+    workspaceView,
     isStoreHydrated,
     selectedSourceIds,
     statusGuardrailsEnabled,
@@ -1807,8 +1852,31 @@ const ResearchWorkspaceBody: React.FC = () => {
         : "full"
 
   const workspaceChatMessages = React.useMemo(
-    () => (workspaceId ? workspaceChatSessions[workspaceId]?.messages || [] : []),
-    [workspaceChatSessions, workspaceId]
+    () =>
+      !isOwnedWorkspace && workspaceId
+        ? workspaceChatSessions[workspaceId]?.messages || []
+        : [],
+    [isOwnedWorkspace, workspaceChatSessions, workspaceId]
+  )
+  const activeWorkspaceSearchNotes = React.useMemo(
+    () =>
+      isOwnedWorkspace
+        ? (ownedWorkspaceReady ? ownedWorkspaceBundle?.notes || [] : []).map(
+            (note) => ({
+              id: note.id,
+              title: note.title,
+              content: note.content,
+              keywords: extractNoteKeywords(note),
+              isDraft: false
+            })
+          )
+        : workspaceSearchNotes,
+    [
+      isOwnedWorkspace,
+      ownedWorkspaceReady,
+      ownedWorkspaceBundle,
+      workspaceSearchNotes
+    ]
   )
 
   const globalSearchResults = React.useMemo(
@@ -1818,14 +1886,14 @@ const ResearchWorkspaceBody: React.FC = () => {
         sources,
         chatMessages: workspaceChatMessages,
         currentNote,
-        workspaceNotes: workspaceSearchNotes
+        workspaceNotes: activeWorkspaceSearchNotes
       }),
     [
       currentNote,
       globalSearchQuery,
       sources,
       workspaceChatMessages,
-      workspaceSearchNotes
+      activeWorkspaceSearchNotes
     ]
   )
 
@@ -1991,7 +2059,7 @@ const ResearchWorkspaceBody: React.FC = () => {
     workspaceProjectedSourceStatusByMediaIdRef.current.fallbackReady;
 
   useEffect(() => {
-    if (!statusGuardrailsEnabled) {
+    if (isOwnedWorkspace || !statusGuardrailsEnabled) {
       workspaceMigrationSignatureRef.current = null
       setWorkspaceMigrationLoading(false)
       setWorkspaceMigrationResult(null)
@@ -2150,6 +2218,8 @@ const ResearchWorkspaceBody: React.FC = () => {
         workspaceMigrationSignatureRef.current = null;
     }
   }, [
+    isOwnedWorkspace,
+    workspaceView,
     isStoreHydrated,
     serverWorkspace,
     statusGuardrailsEnabled,
@@ -2177,7 +2247,7 @@ const ResearchWorkspaceBody: React.FC = () => {
     if (
       !isStoreHydrated ||
       !workspaceId ||
-      serverWorkspaceIdentity !== workspaceId
+      !workspaceServerReady
     ) {
       workspaceStatusRequestSeqRef.current += 1
       workspaceStatusInFlightRef.current = false
@@ -2271,6 +2341,7 @@ const ResearchWorkspaceBody: React.FC = () => {
     }
 
     const refreshWorkspaceStatusProjection = async () => {
+      if (currentWorkspaceViewRef.current !== workspaceView) return
       if (workspaceStatusInFlightRef.current) return
       workspaceStatusInFlightRef.current = true
       const requestSeq = ++workspaceStatusRequestSeqRef.current
@@ -2281,7 +2352,11 @@ const ResearchWorkspaceBody: React.FC = () => {
           const workspaceContext = await tldwClient.getWorkspaceContext(
             activeWorkspaceId
           )
-          if (cancelled || requestSeq !== workspaceStatusRequestSeqRef.current) {
+          if (
+            cancelled ||
+            currentWorkspaceViewRef.current !== workspaceView ||
+            requestSeq !== workspaceStatusRequestSeqRef.current
+          ) {
             return
           }
           if (workspaceContext.workspace_id === activeWorkspaceId) {
@@ -2327,7 +2402,11 @@ const ResearchWorkspaceBody: React.FC = () => {
           tldwClient.getWorkspaceSourcesStatus(activeWorkspaceId),
           tldwClient.getWorkspaceCapabilities(activeWorkspaceId)
         ])
-        if (cancelled || requestSeq !== workspaceStatusRequestSeqRef.current) {
+        if (
+          cancelled ||
+          currentWorkspaceViewRef.current !== workspaceView ||
+          requestSeq !== workspaceStatusRequestSeqRef.current
+        ) {
           return
         }
 
@@ -2363,12 +2442,20 @@ const ResearchWorkspaceBody: React.FC = () => {
           statusProjectionErrors.length > 0 ? statusProjectionErrors.join("; ") : null
         )
       } catch (error) {
-        if (cancelled || requestSeq !== workspaceStatusRequestSeqRef.current) {
+        if (
+          cancelled ||
+          currentWorkspaceViewRef.current !== workspaceView ||
+          requestSeq !== workspaceStatusRequestSeqRef.current
+        ) {
           return
         }
         setWorkspaceStatusProjectionError(describeWorkspaceStatusProjectionError(error))
       } finally {
-        if (!cancelled && requestSeq === workspaceStatusRequestSeqRef.current) {
+        if (
+          !cancelled &&
+          currentWorkspaceViewRef.current === workspaceView &&
+          requestSeq === workspaceStatusRequestSeqRef.current
+        ) {
           setWorkspaceStatusProjectionLoading(false)
           workspaceStatusInFlightRef.current = false
         }
@@ -2387,7 +2474,8 @@ const ResearchWorkspaceBody: React.FC = () => {
     }
   }, [
     isStoreHydrated,
-    serverWorkspaceIdentity,
+    workspaceServerReady,
+    workspaceView,
     setSourceStatusByMediaId,
     statusGuardrailsEnabled,
     selectedSourceIds,
@@ -2560,6 +2648,7 @@ const ResearchWorkspaceBody: React.FC = () => {
   }, [dismissOnboardingOverlay, messageApi, startTutorial, t])
 
   useEffect(() => {
+    if (isOwnedWorkspace) return
     const normalizedWorkspaceTag =
       typeof workspaceTag === "string" ? workspaceTag.trim() : ""
 
@@ -2580,7 +2669,7 @@ const ResearchWorkspaceBody: React.FC = () => {
             : buildWorkspaceNotesSearchPath(normalizedWorkspaceTag),
           method: "GET"
         })
-        if (controller.signal.aborted || scope?.scopeInvalidatedSignal.aborted) return
+        if (currentWorkspaceViewRef.current !== workspaceView || controller.signal.aborted || scope?.scopeInvalidatedSignal.aborted) return
 
         const noteById = new Map<string | number, SearchableWorkspaceNote>()
         const readScope = scope && { authority: servicePromptAuthorityKey(scope.requestScope), signal: controller.signal }
@@ -2624,10 +2713,32 @@ const ResearchWorkspaceBody: React.FC = () => {
       window.removeEventListener("research-quick-notes-changed", refresh)
       controller.abort()
     }
-  }, [workspaceId, workspaceTag, linkedQuickNotesWorkspaceId])
+  }, [isOwnedWorkspace, workspaceView, workspaceId, workspaceTag, linkedQuickNotesWorkspaceId])
 
   const hydrateAndFocusNote = React.useCallback(
     async (result: WorkspaceGlobalSearchResult) => {
+      if (
+        !isMountedRef.current ||
+        currentWorkspaceViewRef.current !== workspaceView
+      ) return
+      if (isOwnedWorkspace) {
+        if (!ownedWorkspaceReady) return
+        if (result.noteId != null && currentNote?.id !== result.noteId) {
+          const note = ownedWorkspaceBundle?.notes.find(
+            (entry) => entry.id === result.noteId
+          )
+          if (!note) return
+          loadNote({
+            id: note.id,
+            title: note.title,
+            content: note.content,
+            keywords: extractNoteKeywords(note),
+            version: note.version
+          })
+        }
+        focusWorkspaceNote(result.noteField || "content")
+        return
+      }
       if (
         result.noteId != null &&
         (typeof result.noteId === "string" || Number.isFinite(result.noteId)) &&
@@ -2645,7 +2756,7 @@ const ResearchWorkspaceBody: React.FC = () => {
             path: buildWorkspaceNotePath(result.noteId),
             method: "GET"
           })
-          if (!isMountedRef.current || scope?.scopeInvalidatedSignal.aborted ||
+          if (currentWorkspaceViewRef.current !== workspaceView || !isMountedRef.current || scope?.scopeInvalidatedSignal.aborted ||
               useWorkspaceStore.getState().workspaceId !== workspaceId || String(note.id) !== String(result.noteId)) return
           const workspaceTagBase = listed?.workspaceTagBase
           loadNote({
@@ -2667,9 +2778,24 @@ const ResearchWorkspaceBody: React.FC = () => {
         }
       }
 
-      focusWorkspaceNote(result.noteField || "content")
+      if (
+        isMountedRef.current &&
+        currentWorkspaceViewRef.current === workspaceView
+      ) {
+        focusWorkspaceNote(result.noteField || "content")
+      }
     },
-    [currentNote?.id, focusWorkspaceNote, loadNote, workspaceId, workspaceSearchNotes]
+    [
+      currentNote?.id,
+      focusWorkspaceNote,
+      loadNote,
+      isOwnedWorkspace,
+      ownedWorkspaceReady,
+      ownedWorkspaceBundle,
+      workspaceId,
+      workspaceSearchNotes,
+      workspaceView
+    ]
   )
 
   const focusWorkspacePane = React.useCallback(
@@ -3222,7 +3348,7 @@ const ResearchWorkspaceBody: React.FC = () => {
   const initRef = React.useRef(initializeWorkspace)
   initRef.current = initializeWorkspace
   useEffect(() => {
-    if (!isStoreHydrated) return
+    if (isOwnedWorkspace || !isStoreHydrated) return
     if (workspaceId) return
 
     let cancelled = false
@@ -3235,6 +3361,7 @@ const ResearchWorkspaceBody: React.FC = () => {
       lastWorkspaceId = nextWorkspaceId
     })
     const current = () => !cancelled && !restoration.signal.aborted &&
+      currentWorkspaceViewRef.current === workspaceView &&
       useWorkspaceStore.getState().storeHydrated !== false &&
       useWorkspaceStore.getState().workspaceId === origin
     void Promise.resolve().then(async () => {
@@ -3282,7 +3409,7 @@ const ResearchWorkspaceBody: React.FC = () => {
       restoration.abort()
       stopWorkspace()
     }
-  }, [isStoreHydrated, workspaceId, installServerWorkspace, workspaceRestoreAttempt])
+  }, [isOwnedWorkspace, workspaceView, isStoreHydrated, workspaceId, installServerWorkspace, workspaceRestoreAttempt])
 
   useEffect(() => {
     if (!statusGuardrailsEnabled) return
@@ -3346,10 +3473,10 @@ const ResearchWorkspaceBody: React.FC = () => {
   ])
 
   const knowledgeImport = useResearchWorkspacePrefill(
-    workspaceId,
-    isStoreHydrated &&
+    isOwnedWorkspace ? null : workspaceId,
+    !isOwnedWorkspace && isStoreHydrated &&
       (!canReconcileWorkspaceServer || serverWorkspaceIdentity === workspaceId),
-    workspaceId !== null && serverWorkspaceIdentity === workspaceId,
+    !isOwnedWorkspace && workspaceId !== null && serverWorkspaceIdentity === workspaceId,
   )
 
   useEffect(() => {
@@ -3385,6 +3512,19 @@ const ResearchWorkspaceBody: React.FC = () => {
     if (typeof window === "undefined") return
 
     const handleKeyboardShortcut = (event: KeyboardEvent) => {
+      // The recovery modal must retain focus and the unsaved owned activation.
+      if (
+        isOwnedWorkspace &&
+        Array.from(
+          document.querySelectorAll<HTMLElement>(
+            "[data-workspace-blocking-recovery]"
+          )
+        ).some(
+          (element) => element.dataset.workspaceBlockingRecovery === workspaceId
+        )
+      )
+        return
+
       const key = event.key.toLowerCase()
       const code = event.code
       const hasPrimaryModifier = event.metaKey || event.ctrlKey
@@ -3503,6 +3643,8 @@ const ResearchWorkspaceBody: React.FC = () => {
     focusNewNoteTitle,
     focusWorkspaceNote,
     focusWorkspacePane,
+    isOwnedWorkspace,
+    workspaceId,
     openGlobalSearch,
     startNewNoteWithUndo,
     t
@@ -3642,6 +3784,8 @@ const ResearchWorkspaceBody: React.FC = () => {
   }, [workspaceId])
 
   useEffect(() => {
+    // Owned workspaces use the canonical status projection, even when degraded.
+    if (isOwnedWorkspace) return
     if (!statusGuardrailsEnabled) return
     if (!isStoreHydrated) return
     if (processingMediaIds.length === 0) return
@@ -3649,6 +3793,7 @@ const ResearchWorkspaceBody: React.FC = () => {
     let cancelled = false
 
     const pollStatuses = async () => {
+      if (currentWorkspaceViewRef.current !== workspaceView) return
       void trackResearchWorkspaceTelemetry({
         type: "source_status_polled",
         workspace_id: workspaceId || null,
@@ -3672,7 +3817,7 @@ const ResearchWorkspaceBody: React.FC = () => {
               include_version_content: false,
               suppressBackendUnavailableEvent: true
             })
-            if (cancelled) return
+            if (cancelled || currentWorkspaceViewRef.current !== workspaceView) return
 
             if (isMediaLikelyReadyForRag(detail)) {
               const projectedSourceSnapshot =
@@ -3699,7 +3844,7 @@ const ResearchWorkspaceBody: React.FC = () => {
               })
             }
           } catch (error) {
-            if (cancelled) return
+            if (cancelled || currentWorkspaceViewRef.current !== workspaceView) return
 
             const nextFailureCount =
               (sourceStatusFailureRef.current[mediaId] || 0) + 1
@@ -3724,6 +3869,8 @@ const ResearchWorkspaceBody: React.FC = () => {
       processingSourceTickRef.current = null
     }
   }, [
+    isOwnedWorkspace,
+    workspaceView,
     isStoreHydrated,
     processingMediaIds,
     setSourceStatusByMediaId,

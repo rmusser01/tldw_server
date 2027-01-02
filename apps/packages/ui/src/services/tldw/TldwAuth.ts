@@ -22,6 +22,7 @@ import {
 } from "@/services/tldw/verified-principal-reuse"
 import { deriveScopedUserId, deriveTokenOrgId } from "@/utils/media-navigation-scope"
 import { captureTtsPreferenceScope, removeCurrentTtsBackendPreferences } from "@/services/settings/tts-backend-preferences"
+import { clearCloneRecovery, CLONE_RECOVERY_KEY } from "@/services/shared-clone-recovery"
 
 export interface LoginCredentials {
   username: string
@@ -61,14 +62,30 @@ const API_KEY_VALIDATION_TIMEOUT_MS = 30000
 // The server sends the mail before it answers.
 export const EMAIL_LINK_TIMEOUT_MS = 60_000
 
-const emitLogoutPrincipalBoundary = (): void => {
+async function outgoingCloneScope(): Promise<string | undefined> {
+  try {
+    if (typeof window === "undefined" || !Object.keys(window.localStorage).some(
+      key => key === CLONE_RECOVERY_KEY || key.startsWith(`${CLONE_RECOVERY_KEY}:`)
+    )) return
+    const { createSharedWorkspaceCloneContext } = await import("./domains/shared-workspaces")
+    const context = await createSharedWorkspaceCloneContext(AbortSignal.timeout(3000))
+    return context.scope
+  } catch {
+    // Offline or unverifiable logout must not erase another account's commands.
+    return undefined
+  }
+}
+
+const emitLogoutPrincipalBoundary = async (scope?: string): Promise<void> => {
   void clearFlashcardsGenerateHandoffs().catch(() => console.warn("Could not clear private Flashcards transfers during sign-out."))
+  const cleanup = clearCloneRecovery(scope)
   if (typeof window === "undefined") return
   window.dispatchEvent(
     new CustomEvent("tldw:auth-principal-changed", {
       detail: { kind: "logout" }
     })
   )
+  await cleanup
 }
 
 const buildApiKeyValidationUrl = (serverUrl: string): string => {
@@ -394,7 +411,10 @@ export class TldwAuthService {
     if (!config) {
       return
     }
-    const outgoing = await captureTtsPreferenceScope().catch(() => null)
+    const [outgoing, cloneScope] = await Promise.all([
+      captureTtsPreferenceScope().catch(() => null),
+      outgoingCloneScope()
+    ])
     if (revision !== getAuthConnectionRevision()) return
     // An unverified self-hosted owner can still have durable preferences.
     const speechPreferencesCleared = outgoing
@@ -416,11 +436,11 @@ export class TldwAuthService {
         })
         if (revision !== getAuthConnectionRevision()) return
         await tldwClient.clearCookieSingleUserSession()
-        emitLogoutPrincipalBoundary()
+        await emitLogoutPrincipalBoundary(cloneScope)
         return outcome(true)
       }
       await tldwClient.clearManualSingleUserCredentials()
-      emitLogoutPrincipalBoundary()
+      await emitLogoutPrincipalBoundary(cloneScope)
       return outcome(true)
     }
 
@@ -451,7 +471,7 @@ export class TldwAuthService {
     }
 
     clearStandaloneHtmlSessionRecords()
-    emitLogoutPrincipalBoundary()
+    await emitLogoutPrincipalBoundary(cloneScope)
     return outcome(remoteLogoutConfirmed)
   }
 

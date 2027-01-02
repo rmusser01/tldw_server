@@ -22,8 +22,13 @@ from tldw_Server_API.app.core.Sync.v2.models import SyncEnvelopeCreate
 from tldw_Server_API.app.core.Sync.v2.security import (
     server_trusted_encryption_status_from_config,
 )
+from tldw_Server_API.app.core.Sync.v2.server_origin import (
+    SyncServerOriginMaterializationError,
+    capture_server_origin_mutation,
+)
 from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service, SyncV2Settings
 from tldw_Server_API.app.core.Sync.v2.store import SyncV2Store
+from tldw_Server_API.tests.DB_Management.test_conversation_assistant_startup import db_factory as db_factory
 
 
 def _ready_encryption():
@@ -382,6 +387,119 @@ def test_chat_conversation_upsert_update_and_tombstone_project_to_chacha(
     assert state is not None
     assert state.deleted is True
     assert state.object_revision == 3
+
+
+@pytest.mark.parametrize("operation", ["upsert", "held", "unheld"])
+def test_chat_projection_busy_leaves_accepted_envelope_replayable(sync_service, db_factory, operation):
+    product, blocker = db_factory(), db_factory()
+    sync_service.materializers["chat.conversation"] = ChatConversationMaterializer(product)
+    store = sync_service.store
+    dataset, domain, chat_id = "dataset-1", "chat.conversation", "conv-1"
+
+    envelope = _conversation_envelope()
+    if operation == "held":
+        assert [row.apply_status for row in _push_one(sync_service, envelope).accepted] == ["applied"]
+    elif operation == "unheld":
+        product.add_conversation({"id": chat_id, "title": "Local copy"})
+    before = product.get_conversation_by_id(chat_id, include_deleted=True)
+    state = store.get_object_state(dataset, domain, chat_id)
+    if operation != "upsert":
+        envelope = _conversation_envelope(
+            client_envelope_id="env-delete", client_sequence=2, operation="tombstone", deleted=True,
+            payload={}, payload_hash="sha256:delete", object_revision=2,
+            base_server_cursor=state.latest_server_cursor if state else None,
+            base_object_revision=state.object_revision if state else None,
+            base_object_hash=state.object_hash if state else None,
+        )
+
+    if product.backend_type.value == "postgresql":
+        with product.transaction() as conn:
+            conn.execute("SET lock_timeout = '100ms'")
+    else:
+        product.get_connection().execute("PRAGMA busy_timeout = 0")
+
+    with blocker._keyword_publication():
+        pushed = _push_one(sync_service, envelope)
+        assert not pushed.conflicts and not pushed.rejected
+        assert [(item.apply_status, item.apply_error_code) for item in pushed.accepted] == [
+            ("failed", "sync_projection_busy"),
+        ]
+        assert store.get_object_state(dataset, domain, chat_id) == state
+        assert product.get_conversation_by_id(chat_id, include_deleted=True) == before
+
+    replayed = _push_one(sync_service, envelope)
+    assert [(item.server_sequence, item.apply_status) for item in replayed.accepted] == [
+        (pushed.accepted[0].server_sequence, "applied"),
+    ]
+    stored = next(
+        item for item in store.list_envelopes_for_entity(dataset, domain, entity_id=chat_id, limit=10)
+        if item.client_envelope_id == envelope.client_envelope_id
+    )
+    assert (stored.object_id, stored.payload, stored.payload_hash) == (chat_id, envelope.payload, envelope.payload_hash)
+    state = store.get_object_state(dataset, domain, chat_id)
+    assert (state.latest_server_cursor, state.object_revision, state.deleted) == (
+        stored.server_cursor, envelope.object_revision, envelope.deleted,
+    )
+    projected = product.get_conversation_by_id(chat_id, include_deleted=True)
+    assert (projected["version"], bool(projected["deleted"])) == (envelope.object_revision, envelope.deleted)
+
+
+@pytest.mark.parametrize("operation", ["upsert", "held", "unheld", "protected"])
+def test_server_origin_chat_capture_preserves_outcome_after_committed_cleanup_fault(
+    sync_service, chacha_db, monkeypatch, operation,
+):
+    profile = sync_service.bootstrap_profile(
+        user_id="user-1", mode="server_frontend", device_id="frontend-device",
+        requested_domains=["chat.conversation", "chat.message"],
+    )
+    assert profile.active_dataset_id is not None
+    chat_id = "capture-chat"
+
+    def capture(mutation):
+        return capture_server_origin_mutation(
+            sync_service, user_id="user-1", domain="chat.conversation", operation=mutation,
+            object_id=chat_id, payload={"title": "Captured"} if mutation == "upsert" else {}, source="server_api",
+        )
+
+    if operation == "held":
+        assert capture("upsert").envelope.apply_status == "applied"
+    elif operation in {"unheld", "protected"}:
+        chacha_db.add_conversation({"id": chat_id, "title": "Local copy"})
+        if operation == "protected":
+            with chacha_db.transaction() as conn:
+                conn.execute("UPDATE conversations SET native_bundle_json = ? WHERE id = ?", ("{}", chat_id))
+
+    raw = chacha_db.get_connection()
+    refresh = raw._refresh_publication_authorizer
+    faults = []
+
+    def fail_committed_cleanup():
+        admission = raw._publication_control
+        if admission.native_outcome == "committed":
+            faults.append(admission.native_outcome)
+            raise RuntimeError("controlled checkout cleanup failure")
+        refresh()
+
+    monkeypatch.setattr(raw, "_refresh_publication_authorizer", fail_committed_cleanup)
+    if operation == "protected":
+        with pytest.raises(SyncServerOriginMaterializationError) as capture_error:
+            capture("tombstone")
+        assert capture_error.value.envelope.apply_status == "conflict"
+    else:
+        captured = capture("upsert" if operation == "upsert" else "tombstone")
+        assert captured.envelope.apply_status == "applied"
+
+    assert faults == ["committed"] and chacha_db.get_connection() is not raw
+    row = chacha_db.get_conversation_by_id(chat_id, include_deleted=True)
+    state = sync_service.store.get_object_state(profile.active_dataset_id, "chat.conversation", chat_id)
+    if operation == "protected":
+        assert state is None
+        assert (row["native_bundle_json"], bool(row["deleted"])) == ("{}", False)
+    else:
+        assert (state.latest_server_cursor, state.object_revision, state.deleted) == (
+            captured.envelope.server_cursor, row["version"], operation != "upsert",
+        )
+        assert bool(row["deleted"]) is state.deleted
 
 
 def test_stale_conversation_base_conflicts_without_overwriting_projection(

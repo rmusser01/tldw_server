@@ -5,8 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -20,11 +23,26 @@ from tldw_Server_API.app.api.v1.endpoints import web_clipper as web_clipper_endp
 from tldw_Server_API.app.api.v1.schemas.web_clipper_schemas import WebClipperSaveRequest, WebClipperSaveResponse
 from tldw_Server_API.app.core import config
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
+    BackendManagedTransaction,
+    BackendType,
+    CharactersRAGDB,
+    KeywordPublicationBusyError,
+    TransactionContextManager,
+)
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.legacy_attachment_source import LegacyAttachmentSource
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 from tldw_Server_API.app.core.Notes.organization_capture import stable_note_id
+from tldw_Server_API.app.core.Notes_Graph.semantic_content import semantic_content_fingerprint
+from tldw_Server_API.app.core.Sync.v2 import server_origin
+from tldw_Server_API.app.core.WebClipper.service import WebClipperService
+from tldw_Server_API.tests.Notes_Graph.integration.test_semantic_note_lifecycle_postgres import (
+    DATASET_ID,
+    _activate_semantic_generation,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -39,9 +57,15 @@ class _JobManagerDouble:
 
 
 @pytest.fixture()
-def client_with_web_clipper_db(tmp_path):
+def client_with_web_clipper_db(tmp_path, request, monkeypatch):
     db_path = tmp_path / "web_clipper_integration.db"
-    db = CharactersRAGDB(str(db_path), client_id="web_clipper_user")
+    backend = (
+        request.getfixturevalue("pg_restricted_backend")
+        if getattr(request, "param", None) == "postgres"
+        else None
+    )
+    client_id = "1" if backend is not None else "web_clipper_user"
+    db = CharactersRAGDB(str(db_path), client_id=client_id, backend=backend)
     db.workspace_store.upsert_workspace("ws-1", "Research Workspace")
     media_db = MediaDatabase(db_path=str(tmp_path / "web_clipper_media.db"), client_id="1")
     media_db.initialize_db()
@@ -63,6 +87,8 @@ def client_with_web_clipper_db(tmp_path):
         yield media_db
 
     fastapi_app = FastAPI()
+    if backend is not None:
+        fastapi_app.add_middleware(ChaChaOperationMiddleware)
     fastapi_app.include_router(web_clipper_endpoint.router, prefix="/api/v1/web-clipper")
 
     fastapi_app.dependency_overrides[get_request_user] = override_user
@@ -74,11 +100,14 @@ def client_with_web_clipper_db(tmp_path):
     fastapi_app.state.web_clipper_media_db = media_db
     fastapi_app.state.web_clipper_job_manager = job_manager
 
-    with TestClient(fastapi_app) as client:
-        yield client
-
-    fastapi_app.dependency_overrides.clear()
-    db.close_connection()
+    monkeypatch.setattr(server_origin, "get_active_server_origin_sync_service_for_user", lambda _: None)
+    try:
+        with TestClient(fastapi_app) as client:
+            yield client
+    finally:
+        fastapi_app.dependency_overrides.clear()
+        db.close_all_connections()
+        media_db.close_connection()
 
 
 def _save_payload(
@@ -162,7 +191,7 @@ def test_saved_clip_status_returns_exact_overflow_and_replaces_it_on_edit(client
     assert budget["full_extract_spillover"] is None
     reopened = CharactersRAGDB(client.app.state.web_clipper_db.db_path, client_id="web_clipper_reader")
     try:
-        document = reopened.get_note_clipper_document_by_clip_id(clip_id)
+        document = reopened.note_clipper_store.get_note_clipper_document_by_clip_id(clip_id)
         assert document["content_budget_json"] == budget
     finally:
         reopened.close_connection()
@@ -188,9 +217,9 @@ def test_status_preserves_a_legacy_alternate_extract(client_with_web_clipper_db:
     assert save.status_code == 200, save.text  # nosec B101
 
     # Older writers could store a different extraction even when both lengths matched.
-    document = db.get_note_clipper_document_by_clip_id(clip_id)
+    document = db.note_clipper_store.get_note_clipper_document_by_clip_id(clip_id)
     legacy_budget = {**document["content_budget_json"], "full_extract_spillover": "B" * 20_001}
-    db.upsert_note_clipper_document(
+    db.note_clipper_store.upsert_note_clipper_document(
         clip_id=clip_id,
         note_id=document["note_id"],
         clip_type=document["clip_type"],
@@ -303,8 +332,8 @@ def test_web_clipper_rejects_occupied_canonical_id_without_claiming_note(client_
     assert response.status_code == 409, response.text
     assert db.get_note_by_id(note_id) == before
     assert db.count_notes(include_deleted=True) == 1
-    assert db.get_note_clipper_document_by_clip_id(clip_id) is None
-    assert db.get_note_clipper_document_by_note_id(note_id) is None
+    assert db.note_clipper_store.get_note_clipper_document_by_clip_id(clip_id) is None
+    assert db.note_clipper_store.get_note_clipper_document_by_note_id(note_id) is None
 
 
 def test_new_clipper_slot_preserves_simultaneous_manual_upload(client_with_web_clipper_db, monkeypatch, tmp_path):
@@ -540,6 +569,331 @@ def test_web_clipper_enrichment_conflict_flow(client_with_web_clipper_db: TestCl
     assert status_response.json()["analysis"]["ocr"]["structured_payload"]["raw_text"] == "Captured text summary."
 
 
+_LOCAL_CLIP_BACKENDS = pytest.mark.parametrize(
+    "client_with_web_clipper_db",
+    ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)],
+    indirect=True,
+)
+
+
+@_LOCAL_CLIP_BACKENDS
+@pytest.mark.parametrize("operation", ["capture", "recapture", "enrich"])
+def test_local_clip_write_settles_note_document_and_outbox_together(
+    client_with_web_clipper_db: TestClient, monkeypatch: pytest.MonkeyPatch, operation: str,
+) -> None:
+    client = client_with_web_clipper_db
+    db: CharactersRAGDB = client.app.state.web_clipper_db
+    db.task_store.bind_local_task_graph_to_dataset(owner_user_id=db.owner_user_id, target_dataset_id=DATASET_ID)
+    generation_id = _activate_semantic_generation(db)
+    clip_id = "atomic-clip"
+    note_id = stable_note_id("web-clipper", f"1\0{clip_id}")
+    path = "/api/v1/web-clipper/save"
+    body = _save_payload(clip_id=clip_id, destination_mode="note")
+    if operation != "capture":
+        seeded = client.post(path, json=body)
+        assert seeded.status_code == 200, seeded.text
+        assert seeded.json()["note"]["version"] == 1
+    if operation == "enrich":
+        path = f"/api/v1/web-clipper/{clip_id}/enrichments"
+        body = {
+            "clip_id": clip_id,
+            "enrichment_type": "ocr",
+            "status": "complete",
+            "inline_summary": "Measured evidence from the page.",
+            "structured_payload": {"raw_text": "Measured evidence from the page."},
+            "source_note_version": 1,
+        }
+    elif operation == "recapture":
+        body["note"]["title"] = "Changed capture title"
+        body["content"]["visible_body"] = "Revised content for the existing clip."
+
+    def snapshot(conn: Any) -> dict[str, Any]:
+        db.note_semantic_store._set_scope(conn, DATASET_ID)
+        scope = (db.owner_user_id, DATASET_ID, note_id)
+        state = conn.execute(
+            "SELECT content_version,content_fingerprint,dirty_generation,state "
+            "FROM note_semantic_note_state WHERE owner_user_id=? AND dataset_id=? AND note_id=?",
+            scope,
+        ).fetchone()
+        work = conn.execute(
+            "SELECT id,kind,generation_id,dirty_generation,fencing_token,claim_state "
+            "FROM note_semantic_work WHERE owner_user_id=? AND dataset_id=? AND note_id=? ORDER BY kind",
+            scope,
+        ).fetchall()
+        legacy = []
+        if db.backend_type == BackendType.SQLITE:
+            legacy = [dict(row) for row in conn.execute(
+                "SELECT operation,version,payload FROM sync_log WHERE entity='notes' AND entity_id=? ORDER BY change_id",
+                (note_id,),
+            ).fetchall()]
+        return {
+            "note": db.get_note_by_id(note_id),
+            "document": db.note_clipper_store._fetch_note_clipper_document_row(column="clip_id", value=clip_id, conn=conn),
+            "state": dict(state) if state else None,
+            "outbox": [dict(row) for row in work],
+            "legacy": legacy,
+        }
+
+    with db.transaction() as conn:
+        before = snapshot(conn)
+    pending = []
+    write_method = "update_note_clipper_analysis" if operation == "enrich" else "upsert_note_clipper_document"
+    write_document = getattr(db.note_clipper_store, write_method)
+
+    def fail_after_clip_document_write(**fields):
+        write_document(**fields)
+        pending.append(snapshot(fields["conn"]))
+        error = BackendDatabaseError if db.backend_type == BackendType.POSTGRESQL else sqlite3.OperationalError
+        raise error("Injected failure after note, outbox and clip document writes")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db.note_clipper_store, write_method, fail_after_clip_document_write)
+        failed = client.post(path, json=body)
+
+    assert failed.status_code == 500, failed.text
+    assert "Injected failure" not in failed.text
+    assert len(pending) == 1
+    with db.transaction() as conn:
+        assert snapshot(conn) == before
+
+    retried = client.post(path, json=body)
+    assert retried.status_code == 200, retried.text
+    with db.transaction() as conn:
+        saved = snapshot(conn)
+
+    version = 1 if operation == "capture" else 2
+    state_content = {
+        "capture": "Alpha paragraph.",
+        "recapture": "Revised content for the existing clip.",
+        "enrich": "Measured evidence from the page.",
+    }[operation]
+    for observed in (pending[0], saved):
+        note = observed["note"]
+        assert note["version"] == observed["document"]["source_note_version"] == version
+        assert observed["document"]["note_id"] == note["id"] == note_id
+        assert state_content in note["content"]
+        assert observed["state"]["content_version"] == version
+        assert observed["state"]["content_fingerprint"] == semantic_content_fingerprint(
+            note["title"], note["content"], version,
+        )
+        [work] = observed["outbox"]
+        assert (work["kind"], work["generation_id"], work["dirty_generation"], work["claim_state"]) == (
+            "index_note", generation_id, version, "pending",
+        )
+        if db.backend_type == BackendType.SQLITE:
+            assert len(observed["legacy"]) == version
+            entry = observed["legacy"][-1]
+            assert (entry["operation"], entry["version"]) == ("create" if version == 1 else "update", version)
+            assert json.loads(entry["payload"])["content"] == note["content"]
+
+
+@_LOCAL_CLIP_BACKENDS
+def test_local_clip_save_does_not_overwrite_a_newer_clip_after_commit(
+    client_with_web_clipper_db: TestClient, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = client_with_web_clipper_db
+    db: CharactersRAGDB = client.app.state.web_clipper_db
+    clip_id = "overlapping-clip"
+    path = "/api/v1/web-clipper/save"
+    first_body = _save_payload(clip_id=clip_id, destination_mode="note")
+    next_body = _save_payload(clip_id=clip_id, destination_mode="note")
+    next_body["source_title"] = "Updated source title"
+    next_body["note"]["title"] = "Updated capture"
+    next_body["capture_metadata"] = {"fallback_path": ["newer"]}
+    paused = Event()
+    release = Event()
+    persist_attachments = WebClipperService._persist_attachments
+
+    def pause_first_save(service, **kwargs):
+        if not paused.is_set():
+            paused.set()
+            assert release.wait(15), "Timed out waiting for the newer clip to finish"
+        return persist_attachments(service, **kwargs)
+
+    monkeypatch.setattr(WebClipperService, "_persist_attachments", pause_first_save)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        first = executor.submit(client.post, path, json=first_body)
+        try:
+            assert paused.wait(15), "The first clip did not reach its post-commit step"
+            later = client.post(path, json=next_body)
+            assert later.status_code == 200, later.text
+            assert later.json()["note"]["version"] == 2
+            newer_document = db.note_clipper_store.get_note_clipper_document_by_clip_id(clip_id)
+            assert newer_document is not None
+        finally:
+            release.set()
+        first_response = first.result(timeout=15)
+
+    assert first_response.status_code == 200, first_response.text
+    assert first_response.json()["note"]["version"] == 1
+    saved_document = db.note_clipper_store.get_note_clipper_document_by_clip_id(clip_id)
+    assert saved_document == newer_document
+    assert saved_document["source_note_version"] == 2
+    assert saved_document["capture_metadata_json"]["fallback_path"] == ["newer"]
+
+
+@pytest.mark.parametrize(
+    ("client_with_web_clipper_db", "outcome_first"),
+    [
+        ("sqlite", False),
+        pytest.param("postgres", False, marks=pytest.mark.postgres),
+        pytest.param("postgres", True, marks=pytest.mark.postgres),
+    ],
+    indirect=["client_with_web_clipper_db"],
+)
+def test_local_enrichment_and_save_outcome_do_not_overwrite_each_other(
+    client_with_web_clipper_db: TestClient, monkeypatch: pytest.MonkeyPatch, outcome_first: bool,
+) -> None:
+    client = client_with_web_clipper_db
+    clip_id = "enrichment-overlap"
+    clip_path = f"/api/v1/web-clipper/{clip_id}"
+    body = _save_payload(clip_id=clip_id, destination_mode="note")
+    saving = Event()
+    release_save = Event()
+    enriching = Event()
+    release_enrichment = Event()
+
+    def pause_save(_service, *, warnings, **_kwargs):
+        warnings.append("Optional file was not saved.")
+        saving.set()
+        assert release_save.wait(15), "Timed out waiting to record the save outcome"
+        return []
+
+    persist = WebClipperService.persist_enrichment
+
+    def pause_enrichment(self, *args, **kwargs):
+        # Pause before the note lock: the current writer holds it through the analysis update.
+        enriching.set()
+        assert release_enrichment.wait(15), "Timed out waiting to finish enrichment"
+        return persist(self, *args, **kwargs)
+
+    monkeypatch.setattr(WebClipperService, "_persist_attachments", pause_save)
+    if outcome_first:
+        monkeypatch.setattr(WebClipperService, "persist_enrichment", pause_enrichment)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        save = executor.submit(client.post, "/api/v1/web-clipper/save", json=body)
+        try:
+            assert saving.wait(15), "The save did not reach its post-commit step"
+            pending = client.get(clip_path)
+            assert pending.status_code == 200, pending.text
+            assert not any(key.startswith("_") for key in pending.json()["content_budget"])
+
+            def unavailable_sync(_owner):
+                raise AssertionError("A status-only enrichment does not use Sync capture")
+
+            monkeypatch.setattr(server_origin, "get_active_server_origin_sync_service_for_user", unavailable_sync)
+            enrichment = executor.submit(
+                client.post,
+                f"{clip_path}/enrichments",
+                json={
+                    "clip_id": clip_id,
+                    "enrichment_type": "ocr",
+                    "status": "failed",
+                    "error": "OCR unavailable",
+                    "source_note_version": 1,
+                },
+            )
+            if outcome_first:
+                assert enriching.wait(15), "Enrichment did not reach the writer"
+                release_save.set()
+                saved = save.result(timeout=15)
+                release_enrichment.set()
+                enriched = enrichment.result(timeout=15)
+            else:
+                enriched = enrichment.result(timeout=15)
+                release_save.set()
+                saved = save.result(timeout=15)
+        finally:
+            release_save.set()
+            release_enrichment.set()
+
+    assert enriched.status_code == 200, enriched.text
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["status"] == "saved_with_warnings"
+    status = client.get(clip_path)
+    assert status.status_code == 200, status.text
+    result = status.json()
+    assert result["status"] == saved.json()["status"]
+    assert result["content_budget"]["warnings"] == saved.json()["warnings"]
+    assert result["analysis"]["ocr"]["error"] == "OCR unavailable"
+
+
+@pytest.mark.parametrize("operation", ["save", "enrichment"])
+def test_local_clip_publication_contention_is_retryable(
+    client_with_web_clipper_db: TestClient, monkeypatch: pytest.MonkeyPatch, operation: str,
+) -> None:
+    client = client_with_web_clipper_db
+    db: CharactersRAGDB = client.app.state.web_clipper_db
+    clip_id = "busy-clip"
+    path = "/api/v1/web-clipper/save"
+    body = _save_payload(clip_id=clip_id, destination_mode="note")
+    if operation == "enrichment":
+        initial = client.post(path, json=body)
+        assert initial.status_code == 200, initial.text
+        path = f"/api/v1/web-clipper/{clip_id}/enrichments"
+        body = {
+            "clip_id": clip_id,
+            "enrichment_type": "ocr",
+            "status": "complete",
+            "inline_summary": "A summary",
+            "source_note_version": initial.json()["note"]["version"],
+        }
+
+    def busy():
+        raise KeywordPublicationBusyError("Internal publication lock details")
+
+    monkeypatch.setattr(db, "_keyword_publication", busy)
+    response = client.post(path, json=body)
+    assert response.status_code == 503, response.text
+    assert response.headers["Retry-After"] == "1"
+    assert "Internal publication lock details" not in response.text
+
+
+@_LOCAL_CLIP_BACKENDS
+@pytest.mark.parametrize("fault", ["checkout_cleanup", "outcome"])
+def test_local_clip_save_reports_a_committed_note_after_later_failure(
+    client_with_web_clipper_db: TestClient, monkeypatch: pytest.MonkeyPatch, fault: str,
+) -> None:
+    client = client_with_web_clipper_db
+    db: CharactersRAGDB = client.app.state.web_clipper_db
+    discarded = []
+    if fault == "checkout_cleanup":
+        manager = BackendManagedTransaction if db.backend_type == BackendType.POSTGRESQL else TransactionContextManager
+        finish = manager._finish_publication
+
+        def discard_after_commit(transaction, *, discard=False):
+            admission = transaction._publication_admission
+            if admission.native_outcome == "committed":
+                discarded.append(admission.connection)
+                discard = True
+            return finish(transaction, discard=discard)
+
+        monkeypatch.setattr(manager, "_finish_publication", discard_after_commit)
+    else:
+        def fail_outcome(**_fields):
+            raise BackendDatabaseError("Injected failure in post-commit outcome")
+
+        monkeypatch.setattr(db.note_clipper_store, "record_note_clipper_save_outcome", fail_outcome)
+
+    body = _save_payload(clip_id="settled-clip", destination_mode="note")
+    body["note"]["keywords"] = []
+    response = client.post("/api/v1/web-clipper/save", json=body)
+
+    assert response.status_code == 200, response.text
+    saved = response.json()
+    if fault == "checkout_cleanup":
+        assert len(discarded) == 1
+        assert saved["status"] == "saved"
+    else:
+        assert saved["status"] == "saved_with_warnings"
+        assert saved["warnings"] == ["Clip saved, but its final status could not be recorded."]
+    note = db.get_note_by_id(saved["note_id"])
+    document = db.note_clipper_store.get_note_clipper_document_by_clip_id("settled-clip")
+    assert note is not None and document is not None
+    assert document["note_id"] == note["id"] == saved["note_id"]
+    assert document["source_note_version"] == note["version"] == 1
+
+
 def test_web_clipper_rate_limiter_failure_returns_503(client_with_web_clipper_db: TestClient):
     client = client_with_web_clipper_db
 
@@ -619,7 +973,7 @@ def test_web_clipper_save_expected_principal_boundary(
     )
     assert response.status_code == expected_status, response.text
     db = client.app.state.web_clipper_db
-    document = db.get_note_clipper_document_by_clip_id("clip-owner-boundary")
+    document = db.note_clipper_store.get_note_clipper_document_by_clip_id("clip-owner-boundary")
     if expected_status == 412:
         assert response.json()["detail"]["code"] == "request_config_scope_changed"
         assert response.headers["Cache-Control"] == "no-store"
@@ -650,7 +1004,7 @@ def test_web_capture_invalid_descriptor_or_digest_persists_nothing(client_with_w
     response = client.post("/api/v1/web-clipper/save", json=payload)
     assert response.status_code == expected, response.text
     db = client.app.state.web_clipper_db
-    assert db.get_note_clipper_document_by_clip_id("capture-invalid") is None
+    assert db.note_clipper_store.get_note_clipper_document_by_clip_id("capture-invalid") is None
     assert db.get_note_by_id(stable_note_id("web-clipper", "1\0capture-invalid")) is None
     assert db.workspace_store.list_workspace_sources("ws-1") == []
 

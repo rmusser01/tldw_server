@@ -1139,7 +1139,8 @@ class ChatbookService:
             pass
         try:
             cursor = self.db.execute_query(
-                "SELECT id FROM character_cards WHERE deleted = 0 ORDER BY id ASC LIMIT 1"
+                "SELECT id FROM character_cards WHERE deleted = 0 ORDER BY id ASC LIMIT 1",
+                read_only=True,
             )
             rows = self._fetch_results(cursor)
             if rows:
@@ -1891,6 +1892,7 @@ class ChatbookService:
                       AND table_name = ? AND column_name = ?
                     """,
                     (table_name, column_name),
+                    read_only=True,
                 )
                 return bool(self._fetch_results(cursor))
             else:
@@ -1991,7 +1993,8 @@ class ChatbookService:
                     conv_ids = []
                     try:
                         cursor = self.db.execute_query(
-                            "SELECT id FROM conversations WHERE deleted = 0"
+                            "SELECT id FROM conversations WHERE deleted = 0",
+                            read_only=True,
                         )
                         rows = self._fetch_results(cursor)
                         conv_ids = [
@@ -2007,7 +2010,8 @@ class ChatbookService:
                     char_ids = []
                     try:
                         cursor = self.db.execute_query(
-                            "SELECT id FROM character_cards WHERE deleted = 0"
+                            "SELECT id FROM character_cards WHERE deleted = 0",
+                            read_only=True,
                         )
                         rows = self._fetch_results(cursor)
                         char_ids = [
@@ -2023,7 +2027,8 @@ class ChatbookService:
                     note_ids = []
                     try:
                         cursor = self.db.execute_query(
-                            "SELECT id FROM notes WHERE deleted = 0"
+                            "SELECT id FROM notes WHERE deleted = 0",
+                            read_only=True,
                         )
                         rows = self._fetch_results(cursor)
                         note_ids = [
@@ -5047,7 +5052,7 @@ class ChatbookService:
             query += " ORDER BY created_at DESC LIMIT ? OFFSET ?"
             params.extend([limit, offset])
 
-            cursor = self.db.execute_query(query, tuple(params))
+            cursor = self.db.execute_query(query, tuple(params), read_only=True)
 
             # Fetch results from cursor
             results = self._fetch_results(cursor)
@@ -5186,7 +5191,7 @@ class ChatbookService:
             query += " ORDER BY created_at DESC LIMIT ? OFFSET ?"
             params.extend([limit, offset])
 
-            cursor = self.db.execute_query(query, tuple(params))
+            cursor = self.db.execute_query(query, tuple(params), read_only=True)
 
             # Fetch results from cursor
             results = self._fetch_results(cursor)
@@ -5291,7 +5296,7 @@ class ChatbookService:
                 if status.lower() in valid_statuses:
                     query += " AND status = ?"
                     params.append(status.lower())
-            cursor = self.db.execute_query(query, tuple(params))
+            cursor = self.db.execute_query(query, tuple(params), read_only=True)
             results = self._fetch_results(cursor)
             if not results:
                 return 0
@@ -5316,7 +5321,7 @@ class ChatbookService:
                 if status.lower() in valid_statuses:
                     query += " AND status = ?"
                     params.append(status.lower())
-            cursor = self.db.execute_query(query, tuple(params))
+            cursor = self.db.execute_query(query, tuple(params), read_only=True)
             results = self._fetch_results(cursor)
             if not results:
                 return 0
@@ -5422,6 +5427,7 @@ class ChatbookService:
                         "WHERE user_id = ? AND status = ? AND created_at < ? "
                         "LIMIT ? OFFSET ?",
                         (self.user_id, status_val, cutoff_str, batch_size, offset),
+                        read_only=True,
                     )
                     results = self._fetch_results(cursor)
                     if not results:
@@ -5446,6 +5452,7 @@ class ChatbookService:
                         "SELECT job_id FROM import_jobs WHERE user_id = ? AND status = ? "
                         "AND created_at < ? AND job_id > ? ORDER BY job_id LIMIT ?",
                         (self.user_id, status_val, cutoff_str, after, batch_size),
+                        read_only=True,
                     )
                     results = self._fetch_results(cursor)
                     for row in results:
@@ -5482,6 +5489,7 @@ class ChatbookService:
                             cursor = self.db.execute_query(
                                 "SELECT 1 FROM import_jobs WHERE user_id = ? AND (chatbook_path = ? OR chatbook_path = ?) LIMIT 1",
                                 (self.user_id, str(entry), token_ref),
+                                read_only=True,
                             )
                             refs = self._fetch_results(cursor)
                             if not refs:
@@ -8624,11 +8632,13 @@ class ChatbookService:
             cursor = self.db.execute_query(
                 "SELECT COUNT(1) AS c FROM export_jobs WHERE user_id = ? AND created_at >= ?",
                 (self.user_id, start),
+                read_only=True,
             )
         else:
             cursor = self.db.execute_query(
                 "SELECT COUNT(1) AS c FROM import_jobs WHERE user_id = ? AND created_at >= ?",
                 (self.user_id, start),
+                read_only=True,
             )
         return self._cursor_count(cursor)
 
@@ -8636,6 +8646,7 @@ class ChatbookService:
         export_cursor = self.db.execute_query(
             "SELECT COUNT(1) AS c FROM export_jobs WHERE user_id = ? AND status IN (?, ?)",
             (self.user_id, ExportStatus.PENDING.value, ExportStatus.IN_PROGRESS.value),
+            read_only=True,
         )
         import_cursor = self.db.execute_query(
             "SELECT COUNT(1) AS c FROM import_jobs WHERE user_id = ? AND status IN (?, ?, ?)",
@@ -8645,6 +8656,7 @@ class ChatbookService:
                 ImportStatus.VALIDATING.value,
                 ImportStatus.IN_PROGRESS.value,
             ),
+            read_only=True,
         )
         return self._cursor_count(export_cursor) + self._cursor_count(import_cursor)
 
@@ -8858,7 +8870,8 @@ class ChatbookService:
         try:
             cursor = self.db.execute_query(
                 "SELECT * FROM export_jobs WHERE job_id = ? AND user_id = ?",
-                (job_id, self.user_id)
+                (job_id, self.user_id),
+                read_only=True,
             )
 
             # Fetch results from cursor
@@ -8988,7 +9001,8 @@ class ChatbookService:
         try:
             cursor = self.db.execute_query(
                 "SELECT * FROM import_jobs WHERE job_id = ? AND user_id = ?",
-                (job_id, self.user_id)
+                (job_id, self.user_id),
+                read_only=True,
             )
 
             # Fetch results from cursor
@@ -9091,11 +9105,13 @@ class ChatbookService:
                     result = self.db.execute_query(
                         "SELECT id FROM world_books WHERE name = ? AND client_id = ?",
                         (new_name, self.db.client_id),
+                        read_only=True,
                     )
                 else:
                     result = self.db.execute_query(
                         "SELECT id FROM world_books WHERE name = ?",
                         (new_name,),
+                        read_only=True,
                     )
                 rows = self._fetch_results(result) if result is not None else []
                 if not rows:
@@ -9104,7 +9120,8 @@ class ChatbookService:
                 # Check in dictionaries table
                 result = self.db.execute_query(
                     "SELECT id FROM chat_dictionaries WHERE name = ?",
-                    (new_name,)
+                    (new_name,),
+                    read_only=True,
                 )
                 rows = self._fetch_results(result) if result is not None else []
                 if not rows:
@@ -9464,21 +9481,24 @@ class ChatbookService:
                     if content_type == "conversations":
                         cursor = self.db.execute_query(
                             "SELECT id FROM conversations WHERE deleted = 0",
-                            ()
+                            (),
+                            read_only=True,
                         )
                         items = self._fetch_results(cursor)
                         result["conversations"] = len(items) if items else 0
                     elif content_type == "characters":
                         cursor = self.db.execute_query(
                             "SELECT id FROM character_cards WHERE deleted = 0",
-                            ()
+                            (),
+                            read_only=True,
                         )
                         items = self._fetch_results(cursor)
                         result["characters"] = len(items) if items else 0
                     elif content_type == "notes":
                         cursor = self.db.execute_query(
                             "SELECT id FROM notes WHERE deleted = 0",
-                            ()
+                            (),
+                            read_only=True,
                         )
                         items = self._fetch_results(cursor)
                         result["notes"] = len(items) if items else 0
@@ -9488,11 +9508,13 @@ class ChatbookService:
                                 cursor = self.db.execute_query(
                                     "SELECT id FROM world_books WHERE deleted = FALSE AND client_id = ?",
                                     (self.db.client_id,),
+                                    read_only=True,
                                 )
                             else:
                                 cursor = self.db.execute_query(
                                     "SELECT id FROM world_books WHERE deleted = 0",
                                     (),
+                                    read_only=True,
                                 )
                             items = self._fetch_results(cursor)
                         except _CHATBOOK_NONCRITICAL_EXCEPTIONS as q_err:
@@ -9505,7 +9527,8 @@ class ChatbookService:
                         try:
                             cursor = self.db.execute_query(
                                 "SELECT id FROM chat_dictionaries WHERE deleted = 0",
-                                ()
+                                (),
+                                read_only=True,
                             )
                             items = self._fetch_results(cursor)
                         except _CHATBOOK_NONCRITICAL_EXCEPTIONS as q_err:
@@ -9518,7 +9541,8 @@ class ChatbookService:
                         try:
                             cursor = self.db.execute_query(
                                 "SELECT id FROM prompts WHERE deleted = 0",
-                                ()
+                                (),
+                                read_only=True,
                             )
                             items = self._fetch_results(cursor)
                         except _CHATBOOK_NONCRITICAL_EXCEPTIONS as q_err:
@@ -9779,7 +9803,8 @@ class ChatbookService:
             # Query database for old exports
             cursor = self.db.execute_query(
                 "SELECT job_id, output_path FROM export_jobs WHERE user_id = ? AND created_at < ?",
-                (self.user_id, cutoff_str)
+                (self.user_id, cutoff_str),
+                read_only=True,
             )
 
             # Fetch results from cursor
@@ -9916,14 +9941,16 @@ class ChatbookService:
             # Get export stats
             export_cursor = self.db.execute_query(
                 "SELECT status, COUNT(*) as count FROM export_jobs WHERE user_id = ? GROUP BY status",
-                (self.user_id,)
+                (self.user_id,),
+                read_only=True,
             )
             export_results = self._fetch_results(export_cursor)
 
             # Get import stats
             import_cursor = self.db.execute_query(
                 "SELECT status, COUNT(*) as count FROM import_jobs WHERE user_id = ? GROUP BY status",
-                (self.user_id,)
+                (self.user_id,),
+                read_only=True,
             )
             import_results = self._fetch_results(import_cursor)
 
@@ -10003,7 +10030,8 @@ class ChatbookService:
                 if item.type == ContentType.CONVERSATION:
                     existing = self.db.execute_query(
                         "SELECT * FROM conversations WHERE id = ? AND user_id = ?",
-                        (item.id, self.user_id)
+                        (item.id, self.user_id),
+                        read_only=True,
                     )
 
                 if existing and conflict_resolution == "skip":

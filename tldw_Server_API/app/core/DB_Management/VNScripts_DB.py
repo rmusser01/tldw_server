@@ -232,6 +232,7 @@ class VNScriptsRepository:
             WHERE {" AND ".join(conditions)}
             """,  # nosec B608
             tuple(params),
+            read_only=True,
         )
         row = cursor.fetchone()
         if row is None:
@@ -257,6 +258,7 @@ class VNScriptsRepository:
         total_cursor = self.db.execute_query(
             f"SELECT COUNT(*) AS total FROM vn_scripts WHERE {where_clause}",  # nosec B608
             (owner_user_id,),
+            read_only=True,
         )
         total_row = total_cursor.fetchone()
         total = int(total_row["total"] if total_row is not None else 0)
@@ -269,6 +271,7 @@ class VNScriptsRepository:
             LIMIT ? OFFSET ?
             """,  # nosec B608
             (owner_user_id, max(1, min(int(limit), 100)), max(0, int(offset))),
+            read_only=True,
         )
         decode = self._script_with_draft if include_drafts else _decode_script
         return [decode(row) for row in cursor.fetchall()], total
@@ -353,6 +356,7 @@ class VNScriptsRepository:
               AND script.deleted = 0
             """,
             (script_id, owner_user_id),
+            read_only=True,
         )
         row = cursor.fetchone()
         return _decode_draft(row) if row is not None else None
@@ -501,6 +505,7 @@ class VNScriptsRepository:
             WHERE id = ? AND owner_user_id = ?
             """,
             (snapshot_id, owner_user_id),
+            read_only=True,
         )
         row = cursor.fetchone()
         return _decode_manifest_snapshot(row) if row is not None else None
@@ -524,6 +529,7 @@ class VNScriptsRepository:
               AND snapshot.owner_user_id = version.owner_user_id
             """,
             (script_id, version_id, owner_user_id),
+            read_only=True,
         )
         row = cursor.fetchone()
         return _decode_manifest_snapshot(row) if row is not None else None
@@ -548,6 +554,7 @@ class VNScriptsRepository:
               AND version_id IS NOT NULL
             """,
             (owner_user_id, asset_pack_id, asset_pack_id),
+            read_only=True,
         )
         blockers: dict[int, list[dict[str, str]]] = {}
         for row in cursor.fetchall():
@@ -581,6 +588,7 @@ class VNScriptsRepository:
               AND ref.value IN (SELECT value FROM json_each(?))
             """,
             (owner_user_id, json.dumps(sorted(storage_paths))),
+            read_only=True,
         ).fetchall()
         return {row["value"] for row in rows}
 
@@ -909,6 +917,7 @@ class VNScriptsRepository:
               AND script.deleted = 0
             """,
             (script_id, owner_user_id),
+            read_only=True,
         )
         total_row = total_cursor.fetchone()
         total = int(total_row["total"] if total_row is not None else 0)
@@ -925,6 +934,7 @@ class VNScriptsRepository:
             LIMIT ? OFFSET ?
             """,
             (script_id, owner_user_id, max(1, min(int(limit), 100)), max(0, int(offset))),
+            read_only=True,
         )
         return [_decode_version(row) for row in cursor.fetchall()], total
 
@@ -967,6 +977,7 @@ class VNScriptsRepository:
                 max(1, min(int(limit), 100)),
                 max(0, int(offset)),
             ),
+            read_only=True,
         )
         versions: list[dict[str, Any]] = []
         for row in cursor.fetchall():
@@ -998,6 +1009,7 @@ class VNScriptsRepository:
               AND script.deleted = 0
             """,
             (script_id, version_id, owner_user_id),
+            read_only=True,
         )
         row = cursor.fetchone()
         return _decode_version(row) if row is not None else None
@@ -1017,6 +1029,7 @@ class VNScriptsRepository:
             WHERE owner_user_id = ? AND script_id = ? AND idempotency_key = ?
             """,
             (owner_user_id, script_id, idempotency_key),
+            read_only=True,
         )
         row = cursor.fetchone()
         return _decode_publish_request(row) if row is not None else None
@@ -1069,6 +1082,7 @@ class VNScriptsRepository:
         cursor = self.db.execute_query(
             "SELECT * FROM vn_script_publish_requests WHERE id = ?",
             (request_id,),
+            read_only=True,
         )
         row = cursor.fetchone()
         if row is None:

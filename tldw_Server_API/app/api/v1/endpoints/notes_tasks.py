@@ -57,6 +57,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
 from tldw_Server_API.app.core.Notes_Tasks import NotesTaskService, ReconciliationResult, TaskActor
 from tldw_Server_API.app.core.Notes_Tasks.service import (
     ReconciliationBatchResult,
+    TaskStatusChange,
     TaskStoreScope,
     resolve_task_compatibility_scope,
 )
@@ -316,21 +317,12 @@ async def set_task_status(
 ) -> TaskStatusBatchResponse:
     await _check_rate_limit(rate_limiter, current_user, "notes.update")
     try:
-        tasks = []
-        with db.transaction():
-            for item in request.updates:
-                tasks.append(
-                    task_service.update_task(
-                        db=db,
-                        owner_user_id=str(current_user.id),
-                        task_id=item.task_id,
-                        expected_task_version=item.expected_task_version,
-                        expected_note_version=item.expected_note_version,
-                        status=item.status,
-                        actor=_actor(current_user),
-                        record_only=item.record_only,
-                    )
-                )
+        tasks = task_service.update_task_status_batch(
+            db=db,
+            owner_user_id=str(current_user.id),
+            updates=(TaskStatusChange(**item.model_dump()) for item in request.updates),
+            actor=_actor(current_user),
+        )
         scope = resolve_task_compatibility_scope(
             db, authenticated_owner_user_id=str(current_user.id)
         )

@@ -1,8 +1,13 @@
 from __future__ import annotations
 
 import uuid
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
+from dataclasses import replace
 from pathlib import Path
+from queue import Queue
+from time import monotonic, sleep
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -12,6 +17,8 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseConfig,
     QueryResult,
 )
+from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.chacha.keyword_publication import _publication_lock_keys
 from tldw_Server_API.app.core.DB_Management.chacha.migrations import postgres_steps
 from tldw_Server_API.app.core.DB_Management.chacha.organization_sync_store import (
     NotesOrganizationSyncStore,
@@ -29,11 +36,22 @@ from tldw_Server_API.app.core.Sync.v2.errors import (
     SyncMaterializationPredecessorError,
     SyncStoreError,
 )
+from tldw_Server_API.app.core.Sync.v2.materializers.guarded_product_mutation import GuardedProductMutation
 from tldw_Server_API.app.core.Sync.v2.materializers.notes_organization import (
     NotesOrganizationMaterializer,
 )
-from tldw_Server_API.app.core.Sync.v2.models import SyncDomain, SyncEnvelope, SyncObjectState
+from tldw_Server_API.app.core.Sync.v2.models import (
+    M1_SYNC_DOMAINS,
+    NOTES_ORGANIZATION_DOMAINS,
+    SyncDatasetCreate,
+    SyncDomain,
+    SyncEnvelope,
+    SyncEnvelopeCreate,
+    SyncObjectState,
+)
 from tldw_Server_API.app.core.Sync.v2.notes_organization import organization_link_id
+from tldw_Server_API.app.core.Sync.v2.server_origin import canonical_payload_hash
+from tldw_Server_API.app.core.Sync.v2.store import SyncV2Store
 
 pytestmark = pytest.mark.unit
 
@@ -204,6 +222,7 @@ class _PostgresProjectionConnection:
                     "id": 41,
                     "sync_id": str(params[0]),
                     "keyword": "Portable",
+                    "merged_into_sync_id": None,
                     "parent_id": None,
                     "deleted": False,
                     "version": 1,
@@ -225,14 +244,13 @@ class _PostgresProjectionDB:
         self.connection = _PostgresProjectionConnection(events)
 
     @contextmanager
-    def transaction(self):
+    def _keyword_publication(self):
         self.events.append("product:begin")
+        self.events.append("product:admit")
         yield self.connection
         self.events.append("product:commit")
 
-    @staticmethod
-    def _map_table_for_backend(table: str) -> str:
-        return "chacha_keywords" if table == "keywords" else table
+    ctx = SimpleNamespace(map_table=lambda table: "chacha_keywords" if table == "keywords" else table)
 
     @staticmethod
     def _get_current_utc_timestamp_iso() -> str:
@@ -240,6 +258,8 @@ class _PostgresProjectionDB:
 
 
 class _SyncApplyStore:
+    projection_checkpoints_deferred = False
+
     def __init__(self, events: list[str]) -> None:
         self.events = events
         self.state = None
@@ -247,6 +267,9 @@ class _SyncApplyStore:
     def get_object_state(self, *args):
         self.events.append("sync:read-state")
         return self.state
+
+    def get_envelope_by_server_cursor(self, _server_cursor: int):
+        return None
 
     def upsert_object_state(self, state):
         self.events.append("sync:write-state")
@@ -284,6 +307,11 @@ class _PostgresSqlIntentDB:
         self.db = db
         self.events = events
         self.client_id = client_id or db.client_id
+        # No flashcards here; the real mirror refresh needs the native admission this double omits.
+        self.flashcard_store = SimpleNamespace(
+            snapshot_flashcard_keyword_order=lambda _conn, _keyword_ids: {},
+            refresh_flashcard_keyword_mirrors=lambda _conn, _prior: None,
+        )
 
     @contextmanager
     def transaction(self):
@@ -296,9 +324,14 @@ class _PostgresSqlIntentDB:
             raise
         self.events.append("product:commit")
 
-    @staticmethod
-    def _map_table_for_backend(table: str) -> str:
-        return "chacha_keywords" if table == "keywords" else table
+    @contextmanager
+    def _keyword_publication(self):
+        # SQL intent alone does not exercise native admission or bindings.
+        with self.transaction() as conn:
+            self.events.append("product:admit")
+            yield conn
+
+    ctx = SimpleNamespace(map_table=lambda table: "chacha_keywords" if table == "keywords" else table)
 
     def _get_current_utc_timestamp_iso(self) -> str:
         return self.db._get_current_utc_timestamp_iso()
@@ -308,6 +341,8 @@ class _PostgresSqlIntentDB:
 
 
 class _LifecycleSyncStore:
+    projection_checkpoints_deferred = False
+
     def __init__(self, events: list[str]) -> None:
         self.events = events
         self.states: dict[tuple[str, str, str], SyncObjectState] = {}
@@ -316,6 +351,9 @@ class _LifecycleSyncStore:
     def get_object_state(self, dataset_id: str, domain: str, object_id: str):
         self.events.append("sync:read-state")
         return self.states.get((dataset_id, domain, object_id))
+
+    def get_envelope_by_server_cursor(self, _server_cursor: int):
+        return None
 
     def upsert_object_state(self, state: SyncObjectState):
         self.events.append("sync:write-state")
@@ -959,23 +997,23 @@ def test_postgres_v55_migration_uses_transactional_nullable_backfill_validation_
     )
 
 
-def test_projection_apply_methods_use_one_transaction_and_snapshot_all_domains(
+def test_projection_apply_methods_use_one_publication_and_snapshot_all_domains(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     db = CharactersRAGDB(str(tmp_path / "organization.sqlite"), client_id="projection-contract")
     store = NotesOrganizationSyncStore(db)
-    original_transaction = db.transaction
-    transaction_count = 0
+    original_publication = db._keyword_publication
+    admission_count = 0
 
     @contextmanager
-    def counted_transaction():
-        nonlocal transaction_count
-        transaction_count += 1
-        with original_transaction() as conn:
+    def counted_publication():
+        nonlocal admission_count
+        admission_count += 1
+        with original_publication() as conn:
             yield conn
 
-    monkeypatch.setattr(db, "transaction", counted_transaction)
+    monkeypatch.setattr(db, "_keyword_publication", counted_publication)
     try:
         keyword_sync_id = str(uuid.uuid4())
         collection_sync_id = str(uuid.uuid4())
@@ -986,21 +1024,21 @@ def test_projection_apply_methods_use_one_transaction_and_snapshot_all_domains(
             operation="upsert",
             payload={"keyword": "portable"},
         )
-        assert transaction_count == 1
+        assert admission_count == 1
         collection = store.apply_resource(
             domain="notes.keyword_collection",
             object_id=collection_sync_id,
             operation="upsert",
             payload={"name": "Portable", "parent_sync_id": None},
         )
-        assert transaction_count == 2
+        assert admission_count == 2
         folder = store.apply_resource(
             domain="notes.folder",
             object_id=folder_sync_id,
             operation="upsert",
             payload={"name": "Portable", "parent_sync_id": None},
         )
-        assert transaction_count == 3
+        assert admission_count == 3
         note_id = db.add_note(title="Portable snapshot", content="relationships")
         keyword_link_payload = {
             "subject_type": "note",
@@ -1017,7 +1055,7 @@ def test_projection_apply_methods_use_one_transaction_and_snapshot_all_domains(
             payload=keyword_link_payload,
             routing_metadata={"bootstrap_capture": True},
         )
-        assert transaction_count == 5  # add_note and relationship each own one transaction
+        assert admission_count == 4
 
         snapshot = store.snapshot()
         assert {(resource.domain, resource.sync_id) for resource in snapshot.resources} >= {
@@ -1039,6 +1077,7 @@ def test_projection_apply_methods_use_one_transaction_and_snapshot_all_domains(
             payload=keyword_link_payload,
             routing_metadata={"bootstrap_capture": True},
         )
+        assert admission_count == 5
         assert all(
             relationship.object_id != keyword_link_id
             for relationship in store.snapshot().relationships
@@ -1439,12 +1478,195 @@ def test_postgres_materializer_commits_product_sql_before_sync_apply_state() -> 
         for index, event in enumerate(events)
         if event.startswith("sql:INSERT INTO chacha_keywords")
     )
-    assert events.index("product:begin") < insert_index < events.index("product:commit")
+    assert events.index("product:begin") < events.index("product:admit") < insert_index
+    assert insert_index < events.index("product:commit")
     assert events.index("product:commit") < events.index("sync:write-state")
     assert events.index("sync:write-state") < events.index("sync:mark-applied")
     insert_event = events[insert_index]
     assert "sync_id, keyword" in insert_event
     assert "deleted" in insert_event
+
+
+@pytest.fixture()
+def native_organization(pg_database_config):
+    config = replace(pg_database_config, pool_size=1, max_overflow=1)
+    product_backend = DatabaseBackendFactory.create_backend(config)
+    sync_backend = DatabaseBackendFactory.create_backend(config)
+    note_db = CharactersRAGDB(":memory:", client_id="owner-1", backend=product_backend)
+    try:
+        sync_store = SyncV2Store(SyncDatabase(backend=sync_backend))
+        sync_store.enroll_dataset(
+            SyncDatasetCreate(
+                dataset_id="dataset-1",
+                owner_user_id=note_db.client_id,
+                domains=[*M1_SYNC_DOMAINS, *NOTES_ORGANIZATION_DOMAINS],
+                metadata={"notes_organization_v1": {"state": "ready"}},
+            )
+        )
+        yield note_db, sync_store
+    finally:
+        note_db.close_all_connections()
+        product_backend.get_pool().close_all()
+        sync_backend.get_pool().close_all()
+
+
+def _native_accepted_upsert(sync_store: SyncV2Store, domain: SyncDomain, payload: dict[str, object]) -> SyncEnvelope:
+    payload_hash, payload_size = canonical_payload_hash(payload)
+    return sync_store.insert_envelope(
+        SyncEnvelopeCreate(
+            dataset_id="dataset-1",
+            client_envelope_id=f"env-{domain}",
+            domain=domain,
+            operation="upsert",
+            object_id=_pg_object_id(domain, payload),
+            object_revision=1,
+            payload=payload,
+            payload_hash=payload_hash,
+            payload_size_bytes=payload_size,
+            status="accepted",
+        )
+    )
+
+
+@pytest.mark.integration
+@pytest.mark.postgres
+def test_native_postgres_accepted_keyword_link_conflicts_after_local_merge(native_organization) -> None:
+    note_db, sync_store = native_organization
+    domain = "notes.keyword_link"
+    note_db.add_note("Linked", "Body", note_id=_PG_NOTE_ID)
+    source = note_db.get_keyword_by_id(note_db.add_keyword("Source"))
+    survivor = note_db.get_keyword_by_id(note_db.add_keyword("Survivor"))
+    assert source is not None and survivor is not None
+    accepted = _native_accepted_upsert(
+        sync_store, domain,
+        {"subject_type": "note", "subject_id": _PG_NOTE_ID, "keyword_sync_id": source["sync_id"]},
+    )
+    note_db.merge_keywords(
+        source_keyword_id=source["id"], target_keyword_id=survivor["id"], expected_source_version=source["version"],
+    )
+    with closing(note_db.backend.connect()) as observer:
+        before = observer.execute("SELECT * FROM chacha_keywords ORDER BY id").fetchall()
+        source_row = next(row for row in before if row["id"] == source["id"])
+        assert source_row["deleted"] is True and source_row["merged_into_sync_id"] == survivor["sync_id"]
+        assert observer.execute("SELECT * FROM note_keywords").fetchall() == []
+        observer.rollback()
+
+        materializer = NotesOrganizationMaterializer(note_db, domain)
+        with sync_store.materialization_guard([accepted]) as guarded_store:
+            result = materializer.apply(accepted, store=guarded_store)
+
+        assert (result.status, result.conflict_type) == ("conflict", "whole_object_conflict")
+        assert result.metadata == {"reason": "keyword_merged"}
+        assert sync_store.get_envelope_by_server_cursor(accepted.server_cursor) == replace(
+            accepted, apply_status="conflict", apply_error_code="whole_object_conflict",
+            apply_error_message="Keyword identity was merged",
+        )
+        assert sync_store.get_object_state(accepted.dataset_id, domain, accepted.object_id) is None
+        assert observer.execute("SELECT * FROM chacha_keywords ORDER BY id").fetchall() == before
+        assert observer.execute("SELECT * FROM note_keywords").fetchall() == []
+
+
+@pytest.mark.integration
+@pytest.mark.postgres
+@pytest.mark.parametrize("blocked_guard", ["authority", "advisory"])
+def test_native_postgres_organization_guard_wait_is_retryable(native_organization, blocked_guard) -> None:
+    from psycopg.errors import LockNotAvailable
+
+    note_db, sync_store = native_organization
+    envelope = _native_accepted_upsert(sync_store, "notes.keyword", {"keyword": "Portable"})
+    materializer = NotesOrganizationMaterializer(note_db, "notes.keyword")
+    writer_pid = Queue(maxsize=1)
+    callbacks = []
+    guard = GuardedProductMutation(
+        "notes.keyword", _PG_KEYWORD_ID, lambda _conn: callbacks.append("before"), None,
+    )
+
+    def apply(accepted):
+        with sync_store.materialization_guard([accepted]) as guarded_store:
+            return materializer.apply(accepted, store=guarded_store, guarded_mutation=guard)
+
+    def contend():
+        try:
+            raw = note_db.get_connection()._connection
+            raw.execute("SET lock_timeout = '2s'")
+            raw.execute("SET statement_timeout = '4s'")
+            raw.commit()
+            writer_pid.put(raw.info.backend_pid)
+            return apply(envelope)
+        finally:
+            note_db.close_connection()
+
+    backend = note_db.backend
+    with closing(backend.connect()) as blocker, closing(backend.connect()) as observer:
+        before_rows = observer.execute("SELECT * FROM chacha_keywords ORDER BY id").fetchall()
+        assert before_rows == []
+        observer.rollback()
+        if blocked_guard == "authority":
+            blocker.execute("LOCK TABLE note_task_scope_authority IN SHARE ROW EXCLUSIVE MODE")
+        else:
+            lock_key = _publication_lock_keys("public", (note_db.client_id,))[0]
+            blocker.execute("SELECT pg_advisory_xact_lock(%s, %s)", lock_key)
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(contend)
+            try:
+                pid = writer_pid.get(timeout=5)
+                deadline = monotonic() + 5
+                while blocker.info.backend_pid not in observer.execute(
+                    "SELECT pg_blocking_pids(%s) AS pids", (pid,)
+                ).fetchone()["pids"]:
+                    assert not future.done(), f"Projection completed without waiting: {future.result()}"
+                    assert monotonic() < deadline, "PostgreSQL observer did not see the guard wait"
+                    sleep(0.01)
+
+                locks = observer.execute(
+                    "SELECT locktype, mode, granted, relation::regclass::text AS relation "
+                    "FROM pg_locks WHERE pid = %s", (pid,),
+                ).fetchall()
+                assert all(row["relation"] != "chacha_keywords" for row in locks)
+                assert callbacks == []
+                authority_lock = {
+                    "locktype": "relation", "mode": "ShareLock", "relation": "note_task_scope_authority",
+                    "granted": blocked_guard == "advisory",
+                }
+                assert authority_lock in locks
+                if blocked_guard == "advisory":
+                    assert {"locktype": "advisory", "mode": "ExclusiveLock", "granted": False, "relation": None} in locks
+                else:
+                    assert all(row["locktype"] != "advisory" for row in locks)
+
+                # The real Sync dataset row must already be locked while the product owner waits.
+                with pytest.raises(LockNotAvailable):
+                    observer.execute("SELECT 1 FROM sync_datasets WHERE dataset_id = %s FOR UPDATE NOWAIT", (envelope.dataset_id,))
+                observer.rollback()
+                failure = future.result(timeout=6)
+                assert failure.status == "failed"
+                assert failure.error_code == "notes_organization_projection_failed"
+                assert failure.message == "Notes organization projection is busy; retry later"
+                assert callbacks == []
+                assert observer.execute("SELECT * FROM chacha_keywords ORDER BY id").fetchall() == before_rows
+                observer.rollback()
+                assert sync_store.get_object_state(envelope.dataset_id, envelope.domain, envelope.object_id) is None
+                failed = sync_store.get_envelope_by_server_cursor(envelope.server_cursor)
+                assert failed == replace(
+                    envelope, apply_status="failed", apply_error_code=failure.error_code,
+                    apply_error_message=failure.message,
+                )
+            finally:
+                blocker.rollback()
+
+        assert apply(failed).status == "applied"
+        assert callbacks == ["before"]
+        applied = sync_store.get_envelope_by_server_cursor(envelope.server_cursor)
+        assert applied.apply_status == "applied"
+        assert replace(applied, apply_status="pending", applied_at=None) == envelope
+        state = sync_store.get_object_state(envelope.dataset_id, envelope.domain, envelope.object_id)
+        assert (state.object_revision, state.object_hash, state.latest_server_cursor) == (
+            envelope.object_revision, envelope.payload_hash, envelope.server_cursor,
+        )
+        assert observer.execute(
+            "SELECT sync_id, keyword, deleted FROM chacha_keywords"
+        ).fetchall() == [{"sync_id": _PG_KEYWORD_ID, "keyword": "Portable", "deleted": False}]
 
 
 @pytest.mark.parametrize(

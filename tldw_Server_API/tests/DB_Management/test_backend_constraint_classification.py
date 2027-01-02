@@ -26,6 +26,7 @@ import pytest
 from tldw_Server_API.app.core.DB_Management.backends.base import (
     ConstraintViolationError,
     DatabaseError,
+    LockWaitTimeoutError,
     TransientContentionError,
     UniqueConstraintError,
 )
@@ -146,7 +147,7 @@ def test_a_locked_sqlite_database_is_typed_as_contention(tmp_path: Path) -> None
     [
         ("40001", TransientContentionError),  # serialization_failure
         ("40P01", TransientContentionError),  # deadlock_detected
-        ("55P03", TransientContentionError),  # lock_not_available
+        ("55P03", LockWaitTimeoutError),  # lock_not_available
         ("23505", UniqueConstraintError),
         ("42P01", DatabaseError),  # undefined_table: not retryable
     ],

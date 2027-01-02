@@ -103,7 +103,7 @@ def get_voice_command(
         query += " AND persona_id = ?"
         params.append(persona_id)
 
-    result = db.execute_query(query, tuple(params))
+    result = db.execute_query(query, tuple(params), read_only=True)
     rows = result.fetchall() if hasattr(result, 'fetchall') else list(result)
 
     if not rows:
@@ -161,7 +161,7 @@ def get_user_voice_commands(
     """
     query = query_template.format_map(locals())  # nosec B608
 
-    result = db.execute_query(query, tuple(params))
+    result = db.execute_query(query, tuple(params), read_only=True)
     rows = result.fetchall() if hasattr(result, 'fetchall') else list(result)
 
     return [_row_to_voice_command(row) for row in rows]
@@ -270,6 +270,7 @@ def get_voice_session(
     result = db.execute_query(
         "SELECT * FROM voice_sessions WHERE session_id = ?",
         (session_id,),
+        read_only=True,
     )
     rows = result.fetchall() if hasattr(result, 'fetchall') else list(result)
 
@@ -312,7 +313,7 @@ def get_user_voice_sessions(
     query += f" ORDER BY {_time_column(db, 'last_activity')} DESC, session_id LIMIT ? OFFSET ?"
     params.extend([limit, offset])
 
-    result = db.execute_query(query, tuple(params))
+    result = db.execute_query(query, tuple(params), read_only=True)
     rows = result.fetchall() if hasattr(result, 'fetchall') else list(result)
 
     return [_row_to_voice_session(row) for row in rows]
@@ -344,7 +345,7 @@ def count_user_voice_sessions(
         query += f" AND {_time_column(db, 'last_activity')} >= ?"
         params.append(utc_iso_sort_key(active_after))
 
-    result = db.execute_query(query, tuple(params))
+    result = db.execute_query(query, tuple(params), read_only=True)
     rows = result.fetchall() if hasattr(result, 'fetchall') else list(result)
     if not rows:
         return 0
@@ -555,6 +556,7 @@ def get_voice_command_usage_stats(
     result = db.execute_query(
         command_usage_sql,
         tuple(params),
+        read_only=True,
     )
     rows = result.fetchall() if hasattr(result, 'fetchall') else list(result)
     if not rows:
@@ -625,6 +627,7 @@ def get_voice_top_commands(
     result = db.execute_query(
         top_commands_sql,
         tuple(params),
+        read_only=True,
     )
     rows = result.fetchall() if hasattr(result, 'fetchall') else list(result)
 
@@ -690,6 +693,7 @@ def get_voice_usage_by_day(
     result = db.execute_query(
         usage_by_day_sql,
         tuple(params),
+        read_only=True,
     )
     rows = result.fetchall() if hasattr(result, 'fetchall') else list(result)
 
@@ -748,6 +752,7 @@ def get_voice_analytics_summary_stats(
     result = db.execute_query(
         aggregate_stats_sql,
         tuple(params),
+        read_only=True,
     )
     rows = result.fetchall() if hasattr(result, 'fetchall') else list(result)
     if not rows:
@@ -792,6 +797,7 @@ def get_voice_resolution_stats(
     result = db.execute_query(
         resolution_stats_sql,
         tuple(params),
+        read_only=True,
     )
     rows = result.fetchall() if hasattr(result, 'fetchall') else list(result)
     if not rows:
@@ -846,6 +852,7 @@ def get_persona_live_voice_summary(
     commit_rows = db.execute_query(
         commit_sql,
         tuple([*params, PERSONA_LIVE_VOICE_EVENT_COMMIT]),
+        read_only=True,
     ).fetchall()
     commit_row = dict(commit_rows[0]) if commit_rows else {}
 
@@ -860,6 +867,7 @@ def get_persona_live_voice_summary(
     degraded_rows = db.execute_query(
         degraded_sql,
         tuple([*params, PERSONA_LIVE_VOICE_EVENT_MANUAL_MODE_REQUIRED]),
+        read_only=True,
     ).fetchall()
     degraded_row = dict(degraded_rows[0]) if degraded_rows else {}
 
@@ -930,6 +938,7 @@ def get_voice_command_counts(
         WHERE user_id = ? AND deleted = 0
         """,
         (user_id,),
+        read_only=True,
     )
     rows = result.fetchall() if hasattr(result, 'fetchall') else list(result)
     if not rows:

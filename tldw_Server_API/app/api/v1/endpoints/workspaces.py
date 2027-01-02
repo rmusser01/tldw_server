@@ -23,9 +23,12 @@ from fastapi import (
     WebSocketException,
     status,
 )
+from fastapi.routing import APIRoute
 from loguru import logger
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import MutableHeaders
+from starlette.types import Message, Receive, Scope, Send
 
 import tldw_Server_API.app.api.v1.API_Deps.jobs_deps as _jobs_deps
 import tldw_Server_API.app.core.Sharing.workspace_deletion_hook as _workspace_deletion_hook
@@ -57,6 +60,7 @@ from tldw_Server_API.app.api.v1.schemas.workspace_schemas import (
     WorkspaceAssistantDefaults,
     WorkspaceCapabilitiesResponse,
     WorkspaceContextResponse,
+    WorkspaceDeletionStatusResponse,
     WorkspaceEffectiveAssistantDefault,
     WorkspaceFileInventoryEntryKind,
     WorkspaceFileInventoryItemsResponse,
@@ -112,12 +116,15 @@ from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import (
 from tldw_Server_API.app.core.Collections.reading_bookmark_exchange import BookmarkConflict, BookmarkSelectionError
 from tldw_Server_API.app.core.config_sections.workspaces import workspace_pty_enabled
 from tldw_Server_API.app.core.DB_Management import research_studio_exchange, research_studio_history
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation, current_connection_state
 from tldw_Server_API.app.core.DB_Management.chacha.research_quick_notes import ResearchQuickNoteCheckpointPending
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
     ConflictError,
     InputError,
+    KeywordPublicationCommittedCleanupError,
     WorkspaceSourceSavedViewConflictError,
     WorkspaceSourceSavedViewNotFoundError,
 )
@@ -193,6 +200,20 @@ from tldw_Server_API.app.core.Workspaces.workspace_artifact_exports import (
 )
 
 router = APIRouter(route_class=NotesPublicationRoute)
+
+
+class _WorkspaceDeletionStatusRoute(APIRoute):
+    """Prevent caching of deletion-state responses, including dependency errors."""
+
+    async def handle(self, scope: Scope, receive: Receive, send: Send) -> None:
+        async def no_store_send(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                MutableHeaders(scope=message)["Cache-Control"] = "no-store"
+            await send(message)
+
+        # Let Starlette dispatch registered exception handlers before decorating their responses.
+        await super().handle(scope, receive, no_store_send)
+
 
 WORKSPACE_ACTIVE_JOB_STATUSES = {"queued", "processing", "running", "retrying"}
 JOB_ERROR_CODE_ALLOWED_CHARS = frozenset(
@@ -1126,7 +1147,7 @@ def _enqueue_workspace_source_ingest_job(
 @router.get(
     "/",
     response_model=WorkspaceListResponse,
-    dependencies=[Depends(WORKSPACES_READ_RATE_LIMIT)],
+    dependencies=[Depends(require_expected_user), Depends(WORKSPACES_READ_RATE_LIMIT)],
     summary="List workspaces",
 )
 async def list_workspaces(
@@ -1207,7 +1228,7 @@ async def upsert_workspace(
 @router.patch(
     "/{workspace_id}",
     response_model=WorkspaceResponse,
-    dependencies=[Depends(WORKSPACES_WRITE_RATE_LIMIT)],
+    dependencies=[Depends(require_expected_user), Depends(WORKSPACES_WRITE_RATE_LIMIT)],
     summary="Update workspace",
 )
 async def patch_workspace(
@@ -1242,21 +1263,44 @@ async def patch_workspace(
 @router.delete(
     "/{workspace_id}",
     status_code=204,
-    dependencies=[Depends(WORKSPACES_DELETE_RATE_LIMIT)],
+    dependencies=[Depends(require_expected_user), Depends(WORKSPACES_DELETE_RATE_LIMIT)],
     summary="Delete workspace",
 )
 async def delete_workspace(
     workspace_id: str,
+    expected_version: int | None = Query(
+        default=None, ge=1, le=2_147_483_646,
+        description="Observed version; reserves a signed 32-bit successor for the tombstone.",
+    ),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
 ):
     """Soft-delete a workspace and cascade soft-delete its conversations."""
-    ws = _require_workspace(db, workspace_id)
     owner_user_id = current_user.id_int
     if owner_user_id is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="invalid_user_id")
+
+    def delete_operation() -> None:
+        # A cancelled request may retire its checkout between the two commits.
+        # Give the worker its own lifetime, but never escape a caller transaction.
+        state = current_connection_state(db) if db.backend_type == BackendType.POSTGRESQL else None
+        if state is not None and (state.borrowed or state.tx_depth or (state.conn is not None and chacha_in_transaction(db))):
+            raise ConflictError("Workspace deletion requires an outermost transaction boundary.",
+                                entity="workspaces", entity_id=workspace_id)
+        try:
+            with chacha_operation(independent=True) if state is not None else contextlib.nullcontext():
+                ws = _require_workspace(db, workspace_id)
+                version = ws["version"] if expected_version is None else expected_version
+                db.workspace_store.delete_workspace(workspace_id, version)
+        finally:
+            if state is None:
+                db.close_connection()
+
     try:
-        db.workspace_store.delete_workspace(workspace_id, ws["version"])
+        await run_in_threadpool(delete_operation)
+    except KeywordPublicationCommittedCleanupError:
+        # The store only exposes this after the final cascade commits, not after admission closure.
+        logger.warning("Workspace {} was deleted but database checkout cleanup failed", workspace_id)
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to delete workspace") from exc
     try:
@@ -1268,6 +1312,47 @@ async def delete_workspace(
             workspace_id,
             current_user.id,
         )
+
+
+async def get_workspace_deletion_status(
+    workspace_id: str,
+    response: Response,
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    current_user: User = Depends(get_request_user),
+):
+    """Read owner-only canonical state, not attribution of who caused deletion."""
+    response.headers["Cache-Control"] = "no-store"
+
+    def status_operation() -> dict[str, Any] | None:
+        request_owned = db.backend_type == BackendType.POSTGRESQL and current_connection_state(db) is not None
+        try:
+            return db.workspace_store.get_workspace(workspace_id, include_deleted=True)
+        finally:
+            if not request_owned:
+                db.close_connection()
+
+    try:
+        ws = await run_in_threadpool(status_operation)
+    except (ConflictError, InputError, CharactersRAGDBError) as exc:
+        error = map_db_error_to_http(exc, default_detail="Failed to fetch workspace deletion status")
+        error.headers = {**(error.headers or {}), "Cache-Control": "no-store"}
+        raise error from exc
+    if ws is None:
+        raise HTTPException(status_code=404, detail="Workspace not found", headers={"Cache-Control": "no-store"})
+    return WorkspaceDeletionStatusResponse(
+        workspace_id=workspace_id, deleted=ws["deleted"], version=ws["version"],
+    )
+
+
+router.add_api_route(
+    "/{workspace_id}/deletion-status",
+    get_workspace_deletion_status,
+    methods=["GET"],
+    response_model=WorkspaceDeletionStatusResponse,
+    dependencies=[Depends(require_expected_user), Depends(WORKSPACES_READ_RATE_LIMIT)],
+    summary="Get owner workspace deletion state",
+    route_class_override=_WorkspaceDeletionStatusRoute,
+)
 
 
 # ── Memberships ─────────────────────────────────────────────────
@@ -1842,7 +1927,7 @@ async def get_workspace_capabilities(
 @router.get(
     "/{workspace_id}/context",
     response_model=WorkspaceContextResponse,
-    dependencies=[Depends(WORKSPACES_READ_RATE_LIMIT)],
+    dependencies=[Depends(require_expected_user), Depends(WORKSPACES_READ_RATE_LIMIT)],
     summary="Get workspace page context",
 )
 async def get_workspace_context(
@@ -2400,7 +2485,7 @@ async def list_workspace_file_inventory_items(
 @router.get(
     "/{workspace_id}/sources/{source_id}/preview",
     response_model=WorkspaceSourcePreviewResponse,
-    dependencies=[Depends(WORKSPACES_READ_RATE_LIMIT), Depends(require_expected_user)],
+    dependencies=[Depends(require_expected_user), Depends(WORKSPACES_READ_RATE_LIMIT)],
     summary="Preview workspace source content and evidence",
 )
 async def get_source_preview(
@@ -2695,7 +2780,7 @@ async def get_workspace_output_status(
 @router.get(
     "/{workspace_id}/artifacts",
     response_model=list[WorkspaceArtifactResponse],
-    dependencies=[Depends(WORKSPACES_READ_RATE_LIMIT), Depends(require_expected_user)],
+    dependencies=[Depends(require_expected_user), Depends(WORKSPACES_READ_RATE_LIMIT)],
     summary="List workspace artifacts",
 )
 async def list_artifacts(
@@ -2716,7 +2801,7 @@ async def list_artifacts(
     "/{workspace_id}/artifacts",
     response_model=WorkspaceArtifactResponse,
     status_code=201,
-    dependencies=[Depends(WORKSPACES_WRITE_RATE_LIMIT), Depends(require_expected_user)],
+    dependencies=[Depends(require_expected_user), Depends(WORKSPACES_WRITE_RATE_LIMIT)],
     summary="Add artifact to workspace",
 )
 async def add_artifact(
@@ -2739,7 +2824,7 @@ async def add_artifact(
 @router.put(
     "/{workspace_id}/artifacts/{artifact_id}",
     response_model=WorkspaceArtifactResponse,
-    dependencies=[Depends(WORKSPACES_WRITE_RATE_LIMIT), Depends(require_expected_user)],
+    dependencies=[Depends(require_expected_user), Depends(WORKSPACES_WRITE_RATE_LIMIT)],
     summary="Update workspace artifact",
 )
 async def update_artifact(
@@ -3004,7 +3089,7 @@ async def list_notes(
     "/{workspace_id}/notes",
     response_model=WorkspaceNoteResponse,
     status_code=201,
-    dependencies=[Depends(require_expected_user_if_present), Depends(WORKSPACES_WRITE_RATE_LIMIT)],
+    dependencies=[Depends(require_expected_user), Depends(WORKSPACES_WRITE_RATE_LIMIT)],
     summary="Add note to workspace",
 )
 async def add_note(
@@ -3025,7 +3110,7 @@ async def add_note(
 @router.put(
     "/{workspace_id}/notes/{note_id}",
     response_model=WorkspaceNoteResponse,
-    dependencies=[Depends(require_expected_user_if_present), Depends(WORKSPACES_WRITE_RATE_LIMIT)],
+    dependencies=[Depends(require_expected_user), Depends(WORKSPACES_WRITE_RATE_LIMIT)],
     summary="Update workspace note",
 )
 async def update_note(
@@ -3052,7 +3137,7 @@ async def update_note(
 @router.delete(
     "/{workspace_id}/notes/{note_id}",
     status_code=204,
-    dependencies=[Depends(require_expected_user_if_present), Depends(WORKSPACES_DELETE_RATE_LIMIT)],
+    dependencies=[Depends(require_expected_user), Depends(WORKSPACES_DELETE_RATE_LIMIT)],
     summary="Delete workspace note",
 )
 async def delete_note(
@@ -3088,6 +3173,7 @@ async def unlink_workspace_note_version(
 # ── Horizon 3: Scratch, Files, Turn Diffs, Persistent PTY & Worktrees ────────
 
 
+from tldw_Server_API.app.core.DB_Management.chacha.keyword_publication import chacha_in_transaction
 from tldw_Server_API.app.core.Workspaces.pty_terminal_manager import (
     HOST_PTY_UNAVAILABLE,
     PTYQuotaExceededError,

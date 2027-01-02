@@ -1,6 +1,5 @@
 """Mounted clip enrichment preserves note bytes and both native product stores."""
 
-import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from threading import Event
@@ -15,10 +14,14 @@ from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import try_get_media_db_for_use
 from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import try_get_job_manager
 from tldw_Server_API.app.api.v1.endpoints import web_clipper
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
-from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import BackendType, CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
+    BackendType,
+    CharactersRAGDB,
+    CharactersRAGDBError,
+    InputError,
+)
 from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
 from tldw_Server_API.app.core.Sync.v2 import server_origin
 from tldw_Server_API.tests.Sync.notes_organization_test_support import build_ready_notes_sync_stack
@@ -221,7 +224,7 @@ def test_interleaved_native_deliveries_keep_each_type_and_private_owner(stores, 
     with mounted(a) as first, mounted(b) as second, mounted(foreign) as other:
         capture(first)
         capture(other, title="Other owner")
-        original = a._fetch_note_clipper_document_row
+        original = a.note_clipper_store._fetch_note_clipper_document_row
 
         def hold_first(*args, **kwargs):
             record = original(*args, **kwargs)
@@ -231,7 +234,7 @@ def test_interleaved_native_deliveries_keep_each_type_and_private_owner(stores, 
                     raise TimeoutError("first delivery did not resume")
             return record
 
-        monkeypatch.setattr(a, "_fetch_note_clipper_document_row", hold_first)
+        monkeypatch.setattr(a.note_clipper_store, "_fetch_note_clipper_document_row", hold_first)
 
         def vlm():
             attempted.set()
@@ -261,13 +264,15 @@ def test_recapture_finalization_preserves_a_racing_callback(stores, monkeypatch,
     if sync:
         ready(saving)
     paused, started, release = Event(), Event(), Event()
-    original = saving.upsert_note_clipper_document
+    # Sync finalizes through the sidecar row; a local save records its outcome separately.
+    finalizer = "upsert_note_clipper_document" if sync else "record_note_clipper_save_outcome"
+    original = getattr(saving.note_clipper_store, finalizer)
     with mounted(saving) as page, mounted(callback) as worker:
         capture(page)
 
         def pause_final(**kwargs):
             if (
-                kwargs["source_title"] == "Refreshed"
+                kwargs.get("source_title", "Refreshed") == "Refreshed"
                 and "last_save_status" in kwargs["content_budget"]
                 and not paused.is_set()
             ):
@@ -276,7 +281,7 @@ def test_recapture_finalization_preserves_a_racing_callback(stores, monkeypatch,
                     raise TimeoutError("capture did not resume")
             return original(**kwargs)
 
-        monkeypatch.setattr(saving, "upsert_note_clipper_document", pause_final)
+        monkeypatch.setattr(saving.note_clipper_store, finalizer, pause_final)
 
         def finish_worker():
             started.set()
@@ -315,20 +320,28 @@ def test_caller_can_commit_unrelated_work_after_failed_enrichment(stores):
     with mounted(db) as client:
         saved = capture(client)
     fail_sidecar(db, True)
+
+    def enrich():
+        WebClipperService(db, 1).persist_enrichment(
+            "article",
+            WebClipperEnrichmentPayload(
+                clip_id="article",
+                enrichment_type="ocr",
+                status="complete",
+                source_note_version=1,
+                inline_summary="atomic",
+            ),
+        )
+
+    # Inside an ordinary transaction the enrichment is refused without settling the caller's work.
     with db.transaction():
         db.add_note("Before", "kept", note_id="before")
-        with pytest.raises((sqlite3.IntegrityError, DatabaseError), match="sidecar unavailable|PostgreSQL"):
-            WebClipperService(db, 1).persist_enrichment(
-                "article",
-                WebClipperEnrichmentPayload(
-                    clip_id="article",
-                    enrichment_type="ocr",
-                    status="complete",
-                    source_note_version=1,
-                    inline_summary="atomic",
-                ),
-            )
+        with pytest.raises(InputError, match="Keyword publication requires a fresh"):
+            enrich()
         db.add_note("After", "kept", note_id="after")
+    # On its own, a failed sidecar write takes the note edit down with it.
+    with pytest.raises(CharactersRAGDBError, match="Local WebClipper database write failed"):
+        enrich()
     visible = open_db()
     assert visible.get_note_by_id("before") and visible.get_note_by_id("after")  # nosec B101
     assert visible.get_note_by_id(saved["id"])["version"] == 1  # nosec B101
@@ -385,7 +398,7 @@ def test_same_source_complete_deliveries_keep_the_losing_evidence(stores, monkey
 
             monkeypatch.setattr(NotesOrganizationCoordinator, "capture", planned)
         else:
-            original = one._fetch_note_clipper_document_row
+            original = one.note_clipper_store._fetch_note_clipper_document_row
 
             def hold(*args, **kwargs):
                 row = original(*args, **kwargs)
@@ -394,7 +407,7 @@ def test_same_source_complete_deliveries_keep_the_losing_evidence(stores, monkey
                     assert release.wait(10)  # nosec B101
                 return row
 
-            monkeypatch.setattr(one, "_fetch_note_clipper_document_row", hold)
+            monkeypatch.setattr(one.note_clipper_store, "_fetch_note_clipper_document_row", hold)
 
         def submit_other():
             started.set()
@@ -441,13 +454,13 @@ def test_only_verified_legacy_summary_is_adopted_and_fenced_examples_survive(sto
     db = stores[0]()
     with mounted(db) as client:
         saved = capture(client)
-        doc = db.get_note_clipper_document_by_clip_id("article")
+        doc = db.note_clipper_store.get_note_clipper_document_by_clip_id("article")
         example = f"  User Markdown\r\n\r\n```html\r\n{START}\r\n## Web Clipper Analysis\r\n\r\n### OCR\r\n\r\nold OCR\r\n{END}\r\n```\r\n\r\n"
         old = f"{START}\n## Web Clipper Analysis\n\n### OCR\n\nold OCR\n{END}"
         base = example + "Body."
         initial = base + ("\n\n" + old if legacy_visible else "")
         db.update_note(saved["id"], {"content": initial}, expected_version=1)
-        db.upsert_note_clipper_document(
+        db.note_clipper_store.upsert_note_clipper_document(
             clip_id="article",
             note_id=saved["id"],
             clip_type="article",
@@ -574,8 +587,8 @@ def test_unfenced_user_copies_are_never_chosen_as_the_owned_section(stores, copy
             authored = copied + "\n" + copied
         db.update_note(saved["id"], {"content": authored}, expected_version=1)
         if copy_position == "legacy":
-            document = db.get_note_clipper_document_by_clip_id("article")
-            db.upsert_note_clipper_document(
+            document = db.note_clipper_store.get_note_clipper_document_by_clip_id("article")
+            db.note_clipper_store.upsert_note_clipper_document(
                 clip_id="article",
                 note_id=saved["id"],
                 clip_type="article",
@@ -668,4 +681,4 @@ def test_capture_finalization_keeps_the_source_from_a_newer_save(stores, monkeyp
         saved = capture(original_client)
         latest_note = db.get_note_by_id(saved["id"])
         assert latest_url in latest_note["content"]  # nosec B101
-        assert db.get_note_clipper_document_by_clip_id("article")["source_url"] == latest_url  # nosec B101
+        assert db.note_clipper_store.get_note_clipper_document_by_clip_id("article")["source_url"] == latest_url  # nosec B101

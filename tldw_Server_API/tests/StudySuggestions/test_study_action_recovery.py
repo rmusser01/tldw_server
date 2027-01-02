@@ -135,20 +135,24 @@ def test_expired_legacy_reservation_recovers_and_replays(study):
 async def test_interruption_after_target_commit_reopens_original(study, monkeypatch, service):
     db, snapshot_id, _ = study
     payload = action(service)
-    transaction = db.flashcard_store.suggestion_action_transaction
+    # Flashcards commit in the keyword publication around the snapshot lock, quizzes in the lock itself.
+    owner, scope = (
+        (db.flashcard_store, "suggestion_action_transaction") if service == "quiz" else (db, "_keyword_publication")
+    )
+    transaction = getattr(owner, scope)
     expect = (1, 1) if service == "quiz" else (0, 2)
 
     committed_id = None
 
     @contextmanager
-    def interrupt_after_publication(snapshot):
+    def interrupt_after_publication(*args, **kwargs):
         nonlocal committed_id
-        with transaction(snapshot):
-            yield
+        with transaction(*args, **kwargs) as conn:
+            yield conn
         # The first transaction only reserves the attempt. Interrupt once the target is durable.
         receipt = db.execute_query(
             "SELECT target_id FROM suggestion_generation_links WHERE snapshot_id = ? AND deleted = FALSE",
-            (snapshot,),
+            (snapshot_id,),
             read_only=True,
         ).fetchone()
         assert receipt and receipt["target_id"]
@@ -157,7 +161,7 @@ async def test_interruption_after_target_commit_reopens_original(study, monkeypa
             raise asyncio.CancelledError
 
     with monkeypatch.context() as patch:
-        patch.setattr(db.flashcard_store, "suggestion_action_transaction", interrupt_after_publication)
+        patch.setattr(owner, scope, interrupt_after_publication)
         with pytest.raises(asyncio.CancelledError):
             await api.trigger_suggestion_action(snapshot_id, payload, db, None)
     assert target_counts(db) == expect

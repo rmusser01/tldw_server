@@ -222,6 +222,7 @@ class PersonaVisualPortabilityRepository:
             cursor = self.db.execute_query(
                 "SELECT * FROM persona_visual_pack_portability_jobs WHERE id = ?",
                 (str(portability_job_id),),
+                read_only=True,
             )
         else:
             cursor = self.db.execute_query(
@@ -230,6 +231,7 @@ class PersonaVisualPortabilityRepository:
                 WHERE id = ? AND owner_user_id = ?
                 """,
                 (str(portability_job_id), str(owner_user_id)),
+                read_only=True,
             )
         row = cursor.fetchone()
         return dict(row) if row is not None else None
@@ -245,6 +247,7 @@ class PersonaVisualPortabilityRepository:
             cursor = self.db.execute_query(
                 "SELECT * FROM persona_visual_pack_portability_jobs WHERE job_id = ?",
                 (str(job_id),),
+                read_only=True,
             )
         else:
             cursor = self.db.execute_query(
@@ -253,6 +256,7 @@ class PersonaVisualPortabilityRepository:
                 WHERE job_id = ? AND owner_user_id = ?
                 """,
                 (str(job_id), str(owner_user_id)),
+                read_only=True,
             )
         row = cursor.fetchone()
         return dict(row) if row is not None else None
@@ -385,6 +389,7 @@ class PersonaVisualPortabilityRepository:
             cursor = self.db.execute_query(
                 "SELECT * FROM persona_visual_pack_import_previews WHERE id = ?",
                 (str(preview_id),),
+                read_only=True,
             )
         else:
             cursor = self.db.execute_query(
@@ -393,6 +398,7 @@ class PersonaVisualPortabilityRepository:
                 WHERE id = ? AND owner_user_id = ?
                 """,
                 (str(preview_id), str(owner_user_id)),
+                read_only=True,
             )
         row = cursor.fetchone()
         return dict(row) if row is not None else None

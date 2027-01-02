@@ -53,6 +53,8 @@ from tldw_Server_API.app.core.Utils.sync_wire.notes_moodboard_studio_contract im
     studio_result_hash,
 )
 
+from .keyword_publication import keyword_publication, require_keyword_publication
+
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.chacha.context import ChaChaContext
 
@@ -902,10 +904,10 @@ class NoteStore:
                 logger.info("notes_sync_upserted")
                 return True
 
-            if conn is None:
-                with self._ctx.transaction() as transaction_conn:
-                    return _execute(transaction_conn)
-            return _execute(conn)
+            if conn is not None:
+                require_keyword_publication(self._ctx.db, conn)
+            with keyword_publication(self._ctx.db) as transaction_conn:
+                return _execute(transaction_conn)
         except sqlite3.IntegrityError as e:
             msg = str(e).lower()
             if "foreign key constraint failed" in msg:
@@ -1035,10 +1037,10 @@ class NoteStore:
                 logger.info("notes_sync_trashed")
                 return True
 
-            if conn is None:
-                with self._ctx.transaction() as transaction_conn:
-                    return _execute(transaction_conn)
-            return _execute(conn)
+            if conn is not None:
+                require_keyword_publication(self._ctx.db, conn)
+            with keyword_publication(self._ctx.db) as transaction_conn:
+                return _execute(transaction_conn)
         except ConflictError:
             raise
         except CharactersRAGDBError:
@@ -1108,10 +1110,10 @@ class NoteStore:
             )
             return "deleted"
 
-        if conn is None:
-            with self._ctx.transaction() as transaction_conn:
-                return _execute(transaction_conn)
-        return _execute(conn)
+        if conn is not None:
+            require_keyword_publication(self._ctx.db, conn)
+        with keyword_publication(self._ctx.db) as transaction_conn:
+            return _execute(transaction_conn)
 
     # ------------------------------------------------------------------
     # Note retrieval
@@ -1176,6 +1178,7 @@ class NoteStore:
                 tuple(params),
                 log_params=False,
                 log_errors=False,
+                read_only=True,
             )
             row = cursor.fetchone()
             if row is None:
@@ -1301,7 +1304,7 @@ class NoteStore:
         if for_update and self._ctx.backend_type == BackendType.POSTGRESQL:
             query += " FOR UPDATE"
         if conn is None:
-            cursor = self._ctx.execute_query(query, params)
+            cursor = self._ctx.execute_query(query, params, read_only=not for_update)
         else:
             cursor = conn.execute(query, params)
         row = cursor.fetchone()
@@ -2553,6 +2556,7 @@ class NoteStore:
         rows = self._ctx.execute_query(
             "SELECT id,version FROM notes WHERE deleted=? ORDER BY id LIMIT ?",
             (deleted, limit),
+            read_only=True,
         ).fetchall()
         return tuple((str(row["id"]), int(row["version"])) for row in rows)
 
@@ -2570,6 +2574,7 @@ class NoteStore:
             "SELECT id,title,content,version FROM notes "
             "WHERE id=? AND version=? AND deleted=?",
             (note_id, content_version, deleted),
+            read_only=True,
         ).fetchone()
         return dict(row) if row is not None else None
 
@@ -2604,7 +2609,7 @@ class NoteStore:
             params.append(self._ctx.client_id)
         query += " ORDER BY id LIMIT ?"
         params.append(limit)
-        rows = self._ctx.execute_query(query, tuple(params)).fetchall()
+        rows = self._ctx.execute_query(query, tuple(params), read_only=True).fetchall()
         return tuple(str(row["id"]) for row in rows)
 
     def owns_note_id(self, note_id: str) -> bool:
@@ -2615,7 +2620,7 @@ class NoteStore:
         if self._ctx.backend_type == BackendType.POSTGRESQL:
             query += " AND client_id = ?"
             params.append(self._ctx.client_id)
-        return self._ctx.execute_query(query, tuple(params)).fetchone() is not None
+        return self._ctx.execute_query(query, tuple(params), read_only=True).fetchone() is not None
 
     def list_deleted_notes(
         self,
@@ -2657,7 +2662,7 @@ class NoteStore:
                 f"SELECT id, title, content, created_at, last_modified, deleted, conversation_id, message_id "  # nosec B608
                 f"FROM notes WHERE id IN ({ph}){deleted_clause}{owner_clause}"
             )
-            cur = self._ctx.execute_query(query, tuple(params))
+            cur = self._ctx.execute_query(query, tuple(params), read_only=True)
             for row in cur.fetchall():
                 r = dict(row) if hasattr(row, "keys") else {
                     "id": row[0], "title": row[1], "content": row[2],
@@ -2678,7 +2683,7 @@ class NoteStore:
         owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id, "")
         query = f"SELECT id FROM notes{deleted_clause}{owner_clause} ORDER BY last_modified DESC, id ASC LIMIT ?"  # nosec B608
         params[-1:-1] = owner_params
-        cur = self._ctx.execute_query(query, tuple(params))
+        cur = self._ctx.execute_query(query, tuple(params), read_only=True)
         return [row["id"] for row in cur.fetchall()]
 
     @staticmethod
@@ -2746,7 +2751,7 @@ class NoteStore:
                 limit,
             ]
         params[-1:-1] = owner_params + related_params
-        cur = self._ctx.execute_query(query, tuple(params))
+        cur = self._ctx.execute_query(query, tuple(params), read_only=True)
         return [row["id"] for row in cur.fetchall()]
 
     def get_note_ids_by_source_for_graph(
@@ -2799,7 +2804,7 @@ class NoteStore:
             )
             params = [src, limit]
         params[-1:-1] = owner_params + related_params
-        cur = self._ctx.execute_query(query, tuple(params))
+        cur = self._ctx.execute_query(query, tuple(params), read_only=True)
         return [row["id"] for row in cur.fetchall()]
 
     def get_note_tag_edges(self, note_ids: list[str]) -> list[dict[str, Any]]:
@@ -2818,7 +2823,7 @@ class NoteStore:
                 f"WHERE nk.note_id IN ({ph}) AND k.deleted = ?{owner_clause} "
                 f"ORDER BY nk.note_id ASC, k.id ASC"
             )
-            cur = self._ctx.execute_query(query, (*batch, self._deleted_value(False), *owner_params))
+            cur = self._ctx.execute_query(query, (*batch, self._deleted_value(False), *owner_params), read_only=True)
             for row in cur.fetchall():
                 r = dict(row) if hasattr(row, "keys") else {
                     "note_id": row[0], "keyword_id": row[1], "keyword": row[2],
@@ -2881,7 +2886,7 @@ class NoteStore:
             f"JOIN {keyword_table} k ON k.id = nk.keyword_id AND k.deleted = ? "  # nosec B608
             f"WHERE 1 = 1{owner_clause}{keyword_clause} GROUP BY nk.keyword_id"
         )
-        cur = self._ctx.execute_query(query, (self._deleted_value(False), self._deleted_value(False)) + owner_params + keyword_params)
+        cur = self._ctx.execute_query(query, (self._deleted_value(False), self._deleted_value(False)) + owner_params + keyword_params, read_only=True)
         return {row["keyword_id"]: row["cnt"] for row in cur.fetchall()}
 
     def get_note_source_info(self, note_ids: list[str]) -> list[dict[str, Any]]:
@@ -2911,7 +2916,7 @@ class NoteStore:
                 self._deleted_value(False),
                 *owner_params,
             ]
-            cur = self._ctx.execute_query(query, tuple(params))
+            cur = self._ctx.execute_query(query, tuple(params), read_only=True)
             for row in cur.fetchall():
                 r = dict(row) if hasattr(row, "keys") else {
                     "note_id": row[0], "conversation_id": row[1],
@@ -2934,23 +2939,8 @@ class NoteStore:
     ) -> bool | None:
         if not update_data:
             raise InputError("No data provided for note update.")  # noqa: TRY003
-
-        current_note = self.get_note_by_id(note_id, include_deleted=True)
-        if current_note is None and self._ctx.backend_type == BackendType.POSTGRESQL:
-            raise ConflictError("Note not found", entity="notes", entity_id=note_id)  # noqa: TRY003
-        current_content = current_note.get("content", "") if current_note else ""
-        next_content = update_data.get("content", current_content)
-        projection = parse_wikilinks(str(next_content or ""), source_note_id=note_id)
-        title_changed = (
-            current_note is not None
-            and "title" in update_data
-            and isinstance(update_data["title"], str)
-            and update_data["title"].strip() != current_note.get("title")
-        )
-        content_changed = current_note is not None and (
-            ("content" in update_data and update_data["content"] != current_note.get("content"))
-            or title_changed
-        )
+        if conn is not None:
+            require_keyword_publication(self._ctx.db, conn)
 
         owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
         now = self._ctx.utc_now_iso()
@@ -2972,10 +2962,7 @@ class NoteStore:
             elif key not in ['id', 'created_at', 'last_modified', 'version', 'client_id', 'deleted']:
                 logger.warning("note_update_field_skipped")
 
-        if not fields_to_update_sql:
-            logger.info("note_update_empty")
-            return True
-
+        has_update = bool(fields_to_update_sql)
         next_version_val = expected_version + 1
         fields_to_update_sql.extend(["last_modified = ?", "version = ?", "client_id = ?"])
 
@@ -2989,6 +2976,26 @@ class NoteStore:
 
         try:
             def _execute(transaction_conn: sqlite3.Connection | BackendConnectionWrapper) -> bool:
+                current_note = self.get_note_by_id(note_id, include_deleted=True)
+                if current_note is None and self._ctx.backend_type == BackendType.POSTGRESQL:
+                    raise ConflictError("Note not found", entity="notes", entity_id=note_id)
+                if not has_update:
+                    logger.info(f"No updatable fields provided for note ID {note_id}.")
+                    return True
+
+                current_content = current_note.get("content", "") if current_note else ""
+                next_content = update_data.get("content", current_content)
+                projection = parse_wikilinks(str(next_content or ""), source_note_id=note_id)
+                title_changed = (
+                    current_note is not None
+                    and "title" in update_data
+                    and isinstance(update_data["title"], str)
+                    and update_data["title"].strip() != current_note.get("title")
+                )
+                content_changed = current_note is not None and (
+                    ("content" in update_data and update_data["content"] != current_note.get("content"))
+                    or title_changed
+                )
                 for field, table in (("message_id", "messages"), ("conversation_id", "conversations")):
                     if field in update_data:
                         self._ctx.require_owner_row(transaction_conn, table, self._ctx.normalize_nullable_text(update_data[field]), self._ctx.client_id)
@@ -3048,10 +3055,9 @@ class NoteStore:
                 logger.info("note_updated")
                 return True
 
-            if conn is None:
-                with self._ctx.transaction() as transaction_conn:
-                    return _execute(transaction_conn)
-            return _execute(conn)
+            # Invalidation and semantic indexing can read scope authority after the note write.
+            with keyword_publication(self._ctx.db) as transaction_conn:
+                return _execute(transaction_conn)
         # No specific UNIQUE constraint on notes.title or notes.content in the schema, so sqlite3.IntegrityError less likely for these fields.
         except ConflictError:
             raise
@@ -3082,6 +3088,8 @@ class NoteStore:
         clients at the same version both succeed (#3157). Returns the new version and raises
         ``ConflictError`` when the note is no longer at ``expected_version``.
         """
+        if conn is not None:
+            require_keyword_publication(self._ctx.db, conn)
         owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
         next_version = expected_version + 1
         query = (
@@ -3116,9 +3124,7 @@ class NoteStore:
             )
             return next_version
 
-        if conn is not None:
-            return _execute(conn)
-        with self._ctx.transaction() as transaction_conn:
+        with keyword_publication(self._ctx.db) as transaction_conn:
             return _execute(transaction_conn)
 
     def advance_note_version(
@@ -3318,7 +3324,7 @@ class NoteStore:
         params = (now, next_version_val, self._ctx.client_id, note_id, expected_version) + owner_params
 
         try:
-            with self._ctx.transaction() as conn:
+            with keyword_publication(self._ctx.db) as conn:
                 try:
                     current_db_version = self._ctx.current_db_version(conn, "notes", "id", note_id, owner_client_id=self._ctx.client_id)
                 except ConflictError:
@@ -3405,7 +3411,7 @@ class NoteStore:
         owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
         now = self._ctx.utc_now_iso()
         try:
-            with self._ctx.transaction() as conn:
+            with keyword_publication(self._ctx.db) as conn:
                 lock_clause = " FOR UPDATE" if self._ctx.backend_type == BackendType.POSTGRESQL else ""
                 row = conn.execute(f"SELECT id, version, deleted, title, content FROM notes WHERE id = ?{owner_clause}{lock_clause}", (note_id,) + owner_params).fetchone()  # nosec B608 - fixed owner/lock SQL fragments; values stay bound.
                 if not row:
@@ -3837,7 +3843,7 @@ class NoteStore:
         params = (now, next_version_val, self._ctx.client_id, note_id, expected_version) + owner_params
 
         try:
-            with self._ctx.transaction() as conn:
+            with keyword_publication(self._ctx.db) as conn:
                 # First check if record exists at all
                 check_cursor = conn.execute(f"SELECT deleted, version, title, content FROM notes WHERE id = ?{owner_clause}", (note_id,) + owner_params)  # nosec B608 - fixed owner SQL fragments; values stay bound.
                 record_status = check_cursor.fetchone()
@@ -3926,12 +3932,12 @@ class NoteStore:
                 f"SELECT 1 AS hit FROM notes n WHERE n.deleted = FALSE{owner_clause} "  # nosec B608 - owner clause is fixed SQL
                 "AND n.notes_fts_tsv @@ to_tsquery('english', ?) LIMIT 1"
             )
-            return self._ctx.execute_query(query, (*owner_params, tsquery)).fetchone() is not None
+            return self._ctx.execute_query(query, (*owner_params, tsquery), read_only=True).fetchone() is not None
         query = (
             "SELECT 1 AS hit FROM notes_fts JOIN notes AS main ON notes_fts.rowid = main.rowid "
             "WHERE notes_fts MATCH ? AND main.deleted = 0 LIMIT 1"
         )
-        return self._ctx.execute_query(query, (sqlite_note_search_match(search_term),)).fetchone() is not None
+        return self._ctx.execute_query(query, (sqlite_note_search_match(search_term),), read_only=True).fetchone() is not None
 
     def search_notes(
         self,
@@ -3961,8 +3967,8 @@ class NoteStore:
         # Only run for SQLite; PostgreSQL uses tsvector columns, not a notes_fts table.
         if self._ctx.backend_type == BackendType.SQLITE:
             try:
-                fts_count = self._ctx.execute_query("SELECT COUNT(*) as cnt FROM notes_fts").fetchone()
-                notes_count = self._ctx.execute_query("SELECT COUNT(*) as cnt FROM notes WHERE deleted = 0").fetchone()
+                fts_count = self._ctx.execute_query("SELECT COUNT(*) as cnt FROM notes_fts", read_only=True).fetchone()
+                notes_count = self._ctx.execute_query("SELECT COUNT(*) as cnt FROM notes WHERE deleted = 0", read_only=True).fetchone()
                 logger.debug(
                     f"search_notes: term='{search_term[:50] if search_term else ''}' notes_fts_count={fts_count['cnt'] if fts_count else 0} "
                     f"notes_count={notes_count['cnt'] if notes_count else 0}"
@@ -4007,7 +4013,7 @@ class NoteStore:
             fallback_params = (*owner_params, *fallback_values, limit, offset)
             if not tsquery:
                 logger.debug("Notes search term normalized to empty tsquery for input '{}'", search_term)
-                cursor = self._ctx.execute_query(fallback_query, fallback_params)
+                cursor = self._ctx.execute_query(fallback_query, fallback_params, read_only=True)
                 return [dict(row) for row in cursor.fetchall()]
 
             query = """
@@ -4021,12 +4027,12 @@ class NoteStore:
                 locals()
             )  # nosec B608
             try:
-                cursor = self._ctx.execute_query(query, (tsquery, *owner_params, tsquery, limit, offset))
+                cursor = self._ctx.execute_query(query, (tsquery, *owner_params, tsquery, limit, offset), read_only=True)
                 rows = cursor.fetchall()
                 if rows or not match_any:  # the search box chose its rule up front (note_text_indexed)
                     return [dict(row) for row in rows]
                 # Fallback: if FTS vectors are missing/stale, use ILIKE search.
-                cursor = self._ctx.execute_query(fallback_query, fallback_params)
+                cursor = self._ctx.execute_query(fallback_query, fallback_params, read_only=True)
                 return [dict(row) for row in cursor.fetchall()]
             except CharactersRAGDBError as exc:
                 logger.error("PostgreSQL FTS search failed for notes term '{}': {}", search_term, exc)
@@ -4049,7 +4055,7 @@ class NoteStore:
                 {substring_order}
                 LIMIT ? OFFSET ?
                 """.format_map(locals())  # nosec B608 - fixed SQL; values stay bound.
-            cursor = self._ctx.execute_query(query, (*substring_params, limit, offset))
+            cursor = self._ctx.execute_query(query, (*substring_params, limit, offset), read_only=True)
             return [dict(row) for row in cursor.fetchall()]
 
         safe_search_term = (
@@ -4073,7 +4079,7 @@ class NoteStore:
                 LIMIT ? OFFSET ?
                 """.format_map(locals())  # nosec B608 - whitelisted ORDER BY; values stay bound.
         try:
-            cursor = self._ctx.execute_query(query, (safe_search_term, limit, offset))
+            cursor = self._ctx.execute_query(query, (safe_search_term, limit, offset), read_only=True)
             return [dict(row) for row in cursor.fetchall()]
         except CharactersRAGDBError as e:
             logger.error(f"Error searching notes for '{search_term}': {e}")
@@ -4205,7 +4211,7 @@ class NoteStore:
             limit,
             offset,
         )
-        cursor = self._ctx.execute_query(query, params)
+        cursor = self._ctx.execute_query(query, params, read_only=True)
         return [dict(row) for row in cursor.fetchall()]
 
     def count_note_titles_matching(self, search_term: str) -> int:
@@ -4221,6 +4227,7 @@ class NoteStore:
         row = self._ctx.execute_query(
             query,
             (self._deleted_value(False), f"%{self._escape_like(term)}%", *owner_params),
+            read_only=True,
         ).fetchone()
         return int(row["cnt"]) if row else 0
 
@@ -4249,7 +4256,7 @@ class NoteStore:
             f"WHERE deleted = {'FALSE' if postgres else '0'} AND ({match} OR {non_ascii}){owner_clause}"
         )
         ids: dict[str, list[int]] = {}
-        for row in self._ctx.execute_query(query, (*values, *owner_params)).fetchall():
+        for row in self._ctx.execute_query(query, (*values, *owner_params), read_only=True).fetchall():
             identity = normalize_keyword_identity(str(row["keyword"]))
             if identity in wanted:
                 ids.setdefault(identity, []).append(int(row["id"]))
@@ -4408,7 +4415,7 @@ class NoteStore:
                     locals()
                 )  # nosec B608
                 params = (*note_owner_params, *keyword_owner_params, *substring_params, *like_params, limit, offset)
-            cursor = self._ctx.execute_query(query, params)
+            cursor = self._ctx.execute_query(query, params, read_only=True)
             return [dict(row) for row in cursor.fetchall()]
 
         if ranked:
@@ -4442,7 +4449,7 @@ class NoteStore:
                     """.format_map(locals())  # nosec B608
             params = (*substring_params, *like_params, limit, offset)
 
-        cursor = self._ctx.execute_query(query, params)
+        cursor = self._ctx.execute_query(query, params, read_only=True)
         return [dict(row) for row in cursor.fetchall()]
 
     def count_notes_matching_keywords(
@@ -4506,7 +4513,7 @@ class NoteStore:
                     locals()
                 )  # nosec B608
                 params = (*note_owner_params, *keyword_owner_params, *substring_params, *like_params)
-            cursor = self._ctx.execute_query(query, params)
+            cursor = self._ctx.execute_query(query, params, read_only=True)
             row = cursor.fetchone()
             return int(row["cnt"]) if row else 0
 
@@ -4537,7 +4544,7 @@ class NoteStore:
                     """.format_map(locals())  # nosec B608
             params = (*substring_params, *like_params)
 
-        cursor = self._ctx.execute_query(query, params)
+        cursor = self._ctx.execute_query(query, params, read_only=True)
         row = cursor.fetchone()
         return int(row["cnt"]) if row else 0
 
@@ -4613,7 +4620,7 @@ class NoteStore:
                 ORDER BY n.last_modified DESC LIMIT ? \
                 OFFSET ? \
                 """.format_map(locals())  # nosec B608
-        cursor = self._ctx.execute_query(query, (keyword_id,) + owner_params + (limit, offset))
+        cursor = self._ctx.execute_query(query, (keyword_id,) + owner_params + (limit, offset), read_only=True)
         return [dict(row) for row in cursor.fetchall()]
 
     def get_note_counts_for_keywords(self, keyword_ids: list[int] | None = None) -> dict[int, int]:

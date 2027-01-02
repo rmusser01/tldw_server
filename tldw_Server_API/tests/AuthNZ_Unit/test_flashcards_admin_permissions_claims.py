@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Optional
 
@@ -67,6 +68,12 @@ def _build_app_with_flashcards(principal: AuthPrincipal) -> FastAPI:
         flashcard_store = property(lambda self: self)  # the fake defines the flashcard methods itself
         def __init__(self):
             pass
+
+        def _keyword_publication(self):
+            return nullcontext(self)
+
+        def transaction(self):
+            return nullcontext(self)
 
         def list_decks(
             self,

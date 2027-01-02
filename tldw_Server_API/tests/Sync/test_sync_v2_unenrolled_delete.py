@@ -42,6 +42,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDBError,
     ConflictError,
     InputError,
+    KeywordPublicationCommittedCleanupError,
 )
 from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
 from tldw_Server_API.app.core.Sync.v2 import server_origin
@@ -410,17 +411,32 @@ def test_deleting_a_chat_sync_never_saw_publishes_id_only_tombstones_messages_fi
     assert client.post("/api/v1/chats/", json={"title": "After the delete"}).status_code == 201
 
 
+@pytest.mark.parametrize("cleanup_failure", [False, True])
 def test_deleting_an_empty_chat_sync_never_saw_publishes_only_the_chat(
     client: TestClient,
     sync_service: SyncV2Service,
     chacha_db: CharactersRAGDB,
+    monkeypatch: pytest.MonkeyPatch,
+    cleanup_failure: bool,
 ) -> None:
     _legacy_chat(chacha_db)
+    if cleanup_failure:
+        publication = chacha_db._keyword_publication
+
+        @contextmanager
+        def fail_after_commit():
+            monkeypatch.setattr(chacha_db, "_keyword_publication", publication)
+            with publication() as conn:
+                yield conn
+            raise KeywordPublicationCommittedCleanupError("discarded checkout")
+
+        monkeypatch.setattr(chacha_db, "_keyword_publication", fail_after_commit)
 
     deleted = _delete_chat(client, chacha_db, LEGACY_CHAT)
 
     assert deleted.status_code == 204, deleted.text
     assert chacha_db.get_conversation_by_id(LEGACY_CHAT) is None
+    assert _outbox(chacha_db) == [("chat.conversation", LEGACY_CHAT, "tombstone", "pending")]
     assert _log(sync_service) == [("chat.conversation", "tombstone", LEGACY_CHAT, "applied")]
 
 

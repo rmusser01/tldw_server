@@ -39,11 +39,11 @@ KEYWORD_ID = "44444444-4444-4444-8444-444444444444"
 
 @pytest.fixture(params=["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
 def local_product_db(request, tmp_path, monkeypatch):
-    backend = (
-        DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
-        if request.param == "postgres"
-        else None
-    )
+    backend = None
+    if request.param == "postgres":
+        backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
+    elif request.param == "postgres-restricted":
+        backend = request.getfixturevalue("pg_restricted_backend")
     db = CharactersRAGDB(tmp_path / "local-suggestions.db", client_id=OWNER_ID, backend=backend)
     monkeypatch.setattr(server_origin, "get_active_server_origin_sync_service_for_user", lambda _owner: None)
     try:
@@ -53,7 +53,7 @@ def local_product_db(request, tmp_path, monkeypatch):
             yield db
     finally:
         db.close_all_connections()
-        if backend is not None:
+        if request.param == "postgres":
             backend.get_pool().close_all()
 
 

@@ -7,7 +7,7 @@ import functools
 import time
 from collections.abc import AsyncIterator, Iterator
 from contextlib import ExitStack, asynccontextmanager, contextmanager
-from typing import Callable, Optional, TypeVar
+from typing import Any, Callable, Optional, TypeVar
 
 from loguru import logger
 
@@ -76,6 +76,22 @@ def sync_db_transaction(db: CharactersRAGDB, max_retries: int = 3) -> Iterator[C
         for delay in _enter_transaction(db, stack, max_retries):
             time.sleep(delay)
         yield db
+
+
+@contextmanager
+def sync_keyword_publication(db: CharactersRAGDB) -> Iterator[Any]:
+    """Retry only admission. Never repeat user writes or a commit on the same snippet."""
+    with ExitStack() as stack:
+        for attempt in range(1, 4):
+            try:
+                conn = stack.enter_context(db._keyword_publication())
+            except ConflictError:
+                if attempt == 3:
+                    raise
+                time.sleep(capped_exponential_delay(attempt, base_s=0.1, jitter=False))
+            else:
+                yield conn
+                return
 
 
 async def run_transaction(

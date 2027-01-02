@@ -229,6 +229,7 @@ def test_postgres_workspace_clone_graph_is_tenant_isolated(
             )
             backend.execute(
                 "GRANT SELECT ON workspaces, workspace_sources, workspace_notes, "
+                "research_quick_note_links, notes, "
                 "workspace_artifacts, workspace_artifact_versions, "
                 f"workspace_resource_memberships TO {ident(role_name)}",
                 connection=connection,
@@ -280,6 +281,8 @@ def test_postgres_workspace_clone_graph_is_tenant_isolated(
             with pytest.raises(CloneSnapshotUnavailable):
                 other_user_db.workspace_store.read_workspace_clone_snapshot("workspace-source")
 
+        (own_note,) = postgres_db.workspace_store.list_workspace_notes("workspace-source")
+        assert own_note["content"] == "Note content v1"
         assert postgres_db.workspace_store.get_workspace("workspace-user-2") is None
         assert {row["id"] for row in postgres_db.workspace_store.list_workspaces()} == {
             "workspace-source"
@@ -288,6 +291,8 @@ def test_postgres_workspace_clone_graph_is_tenant_isolated(
         try:
             for database in (postgres_db, other_user_db):
                 connection = database.get_connection()
+                # A denied read can leave the test transaction aborted.
+                connection.rollback()
                 cursor = connection.cursor()
                 cursor.execute("RESET ROLE")
                 cursor.execute("RESET row_security")

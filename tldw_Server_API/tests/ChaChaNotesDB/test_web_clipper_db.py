@@ -13,6 +13,7 @@ from tldw_Server_API.app.api.v1.schemas.web_clipper_schemas import (
     WebClipperSaveRequest,
     WebClipperSaveResult,
 )
+from tldw_Server_API.app.core.DB_Management.chacha.note_clipper_store import NoteClipperStore
 from tldw_Server_API.app.core.DB_Management.chacha.workspace_store import WorkspaceStore
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     BackendType,
@@ -47,7 +48,7 @@ def test_web_clipper_document_round_trip_and_table_creation(db):
     assert "note_clipper_workspace_placements" in tables
 
     note_id = db.add_note(title="Clip", content="Visible body", note_id=str(uuid4()))
-    document = db.upsert_note_clipper_document(
+    document = db.note_clipper_store.upsert_note_clipper_document(
         clip_id="clip-123",
         note_id=note_id,
         clip_type="article",
@@ -59,8 +60,8 @@ def test_web_clipper_document_round_trip_and_table_creation(db):
         source_note_version=1,
     )
 
-    clip_doc_by_clip_id = db.get_note_clipper_document_by_clip_id("clip-123")
-    clip_doc_by_note_id = db.get_note_clipper_document_by_note_id(note_id)
+    clip_doc_by_clip_id = db.note_clipper_store.get_note_clipper_document_by_clip_id("clip-123")
+    clip_doc_by_note_id = db.note_clipper_store.get_note_clipper_document_by_note_id(note_id)
 
     assert document["clip_id"] == "clip-123"
     assert clip_doc_by_clip_id is not None
@@ -81,28 +82,31 @@ def test_postgres_web_clipper_reads_bind_authenticated_owner() -> None:
     db._backend = _PostgresBackend()
     db._uses_shared_content_backend = False
     db.client_id = "owner-a"
-    calls: list[tuple[str, tuple[object, ...]]] = []
+    calls: list[tuple[str, tuple[object, ...], bool]] = []
 
-    def _execute_query(query: str, params: tuple[object, ...]) -> _EmptyCursor:
-        calls.append((query, params))
+    def _execute_query(query: str, params: tuple[object, ...], *, read_only: bool = False) -> _EmptyCursor:
+        calls.append((query, params, read_only))
         return _EmptyCursor()
 
     db.execute_query = _execute_query
     db.workspace_store = WorkspaceStore(db.ctx)
+    db.note_clipper_store = NoteClipperStore(db.ctx)
 
-    assert db.get_note_clipper_document_by_clip_id("shared-clip") is None
-    assert db.get_note_clipper_document_by_note_id(str(uuid4())) is None
+    assert db.note_clipper_store.get_note_clipper_document_by_clip_id("shared-clip") is None
+    assert db.note_clipper_store.get_note_clipper_document_by_note_id(str(uuid4())) is None
     assert db.workspace_store.list_note_clipper_workspace_placements("shared-clip") == []
 
     assert len(calls) == 3
-    for query, params in calls:
+    for query, params, read_only in calls:
         assert "client_id = ?" in query
         assert params[0] == "owner-a"
+        if "FROM note_clipper_documents" in query:
+            assert read_only
 
 
 def test_web_clipper_workspace_placement_upsert_is_idempotent(db):
     note_id = db.add_note(title="Clip", content="Visible body", note_id=str(uuid4()))
-    db.upsert_note_clipper_document(
+    db.note_clipper_store.upsert_note_clipper_document(
         clip_id="clip-456",
         note_id=note_id,
         clip_type="bookmark",
@@ -141,7 +145,7 @@ def test_web_clipper_workspace_placement_upsert_is_idempotent(db):
 
 def test_web_clipper_cleanup_follows_canonical_note_deletion(db):
     note_id = db.add_note(title="Clip", content="Visible body", note_id=str(uuid4()))
-    db.upsert_note_clipper_document(
+    db.note_clipper_store.upsert_note_clipper_document(
         clip_id="clip-789",
         note_id=note_id,
         clip_type="screenshot",
@@ -160,19 +164,19 @@ def test_web_clipper_cleanup_follows_canonical_note_deletion(db):
         source_note_version=1,
     )
 
-    assert db.get_note_clipper_document_by_clip_id("clip-789") is not None
+    assert db.note_clipper_store.get_note_clipper_document_by_clip_id("clip-789") is not None
     assert db.workspace_store.list_note_clipper_workspace_placements("clip-789")
 
     assert db.delete_note(note_id, hard_delete=True) is True
 
-    assert db.get_note_clipper_document_by_clip_id("clip-789") is None
-    assert db.get_note_clipper_document_by_note_id(note_id) is None
+    assert db.note_clipper_store.get_note_clipper_document_by_clip_id("clip-789") is None
+    assert db.note_clipper_store.get_note_clipper_document_by_note_id(note_id) is None
     assert db.workspace_store.list_note_clipper_workspace_placements("clip-789") == []
 
 
 def test_web_clipper_soft_delete_invalidates_and_restore_reactivates_sidecars(db):
     note_id = db.add_note(title="Clip", content="Visible body", note_id=str(uuid4()))
-    db.upsert_note_clipper_document(
+    db.note_clipper_store.upsert_note_clipper_document(
         clip_id="clip-soft",
         note_id=note_id,
         clip_type="article",
@@ -192,7 +196,7 @@ def test_web_clipper_soft_delete_invalidates_and_restore_reactivates_sidecars(db
     )
 
     assert db.soft_delete_note(note_id, expected_version=1) is True
-    assert db.get_note_clipper_document_by_clip_id("clip-soft") is None
+    assert db.note_clipper_store.get_note_clipper_document_by_clip_id("clip-soft") is None
     assert db.workspace_store.list_note_clipper_workspace_placements("clip-soft") == []
 
     conn = db.get_connection()
@@ -211,7 +215,7 @@ def test_web_clipper_soft_delete_invalidates_and_restore_reactivates_sidecars(db
 
     assert db.restore_note(note_id, expected_version=2) is True
 
-    restored_document = db.get_note_clipper_document_by_clip_id("clip-soft")
+    restored_document = db.note_clipper_store.get_note_clipper_document_by_clip_id("clip-soft")
     restored_placements = db.workspace_store.list_note_clipper_workspace_placements("clip-soft")
     assert restored_document is not None
     assert restored_document["note_id"] == note_id
@@ -238,7 +242,7 @@ def test_web_clipper_helpers_use_explicit_transaction_connection(db, monkeypatch
     )
 
     with db.transaction() as conn:
-        document = db.upsert_note_clipper_document(
+        document = db.note_clipper_store.upsert_note_clipper_document(
             clip_id="clip-txn",
             note_id=note_id,
             clip_type="article",
@@ -263,38 +267,28 @@ def test_web_clipper_helpers_use_explicit_transaction_connection(db, monkeypatch
     assert placement["workspace_note_id"] == 21
 
 
-def test_note_clipper_lock_reads_the_document_through_the_db_at_call_time(db, monkeypatch: pytest.MonkeyPatch):
-    """NoteClipperStore looks ``_fetch_note_clipper_document_row`` up on the db instance at call time.
-
-    This guards a private seam: tests patch that db helper on the instance, and the patch must
-    still reach the lock (TASK-13950.231). A later ratchet PR that moves the helper into the
-    store, removing the private reach, may retire this pin deliberately.
-    """
+def test_note_clipper_lock_returns_the_live_note_and_its_document(db):
     note_id = db.add_note(title="Clip", content="Visible body", note_id=str(uuid4()))
-    db.upsert_note_clipper_document(clip_id="clip-pin", note_id=note_id, clip_type="article")
-    sentinel = {"clip_id": "clip-pin", "note_id": note_id, "source": "instance patch"}
-    monkeypatch.setattr(db, "_fetch_note_clipper_document_row", lambda **_kwargs: sentinel)
+    saved = db.note_clipper_store.upsert_note_clipper_document(clip_id="clip-pin", note_id=note_id, clip_type="article")
 
     with db.transaction() as conn:
-        state = db.note_clipper_store.lock_note_clipper_state("clip-pin", conn=conn)
+        note, document = db.note_clipper_store.lock_note_clipper_state("clip-pin", conn=conn)
 
-    assert state is not None
-    note, document = state
     assert note["id"] == note_id
-    assert document is sentinel
+    assert document == saved
 
 
 def test_web_clipper_document_mapping_is_immutable_and_placement_resolves_note(db):
     note_id = db.add_note(title="Clip", content="Body", note_id=str(uuid4()))
     other_note_id = db.add_note(title="Other", content="Body", note_id=str(uuid4()))
-    db.upsert_note_clipper_document(
+    db.note_clipper_store.upsert_note_clipper_document(
         clip_id="clip-immutable",
         note_id=note_id,
         clip_type="article",
     )
 
     with pytest.raises(ConflictError, match="different canonical note"):
-        db.upsert_note_clipper_document(
+        db.note_clipper_store.upsert_note_clipper_document(
             clip_id="clip-immutable",
             note_id=other_note_id,
             clip_type="article",

@@ -1,4 +1,5 @@
 import builtins
+import sqlite3
 import sys
 from typing import get_type_hints
 
@@ -82,3 +83,48 @@ def test_close_all_connections_propagates_unexpected_local_reset(monkeypatch):
         database.close_all_connections()
     assert exc_info.value is reset_error
     assert events == ["close_connection", "pool_close_all", "thread_local_reset"]
+
+
+def test_close_all_connections_closes_checked_out_connection_with_public_sqlite_pool(monkeypatch):
+    from types import SimpleNamespace
+
+    events = []
+    cached = sqlite3.connect(":memory:")
+    connections = [cached]
+
+    def get_connection():
+        nonlocal cached
+        if cached is None:
+            cached = sqlite3.connect(":memory:")
+            connections.append(cached)
+        return cached
+
+    def clear_connection():
+        nonlocal cached
+        cached = None
+
+    pool = SimpleNamespace(
+        close_all=lambda: events.append("pool_close_all"),
+        clear_thread_local_connection=clear_connection,
+        get_connection=get_connection,
+    )
+    database = chacha_module.CharactersRAGDB.__new__(chacha_module.CharactersRAGDB)
+    database._backend = SQLiteBackend.__new__(SQLiteBackend)
+    database._backend._pool = pool
+    database._uses_shared_content_backend = False
+    database._local = chacha_module.threading.local()
+    database.is_memory_db = True
+    database.db_path_str = ":memory:"
+    monkeypatch.setattr(database.backend, "get_pool", lambda: pool)
+    raw = database.get_connection()
+    try:
+        database.close_all_connections()
+        assert events == ["pool_close_all"]
+        with pytest.raises(sqlite3.ProgrammingError):
+            raw.execute("SELECT 1")
+        fresh = database.get_connection()
+        assert fresh is not raw
+        assert fresh.execute("SELECT 1").fetchone() == (1,)
+    finally:
+        for connection in connections:
+            connection.close()

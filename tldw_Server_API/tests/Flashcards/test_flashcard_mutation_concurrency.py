@@ -55,8 +55,11 @@ def _wait_for_contender(conn, pid, future):
         sleep(0.01)
 
 
-def _compete(dbs, first, second, before_commit=None):
-    """Start a second operation before releasing the first operation's transaction."""
+def _compete(dbs, first, second, before_commit=None, *, first_edits_tags=False):
+    """Start a second operation before releasing the first operation's transaction.
+
+    Tag edits need a keyword publication, which refuses the savepoints other card operations open.
+    """
     left, right = dbs
     postgres = left.backend_type == BackendType.POSTGRESQL
     ready = Queue()
@@ -65,12 +68,11 @@ def _compete(dbs, first, second, before_commit=None):
         if not postgres:
             ready.put(None)
             return second(right.flashcard_store)
-        with right.transaction() as conn:
-            ready.put(conn.execute("SELECT pg_backend_pid() AS pid").fetchone()["pid"])
-            return second(right.flashcard_store)
+        ready.put(right.execute_query("SELECT pg_backend_pid() AS pid", read_only=True).fetchone()["pid"])
+        return second(right.flashcard_store)
 
     with ThreadPoolExecutor(max_workers=1) as pool:
-        with left.transaction() as conn:
+        with left._keyword_publication() if first_edits_tags else left.transaction() as conn:
             first(left.flashcard_store)
             future = pool.submit(contender)
             pid = ready.get(timeout=8)
@@ -117,7 +119,7 @@ def test_expected_version_rejects_a_competing_writer_before_changing_tags_or_sch
         return cards.update_flashcard(card, {"front": "Stale"}, expected_version=before["version"], tags=["stale"])
 
     with pytest.raises(ConflictError, match="Version mismatch"):
-        _compete(databases, winner, stale)
+        _compete(databases, winner, stale, first_edits_tags=True)
     after = store.get_flashcard(card)
     assert (after["front"], after["version"]) == ("Winner", before["version"] + 1)  # nosec B101 - pytest assertion
     assert (after["repetitions"], after["interval_days"]) == (before["repetitions"], before["interval_days"])  # nosec B101 - pytest assertion
@@ -403,7 +405,7 @@ def test_implicit_review_starts_a_fresh_session_if_the_previous_one_expires_whil
 @pytest.mark.parametrize("operation", ["edit", "review"])
 def test_failed_compound_write_rolls_back_only_itself_inside_a_callers_transaction(databases, operation):
     from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
-    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError, InputError
 
     db, observer = databases
     store = db.flashcard_store
@@ -438,12 +440,17 @@ def test_failed_compound_write_rolls_back_only_itself_inside_a_callers_transacti
             )
     with db.transaction():
         store.add_deck("Before rejected write")
-        with pytest.raises((DatabaseError, CharactersRAGDBError)):
-            if operation == "review":
+        if operation == "review":
+            with pytest.raises((DatabaseError, CharactersRAGDBError)):
                 store.review_flashcard(card, 4, review_session_id=session)
-            else:
+        else:
+            # Tag edits need their own publication, so an ordinary transaction refuses them untouched.
+            with pytest.raises(InputError, match="Keyword publication requires a fresh"):
                 store.update_flashcard(card, {"front": "Discard"}, before["version"], tags=["discard"])
         store.add_deck("After rejected write")
+    if operation == "edit":
+        with pytest.raises((DatabaseError, CharactersRAGDBError)):
+            store.update_flashcard(card, {"front": "Discard"}, before["version"], tags=["discard"])
     durable = observer.flashcard_store
     assert durable.get_deck_by_name("Before rejected write") and durable.get_deck_by_name("After rejected write")  # nosec B101
     assert durable.get_flashcard(card) == before  # nosec B101
@@ -471,7 +478,7 @@ def test_zero_row_card_update_preserves_tags_and_allows_a_retry(databases, opera
         else:
             conn.execute("CREATE TRIGGER suppress BEFORE UPDATE ON flashcards BEGIN SELECT RAISE(IGNORE); END")
 
-    with db.transaction() if outer_transaction else nullcontext():
+    with db._keyword_publication() if outer_transaction else nullcontext():
         store.add_deck("Before rejected update")
         if operation == "versioned-edit":
             accepted = store.update_flashcard(card, {"front": "Rejected"}, before["version"], tags=["discard"])
@@ -511,6 +518,7 @@ def test_direct_tag_replacement_and_versioned_edit_keep_links_and_json_in_agreem
         databases,
         lambda cards: cards.update_flashcard(card, {"front": "Edited"}, expected_version=1, tags=["first"]),
         lambda cards: cards.set_flashcard_tags(card, ["second"]),
+        first_edits_tags=True,
     )
     stored = initial.get_flashcard(card)
     tags = loads(stored["tags_json"]) if isinstance(stored["tags_json"], str) else stored["tags_json"]
@@ -520,26 +528,22 @@ def test_direct_tag_replacement_and_versioned_edit_keep_links_and_json_in_agreem
 
 def test_mounted_bulk_conflict_leaves_winning_tags_and_commits_the_other_item(databases, monkeypatch):
     left, right = databases
-    winner, contender = left.flashcard_store, right.flashcard_store
+    winner = left.flashcard_store
     card = winner.add_flashcard({"front": "Q", "back": "A"})
     unrelated = winner.add_flashcard({"front": "Other", "back": "A"})
     entered = Queue()
     pg = left.backend_type == BackendType.POSTGRESQL
-    original = contender.update_flashcard
+    publish = right._keyword_publication
 
-    def observe_write(card_uuid, *args, **kwargs):
-        if card_uuid != card:
-            return original(card_uuid, *args, **kwargs)
-        if not pg:
-            entered.put(None)
-            return original(card_uuid, *args, **kwargs)
-        with right.transaction() as conn:
-            entered.put(conn.execute("SELECT pg_backend_pid() AS pid").fetchone()["pid"])
-            return original(card_uuid, *args, **kwargs)
+    def observe_publication():
+        # Only the tagged item publishes, and it waits here for the winner to commit.
+        pid = right.execute_query("SELECT pg_backend_pid() AS pid", read_only=True).fetchone()["pid"] if pg else None
+        entered.put(pid)
+        return publish()
 
-    monkeypatch.setattr(contender, "update_flashcard", observe_write)
+    monkeypatch.setattr(right, "_keyword_publication", observe_publication)
     with _client(right) as client, ThreadPoolExecutor(1) as pool:
-        with left.transaction() as conn:
+        with left._keyword_publication() as conn:
             winner.update_flashcard(card, {"front": "Winner"}, expected_version=1, tags=["winner"])
             response = pool.submit(
                 client.patch,

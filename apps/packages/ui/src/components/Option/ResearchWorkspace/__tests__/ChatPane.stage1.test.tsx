@@ -223,9 +223,11 @@ vi.mock("@/store/connection", () => ({
 }))
 
 vi.mock("@/store/workspace", () => ({
-  useWorkspaceStore: (
-    selector: (state: typeof workspaceStoreState) => unknown
-  ) => selector(workspaceStoreState)
+  useWorkspaceStore: Object.assign(
+    (selector: (state: typeof workspaceStoreState) => unknown) =>
+      selector(workspaceStoreState),
+    { getState: () => workspaceStoreState }
+  )
 }))
 
 vi.mock("@/store/option", () => ({

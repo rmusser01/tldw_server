@@ -159,13 +159,12 @@ class TaskStore:
         flag_aware = self._db.supports_notes_moodboard_studio_v61()
         authority_query = (
             "SELECT dataset_id FROM note_task_scope_authority "
-            "WHERE owner_user_id = ? AND task_graph_bound = ?"
+            "WHERE owner_user_id = ? AND task_graph_bound = TRUE"
             if flag_aware
             else "SELECT owner_user_id,dataset_id FROM note_task_scope_authority "
             "WHERE owner_user_id = ? LIMIT 2"
         )
-        authority_params = (owner_user_id, True) if flag_aware else (owner_user_id,)
-        rows = self._read(authority_query, authority_params, conn=conn).fetchall()
+        rows = self._read(authority_query, (owner_user_id,), conn=conn).fetchall()
         if not rows:
             if dataset_id == self._LOCAL_UNBOUND:
                 self._set_postgres_dataset_scope(conn, dataset_id)
@@ -250,9 +249,10 @@ class TaskStore:
         params: tuple[Any, ...] | dict[str, Any] | None = None,
         *,
         conn: TaskConnection | None = None,
+        read_only: bool = False,
     ) -> Any:
         if conn is None:
-            return self._db.execute_query(query, params)
+            return self._db.execute_query(query, params, read_only=read_only)
         return self._execute(conn, query, params)
 
     def _with_transaction(self, fn: Callable[[TaskConnection], Any], conn: TaskConnection | None) -> Any:
@@ -518,15 +518,14 @@ class TaskStore:
         note_id: str,
         conn: TaskConnection | None = None,
     ) -> dict[str, Any] | None:
-        """Return note fields needed to validate task reconciliation input."""
+        """Read the note and keep it stable when joining a reconciliation write."""
         owner, dataset = self._scope(owner_user_id, dataset_id)
+        query = "SELECT id, version, content, deleted FROM notes WHERE client_id = ? AND id = ?"
+        if conn is not None and self._db.backend_type == BackendType.POSTGRESQL:
+            query += " FOR UPDATE"
 
         def _read_snapshot(read_conn: TaskConnection | None) -> dict[str, Any] | None:
-            cursor = self._read(
-                "SELECT id, version, content, deleted FROM notes WHERE client_id = ? AND id = ?",
-                (owner, note_id),
-                conn=read_conn,
-            )
+            cursor = self._read(query, (owner, note_id), conn=read_conn)
             row = cursor.fetchone()
             return dict(row) if row else None
 
@@ -1659,6 +1658,8 @@ class TaskStore:
                 completed_at = now
             elif new_status == "open":
                 completed_at = None
+            elif self._db.backend_type == BackendType.POSTGRESQL:
+                completed_at = normalize_sync_timestamp(completed_at)
             canonical_revision, canonical_hash, diagnostic_code, diagnostic_hash = self._canonical_task_values(
                 {
                     **old,
@@ -3788,13 +3789,12 @@ class TaskStore:
         flag_aware = self._db.supports_notes_moodboard_studio_v61()
         authority_query = (
             "SELECT dataset_id FROM note_task_scope_authority "
-            "WHERE owner_user_id = ? AND task_graph_bound = ?"
+            "WHERE owner_user_id = ? AND task_graph_bound = TRUE"
             if flag_aware
             else "SELECT owner_user_id,dataset_id FROM note_task_scope_authority "
             "WHERE owner_user_id = ? LIMIT 2"
         )
-        authority_params = (owner, True) if flag_aware else (owner,)
-        rows = self._read(authority_query, authority_params, conn=conn).fetchall()
+        rows = self._read(authority_query, (owner,), conn=conn, read_only=True).fetchall()
         if not rows:
             return self._LOCAL_UNBOUND
         if len(rows) != 1:

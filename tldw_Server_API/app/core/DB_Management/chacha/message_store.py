@@ -2118,6 +2118,7 @@ class MessageStore:
                     "SELECT message_id, position, image_data, image_mime_type FROM message_images "
                     f"WHERE message_id IN ({placeholders}) ORDER BY message_id, position ASC",  # nosec B608 - placeholders only; values bound
                     tuple(chunk),
+                    read_only=True,
                 )
                 rows = cursor.fetchall()
                 columns = [col[0] for col in cursor.description] if cursor.description else []
@@ -2309,6 +2310,7 @@ class MessageStore:
                 ),
                 log_params=False,
                 log_errors=False,
+                read_only=True,
             )
             records = [dict(row) for row in cursor.fetchall()]
             if not records:
@@ -2374,6 +2376,7 @@ class MessageStore:
             SELECT id, conversation_id, parent_id FROM ancestry
             """,
             (anchor_id, conversation_id, conversation_id),
+            read_only=True,
         )
         links = {
             self._row_value(row, "id"): (
@@ -2391,6 +2394,7 @@ class MessageStore:
                 ORDER BY timestamp DESC, last_modified DESC, id DESC LIMIT 1
                 """,
                 (conversation_id,),
+                read_only=True,
             ).fetchone()
             if not tip or self._row_value(tip, "id") != anchor_id:
                 raise ConflictError(
@@ -2428,6 +2432,7 @@ class MessageStore:
                 "WHERE m.conversation_id = ? AND m.deleted = FALSE AND c.deleted = FALSE "
                 f"AND m.id IN ({placeholders})",  # nosec B608 - placeholders only
                 (conversation_id, *page),
+                read_only=True,
             )
             columns = [column[0] for column in cursor.description]
             for row in cursor.fetchall():
@@ -2445,7 +2450,7 @@ class MessageStore:
         """Return the conversation_id for a message if it exists and is not deleted."""
         query = "SELECT conversation_id FROM messages WHERE id = ? AND deleted = FALSE"
         try:
-            cursor = self._ctx.execute_query(query, (message_id,))
+            cursor = self._ctx.execute_query(query, (message_id,), read_only=True)
             row = cursor.fetchone()
             if not row:
                 return None
@@ -2863,7 +2868,7 @@ class MessageStore:
             query += " AND c.client_id = ?"
             params.append(str(owner_client_id))
         query += " ORDER BY m.timestamp ASC, m.last_modified ASC, m.id ASC"
-        cursor = self._ctx.execute_query(query, tuple(params))
+        cursor = self._ctx.execute_query(query, tuple(params), read_only=True)
         rows = cursor.fetchall()
         columns = [col[0] for col in cursor.description] if cursor.description else []
         results: list[dict[str, Any]] = []
@@ -3072,7 +3077,7 @@ class MessageStore:
                     ORDER BY page.timestamp {order_direction}, page.last_modified {order_direction},
                              page.id {order_direction}, mi.position ASC
                 """.format_map(locals())  # nosec B608
-                cursor = self._ctx.execute_query(strict_query, (conversation_id, limit, offset, image_byte_limit))
+                cursor = self._ctx.execute_query(strict_query, (conversation_id, limit, offset, image_byte_limit), read_only=True)
                 columns = [column[0] for column in cursor.description] if cursor.description else []
                 by_id: dict[str, dict[str, Any]] = {}
                 for row in cursor.fetchall():
@@ -3097,7 +3102,7 @@ class MessageStore:
                             message["image_data"] = image_data
                             message["image_mime_type"] = image_mime
                 return list(by_id.values())
-            cursor = self._ctx.execute_query(query, (conversation_id, limit, offset))
+            cursor = self._ctx.execute_query(query, (conversation_id, limit, offset), read_only=True)
             raw_rows = cursor.fetchall()
             columns = [col[0] for col in cursor.description] if cursor.description else []
             results: list[dict[str, Any]] = []
@@ -3137,7 +3142,7 @@ class MessageStore:
             "AND m.deleted = FALSE AND c.deleted = FALSE"
         )
         try:
-            cursor = self._ctx.execute_query(query, (conversation_id,))
+            cursor = self._ctx.execute_query(query, (conversation_id,), read_only=True)
             row = cursor.fetchone()
             if row is None:
                 return 0
@@ -3173,7 +3178,7 @@ class MessageStore:
             LIMIT ? OFFSET ?
         """.format_map(locals())  # nosec B608
         try:
-            cursor = self._ctx.execute_query(query, (conversation_id, limit, offset))
+            cursor = self._ctx.execute_query(query, (conversation_id, limit, offset), read_only=True)
             rows = cursor.fetchall()
             columns = [col[0] for col in cursor.description] if cursor.description else []
             results: list[dict[str, Any]] = []
@@ -3211,7 +3216,7 @@ class MessageStore:
         """.format_map(locals())  # nosec B608
         params = [conversation_id, *parent_ids]
         try:
-            cursor = self._ctx.execute_query(query, tuple(params))
+            cursor = self._ctx.execute_query(query, tuple(params), read_only=True)
             rows = cursor.fetchall()
             columns = [col[0] for col in cursor.description] if cursor.description else []
             results: list[dict[str, Any]] = []
@@ -3315,6 +3320,7 @@ class MessageStore:
             ORDER BY timestamp DESC, last_modified DESC, id DESC
             """,
             (conversation_id, self._ctx.client_id),
+            read_only=True,
         )
         tail_ids: list[str] = []
         system_messages: list[dict[str, Any]] = []
@@ -3366,7 +3372,7 @@ class MessageStore:
             """
             params = (conversation_id, False, False)
         try:
-            cursor = self._ctx.execute_query(query, params)
+            cursor = self._ctx.execute_query(query, params, read_only=True)
             return cursor.fetchone() is not None
         except CharactersRAGDBError as e:
             logger.error(
@@ -3598,7 +3604,8 @@ class MessageStore:
         Succeeds if `expected_version` matches the current DB version and the record is active.
         If already soft-deleted, returns True (idempotent).
 
-        FTS updates (removal from `messages_fts`) and `sync_log` entries are handled by SQL triggers.
+        SQLite FTS and sync logging use SQL triggers. PostgreSQL deletion sync
+        events are written in this transaction because its schema has no message sync trigger.
 
         Args:
             message_id: The UUID of the message to soft-delete.
@@ -3696,6 +3703,31 @@ class MessageStore:
                     transaction_conn,
                     conversation_id,
                 )
+                if self._ctx.db.backend_type == BackendType.POSTGRESQL:
+                    columns = {
+                        column["name"]
+                        for column in self._ctx.db.backend.get_table_info("sync_log", connection=transaction_conn)
+                    }
+                    if "entity_id" in columns:
+                        sync_query = (
+                            "INSERT INTO sync_log(entity, entity_id, operation, timestamp, client_id, version, payload) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?)"
+                        )
+                    elif "entity_uuid" in columns:
+                        sync_query = (
+                            "INSERT INTO sync_log(entity, entity_uuid, operation, timestamp, client_id, version, payload) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?)"
+                        )
+                    else:
+                        raise CharactersRAGDBError("Message sync log has no supported entity identifier column.")
+                    payload = {
+                        "id": message_id, "deleted": 1, "last_modified": now,
+                        "version": next_version_val, "client_id": self._ctx.db.client_id,
+                    }
+                    transaction_conn.execute(
+                        sync_query,
+                        ("messages", message_id, "delete", now, self._ctx.db.client_id, next_version_val, json.dumps(payload)),
+                    )
                 logger.info(
                     f"Soft-deleted message ID {message_id} (was v{expected_version}), new version {next_version_val}.")
                 return True
@@ -3787,7 +3819,7 @@ class MessageStore:
                 params_list.extend([limit, offset])
 
             try:
-                cursor = self._ctx.execute_query("\n".join(base_query), tuple(params_list))
+                cursor = self._ctx.execute_query("\n".join(base_query), tuple(params_list), read_only=True)
                 return [dict(row) for row in cursor.fetchall()]
             except CharactersRAGDBError as exc:
                 logger.error("PostgreSQL FTS search failed for messages term '{}': {}", content_query, exc)
@@ -3990,7 +4022,7 @@ class MessageStore:
             row = cursor.fetchone()
             return self._message_metadata_from_row(row) if row is not None else None
         except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
-            if strict:
+            if strict or conn is not None:
                 raise CharactersRAGDBError("Message metadata could not be read completely.") from exc
             return None
 
@@ -4330,7 +4362,7 @@ class MessageStore:
         if not include_deleted:
             base_query += " AND m.deleted = FALSE"
         try:
-            cursor = self._ctx.execute_query(base_query, tuple(params))
+            cursor = self._ctx.execute_query(base_query, tuple(params), read_only=True)
             row = cursor.fetchone()
             # row may be tuple or dict depending on connection row factory
             if row is None:
@@ -4371,7 +4403,7 @@ class MessageStore:
             base_query += " AND m.deleted = FALSE"
         base_query += " GROUP BY m.conversation_id"
         try:
-            cursor = self._ctx.execute_query(base_query, tuple(conversation_ids))
+            cursor = self._ctx.execute_query(base_query, tuple(conversation_ids), read_only=True)
             rows = cursor.fetchall()
             result: dict[str, int] = dict.fromkeys(conversation_ids, 0)
             for row in rows:
@@ -4395,6 +4427,7 @@ class MessageStore:
             "WHERE m.conversation_id = ? AND m.deleted = FALSE AND c.deleted = FALSE "
             "ORDER BY m.timestamp DESC, m.last_modified DESC, m.id DESC LIMIT ?",
             (conversation_id, limit),
+            read_only=True,
         ).fetchall()
         return [dict(row) for row in rows]
 
@@ -4407,7 +4440,7 @@ class MessageStore:
             "ORDER BY m.timestamp DESC, m.last_modified DESC, m.id DESC LIMIT 1"
         )
         try:
-            cursor = self._ctx.execute_query(query, (conversation_id,))
+            cursor = self._ctx.execute_query(query, (conversation_id,), read_only=True)
             row = cursor.fetchone()
             if not row:
                 return None
@@ -4449,7 +4482,7 @@ class MessageStore:
             "AND m.timestamp > ?"
         )
         try:
-            cursor = self._ctx.execute_query(query, (conversation_id, since_timestamp))
+            cursor = self._ctx.execute_query(query, (conversation_id, since_timestamp), read_only=True)
             row = cursor.fetchone()
             if row is None:
                 return 0
