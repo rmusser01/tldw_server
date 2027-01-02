@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+from tldw_Server_API.app.core.testing import is_truthy
+
 from .precedence import Resolved, resolve
 from .types import ConfigParserLike
 
@@ -25,3 +27,16 @@ def resolve_redis_url(config_parser: ConfigParserLike | None, env: Mapping[str, 
         return Resolved(from_env, "env", "REDIS_URL")
     from_config = resolve((), (("Redis", "redis_url"),), config_parser=config_parser, blank_config=True)
     return from_config if from_config.value else Resolved(None, "default", None)
+
+
+def redis_is_configured(config_parser: ConfigParserLike | None, env: Mapping[str, str] | None = None) -> bool:
+    """Whether an address was chosen or Redis was switched on, rather than only trying the local default.
+
+    ``settings["REDIS_ENABLED"]`` does not tell: it is true when nothing was configured.
+    """
+    enabled = resolve(("REDIS_ENABLED",), (("Redis", "redis_enabled"),), config_parser=config_parser, env=env)
+    return bool(
+        resolve(("EMBEDDINGS_REDIS_URL",), env=env).value
+        or resolve_redis_url(config_parser, env).value
+        or is_truthy(enabled.value)
+    )

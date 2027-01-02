@@ -107,6 +107,29 @@ describe('DataSubjectRequestsSection', () => {
     }));
   });
 
+  it('shows that erasing notes also erases background jobs', async () => {
+    apiMock.previewDataSubjectRequest.mockResolvedValueOnce({
+      summary: [
+        { key: 'notes', label: 'Notes', count: 5 },
+        { key: 'background_jobs', label: 'Background jobs', count: 9 },
+      ],
+    });
+    const user = userEvent.setup();
+    render(<DataSubjectRequestsSection refreshSignal={0} />);
+    fireEvent.change(screen.getByRole('textbox', { name: /User identifier/ }), { target: { value: '101' } });
+    await user.selectOptions(screen.getByLabelText('Request type'), 'erasure');
+    await user.click(screen.getByRole('button', { name: 'Preview user data' }));
+    const jobs = await screen.findByRole<HTMLInputElement>('checkbox', { name: /Background jobs/ });
+    expect(jobs.checked).toBe(false);
+    await user.click(screen.getByText('Notes'));
+    expect(jobs.checked).toBe(true);
+    expect(jobs.disabled).toBe(true);
+    expect(screen.getByText(/cancels\s+their running jobs/)).toBeInTheDocument();
+    await user.click(screen.getByText('Notes'));
+    expect(jobs.checked).toBe(false);
+    expect(jobs.disabled).toBe(false);
+  });
+
   it('ignores a late preview even after returning to the original identifier', async () => {
     let finishPreview!: (value: unknown) => void;
     apiMock.previewDataSubjectRequest.mockImplementationOnce(() =>

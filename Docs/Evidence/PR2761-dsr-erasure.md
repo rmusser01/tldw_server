@@ -127,6 +127,8 @@ restriction instead of discarding registry references and orphaning objects.
 The separate Sync evidence proves eligible physical blob garbage collection and
 recoverability, but does not add whole-account or canonical registry hard purge.
 Backups, deleted SQLite pages/WAL, sync history, shared PostgreSQL storage,
-jobs, caches, and complete account erasure still require separate evidence.
+caches, and complete account erasure still require separate evidence.
+Background jobs are covered since TASK-18620 (ADR-374): the user's Jobs database
+rows are erased first.
 The test that captures orchestration logs uses an inert mocked status repository;
 its database erasure handler and failing SQLite trigger are real.

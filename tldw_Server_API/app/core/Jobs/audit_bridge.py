@@ -39,6 +39,11 @@ _AUDIT_BRIDGE_NONCRITICAL_EXCEPTIONS = (
     ValueError,
 )
 
+def jobs_audit_db_path() -> str:
+    """Where the entries are stored. The file can exist after auditing was turned off."""
+    return os.getenv("JOBS_AUDIT_DB_PATH", "Databases/jobs_audit.db")
+
+
 def _audit_enabled() -> bool:
     """Return whether jobs→audit bridge is enabled.
 
@@ -154,7 +159,7 @@ class _AuditWorker(threading.Thread):
     async def _consume(self) -> None:
         """Initialize the sink off the producer path and flush accepted events in order."""
         service = UnifiedAuditService(
-            db_path=os.getenv("JOBS_AUDIT_DB_PATH", "Databases/jobs_audit.db"),
+            db_path=jobs_audit_db_path(),
             retention_days=_parse_int_env("JOBS_AUDIT_RETENTION_DAYS", 30, min_value=1, max_value=3650),
             enable_pii_detection=False,
             enable_risk_scoring=False,
@@ -282,4 +287,4 @@ async def _log_audit_event(
     await service.flush()
 
 
-__all__ = ["submit_job_audit_event", "shutdown_jobs_audit_bridge"]
+__all__ = ["jobs_audit_db_path", "submit_job_audit_event", "shutdown_jobs_audit_bridge"]
