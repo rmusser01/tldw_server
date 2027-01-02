@@ -31,6 +31,12 @@ All paths under `tldw_Server_API/` unless noted.
    - Upgrade conversion workers before draining old speech jobs. Both owner-aware and ordinary conversion claims now select only the six pipeline stages. An older conversion worker can still claim and fail speech jobs on `default`.
    - Queued speech rejects request-only secrets. The API saves credential scope and the worker rechecks the owner, scope and current credentials before dispatch. Older rows without scope use current owner credentials and ignore stored provider overrides. This update leaves historical job data intact. Rotate keys previously saved in job data and apply your retention policy to those records and backups.
 
+### VibeVoice realtime playback
+
+On `/api/v1/audio/stream/tts/realtime`, a text `commit` leaves input open. After `final`, the relay waits for the backend's `done` event or a clean close and delivers the remaining audio before sending `done` to the client. The drain includes the last client write and uses `VIBEVOICE_REALTIME_WS_TIMEOUT` (default 30 seconds). An interrupted or disconnected stream aborts immediately. A backend error or expired drain reports an error to a connected client.
+
+The relay queues at most one audio frame (4 MiB maximum) in addition to the frame being delivered. It pauses backend reads until the sender accepts that frame.
+
 ## STT (condensed)
 
 `POST /api/v1/audio/transcriptions` (OpenAI-compatible multipart): quota pre-checks (a pessimistic monthly-minute check plus a daily call check) with usage trued up post-transcription; whisper model aliases map (`whisper-1` → `large-v3`; unknown models also fall back to `large-v3`); backends include faster_whisper, NeMo (Parakeet/Canary), Qwen2Audio, and VibeVoice-ASR; `task=transcribe|translate`; optional TreeSeg segmentation; realtime via the WS routes.
