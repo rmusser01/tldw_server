@@ -1700,6 +1700,8 @@ def test_pg_ensure_configures_timeouts_before_each_schema_phase(
             if query.startswith("SELECT pg_try_advisory_lock("):
                 assert params in {("tldw.jobs.schema_startup",), ("tldw.jobs.job_events.retry_admission_index.v1",)}
                 return (True,)
+            if "SELECT oid FROM pg_database" in query:
+                return (1, 2, 3)
             if "idx.relname='idx_job_events_retry_admissions'" in query:
                 return (True, True, True) if self.retry_index_created else None
             if "index_class.relname=%s" in query and params in (

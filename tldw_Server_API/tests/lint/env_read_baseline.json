@@ -1325,9 +1325,9 @@
     "reason": null
   },
   "core/Jobs/pg_migrations.py": {
-    "reads": 8,
+    "reads": 10,
     "import_time": 0,
-    "reason": null
+    "reason": "TASK-18657: the once-per-process key repeats the two RLS settings the installer reads"
   },
   "core/Jobs/tracing.py": {
     "reads": 1,

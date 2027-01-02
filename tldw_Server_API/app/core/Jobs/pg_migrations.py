@@ -9,6 +9,8 @@ import os
 from collections.abc import Iterator
 from typing import Any
 
+from loguru import logger
+
 from tldw_Server_API.app.core.DB_Management.jobs_failed_requeue import ensure_retry_admission_index
 from tldw_Server_API.app.core.DB_Management.jobs_transaction_helpers import pg_migration_lock
 from tldw_Server_API.app.core.testing import is_truthy as _is_truthy
@@ -1546,6 +1548,29 @@ def _record_slides_audit_failure_pg(conn: Any) -> None:
         _mark_slides_audit_failure_pg(cur)
 
 
+def _refresh_slides_audit_pg(conn: Any) -> str | None:
+    """Audit Slides rows, persist the outcome and return any open diagnostic. Issues no DDL."""
+    import psycopg
+
+    slides_diagnostic: str | None = "ambiguous_generation_legacy_row"
+    with conn.transaction(), conn.cursor() as audit_cur:
+        # The audit covers every owner's rows; FORCE RLS would otherwise hide them from it.
+        audit_cur.execute("SET LOCAL app.is_admin = 'true'")
+        _mark_slides_audit_failure_pg(audit_cur)
+        audit_cur.execute("SAVEPOINT slides_generation_audit")
+        try:
+            slides_diagnostic, _ = _audit_slides_generation_pg(audit_cur)
+        except psycopg.Error:
+            audit_cur.execute("ROLLBACK TO SAVEPOINT slides_generation_audit")
+            audit_cur.execute("RELEASE SAVEPOINT slides_generation_audit")
+        except _SLIDES_PG_AUDIT_EXCEPTIONS:
+            audit_cur.execute("ROLLBACK TO SAVEPOINT slides_generation_audit")
+            audit_cur.execute("RELEASE SAVEPOINT slides_generation_audit")
+        else:
+            audit_cur.execute("RELEASE SAVEPOINT slides_generation_audit")
+    return slides_diagnostic
+
+
 def _ensure_pg_job_attachments_schema(cur: Any) -> None:
     """Create attachment storage and its lookup index in the caller's transaction."""
     cur.execute("""
@@ -1613,8 +1638,67 @@ def _ensure_pg_job_idempotency_indexes(cur: Any) -> None:
     """)
 
 
-def ensure_jobs_tables_pg(db_url: str) -> str:
+# Completed installs in this process: connection signature -> object ids of that schema.
+_INSTALLED_JOBS_SCHEMAS: dict[bytes, tuple[Any, ...]] = {}
+
+
+def _jobs_schema_key(dsn: str) -> bytes:
+    """Identify a connection target and the settings that change what gets installed."""
+    from .pg_util import _dsn_signature
+
+    return _dsn_signature(dsn, (os.getenv("JOBS_PG_RLS_ENABLE"), os.getenv("JOBS_PG_RLS_ROLE")))
+
+
+def _jobs_schema_identity(cur: Any) -> tuple[Any, ...]:
+    """Return object ids that change when the database or a Jobs table is recreated."""
+    cur.execute("""
+        SELECT (SELECT oid FROM pg_database WHERE datname=current_database()),
+          to_regclass('jobs')::oid, to_regclass('jobs_archive')::oid,
+          to_regclass('job_events')::oid, to_regclass('job_counters')::oid,
+          to_regclass('job_dependencies')::oid, to_regclass('job_queue_controls')::oid,
+          to_regclass('job_attachments')::oid, to_regclass('job_sla_policies')::oid,
+          to_regclass('job_idempotency_receipts')::oid,
+          to_regclass('slides_standalone_reconciliation')::oid
+    """)
+    return tuple(cur.fetchone())
+
+
+def _jobs_schema_installed(conn: Any, key: bytes) -> bool:
+    """Check that this process's completed install still describes the connected database.
+
+    An open Slides diagnostic is audited again, because the installer is what clears it
+    once the rows are repaired. Repeating the DDL cannot repair rows, so it only follows
+    when archive columns or indexes are missing. No lock taken here conflicts with
+    transactions that read or write jobs.
+    """
+    installed = _INSTALLED_JOBS_SCHEMAS.get(key)
+    if installed is None:
+        return False
+    with conn.cursor() as cur:
+        if _jobs_schema_identity(cur) != installed:
+            return False
+        cur.execute("SELECT diagnostic_code FROM slides_standalone_reconciliation WHERE singleton_id=1")
+        row = cur.fetchone()
+        if row is not None:
+            if row[0] is None and slides_archive_indexes_ready_pg(cur):
+                return True
+            _configure_pg_archive_migration_session(cur, local=False)
+            diagnostic = _refresh_slides_audit_pg(conn)
+            if slides_archive_projection_ready_pg(cur) and (
+                diagnostic is not None or slides_archive_indexes_ready_pg(cur)
+            ):
+                return True
+        # The audit may have closed the diagnostic, so forget this install before anyone rechecks.
+        _INSTALLED_JOBS_SCHEMAS.pop(key, None)
+        return False
+
+
+def ensure_jobs_tables_pg(db_url: str, *, once: bool = False) -> str:
     """Ensure the jobs table exists in the given PostgreSQL database.
+
+    With ``once``, issue no DDL when this process already completed an install for the
+    same URL and database. Repeating it needs ACCESS EXCLUSIVE locks on ``jobs`` and can
+    deadlock with running transactions.
 
     Returns the db_url passed through for convenience.
     """
@@ -1626,32 +1710,73 @@ def ensure_jobs_tables_pg(db_url: str) -> str:
     from .pg_util import negotiate_pg_dsn
     _dsn = negotiate_pg_dsn(db_url)
     try:
-        _install_jobs_schema_pg(_dsn)
+        key = _jobs_schema_key(_dsn)
+        installed_before = once and key in _INSTALLED_JOBS_SCHEMAS
+        try:
+            if installed_before:
+                # Checked without the bootstrap lock, so another process's install cannot stall this one.
+                with psycopg.connect(_dsn, autocommit=True) as conn:
+                    if _jobs_schema_installed(conn, key):
+                        return db_url
+            _install_jobs_schema_pg(_dsn, once=once)
+            return db_url
+        except psycopg.OperationalError as e:
+            db_name = _missing_database_name(_dsn, e)
+            # A database that this process already used was removed on purpose, for example to restore
+            # a backup. An empty replacement would silently take new jobs.
+            if db_name is None or installed_before:
+                raise
+            missing = e
+        _create_jobs_database(_dsn, db_name, missing)
+        _install_jobs_schema_pg(_dsn, once=once)
     except _JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as e:
-        # Attempt to create database if it doesn't exist, then retry
-        msg = str(e)
-        if "does not exist" in msg and "database" in msg:
-            try:
-                base = db_url.rsplit("/", 1)[0] + "/postgres"
-                db_name = db_url.rsplit("/", 1)[1].split("?")[0]
-                with psycopg.connect(base, autocommit=True) as conn2, conn2.cursor() as cur2:
-                    cur2.execute("SELECT 1 FROM pg_database WHERE datname=%s", (db_name,))
-                    if cur2.fetchone() is None:
-                        cur2.execute(psycopg.sql.SQL("CREATE DATABASE {}").format(psycopg.sql.Identifier(db_name)))
-                _install_jobs_schema_pg(_dsn)
-            except _JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as e2:
-                raise RuntimeError(f"Failed to ensure Jobs schema in Postgres: {e2}") from e2
-        else:
-            # Re-raise with context for other errors
-            raise RuntimeError(f"Failed to ensure Jobs schema in Postgres: {e}") from e
+        raise RuntimeError(f"Failed to ensure Jobs schema in Postgres: {e}") from e
     return db_url
 
 
-def _install_jobs_schema_pg(dsn: str) -> None:
+def _missing_database_name(dsn: str, error: Exception) -> str | None:
+    """Return the database named by ``dsn`` if ``error`` says that it does not exist."""
+    from psycopg.conninfo import conninfo_to_dict
+
+    db_name = conninfo_to_dict(dsn).get("dbname")
+    # ponytail: a failed connection carries no SQLSTATE, so this matches the English message.
+    # A server with another lc_messages still raises the original error.
+    if db_name and f'database "{db_name}" does not exist' in str(error):
+        return str(db_name)
+    return None
+
+
+def _create_jobs_database(dsn: str, db_name: str, missing: Exception) -> None:
+    """Create ``db_name`` on the server of ``dsn``, or raise ``missing`` with the reason as its cause."""
+    import psycopg
+    from psycopg import sql
+    from psycopg.conninfo import make_conninfo
+
+    try:
+        # Replacing only dbname keeps host, sslmode and the other options of the URL.
+        with psycopg.connect(make_conninfo(dsn, dbname="postgres"), autocommit=True) as conn, conn.cursor() as cur:
+            _configure_pg_archive_migration_session(cur, local=False)
+            # Another process may create it first; which error that gives depends on the timing.
+            try:
+                cur.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(db_name)))
+            except (psycopg.errors.DuplicateDatabase, psycopg.errors.UniqueViolation):
+                return
+            logger.warning("Created the PostgreSQL Jobs database {!r} because it did not exist", db_name)
+    except psycopg.Error as create_error:
+        raise missing from create_error
+
+
+def _install_jobs_schema_pg(dsn: str, *, once: bool = False) -> None:
     """Install all Jobs components on the single session holding the bootstrap lock."""
     import psycopg
 
+    key = _jobs_schema_key(dsn)
     with _jobs_schema_session(dsn) as conn:
+        # Another thread may have finished while this one waited for the bootstrap lock.
+        if once and _jobs_schema_installed(conn, key):
+            return
+        _INSTALLED_JOBS_SCHEMAS.pop(key, None)
+        optional_steps_ready = True
         with conn.transaction(), conn.cursor() as cur:
             _configure_pg_archive_migration_session(cur)
             from .study_anchors import CANDIDATE_INDEX_SQL, INDEX_SQL
@@ -1779,25 +1904,12 @@ def _install_jobs_schema_pg(dsn: str) -> None:
                     f.execute("ALTER TABLE jobs_archive ADD COLUMN IF NOT EXISTS failure_timeline JSONB")
                     f.execute("ALTER TABLE jobs_archive ADD COLUMN IF NOT EXISTS error_code TEXT")
                 except required_migration_exceptions:
-                    pass
+                    optional_steps_ready = False
             except required_migration_exceptions:
                 # Best-effort; existing installs may restrict optional columns.
-                pass
+                optional_steps_ready = False
         # Audit before creating the standalone archive indexes.
-        slides_diagnostic: str | None = "ambiguous_generation_legacy_row"
-        with conn.transaction(), conn.cursor() as audit_cur:
-            _mark_slides_audit_failure_pg(audit_cur)
-            audit_cur.execute("SAVEPOINT slides_generation_audit")
-            try:
-                slides_diagnostic, _ = _audit_slides_generation_pg(audit_cur)
-            except psycopg.Error:
-                audit_cur.execute("ROLLBACK TO SAVEPOINT slides_generation_audit")
-                audit_cur.execute("RELEASE SAVEPOINT slides_generation_audit")
-            except _SLIDES_PG_AUDIT_EXCEPTIONS:
-                audit_cur.execute("ROLLBACK TO SAVEPOINT slides_generation_audit")
-                audit_cur.execute("RELEASE SAVEPOINT slides_generation_audit")
-            else:
-                audit_cur.execute("RELEASE SAVEPOINT slides_generation_audit")
+        slides_diagnostic = _refresh_slides_audit_pg(conn)
         # Create hot-path indexes concurrently (outside transaction) when possible
         archive_batch_read_indexes_verified = False
         retry_admission_index_verified = False
@@ -1889,7 +2001,7 @@ def _install_jobs_schema_pg(dsn: str) -> None:
                 with contextlib.suppress(psycopg.Error):
                     _record_slides_audit_failure_pg(conn)
             # Best-effort; not fatal
-            pass
+            optional_steps_ready = False
         # Ensure job_events exists (idempotent helper) for deployments created before inlined DDL
         with contextlib.suppress(_JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS):
             ensure_job_events_pg(dsn, _connection=conn)
@@ -1947,6 +2059,10 @@ def _install_jobs_schema_pg(dsn: str) -> None:
                     ensure_jobs_rls_policies_pg(dsn, _connection=conn)
         except _JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS:
             pass
+        # Last, so any failure above leaves the next JobManager to try again.
+        if optional_steps_ready:
+            with conn.cursor() as cur:
+                _INSTALLED_JOBS_SCHEMAS[key] = _jobs_schema_identity(cur)
 
 
 def ensure_job_events_pg(db_url: str, *, _connection: Any | None = None) -> None:

@@ -657,7 +657,7 @@ class JobManager:
                 pass
             skip_schema = JobManager._is_truthy(os.getenv("JOBS_PG_SKIP_SCHEMA_INIT"))
             if not skip_schema:
-                ensure_jobs_tables_pg(self.db_url)
+                ensure_jobs_tables_pg(self.db_url, once=True)
             self.db_path = Path(":memory:")  # unused
         else:
             # Prefer explicit db_path, then env override for tests (JOBS_DB_PATH), otherwise default

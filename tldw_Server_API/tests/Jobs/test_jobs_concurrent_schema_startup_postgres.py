@@ -118,6 +118,8 @@ def test_standalone_helpers_wait_during_concurrent_index_install(pg_temp_db, mon
     monkeypatch.setenv("JOBS_PG_SKIP_SCHEMA_INIT", "false")
     monkeypatch.delenv("JOBS_PG_RLS_ROLE", raising=False)
     JobManager(backend="postgres", db_url=dsn)
+    # A process that has not installed yet, as after a restart.
+    monkeypatch.setattr(pg_migrations, "_INSTALLED_JOBS_SCHEMAS", {})
     retry_index_key = "tldw.jobs.job_events.retry_admission_index.v1"
     with ThreadPoolExecutor(max_workers=4) as workers, psycopg.connect(dsn, autocommit=True) as gate:
         gate.execute("DROP INDEX idx_jobs_archive_lookup_id")
@@ -161,6 +163,8 @@ def test_contended_startup_times_out_and_external_workers_still_run(pg_temp_db, 
     dsn = pg_temp_db["dsn"]
     monkeypatch.setenv("JOBS_PG_SKIP_SCHEMA_INIT", "false")
     JobManager(backend="postgres", db_url=dsn)
+    # A process that has not installed yet, as after a restart.
+    monkeypatch.setattr(pg_migrations, "_INSTALLED_JOBS_SCHEMAS", {})
     with psycopg.connect(dsn, autocommit=True) as owner:
         owner.execute("DROP INDEX idx_jobs_archive_lookup_id")
         owner.execute("SELECT pg_advisory_lock(hashtextextended('tldw.jobs.schema_startup', 0))")

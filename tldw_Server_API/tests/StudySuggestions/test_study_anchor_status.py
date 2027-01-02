@@ -7,6 +7,7 @@ import pytest
 
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.Jobs import pg_migrations
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.StudySuggestions import snapshot_service
 from tldw_Server_API.app.core.StudySuggestions.jobs import (
@@ -155,7 +156,7 @@ def raw_job(jobs, job_id):
         return tuple(cur.fetchone())
 
 
-def test_pre_key_ledger_upgrade_and_rolling_writer_preserve_activity_and_group(stores):
+def test_pre_key_ledger_upgrade_and_rolling_writer_preserve_activity_and_group(stores, monkeypatch):
     db, jobs = stores
     # Reopen the actual pre-key catalog while a failed legacy refresh and snapshot already exist.
     write_job(jobs, "DROP INDEX idx_jobs_study_unindexed")
@@ -177,6 +178,8 @@ def test_pre_key_ledger_upgrade_and_rolling_writer_preserve_activity_and_group(s
     payload = json.dumps({"anchor_type": " QUIZ_ATTEMPT ", "anchor_id": "101"})
     write_job(jobs, sql, (101, DOMAIN, REFRESH, "failed", payload, before, before))
     ready = snapshot(db)
+    # The upgrade happens in a process that has not installed yet.
+    monkeypatch.setattr(pg_migrations, "_INSTALLED_JOBS_SCHEMAS", {})
     reopened = JobManager(backend=jobs.backend, db_path=jobs.db_path, db_url=jobs.db_url)
     original = raw_job(reopened, 101)
     assert original[:3] == (None, None, None)
