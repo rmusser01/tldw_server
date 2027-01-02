@@ -65,8 +65,8 @@ class PrivilegeSnapshotStore:
         *,
         page: int,
         page_size: int,
-        date_from: datetime | None,
-        date_to: datetime | None,
+        date_from: datetime | str | None,
+        date_to: datetime | str | None,
         generated_by: str | None,
         org_id: str | None,
         team_id: str | None,
@@ -92,12 +92,18 @@ class PrivilegeSnapshotStore:
         if catalog_version:
             filters.append("catalog_version = ?")
             params.append(catalog_version)
-        if date_from:
+        normalized_date_from = self._parse_datetime(date_from) if date_from is not None else None
+        if date_from is not None and normalized_date_from is None:
+            raise ValueError("Invalid timestamp value for privilege snapshot filter")
+        normalized_date_to = self._parse_datetime(date_to) if date_to is not None else None
+        if date_to is not None and normalized_date_to is None:
+            raise ValueError("Invalid timestamp value for privilege snapshot filter")
+        if normalized_date_from is not None:
             filters.append("generated_at >= ?")
-            params.append(self._to_iso(date_from))
-        if date_to:
+            params.append(self._to_header_timestamp(normalized_date_from))
+        if normalized_date_to is not None:
             filters.append("generated_at <= ?")
-            params.append(self._to_iso(date_to))
+            params.append(self._to_header_timestamp(normalized_date_to))
         if scope:
             filters.append("scope_index LIKE ?")
             params.append(f"%|{scope}|%")
@@ -177,8 +183,8 @@ class PrivilegeSnapshotStore:
             ),
             "items": items,
             "filters": {
-                "date_from": date_from.isoformat() if date_from else None,
-                "date_to": date_to.isoformat() if date_to else None,
+                "date_from": normalized_date_from.isoformat() if normalized_date_from else None,
+                "date_to": normalized_date_to.isoformat() if normalized_date_to else None,
                 "generated_by": generated_by,
                 "org_id": org_id,
                 "team_id": team_id,
@@ -664,25 +670,41 @@ class PrivilegeSnapshotStore:
             return dict(row)  # sqlite3.Row exposes its column names through the mapping protocol.
         return None
 
+    def _to_header_timestamp(self, value: Any) -> datetime | str:
+        """Format a timestamp parameter for generated_at (TIMESTAMPTZ on PG, UTC ISO TEXT otherwise)."""
+        parsed = self._parse_datetime(value)
+        if parsed is None:
+            raise ValueError("Invalid timestamp value for privilege snapshot filter")
+        if self._timestamp_header:
+            return parsed
+        return parsed.isoformat()
+
     @staticmethod
     def _parse_datetime(value: Any) -> datetime | None:
         if value is None:
             return None
         if isinstance(value, datetime):
-            return value
-        try:
-            return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-        except (TypeError, ValueError):
-            return None
+            dt = value
+        else:
+            try:
+                dt = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+            except (TypeError, ValueError):
+                return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
 
-    @staticmethod
-    def _to_iso(value: Any) -> str:
+    @classmethod
+    def _to_iso(cls, value: Any) -> str:
         if isinstance(value, datetime):
             if value.tzinfo is None:
                 value = value.replace(tzinfo=timezone.utc)
             return value.astimezone(timezone.utc).isoformat()
         if isinstance(value, str):
-            return value
+            parsed = cls._parse_datetime(value)
+            if parsed is None:
+                raise ValueError("generated_at must be a valid ISO-8601 timestamp")
+            return parsed.isoformat()
         return datetime.now(timezone.utc).isoformat()
 
     @staticmethod

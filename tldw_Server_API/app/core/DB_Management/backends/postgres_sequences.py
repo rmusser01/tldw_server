@@ -60,7 +60,7 @@ def advance_postgres_serial(
         max_result = backend.execute(
             (
                 f"SELECT COALESCE(MAX({ident(column_name)}), 0) AS max_id "  # nosec B608
-                f"FROM {ident('public')}.{ident(table_name)}"
+                f"FROM {ident(table_schema)}.{ident(table_name)}"
             ),
             connection=conn,
         )
