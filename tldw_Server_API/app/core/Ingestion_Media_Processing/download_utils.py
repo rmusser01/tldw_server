@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import math
+import zlib
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -284,6 +285,74 @@ async def _open_download_destination(target_dir: Path, filename: str) -> AsyncIt
         raise
 
 
+async def _iter_bounded_decoded_chunks(resp: Any, chunk_size: int) -> AsyncIterator[bytes]:
+    """Yield decoded response bytes while bounding per-step decompression allocation."""
+    if not hasattr(resp, "aiter_raw"):
+        async for chunk in resp.aiter_bytes(chunk_size=chunk_size):
+            yield chunk
+        return
+
+    encoding_header = (resp.headers.get("content-encoding") or "").strip().lower()
+    encodings = [enc.strip() for enc in encoding_header.split(",") if enc.strip() and enc.strip() != "identity"]
+    wire_chunk_size = min(65536, max(1, chunk_size))
+    if not encodings:
+        async for raw in resp.aiter_raw(chunk_size=wire_chunk_size):
+            yield raw
+        return
+    if len(encodings) > 1:
+        raise ValueError(f"Unsupported stacked Content-Encoding: {encoding_header}")
+
+    encoding = encodings[0]
+    if encoding in {"gzip", "x-gzip", "deflate"}:
+        wbits = 16 + zlib.MAX_WBITS if encoding in {"gzip", "x-gzip"} else zlib.MAX_WBITS
+        decompressor = zlib.decompressobj(wbits)
+        tried_raw_deflate = False
+        async for raw in resp.aiter_raw(chunk_size=wire_chunk_size):
+            if not raw:
+                continue
+            data = raw
+            while data:
+                try:
+                    out = decompressor.decompress(data, chunk_size)
+                except zlib.error:
+                    if encoding == "deflate" and not tried_raw_deflate:
+                        tried_raw_deflate = True
+                        decompressor = zlib.decompressobj(-zlib.MAX_WBITS)
+                        out = decompressor.decompress(data, chunk_size)
+                    else:
+                        raise
+                if out:
+                    yield out
+                if not decompressor.unconsumed_tail:
+                    break
+                data = decompressor.unconsumed_tail
+        while True:
+            tail = decompressor.flush(chunk_size)
+            if not tail:
+                break
+            yield tail
+        return
+
+    if encoding == "br":
+        try:
+            import brotli
+        except ImportError as exc:
+            raise ValueError("Unsupported Content-Encoding: br") from exc
+        br_decompressor = brotli.Decompressor()
+        async for raw in resp.aiter_raw(chunk_size=wire_chunk_size):
+            if not raw:
+                continue
+            out = br_decompressor.process(raw, output_buffer_limit=chunk_size)
+            while out:
+                yield out
+                if br_decompressor.is_finished():
+                    break
+                out = br_decompressor.process(b"", output_buffer_limit=chunk_size)
+        return
+
+    raise ValueError(f"Unsupported Content-Encoding: {encoding}")
+
+
 async def _write_response_to_path(
     url: str,
     resp: Any,
@@ -294,7 +363,8 @@ async def _write_response_to_path(
     """Stream into the exclusively held file while enforcing the response size limit."""
     total = 0
     async with _open_download_destination(target_dir, filename) as (target_path, output):
-        async for chunk in resp.aiter_bytes():
+        chunk_size = min(65536, max_bytes + 1) if max_bytes else 65536
+        async for chunk in _iter_bounded_decoded_chunks(resp, chunk_size):
             if not chunk:
                 continue
             total += len(chunk)
@@ -372,121 +442,17 @@ async def download_url_async(
             client_for_afetch = None
 
     resp: Any | None = None
-    owns_client = False
-    try:
-        # Some tests supply lightweight clients that only implement `.stream`
-        # (e.g., FakeAsyncClient in test_json_url_download). Prefer that path
-        # when the generic .request interface is unavailable to avoid spinning
-        # inside the httpx-based retry loop.
-        if stream_only_client is not None:
-            async with stream_only_client.stream("GET", url, follow_redirects=allow_redirects, timeout=60.0) as resp:
-                # Minimal parity with httpx.Response for downstream logic.
-                resp.raise_for_status()
-                # Normalize content-type early
-                content_type = (resp.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
-                _enforce_allowed_content_type(url, content_type, allowed_content_types)
-                if disallow_content_types and content_type in disallow_content_types:
-                    allowed_list = ", ".join(sorted(allowed_extensions or [])) or "*"
-                    raise ValueError(
-                        f"Downloaded file from {url} does not have an allowed extension "
-                        f"(allowed: {allowed_list}); content-type '{content_type}' unsupported "
-                        "for this endpoint"
-                    )
-                # Determine filename from Content-Disposition when present.
-                filename = seed_segment
-                cd = resp.headers.get("content-disposition") or ""
-                if "filename=" in cd:
-                    try:
-                        part = cd.split("filename=", 1)[1]
-                        part = part.split('"', 2)[1] if part.startswith('"') else part.split(";", 1)[0]
-                        part = part.strip()
-                        if part:
-                            filename = part
-                    except _DOWNLOAD_UTILS_NONCRITICAL_EXCEPTIONS:
-                        pass
-                # Basic sanitization; seed_segment fallback is validated via _validate_target_path below.
-                # nosec B108  # noqa: S108  # lgtm[py/path-injection]: safe_name validated at line 353
-                safe_name = "".join(c if c.isalnum() or c in ("-", "_", ".") else "_" for c in filename) or seed_segment
-                # Determine effective suffix, checking allowed_extensions when requested.
-                candidates = _extension_candidates_from_name(safe_name)
-                effective_suffix = candidates[0] if candidates else Path(safe_name).suffix.lower()
-                if check_extension and allowed_extensions:
-                    allowed_candidate = _pick_allowed_candidate(candidates, allowed_extensions)
-                    if allowed_candidate:
-                        effective_suffix = allowed_candidate
-                    else:
-                        alt_suffix = ""
-                        try:
-                            alt_seg = resp.url.path.split("/")[-1]
-                            alt_candidates = _extension_candidates_from_name(alt_seg)
-                            alt_suffix = _pick_allowed_candidate(alt_candidates, allowed_extensions) or ""
-                        except _DOWNLOAD_UTILS_NONCRITICAL_EXCEPTIONS:
-                            alt_suffix = ""
-                        if alt_suffix:
-                            effective_suffix = alt_suffix
-                            base = _strip_all_suffixes(safe_name)
-                            safe_name = f"{base}{effective_suffix}"
-                        else:
-                            content_type_map = {
-                                "application/json": ".json",
-                                "application/pdf": ".pdf",
-                                "application/epub+zip": ".epub",
-                                "application/msword": ".doc",
-                                "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
-                                "application/rtf": ".rtf",
-                                "application/xml": ".xml",
-                                "text/xml": ".xml",
-                                "text/html": ".html",
-                                "application/xhtml+xml": ".xhtml",
-                                "text/plain": ".txt",
-                                "text/markdown": ".md",
-                                "text/x-markdown": ".md",
-                            }
-                            mapped_ext = content_type_map.get(content_type)
-                            if mapped_ext and mapped_ext in allowed_extensions:
-                                effective_suffix = mapped_ext
-                                base = _strip_all_suffixes(safe_name)
-                                safe_name = f"{base}{effective_suffix}"
-                            else:
-                                allowed_list = ", ".join(sorted(allowed_extensions))
-                                raise ValueError(
-                                    f"Downloaded file from {url} does not have an allowed extension "
-                                    f"(allowed: {allowed_list}); content-type '{content_type}' unsupported "
-                                    "for this endpoint"
-                                )
-                resolved_max_bytes = _resolve_max_bytes(
-                    max_bytes=max_bytes,
-                    media_type_key=media_type_key,
-                    effective_suffix=effective_suffix,
-                    content_type=content_type,
-                )
-                _enforce_max_bytes_from_headers(
-                    url,
-                    resp.headers.get("content-length"),
-                    resolved_max_bytes,
-                )
-                target_path = await _write_response_to_path(url, resp, target_dir, safe_name, resolved_max_bytes)
-                logger.info("Downloaded {} to {}", safe_url, target_path)
-                return target_path
+    target_path: Path | None = None
 
-        if client_for_afetch is None:
-            owns_client = True
-            client_for_afetch = _create_async_client(timeout=60.0)
-
-        resp = await _m_afetch(
-            method="GET",
-            url=url,
-            client=client_for_afetch,
-            timeout=60.0,
-            allow_redirects=allow_redirects,
-            retry=None,
-        )
-        resp.raise_for_status()
-
+    async def consume_response(response: Any) -> None:
+        """Validate each response before reading and reserve a fresh file per attempt."""
+        nonlocal target_path
+        if target_path is not None:
+            with contextlib.suppress(OSError):
+                target_path.unlink(missing_ok=True)
+            target_path = None
         # Normalize content-type early and enforce disallow list regardless of extension.
-        content_type = (
-            resp.headers.get("content-type") or ""
-        ).split(";", 1)[0].strip().lower()
+        content_type = (response.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
         _enforce_allowed_content_type(url, content_type, allowed_content_types)
         if disallow_content_types and content_type in disallow_content_types:
             allowed_list = ", ".join(sorted(allowed_extensions or [])) or "*"
@@ -498,7 +464,7 @@ async def download_url_async(
 
         # Determine filename from Content-Disposition when present.
         filename = seed_segment
-        cd = resp.headers.get("content-disposition") or ""
+        cd = response.headers.get("content-disposition") or ""
         if "filename=" in cd:
             try:
                 # naive parse: filename="name.ext"
@@ -511,7 +477,6 @@ async def download_url_async(
                 pass
 
         # Basic sanitization; seed_segment fallback is validated via _validate_target_path below.
-        # nosec B108  # noqa: S108  # lgtm[py/path-injection]: safe_name validated at line 483
         safe_name = "".join(
             c if c.isalnum() or c in ("-", "_", ".") else "_"
             for c in filename
@@ -527,7 +492,8 @@ async def download_url_async(
             else:
                 # Try inferring from final response URL path.
                 try:
-                    alt_seg = resp.url.path.split("/")[-1]
+                    alt_seg = urlparse(response.url).path if isinstance(response.url, str) else response.url.path
+                    alt_seg = alt_seg.split("/")[-1]
                     alt_candidates = _extension_candidates_from_name(alt_seg)
                     alt_suffix = _pick_allowed_candidate(alt_candidates, allowed_extensions) or ""
                 except _DOWNLOAD_UTILS_NONCRITICAL_EXCEPTIONS:
@@ -574,14 +540,47 @@ async def download_url_async(
         )
         _enforce_max_bytes_from_headers(
             url,
-            resp.headers.get("content-length"),
+            response.headers.get("content-length"),
             resolved_max_bytes,
         )
 
-        target_path = await _write_response_to_path(url, resp, target_dir, safe_name, resolved_max_bytes)
+        target_path = await _write_response_to_path(url, response, target_dir, safe_name, resolved_max_bytes)
+
+    owns_client = False
+    try:
+        if stream_only_client is not None:
+            async with stream_only_client.stream("GET", url, follow_redirects=allow_redirects, timeout=60.0) as resp:
+                resp.raise_for_status()
+                await consume_response(resp)
+        else:
+            if client_for_afetch is None:
+                owns_client = True
+                client_for_afetch = _create_async_client(timeout=60.0)
+            resp = await _m_afetch(
+                method="GET",
+                url=url,
+                client=client_for_afetch,
+                timeout=60.0,
+                allow_redirects=allow_redirects,
+                retry=None,
+                consume_response=consume_response,
+            )
+            resp.raise_for_status()
+            if target_path is None:
+                status_code = int(getattr(resp, "status_code", 200))
+                if not 200 <= status_code < 300:
+                    raise DownloadError(f"Unexpected HTTP status {status_code} for {safe_url}")
+                # Compatibility with injected fetchers returning an unread response.
+                await consume_response(resp)
+        if target_path is None:
+            raise DownloadError("Download completed without an output file")
         logger.info("Downloaded {} to {}", safe_url, target_path)
         return target_path
     except _DOWNLOAD_UTILS_DOWNLOAD_EXCEPTIONS as exc:
+        if target_path is not None:
+            with contextlib.suppress(OSError):
+                target_path.unlink(missing_ok=True)
+            target_path = None
         # In test mode, allow a graceful fallback to a tiny stub file so that
         # offline URL acceptance tests can proceed without external network.
         if test_mode_active and target_dir:
