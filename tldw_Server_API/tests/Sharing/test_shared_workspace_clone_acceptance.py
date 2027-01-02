@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Any
 
@@ -12,15 +12,20 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from tldw_Server_API.app.api.v1.API_Deps import auth_deps
+from tldw_Server_API.app.api.v1.API_Deps import DB_Deps, auth_deps
 from tldw_Server_API.app.api.v1.endpoints import sharing
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.media_db.api import (
+    get_media_by_id,
+    get_media_repository,
+)
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.clone_snapshot_repository import (
     OperationOwnedMediaPublicationState,
 )
+from tldw_Server_API.app.core.DB_Management.scope_context import get_scope, scoped_context
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.migrations import SLIDES_ARCHIVE_EXACT_FIELDS
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
@@ -591,3 +596,189 @@ async def test_fatal_publication_failure_is_cleaned_and_bounded(
     assert status.json()["error"]["cleanup_state"] == "complete"
     assert "private" not in str(status.json())
     assert clone_harness.target.workspace_store.get_workspace(admitted["workspace_id"]) is None
+
+
+_SOURCE_TEXT = "High water is recorded at noon in the tide log."
+
+
+@pytest.fixture
+def restricted_media_clone(
+    clone_harness: _Harness,
+    pg_restricted_backend,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Give the harness real Media sessions on a role that row security applies to."""
+    monkeypatch.setattr(DB_Deps, "get_content_backend_instance", lambda: pg_restricted_backend)
+    monkeypatch.setattr(DB_Deps, "_media_db_factories", {})
+    with (
+        scoped_context(user_id=7, is_admin=False),
+        DB_Deps.managed_media_db_for_owner(7) as media,
+    ):
+        media_id = get_media_repository(media).add_media_with_keywords(
+            url="tide://log",
+            title="Tide log",
+            media_type="document",
+            content=_SOURCE_TEXT,
+            keywords=["tide"],
+            overwrite=False,
+        )[0]
+    source = clone_harness.source.workspace_store
+    source.delete_workspace_source(_SOURCE_WORKSPACE_ID, "source-1")
+    source.add_workspace_source(
+        _SOURCE_WORKSPACE_ID,
+        {
+            "id": "source-2",
+            "media_id": media_id,
+            "title": "Tide log",
+            "source_type": "document",
+            "position": 0,
+        },
+    )
+    clone_harness.runtime.media_session_factory = DB_Deps.managed_media_db_for_owner
+    # Otherwise every clone is "partial" with a missing-vector-index warning.
+    clone_harness.runtime.vector_retrieval_configured = False
+    # The worker runs outside a request, so nothing around it may supply a scope.
+    assert get_scope() is None
+    return clone_harness
+
+
+def _visible_text(user_id: int, media_id: int) -> str | None:
+    with (
+        scoped_context(user_id=user_id, is_admin=False),
+        DB_Deps.managed_media_db_for_owner(user_id) as media,
+    ):
+        row = get_media_by_id(media, media_id)
+        return None if row is None else row["content"]
+
+
+def _staged_media(backend) -> int:
+    with scoped_context(user_id=9, is_admin=True), backend.transaction() as connection:
+        return connection.execute(
+            "SELECT count(*) AS n FROM media WHERE system_operation_id IS NOT NULL"
+        ).fetchone()["n"]
+
+
+async def _stage_and_exit(harness: _Harness) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Copy into staged rows, then stop as a worker that dies before it reports would."""
+    job = harness.jobs.acquire_next_job(
+        domain="sharing",
+        queue="workspace-clone",
+        worker_id="clone-hard-exit-worker",
+        lease_seconds=60,
+        job_type="workspace_clone",
+    )
+    return job, await handle_shared_workspace_clone_job(job, runtime=harness.runtime)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("clone_harness", ["sqlite"], indirect=True)
+@pytest.mark.parametrize(
+    "ambient_scope",
+    [
+        None,
+        {"user_id": 999, "is_admin": True},
+        # Only this one fails when the source read alone loses its scope.
+        {"user_id": 999, "is_admin": False},
+    ],
+    ids=["no-scope", "other-admin", "other-user"],
+)
+@pytest.mark.parametrize("hard_exit", [False, True], ids=["finalized", "reconciled"])
+async def test_worker_copies_media_as_each_session_owner_under_row_security(
+    restricted_media_clone: _Harness,
+    pg_restricted_backend,
+    ambient_scope: dict[str, Any] | None,
+    hard_exit: bool,
+) -> None:
+    """The copy is complete and belongs to the recipient, whatever scope the worker inherits."""
+    harness = restricted_media_clone
+    admitted = _post(harness).json()
+
+    async def _drive() -> None:
+        if not hard_exit:
+            assert await _run_worker_once(harness) is CloneFinalizationOutcome.PUBLISHED
+            return
+        job, result = await _stage_and_exit(harness)
+        assert harness.jobs.complete_job(
+            int(job["id"]),
+            result=result,
+            worker_id="clone-hard-exit-worker",
+            lease_id=str(job["lease_id"]),
+        )
+        assert _staged_media(pg_restricted_backend) == 1
+        summary = await reconcile_shared_workspace_clone_jobs(
+            jobs=harness.jobs, runtime=harness.runtime, limit=10
+        )
+        assert summary["published"] == 1
+
+    with nullcontext() if ambient_scope is None else scoped_context(**ambient_scope):
+        await _drive()
+
+    status = harness.client.get(admitted["poll_href"]).json()
+    assert status["status"] == "succeeded"
+    assert status["result"]["outcome"] == "complete"
+    assert status["result"]["counts"]["operation_owned_media_count"] == 1
+    assert _staged_media(pg_restricted_backend) == 0
+    (copied,) = harness.target.workspace_store.list_workspace_sources(admitted["workspace_id"])
+    assert _visible_text(9, copied["media_id"]) == _SOURCE_TEXT
+    assert _visible_text(7, copied["media_id"]) is None
+    assert _visible_text(10, copied["media_id"]) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("clone_harness", ["sqlite"], indirect=True)
+async def test_permission_removed_after_media_is_staged_deletes_the_staged_copy(
+    restricted_media_clone: _Harness,
+    pg_restricted_backend,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cleanup must find and delete staged rows that only the recipient's scope can see."""
+    harness = restricted_media_clone
+    admitted = _post(harness).json()
+    target = harness.target.workspace_store
+    add_source = target.add_workspace_source
+    staged: list[int] = []
+
+    def _revoke_after_staging(*args: Any, **kwargs: Any):
+        staged.append(_staged_media(pg_restricted_backend))
+        harness.access.error = SharedWorkspaceNotFound()
+        return add_source(*args, **kwargs)
+
+    monkeypatch.setattr(target, "add_workspace_source", _revoke_after_staging)
+
+    assert await _run_worker_once(harness) is True
+
+    status = harness.client.get(admitted["poll_href"]).json()
+    assert status["status"] == "failed"
+    assert status["error"]["code"] == "clone_access_revoked"
+    assert status["error"]["cleanup_state"] == "complete"
+    assert staged == [1]
+    assert _staged_media(pg_restricted_backend) == 0
+    assert target.get_workspace(admitted["workspace_id"]) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("clone_harness", ["sqlite"], indirect=True)
+async def test_reconciliation_deletes_media_left_staged_by_a_failed_worker(
+    restricted_media_clone: _Harness,
+    pg_restricted_backend,
+) -> None:
+    """An unscoped listing would look empty and record a cleanup that never happened."""
+    harness = restricted_media_clone
+    admitted = _post(harness).json()
+    job, _result = await _stage_and_exit(harness)
+    assert _staged_media(pg_restricted_backend) == 1
+    assert harness.jobs.fail_job(
+        int(job["id"]),
+        error="worker exited",
+        retryable=False,
+        worker_id="clone-hard-exit-worker",
+        lease_id=str(job["lease_id"]),
+    )
+
+    summary = await reconcile_shared_workspace_clone_jobs(
+        jobs=harness.jobs, runtime=harness.runtime, limit=10
+    )
+
+    assert summary["cleaned"] == 1
+    assert _staged_media(pg_restricted_backend) == 0
+    assert harness.target.workspace_store.get_workspace(admitted["workspace_id"]) is None
