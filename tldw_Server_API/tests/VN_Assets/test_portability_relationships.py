@@ -341,7 +341,7 @@ async def test_reverse_slot_update_visits_each_dependency_a_bounded_number_of_ti
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tldw_Server_API.app.core.VN_Assets.portability import importer as importer_module
+    from tldw_Server_API.app.core.VN_Assets.portability import preview as preview_module
 
     count = 160
     slots = [
@@ -366,16 +366,17 @@ async def test_reverse_slot_update_visits_each_dependency_a_bounded_number_of_ti
                 visits += 1
             return super().get(key, default)
 
-    section_list = importer_module._section_list
+    section_list = preview_module._section_list
 
     def load_counted(value: Any, *, key: str, path: str) -> list:
         rows = section_list(value, key=key, path=path)
         return [CountedSlot(slot) for slot in rows] if key == "slots" else rows
 
-    monkeypatch.setattr(importer_module, "_section_list", load_counted)
     with _installation(tmp_path / "destination.db") as (repo, character):
         target = _pack(repo, character, "Imported Backup")
         preview = await _create_completed_preview(repo, archive)
+        # Commit now takes its slot records directly from the fresh validation pass.
+        monkeypatch.setattr(preview_module, "_section_list", load_counted)
         await VNPackImporter(repo=repo, owner_user_id=USER_ID, save_vn_asset_image=pytest.fail).import_pack(
             preview_id=preview["id"],
             job_id="deep-chain",
