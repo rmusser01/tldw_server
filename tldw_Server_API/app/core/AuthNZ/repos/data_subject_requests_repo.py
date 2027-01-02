@@ -17,6 +17,7 @@ from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import load_json
 from tldw_Server_API.app.core.exceptions import TransactionPassthroughError
 
 _SCOPE_FIELD = "_intake_scope_v1"
+_INITIAL_NOTES_FIELD = "_intake_notes_v1"
 
 
 class DataSubjectRequestConflict(TransactionPassthroughError):
@@ -66,6 +67,7 @@ class AuthnzDataSubjectRequestsRepo:
         record["coverage_metadata"] = load_json(record.get("coverage_metadata"), dict)
 
         record["coverage_metadata"].pop(_SCOPE_FIELD, None)
+        record["coverage_metadata"].pop(_INITIAL_NOTES_FIELD, None)
         if "requested_at" in record and record["requested_at"] is not None:
             with contextlib.suppress(Exception):
                 if hasattr(record["requested_at"], "isoformat"):
@@ -94,15 +96,23 @@ class AuthnzDataSubjectRequestsRepo:
         preview_summary_json = json.dumps(preview_summary or [])
         coverage = dict(coverage_metadata or {})
         coverage.pop(_SCOPE_FIELD, None)
+        coverage.pop(_INITIAL_NOTES_FIELD, None)
         if intake_scope:
             coverage[_SCOPE_FIELD] = intake_scope
+        coverage[_INITIAL_NOTES_FIELD] = notes
         coverage_metadata_json = json.dumps(coverage)
 
         def replay(row: Any) -> dict[str, Any]:
             if row is None:
                 raise RuntimeError("Failed to fetch persisted data subject request")
             record = self._normalize_record(row)
-            stored_scope = load_json(row["coverage_metadata"], dict).get(_SCOPE_FIELD)
+            raw_coverage = load_json(row["coverage_metadata"], dict)
+            stored_scope = raw_coverage.get(_SCOPE_FIELD)
+            stored_notes = (
+                raw_coverage[_INITIAL_NOTES_FIELD]
+                if _INITIAL_NOTES_FIELD in raw_coverage
+                else record.get("notes")
+            )
             categories = record["selected_categories"]
             if (
                 resolved_user_id is None
@@ -111,7 +121,7 @@ class AuthnzDataSubjectRequestsRepo:
                 or (requested_by_user_id is None and not intake_scope)
                 or stored_scope != intake_scope
                 or record.get("request_type") != request_type
-                or record.get("notes") != notes
+                or stored_notes != notes
                 or not all(isinstance(key, str) for key in categories)
                 or set(categories) != set(selected_categories)
             ):
@@ -275,14 +285,18 @@ class AuthnzDataSubjectRequestsRepo:
         categories: list[str],
         completed: dict[str, int] | None = None,
         errors: dict[str, str] | None = None,
+        expected_request_type: str = "erasure",
     ) -> dict[str, int]:
-        """Claim or checkpoint only the recorded, immutable erasure selection.
+        """Claim or checkpoint only the recorded, immutable DSR execution selection.
 
         Reuse the PostgreSQL session holding the guard. SQLite takes the AuthNZ
         writer only for a short checkpoint, never across a category handler.
         """
         if new_status not in {"executing", "completed", "failed"}:
-            raise ValueError("Invalid erasure status")
+            raise ValueError("Invalid DSR execution status")
+        if expected_request_type not in {"erasure", "export"}:
+            raise ValueError("Invalid DSR request type")
+        progress_key = expected_request_type
         pg = self._is_postgres_backend()
         if pg and connection is None:
             raise ErasureConflict
@@ -297,7 +311,7 @@ class AuthnzDataSubjectRequestsRepo:
                 row = await cursor.fetchone()
             record = self._normalize_record(row)
             if (
-                record.get("request_type") != "erasure"
+                record.get("request_type") != expected_request_type
                 or record.get("resolved_user_id") != user_id
                 or record.get("selected_categories") != categories
                 or not categories
@@ -307,9 +321,9 @@ class AuthnzDataSubjectRequestsRepo:
 
             previous = record["status"]
             # Public records omit the intake scope. Preserve the stored binding
-            # and original requester notes across every erasure checkpoint.
+            # and original requester notes across every execution checkpoint.
             metadata = load_json(row["coverage_metadata"], dict)
-            progress = metadata.get("erasure")
+            progress = metadata.get(progress_key)
             if previous in {"executing", "failed"} and progress is None:
                 # Pre-upgrade attempts have no receipts. They may have already
                 # committed side effects or may still have an unguarded writer.
@@ -327,18 +341,18 @@ class AuthnzDataSubjectRequestsRepo:
             if not isinstance(saved, dict):
                 raise ErasureConflict
             if completed is None:
-                completed = saved
+                completed = saved if expected_request_type == "erasure" else {}
             if (
-                not saved.items() <= completed.items()
+                (expected_request_type == "erasure" and not saved.items() <= completed.items())
                 or not completed.keys() <= set(categories)
                 or any(type(n) is not int or n < 0 for n in completed.values())
                 or (new_status == "completed" and completed.keys() != set(categories))
             ):
                 raise ErasureConflict
 
-            metadata["erasure"] = {"selection": identity, "completed": completed}
+            metadata[progress_key] = {"selection": identity, "completed": completed}
             if errors:
-                metadata["erasure"]["errors"] = errors
+                metadata[progress_key]["errors"] = errors
             params = (new_status, json.dumps(metadata), request_id, previous)
             if pg:
                 updated = await connection.fetchval(

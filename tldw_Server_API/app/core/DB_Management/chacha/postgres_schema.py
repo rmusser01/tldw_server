@@ -4170,6 +4170,59 @@ def _ensure_prompt_presets_schema_postgres(ctx, conn: Any) -> None:
         raise SchemaError(f"Failed ensuring PostgreSQL prompt_presets schema: {exc}") from exc
 
 
+def postgres_flashcard_template_name_index_ready(ctx, conn, *, repair: bool) -> bool:
+    """Verify (and optionally repair as table owner) per-owner template name uniqueness."""
+    rows = ctx.backend.execute(
+        """
+        SELECT pg_has_role(current_user, t.relowner, 'USAGE') AS owns_table,
+               n.oid IS NOT NULL AS present,
+               COALESCE(
+                 i.indisvalid AND i.indisready AND i.indisunique
+                 AND i.indimmediate AND i.indrelid = t.oid AND i.indnkeyatts = 2,
+                 FALSE
+               ) AS unique_scope,
+               pg_get_indexdef(i.indexrelid, 1, true) AS key1,
+               pg_get_indexdef(i.indexrelid, 2, true) AS key2,
+               pg_get_expr(i.indpred, i.indrelid) AS predicate
+        FROM pg_class t
+        LEFT JOIN pg_class n
+          ON n.relnamespace = t.relnamespace
+         AND n.relname = 'idx_flashcard_templates_name_active'
+        LEFT JOIN pg_index i ON i.indexrelid = n.oid
+        WHERE t.oid = to_regclass('flashcard_templates')
+        """,
+        connection=conn,
+    ).rows
+    if not rows:
+        return True
+    state = rows[0]
+    predicate = str(state.get("predicate") or "").lower()
+    is_current = (
+        bool(state.get("present"))
+        and bool(state.get("unique_scope"))
+        and str(state.get("key1") or "") == "client_id"
+        and str(state.get("key2") or "") == "name"
+        and "deleted" in predicate
+        and "false" in predicate
+    )
+    if is_current:
+        return True
+    if not state.get("owns_table"):
+        raise SchemaError(
+            "flashcard_templates unique index idx_flashcard_templates_name_active requires "
+            "schema-owner migration to (client_id, name) WHERE deleted = FALSE."
+        )
+    if not repair:
+        return False
+    ctx.backend.execute("DROP INDEX IF EXISTS idx_flashcard_templates_name_active", connection=conn)
+    ctx.backend.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_flashcard_templates_name_active "
+        "ON flashcard_templates(client_id, name) WHERE deleted = FALSE",
+        connection=conn,
+    )
+    return True
+
+
 def _ensure_flashcard_template_schema_postgres(ctx, conn) -> None:
     """Ensure flashcard template storage exists for PostgreSQL."""
     try:
@@ -4194,8 +4247,29 @@ def _ensure_flashcard_template_schema_postgres(ctx, conn) -> None:
             connection=conn,
         )
         ctx.backend.execute(
+            """
+                DO $$
+                BEGIN
+                  IF EXISTS (
+                    SELECT 1
+                      FROM pg_indexes
+                     WHERE schemaname = current_schema()
+                       AND tablename = 'flashcard_templates'
+                       AND indexname = 'idx_flashcard_templates_name_active'
+                       AND (
+                         indexdef NOT ILIKE '%client_id%'
+                         OR indexdef NOT ILIKE '%WHERE%deleted%'
+                       )
+                  ) THEN
+                    DROP INDEX idx_flashcard_templates_name_active;
+                  END IF;
+                END $$;
+                """,
+            connection=conn,
+        )
+        ctx.backend.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_flashcard_templates_name_active "
-            "ON flashcard_templates(name) WHERE deleted = FALSE",
+            "ON flashcard_templates(client_id, name) WHERE deleted = FALSE",
             connection=conn,
         )
         ctx.backend.execute(

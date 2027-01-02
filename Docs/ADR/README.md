@@ -139,7 +139,7 @@ The proposed setup provisioning contract covers operation-specific polling and i
 | [ADR-101](101-research-workspace-data-tables.md) | Proposed | Bind a Workspace generation to one native Data Table and Jobs receipt, using the selected Server route. |
 | [ADR-102](102-research-workspace-run-origin.md) | Proposed | Bind a native Run to an authenticated Workspace launch and commit its first phase intent atomically. |
 | [ADR-103](103-quick-ingest-collection-plan-identity.md) | Proposed | Resume an authenticated Quick Ingest collection through durable draft and source identities. |
-| [ADR-104](104-account-security-lock.md) | Accepted | Let a user lock their own account: all credentials refused (423) until an emailed link unlocks it; the previous address can take the account back for 7 days. |
+| [ADR-104](104-account-security-lock.md) | Accepted | Let a user lock their own account: all credentials refused (423) until an emailed link unlocks it; the previous address can take the account back for 7 days. Amended by ADR-364: the job domains exempt from the background pause. |
 | [ADR-106](106-dev-pr-sanity-only.md) | Proposed | Limit dev PRs to lightweight checks and run image builds and broader suites on the full CI routes. |
 | [ADR-097](097-moderation-killable-stdlib-regex-execution.md) | Accepted | Execute Moderation runtime matching/redaction with stdlib `re` in a parent-supervised killable child and fail closed with sanitized admin incidents. |
 | [ADR-107](107-chunker-execution-live-context-boundary.md) | Accepted | Delegate Chunker's three execution paths to an internal service with neutral helpers and a live context, without importing the facade or sibling pipelines. |
@@ -219,7 +219,9 @@ The proposed setup provisioning contract covers operation-specific polling and i
 | [ADR-333](333-visual-state-tool.md) | Accepted | Negotiate scoped, ephemeral provider expressions for opted-in native character streams. |
 | [ADR-334](334-persona-shell-links.md) | Accepted | Require explicit authenticated, per-view links for Persona shell reactions to character chats. |
 | [ADR-342](342-watchlist-template-ownership.md) | Proposed | Keep editable Watchlist templates and their revisions per account and publish only read-only release defaults. |
+| [ADR-351](351-sync-notes-purge-postgres-rls.md) | Proposed | Enforce PostgreSQL forced owner RLS on all 9 `Sync_DB` Notes deletion/purge tables with non-escalating `sync_owner_rls_scope` for single-owner internal/retention paths. |
 | [ADR-362](362-watchlists-creation-boundaries.md) | Proposed | Keep Watchlists drafts opt-in and account-scoped, and keep each report item linked to its original run. |
+| [ADR-364](364-admin-webhook-jobs-skip-the-blocked-owner-pause.md) | Accepted | Exempt ownerless admin webhook deliveries from the blocked-owner pause and its first-read wait (amends ADR-104). |
 
 The proposed [ADR-298](298-data-subject-intake-replay.md) covers authorized retries of data subject requests.
 

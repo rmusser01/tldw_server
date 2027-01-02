@@ -1290,6 +1290,10 @@ def _postgres_schema_is_current(
                 raise SchemaError("Private records require PostgreSQL owner migration")
             return False
         message_order_schema.verify_postgres_message_order_privileges(ctx.backend, conn)
+    if not postgres_schema.postgres_flashcard_template_name_index_ready(
+        ctx, conn, repair=repair_flashcard_sessions
+    ):
+        return False
     if current_version >= 93:
         postgres_steps.verify_postgres_v93_catalog(ctx, conn)
     for fts_table, source_table, _ in schema_sql._FTS_CONFIG:
@@ -1311,8 +1315,8 @@ def _finalize_schema_postgres(ctx, conn, current_version: int) -> None:
         from .private_owner_rls import ensure_private_scope
 
         postgres_review_session_scope_ready(ctx, conn, repair=True)
-
         ensure_private_scope(ctx, conn, migrate=True)
+    postgres_schema.postgres_flashcard_template_name_index_ready(ctx, conn, repair=True)
 
 
 def _reconcile_legacy_history_version(ctx, conn: Any, backend: DatabaseBackend, current_version: int) -> int:

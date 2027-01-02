@@ -267,3 +267,49 @@ async def test_receipt_erasure_missing_file_after_probe_is_not_recreated(
     else:
         assert await dsr_service._erase_chat_messages("user-1") == 0
     assert not path.exists()
+
+
+@pytest.mark.asyncio
+async def test_export_workspace_chat_startup_chats_enforces_receipt_precedence_and_ambiguity(
+    creation_db: CharactersRAGDB,
+) -> None:
+    """DSR export excludes Sync-reassigned foreign receipts and refuses conflicting receipts."""
+    if creation_db.backend_type.value != "sqlite":
+        pytest.skip("SQLite receipt helper test")
+    from tldw_Server_API.app.core.DB_Management.chacha.workspace_chat_startup_privacy import (
+        AmbiguousChatOwnership,
+        export_workspace_chat_startup_chats,
+    )
+
+    owned_cid = _start(creation_db).conversation["id"]
+    creation_db.add_message({"conversation_id": owned_cid, "sender": "user", "content": "Owned secret"})
+    foreign_cid = creation_db.add_conversation({
+        "id": "foreign-receipt-chat", "client_id": "user-1", "scope_type": "workspace", "workspace_id": "ws",
+    })
+    assert foreign_cid is not None
+    creation_db.add_message({"conversation_id": foreign_cid, "sender": "user", "content": "Foreign secret"})
+
+    # Simulate Sync overwriting conversations.client_id on a chat whose immutable receipt belongs to user-2.
+    with creation_db.transaction() as conn:
+        conn.execute(
+            "INSERT INTO workspace_chat_startup_receipts "
+            "(owner_user_id, workspace_id, key_digest, binding_digest, request_fingerprint, conversation_id, created_at) "
+            "VALUES ('user-2', 'ws', ?, ?, ?, ?, '2026-12-29T00:00:00Z')",
+            ("a" * 64, "b" * 64, "c" * 64, foreign_cid),
+        )
+    creation_db.close_all_connections()
+
+    exported = export_workspace_chat_startup_chats(Path(creation_db.db_path), "user-1")
+    assert {c["id"] for c in exported["conversations"]} == {owned_cid}
+    assert all(m["conversation_id"] == owned_cid for m in exported["messages"])
+
+    # Conflicting receipts for the same conversation must fail closed with AmbiguousChatOwnership.
+    with sqlite3.connect(creation_db.db_path) as conn, conn:
+        conn.execute(
+            "INSERT INTO workspace_chat_startup_receipts "
+            "(owner_user_id, workspace_id, key_digest, binding_digest, request_fingerprint, conversation_id, created_at) "
+            "VALUES ('user-2', 'ws', ?, ?, ?, ?, '2026-12-29T00:00:00Z')",
+            ("d" * 64, "e" * 64, "f" * 64, owned_cid),
+        )
+    with pytest.raises(AmbiguousChatOwnership):
+        export_workspace_chat_startup_chats(Path(creation_db.db_path), "user-1")

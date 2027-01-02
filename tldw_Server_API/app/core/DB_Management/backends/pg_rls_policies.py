@@ -10,6 +10,7 @@ This module builds and applies SQL similar to Docs/Deployment/Database/postgres-
 from __future__ import annotations
 
 import contextlib
+import re
 
 try:
     from .base import DatabaseBackend, DatabaseError
@@ -818,7 +819,7 @@ def build_dictionary_rls_sql() -> list[str]:
 
 def build_study_owner_policy(table: str) -> str:
     """Build the private owner policy for an internal Study table."""
-    study_owner = "client_id = current_setting('app.current_user_id', true)"
+    study_owner = "client_id = NULLIF(current_setting('app.current_user_id', true), '')"
     return f"""
         DO $study_rls$
         BEGIN
@@ -886,6 +887,90 @@ def _build_guarded_chacha_owner_rls_sql() -> list[str]:
         "flashcard_citations",
     ):
         stmts.append(build_study_owner_policy(table))
+
+    # Join and suggestion study tables: written out per table so static RLS
+    # coverage ratchets see every ENABLE, FORCE, and CREATE POLICY statement.
+    # Policy names and predicates must stay aligned with chacha/private_owner_rls.py
+    # (`private_owner` + alias `p`) so ensure_private_scope() and ensure_chacha_rls()
+    # agree on a single policy in any call order.
+    stmts.append("""
+        DO $flashcard_keywords_rls$
+        BEGIN
+          IF to_regclass('flashcard_keywords') IS NULL THEN RETURN; END IF;
+          ALTER TABLE flashcard_keywords ENABLE ROW LEVEL SECURITY;
+          ALTER TABLE flashcard_keywords FORCE ROW LEVEL SECURITY;
+          DROP POLICY IF EXISTS flashcard_keywords_tenant_isolation ON flashcard_keywords;
+          DROP POLICY IF EXISTS private_owner ON flashcard_keywords;
+          CREATE POLICY private_owner ON flashcard_keywords
+            USING (
+              EXISTS (
+                SELECT 1 FROM public.flashcards p
+                WHERE p.id = flashcard_keywords.card_id
+                  AND p.client_id = NULLIF(current_setting('app.current_user_id', true), '')
+              )
+              AND EXISTS (
+                SELECT 1 FROM public.chacha_keywords p
+                WHERE p.id = flashcard_keywords.keyword_id
+                  AND p.client_id = NULLIF(current_setting('app.current_user_id', true), '')
+              )
+            )
+            WITH CHECK (
+              EXISTS (
+                SELECT 1 FROM public.flashcards p
+                WHERE p.id = flashcard_keywords.card_id
+                  AND p.client_id = NULLIF(current_setting('app.current_user_id', true), '')
+              )
+              AND EXISTS (
+                SELECT 1 FROM public.chacha_keywords p
+                WHERE p.id = flashcard_keywords.keyword_id
+                  AND p.client_id = NULLIF(current_setting('app.current_user_id', true), '')
+              )
+            );
+        END
+        $flashcard_keywords_rls$;
+    """.strip())
+    stmts.append("""
+        DO $suggestion_snapshots_rls$
+        BEGIN
+          IF to_regclass('suggestion_snapshots') IS NULL THEN RETURN; END IF;
+          ALTER TABLE suggestion_snapshots ENABLE ROW LEVEL SECURITY;
+          ALTER TABLE suggestion_snapshots FORCE ROW LEVEL SECURITY;
+          DROP POLICY IF EXISTS suggestion_snapshots_tenant_isolation ON suggestion_snapshots;
+          DROP POLICY IF EXISTS private_owner ON suggestion_snapshots;
+          CREATE POLICY private_owner ON suggestion_snapshots
+            USING (client_id = NULLIF(current_setting('app.current_user_id', true), ''))
+            WITH CHECK (client_id = NULLIF(current_setting('app.current_user_id', true), ''));
+        END
+        $suggestion_snapshots_rls$;
+    """.strip())
+    stmts.append("""
+        DO $suggestion_generation_links_rls$
+        BEGIN
+          IF to_regclass('suggestion_generation_links') IS NULL THEN RETURN; END IF;
+          ALTER TABLE suggestion_generation_links ENABLE ROW LEVEL SECURITY;
+          ALTER TABLE suggestion_generation_links FORCE ROW LEVEL SECURITY;
+          DROP POLICY IF EXISTS suggestion_generation_links_tenant_isolation ON suggestion_generation_links;
+          DROP POLICY IF EXISTS private_owner ON suggestion_generation_links;
+          CREATE POLICY private_owner ON suggestion_generation_links
+            USING (
+              client_id = NULLIF(current_setting('app.current_user_id', true), '')
+              AND EXISTS (
+                SELECT 1 FROM public.suggestion_snapshots p
+                WHERE p.id = suggestion_generation_links.snapshot_id
+                  AND p.client_id = NULLIF(current_setting('app.current_user_id', true), '')
+              )
+            )
+            WITH CHECK (
+              client_id = NULLIF(current_setting('app.current_user_id', true), '')
+              AND EXISTS (
+                SELECT 1 FROM public.suggestion_snapshots p
+                WHERE p.id = suggestion_generation_links.snapshot_id
+                  AND p.client_id = NULLIF(current_setting('app.current_user_id', true), '')
+              )
+            );
+        END
+        $suggestion_generation_links_rls$;
+    """.strip())
 
     # Publication metadata stays owner-only, even for app admins, before Media v27.
     for table in ("claims_cluster_publication_heads", "claims_cluster_publication_receipts"):
@@ -1456,6 +1541,41 @@ def build_chacha_rls_sql() -> list[str]:
     return stmts
 
 
+_CREATE_POLICY_TABLE_RE = re.compile(
+    r"CREATE\s+POLICY\s+([A-Za-z_][A-Za-z0-9_]*)\s+ON\s+([A-Za-z_][A-Za-z0-9_]*)",
+    re.IGNORECASE,
+)
+
+# Tables guarded in build_chacha_rls_sql() that are created by Media DB
+# migrations rather than ChaChaNotes bootstrap. Startup verification still
+# enforces FORCE RLS + expected policy whenever they exist in pg_class,
+# without aborting a ChaCha-only schema that has not created Media tables yet.
+CHACHA_RLS_MEDIA_OPTIONAL_TABLES: frozenset[str] = frozenset(
+    {
+        "claim_vector_work",
+        "claims_verification_counts",
+        "claims_cluster_publication_heads",
+        "claims_cluster_publication_receipts",
+    }
+)
+
+
+def get_chacha_rls_table_policies() -> dict[str, str]:
+    """Return ``{table_name: policy_name}`` for every table in ``build_chacha_rls_sql()``."""
+    policies: dict[str, str] = {}
+    for statement in build_chacha_rls_sql():
+        for policy_name, table_name in _CREATE_POLICY_TABLE_RE.findall(statement):
+            key = table_name.lower()
+            value = policy_name.lower()
+            existing = policies.get(key)
+            if existing is not None and existing != value:
+                raise ValueError(
+                    f"Conflicting ChaCha RLS policies defined for table '{key}': '{existing}' vs '{value}'"
+                )
+            policies[key] = value
+    return policies
+
+
 def _ensure_rls_policy_set(
     backend: DatabaseBackend,
     *,
@@ -1530,4 +1650,78 @@ def ensure_chacha_rls(backend: DatabaseBackend) -> bool:
         backend,
         name="chacha",
         statements=build_chacha_rls_sql(),
+    )
+
+
+SYNC_NOTES_PURGE_RLS_TABLES: tuple[str, ...] = (
+    "sync_notes_deletion_barriers",
+    "sync_notes_deletion_home",
+    "sync_notes_purge_ack",
+    "sync_notes_purge_attachment_ids",
+    "sync_notes_purge_blob_receipts",
+    "sync_notes_purge_plans",
+    "sync_notes_purge_product_proofs",
+    "sync_notes_purge_progress",
+    "sync_notes_purge_replicas",
+)
+SYNC_NOTES_PURGE_OWNER = "owner_id = NULLIF(current_setting('app.current_user_id'::text, true), ''::text)"
+
+
+def build_sync_notes_purge_rls_sql() -> list[str]:
+    """Bind all 9 Sync_DB Notes deletion/purge tables to their owner on PostgreSQL (ADR-351)."""
+    statements: list[str] = []
+    for table in SYNC_NOTES_PURGE_RLS_TABLES:
+        statements.extend((
+            f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;",
+            f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY;",
+            f"DROP POLICY IF EXISTS sync_notes_purge_owner ON {table};",
+            f"CREATE POLICY sync_notes_purge_owner ON {table} "
+            f"USING ({SYNC_NOTES_PURGE_OWNER}) WITH CHECK ({SYNC_NOTES_PURGE_OWNER});",
+        ))
+    return statements
+
+
+def _sync_notes_purge_rls_installed(
+    backend: DatabaseBackend,
+    *,
+    connection: object | None = None,
+) -> bool:
+    """Return True when all 9 Sync Notes purge tables already have forced owner RLS installed."""
+    placeholders = ", ".join(["%s"] * len(SYNC_NOTES_PURGE_RLS_TABLES))
+    query = (
+        "SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity, "  # nosec B608 -- placeholders only
+        "       EXISTS("
+        "         SELECT 1 FROM pg_policy p "
+        "          WHERE p.polrelid = c.oid AND p.polname = 'sync_notes_purge_owner'"
+        "       ) AS has_policy "
+        "  FROM pg_class c "
+        "  JOIN pg_namespace n ON n.oid = c.relnamespace "
+        f" WHERE n.nspname = current_schema() AND c.relkind = 'r' AND c.relname IN ({placeholders})"
+    )
+    rows = backend.execute(query, SYNC_NOTES_PURGE_RLS_TABLES, connection=connection).rows or []
+    by_name = {row["relname"]: row for row in rows if isinstance(row, dict) and "relname" in row}
+    return all(
+        (row := by_name.get(table)) is not None
+        and bool(row.get("relrowsecurity"))
+        and bool(row.get("relforcerowsecurity"))
+        and bool(row.get("has_policy"))
+        for table in SYNC_NOTES_PURGE_RLS_TABLES
+    )
+
+
+def ensure_sync_notes_purge_rls(backend: DatabaseBackend, *, connection: object | None = None) -> bool:
+    """Install forced owner RLS policies for Sync Notes deletion/purge tables on PostgreSQL."""
+    if not hasattr(backend, "backend_type") or backend.backend_type.name != "POSTGRESQL":
+        return False
+    if _sync_notes_purge_rls_installed(backend, connection=connection):
+        return True
+    statements = build_sync_notes_purge_rls_sql()
+    if connection is not None:
+        for statement in statements:
+            backend.execute(statement, connection=connection)
+        return True
+    return _ensure_rls_policy_set(
+        backend,
+        name="sync_notes_purge",
+        statements=statements,
     )
