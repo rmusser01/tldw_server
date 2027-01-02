@@ -403,6 +403,11 @@ confirmed, the Notes erasure category fails and retains an owner-scoped cleanup
 ledger for retry. Selecting Notes for erasure is sufficient; a separate generic
 embeddings category is not required.
 
+After the Notes, erasure removes the owner's `notes_attachments` folder, which
+holds files from the older upload path and the Web Clipper. If that fails, the
+Notes category fails and the next attempt finishes it. That attempt reports zero
+deleted Notes, because they are already gone; the server log keeps the number.
+
 Logical deletion and live-backend cleanup do not rewrite offline backups.
 Deleted derived vectors can remain in ordinary backups until the deployment's
 normal backup-retention period expires. Restore procedures must apply that

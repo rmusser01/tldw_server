@@ -1,7 +1,10 @@
 """Owner-scoped erasure using production content schemas and disposable stores."""
 
+import io
+import os
 import sqlite3
-from contextlib import closing
+from contextlib import closing, nullcontext
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
@@ -348,3 +351,130 @@ async def test_conflicting_chat_receipts_block_the_entire_category(store, tmp_pa
                     assert conn.execute("SELECT 1 FROM messages WHERE conversation_id=?", (cid,)).fetchone()
         finally:
             db.close_connection()
+
+
+@pytest.fixture(params=["sqlite", "postgresql"])
+async def older_note_files(request, tmp_path, monkeypatch):
+    """Give each owner two older uploads and a file of a purged note, and yield their attachment folders."""
+    from fastapi import UploadFile
+
+    from tldw_Server_API.app.api.v1.endpoints import notes as notes_api
+    from tldw_Server_API.app.core.config import load_comprehensive_config
+    from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+
+    monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", request.param)
+    monkeypatch.setenv("TLDW_DB_ALLOWED_BASE_DIRS", str(tmp_path))
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    backend = None
+    if request.param == "postgresql":
+        config = request.getfixturevalue("pg_database_config")
+        monkeypatch.setenv("TLDW_CONTENT_PG_DSN", config.postgres_connection_string())
+        backend = content_backend.get_content_backend(load_comprehensive_config())
+    folders = {}
+    try:
+        for owner in (7, 8):
+            with scoped_context(user_id=owner), chacha_operation(independent=True):
+                path = service.DatabasePaths.get_chacha_db_path(owner)
+                db = CharactersRAGDB(path, client_id=str(owner), backend=backend)
+                try:
+                    note_id = db.add_note(title="Sample", content=f"Note {owner}")
+                finally:
+                    db.close_connection()
+            note_dir = notes_api._get_note_attachments_dir(owner, note_id, create=True)
+            for name in ("first.txt", "second.txt"):
+                upload = UploadFile(io.BytesIO(f"private {owner}".encode()), filename=name)
+                await notes_api._store_legacy_attachment(upload, note_dir, name, name, 1024, None)
+            # Files of a note purged earlier, whose own cleanup failed, are the subject's too.
+            (note_dir.parent / "purged-note").mkdir()
+            (note_dir.parent / "purged-note" / "old.txt").write_text(f"private {owner}")
+            folders[owner] = note_dir.parent
+        yield folders
+    finally:
+        content_backend.clear_cached_backend()
+
+
+def _files(folder):
+    return {str(path.relative_to(folder)): path.read_bytes() for path in folder.rglob("*") if path.is_file()}
+
+
+async def test_notes_erasure_removes_older_attachment_files_only_for_subject(older_note_files):
+    other_before = _files(older_note_files[8])
+    assert len(_files(older_note_files[7])) == len(other_before) == 5
+
+    assert await service._erase_notes(7) == 1
+
+    assert not older_note_files[7].exists()
+    assert _files(older_note_files[8]) == other_before
+    assert await service._erase_notes(7) == 0
+
+
+def _in_attachment_folder(path, options):
+    """Whether rmtree is removing this file: by open folder on POSIX, by full path on Windows."""
+    return options.get("dir_fd") is not None or "notes_attachments" in str(path)
+
+
+async def test_interrupted_attachment_erasure_is_finished_by_the_next_attempt(older_note_files, monkeypatch):
+    repo = MagicMock()
+    repo.erasure_guard.return_value = nullcontext()
+    repo.update_request_status = AsyncMock(side_effect=lambda *_args, **_kwargs: {})
+
+    async def execute():
+        return await service.execute_dsr_erasure(
+            request_id=1, user_id=7, selected_categories=["notes"], dsr_repo=repo
+        )
+
+    unlink = os.unlink
+    removed = []
+
+    def fail_after_one_file(path, **options):
+        if _in_attachment_folder(path, options):
+            if removed:
+                raise PermissionError("private file name")
+            removed.append(path)
+        unlink(path, **options)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "unlink", fail_after_one_file)
+        assert (await execute())["status"] == "failed"
+    assert len(_files(older_note_files[7])) == 4
+    assert await service._count_notes(7) == 0
+
+    assert (await execute())["status"] == "completed"
+    assert not older_note_files[7].exists()
+    assert _files(older_note_files[8])
+
+
+async def test_attachment_erasure_continues_when_note_folders_vanish(older_note_files, monkeypatch):
+    unlink = os.unlink
+    vanished = []
+
+    def another_cleanup_was_faster(path, **options):
+        if _in_attachment_folder(path, options) and not vanished:
+            for note_dir in list(older_note_files[7].iterdir()):
+                vanished.append(note_dir)
+                for file in list(note_dir.iterdir()):
+                    unlink(file)
+                note_dir.rmdir()
+        unlink(path, **options)
+
+    monkeypatch.setattr(os, "unlink", another_cleanup_was_faster)
+    assert await service._erase_notes(7) == 1
+
+    assert len(vanished) == 2
+    assert not older_note_files[7].exists()
+    assert len(_files(older_note_files[8])) == 5
+
+
+async def test_attachment_erasure_fails_when_the_folder_is_a_broken_link(tmp_path, monkeypatch):
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    (tmp_path / "7").mkdir()
+    link = tmp_path / "7" / "notes_attachments"
+    try:
+        link.symlink_to(tmp_path / "unmounted", target_is_directory=True)
+    except OSError:
+        pytest.skip("this system does not allow symbolic links")
+
+    with pytest.raises(OSError):
+        service._erase_older_note_files(7)
+    assert link.is_symlink()
