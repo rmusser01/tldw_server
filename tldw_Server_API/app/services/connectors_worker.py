@@ -10,6 +10,8 @@ import json
 import os
 import re
 import sqlite3
+from collections import deque
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from fnmatch import fnmatch
@@ -26,11 +28,12 @@ try:
     from tldw_Server_API.app.core.Jobs.manager import JobManager
 except ImportError:  # pragma: no cover - optional
     JobManager = None  # type: ignore
-from tldw_Server_API.app.core.DB_Management.Connectors_DB import file_item_connection
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
+from tldw_Server_API.app.core.DB_Management.Connectors_DB import file_item_connection
 from tldw_Server_API.app.core.DB_Management.jobs_exception_policy import _PG_ERRORS
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     create_media_database,
+    get_active_document_version_uuid,
     get_media_repository,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError as MediaDatabaseError
@@ -592,9 +595,7 @@ def _is_gmail_history_cursor_invalid(err: BaseException) -> bool:
         return True
     if "historyid" in text and ("too old" in text or "invalid" in text):
         return True
-    if status_code in {400, 404} and ("history" in text or "gmail/v1/users/me/history" in text):
-        return True
-    return False
+    return status_code in {400, 404} and ("history" in text or "gmail/v1/users/me/history" in text)
 
 
 def _append_query_term(query: str | None, term: str | None) -> str | None:
@@ -843,6 +844,18 @@ class _FileSyncPolicy:
     max_bytes: int | None
 
 
+def _file_revision_effect_key(
+    provider: str,
+    source_id: int,
+    remote_id: str,
+    revision: str,
+    export_mime: str | None = None,
+) -> str:
+    if export_mime:
+        return _file_effect_key(provider, source_id, remote_id, "revision", revision, "export_mime", export_mime)
+    return _file_effect_key(provider, source_id, remote_id, "revision", revision)
+
+
 def _file_sync_change_keys(
     *,
     provider: str,
@@ -852,11 +865,12 @@ def _file_sync_change_keys(
     occurrences: dict[str, int],
 ) -> tuple[str, str]:
     metadata = change.metadata or {}
+    export_mime = metadata.get("export_mime")
     effect = _file_effect_key(
         provider, source_id, page_key, change.event_type, change.remote_id,
         change.remote_revision, change.remote_hash, change.remote_name,
         change.remote_parent_id, change.remote_path, metadata.get("change_time"),
-        metadata.get("modified_time") or metadata.get("last_modified"),
+        metadata.get("modified_time") or metadata.get("last_modified"), export_mime,
     )
     occurrence = occurrences.get(effect, 0)
     occurrences[effect] = occurrence + 1
@@ -865,7 +879,9 @@ def _file_sync_change_keys(
     # revision can be repeated on another page after newer revisions.
     version_key = event_key
     if change.remote_revision:
-        version_key = _file_effect_key(provider, source_id, change.remote_id, "revision", change.remote_revision)
+        version_key = _file_revision_effect_key(
+            provider, source_id, change.remote_id, change.remote_revision, export_mime,
+        )
     elif metadata.get("change_time"):
         version_key = _file_effect_key(provider, source_id, change.remote_id, "change_time", metadata["change_time"])
     return event_key, version_key
@@ -1046,6 +1062,16 @@ async def _process_file_sync_changes(
                 )
 
             change = _normalize_file_sync_delta_event(change, binding)
+            desired_export_mime = None
+            if provider == "drive":
+                change_meta = change.metadata or {}
+                change_mime = str(change_meta.get("mime_type") or change_meta.get("mimeType") or "").strip() or None
+                desired_export_mime = _determine_drive_export_mime(
+                    mime=change_mime,
+                    allowed_export_formats=file_policy.allowed_export_formats,
+                    allowed_export_set=file_policy.allowed_export_set,
+                    export_overrides=file_policy.export_overrides,
+                )
             if (
                 binding and change.event_type == "content_updated" and change.remote_revision
                 and binding.get("version") == change.remote_revision
@@ -1053,6 +1079,7 @@ async def _process_file_sync_changes(
                 and binding.get("name") == change.remote_name
                 and binding.get("remote_parent_id") == change.remote_parent_id
                 and binding.get("remote_path") == change.remote_path
+                and (binding.get("provider_metadata") or {}).get("export_mime") == desired_export_mime
             ):
                 continue
             if not binding and change.event_type != "created":
@@ -1111,6 +1138,14 @@ async def _process_file_sync_changes(
                         )
                         if export_mime:
                             metadata["export_mime"] = export_mime
+                            updated_replay = (
+                                _file_revision_effect_key(
+                                    provider, source_id, change.remote_id, change.remote_revision, export_mime,
+                                )
+                                if change.remote_revision
+                                else change.replay_key
+                            )
+                            change = replace(change, metadata=metadata, replay_key=updated_replay)
                     raw = await attempt_with_refresh(
                         conn.download_or_export,
                         acct,
@@ -1248,6 +1283,22 @@ async def _degrade_bootstrap_file_download_failure(
     return 1 if degraded else 0
 
 
+def _live_file_version_uuid(mdb: Any, binding: dict[str, Any]) -> str | None:
+    """Verify the active binding still points to an available document version."""
+    media_id = _safe_int_or_zero(binding.get("media_id"))
+    number = _safe_int_or_zero(binding.get("current_version_number"))
+    if (
+        not media_id
+        or not number
+        or binding.get("sync_status") != "active"
+        or binding.get("remote_deleted_at")
+        or binding.get("access_revoked_at")
+    ):
+        return None
+    version = get_active_document_version_uuid(mdb, media_id, number)
+    return str(version) if version else None
+
+
 async def _reconcile_bootstrap_file_item(
     *,
     pool: Any,
@@ -1256,6 +1307,8 @@ async def _reconcile_bootstrap_file_item(
     source_id: int,
     provider: str,
     item: dict[str, Any],
+    existing_binding: dict[str, Any] | None,
+    revision_key: str | None,
     fid: str,
     name: str,
     mime: str | None,
@@ -1282,27 +1335,23 @@ async def _reconcile_bootstrap_file_item(
             "mime_type": mime,
             "size": size,
             "modified_at": modified_at,
+            "export_mime": export_mime,
         },
     )
-    existing_binding = None
     try:
-        async with pool.transaction() as db:
-            existing_binding = await svc.get_external_item_binding(
-                db,
-                source_id=source_id,
-                provider=provider,
-                external_id=fid,
-            )
-        if existing_binding:
+        if existing_binding and existing_binding.get("media_id") is not None:
             change = replace(change, event_type="content_updated")
 
-        if item.get("remote_revision"):
-            version_key = _file_effect_key(provider, source_id, fid, "revision", item["remote_revision"])
-        else:
-            version_key = _file_effect_key(
-                provider, source_id, "bootstrap", fid, content_hash, version, modified_at,
-                (existing_binding or {}).get("current_version_number"),
-            )
+        version_key = revision_key or _file_effect_key(
+            provider,
+            source_id,
+            "bootstrap",
+            fid,
+            content_hash,
+            version,
+            modified_at,
+            (existing_binding or {}).get("current_version_number"),
+        )
         change = replace(change, replay_key=version_key)
         reconcile_content = sync_coordinator.FileSyncContentPayload(
             text=content_text,
@@ -1768,6 +1817,161 @@ async def _process_import_job(
         _CONNECTOR_POLICY_ORG_ID.reset(policy_token)
 
 
+async def _enumerate_connector_pages(
+    *,
+    provider: str,
+    src: dict[str, Any],
+    remote_id: str | None,
+    options: dict[str, Any],
+    source_id: int,
+    conn: Any,
+    acct: Any,
+    graph_items: list[dict[str, Any]],
+    attempt_with_refresh: Any,
+    gmail_previous_cursor: str | None,
+    gmail_cursor_recovery_window_days: int,
+    gmail_cursor_recovery_max_messages: int,
+    gmail_state: dict[str, Any],
+) -> AsyncIterator[list[dict[str, Any]]]:
+    """Stream independent pages. Graph and history must resolve cross-page changes first."""
+    page_size = 100
+    recursive = bool(options.get("recursive", True))
+    if provider == "onedrive":
+        yield graph_items
+    elif provider == "drive" and src.get("type") == "file":
+        item = await attempt_with_refresh(conn.get_item_metadata, acct, remote_id)
+        if item and not item.get("trashed"):
+            yield [
+                {
+                    "id": item["remote_id"],
+                    "name": item.get("remote_name"),
+                    "mimeType": item.get("mime_type"),
+                    "size": item.get("size"),
+                    "modifiedTime": item.get("modified_time"),
+                    "remote_revision": item.get("remote_revision"),
+                    "md5Checksum": item.get("remote_hash"),
+                    "remote_parent_id": (item.get("parents") or [None])[0],
+                }
+            ]
+    elif provider == "drive":
+        queue = deque([remote_id or "root"])
+        seen_folders = set(queue)
+        while queue:
+            parent = queue.popleft()
+            cursor = None
+            while True:
+                batch, cursor = await attempt_with_refresh(
+                    conn.list_files, acct, parent, page_size=page_size, cursor=cursor
+                )
+                page = []
+                for row in batch or ():
+                    page.append({**row, "remote_parent_id": row.get("remote_parent_id") or parent})
+                    if recursive and row.get("is_folder") and row.get("id"):
+                        folder = str(row["id"])
+                        if folder not in seen_folders:
+                            seen_folders.add(folder)
+                            queue.append(folder)
+                yield page
+                if not cursor:
+                    break
+    elif provider == "notion":
+        typ = str(src.get("type"))
+        if typ == "page":
+            yield [{"id": remote_id, "name": src.get("path") or remote_id, "mimeType": "text/markdown"}]
+            return
+        cursor = None
+        while True:
+            batch, cursor = await attempt_with_refresh(
+                conn.list_sources,
+                acct,
+                parent_remote_id=remote_id if typ == "database" else None,
+                page_size=page_size,
+                cursor=cursor,
+            )
+            yield batch or []
+            if not cursor:
+                break
+    elif provider == "gmail":
+        cursor = None
+        query = str(options.get("query") or "").strip() or None
+        max_messages = _safe_int_or_zero(options.get("max_messages"))
+        label_id = None
+        remote_hint = (remote_id or "").strip()
+        if remote_hint and remote_hint.lower() not in {"root", "all"}:
+            label_id = remote_hint
+        can_use_history_api = bool(
+            gmail_previous_cursor and hasattr(conn, "list_history")
+        )
+        if can_use_history_api:
+            from tldw_Server_API.app.core.External_Sources.gmail import merge_gmail_history_item
+
+            history_items: dict[str, dict[str, Any]] = {}
+            while True:
+                try:
+                    batch, cursor, history_cursor = await attempt_with_refresh(
+                        conn.list_history,
+                        acct,
+                        start_history_id=gmail_previous_cursor,
+                        label_id=label_id,
+                        page_size=page_size,
+                        cursor=cursor,
+                    )
+                except _GMAIL_OPERATION_ERRORS as exc:
+                    if not _is_gmail_history_cursor_invalid(exc):
+                        raise
+                    gmail_state["cursor_candidate"] = None
+                    gmail_state["cursor_recovery_active"] = True
+                    logger.warning("Gmail history cursor invalid for source {} ({})", source_id, type(exc).__name__)
+                    break
+                gmail_state["cursor_candidate"] = _merge_gmail_history_cursor(
+                    gmail_state["cursor_candidate"],
+                    history_cursor,
+                )
+                for row in batch or ():
+                    if isinstance(row, dict):
+                        merge_gmail_history_item(history_items, row)
+                if not cursor:
+                    gmail_state["history_enumerated"] = True
+                    yield list(history_items.values())
+                    return
+        if gmail_state["cursor_recovery_active"] or not can_use_history_api:
+            replay_query = query
+            replay_limit = max_messages
+            if gmail_state["cursor_recovery_active"]:
+                replay_query = _append_query_term(
+                    query,
+                    f"newer_than:{gmail_cursor_recovery_window_days}d",
+                )
+                replay_limit = gmail_cursor_recovery_max_messages
+                if max_messages > 0:
+                    replay_limit = min(replay_limit, max_messages)
+            seen_ids: set[str] = set()
+            cursor = None
+            while True:
+                batch, cursor = await attempt_with_refresh(
+                    conn.list_messages,
+                    acct,
+                    label_id=label_id,
+                    page_size=page_size,
+                    cursor=cursor,
+                    query=replay_query,
+                )
+                page = []
+                for row in batch or ():
+                    if not isinstance(row, dict):
+                        continue
+                    msg_id = str(row.get("id") or "").strip()
+                    if not msg_id or msg_id in seen_ids:
+                        continue
+                    seen_ids.add(msg_id)
+                    page.append(row)
+                    if replay_limit > 0 and len(seen_ids) >= replay_limit:
+                        break
+                yield page
+                if not cursor or (replay_limit > 0 and len(seen_ids) >= replay_limit):
+                    break
+
+
 async def _import_connector_source(
     jm,
     jid: int,
@@ -1792,6 +1996,7 @@ async def _import_connector_source(
         REFERENCE_MANAGER_PROVIDERS,
         get_account_for_user,
         get_account_tokens,
+        get_external_item_binding,
         get_source_by_id,
         get_source_sync_state,
         record_ingested_item,
@@ -1989,146 +2194,41 @@ async def _import_connector_source(
             _mark_gmail_sync_failed(gmail_ctx, "checkpoint_start_failed")
             raise _GmailSyncFailure("checkpoint_start_failed", {"processed": 0, "total": 0, "failed": 0},
                                     mailbox_error="checkpoint_start_failed") from None
-    # Determine listing function
-    async def _enumerate_items() -> list[dict[str, Any]]:
+
+    async def _enumerate_items() -> AsyncIterator[tuple[int, int, dict[str, Any]]]:
+        """Count discovered items including policy skips, without reading ahead."""
         nonlocal gmail_cursor_candidate
         nonlocal gmail_cursor_recovery_active, gmail_history_enumerated
-        items: list[dict[str, Any]] = []
-        page_size = 100
-        recursive = bool(options.get("recursive", True))
-        if provider == "drive" and src.get("type") == "file":
-            item = await _attempt_with_refresh(conn.get_item_metadata, acct, remote_id)
-            if item and not item.get("trashed"):
-                items.append({
-                    "id": item["remote_id"], "name": item.get("remote_name"),
-                    "mimeType": item.get("mime_type"), "size": item.get("size"),
-                    "modifiedTime": item.get("modified_time"), "remote_revision": item.get("remote_revision"),
-                    "md5Checksum": item.get("remote_hash"), "remote_parent_id": (item.get("parents") or [None])[0],
-                })
-        elif provider == "drive":
-            # BFS traversal when recursive; otherwise single level
-            queue: list[str] = [remote_id or "root"]
-            visited: set[str] = set()
-            while queue:
-                parent = queue.pop(0)
-                if parent in visited:
-                    continue
-                visited.add(parent)
-                cursor = None
-                while True:
-                    batch, cursor = await _attempt_with_refresh(conn.list_files, acct, parent, page_size=page_size, cursor=cursor)
-                    for f in (batch or []):
-                        items.append({**f, "remote_parent_id": f.get("remote_parent_id") or parent})
-                        if recursive and f.get("is_folder"):
-                            fid2 = str(f.get("id")) if f.get("id") else None
-                            if fid2:
-                                queue.append(fid2)
-                    if not cursor:
-                        break
-        elif provider == "notion":
-            typ = str(src.get("type"))
-            if typ == "page":
-                items = [{"id": remote_id, "name": src.get("path") or remote_id, "mimeType": "text/markdown", "last_edited_time": None, "size": None}]
-            elif typ == "database":
-                cursor = None
-                while True:
-                    batch, cursor = await _attempt_with_refresh(conn.list_sources, acct, parent_remote_id=remote_id, page_size=page_size, cursor=cursor)
-                    items.extend(batch or [])
-                    if not cursor:
-                        break
-            else:
-                cursor = None
-                while True:
-                    batch, cursor = await _attempt_with_refresh(conn.list_sources, acct, parent_remote_id=None, page_size=page_size, cursor=cursor)
-                    items.extend(batch or [])
-                    if not cursor:
-                        break
-        elif provider == "gmail":
-            cursor = None
-            query = str(options.get("query") or "").strip() or None
-            max_messages = _safe_int_or_zero(options.get("max_messages"))
-            label_id = None
-            remote_hint = (remote_id or "").strip()
-            if remote_hint and remote_hint.lower() not in {"root", "all"}:
-                label_id = remote_hint
-            can_use_history_api = bool(
-                gmail_previous_cursor and hasattr(conn, "list_history")
-            )
-            if can_use_history_api:
-                from tldw_Server_API.app.core.External_Sources.gmail import merge_gmail_history_item
+        gmail_state: dict[str, Any] = {
+            "cursor_candidate": gmail_cursor_candidate,
+            "cursor_recovery_active": gmail_cursor_recovery_active,
+            "history_enumerated": gmail_history_enumerated,
+        }
+        discovered = 0
+        async for page in _enumerate_connector_pages(
+            provider=provider,
+            src=src,
+            remote_id=remote_id,
+            options=options,
+            source_id=source_id,
+            conn=conn,
+            acct=acct,
+            graph_items=graph_items,
+            attempt_with_refresh=_attempt_with_refresh,
+            gmail_previous_cursor=gmail_previous_cursor,
+            gmail_cursor_recovery_window_days=gmail_cursor_recovery_window_days,
+            gmail_cursor_recovery_max_messages=gmail_cursor_recovery_max_messages,
+            gmail_state=gmail_state,
+        ):
+            gmail_cursor_candidate = gmail_state["cursor_candidate"]
+            gmail_cursor_recovery_active = gmail_state["cursor_recovery_active"]
+            gmail_history_enumerated = gmail_state["history_enumerated"]
+            start = discovered
+            discovered += len(page)
+            for index, item in enumerate(page, start):
+                yield index, discovered, item
 
-                history_items: dict[str, dict[str, Any]] = {}
-                while True:
-                    try:
-                        batch, cursor, history_cursor = await _attempt_with_refresh(
-                            conn.list_history,
-                            acct,
-                            start_history_id=gmail_previous_cursor,
-                            label_id=label_id,
-                            page_size=page_size,
-                            cursor=cursor,
-                        )
-                    except _GMAIL_OPERATION_ERRORS as exc:
-                        if not _is_gmail_history_cursor_invalid(exc):
-                            raise
-                        gmail_cursor_candidate = None
-                        gmail_cursor_recovery_active = True
-                        logger.warning("Gmail history cursor invalid for source {} ({})", source_id, type(exc).__name__)
-                        break
-                    gmail_cursor_candidate = _merge_gmail_history_cursor(
-                        gmail_cursor_candidate,
-                        history_cursor,
-                    )
-                    for row in batch or ():
-                        if isinstance(row, dict):
-                            merge_gmail_history_item(history_items, row)
-                    if not cursor:
-                        gmail_history_enumerated = True
-                        items.extend(history_items.values())
-                        break
-            if gmail_cursor_recovery_active or not can_use_history_api:
-                replay_query = query
-                replay_limit = max_messages
-                if gmail_cursor_recovery_active:
-                    replay_query = _append_query_term(
-                        query,
-                        f"newer_than:{gmail_cursor_recovery_window_days}d",
-                    )
-                    replay_limit = gmail_cursor_recovery_max_messages
-                    if max_messages > 0:
-                        replay_limit = min(replay_limit, max_messages)
-                seen_ids: set[str] = set()
-                for row in items:
-                    if not isinstance(row, dict):
-                        continue
-                    msg_id = str(row.get("id") or "").strip()
-                    if msg_id:
-                        seen_ids.add(msg_id)
-                cursor = None
-                while True:
-                    batch, cursor = await _attempt_with_refresh(
-                        conn.list_messages,
-                        acct,
-                        label_id=label_id,
-                        page_size=page_size,
-                        cursor=cursor,
-                        query=replay_query,
-                    )
-                    for row in (batch or []):
-                        if not isinstance(row, dict):
-                            continue
-                        msg_id = str(row.get("id") or "").strip()
-                        if not msg_id or msg_id in seen_ids:
-                            continue
-                        seen_ids.add(msg_id)
-                        items.append(row)
-                    if replay_limit > 0 and len(items) >= replay_limit:
-                        items = items[:replay_limit]
-                        break
-                    if not cursor:
-                        break
-        return items
-
+    graph_items: list[dict[str, Any]] = []
     processed = 0
     total = 0 if provider == "gmail" else 1
     failed = 0
@@ -2369,9 +2469,12 @@ async def _import_connector_source(
                         if not bootstrap_cursor:
                             raise _FileBootstrapIncomplete("Drive did not return a starting change position")
                     else:
-                        items, graph_cursor = await _attempt_with_refresh(
-                            conn.list_snapshot, acct, remote_id,
-                            recursive=bool(options.get("recursive", True)), source_type=str(src.get("type")),
+                        graph_items, graph_cursor = await _attempt_with_refresh(
+                            conn.list_snapshot,
+                            acct,
+                            remote_id,
+                            recursive=bool(options.get("recursive", True)),
+                            source_type=str(src.get("type")),
                         )
                         bootstrap_cursor = bootstrap_cursor or graph_cursor
                     async with pool.transaction() as db:
@@ -2380,20 +2483,15 @@ async def _import_connector_source(
                             db, source_id=source_id, bootstrap_cursor=bootstrap_cursor,
                             last_sync_started_at=_utc_now_db_text(), last_error=None,
                         )
-                    if provider == "drive":
-                        items = await _enumerate_items()
                 except (asyncio.CancelledError, _FileSyncLeaseLost, _FileBootstrapIncomplete, *_CONNECTOR_PROVIDER_ERRORS):
                     raise
                 except _CONNECTOR_NONCRITICAL_EXCEPTIONS as exc:
                     raise _FileBootstrapIncomplete("Connector catalog enumeration failed") from exc
-            else:
-                items = await _enumerate_items()
-            total = len(items) if provider == "gmail" else max(1, len(items))
-
-            for idx, it in enumerate(items):
+            pct = 0
+            async for idx, total, it in _enumerate_items():
                 try:
-                    # Renew lease with progress
-                    pct = int((idx / total) * 100)
+                    # A newly discovered page must not move the progress indicator backwards.
+                    pct = max(pct, idx * 100 // total)
                     jm.renew_job_lease(
                         jid,
                         seconds=120,
@@ -2654,7 +2752,12 @@ async def _import_connector_source(
                 modified_at = it.get("modifiedTime") or it.get("last_edited_time")
                 size = it.get("size")
                 mime = it.get("mimeType") or ("text/markdown" if provider == "notion" else None)
-                version = it.get("remote_revision") or it.get("md5Checksum") or None
+                revision = it.get("remote_revision")
+                # Graph can supply a weak ETag. Do not use it to skip the download
+                # or as an immutable replay key for different document bodies.
+                if not isinstance(revision, str) or not revision.strip() or revision.lstrip().startswith('W/"'):
+                    revision = None
+                version = revision or it.get("md5Checksum") or None
 
                 skip_reason = _file_sync_skip_reason(
                     name=name,
@@ -2680,7 +2783,42 @@ async def _import_connector_source(
                         export_overrides=export_overrides,
                     )
 
+                binding = None
+                revision_key = None
+                if bootstrap_sync_storage_enabled:
+                    if revision:
+                        revision_key = _file_revision_effect_key(provider, source_id, fid, revision, export_mime)
+                    try:
+                        async with pool.transaction() as db:
+                            binding = await get_external_item_binding(
+                                db, source_id=source_id, provider=provider, external_id=fid
+                            )
+                        # Metadata-only updates can advance the binding revision without
+                        # replacing the document. Verify its native receipt before skipping.
+                        if (
+                            revision_key
+                            and binding
+                            and binding.get("version") == revision
+                            and binding.get("name") == name
+                            and binding.get("mime") == mime
+                            and binding.get("remote_parent_id") == it.get("remote_parent_id")
+                            and binding.get("remote_path") == it.get("remote_path")
+                            and (binding.get("provider_metadata") or {}).get("export_mime") == export_mime
+                            and _live_file_version_uuid(mdb, binding) == revision_key
+                        ):
+                            continue
+                    except (asyncio.CancelledError, _FileSyncLeaseLost):
+                        raise
+                    except Exception as exc:
+                        logger.warning(
+                            "File binding lookup failed for source={} item={} ({})", source_id, fid, type(exc).__name__
+                        )
+                        failed += 1
+                        retryable_files += 1
+                        continue
+
                 # Download/export
+                download_failed = False
                 try:
                     if provider == "drive":
                         raw = await _attempt_with_refresh(conn.download_file, acct, fid, mime_type=mime, export_mime=export_mime)
@@ -2716,6 +2854,7 @@ async def _import_connector_source(
                         raise
                     logger.warning(f"download failed for {provider}:{fid}: {e}")
                     raw = b""
+                    download_failed = True
 
                 effective_mime = (export_mime or mime or "").lower()
                 try:
@@ -2724,19 +2863,42 @@ async def _import_connector_source(
                         name=name,
                         effective_mime=effective_mime,
                     )
-                    # Hash for dedup
-                    content_hash = hashlib.sha256(content_text.encode()).hexdigest() if content_text else None
-                    # Dedup check
-                    async with pool.transaction() as db:
-                        should = await should_ingest_item(
-                            db,
-                            source_id=source_id,
-                            provider=provider,
-                            external_id=fid,
-                            version=version,
-                            modified_at=modified_at,
-                            content_hash=content_hash,
+                    content_hash = (
+                        None
+                        if download_failed
+                        else hashlib.sha256(content_text.encode()).hexdigest()
+                        if (content_text or bootstrap_sync_storage_enabled)
+                        else None
+                    )
+                    if bootstrap_sync_storage_enabled:
+                        # A weak version or matching timestamp cannot prove equal content.
+                        # A degraded, missing, or metadata-drifted binding still needs reconciliation.
+                        binding_metadata_matches = bool(
+                            binding
+                            and binding.get("name") == name
+                            and binding.get("mime") == mime
+                            and binding.get("remote_parent_id") == it.get("remote_parent_id")
+                            and binding.get("remote_path") == it.get("remote_path")
+                            and (binding.get("provider_metadata") or {}).get("export_mime") == export_mime
+                            and (not revision or binding.get("version") == revision)
                         )
+                        should = not (
+                            binding is not None
+                            and binding_metadata_matches
+                            and binding.get("hash") == content_hash
+                            and _live_file_version_uuid(mdb, binding)
+                        )
+                    else:
+                        async with pool.transaction() as db:
+                            should = await should_ingest_item(
+                                db,
+                                source_id=source_id,
+                                provider=provider,
+                                external_id=fid,
+                                version=version,
+                                modified_at=modified_at,
+                                content_hash=content_hash,
+                            )
                 except asyncio.CancelledError:
                     raise
                 except Exception as e:
@@ -2756,6 +2918,8 @@ async def _import_connector_source(
                         source_id=source_id,
                         provider=provider,
                         item=it,
+                        existing_binding=binding,
+                        revision_key=revision_key,
                         fid=fid,
                         name=name,
                         mime=mime,

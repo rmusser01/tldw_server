@@ -110,7 +110,8 @@ async def reconcile_file_change(
         external_id=change.remote_id,
     )
 
-    if not binding and change.event_type == "created":
+    # Legacy cache rows predate media bindings. A rescan must publish the missing media.
+    if change.event_type == "created" and (not binding or binding.get("media_id") is None):
         if content is None or content.text is None:
             raise ValueError("Content payload is required for event_type=created")  # noqa: TRY003
         media_id, _, _ = get_media_repository(media_db).add_media_with_keywords(
