@@ -628,6 +628,7 @@ shards:
       - tldw_Server_API/tests/Embeddings/test_embeddings_dimensions_policy.py
       - tldw_Server_API/tests/Embeddings/test_embeddings_endpoint_cache_identity.py
       - tldw_Server_API/tests/Embeddings/test_embeddings_fallback*.py
+      - tldw_Server_API/tests/Embeddings/test_qwen_pooling.py
   ai-embeddings-jobs-runtime:
     paths:
       - tldw_Server_API/tests/Embeddings/test_embeddings_jobs*.py
