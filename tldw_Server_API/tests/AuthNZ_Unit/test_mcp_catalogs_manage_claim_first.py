@@ -2,10 +2,13 @@ from __future__ import annotations
 
 from typing import Any
 
+import asyncpg
 import pytest
 from fastapi import HTTPException
 
 from tldw_Server_API.app.api.v1.endpoints import mcp_catalogs_manage
+from tldw_Server_API.app.core.AuthNZ import orgs_teams
+from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseLockError
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.exceptions import ToolCatalogConflictError
 
@@ -49,13 +52,72 @@ def _principal(*, user_id: int | None, roles: list[str] | None = None, is_admin:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("scope", "manager_role"), [("org", "owner"), ("team", "lead")])
+@pytest.mark.parametrize("status", ["inactive", "pending", "suspended", "", None])
+async def test_require_manager_rejects_non_active_membership_status(
+    monkeypatch: pytest.MonkeyPatch, scope: str, manager_role: str, status: str | None
+) -> None:
+    async def _member(**kwargs: Any) -> dict[str, Any]:
+        return {"user_id": kwargs["user_id"], "role": manager_role, "status": status}
+
+    monkeypatch.setattr(orgs_teams, f"get_{scope}_member", _member)
+    check = mcp_catalogs_manage._require_org_manager if scope == "org" else mcp_catalogs_manage._require_team_manager
+    with pytest.raises(HTTPException) as exc:
+        await check(_principal(user_id=7), 12)
+    assert exc.value.status_code == 403
+    assert exc.value.detail == f"{scope.title()} manager role required"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope", ["org", "team"])
+@pytest.mark.parametrize("error", [DatabaseLockError(), asyncpg.PostgresError("storage unavailable")])
+async def test_require_manager_fails_closed_on_membership_storage_errors(
+    monkeypatch: pytest.MonkeyPatch, scope: str, error: Exception
+) -> None:
+    async def _fail(**kwargs: Any) -> dict[str, Any] | None:
+        raise error
+
+    monkeypatch.setattr(orgs_teams, f"get_{scope}_member", _fail)
+    check = mcp_catalogs_manage._require_org_manager if scope == "org" else mcp_catalogs_manage._require_team_manager
+    with pytest.raises(HTTPException) as exc:
+        await check(_principal(user_id=7), 12)
+    assert exc.value.status_code == 403
+    assert exc.value.detail == f"{scope.title()} manager role required"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_user_id", [True, False, 0, -1])
+async def test_require_manager_rejects_bool_and_non_positive_user_ids(
+    monkeypatch: pytest.MonkeyPatch, bad_user_id: Any
+) -> None:
+    async def _fail_if_called(**kwargs: Any) -> dict[str, Any] | None:
+        raise AssertionError("invalid user_id must not query membership")
+
+    monkeypatch.setattr(orgs_teams, "get_org_member", _fail_if_called)
+    monkeypatch.setattr(orgs_teams, "get_team_member", _fail_if_called)
+    principal = _principal(user_id=1)
+    object.__setattr__(principal, "user_id", bad_user_id)
+    for check in (mcp_catalogs_manage._require_org_manager, mcp_catalogs_manage._require_team_manager):
+        with pytest.raises(HTTPException) as exc:
+            await check(principal, 12)
+        assert exc.value.status_code == 403
+
+
+def test_is_active_manager_strips_role_and_rejects_bad_member_user_ids() -> None:
+    assert mcp_catalogs_manage._is_active_manager({"user_id": 7, "status": " active ", "role": " Owner "}, 7) is True
+    assert mcp_catalogs_manage._is_active_manager({"user_id": True, "status": "active", "role": "owner"}, 1) is False
+    assert mcp_catalogs_manage._is_active_manager({"status": "active", "role": "owner"}, 1) is False
+    assert mcp_catalogs_manage._is_active_manager({"user_id": None, "status": "active", "role": "owner"}, 1) is False
+
+
+@pytest.mark.asyncio
 async def test_require_org_manager_allows_admin_role_claim_without_membership_lookup(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def _fail_if_called(*args, **kwargs):  # pragma: no cover - should not run
         raise AssertionError("admin principal should bypass org membership lookup")
 
-    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.orgs_teams.list_org_members", _fail_if_called)
+    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.orgs_teams.get_org_member", _fail_if_called)
 
     await mcp_catalogs_manage._require_org_manager(
         _principal(user_id=None, roles=["admin"], is_admin=False),
@@ -91,11 +153,11 @@ async def test_require_org_manager_membership_backend_failure_log_is_sanitized(
 ) -> None:
     logger_stub = _LoggerStub()
 
-    async def _raise_membership_error(*_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
+    async def _raise_membership_error(*_args: Any, **_kwargs: Any) -> dict[str, Any] | None:
         raise RuntimeError("org membership backend exploded at /private/mcp-catalogs.db")
 
     monkeypatch.setattr(mcp_catalogs_manage, "logger", logger_stub)
-    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.orgs_teams.list_org_members", _raise_membership_error)
+    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.orgs_teams.get_org_member", _raise_membership_error)
 
     with pytest.raises(HTTPException) as exc:
         await mcp_catalogs_manage._require_org_manager(
@@ -112,14 +174,12 @@ async def test_require_org_manager_membership_backend_failure_log_is_sanitized(
 async def test_require_team_manager_allows_lead_member(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def _fake_team_members(team_id: int):
+    async def _fake_team_member(team_id: int, user_id: int) -> dict[str, Any]:
         assert team_id == 88
-        return [
-            {"user_id": 5, "role": "member"},
-            {"user_id": 42, "role": "lead"},
-        ]
+        assert user_id == 42
+        return {"user_id": user_id, "role": "lead", "status": "active"}
 
-    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.orgs_teams.list_team_members", _fake_team_members)
+    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.orgs_teams.get_team_member", _fake_team_member)
 
     await mcp_catalogs_manage._require_team_manager(
         _principal(user_id=42, roles=["user"], is_admin=False),
@@ -131,11 +191,12 @@ async def test_require_team_manager_allows_lead_member(
 async def test_require_team_manager_denies_non_manager_member(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def _fake_team_members(team_id: int):
+    async def _fake_team_member(team_id: int, user_id: int) -> dict[str, Any]:
         assert team_id == 3
-        return [{"user_id": 42, "role": "member"}]
+        assert user_id == 42
+        return {"user_id": user_id, "role": "member", "status": "active"}
 
-    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.orgs_teams.list_team_members", _fake_team_members)
+    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.orgs_teams.get_team_member", _fake_team_member)
 
     with pytest.raises(HTTPException) as exc:
         await mcp_catalogs_manage._require_team_manager(
@@ -152,11 +213,11 @@ async def test_require_team_manager_membership_backend_failure_log_is_sanitized(
 ) -> None:
     logger_stub = _LoggerStub()
 
-    async def _raise_membership_error(*_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
+    async def _raise_membership_error(*_args: Any, **_kwargs: Any) -> dict[str, Any] | None:
         raise RuntimeError("team membership backend exploded at /private/mcp-catalogs.db")
 
     monkeypatch.setattr(mcp_catalogs_manage, "logger", logger_stub)
-    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.orgs_teams.list_team_members", _raise_membership_error)
+    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.orgs_teams.get_team_member", _raise_membership_error)
 
     with pytest.raises(HTTPException) as exc:
         await mcp_catalogs_manage._require_team_manager(
