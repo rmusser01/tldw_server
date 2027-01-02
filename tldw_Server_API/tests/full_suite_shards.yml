@@ -1457,6 +1457,7 @@ shards:
       - tldw_Server_API/tests/Services/test_writing_annotation_review_jobs_worker.py
       - tldw_Server_API/tests/Services/test_workflows_*.py
       - tldw_Server_API/tests/Services/test_xml_*.py
+      - tldw_Server_API/tests/Services/test_catalog_discovery_status.py
   platform-services-main-routing:
     paths:
       - tldw_Server_API/tests/Services/test_main_claims_rebuild_startup.py
