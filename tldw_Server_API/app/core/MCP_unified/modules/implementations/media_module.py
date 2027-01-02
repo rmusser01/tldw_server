@@ -9,7 +9,9 @@ from __future__ import annotations
 import asyncio
 import collections.abc
 import contextlib
+import copy
 import hashlib
+import inspect
 import ipaddress
 import json
 import os
@@ -30,6 +32,8 @@ from cachetools import TTLCache  # type: ignore[import-untyped]  # CI has no cac
 from fastapi import HTTPException
 from loguru import logger
 
+from ....DB_Management.backends.base import BackendType
+from ....DB_Management.content_backend import backend_target_key
 from ....DB_Management.db_path_utils import DatabasePaths
 from ....DB_Management.media_db.errors import DatabaseError
 from ....DB_Management.media_db.api import (
@@ -85,8 +89,17 @@ class _SemanticEntry:
         """Release retriever-owned resources before the DB owner closes its handle."""
         close = getattr(self.retriever, "close", None)
         if callable(close):
-            with contextlib.suppress(_MEDIA_MODULE_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_MEDIA_MODULE_NONCRITICAL_EXCEPTIONS):
                 close()
+
+    async def aclose(self) -> None:
+        """Asynchronously release retriever-owned resources including vector store pools."""
+        aclose = getattr(self.retriever, "aclose", None)
+        if inspect.iscoroutinefunction(aclose):
+            with contextlib.suppress(*_MEDIA_MODULE_NONCRITICAL_EXCEPTIONS):
+                await aclose()
+            return
+        self.close()
 
 
 class UnsupportedMediaQueueBackendError(RuntimeError):
@@ -110,10 +123,23 @@ class MediaModule(BaseModule):
 
     def __init__(self, config: ModuleConfig) -> None:
         super().__init__(config)
+        self.db: MediaDbLike | None = None
         # Writes invalidate cached searches from worker threads.
         self._media_cache_lock = threading.Lock()
         self._media_cache_generation = 0
+        self._media_cache: MutableMapping[tuple[str | None, str], dict[str, Any]] = TTLCache(
+            maxsize=256,
+            ttl=300.0,
+            timer=time.monotonic,
+        )
+        self._ingestion_jobs: dict[str, dict[str, Any]] = {}
+        self._ingestion_jobs_lock = asyncio.Lock()
+        self._user_db_cache: OrderedDict[tuple[str, str], tuple[MediaDbLike, float]] = OrderedDict()
+        self._user_db_cache_lock = threading.Lock()
+        self._user_db_cache_ttl_seconds = 900
+        self._user_db_cache_max_size = 100
         self._semantic_retrievers: OrderedDict[tuple[str | None, str], _SemanticEntry] = OrderedDict()
+        self._shutting_down = False
 
     async def on_initialize(self) -> None:
         """Initialize media module with connection pooling"""
@@ -139,18 +165,23 @@ class MediaModule(BaseModule):
                 )
 
             # TTLCache expires entries in insertion order and bounds live results by LRU.
-            self._media_cache: MutableMapping[tuple[str | None, str], dict[str, Any]] = TTLCache(
-                maxsize=max(1, int(self.config.settings.get("cache_max_size", 256))),
-                ttl=float(self.config.settings.get("cache_ttl", 300)),
+            raw_cache_max = self.config.settings.get("cache_max_size", 256)
+            raw_cache_ttl = self.config.settings.get("cache_ttl", 300)
+            self._media_cache = TTLCache(
+                maxsize=max(1, int(256 if raw_cache_max is None else raw_cache_max)),
+                ttl=float(300 if raw_cache_ttl is None else raw_cache_ttl),
                 timer=time.monotonic,
             )
-            self._ingestion_jobs: dict[str, dict[str, Any]] = {}
+            self._ingestion_jobs = {}
             self._ingestion_jobs_lock = asyncio.Lock()
-            self._user_db_cache: OrderedDict[tuple[str, str], tuple[MediaDbLike, float]] = OrderedDict()
+            self._user_db_cache = OrderedDict()
             self._user_db_cache_lock = threading.Lock()
+            self._shutting_down = False
             # Per-user DB cache bounds (TTL + LRU)
-            self._user_db_cache_ttl_seconds = int(self.config.settings.get("user_db_cache_ttl_seconds", 900))
-            self._user_db_cache_max_size = int(self.config.settings.get("user_db_cache_max_size", 100))
+            raw_db_ttl = self.config.settings.get("user_db_cache_ttl_seconds", 900)
+            raw_db_max = self.config.settings.get("user_db_cache_max_size", 100)
+            self._user_db_cache_ttl_seconds = int(900 if raw_db_ttl is None else raw_db_ttl)
+            self._user_db_cache_max_size = int(100 if raw_db_max is None else raw_db_max)
             if self._user_db_cache_ttl_seconds <= 0:
                 self._user_db_cache_ttl_seconds = 900
             if self._user_db_cache_max_size <= 0:
@@ -165,21 +196,56 @@ class MediaModule(BaseModule):
     async def on_shutdown(self) -> None:
         """Graceful shutdown with connection cleanup"""
         try:
-            with self._media_cache_lock:
-                self._media_cache_generation += 1
-                self._media_cache.clear()
-            with self._user_db_cache_lock:
-                for key, (db, _) in self._user_db_cache.items():
-                    self._close_media_db_instance(db, key)
-                self._user_db_cache.clear()
-                # Providers using the module DB have no per-user cache entry.
-                for entry in self._semantic_retrievers.values():
-                    entry.close()
-                self._semantic_retrievers.clear()
+            cache_lock = getattr(self, "_media_cache_lock", None)
+            media_cache = getattr(self, "_media_cache", None)
+            if cache_lock is not None:
+                with cache_lock:
+                    self._media_cache_generation = getattr(self, "_media_cache_generation", 0) + 1
+                    if media_cache is not None:
+                        media_cache.clear()
+            elif media_cache is not None:
+                media_cache.clear()
+
+            retired_dbs: list[tuple[tuple[str, str], MediaDbLike]] = []
+            retired_entries: list[_SemanticEntry] = []
+            user_db_lock = getattr(self, "_user_db_cache_lock", None)
+            user_db_cache = getattr(self, "_user_db_cache", None)
+            semantic_retrievers = getattr(self, "_semantic_retrievers", None)
+            if user_db_lock is not None:
+                with user_db_lock:
+                    self._shutting_down = True
+                    if user_db_cache is not None:
+                        for key, (db, _) in user_db_cache.items():
+                            retired_dbs.append((key, db))
+                        user_db_cache.clear()
+                    if semantic_retrievers is not None:
+                        retired_entries.extend(semantic_retrievers.values())
+                        semantic_retrievers.clear()
+            else:
+                self._shutting_down = True
+                if user_db_cache is not None:
+                    for key, (db, _) in user_db_cache.items():
+                        retired_dbs.append((key, db))
+                    user_db_cache.clear()
+                if semantic_retrievers is not None:
+                    retired_entries.extend(semantic_retrievers.values())
+                    semantic_retrievers.clear()
+
+            for entry in retired_entries:
+                await entry.aclose()
+            for _key, db in retired_dbs:
+                with contextlib.suppress(*_MEDIA_MODULE_NONCRITICAL_EXCEPTIONS):
+                    db.close_connection()
+                try:
+                    pool = db.backend.get_pool()
+                    pool.close_all()
+                except _MEDIA_MODULE_NONCRITICAL_EXCEPTIONS:
+                    pass
 
             # Close database connections
-            if hasattr(self.db, 'close_pool'):
-                await self.db.close_pool()
+            module_db = getattr(self, "db", None)
+            if module_db is not None and hasattr(module_db, 'close_pool'):
+                await module_db.close_pool()
 
             logger.info("Media module shutdown complete")
 
@@ -196,30 +262,32 @@ class MediaModule(BaseModule):
         }
 
         try:
-            # Check database connection (backend-agnostic)
-            try:
-                cur = self.db.execute_query("SELECT 1")
-                _ = cur.fetchone()
-                checks["database_connection"] = True
-            except (DatabaseError, *_MEDIA_MODULE_NONCRITICAL_EXCEPTIONS) as _db_e:
-                logger.debug(f"Media DB connection check failed: {_db_e}")
-                checks["database_connection"] = False
+            db = self.db
+            if db is not None:
+                # Check database connection (backend-agnostic)
+                try:
+                    cur = db.execute_query("SELECT 1")
+                    _ = cur.fetchone()
+                    checks["database_connection"] = True
+                except (DatabaseError, *_MEDIA_MODULE_NONCRITICAL_EXCEPTIONS) as _db_e:
+                    logger.debug(f"Media DB connection check failed: {_db_e}")
+                    checks["database_connection"] = False
 
-            # Probe writes through the DB adapter with a key owned by this check.
-            try:
-                probe_key = uuid.uuid4().hex
-                with self.db.transaction():
-                    self.db.execute_query("CREATE TABLE IF NOT EXISTS _mcp_healthcheck (k TEXT PRIMARY KEY, v TEXT)")
-                    self.db.execute_query(
-                        "INSERT INTO _mcp_healthcheck(k, v) VALUES (?, ?)",
-                        (probe_key, datetime.now(timezone.utc).replace(tzinfo=None).isoformat()),
-                    )
-                    # Cleanup must succeed too; otherwise roll back the probe.
-                    self.db.execute_query("DELETE FROM _mcp_healthcheck WHERE k = ?", (probe_key,))
-                checks["database_writable"] = True
-            except (DatabaseError, *_MEDIA_MODULE_NONCRITICAL_EXCEPTIONS) as _w_e:
-                logger.debug(f"Media DB writable check failed: {_w_e}")
-                checks["database_writable"] = False
+                # Probe writes through the DB adapter with a key owned by this check.
+                try:
+                    probe_key = uuid.uuid4().hex
+                    with db.transaction():
+                        db.execute_query("CREATE TABLE IF NOT EXISTS _mcp_healthcheck (k TEXT PRIMARY KEY, v TEXT)")
+                        db.execute_query(
+                            "INSERT INTO _mcp_healthcheck(k, v) VALUES (?, ?)",
+                            (probe_key, datetime.now(timezone.utc).replace(tzinfo=None).isoformat()),
+                        )
+                        # Cleanup must succeed too; otherwise roll back the probe.
+                        db.execute_query("DELETE FROM _mcp_healthcheck WHERE k = ?", (probe_key,))
+                    checks["database_writable"] = True
+                except (DatabaseError, *_MEDIA_MODULE_NONCRITICAL_EXCEPTIONS) as _w_e:
+                    logger.debug(f"Media DB writable check failed: {_w_e}")
+                    checks["database_writable"] = False
 
             # Check disk space
             default_db_path = str(DatabasePaths.get_media_db_path(DatabasePaths.get_single_user_id()))
@@ -517,7 +585,7 @@ class MediaModule(BaseModule):
         entry = self._semantic_retrievers.pop(key, None)
         if entry is not None:
             entry.close()
-        with contextlib.suppress(_MEDIA_MODULE_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_MEDIA_MODULE_NONCRITICAL_EXCEPTIONS):
             db.close_connection()
         try:
             pool = db.backend.get_pool()
@@ -864,8 +932,10 @@ class MediaModule(BaseModule):
         length_at: collections.abc.Callable[[int], int | None],
     ) -> tuple[int, int]:
         """Expand left first at each distance, keeping the anchor even if over budget."""
+        anchor = max(0, int(anchor))
+        radius = max(0, int(radius))
         low, high = max(0, anchor - radius), anchor + radius
-        if budget is None or not radius:
+        if budget is None or budget <= 0 or not radius:
             return low, high
 
         def cost(index: int) -> int | None:
@@ -904,14 +974,20 @@ class MediaModule(BaseModule):
         chars_per_token: int,
     ) -> tuple[str, str | None] | None:
         """Read a fixed window once, or expand a token-limited window in disjoint blocks."""
+        if anchor < 0:
+            return None
+        radius = max(0, int(radius))
         chunks: dict[int, dict[str, Any]] = {}
 
         def load(start: int, end: int) -> None:
+            if end < start:
+                return
             for row in get_unvectorized_chunks_in_range(dbi, media_id, start, end):
                 chunks.setdefault(row["chunk_index"], row)
 
         block = 64
-        initial = radius if budget is None else min(radius, block)
+        effective_budget = budget if budget is not None and budget > 0 else None
+        initial = radius if effective_budget is None else min(radius, block)
         start, end = max(0, anchor - initial), anchor + initial
         load(start, end)
         if anchor not in chunks:
@@ -948,10 +1024,12 @@ class MediaModule(BaseModule):
         mode = retrieval.get("mode", "snippet")
         snippet_length = int(retrieval.get("snippet_length", 300))
         max_tokens = retrieval.get("max_tokens")
+        budget_raw = int(max_tokens) if max_tokens is not None else None
+        budget = budget_raw if budget_raw is not None and budget_raw > 0 else None
         cpt = int(retrieval.get("chars_per_token", 4))
         if cpt <= 0:
             raise ValueError("chars_per_token must be a positive integer")
-        chunk_size_tokens = int(retrieval.get("chunk_size_tokens", 1000 if max_tokens else 500))
+        chunk_size_tokens = int(retrieval.get("chunk_size_tokens", 1000 if budget else 500))
         if chunk_size_tokens <= 0:
             raise ValueError("chunk_size_tokens must be a positive integer")
         loc = retrieval.get("loc") or {}
@@ -996,19 +1074,21 @@ class MediaModule(BaseModule):
             body = content
             return {"meta": item, "content": body, "attachments": None}
 
-        # If chunking modes requested:
-        if mode in {"chunk", "chunk_with_siblings", "auto"}:
-            if mode == "auto" and max_tokens:
-                mode = "chunk_with_siblings"
-            elif mode == "auto":
-                mode = "snippet"
+        if mode == "auto":
+            mode = "chunk_with_siblings" if budget else "snippet"
 
-            budget = int(max_tokens) if max_tokens else None
+        # If chunking modes requested:
+        if mode in {"chunk", "chunk_with_siblings"}:
+
             # With a budget but no explicit window, expand as far as the budget permits.
             # Every chunk costs at least one token, including the anchor.
-            radius = int(retrieval.get("sibling_window", budget - 1 if budget else 1))
+            raw_sibling_window = retrieval.get("sibling_window")
+            if raw_sibling_window is None:
+                radius = budget - 1 if budget else 1
+            else:
+                radius = max(0, int(raw_sibling_window))
             if budget is not None:
-                radius = min(radius, budget - 1)
+                radius = min(radius, max(0, budget - 1))
             if mode == "chunk":
                 radius = 0
 
@@ -1138,9 +1218,9 @@ class MediaModule(BaseModule):
         index_namespace = kwargs.get("index_namespace")
         query_vector = kwargs.get("query_vector")
 
-        db_path: str | None = getattr(dbi, "db_path_str", None)
+        db_scope = self._media_cache_db_scope(dbi)
         cache_payload = {
-            "db_path": db_path,
+            "db_path": db_scope,
             "query": query,
             "search_type": search_type,
             "limit": limit,
@@ -1163,16 +1243,24 @@ class MediaModule(BaseModule):
             cache_payload["query_vector"] = query_vector
 
         digest = self._make_cache_key("search_media", cache_payload)
-        cache_key = (db_path, digest)
+        cache_key = (db_scope, digest)
         with self._media_cache_lock:
             generation = self._media_cache_generation
             cached = self._media_cache.get(cache_key)
         if cached is not None:
             logger.debug("Cache hit for search: {}", digest)
-            return cached
+            return copy.deepcopy(cached)
 
         try:
-            retriever = self._get_semantic_retriever(dbi, context) if search_type in ("semantic", "hybrid") else None
+            retriever: Any | None = None
+            degraded = False
+            if search_type in ("semantic", "hybrid"):
+                retriever = await asyncio.to_thread(self._get_semantic_retriever, dbi, context)
+                if retriever is None and await asyncio.to_thread(self._is_user_db_evicted, dbi, context):
+                    dbi = await asyncio.to_thread(self._open_media_db, context)
+                    retriever = await asyncio.to_thread(self._get_semantic_retriever, dbi, context)
+                if retriever is None:
+                    degraded = True
             if search_type == "keyword":
                 rows, total = await asyncio.to_thread(
                     self._keyword_search,
@@ -1191,7 +1279,7 @@ class MediaModule(BaseModule):
                     include_deleted=include_deleted,
                 )
             elif search_type == "semantic":
-                rows, total = await self._semantic_search(
+                rows, total, semantic_degraded = await self._semantic_search_with_status(
                     query=query,
                     limit=limit,
                     offset=offset,
@@ -1202,8 +1290,9 @@ class MediaModule(BaseModule):
                     retriever=retriever,
                     query_vector=query_vector,
                 )
+                degraded = degraded or semantic_degraded
             elif search_type == "hybrid":
-                rows, total = await self._hybrid_search(
+                rows, total, hybrid_degraded = await self._hybrid_search_with_status(
                     query=query,
                     limit=limit,
                     offset=offset,
@@ -1222,6 +1311,7 @@ class MediaModule(BaseModule):
                     retriever=retriever,
                     query_vector=query_vector,
                 )
+                degraded = degraded or hybrid_degraded
             else:
                 raise ValueError(f"Unknown search type: {search_type}")
 
@@ -1236,11 +1326,11 @@ class MediaModule(BaseModule):
             }
 
             # A degraded response must not outlive a short initialization cooldown.
-            if search_type == "keyword" or retriever is not None:
+            if not degraded:
                 with self._media_cache_lock:
                     # A write during retrieval may have changed the matching rows.
                     if generation == self._media_cache_generation:
-                        self._media_cache[cache_key] = formatted_results
+                        self._media_cache[cache_key] = copy.deepcopy(formatted_results)
             return formatted_results
 
         except _MEDIA_MODULE_NONCRITICAL_EXCEPTIONS as e:
@@ -1360,51 +1450,130 @@ class MediaModule(BaseModule):
         )
         return rows[:fetch_size], total
 
+    def _is_user_db_evicted(self, dbi: MediaDbLike, context: Any | None) -> bool:
+        """Return whether a per-user DB handle has been evicted from _user_db_cache."""
+        module_db = getattr(self, "db", None)
+        if dbi is module_db:
+            return False
+        db_paths = getattr(context, "db_paths", None)
+        if not isinstance(db_paths, dict) or not db_paths.get("media"):
+            return False
+        user_key = str(getattr(context, "user_id", None) or "0")
+        retriever_key = (str(db_paths["media"]), user_key)
+        lock = getattr(self, "_user_db_cache_lock", None)
+        user_db_cache = getattr(self, "_user_db_cache", None)
+        if user_db_cache is None:
+            return False
+        if lock is not None:
+            with lock:
+                current = user_db_cache.get(retriever_key)
+        else:
+            current = user_db_cache.get(retriever_key)
+        return current is None or current[0] is not dbi
+
     def _get_semantic_retriever(self, dbi: MediaDbLike, context: Any | None) -> Any | None:
+        retriever, _ = self._resolve_semantic_retriever(dbi, context)
+        return retriever
+
+    def _resolve_semantic_retriever(self, dbi: MediaDbLike, context: Any | None) -> tuple[Any | None, bool]:
         db_path = getattr(dbi, "db_path_str", None)
         user_key = str(getattr(context, "user_id", None) or "0")
-        retriever_key = (db_path, user_key)
-        with self._user_db_cache_lock:
+        retriever_key: tuple[str | None, str] = (db_path, user_key)
+        lock = getattr(self, "_user_db_cache_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._user_db_cache_lock = lock
+        user_db_cache = getattr(self, "_user_db_cache", None)
+        if user_db_cache is None:
+            user_db_cache = OrderedDict()
+            self._user_db_cache = user_db_cache
+        module_db = getattr(self, "db", None)
+        max_size = max(1, int(getattr(self, "_user_db_cache_max_size", 100) or 100))
+
+        retired_before: _SemanticEntry | None = None
+        with lock:
             # A worker may have evicted this handle since _open_media_db.
-            if dbi is not self.db:
+            if dbi is not module_db:
                 # Use the DB cache key even if the adapter normalized its path.
                 db_paths = getattr(context, "db_paths", None)
                 if not isinstance(db_paths, dict) or not db_paths.get("media"):
-                    return None
+                    return None, False
                 retriever_key = (str(db_paths["media"]), user_key)
-                current = self._user_db_cache.get(retriever_key)
+                current = user_db_cache.get(retriever_key)
                 if current is None or current[0] is not dbi:
-                    return None
+                    return None, True
 
             entry = self._semantic_retrievers.get(retriever_key)
             if entry is not None:
                 if entry.db is dbi and (entry.retriever is not None or time.monotonic() < entry.retry_at):
                     self._semantic_retrievers.move_to_end(retriever_key)
-                    return entry.retriever
-                self._semantic_retrievers.pop(retriever_key).close()
+                    return entry.retriever, False
+                retired_before = self._semantic_retrievers.pop(retriever_key)
 
-            try:
-                from tldw_Server_API.app.core.RAG.rag_service.database_retrievers import (  # lazy import
-                    MediaDBRetriever,
-                    RetrievalConfig,
-                )
-                config = RetrievalConfig(max_results=20, use_fts=True, use_vector=True)
-                retriever = MediaDBRetriever(
-                    db_path=db_path,
-                    config=config,
-                    user_id=user_key,
-                    media_db=dbi,
-                )
-                entry = _SemanticEntry(dbi, retriever)
-            except _MEDIA_MODULE_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug(f"Semantic retriever unavailable: {exc}")
-                entry = _SemanticEntry(dbi, None, retry_at=time.monotonic() + 5.0)
+        if retired_before is not None:
+            retired_before.close()
 
-            self._semantic_retrievers[retriever_key] = entry
-            while len(self._semantic_retrievers) > self._user_db_cache_max_size:
-                _, retired = self._semantic_retrievers.popitem(last=False)
-                retired.close()
-            return entry.retriever
+        # Construct outside _user_db_cache_lock to avoid blocking concurrent DB operations/event loop.
+        new_entry: _SemanticEntry
+        try:
+            from tldw_Server_API.app.core.RAG.rag_service.database_retrievers import (  # lazy import
+                MediaDBRetriever,
+                RetrievalConfig,
+            )
+            config = RetrievalConfig(max_results=20, use_fts=True, use_vector=True)
+            retriever = MediaDBRetriever(
+                db_path=db_path,
+                config=config,
+                user_id=user_key,
+                media_db=dbi,
+            )
+            if hasattr(retriever, "vector_store") and retriever.vector_store is None and getattr(config, "use_vector", True):
+                close_fn = getattr(retriever, "close", None)
+                if callable(close_fn):
+                    with contextlib.suppress(*_MEDIA_MODULE_NONCRITICAL_EXCEPTIONS):
+                        close_fn()
+                new_entry = _SemanticEntry(dbi, None, retry_at=time.monotonic() + 5.0)
+            else:
+                new_entry = _SemanticEntry(dbi, retriever)
+        except _MEDIA_MODULE_NONCRITICAL_EXCEPTIONS as exc:
+            logger.debug(f"Semantic retriever unavailable: {exc}")
+            new_entry = _SemanticEntry(dbi, None, retry_at=time.monotonic() + 5.0)
+
+        retired_after: list[_SemanticEntry] = []
+        winner: Any | None = None
+        evicted_while_building = False
+        with lock:
+            if getattr(self, "_shutting_down", False):
+                evicted_while_building = True
+            elif dbi is not module_db:
+                current = user_db_cache.get(retriever_key)
+                if current is None or current[0] is not dbi:
+                    evicted_while_building = True
+            if not evicted_while_building:
+                existing = self._semantic_retrievers.get(retriever_key)
+                if existing is not None and existing.db is dbi and (
+                    existing.retriever is not None
+                    or (new_entry.retriever is None and time.monotonic() < existing.retry_at)
+                ):
+                    self._semantic_retrievers.move_to_end(retriever_key)
+                    winner = existing.retriever
+                    retired_after.append(new_entry)
+                else:
+                    if existing is not None:
+                        retired_after.append(self._semantic_retrievers.pop(retriever_key))
+                    self._semantic_retrievers[retriever_key] = new_entry
+                    winner = new_entry.retriever
+                    while len(self._semantic_retrievers) > max_size:
+                        _, retired = self._semantic_retrievers.popitem(last=False)
+                        retired_after.append(retired)
+            else:
+                retired_after.append(new_entry)
+
+        for retired in retired_after:
+            retired.close()
+        if evicted_while_building:
+            return None, True
+        return winner, False
 
     async def _semantic_search(
         self,
@@ -1413,20 +1582,49 @@ class MediaModule(BaseModule):
         allow_fts_fallback: bool = True,
         limit: int,
         offset: int,
-        media_types: Optional[list[str]],
-        metadata_filter: Optional[dict[str, Any]],
+        media_types: list[str] | None,
+        metadata_filter: dict[str, Any] | None,
         index_namespace: Any,
-        media_ids_filter: Optional[list[Any]],
+        media_ids_filter: list[Any] | None,
         retriever: Any | None,
         query_vector: Any,
     ) -> tuple[list[dict[str, Any]], int]:
-        if retriever is None:
-            return [], 0
+        rows, total, _ = await self._semantic_search_with_status(
+            query=query,
+            allow_fts_fallback=allow_fts_fallback,
+            limit=limit,
+            offset=offset,
+            media_types=media_types,
+            metadata_filter=metadata_filter,
+            index_namespace=index_namespace,
+            media_ids_filter=media_ids_filter,
+            retriever=retriever,
+            query_vector=query_vector,
+        )
+        return rows, total
 
-        media_type_arg: Optional[str] = None
+    async def _semantic_search_with_status(
+        self,
+        *,
+        query: str,
+        allow_fts_fallback: bool = True,
+        limit: int,
+        offset: int,
+        media_types: list[str] | None,
+        metadata_filter: dict[str, Any] | None,
+        index_namespace: Any,
+        media_ids_filter: list[Any] | None,
+        retriever: Any | None,
+        query_vector: Any,
+    ) -> tuple[list[dict[str, Any]], int, bool]:
+        if retriever is None:
+            return [], 0, True
+
+        media_type_arg: str | None = None
         if isinstance(media_types, list) and len(media_types) == 1:
             media_type_arg = media_types[0]
 
+        degraded = False
         try:
             docs = await retriever._retrieve_vector(  # type: ignore[attr-defined]
                 query,
@@ -1451,6 +1649,7 @@ class MediaModule(BaseModule):
         except _MEDIA_MODULE_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug(f"Semantic retrieval failed, falling back to empty set: {exc}")
             docs = []
+            degraded = True
 
         allowed_types = {t.lower() for t in media_types} if media_types else None
         rows: list[dict[str, Any]] = []
@@ -1487,7 +1686,7 @@ class MediaModule(BaseModule):
             rows.append(record)
 
         total = len(rows)
-        return rows[offset: offset + limit], total
+        return rows[offset: offset + limit], total, degraded
 
     async def _hybrid_search(
         self,
@@ -1496,20 +1695,62 @@ class MediaModule(BaseModule):
         limit: int,
         offset: int,
         dbi: MediaDbLike,
-        media_types: Optional[list[str]],
-        date_range: Optional[dict[str, Any]],
-        must_have_keywords: Optional[list[str]],
-        must_not_have_keywords: Optional[list[str]],
-        sort_by_value: Optional[str],
-        media_ids_filter: Optional[list[Any]],
+        media_types: list[str] | None,
+        date_range: dict[str, Any] | None,
+        must_have_keywords: list[str] | None,
+        must_not_have_keywords: list[str] | None,
+        sort_by_value: str | None,
+        media_ids_filter: list[Any] | None,
         include_trash: bool,
         include_deleted: bool,
-        search_fields: Optional[list[str]],
-        metadata_filter: Optional[dict[str, Any]],
+        search_fields: list[str] | None,
+        metadata_filter: dict[str, Any] | None,
         index_namespace: Any,
         retriever: Any | None,
         query_vector: Any,
     ) -> tuple[list[dict[str, Any]], int]:
+        rows, total, _ = await self._hybrid_search_with_status(
+            query=query,
+            limit=limit,
+            offset=offset,
+            dbi=dbi,
+            media_types=media_types,
+            date_range=date_range,
+            must_have_keywords=must_have_keywords,
+            must_not_have_keywords=must_not_have_keywords,
+            sort_by_value=sort_by_value,
+            media_ids_filter=media_ids_filter,
+            include_trash=include_trash,
+            include_deleted=include_deleted,
+            search_fields=search_fields,
+            metadata_filter=metadata_filter,
+            index_namespace=index_namespace,
+            retriever=retriever,
+            query_vector=query_vector,
+        )
+        return rows, total
+
+    async def _hybrid_search_with_status(
+        self,
+        *,
+        query: str,
+        limit: int,
+        offset: int,
+        dbi: MediaDbLike,
+        media_types: list[str] | None,
+        date_range: dict[str, Any] | None,
+        must_have_keywords: list[str] | None,
+        must_not_have_keywords: list[str] | None,
+        sort_by_value: str | None,
+        media_ids_filter: list[Any] | None,
+        include_trash: bool,
+        include_deleted: bool,
+        search_fields: list[str] | None,
+        metadata_filter: dict[str, Any] | None,
+        index_namespace: Any,
+        retriever: Any | None,
+        query_vector: Any,
+    ) -> tuple[list[dict[str, Any]], int, bool]:
         # Growing the candidate window with the offset would let newly discovered
         # overlaps reorder earlier pages. Use the same bounded heads on every page.
         fetch_size = max(1, int(self.config.settings.get("hybrid_fetch_ceiling", 200)))
@@ -1530,7 +1771,7 @@ class MediaModule(BaseModule):
         )
 
         search_vectors = partial(
-            self._semantic_search,
+            self._semantic_search_with_status,
             query=query,
             allow_fts_fallback=False,
             offset=0,
@@ -1545,12 +1786,13 @@ class MediaModule(BaseModule):
         # With no lexical hits, vector ranks cannot be boosted by an overlap.
         # Keep the smaller page request unless repeated chunks leave gaps.
         vector_limit = fetch_size if keyword_rows else min(fetch_size, offset + limit)
-        semantic_rows, _ = await search_vectors(limit=vector_limit)
+        semantic_rows, _, degraded = await search_vectors(limit=vector_limit)
         combined = self._fuse_hybrid_rows(keyword_rows, semantic_rows)
         if vector_limit < fetch_size and len(semantic_rows) == vector_limit and len(combined) < vector_limit:
-            semantic_rows, _ = await search_vectors(limit=fetch_size)
+            semantic_rows, _, retry_degraded = await search_vectors(limit=fetch_size)
+            degraded = degraded or retry_degraded
             combined = self._fuse_hybrid_rows(keyword_rows, semantic_rows)
-        return combined[offset : offset + limit], len(combined)
+        return combined[offset : offset + limit], len(combined), degraded
 
     @staticmethod
     def _fuse_hybrid_rows(
@@ -2023,16 +2265,24 @@ class MediaModule(BaseModule):
 
     # Helper methods
 
+    def _media_cache_db_scope(self, dbi: MediaDbLike | None) -> str | None:
+        """Return backend-aware cache scope (shared PG target key or SQLite file path)."""
+        if dbi is None:
+            return None
+        if getattr(dbi, "backend_type", None) == BackendType.POSTGRESQL:
+            return backend_target_key(getattr(dbi, "backend", None))
+        return getattr(dbi, "db_path_str", None)
+
     def _clear_media_cache(self, media_id: int, *, dbi: MediaDbLike | None = None) -> None:
         """A mutation can add a previously absent match to any page in this DB."""
-        db_path = getattr(dbi, "db_path_str", None)
+        db_scope = self._media_cache_db_scope(dbi)
         with self._media_cache_lock:
             self._media_cache_generation += 1
-            if db_path is None:
+            if db_scope is None:
                 self._media_cache.clear()
                 return
             for key in list(self._media_cache):
-                if not isinstance(key, tuple) or key[0] == db_path:
+                if not isinstance(key, tuple) or key[0] == db_scope:
                     self._media_cache.pop(key, None)
 
     def _validate_url(self, url: str) -> bool:

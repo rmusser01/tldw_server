@@ -215,9 +215,15 @@ class PersonaVisualGenerationWorker:
                 )
         except Exception:
             # On a concurrent insert or ambiguous commit, keep only the winning file.
-            winner = self._db.persona_state_store.get_generated_candidate_for_job(**scope) if job_id else None
-            if asset and (not winner or asset["id"] not in winner["generated_asset_ids"]):
-                Path(asset["storage_path"]).unlink(missing_ok=True)
+            winner = None
+            if job_id:
+                with contextlib.suppress(Exception):
+                    winner = self._db.persona_state_store.get_generated_candidate_for_job(**scope)
+            if asset and (not winner or asset["id"] not in (winner.get("generated_asset_ids") or ())):
+                storage_path = asset.get("storage_path")
+                if storage_path:
+                    with contextlib.suppress(OSError):
+                        Path(storage_path).unlink(missing_ok=True)
             if winner is not None:
                 return winner
             raise
@@ -577,10 +583,15 @@ class PersonaVisualPortabilityWorker:
                 if row["pack_id"]:
                     return row
                 # A previous worker could publish the pack and its progress callback,
-                # then lose the acknowledgement before copying the ID into the job row.
-                if row["stage"] == "completed" and preview["status"] == "imported":
-                    legacy_id = json.loads(row["progress_json"]).get("pack_id")
-                    if legacy_id and self._db.persona_state_store.get_persona_visual_pack(
+                # then lose the acknowledgement before copying the ID into the job row
+                # or before flipping the preview status from completed to imported.
+                if row["stage"] == "completed" and preview["status"] in {"imported", "completed"}:
+                    try:
+                        progress_payload = json.loads(row.get("progress_json") or "{}")
+                    except (TypeError, ValueError):
+                        progress_payload = {}
+                    legacy_id = progress_payload.get("pack_id") if isinstance(progress_payload, dict) else None
+                    if isinstance(legacy_id, str) and legacy_id and self._db.persona_state_store.get_persona_visual_pack(
                         user_id=user_id,
                         persona_id=target_persona_id,
                         pack_id=legacy_id,

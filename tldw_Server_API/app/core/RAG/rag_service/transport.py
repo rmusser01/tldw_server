@@ -319,7 +319,12 @@ async def _verified_org_ids_for_user(current_user: Optional[Any]) -> list[int]:
         pool = await get_db_pool()
         repo = AuthnzOrgsTeamsRepo(db_pool=pool)
         memberships = await repo.list_org_memberships_for_user(current_user.id_int)
-    except Exception:  # noqa: BLE001 - callers decide whether missing org context is fatal.
+    except Exception as exc:  # noqa: BLE001 - callers decide whether missing org context is fatal.
+        logger.warning(
+            "Failed to resolve verified org memberships for RAG context (user_id={}, error_type={})",
+            getattr(current_user, "id_int", None),
+            type(exc).__name__,
+        )
         return []
 
     org_ids: list[int] = []

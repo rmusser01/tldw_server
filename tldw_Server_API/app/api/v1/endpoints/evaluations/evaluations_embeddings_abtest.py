@@ -108,10 +108,18 @@ async def create_embeddings_abtest(
     payload: EmbeddingsABTestCreateRequest,
     user_ctx: str = Depends(verify_api_key),
     _: None = Depends(check_evaluation_rate_limit),
-    current_user: User = Depends(get_eval_request_user),  # noqa: B008
+    current_user: User = Depends(get_eval_request_user),  # noqa: B008 -- FastAPI dependency injection default
     idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
     response: Response = None,
 ):
+    if payload.run_immediately:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "run_immediately is not supported on create; "
+                "call POST /api/v1/evaluations/embeddings/abtest/{test_id}/run after creation."
+            ),
+        )
     identity = get_evaluation_identity(current_user)
     svc = _unified_evaluation_service.get_unified_evaluation_service_for_user(identity.user_scope)
     db = svc.db
@@ -150,8 +158,8 @@ async def run_embeddings_abtest(
     _: None = Depends(check_evaluation_rate_limit),
     __: None = Depends(TokenScopeGuard("workflows", require_if_present=True, require_schedule_match=False, allow_admin_bypass=True, endpoint_id="evals.embeddings_abtest.run", count_as="run")),
     media_db = Depends(get_media_db_for_user),
-    principal: AuthPrincipal = Depends(get_auth_principal),  # noqa: B008
-    current_user: User = Depends(get_eval_request_user),  # noqa: B008
+    principal: AuthPrincipal = Depends(get_auth_principal),  # noqa: B008 -- FastAPI dependency injection default
+    current_user: User = Depends(get_eval_request_user),  # noqa: B008 -- FastAPI dependency injection default
     idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
     response: Response = None,
 ):

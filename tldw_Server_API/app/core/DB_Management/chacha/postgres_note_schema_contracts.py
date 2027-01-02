@@ -50,8 +50,11 @@ POSTGRES_CORE_INDEX_STATEMENTS = (
     "conversations(client_id, character_id, deleted, last_modified DESC)",
     "CREATE INDEX IF NOT EXISTS idx_conversations_client_deleted_created_at ON conversations(client_id, "
     "deleted, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_conversations_client_live_title ON conversations(client_id, "
+    "title, last_modified DESC, id DESC) WHERE deleted = FALSE",
     "CREATE INDEX IF NOT EXISTS idx_notes_conversation ON notes(conversation_id)",
     "CREATE INDEX IF NOT EXISTS idx_notes_message ON notes(message_id)",
+    "CREATE INDEX IF NOT EXISTS idx_notes_client_live_title ON notes(client_id, title) WHERE deleted = FALSE",
     "CREATE INDEX IF NOT EXISTS idx_writing_sessions_last_modified ON writing_sessions(last_modified)",
     "CREATE INDEX IF NOT EXISTS idx_writing_sessions_deleted ON writing_sessions(deleted)",
     "CREATE INDEX IF NOT EXISTS idx_writing_templates_last_modified ON writing_templates(last_modified)",

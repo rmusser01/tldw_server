@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 from typing import Any
 
@@ -132,20 +133,38 @@ async def ingest_web_content(
             **crawl_fields,
         }
 
-    # Optional chunking stub (kept for behavioural parity with legacy).
+    # Optional chunking for scraped articles.
     if request.perform_chunking:
-        logger.info("Performing chunking on each article (placeholder).")
+        from tldw_Server_API.app.core.Chunking import improved_chunking_process
+
+        logger.info("Performing chunking on each scraped article.")
         for item in raw_results:
             if not isinstance(item, dict):
                 continue
             content = item.get("content")
-            _, chunking_plan = await async_resolve_chunking_options_and_plan(
+            chunk_options, chunking_plan = await async_resolve_chunking_options_and_plan(
                 request,
                 media_type="web",
                 source_name=str(item.get("url") or ""),
                 extracted_text=content if isinstance(content, str) else None,
             )
             attach_chunking_plan_to_result(item, chunking_plan)
+            if isinstance(content, str) and content.strip():
+                try:
+                    chunks = await asyncio.to_thread(improved_chunking_process, content, chunk_options or {})
+                except Exception as exc:  # noqa: BLE001 - best-effort chunking; preserve scraped results
+                    logger.warning(
+                        "Web-ingest chunking failed; returning unchunked item (error_type={})",
+                        type(exc).__name__,
+                    )
+                    item["chunks"] = []
+                    item["chunk_count"] = 0
+                else:
+                    item["chunks"] = chunks
+                    item["chunk_count"] = len(chunks)
+            else:
+                item["chunks"] = []
+                item["chunk_count"] = 0
 
     # Timestamp results when requested.
     if request.timestamp_option or request.credential_free:

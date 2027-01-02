@@ -56,9 +56,13 @@ _MEDIA_CLEANUP_NONCRITICAL_EXCEPTIONS = (
 )
 
 # Configuration from environment
-CLEANUP_ENABLED = os.environ.get("MEDIA_FILES_CLEANUP_ENABLED", "false").lower() == "true"
-CLEANUP_INTERVAL_SEC = int(os.environ.get("MEDIA_FILES_CLEANUP_INTERVAL_SEC", "86400"))
-GRACE_PERIOD_DAYS = int(os.environ.get("MEDIA_FILES_CLEANUP_GRACE_DAYS", "7"))
+def _is_cleanup_enabled() -> bool:
+    return os.environ.get("MEDIA_FILES_CLEANUP_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
+
+
+CLEANUP_ENABLED = _is_cleanup_enabled()
+CLEANUP_INTERVAL_SEC = max(1, int(os.environ.get("MEDIA_FILES_CLEANUP_INTERVAL_SEC", "86400")))
+GRACE_PERIOD_DAYS = max(0, int(os.environ.get("MEDIA_FILES_CLEANUP_GRACE_DAYS", "7")))
 
 # Module-level task reference
 _cleanup_task: asyncio.Task | None = None
@@ -284,34 +288,64 @@ async def cleanup_orphaned_files(*, dry_run: bool = False) -> dict:
     return stats
 
 
+async def run_media_files_cleanup_loop(stop_event: asyncio.Event | None = None) -> None:
+    """Run periodic orphan media file cleanup until stop_event is set or cancelled."""
+    global _cleanup_task
+    current = asyncio.current_task()
+    if current is not None and (_cleanup_task is None or _cleanup_task.done()):
+        _cleanup_task = current
+    try:
+        if stop_event is not None:
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=60)
+                return
+            except asyncio.TimeoutError:
+                pass
+        else:
+            await asyncio.sleep(60)
+
+        while True:
+            if stop_event is not None and stop_event.is_set():
+                logger.info("media_files_cleanup: stopping loop on shutdown signal")
+                return
+            try:
+                result = await cleanup_orphaned_files()
+                logger.debug(
+                    "media_files_cleanup: cycle completed "
+                    f"status={result.get('status')} "
+                    f"files_removed={result.get('files_removed')} "
+                    f"bytes_freed={result.get('bytes_freed')}"
+                )
+            except asyncio.CancelledError:
+                logger.info("media_files_cleanup: task cancelled")
+                break
+            except _MEDIA_CLEANUP_NONCRITICAL_EXCEPTIONS as e:
+                logger.bind(error_type=type(e).__name__).error(
+                    "media_files_cleanup: error in cleanup cycle"
+                )
+                with contextlib.suppress(_MEDIA_CLEANUP_NONCRITICAL_EXCEPTIONS):
+                    get_metrics_registry().increment(
+                        "media_files_cleanup_runs_total",
+                        labels={"status": "error"}
+                    )
+
+            interval_sec = max(1, int(CLEANUP_INTERVAL_SEC))
+            if stop_event is not None:
+                try:
+                    await asyncio.wait_for(stop_event.wait(), timeout=interval_sec)
+                    return
+                except asyncio.TimeoutError:
+                    continue
+            else:
+                await asyncio.sleep(interval_sec)
+    finally:
+        if current is not None and _cleanup_task is current:
+            _cleanup_task = None
+
+
 async def _cleanup_loop():
     """Background loop that runs cleanup periodically."""
-    # Initial delay to let the app fully start
-    await asyncio.sleep(60)
-
-    while True:
-        try:
-            result = await cleanup_orphaned_files()
-            logger.debug(
-                "media_files_cleanup: cycle completed "
-                f"status={result.get('status')} "
-                f"files_removed={result.get('files_removed')} "
-                f"bytes_freed={result.get('bytes_freed')}"
-            )
-        except asyncio.CancelledError:
-            logger.info("media_files_cleanup: task cancelled")
-            break
-        except _MEDIA_CLEANUP_NONCRITICAL_EXCEPTIONS as e:
-            logger.bind(error_type=type(e).__name__).error(
-                "media_files_cleanup: error in cleanup cycle"
-            )
-            with contextlib.suppress(_MEDIA_CLEANUP_NONCRITICAL_EXCEPTIONS):
-                get_metrics_registry().increment(
-                    "media_files_cleanup_runs_total",
-                    labels={"status": "error"}
-                )
-
-        await asyncio.sleep(CLEANUP_INTERVAL_SEC)
+    await run_media_files_cleanup_loop(None)
 
 
 def start_cleanup_scheduler() -> asyncio.Task | None:
@@ -323,7 +357,7 @@ def start_cleanup_scheduler() -> asyncio.Task | None:
     """
     global _cleanup_task
 
-    if not CLEANUP_ENABLED:
+    if not (CLEANUP_ENABLED or _is_cleanup_enabled()):
         logger.debug("media_files_cleanup: disabled via MEDIA_FILES_CLEANUP_ENABLED")
         return None
 
@@ -357,6 +391,7 @@ def is_cleanup_running() -> bool:
 
 __all__ = [
     "cleanup_orphaned_files",
+    "run_media_files_cleanup_loop",
     "start_cleanup_scheduler",
     "stop_cleanup_scheduler",
     "is_cleanup_running",

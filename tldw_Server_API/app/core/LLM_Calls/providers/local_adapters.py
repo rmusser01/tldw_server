@@ -2003,8 +2003,8 @@ class _LocalAdapterBase(ChatProvider):
     max_output_tokens_default: int | None = 4096
     _handler = None
     http_client_factory: Callable[..., Any] | None = None
-    http_fetcher: Callable[..., Any] = staticmethod(_hc_fetch)
-    http_streamer: Callable[..., Any] = staticmethod(_hc_stream_response)
+    http_fetcher: Callable[..., Any] | None = None
+    http_streamer: Callable[..., Any] | None = None
 
     _RESERVED_CONTEXT_KEYS = frozenset(
         {
@@ -2080,8 +2080,8 @@ class _LocalAdapterBase(ChatProvider):
                 "configured_endpoint_base_url": endpoint.base_url,
                 "configured_endpoint_scope": endpoint.scope,
                 "http_client_factory": self.http_client_factory or _hc_create_client,
-                "http_fetcher": self.http_fetcher,
-                "http_streamer": self.http_streamer,
+                "http_fetcher": self.__dict__.get("http_fetcher") or type(self).http_fetcher or _hc_fetch,
+                "http_streamer": self.__dict__.get("http_streamer") or type(self).http_streamer or _hc_stream_response,
             }
         )
         if timeout is not None:

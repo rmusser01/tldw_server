@@ -56,10 +56,10 @@ class CLIContext:
         self.quiet: bool = False
         self.config: Optional[dict] = None
 
-    def load_config(self):
+    def load_config(self, *, create_dirs: bool = True):
         """Load configuration with error handling."""
         try:
-            self.config = load_cli_config(self.config_path, self.db_path)
+            self.config = load_cli_config(self.config_path, self.db_path, create_dirs=create_dirs)
         except ConfigError as e:
             if not self.quiet:
                 print_error(f"Configuration error: {e}")

@@ -56,25 +56,25 @@ export ANTHROPIC_API_KEY=""
 
 ### 2. Configure Local LLM
 
-Point to a local LLM server:
+Point to a local LLM server in `tldw_Server_API/Config_Files/config.txt`:
 
 ```ini
 [Local-API]
-llm_api_url = http://localhost:8080/v1
-llm_api_key = not-needed
+llama_api_IP = http://127.0.0.1:8080/v1/chat/completions
+ollama_api_IP = http://127.0.0.1:11434/v1
 
 [LlamaCpp]
-llm_api_url = http://localhost:8080
+# Local llama.cpp server settings live under [Local-API] / [LlamaCpp] in config.txt
 ```
 
 ### 3. Use Local Embeddings
 
-Configure a local embedding model (sentence-transformers):
+Configure a local embedding model (HuggingFace / SentenceTransformers or ONNX):
 
 ```ini
 [Embeddings]
-provider = local
-model = all-MiniLM-L6-v2
+embedding_provider = huggingface
+embedding_model = Qwen/Qwen3-Embedding-0.6B
 ```
 
 ### 4. Use Local STT
@@ -82,17 +82,16 @@ model = all-MiniLM-L6-v2
 ```ini
 [STT-Settings]
 default_stt_provider = faster_whisper
-whisper_model = medium
+default_batch_transcription_model = medium
 ```
 
 ### 5. Disable External Features
 
-```ini
-[Search-Engines]
-enabled = false
+Disable web-scraping / research routes via `[API-Routes]` (or leave search API keys empty):
 
-[Web-Scraping]
-enabled = false
+```ini
+[API-Routes]
+disable = web-scraping, research
 ```
 
 ## Pre-Downloading Models
@@ -121,8 +120,8 @@ Then configure:
 
 ```ini
 [Embeddings]
-provider = local
-model = /path/to/offline/models/all-MiniLM-L6-v2
+embedding_provider = huggingface
+embedding_model = /path/to/offline/models/all-MiniLM-L6-v2
 ```
 
 ### LLM Models (Llama.cpp)
@@ -175,7 +174,7 @@ docker run -p 8000:8000 tldw-server-offline:latest
 
 After deploying offline, verify these capabilities:
 
-- [ ] Server starts without errors (`/api/v1/health` returns 200)
+- [ ] Server starts without errors (`/health` returns 200)
 - [ ] Local LLM responds (`/api/v1/chat/completions` with local model)
 - [ ] Transcription works (`/api/v1/audio/transcriptions` with local file)
 - [ ] Document ingestion works (upload a PDF)

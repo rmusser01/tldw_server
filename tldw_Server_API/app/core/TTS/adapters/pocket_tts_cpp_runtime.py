@@ -358,14 +358,24 @@ async def supervise_cli(command: list[str]) -> AsyncIterator[tuple[asyncio.subpr
             if process.returncode is None:
                 with contextlib.suppress(ProcessLookupError):
                     process.kill()
-            # An exited child can still leave buffered stdout behind on early close.
+            # Reap the child before draining buffered pipes; bound the drain so an
+            # inherited pipe fd cannot hang cleanup or leak the diagnostics task.
             try:
-                if stdout is not None:
-                    await discard_cli_stdout(stdout)
-            finally:
                 await process.wait()
-                if diagnostics is not None:
-                    await diagnostics
+            finally:
+                try:
+                    async with asyncio.timeout(2.0):
+                        if stdout is not None:
+                            await discard_cli_stdout(stdout)
+                        if diagnostics is not None:
+                            await diagnostics
+                except TimeoutError:
+                    pass
+                finally:
+                    if diagnostics is not None and not diagnostics.done():
+                        diagnostics.cancel()
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await diagnostics
 
 
 async def _has_later_output(stdout: asyncio.StreamReader, timeout: float) -> bool:
@@ -614,7 +624,11 @@ async def cached_custom_voice(
         active = get_active_provider_managed_voice_paths(runtime_dir)
         path = alternate if stable.resolve() in active else stable
         if path.resolve() in active:
-            raise RuntimeError("PocketTTS.cpp cache revision is still in use")
+            for candidate in (stable, alternate):
+                if await asyncio.to_thread(_cached_voice_intact, candidate, revision, None):
+                    yield candidate
+                    return
+            path = runtime_dir / f"revision_{revision}_{uuid.uuid4().hex[:8]}.wav"
         normalized = await normalize_reference_audio_to_wav(voice_bytes, sample_rate=sample_rate, channels=1)
         write = asyncio.create_task(asyncio.to_thread(_publish_custom_voice, path, revision, normalized))
         try:

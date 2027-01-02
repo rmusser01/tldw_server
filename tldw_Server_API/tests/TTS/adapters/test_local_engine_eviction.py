@@ -7,6 +7,7 @@ import sys
 import threading
 import weakref
 from contextlib import nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -54,6 +55,9 @@ class Engine:
 
     def stream(self, *args, **kwargs):
         self.calls += 1
+        if self.provider == "pocket" and len(args) > 1 and args[1]:
+            if not Path(args[1]).is_file():
+                raise FileNotFoundError(f"Pocket voice reference missing during stream: {args[1]}")
         yield self.samples
 
     infer_stream = stream

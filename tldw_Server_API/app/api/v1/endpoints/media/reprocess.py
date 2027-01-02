@@ -202,15 +202,17 @@ async def reprocess_media_item(
     """
     Reprocess stored media content by rebuilding chunks and/or regenerating embeddings.
     """
+    should_generate_embeddings = bool(payload.generate_embeddings or payload.force_regenerate_embeddings)
     logger.info(
-        "Reprocess request received for media_id={} (chunking={}, embeddings={})",
+        "Reprocess request received for media_id={} (chunking={}, embeddings={}, force_regenerate={})",
         media_id,
         payload.perform_chunking,
-        payload.generate_embeddings,
+        should_generate_embeddings,
+        payload.force_regenerate_embeddings,
     )
     raw_user_id = getattr(current_user, "id", None)
     media_generation = None
-    if payload.generate_embeddings and raw_user_id is not None and raw_user_id != "":
+    if should_generate_embeddings and raw_user_id is not None and raw_user_id != "":
         # Pin admission order before reading the source for the background task.
         media_generation = reserve_media_generation(str(raw_user_id), _media_embeddings._user_embedding_config())
     media_item = db.get_media_by_id(media_id)
@@ -221,12 +223,12 @@ async def reprocess_media_item(
     if not isinstance(content, str) or not content.strip():
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Media content is empty.")
 
-    if not payload.perform_chunking and not payload.generate_embeddings:
+    if not payload.perform_chunking and not should_generate_embeddings:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Nothing to reprocess (chunking and embeddings both disabled).",
         )
-    if payload.generate_embeddings:
+    if should_generate_embeddings:
         model_name, provider_name = _embedding_model_and_provider(payload)
         unimplemented = unimplemented_provider_message(provider_name, model_name)
         if unimplemented:
@@ -293,7 +295,7 @@ async def reprocess_media_item(
         db.update_media_reprocess_state(
             media_id,
             chunking_status="completed" if payload.perform_chunking else None,
-            reset_vector_processing=payload.generate_embeddings,
+            reset_vector_processing=should_generate_embeddings,
             source_revision=(media_item["uuid"], media_item["version"]),
             replacement_chunks=normalized_chunks,
         )
@@ -315,7 +317,7 @@ async def reprocess_media_item(
         cache_namespaces = []
 
     embeddings_started = False
-    if payload.generate_embeddings:
+    if should_generate_embeddings:
         if raw_user_id is None or raw_user_id == "":
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -336,7 +338,7 @@ async def reprocess_media_item(
         )
 
     message = "Reprocess completed."
-    if payload.generate_embeddings:
+    if should_generate_embeddings:
         message = "Reprocess completed; embeddings regeneration started."
 
     _rag_cache.invalidate_rag_caches(current_user, media_id=media_id)

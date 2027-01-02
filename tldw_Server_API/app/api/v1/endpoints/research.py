@@ -226,7 +226,7 @@ def process_and_ingest_arxiv_paper(paper_id, additional_keywords):
 
         return f"arXiv paper '{title}' ingested successfully."
     except Exception as e:
-        logger.error("Error processing arXiv paper")
+        logger.error("Error processing arXiv paper", error_type=type(e).__name__)
         return "Error processing arXiv paper"
 #
 # End of arxiv_search_endpoint

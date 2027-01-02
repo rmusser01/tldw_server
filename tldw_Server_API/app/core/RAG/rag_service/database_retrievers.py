@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import copy
 import heapq
+import inspect
 import json
 import re
 import sqlite3
@@ -82,6 +83,7 @@ if TYPE_CHECKING:
 # work on the event loop otherwise.
 _LATE_CHUNKER: Any = None
 _LATE_CHUNKER_LOCK = __import__("threading").Lock()
+_PENDING_CLOSE_TASKS: set[asyncio.Task[Any]] = set()
 
 
 def _get_late_chunker():
@@ -1063,7 +1065,13 @@ class BaseRetriever(ABC):
         """Get metadata for a document."""
         raise NotImplementedError
 
-    def _execute_query(self, query: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+    def _execute_query(
+        self,
+        query: str,
+        params: tuple[Any, ...] = (),
+        *,
+        raise_on_error: bool = False,
+    ) -> list[dict[str, Any]]:
         """Execute SQL query and return results as dictionaries."""
         if self._db_adapter is not None:
             try:
@@ -1078,6 +1086,8 @@ class BaseRetriever(ABC):
                 return [dict(row) if not isinstance(row, dict) else row for row in fetched]
             except (AttributeError, OSError, RuntimeError, TypeError, ValueError, sqlite3.Error) as exc:
                 logger.error(f"Backend query error: {exc}")
+                if raise_on_error:
+                    raise
                 return []
         # Disallow raw SQL fallback in production to honor project DB abstraction policy
         if getattr(self, "_production_mode", False):
@@ -1091,7 +1101,7 @@ class BaseRetriever(ABC):
                 logger.debug(f"Executing query: {query[:100]}...")
                 logger.debug(f"With params: {params}")
                 logger.debug(f"Database path: {self.db_path}")
-            with sqlite3.connect(self.db_path) as conn:
+            with contextlib.closing(sqlite3.connect(self.db_path)) as conn:
                 conn.row_factory = sqlite3.Row
                 cursor = conn.cursor()
                 cursor.execute(query, params)
@@ -1104,6 +1114,8 @@ class BaseRetriever(ABC):
                 logger.error(f"Query was: {query}")
                 logger.error(f"Params were: {params}")
                 logger.error(f"Database path: {self.db_path}")
+            if raise_on_error:
+                raise
             return []
 
     async def _execute_query_async(
@@ -1171,10 +1183,78 @@ class MediaDBRetriever(BaseRetriever):
         ):
             return None
 
-    def close(self):
+    @staticmethod
+    def _close_vector_store_sync(vs: Any) -> None:
+        """Close a vector store adapter from a synchronous context without leaking pools."""
+        close_fn = getattr(vs, "close", None)
+        if not callable(close_fn):
+            return
+        result = close_fn()
+        if not inspect.isawaitable(result):
+            return
+
+        async def _drain(awaitable: Any) -> None:
+            with contextlib.suppress(AttributeError, OSError, RuntimeError, TypeError, ValueError):
+                await awaitable
+
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            with contextlib.suppress(AttributeError, OSError, RuntimeError, TypeError, ValueError):
+                asyncio.run(_drain(result))
+            return
+        coro = _drain(result)
+        try:
+            task = loop.create_task(coro)
+            _PENDING_CLOSE_TASKS.add(task)
+
+            def _on_close_done(done_task: asyncio.Task[Any]) -> None:
+                _PENDING_CLOSE_TASKS.discard(done_task)
+                if not done_task.cancelled():
+                    done_task.exception()
+
+            task.add_done_callback(_on_close_done)
+        except RuntimeError:
+            coro.close()
+            close_coro = getattr(result, "close", None)
+            if callable(close_coro):
+                with contextlib.suppress(RuntimeError):
+                    close_coro()
+
+    def close(self) -> None:
+        vs = self.vector_store
+        self.vector_store = None
+        if vs is not None:
+            with contextlib.suppress(AttributeError, OSError, RuntimeError, TypeError, ValueError):
+                self._close_vector_store_sync(vs)
         try:
             if self._own_media_db and self.media_db is not None:
-                close_fn = getattr(self.media_db, "close_connection", None)
+                media_db = self.media_db
+                self.media_db = None
+                self._db_adapter = None
+                close_fn = getattr(media_db, "close_connection", None)
+                if callable(close_fn):
+                    close_fn()
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            pass
+
+    async def aclose(self) -> None:
+        """Asynchronously release vector store pools and owned media DB connections."""
+        vs = self.vector_store
+        self.vector_store = None
+        if vs is not None:
+            close_fn = getattr(vs, "close", None)
+            if callable(close_fn):
+                with contextlib.suppress(AttributeError, OSError, RuntimeError, TypeError, ValueError):
+                    result = close_fn()
+                    if inspect.isawaitable(result):
+                        await result
+        try:
+            if self._own_media_db and self.media_db is not None:
+                media_db = self.media_db
+                self.media_db = None
+                self._db_adapter = None
+                close_fn = getattr(media_db, "close_connection", None)
                 if callable(close_fn):
                     close_fn()
         except (AttributeError, RuntimeError, TypeError, ValueError):
@@ -2858,7 +2938,12 @@ class MediaDBRetriever(BaseRetriever):
         return self._reciprocal_rank_fusion(fts_docs, vector_docs, alpha)
 
     def _reciprocal_rank_fusion(
-        self, fts_docs: list[Document], vector_docs: list[Document], alpha: float = 0.7, k: int = 60
+        self,
+        fts_docs: list[Document],
+        vector_docs: list[Document],
+        alpha: float = 0.7,
+        k: int = 60,
+        max_results: Optional[int] = None,
     ) -> list[Document]:
         """
         Merge FTS and vector results using reciprocal rank fusion.
@@ -2868,34 +2953,38 @@ class MediaDBRetriever(BaseRetriever):
             vector_docs: Documents from vector search
             alpha: Weight for vector search (0=FTS only, 1=Vector only)
             k: Constant for RRF (typically 60)
+            max_results: Optional per-call result cap
 
         Returns:
             Merged and re-ranked documents
         """
-        # Create score dictionaries
-        fts_scores = {}
-        vector_scores = {}
-        doc_map = {}
+        # Create score dictionaries (keep best/earliest rank and payload per doc_id)
+        fts_scores: dict[str, float] = {}
+        vector_scores: dict[str, float] = {}
+        doc_map: dict[str, Document] = {}
 
         # Calculate RRF scores for FTS results
         for rank, doc in enumerate(fts_docs):
             doc_id = doc.id
-            fts_scores[doc_id] = 1.0 / (k + rank + 1)
-            doc_map[doc_id] = doc
+            if doc_id not in fts_scores:
+                fts_scores[doc_id] = 1.0 / (k + rank + 1)
+            if doc_id not in doc_map:
+                doc_map[doc_id] = doc
 
         # Calculate RRF scores for vector results
         for rank, doc in enumerate(vector_docs):
             doc_id = doc.id
-            vector_scores[doc_id] = 1.0 / (k + rank + 1)
+            if doc_id not in vector_scores:
+                vector_scores[doc_id] = 1.0 / (k + rank + 1)
             if doc_id not in doc_map:
                 doc_map[doc_id] = doc
 
         # Combine scores with weighting
-        final_scores = {}
+        final_scores: dict[str, float] = {}
         # Stable sorting breaks ties by first appearance: FTS, then vector-only hits.
         for doc_id in doc_map:
-            fts_score = fts_scores.get(doc_id, 0)
-            vector_score = vector_scores.get(doc_id, 0)
+            fts_score = fts_scores.get(doc_id, 0.0)
+            vector_score = vector_scores.get(doc_id, 0.0)
             # Weighted combination
             final_scores[doc_id] = (1 - alpha) * fts_score + alpha * vector_score
 
@@ -2903,8 +2992,9 @@ class MediaDBRetriever(BaseRetriever):
         sorted_ids = sorted(final_scores.keys(), key=lambda x: final_scores[x], reverse=True)
 
         # Create final document list
+        limit = max(1, int(max_results if max_results is not None else (self.config.max_results or 10)))
         merged_docs = []
-        for doc_id in sorted_ids[: self.config.max_results]:
+        for doc_id in sorted_ids[:limit]:
             doc = doc_map[doc_id]
             doc.score = final_scores[doc_id]
             merged_docs.append(doc)
@@ -3279,18 +3369,47 @@ class NotesDBRetriever(BaseRetriever):
 
         return documents
 
-    @staticmethod
-    def _normalize_allowed_note_ids(value: Any) -> list[str]:
-        """Normalize an explicit note ID restriction into a stable string list."""
+    MAX_ALLOWED_NOTE_IDS = NOTE_ID_BATCH_SIZE * 10
+
+    @classmethod
+    def _normalize_allowed_note_ids(cls, value: Any) -> list[str]:
+        """Normalize an explicit note ID restriction into a bounded, stable string list."""
         if not isinstance(value, (list, tuple)):
             return []
-        ids = (str(item or "").strip() for item in value)
-        return list(dict.fromkeys(note_id for note_id in ids if note_id))
+        deduped: list[str] = []
+        seen: set[str] = set()
+        for item in value:
+            note_id = str(item or "").strip()
+            if not note_id or note_id in seen:
+                continue
+            seen.add(note_id)
+            if len(seen) > cls.MAX_ALLOWED_NOTE_IDS:
+                raise ValueError(
+                    f"allowed_note_ids exceeds maximum allowed size ({cls.MAX_ALLOWED_NOTE_IDS})"
+                )
+            deduped.append(note_id)
+        return deduped
 
     def _retrieve_allowed_notes(
         self, ids: list[str], notebook_id: Optional[int], query: str = ""
     ) -> list[Document]:
         """Rank all eligible notes by relevance, breaking ties in selection order."""
+        execute_query = self._execute_query
+        supports_raise_on_error = getattr(execute_query, "__func__", None) is BaseRetriever._execute_query
+        if not supports_raise_on_error:
+            try:
+                sig = inspect.signature(execute_query)
+                supports_raise_on_error = (
+                    "raise_on_error" in sig.parameters
+                    or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+                )
+            except (TypeError, ValueError):
+                supports_raise_on_error = False
+
+        def _execute_strict(sql: str, params: tuple[Any, ...]) -> list[dict[str, Any]]:
+            if supports_raise_on_error:
+                return execute_query(sql, params, raise_on_error=True)
+            return execute_query(sql, params)
 
         def candidates() -> Iterator[Document]:
             for start in range(0, len(ids), NOTE_ID_BATCH_SIZE):
@@ -3300,7 +3419,7 @@ class NotesDBRetriever(BaseRetriever):
                     if notebook_id is not None:
                         rows = [row for row in rows if row.get("notebook_id") == notebook_id]
                 else:
-                    rows = read_selected_notes(self._execute_query, batch, notebook_id)
+                    rows = read_selected_notes(_execute_strict, batch, notebook_id)
                 by_id = {str(row["id"]): row for row in rows}
                 for note_id in batch:
                     row = by_id.get(note_id)
@@ -5018,7 +5137,22 @@ class MultiDatabaseRetriever:
             for retr in list(self.retrievers.values()):
                 close_fn = getattr(retr, "close", None)
                 if callable(close_fn):
-                    with contextlib.suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                    with contextlib.suppress(AttributeError, OSError, RuntimeError, TypeError, ValueError):
+                        close_fn()
+        finally:
+            self.retrievers.clear()
+
+    async def aclose(self) -> None:
+        try:
+            for retr in list(self.retrievers.values()):
+                aclose_fn = getattr(retr, "aclose", None)
+                if inspect.iscoroutinefunction(aclose_fn):
+                    with contextlib.suppress(AttributeError, OSError, RuntimeError, TypeError, ValueError):
+                        await aclose_fn()
+                    continue
+                close_fn = getattr(retr, "close", None)
+                if callable(close_fn):
+                    with contextlib.suppress(AttributeError, OSError, RuntimeError, TypeError, ValueError):
                         close_fn()
         finally:
             self.retrievers.clear()
@@ -5027,13 +5161,21 @@ class MultiDatabaseRetriever:
         return self
 
     def __exit__(self, exc_type, exc, tb):
-        with contextlib.suppress(AttributeError, RuntimeError, TypeError, ValueError):
+        with contextlib.suppress(AttributeError, OSError, RuntimeError, TypeError, ValueError):
             self.close()
         # Do not suppress exceptions
         return False
 
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        with contextlib.suppress(AttributeError, OSError, RuntimeError, TypeError, ValueError):
+            await self.aclose()
+        return False
+
     def __del__(self):
-        with contextlib.suppress(AttributeError, RuntimeError, TypeError, ValueError):
+        with contextlib.suppress(AttributeError, OSError, RuntimeError, TypeError, ValueError):
             self.close()
 
     async def retrieve(
@@ -5496,10 +5638,13 @@ class ClaimsRetriever(BaseRetriever):
         ):
             return None
 
-    def close(self):
+    def close(self) -> None:
         try:
             if self._own_media_db and self.media_db is not None:
-                close_fn = getattr(self.media_db, "close_connection", None)
+                media_db = self.media_db
+                self.media_db = None
+                self._db_adapter = None
+                close_fn = getattr(media_db, "close_connection", None)
                 if callable(close_fn):
                     close_fn()
         except (AttributeError, RuntimeError, TypeError, ValueError):

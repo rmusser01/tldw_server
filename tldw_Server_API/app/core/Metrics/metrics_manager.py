@@ -464,47 +464,7 @@ class MetricsRegistry:
         )
 
         # Realtime voice latency metrics (STT/TTS/voice-to-voice)
-        buckets_s = [0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5]
-        self.register_metric(
-            MetricDefinition(
-                name="stt_final_latency_seconds",
-                type=MetricType.HISTOGRAM,
-                description="End-of-speech to final transcript latency (seconds)",
-                unit="s",
-                labels=["model", "variant", "endpoint"],
-                buckets=buckets_s,
-            )
-        )
-        self.register_metric(
-            MetricDefinition(
-                name="tts_ttfb_seconds",
-                type=MetricType.HISTOGRAM,
-                description="TTS time-to-first-byte (seconds)",
-                unit="s",
-                labels=["provider", "voice", "format"],
-                buckets=buckets_s,
-            )
-        )
-        self.register_metric(
-            MetricDefinition(
-                name="voice_to_voice_seconds",
-                type=MetricType.HISTOGRAM,
-                description="Voice end-of-speech to first audio byte (seconds)",
-                unit="s",
-                labels=["provider", "route"],
-                buckets=buckets_s,
-            )
-        )
-        self.register_metric(
-            MetricDefinition(
-                name="audio_chat_latency_seconds",
-                type=MetricType.HISTOGRAM,
-                description="End-to-end latency for non-streaming audio chat turns",
-                unit="s",
-                labels=["stt_provider", "llm_provider", "tts_provider"],
-                buckets=buckets_s,
-            )
-        )
+        self._register_realtime_voice_metrics()
 
         # Audio streaming health counters
         self.register_metric(
@@ -1891,6 +1851,98 @@ class MetricsRegistry:
                 name="fva_budget_exhausted_total",
                 type=MetricType.COUNTER,
                 description="Total times FVA budget was exhausted",
+            )
+        )
+
+        self._register_notes_graph_metrics()
+
+    def _register_realtime_voice_metrics(self) -> None:
+        buckets_s = [0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5]
+        tts_ttfb_buckets = [0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10]
+        voice_to_voice_buckets = [0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 20]
+        self.register_metric(
+            MetricDefinition(
+                name="stt_final_latency_seconds",
+                type=MetricType.HISTOGRAM,
+                description="End-of-speech to final transcript latency (seconds)",
+                unit="s",
+                labels=["model", "variant", "endpoint"],
+                buckets=buckets_s,
+            )
+        )
+        self.register_metric(
+            MetricDefinition(
+                name="tts_ttfb_seconds",
+                type=MetricType.HISTOGRAM,
+                description="TTS time-to-first-byte (seconds)",
+                unit="s",
+                labels=["provider", "voice", "format"],
+                buckets=tts_ttfb_buckets,
+            )
+        )
+        self.register_metric(
+            MetricDefinition(
+                name="voice_to_voice_seconds",
+                type=MetricType.HISTOGRAM,
+                description="Voice end-of-speech to first audio byte (seconds)",
+                unit="s",
+                labels=["provider", "route"],
+                buckets=voice_to_voice_buckets,
+            )
+        )
+        self.register_metric(
+            MetricDefinition(
+                name="audio_chat_latency_seconds",
+                type=MetricType.HISTOGRAM,
+                description="End-to-end latency for non-streaming audio chat turns",
+                unit="s",
+                labels=["stt_provider", "llm_provider", "tts_provider"],
+                buckets=buckets_s,
+            )
+        )
+
+    def _register_notes_graph_metrics(self) -> None:
+        # Notes Graph metrics
+        self.register_metric(
+            MetricDefinition(
+                name="notes_graph_cache_hits_total",
+                type=MetricType.COUNTER,
+                description="Total Notes Graph cache hits",
+                labels=[],
+            )
+        )
+        self.register_metric(
+            MetricDefinition(
+                name="notes_graph_cache_misses_total",
+                type=MetricType.COUNTER,
+                description="Total Notes Graph cache misses",
+                labels=[],
+            )
+        )
+        self.register_metric(
+            MetricDefinition(
+                name="notes_graph_generation_duration_seconds",
+                type=MetricType.HISTOGRAM,
+                description="Time spent generating a Notes Graph response (seconds)",
+                unit="s",
+                labels=[],
+                buckets=[0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0],
+            )
+        )
+        self.register_metric(
+            MetricDefinition(
+                name="notes_graph_nodes_total",
+                type=MetricType.COUNTER,
+                description="Total Notes Graph nodes returned by node type",
+                labels=["type"],
+            )
+        )
+        self.register_metric(
+            MetricDefinition(
+                name="notes_graph_truncation_total",
+                type=MetricType.COUNTER,
+                description="Total Notes Graph truncations by reason",
+                labels=["reason"],
             )
         )
 
