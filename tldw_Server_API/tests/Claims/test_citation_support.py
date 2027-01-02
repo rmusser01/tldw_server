@@ -451,17 +451,20 @@ async def test_total_deadline_preserves_completed_checks_and_cancels_remaining(m
 
     monkeypatch.setattr(citation_support.asyncio, "wait", expire_after_fast_completion)
 
-    async def analyze(*args, **kwargs):
-        if "Fast" in args[1]:
-            return response()
+    # The scheduler needs one finished task and one blocked task. Model the
+    # judge at that boundary so provider pool startup cannot consume the wait.
+    async def judge(unit, *args, **kwargs):
+        if "Fast" in unit["text"]:
+            return {**unit, "status": "supported", "reason": "Matches"}
         try:
             slow_started.set()
             await asyncio.Event().wait()
         finally:
-            cancelled.append(args[1])
+            cancelled.append(unit["text"])
 
+    monkeypatch.setattr(citation_support, "_confirm_scope", judge)
     report = await verify_cited_text("Fast. [P1]\n\nSlow. [P1]", {"P1": {"text": "Exact source"}},
-        provider="openai", model="total-deadline", analyze_fn=analyze)
+        provider="openai", model="total-deadline", analyze_fn=response)
     assert [row["status"] for row in report["findings"]] == ["supported", "not_checked"]
     assert report["findings"][1]["reason"] == "verification_deadline"
     assert report["coverage"]["uncovered"] == 1 and report["verdict"] == "unverified"

@@ -413,3 +413,17 @@ def test_question_about_one_duty_still_gets_the_specific_scope_check():
         {"id": "P12", "text": "The panel manages labeling policy."},
     ])
     assert "P12" in note and "policy or standards" in note
+
+
+def test_writer_keeps_purpose_language_and_fronted_reason_with_its_own_action():
+    from tldw_Server_API.app.core.Research_Workspace.section_summaries import focused_coverage_check
+
+    rows = [
+        {"id": "P3", "text": "Start the kiln. Because glaze is fragile, delay shipment."},
+        {"id": "P5", "text": "The city funds projects aimed at restoring lost habitat."},
+        {"id": "P8", "text": "Buy filters because shipping takes a week."},
+    ]
+    notes = focused_coverage_check("What is proposed?", rows).splitlines()
+    assert any("P3" in line and "following" in line and "P8" not in line for line in notes)
+    assert any("P5" in line and "aimed at" in line for line in notes)
+    assert all("glaze" not in line and "habitat" not in line for line in notes)

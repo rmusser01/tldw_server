@@ -157,7 +157,7 @@ _REQUEST_STOP = {
 }
 
 
-def _mentions(question: str, sources: dict[str, str]) -> dict[str, str]:
+def _mentions(question: str, sources: dict[str, str]) -> dict[str, list[str]]:
     """Find distinctive requested terms and phrases with a unique source."""
     stop = _REQUEST_STOP
     tokens = re.findall(r"\b\w+\b|[.,;!?]", question.casefold())[:256]
@@ -174,7 +174,20 @@ def _mentions(question: str, sources: dict[str, str]) -> dict[str, str]:
             pair = f"{a} {b}"
             if pair in pairs:
                 matches.setdefault(pair, set()).add(key)
-    return {key: phrase for phrase, keys in matches.items() if len(keys) == 1 for key in keys}
+    # A passage may answer multiple parts. Keep their question order and
+    # avoid repeating single words already covered by a matched phrase.
+    unique = {term: next(iter(keys)) for term, keys in matches.items() if len(keys) == 1}
+    paired = {word for term in unique if " " in term for word in term.split()}
+    by_source: dict[str, list[str]] = {}
+    for index, word in enumerate(tokens):
+        pair = " ".join(tokens[index:index + 2])
+        term = pair if pair in unique else word
+        if term in paired or term not in unique:
+            continue
+        phrases = by_source.setdefault(unique[term], [])
+        if term not in phrases:
+            phrases.append(term)
+    return by_source
 
 
 def _continuations(
@@ -223,7 +236,9 @@ def writer_sources(
 ) -> dict[str, str]:
     """Keep the plan, requested phrases and up to two immediate sentence continuations."""
     selected = {item["source"] for item in plan}
-    extra = [key for key in _mentions(question, sources) if key not in selected]
+    mentions = _mentions(question, sources)
+    extra = [key for key in mentions if key not in selected]
+    extra.sort(key=lambda key: -len(mentions[key]))
     selected.update(extra[:2])
     # Work from a fixed selection. A chain of lowercase fragments must not expand the entire input.
     partners = [b if a in selected else a for a, b in _continuations(question, sources, spans)
@@ -238,10 +253,13 @@ def brief_warnings(
     """Flag possible omissions for review. Lexical checks cannot establish entailment."""
     issues = []
     text = " ".join(draft.casefold().split())
-    for key, phrase in _mentions(question, sources).items():
-        if f"[{key}]" not in draft and phrase not in text:
+    for key, phrases in _mentions(question, sources).items():
+        if f"[{key}]" in draft:
+            continue
+        missing = [phrase for phrase in phrases if phrase not in text]
+        if missing:
             issues.append({"kind": "coverage", "source": key,
-                           "reason": f"Check whether the requested detail about {phrase} is missing."})
+                           "reason": f"Check whether the requested detail about {', '.join(missing)} is missing."})
     for claim in plan:
         key = claim["source"]
         action = claim["action"].casefold()
@@ -359,7 +377,7 @@ def candidate_prompt(
         "Prefer their original wording. Do not combine fields from different rows. "
         "For a duty or decision, check whether it applies to a subgroup of a previously named "
         "group. Never extend a subgroup's duty to the whole group. Omit ambiguous inferences. "
-        "Check each requested phrase against the passages, including details absent from the outline. "
+        "Check every item in each requested_phrases list separately, even when one passage covers several topics. "
         "Check the draft against every part of the question. If evidence is missing say which "
         "part remains unanswered. The full passages control if any outline row is inaccurate. " + _response_schema(plan[0]["source"]) + "\n"
         + json.dumps(data, ensure_ascii=False)
@@ -474,4 +492,6 @@ def adopt_revision(first: dict, second: dict) -> bool:
 
     approved = {key(row) for row in first["findings"] if row["status"] == "supported"}
     return bool(second["findings"]) and all(
-        row["status"] == "supported" or key(row) in approved for row in second["findings"])
+        row["status"] == "supported" or (row["status"] == "unsupported" and key(row) in approved)
+        for row in second["findings"]
+    )

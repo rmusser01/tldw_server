@@ -452,3 +452,40 @@ def test_revision_is_adopted_only_if_every_newly_written_sentence_passes():
     incomplete["findings"][0]["status"] = "error"
     assert not adopt_revision(first, incomplete)
     assert not adopt_revision(first, {"findings": []})
+
+
+def test_writer_preserves_distinct_requests_sharing_one_source():
+    prompt = candidate_prompt(
+        "Summarize the filing period, the appeal deadline and the review process.", [ROW],
+        {**SOURCE, "P4": "The review process follows the appeal deadline. The filing period lasts ten days."},
+    )
+    data = json.loads(prompt.splitlines()[-1])
+    assert data["requested_phrases"]["P4"] == ["filing period", "appeal deadline", "review process"]
+
+
+def test_writer_prefers_distinct_requests_to_incidental_matches_when_space_is_limited():
+    from tldw_Server_API.app.core.Research_Workspace.source_briefs import writer_sources
+
+    sources = {"P1": SOURCE["P1"], "P2": "These are instructions.", "P3": "General information.",
+               "P4": "The filing period ends in May. The appeal deadline is June."}
+    selected = writer_sources(
+        "Summarize the instructions and information. Include the filing period and appeal deadline.",
+        [ROW], sources,
+    )
+    assert "P4" in selected
+    assert len(selected) == 3
+
+
+def test_coverage_warning_cannot_lose_one_request_when_another_was_answered():
+    from tldw_Server_API.app.core.Research_Workspace.source_briefs import brief_warnings
+
+    issues = brief_warnings("Include the filing period and appeal deadline.", "The appeal deadline is July [P1].",
+                            {"P2": "The filing period ends in June. The appeal deadline is July."}, [])
+    assert len(issues) == 1 and "filing period" in issues[0]["reason"]
+
+
+@pytest.mark.parametrize("status", ["error", "not_checked", "contradicted", "uncited"])
+def test_prior_approval_cannot_override_incomplete_checks_or_a_contradiction(status):
+    second = _flagged_report(FLAGGED.replace("Growers", "Selected growers", 1))
+    second["findings"][1]["status"] = status
+    assert not adopt_revision(_flagged_report(FLAGGED, 0), second)

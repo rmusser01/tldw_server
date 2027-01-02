@@ -223,7 +223,11 @@ def writer_scope_checks(passages: Sequence[tuple[str, str]]) -> list[str]:
     rules = (
         *_BOUNDARY_RULES,
         *_OBJECT_RULES,
-        (_GOAL, "Retain the stated goal. Do not present an aim as an achieved outcome."),
+        (_GOAL, "Keep the stated goal marker (e.g. ‘aimed at’) in both the claim and answer. "
+         "Dropping it before an -ing verb turns intent into a result."),
+        (re.compile(r"(?:^|[.!?]\s+)because\b", re.I | re.M),
+         "For ‘Because X, Y’, keep X with the following action Y in that sentence. "
+         "Do not reuse X as the reason for the previous action."),
         (re.compile(r"\bbecause\b", re.I), "Keep the reason with the specific action it explains."),
     )
     notes = []
