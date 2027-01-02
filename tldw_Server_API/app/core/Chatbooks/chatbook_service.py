@@ -169,6 +169,10 @@ _CHATBOOK_SCOPE_COUNT_EXCEPTIONS: tuple[type[BaseException], ...] = (
     *_CHATBOOK_NONCRITICAL_EXCEPTIONS,
     CharactersRAGDBError,
 )
+_CHATBOOK_METADATA_EXCEPTIONS: tuple[type[BaseException], ...] = (
+    *_CHATBOOK_NONCRITICAL_EXCEPTIONS,
+    CharactersRAGDBError,
+)
 
 _CHATBOOK_TEMPLATE_MODES = {"pass_through", "render_on_export", "render_on_import"}
 # Same-title local chats compared when looking for an earlier import of an archive chat.
@@ -1812,12 +1816,29 @@ class ChatbookService:
                     truncated = True
                     break
                 if len(batch) > remaining:
-                    messages.extend(batch[:remaining])
+                    batch = batch[:remaining]
                     truncated = True
-                    break
 
+            metadata: dict[str, dict[str, Any]] = {}
+            message_ids = [row["id"] for row in batch if isinstance(row.get("id"), str) and row.get("id")]
+            metadata_loader = getattr(self.db, "get_message_metadata_map", None)
+            if message_ids and callable(metadata_loader):
+                try:
+                    metadata = metadata_loader(message_ids, required_ids=set()) or {}
+                except _CHATBOOK_METADATA_EXCEPTIONS as meta_err:
+                    logger.debug(f"Failed to batch-load message metadata for conversation {conversation_id}: {meta_err}")
+                    metadata = {}
+            for row in batch:
+                msg_id = row.get("id")
+                meta = metadata.get(msg_id) if isinstance(msg_id, str) else None
+                if isinstance(meta, dict):
+                    if meta.get("tool_calls"):
+                        row["tool_calls"] = meta["tool_calls"]
+                    extra = meta.get("extra") or meta.get("extra_metadata")
+                    if extra:
+                        row["extra_metadata"] = extra
             messages.extend(batch)
-            if len(batch) < page_size:
+            if truncated or len(batch) < page_size:
                 break
             offset += page_size
 
@@ -6082,22 +6103,16 @@ class ChatbookService:
                         "citations": []
                     }
 
-                    # Preserve structured tool_calls and sanitized extra_metadata (stripping run-bound continuation)
-                    try:
-                        if hasattr(self.db, "message_store"):
-                            meta_row = self.db.message_store.get_message_metadata(msg['id'])
-                            if isinstance(meta_row, dict):
-                                if meta_row.get("tool_calls"):
-                                    message_payload["tool_calls"] = meta_row["tool_calls"]
-                                raw_extra = meta_row.get("extra") or meta_row.get("extra_metadata")
-                                if isinstance(raw_extra, dict) and raw_extra:
-                                    cleaned_extra, stripped = strip_run_bound_continuation(raw_extra)
-                                    if stripped:
-                                        stripped_continuation_count += 1
-                                    if cleaned_extra:
-                                        message_payload["extra_metadata"] = cleaned_extra
-                    except _CHATBOOK_NONCRITICAL_EXCEPTIONS as meta_err:
-                        logger.debug(f"Failed to extract message metadata for {msg['id']}: {meta_err}")
+                    # Reuse the page metadata for tools, sanitized extras and citations.
+                    if msg.get("tool_calls"):
+                        message_payload["tool_calls"] = msg["tool_calls"]
+                    raw_extra = msg.get("extra_metadata")
+                    if isinstance(raw_extra, dict) and raw_extra:
+                        cleaned_extra, stripped = strip_run_bound_continuation(raw_extra)
+                        if stripped:
+                            stripped_continuation_count += 1
+                        if cleaned_extra:
+                            message_payload["extra_metadata"] = cleaned_extra
 
                     # Persist primary image (messages.image_data) as an attachment if present
                     primary_bytes = msg.get("image_data")
@@ -6179,7 +6194,7 @@ class ChatbookService:
 
                     # Extract citations from RAG context if available
                     try:
-                        rag_context = self.db.get_message_rag_context(msg['id'])
+                        rag_context = raw_extra.get("rag_context") if isinstance(raw_extra, dict) else None
                         if isinstance(rag_context, dict) and rag_context:
                             # Include retrieved documents as citations
                             retrieved_docs = rag_context.get('retrieved_documents', [])
@@ -6709,23 +6724,7 @@ class ChatbookService:
     ) -> tuple[str, str | None, str]:
         """Apply the conflict policy to a chat whose id a local chat has, warning on divergence."""
         existing_msgs, _, _ = self._get_conversation_messages_paged(canonical_id)
-        enriched_existing_msgs: list[dict[str, Any]] = []
-        for em in (existing_msgs or []):
-            item = dict(em)
-            mid = item.get("id")
-            if mid and hasattr(self.db, "message_store"):
-                try:
-                    meta = self.db.message_store.get_message_metadata(mid) or {}
-                except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
-                    meta = {}
-                if meta.get("tool_calls"):
-                    item["tool_calls"] = meta["tool_calls"]
-                if meta.get("extra"):
-                    item["extra_metadata"] = meta["extra"]
-            enriched_existing_msgs.append(item)
-        existing_hash = self._compute_conversation_content_hash(
-            existing_by_id.get("title") or "", enriched_existing_msgs
-        )
+        existing_hash = self._compute_conversation_content_hash(existing_by_id.get("title") or "", existing_msgs)
         if existing_hash != incoming_hash:
             if conflict_resolution == ConflictResolution.SKIP:
                 status.skipped_items += 1
