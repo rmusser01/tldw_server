@@ -509,6 +509,16 @@ async def test_chat_workflow_round_endpoint_serializes_dialogue_progress(tmp_pat
         assert run_resp.json()["current_step_kind"] == "dialogue_round_step"
         assert run_resp.json()["current_prompt"] == "State your thesis."
 
+        # Simulate a competing worker before the initial response. Release its
+        # claim so the normal request below also exercises a matching retry.
+        position = {"run_id": run_resp.json()["run_id"], "step_index": 0, "round_index": 0}
+        request = {"user_message": "My thesis is sound.", "idempotency_key": "round-1"}
+        claim = db.begin_dialogue_round(**position, **request)
+        pending = client.post(f"/api/v1/chat-workflows/runs/{position['run_id']}/rounds/0/respond", json=request)
+        assert pending.status_code == 409, pending.text
+        assert "in progress" in pending.json()["detail"]
+        db.fail_dialogue_round(**position, claim_token=claim["claim_token"])
+
         run_id = run_resp.json()["run_id"]
         url = f"/api/v1/chat-workflows/runs/{run_id}/rounds/0/respond"
         payload = {"user_message": "My thesis is sound.", "idempotency_key": "round-1"}
