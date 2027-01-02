@@ -11,6 +11,7 @@ from loguru import logger
 
 from ..base import BaseChunkingStrategy, ChunkMetadata, ChunkResult
 from ..exceptions import InvalidInputError, ProcessingError
+from ._windows import window_starts
 
 # Maximum text size for paragraph chunking (50MB) - prevents DoS with ReDoS patterns
 MAX_PARAGRAPH_TEXT_SIZE = 50 * 1024 * 1024
@@ -83,25 +84,10 @@ class ParagraphChunkingStrategy(BaseChunkingStrategy):
 
             logger.debug(f"Split text into {len(paragraphs)} paragraphs")
 
-            chunks = []
-            i = 0
-            chunk_index = 0
-
-            while i < len(paragraphs):
-                # Determine the end index for this chunk
-                end_idx = min(i + max_size, len(paragraphs))
-
-                # Extract paragraphs for this chunk
-                chunk_paragraphs = paragraphs[i:end_idx]
-
-                # Join paragraphs with double newline
-                chunk_text = '\n\n'.join(chunk_paragraphs)
-                chunks.append(chunk_text)
-
-                chunk_index += 1
-
-                # Move to next chunk with overlap
-                i += max_size - overlap if overlap > 0 else max_size
+            chunks = [
+                '\n\n'.join(paragraphs[i:i + max_size])
+                for i in window_starts(len(paragraphs), max_size, overlap)
+            ]
 
             logger.debug(f"Created {len(chunks)} paragraph-based chunks")
             return chunks
@@ -192,9 +178,8 @@ class ParagraphChunkingStrategy(BaseChunkingStrategy):
             results: list[ChunkResult] = []
             align_text_to_source = bool(options.get("align_text_to_source", True))
             text_len = len(text)
-            step = max(1, max_size - overlap)
             chunk_index = 0
-            for i in range(0, len(spans), step):
+            for i in window_starts(len(spans), max_size, overlap):
                 window = spans[i:i + max_size]
                 if not window:
                     continue
@@ -218,6 +203,8 @@ class ParagraphChunkingStrategy(BaseChunkingStrategy):
                     end_char=end_char,
                     word_count=len(chunk_text.split()) if chunk_text else 0,
                     language=self.language,
+                    overlap_with_previous=overlap if i else 0,
+                    overlap_with_next=overlap if i + max_size < len(spans) else 0,
                     method='paragraphs',
                     options={
                         'max_paragraphs': max_size,
