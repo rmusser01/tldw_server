@@ -47,6 +47,7 @@ and this project adheres to Some kind of Versioning
 
 ### Fixed
 
+- **Processes that share the embedding model store no longer load or delete each other's unfinished ONNX models.** The first export of an ONNX embedding model is written to a temporary directory and renamed to `onnx_export/` inside the model's directory once complete; a process that finishes second, or whose export fails, uses the published model. Models exported by earlier releases are still used where they are (TASK-18690).
 - **Windows server startup with workspace terminals.** Registering workspace routes no longer requires Unix-only PTY modules. Host terminals remain POSIX-only and report an unsupported-platform error on Windows, even when enabled (TASK-16146).
 - **Admin configuration edits reject bare carriage returns.** Import and section update reject those values without changing the INI file or its rollback snapshot; normal multiline values still work (TASK-16182).
 - **On PostgreSQL two administrators who change each other's role, reset each other's password, require MFA of each other or deactivate each other at the same moment no longer deadlock (one request answered 500)** (TASK-16076).
