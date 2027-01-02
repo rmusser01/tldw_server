@@ -846,6 +846,7 @@ shards:
       - tldw_Server_API/tests/Media/test_pdf_resource_cleanup.py
       - tldw_Server_API/tests/Media/test_pdf_text_normalization.py
       - tldw_Server_API/tests/Media/test_pdf_wrapped_lines.py
+      - tldw_Server_API/tests/Media/test_pdf_prepared_processing.py
   media-core-api:
     paths:
       - tldw_Server_API/tests/Media/test_archive_member_cap.py
@@ -922,6 +923,7 @@ shards:
       - tldw_Server_API/tests/MediaIngestion_NEW/unit/test_yt_dlp_support.py
       - tldw_Server_API/tests/MediaIngestion_NEW/unit/test_youtube_audio_downloads.py
       - tldw_Server_API/tests/MediaIngestion_NEW/unit/test_transcription_form_model.py
+      - tldw_Server_API/tests/MediaIngestion_NEW/unit/test_result_chunking.py
   media-ingestion-modification:
     paths:
       - tldw_Server_API/tests/Media_Ingestion_Modification
