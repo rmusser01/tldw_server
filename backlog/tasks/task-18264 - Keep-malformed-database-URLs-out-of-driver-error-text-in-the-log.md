@@ -1,0 +1,42 @@
+---
+id: TASK-18264
+title: Keep malformed database URLs out of driver error text in the log
+status: To Do
+labels:
+- security
+- logging
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Follow-up to TASK-18040. When a database or Redis password holds an unescaped special character, the driver takes part of it for the host name and quotes it in its error. Known places: the psycopg_pool warning 'error connecting in pool' for the pools in DB_Management/backends/postgresql_backend.py and RAG/rag_service/vector_stores/pgvector_adapter.py; the direct psycopg.connect in Jobs/manager.py when JOBS_PG_SKIP_SCHEMA_INIT is set; the rollback error in api/v1/endpoints/agent_client_protocol.py, which builds SandboxService; and the Redis factory's re-raised connection error without a fallback, which services/startup_resource_governor.py logs. Hiding all driver text would also hide useful detail such as 'connection refused', so prefer checking the URL first, as ensure_jobs_tables_pg does.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 None of the listed places logs any part of a made-up password that contains an unescaped @, / or a bad percent escape
+- [ ] #2 A refused connection or failed sign-in with a valid URL still logs its cause
+- [ ] #3 Every valid URL shape that connected before still connects, including several hosts and socket directories
+- [ ] #4 Tests with made-up passwords fail before the change and pass after it
+<!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+<!-- SECTION:IMPLEMENTATION_NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+<!-- SECTION:FINAL_SUMMARY:END -->
+
+## Definition of Done
+<!-- DOD:BEGIN -->
+- [ ] #1 Acceptance criteria completed
+- [ ] #2 Tests or verification recorded
+- [ ] #3 Documentation updated when relevant
+- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [ ] #5 Final summary added
+- [ ] #6 Known skips or blockers documented
+<!-- DOD:END -->

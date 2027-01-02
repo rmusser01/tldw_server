@@ -20,7 +20,7 @@ async def migrate_up(config: SchedulerConfig) -> None:
     Args:
         config: Scheduler configuration
     """
-    logger.info(f"Applying migrations to {config.database_url}")
+    logger.info(f"Applying migrations to {config._safe_database_url()}")
 
     backend = create_backend(config)
     await backend.connect()
@@ -52,7 +52,7 @@ async def migrate_down(config: SchedulerConfig) -> None:
     Args:
         config: Scheduler configuration
     """
-    logger.warning(f"Dropping scheduler tables from {config.database_url}")
+    logger.warning(f"Dropping scheduler tables from {config._safe_database_url()}")
 
     backend = create_backend(config)
     await backend.connect()

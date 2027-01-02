@@ -375,9 +375,10 @@ def acquire_migration_lock(
                         )
                     client = None
                 if not allow_file_fallback_on_redis_error:
+                    # The client's text can quote part of a malformed URL.
                     raise LockAcquisitionError(
-                        "Redis unavailable for migration lock; refusing local file fallback"
-                    ) from exc
+                        f"Redis unavailable for migration lock ({type(exc).__name__}); refusing local file fallback"
+                    ) from None
                 logger.debug(
                     "Redis unavailable for migration lock ({}); falling back to file lock",
                     type(exc).__name__,

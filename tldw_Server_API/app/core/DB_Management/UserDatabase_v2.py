@@ -52,6 +52,7 @@ from tldw_Server_API.app.core.DB_Management.postgres_auth_catalog import (
     validate_postgres_rbac_runtime,
 )
 from tldw_Server_API.app.core.DB_Management.sql_utils import split_sql_statements
+from tldw_Server_API.app.core.security_utils import redact_sqlite_path
 
 _USERDB_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     AttributeError,
@@ -181,7 +182,7 @@ class UserDatabase:
                 return raw_path
             if raw_path.lower().startswith("file:"):
                 return raw_path
-            return str(Path(raw_path).resolve())
+            return redact_sqlite_path(str(Path(raw_path).resolve()))
         elif backend_type == BackendType.POSTGRESQL:
             host = config.pg_host or "localhost"
             port = config.pg_port or 5432

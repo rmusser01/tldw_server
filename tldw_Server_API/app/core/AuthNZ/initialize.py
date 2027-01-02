@@ -535,7 +535,9 @@ async def setup_database():
         try:
             # Before anything is opened: the store would use the URL, password included, as a file name.
             if not is_postgresql():
-                raise RuntimeError("TLDW_USER_DB_BACKEND selects another database than DATABASE_URL")
+                raise RuntimeError(
+                    "DATABASE_URL is neither SQLite nor PostgreSQL, or TLDW_USER_DB_BACKEND selects another database"
+                )
 
             # Ensure connection pool and users table
             users_db = await get_users_db()

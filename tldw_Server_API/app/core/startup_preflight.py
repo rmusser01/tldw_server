@@ -21,6 +21,7 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.config_sections.database import database_url_env
+from tldw_Server_API.app.core.security_utils import redact_connection_url
 
 
 # ---------------------------------------------------------------------------
@@ -175,16 +176,16 @@ def check_database_connectivity() -> dict[str, Any]:
         return {
             "name": name,
             "status": "ok",
-            "message": f"Postgres TCP reachable at {host}:{port} (auth not verified)",
+            "message": f"Postgres TCP reachable at {redact_connection_url(db_url)} (auth not verified)",
         }
     except OSError as exc:
         return {
             "name": name,
             "status": "fail",
-            "message": f"Cannot reach Postgres at {host}:{port}: {exc}",
+            "message": f"Cannot reach Postgres at {redact_connection_url(db_url)}: {exc}",
         }
     except Exception as exc:  # noqa: BLE001
-        return {"name": name, "status": "warn", "message": f"Could not parse DATABASE_URL: {exc}"}
+        return {"name": name, "status": "warn", "message": f"Could not parse DATABASE_URL ({type(exc).__name__})"}
 
 
 # ---------------------------------------------------------------------------
