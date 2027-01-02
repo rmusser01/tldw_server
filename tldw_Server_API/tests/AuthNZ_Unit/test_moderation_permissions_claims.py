@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Optional
+from collections.abc import Iterator
 
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -17,13 +17,26 @@ from tldw_Server_API.app.core.AuthNZ.permissions import (
     SYSTEM_CONFIGURE,
 )
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
+from tldw_Server_API.app.core.Moderation import (
+    moderation_service as moderation_service_mod,
+    review_service as review_service_mod,
+)
+
+
+@pytest.fixture(autouse=True)
+def _reset_moderation_review_service_cache() -> Iterator[None]:
+    review_service_mod.get_moderation_review_service.cache_clear()
+    try:
+        yield
+    finally:
+        review_service_mod.get_moderation_review_service.cache_clear()
 
 
 def _make_principal(
     *,
     is_admin: bool,
-    roles: Optional[list[str]] = None,
-    permissions: Optional[list[str]] = None,
+    roles: list[str] | None = None,
+    permissions: list[str] | None = None,
 ) -> AuthPrincipal:
     return AuthPrincipal(
         kind="user",
@@ -41,7 +54,8 @@ def _make_principal(
 
 
 def _build_app(
-    principal: Optional[AuthPrincipal],
+    monkeypatch: pytest.MonkeyPatch,
+    principal: AuthPrincipal | None,
     *,
     fail_with_401: bool = False,
     moderation_service: object | None = None,
@@ -82,8 +96,9 @@ def _build_app(
             }
 
     service = moderation_service or _StubModerationService()
-    moderation_mod.get_moderation_service = lambda: service  # type: ignore[assignment]
-    moderation_mod.get_moderation_review_service = lambda: service  # type: ignore[assignment]
+    monkeypatch.setattr(moderation_service_mod, "_moderation_service", service)
+    monkeypatch.setattr(review_service_mod, "ModerationReviewService", lambda: service)
+    review_service_mod.get_moderation_review_service.cache_clear()
 
     return app
 
@@ -96,8 +111,10 @@ def test_moderation_router_uses_standard_auth_factory_aliases() -> None:
 
 
 @pytest.mark.asyncio
-async def test_moderation_users_401_when_principal_unavailable():
-    app = _build_app(principal=None, fail_with_401=True)
+async def test_moderation_users_401_when_principal_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = _build_app(monkeypatch, principal=None, fail_with_401=True)
 
     with TestClient(app) as client:
         resp = client.get("/api/v1/moderation/users")
@@ -107,13 +124,15 @@ async def test_moderation_users_401_when_principal_unavailable():
 
 
 @pytest.mark.asyncio
-async def test_moderation_users_403_without_admin_or_permission():
+async def test_moderation_users_403_without_admin_or_permission(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     principal = _make_principal(
         is_admin=False,
         roles=["user"],
         permissions=[],
     )
-    app = _build_app(principal=principal)
+    app = _build_app(monkeypatch, principal=principal)
 
     with TestClient(app) as client:
         resp = client.get("/api/v1/moderation/users")
@@ -122,13 +141,15 @@ async def test_moderation_users_403_without_admin_or_permission():
 
 
 @pytest.mark.asyncio
-async def test_moderation_users_200_for_admin_with_permission():
+async def test_moderation_users_200_for_admin_with_permission(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     principal = _make_principal(
         is_admin=True,
         roles=["admin"],
         permissions=[SYSTEM_CONFIGURE],
     )
-    app = _build_app(principal=principal)
+    app = _build_app(monkeypatch, principal=principal)
 
     with TestClient(app) as client:
         resp = client.get("/api/v1/moderation/users")
@@ -139,13 +160,15 @@ async def test_moderation_users_200_for_admin_with_permission():
 
 
 @pytest.mark.asyncio
-async def test_moderation_settings_put_403_without_admin_or_permission():
+async def test_moderation_settings_put_403_without_admin_or_permission(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     principal = _make_principal(
         is_admin=False,
         roles=["user"],
         permissions=[],
     )
-    app = _build_app(principal=principal)
+    app = _build_app(monkeypatch, principal=principal)
 
     with TestClient(app) as client:
         resp = client.put(
@@ -157,7 +180,9 @@ async def test_moderation_settings_put_403_without_admin_or_permission():
 
 
 @pytest.mark.asyncio
-async def test_moderation_settings_put_500_for_runtime_persistence_failure():
+async def test_moderation_settings_put_500_for_runtime_persistence_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     principal = _make_principal(
         is_admin=True,
         roles=["admin"],
@@ -177,6 +202,7 @@ async def test_moderation_settings_put_500_for_runtime_persistence_failure():
             }
 
     app = _build_app(
+        monkeypatch,
         principal=principal,
         moderation_service=_PersistFailModerationService(),
     )
@@ -192,7 +218,9 @@ async def test_moderation_settings_put_500_for_runtime_persistence_failure():
 
 
 @pytest.mark.asyncio
-async def test_moderation_settings_put_400_for_validation_failure():
+async def test_moderation_settings_put_400_for_validation_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     principal = _make_principal(
         is_admin=True,
         roles=["admin"],
@@ -212,6 +240,7 @@ async def test_moderation_settings_put_400_for_validation_failure():
             }
 
     app = _build_app(
+        monkeypatch,
         principal=principal,
         moderation_service=_ValidationFailModerationService(),
     )
@@ -227,7 +256,9 @@ async def test_moderation_settings_put_400_for_validation_failure():
 
 
 @pytest.mark.asyncio
-async def test_moderation_review_list_allows_reviewer_read_without_admin():
+async def test_moderation_review_list_allows_reviewer_read_without_admin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     principal = _make_principal(
         is_admin=False,
         roles=["reviewer"],
@@ -243,7 +274,7 @@ async def test_moderation_review_list_allows_reviewer_read_without_admin():
             return {"items": [], "next_cursor": None, "total": 0}
 
     service = _ReviewService()
-    app = _build_app(principal=principal, moderation_service=service)
+    app = _build_app(monkeypatch, principal=principal, moderation_service=service)
 
     with TestClient(app) as client:
         resp = client.get("/api/v1/moderation/review/items?sort=oldest")
@@ -254,7 +285,9 @@ async def test_moderation_review_list_allows_reviewer_read_without_admin():
 
 
 @pytest.mark.asyncio
-async def test_moderation_review_decision_requires_decide_permission_and_uses_principal_actor():
+async def test_moderation_review_decision_requires_decide_permission_and_uses_principal_actor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     principal = _make_principal(
         is_admin=False,
         roles=["reviewer"],
@@ -295,7 +328,7 @@ async def test_moderation_review_decision_requires_decide_permission_and_uses_pr
             }
 
     service = _ReviewService()
-    app = _build_app(principal=principal, moderation_service=service)
+    app = _build_app(monkeypatch, principal=principal, moderation_service=service)
 
     with TestClient(app) as client:
         resp = client.post(
@@ -310,13 +343,15 @@ async def test_moderation_review_decision_requires_decide_permission_and_uses_pr
 
 
 @pytest.mark.asyncio
-async def test_moderation_review_decision_forbidden_with_read_only_permission():
+async def test_moderation_review_decision_forbidden_with_read_only_permission(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     principal = _make_principal(
         is_admin=False,
         roles=["reviewer"],
         permissions=[MODERATION_REVIEW_READ],
     )
-    app = _build_app(principal=principal)
+    app = _build_app(monkeypatch, principal=principal)
 
     with TestClient(app) as client:
         resp = client.post(
@@ -328,7 +363,9 @@ async def test_moderation_review_decision_forbidden_with_read_only_permission():
 
 
 @pytest.mark.asyncio
-async def test_moderation_review_bulk_and_audit_use_specific_permissions():
+async def test_moderation_review_bulk_and_audit_use_specific_permissions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     bulk_principal = _make_principal(
         is_admin=False,
         roles=["reviewer"],
@@ -342,7 +379,7 @@ async def test_moderation_review_bulk_and_audit_use_specific_permissions():
         def list_audit(self, **_: object) -> dict:
             return {"events": [], "next_cursor": None}
 
-    app = _build_app(principal=bulk_principal, moderation_service=_ReviewService())
+    app = _build_app(monkeypatch, principal=bulk_principal, moderation_service=_ReviewService())
 
     with TestClient(app) as client:
         bulk_resp = client.post(
@@ -359,9 +396,15 @@ async def test_moderation_review_bulk_and_audit_use_specific_permissions():
         roles=["reviewer"],
         permissions=[MODERATION_AUDIT_READ],
     )
-    app = _build_app(principal=audit_principal, moderation_service=_ReviewService())
+    app = _build_app(monkeypatch, principal=audit_principal, moderation_service=_ReviewService())
 
     with TestClient(app) as client:
         audit_resp = client.get("/api/v1/moderation/review/audit")
 
     assert audit_resp.status_code == 200
+
+
+def test_moderation_service_getters_and_review_cache_remain_canonical() -> None:
+    assert moderation_mod.get_moderation_service is moderation_service_mod.get_moderation_service
+    assert moderation_mod.get_moderation_review_service is review_service_mod.get_moderation_review_service
+    assert review_service_mod.get_moderation_review_service.cache_info().currsize == 0
