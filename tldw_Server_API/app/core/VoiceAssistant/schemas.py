@@ -146,6 +146,9 @@ class VoiceSessionContext(BaseModel):
         default=None,
         description="Intent awaiting confirmation"
     )
+    last_workflow_run_id: Optional[str] = Field(
+        default=None, exclude=True, description="Latest workflow submitted by this active voice session"
+    )
     last_action_result: Optional[dict[str, Any]] = Field(
         default=None,
         description="Result of the last executed action"

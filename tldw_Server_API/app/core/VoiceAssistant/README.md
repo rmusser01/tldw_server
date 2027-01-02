@@ -75,3 +75,15 @@ The classifier and help share the enabled system commands and the selected perso
 - This package is not the STT/TTS provider implementation; it coordinates voice assistant command/session behavior around those services.
 - Workflow progress payloads need sanitization before they are exposed through endpoints.
 - WebSocket test API-key behavior has runtime guards; keep endpoint and core-session changes aligned with those tests.
+
+## Workflow controls in an active voice session
+
+The workflow scheduler accepts a run once. A synchronous command waits for
+its result for up to `timeout_seconds` after submission. If the wait expires,
+the response acknowledges submission with the run ID and last observed state.
+The same run continues in the background. An asynchronous command returns
+immediately after submission.
+
+Status and cancellation use the most recent run submitted in that active
+session, even after other commands. Ending the session clears this reference.
+Cancellation is reported as successful only when the engine applies it.

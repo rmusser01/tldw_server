@@ -62,6 +62,26 @@ def register(db, command_id, *, confirm=False):
     ))
 
 
+async def test_resumed_voice_session_keeps_private_workflow_after_help(voice):
+    """A persisted unrelated turn cannot detach a workflow from its active session."""
+    _, db, router = voice
+    session = await router.session_manager.create_session(1, metadata={"run_id": "untrusted"})
+    session.last_workflow_run_id = "accepted"
+    db_helpers.save_voice_session(db, session)
+    assert db_helpers.get_voice_session(db, session.session_id).last_action_result is None
+    _, session_id = await router.process_command("help", 1, session.session_id, db=db)
+    restored = db_helpers.get_voice_session(db, session_id)
+    assert session_id == session.session_id
+    assert restored.last_workflow_run_id == "accepted"
+    assert restored.last_action_result["success"] is True
+    assert restored.metadata == {"run_id": "untrusted"}
+    assert "accepted" not in restored.model_dump_json()
+    router.get_workflow_status = AsyncMock(return_value={"run_id": "accepted", "status": "succeeded"})
+    result = await router._handle_workflow_status(None, restored)
+    assert result.result_data["run_id"] == "accepted"
+    router.get_workflow_status.assert_awaited_once_with("accepted", 1)
+
+
 async def test_fallbacks_contribute_to_usage_without_occupying_a_rank(voice):
     client, db, _ = voice
     assert (await command(client, "cobalt sky"))["success"]
