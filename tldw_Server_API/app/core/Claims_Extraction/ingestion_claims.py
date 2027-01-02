@@ -572,15 +572,24 @@ def store_claims(
     claims: list[dict[str, Any]],
     extractor: str = "heuristic",
     extractor_version: str = "v1",
+    replace: bool = False,
+    counts: dict[str, int] | None = None,
 ) -> int:
     """
     Store extracted claims into Claims table via MediaDatabase.upsert_claims.
+    With replace, the media item's old claims are deleted in the same
+    transaction as the save. A failed replacement raises and leaves them active.
+    When there are claims to save, counts["deleted"] receives the number of old
+    claims deleted; it means nothing if the call raises.
+    Do not call this inside a transaction: it also sends review notifications.
     Resolve each row's extractor before review assignment. The dispatcher
     reports successful named providers as "llm" and fallbacks by actual mode.
     Legacy rows without a mode retain the caller's extractor. Chunk digests
     are reused only within this batch, with one entry for all empty inputs.
     """
     if not claims:
+        if replace:
+            db.soft_delete_claims_for_media(int(media_id))
         return 0
     rows: list[dict[str, Any]] = []
     assignments: list[dict[str, Any]] = []
@@ -658,7 +667,17 @@ def store_claims(
                         client_id = None
             if owner_user_id is None:
                 owner_user_id = client_id or db.client_id
-        inserted = db.upsert_claims(rows)
+        # Notifications come after the commit: delivery uses its own connection, and a
+        # failed notification must not undo the claims.
+        with db.transaction() if replace else contextlib.nullcontext():
+            if replace:
+                deleted = db.soft_delete_claims_for_media(int(media_id))
+                if counts is not None:
+                    counts["deleted"] = int(deleted)
+            saved = db.upsert_claims(rows)
+            if replace and not saved:
+                raise RuntimeError("No replacement claims were stored.")
+        inserted = saved
         if assignments:
             from tldw_Server_API.app.core.Claims_Extraction.claims_notifications import (
                 record_review_assignment_notifications,
@@ -701,5 +720,7 @@ def store_claims(
         return inserted
     except _CLAIMS_STORE_EXCEPTIONS as e:  # pragma: no cover
         logger.error(f"Failed while storing claims for media_id={media_id}: {type(e).__name__}")
+        if replace and not inserted:
+            raise
         # Still 0 unless the save succeeded; a later failure must not report the claims as lost.
         return inserted

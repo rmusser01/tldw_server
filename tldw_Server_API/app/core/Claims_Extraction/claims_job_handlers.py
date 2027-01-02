@@ -72,7 +72,7 @@ from .claims_job_contracts import (
 )
 from .claims_jobs import claims_cluster_rebuild_limits
 from .claims_notifications import deliver_claim_review_notifications_now
-from .claims_rebuild_service import rebuild_claims_for_media
+from .claims_rebuild_service import claims_rebuild_scope, rebuild_claims_for_media
 from .claims_review_metrics import aggregate_claims_review_metrics_window
 
 _CLUSTER_DOMAIN_FAILURE_CODES = frozenset(
@@ -655,11 +655,12 @@ async def process_claims_job(job: dict[str, Any]) -> dict[str, Any]:
     if job_type == CLAIMS_REBUILD_MEDIA_JOB_TYPE:
         payload = validate_rebuild_media_payload(_payload(job))
         owner_user_id = _assert_owner(job, payload["owner_user_id"])
-        return await asyncio.to_thread(
-            rebuild_claims_for_media,
-            db_path=_db_path(owner_user_id),
-            media_id=payload["media_id"],
-        )
+        with claims_rebuild_scope(owner_user_id):  # to_thread copies the scope into the thread
+            return await asyncio.to_thread(
+                rebuild_claims_for_media,
+                db_path=_db_path(owner_user_id),
+                media_id=payload["media_id"],
+            )
     if job_type == CLAIMS_DELIVER_REVIEW_NOTIFICATION_JOB_TYPE:
         payload = validate_review_notification_payload(_payload(job))
         owner_user_id = _assert_owner(job, payload["owner_user_id"])
