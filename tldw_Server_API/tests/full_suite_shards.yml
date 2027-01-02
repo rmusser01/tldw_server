@@ -1149,6 +1149,7 @@ shards:
       - tldw_Server_API/tests/Claims/test_claims_extractor*.py
       - tldw_Server_API/tests/Claims/test_claims_items_api.py
       - tldw_Server_API/tests/Claims/test_claims_pagination_ceiling.py
+      - tldw_Server_API/tests/Claims/test_claim_prompt_rendering.py
   product-claims-monitoring:
     paths:
       - tldw_Server_API/tests/Claims/test_claims_scheduled_rebuild.py

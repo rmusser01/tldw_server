@@ -27,6 +27,7 @@ from tldw_Server_API.app.core.Context_Integrity.prompt_loader import load_prompt
 from tldw_Server_API.app.core.exceptions import ValidationError
 
 _CLAIMS_TEMPLATE_FORMAT_EXCEPTIONS = (
+    AttributeError,
     KeyError,
     IndexError,
     TypeError,
@@ -135,31 +136,26 @@ def _extract_placeholders(template: str) -> set[str]:
     return names
 
 
-def _format_prompt_template(
-    template: str,
-    *,
-    answer: str,
-    max_claims: int,
-) -> str:
-    """Format the claims prompt template with runtime values.
+def _escape_claim_examples(template: str) -> str:
+    """Protect literal JSON braces while keeping the four claim prompt fields active."""
+    escaped = template.replace("{", "{{").replace("}", "}}")
+    for field in ("answer", "chunk", "context", "max_claims"):
+        escaped = escaped.replace("{{" + field + "}}", "{" + field + "}")
+    return escaped
 
-    Args:
-        template: Prompt template containing placeholders like ``{answer}`` and ``{max_claims}``.
-        answer: Source answer text inserted into the template.
-        max_claims: Maximum number of claims inserted into ``{max_claims}``.
 
-    Returns:
-        str: Formatted prompt text (for example, ``"Extract 3... ANSWER: <text>"``).
+def render_claims_prompt(template: str, *, answer: str, max_claims: int, context: str = "") -> str:
+    """Render the answer or current chunk once, with optional surrounding ingestion context.
 
-    Notes:
-        On ``_CLAIMS_TEMPLATE_FORMAT_EXCEPTIONS``, the function escapes braces, restores supported placeholders, and retries formatting as a compatibility fallback for JSON-heavy templates. If fallback formatting also fails, the exception propagates; no side effects.
+    Both ``{answer}`` and ``{chunk}`` refer to the source to extract from. Only
+    ingestion supplies a previous chunk tail for ``{context}``. Support both
+    Python format strings and the literal JSON examples in the bundled catalog.
     """
+    values = {"answer": answer, "chunk": answer, "context": context, "max_claims": max_claims}
     try:
-        return template.format(answer=answer, max_claims=max_claims)
+        return template.format(**values)
     except _CLAIMS_TEMPLATE_FORMAT_EXCEPTIONS:
-        escaped = template.replace("{", "{{").replace("}", "}}")
-        escaped = escaped.replace("{{answer}}", "{answer}").replace("{{max_claims}}", "{max_claims}")
-        return escaped.format(answer=answer, max_claims=max_claims)
+        return _escape_claim_examples(template).format(**values)
 
 
 def validate_claims_prompt_template(
@@ -218,8 +214,7 @@ def validate_claims_prompt_template(
         placeholders = _extract_placeholders(template)
     except ValueError as exc:
         # Some templates include literal JSON braces without escaping.
-        escaped = template.replace("{", "{{").replace("}", "}}")
-        escaped = escaped.replace("{{answer}}", "{answer}").replace("{{max_claims}}", "{max_claims}")
+        escaped = _escape_claim_examples(template)
         try:
             placeholders = _extract_placeholders(escaped)
         except ValueError:
@@ -244,7 +239,7 @@ def validate_claims_prompt_template(
 
     if not missing:
         try:
-            _format_prompt_template(template, answer=sample_source_text, max_claims=max(1, len(sample_claim_texts)))
+            render_claims_prompt(template, answer=sample_source_text, max_claims=max(1, len(sample_claim_texts)))
         except _CLAIMS_TEMPLATE_FORMAT_EXCEPTIONS as exc:
             issues.append(
                 ClaimsPromptValidationIssue(
