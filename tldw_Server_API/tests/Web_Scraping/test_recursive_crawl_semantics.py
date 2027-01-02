@@ -207,3 +207,55 @@ async def test_dotted_parent_retains_extensionless_child_and_skips_binary(strate
     result = await harness.run(max_pages=3, max_depth=2, crawl_strategy=strategy)
     assert harness.attempted_urls == [base, guide]
     assert [row["url"] for row in result] == [base, guide]
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_crawl_filters_ignore_fragments_tracking_and_non_leaf_extensions():
+    base = "https://example.com/docs/start"
+    links = [
+        "/docs/guide#account",
+        "/docs/article?utm_campaign=register&ref=cart",
+        "/docs.pdf/overview",
+        "/docs/manual?download=book.pdf#login",
+        "/docs/file.pdf",
+    ]
+    expected = [
+        "https://example.com/docs/guide#account",
+        "https://example.com/docs/article?utm_campaign=register&ref=cart",
+        "https://example.com/docs.pdf/overview",
+        "https://example.com/docs/manual?download=book.pdf#login",
+    ]
+    harness = make_harness(
+        profile="enhanced_recursive",
+        outcomes=[{"url": base, "links": links}, *({"url": url} for url in expected)],
+    )
+    result = await harness.run(max_pages=10, max_depth=2, crawl_strategy="default")
+    assert sorted(harness.attempted_urls) == sorted([base, *expected])
+    assert sorted(row["url"] for row in result) == sorted([base, *expected])
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_crawl_visit_score_matches_normalized_discovery_score_with_keywords():
+    base = "https://example.com/docs/start"
+    noisy = "https://example.com/docs/guide?utm_campaign=quantum#quantum"
+    clean = "https://example.com/docs/guide"
+    matching = "https://example.com/docs/quantum"
+    noisy_harness = make_harness(
+        profile="enhanced_recursive",
+        outcomes=[{"url": base, "links": [noisy, matching]}, {"url": noisy}, {"url": matching}],
+    )
+    noisy_harness.config.update({"web_crawl_enable_keyword_scorer": True, "web_crawl_keywords": "quantum"})
+    clean_harness = make_harness(
+        profile="enhanced_recursive",
+        outcomes=[{"url": base, "links": [clean]}, {"url": clean}],
+    )
+    clean_harness.config.update({"web_crawl_enable_keyword_scorer": True, "web_crawl_keywords": "quantum"})
+    noisy_rows = await noisy_harness.run(max_pages=5, max_depth=2, crawl_strategy="default")
+    clean_rows = await clean_harness.run(max_pages=5, max_depth=2, crawl_strategy="default")
+    noisy_meta = next(row["metadata"] for row in noisy_rows if row["url"] == noisy)
+    clean_meta = next(row["metadata"] for row in clean_rows if row["url"] == clean)
+    matching_meta = next(row["metadata"] for row in noisy_rows if row["url"] == matching)
+    assert noisy_meta["score"] == clean_meta["score"]
+    assert matching_meta["score"] > noisy_meta["score"]

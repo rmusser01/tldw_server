@@ -65,11 +65,6 @@ _EXCLUDES = [
     "cart",
     "checkout",
     "account",
-    ".jpg",
-    ".png",
-    ".gif",
-    ".pdf",
-    ".zip",
 ]
 
 
@@ -127,7 +122,9 @@ class ProfileTraversalPolicy:
             part.strip().lower() for part in str(options.get("blocked_domains") or "").split(",") if part.strip()
         }
         external = options.get("include_external", False)
-        domains = (allowed or None) if external else (allowed | {urlsplit(self.base).netloc.lower()})
+        base_parts = urlsplit(self.base)
+        _, _, seed_hostport = base_parts.netloc.lower().rpartition("@")
+        domains = (allowed or None) if external else (allowed | {seed_hostport})
         self.filters = FilterChain(
             [
                 DomainFilter(allowed=domains, blocked=blocked or None),
@@ -242,7 +239,8 @@ class ProfileTraversalPolicy:
         if phase == "discovery":
             if self.enhanced:
                 strategy = str(self.plan.options["crawl_strategy"])
-                if not self.filters.apply(entry.url):
+                filter_url = normalize_reference(entry.url, entry.url, self.plan)
+                if not self.filters.apply(filter_url):
                     return _skip("filter_chain", strategy, entry)
                 if max(0, _segments(entry.url) - self.base_depth) > self.plan.options["max_depth"]:
                     return _skip("path_depth", strategy, entry)
@@ -254,7 +252,7 @@ class ProfileTraversalPolicy:
                         "robots" if str(decision.metadata.get("policy_reason", "")).startswith("robots_") else "policy"
                     )
                     return _skip(reason, strategy, entry)
-                relevance = self.scorer.score(entry.url)
+                relevance = self.scorer.score(filter_url)
                 if relevance < self.plan.options["score_threshold"]:
                     return _skip("below_threshold", strategy, entry)
                 if self.plan.profile == "enhanced_url_level":
@@ -263,7 +261,7 @@ class ProfileTraversalPolicy:
                         return TraversalDecision(False, reason="filtered")
                 if self.hooks.url_filter and not self.hooks.url_filter(entry.url):
                     return _skip("custom_filter", strategy, entry)
-                return TraversalDecision(relevance_score=relevance, ordering_score=self.order.score(entry.url))
+                return TraversalDecision(relevance_score=relevance, ordering_score=self.order.score(filter_url))
             if self.plan.profile == "legacy_recursive":
                 allowed = (
                     entry.url.startswith(self.plan.request.base_url)
@@ -280,7 +278,8 @@ class ProfileTraversalPolicy:
                 return decision
         if phase == "visit" and self.enhanced:
             self.active_entry = entry
-            relevance, ordering = self.scorer.score(entry.url), self.order.score(entry.url)
+            score_url = normalize_reference(entry.url, entry.url, self.plan)
+            relevance, ordering = self.scorer.score(score_url), self.order.score(score_url)
             strategy = str(self.plan.options["crawl_strategy"])
             if strategy in {"best_first", "best-first", "bestfirst"}:
                 strategy, ordering = "best_first", entry.score
