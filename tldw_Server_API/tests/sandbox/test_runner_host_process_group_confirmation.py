@@ -46,9 +46,9 @@ def test_cancel_kills_descendant_after_group_leader_exits(
     runner._register_active_run(run_id, process, str(run_dir))
     try:
         deadline = time.monotonic() + 5
-        while not marker.exists() and time.monotonic() < deadline:
+        while not (marker.exists() and marker.read_text()) and time.monotonic() < deadline:
             time.sleep(0.01)
-        assert marker.exists(), "child did not install its TERM handler"
+        assert marker.exists() and marker.read_text(), "child did not install its TERM handler"
         child_pid = int(marker.read_text())
 
         confirmed = runner.cancel_run(run_id)
@@ -123,7 +123,7 @@ def test_live_group_cannot_finish_or_remove_workspace(
         monkeypatch.setattr(WorktreeRunner, "create_worktree", staticmethod(lambda *args, **kwargs: str(worktree)))
         monkeypatch.setattr(WorktreeRunner, "destroy_worktree", staticmethod(lambda *args: shutil.rmtree(worktree)))
     backend_ids: list[str] = []
-    spec = RunSpec(None, runtime, None, ["/bin/true"], on_backend_started=backend_ids.append)
+    spec = RunSpec(None, runtime, None, [sys.executable], on_backend_started=backend_ids.append)
     run_id = f"group-return-uncertain-{runtime.value}"
     runner._mark_cancelled(run_id)
     try:

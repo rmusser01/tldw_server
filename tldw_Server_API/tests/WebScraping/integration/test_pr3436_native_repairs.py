@@ -32,7 +32,7 @@ from tldw_Server_API.tests.WebScraping.integration.test_phase5_enhanced_browser_
     native_batch_network_policy as native_batch_network_policy,
 )
 
-pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+pytestmark = [pytest.mark.integration, pytest.mark.asyncio, pytest.mark.usefixtures("patient_browser_close")]
 
 
 @asynccontextmanager
@@ -92,7 +92,6 @@ async def test_enhanced_navigation_rejects_error_document_without_refetch(status
             egress_guard=DefaultProbeEgressGuard(),
             context=RuntimeRequestContext(),
             transport_decision=_legacy_allowed,
-            cleanup_grace_s=5,
         )
         with pytest.raises(ArticleFailure) as caught:
             await browser.acquire(plan.url, plan.browser)
@@ -127,7 +126,6 @@ async def test_missing_navigation_response_is_rejected_only_for_enhanced(
             egress_guard=DefaultProbeEgressGuard(),
             context=RuntimeRequestContext(),
             transport_decision=_legacy_allowed,
-            cleanup_grace_s=5,
         )
         if enhanced_profile:
             with pytest.raises(ArticleFailure) as caught:
@@ -148,7 +146,6 @@ async def test_native_enhanced_terminal_status_never_reaches_extraction(
     def dependencies(cookies):
         value = build(cookies)
         value.browser._transport_decision = _legacy_allowed
-        value.browser._cleanup_grace_s = 5
         return value
 
     monkeypatch.setattr(article, "_build_default_dependencies", dependencies)
@@ -282,7 +279,6 @@ async def test_enhanced_crawl_uses_instance_routing_pipeline_and_same_page_fallb
     def dependencies(cookies):
         value = build(cookies)
         value.browser._transport_decision = _legacy_allowed
-        value.browser._cleanup_grace_s = 5
         return value
 
     monkeypatch.setattr(article, "_build_default_dependencies", dependencies)
