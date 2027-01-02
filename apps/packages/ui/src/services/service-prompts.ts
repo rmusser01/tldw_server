@@ -4,6 +4,7 @@ import { isHostedTldwDeployment } from "@/services/tldw/deployment-mode"
 import { tldwAuth } from "@/services/tldw/TldwAuth"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import { bgRequest } from "@/services/background-proxy"
+import { withBuildTimeApiKey } from "@/services/tldw/direct-browser-config"
 import { fetchCurrentPrincipal } from "@/services/tldw/verified-principal"
 import { deriveScopedUserId } from "@/utils/media-navigation-scope"
 import {
@@ -18,7 +19,11 @@ import type {
   ServicePromptRequestScope,
   ServicePromptSource
 } from "@/services/tldw/domains/service-prompts"
-import type { ServicePromptTargetConfig } from "@/services/tldw/TldwApiClient"
+import {
+  isCompleteDeviceCredential,
+  resolveManualCredential
+} from "@/services/tldw/single-user-credential"
+import type { ServicePromptTargetConfig, TldwConfig } from "@/services/tldw/TldwApiClient"
 import {
   createServicePromptScopeChangedError,
   servicePromptPrincipalMatches,
@@ -586,17 +591,27 @@ type ServicePromptScopeLease = Readonly<{
 const storedConfigMatchesScope = (
   value: unknown,
   scope: ServicePromptScope
-): boolean => {
+): boolean | Promise<boolean> => {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false
-  const config = value as Record<string, unknown>
+  const config = value as TldwConfig
   if (!servicePromptTargetsMatch(config, scope.config)) {
     return false
   }
   if (scope.config.authMode === "single-user") {
-    return deriveSingleUserApiKeyCredentialScope(
-      typeof config.authMode === "string" ? config.authMode : null,
-      typeof config.apiKey === "string" ? config.apiKey : null
-    ) === scope.config.expectedSingleUserApiKeyScope
+    const matches = (apiKey: string | null) => {
+      const effective = withBuildTimeApiKey({ authSource: config.authSource, apiKey })
+      return deriveSingleUserApiKeyCredentialScope(
+        config.authMode, effective?.apiKey
+      ) === scope.config.expectedSingleUserApiKeyScope
+    }
+    // Only session credentials require a second storage read. Keep device
+    // changes synchronous and discard unbound legacy keys as direct requests do.
+    if (config.apiKeyPersistence === "session") {
+      return resolveManualCredential(config, {
+        session: createSafeStorage({ area: "session" })
+      }).then(matches)
+    }
+    return matches(isCompleteDeviceCredential(config) ? config.apiKey : null)
   }
   if (scope.userId === null) return true
   const accessToken = typeof config.accessToken === "string"
@@ -624,10 +639,11 @@ export const createServicePromptScopeLease = (
   let bound = false
   let scope: ServicePromptScope | null = null
   const storageWatch = {
-    tldwConfig: (change: { newValue?: unknown }) => {
-      if (scope && !storedConfigMatchesScope(change?.newValue, scope)) {
-        invalidateScope()
-      }
+    tldwConfig: async (change: { newValue?: unknown }) => {
+      if (!active || !scope) return
+      const result = storedConfigMatchesScope(change?.newValue, scope)
+      const matches = typeof result === "boolean" ? result : await result.catch(() => false)
+      if (active && !matches) invalidateScope()
     }
   }
   const release = () => {
