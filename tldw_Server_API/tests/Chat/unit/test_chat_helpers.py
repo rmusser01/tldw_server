@@ -118,7 +118,7 @@ class MockDatabase:
     def get_messages_for_conversation(self, conv_id, limit, offset, order):
 
         if conv_id == "existing_conv":
-            return [
+            rows = [
                 {
                     "id": 1,
                     "sender": "user",
@@ -134,6 +134,9 @@ class MockDatabase:
                     "image_mime_type": None
                 }
             ]
+            if order == "DESC":
+                rows.reverse()
+            return rows[offset : offset + limit]
         return []
 
 
@@ -361,6 +364,23 @@ class TestGetOrCreateConversation:
         assert conv_id != "existing_conv"
         assert was_created is True
 
+    @pytest.mark.parametrize("lookup_result", [None, {"id": "deleted_conv", "deleted": 1}])
+    async def test_missing_or_deleted_conversation_raises_404_without_creating(self, lookup_result):
+        """Supplied missing or soft-deleted conversation IDs must raise 404."""
+        from fastapi import HTTPException
+
+        db = MockDatabase()
+        loop = asyncio.get_running_loop()
+        with (
+            patch.object(db, "get_conversation_by_id", return_value=lookup_result),
+            patch.object(db, "add_conversation") as add_conv,
+            pytest.raises(HTTPException) as exc_info,
+        ):
+            await get_or_create_conversation(db, "deleted_conv", 1, "TestChar", "test_client", loop)
+        assert exc_info.value.status_code == 404
+        assert exc_info.value.detail == "Conversation not found"
+        add_conv.assert_not_called()
+
     async def test_conversation_creation_transaction_thread(self):
         """Ensure conversation creation runs inside a single-thread transaction."""
 
@@ -529,6 +549,24 @@ class TestLoadConversationHistory:
         )
 
         assert messages == []
+
+    async def test_recent_history_keeps_legacy_and_multi_image_order(self):
+        """Reverse the rows for the model without reversing attachments within a row."""
+        db = MockDatabase()
+        legacy = {"sender": "user", "image_data": b"a", "image_mime_type": "image/jpeg"}
+        recent = {
+            "sender": "user",
+            "images": [
+                {"image_data": memoryview(b"b"), "image_mime_type": "image/png"},
+                {"image_data": b"c", "image_mime_type": "image/webp"},
+            ],
+        }
+        with patch.object(db, "get_messages_for_conversation", return_value=[recent, legacy]):
+            history = await load_conversation_history(db, "existing_conv", None, limit=2)
+        assert [[part["image_url"]["url"] for part in row["content"]] for row in history] == [
+            ["data:image/jpeg;base64,YQ=="],
+            ["data:image/png;base64,Yg==", "data:image/webp;base64,Yw=="],
+        ]
 
     async def test_history_with_character_names(self):
         """Test history includes character names."""

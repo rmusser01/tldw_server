@@ -47,6 +47,7 @@ from tldw_Server_API.app.core.Chat.chat_helpers import (
 from tldw_Server_API.app.core.Chat.chat_service import (
     perform_chat_api_call_async as chat_api_call_async,
 )
+from tldw_Server_API.app.core.Chat.conversation_scope import require_live_conversation
 from tldw_Server_API.app.core.Chat.streaming_utils import (
     await_bounded_owned_operation,
 )
@@ -547,6 +548,19 @@ def _persist_speech_turn(
             )
 
 
+async def _decode_and_preflight_speech_turn(
+    request_data: SpeechChatRequest,
+    chat_db: CharactersRAGDB,
+) -> tuple[Any, int]:
+    """Decode audio and fail fast on a stale session before spending STT work."""
+    audio_np, sample_rate = await await_owned_worker(
+        asyncio.to_thread(_decode_input_audio, request_data.input_audio, request_data.input_audio_format)
+    )
+    if request_data.session_id:
+        await asyncio.to_thread(require_live_conversation, chat_db, request_data.session_id)
+    return audio_np, sample_rate
+
+
 async def run_speech_chat_turn(
     *,
     request_data: SpeechChatRequest,
@@ -566,11 +580,9 @@ async def run_speech_chat_turn(
       5. Persist user/assistant messages into ChaChaNotes.
       6. Run TTS to synthesize assistant reply and base64-encode it.
     """
-    # --- Decode audio ---
+    # --- Decode audio & preflight saved session ---
     req_start = time.time()
-    audio_np, sample_rate = await await_owned_worker(
-        asyncio.to_thread(_decode_input_audio, request_data.input_audio, request_data.input_audio_format)
-    )
+    audio_np, sample_rate = await _decode_and_preflight_speech_turn(request_data, chat_db)
 
     # --- STT ---
     stt_start = time.time()

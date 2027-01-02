@@ -54,6 +54,14 @@ def _scoped_conversation_fields(conversation: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def require_live_conversation(db: CharactersRAGDB, conversation_id: str) -> dict[str, Any]:
+    """Require a live saved target. Callers still decide ownership and assistant matching."""
+    conversation = db.get_conversation_by_id(conversation_id)
+    if not conversation or conversation.get("deleted"):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
+    return conversation
+
+
 def _verify_conversation_ownership(
     db: CharactersRAGDB,
     conversation_id: str,
@@ -64,9 +72,7 @@ def _verify_conversation_ownership(
     conceal_foreign: bool = False,
 ) -> dict[str, Any]:
     """Verify ownership and scope, retaining Chat's concealed foreign-target denial."""
-    conversation = db.get_conversation_by_id(conversation_id)
-    if not conversation or conversation.get("deleted"):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
+    conversation = require_live_conversation(db, conversation_id)
     conv_client_id = conversation.get("client_id")
     user_id = current_user.id
     ownership_error = HTTPException(
