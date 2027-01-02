@@ -18,8 +18,11 @@ from typing import Any, Optional
 
 #
 # 3rd-party imports
-from jinja2 import Template
+from jinja2 import Environment, Template
 from loguru import logger
+
+# Shared Jinja2 environment with HTML autoescaping enabled for all HTML email templates.
+_HTML_TEMPLATE_ENV = Environment(autoescape=True)
 
 #
 # Local imports
@@ -975,7 +978,7 @@ class EmailService:
         }
 
         # Render templates
-        html_template = Template(EMAIL_TEMPLATES["password_reset"]["html"], autoescape=True)
+        html_template = _HTML_TEMPLATE_ENV.from_string(EMAIL_TEMPLATES["password_reset"]["html"])
         text_template = Template(EMAIL_TEMPLATES["password_reset"]["text"])
 
         html_body = html_template.render(**template_data)
@@ -1015,7 +1018,7 @@ class EmailService:
         }
 
         # Render templates
-        html_template = Template(EMAIL_TEMPLATES["email_verification"]["html"])
+        html_template = _HTML_TEMPLATE_ENV.from_string(EMAIL_TEMPLATES["email_verification"]["html"])
         text_template = Template(EMAIL_TEMPLATES["email_verification"]["text"])
 
         html_body = html_template.render(**template_data)
@@ -1065,7 +1068,7 @@ class EmailService:
             "extension_token": magic_token,
         }
 
-        html_template = Template(EMAIL_TEMPLATES["magic_link"]["html"], autoescape=True)
+        html_template = _HTML_TEMPLATE_ENV.from_string(EMAIL_TEMPLATES["magic_link"]["html"])
         text_template = Template(EMAIL_TEMPLATES["magic_link"]["text"])
 
         html_body = html_template.render(**template_data)
@@ -1111,7 +1114,7 @@ class EmailService:
         return await self.send_email(
             to_email,
             Template(template["subject"]).render(**template_data),
-            Template(template["html"]).render(**template_data),
+            _HTML_TEMPLATE_ENV.from_string(template["html"]).render(**template_data),
             Template(template["text"]).render(**template_data),
             redact_mock_tokens=True,
             _template="account_locked",
@@ -1139,7 +1142,7 @@ class EmailService:
             "expiry_minutes": expires_in_minutes,
         }
 
-        html_template = Template(EMAIL_TEMPLATES["admin_reauth"]["html"])
+        html_template = _HTML_TEMPLATE_ENV.from_string(EMAIL_TEMPLATES["admin_reauth"]["html"])
         text_template = Template(EMAIL_TEMPLATES["admin_reauth"]["text"])
 
         html_body = html_template.render(**template_data)
@@ -1180,7 +1183,7 @@ class EmailService:
             "expiry_days": expiry_days,
         }
 
-        html_template = Template(EMAIL_TEMPLATES["user_invitation"]["html"])
+        html_template = _HTML_TEMPLATE_ENV.from_string(EMAIL_TEMPLATES["user_invitation"]["html"])
         text_template = Template(EMAIL_TEMPLATES["user_invitation"]["text"])
 
         html_body = html_template.render(**template_data)
@@ -1213,7 +1216,7 @@ class EmailService:
         }
 
         # Render templates
-        html_template = Template(EMAIL_TEMPLATES["mfa_enabled"]["html"])
+        html_template = _HTML_TEMPLATE_ENV.from_string(EMAIL_TEMPLATES["mfa_enabled"]["html"])
         text_template = Template(EMAIL_TEMPLATES["mfa_enabled"]["text"])
 
         html_body = html_template.render(**template_data)
@@ -1239,7 +1242,7 @@ class EmailService:
             "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
         }
         templates = EMAIL_TEMPLATES["email_changed"]
-        html_body = Template(templates["html"]).render(**template_data)
+        html_body = _HTML_TEMPLATE_ENV.from_string(templates["html"]).render(**template_data)
         text_body = Template(templates["text"]).render(**template_data)
         subject = Template(templates["subject"]).render(**template_data)
         return await self.send_email(to_email, subject, html_body, text_body, _template="email_changed")

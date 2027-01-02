@@ -732,13 +732,17 @@ class PIIDetector:
                     return [self.redact_obj(v, placeholder_format) for v in data]
             # Strings handled via value redaction; primitives returned as-is
             return self._redact_value(data, placeholder_format)
-        except _AUDIT_NONCRITICAL_EXCEPTIONS:
+        except _AUDIT_NONCRITICAL_EXCEPTIONS as redact_err:
             # Fallback safety: convert to string and redact
-            pass
             try:
                 return self._redact_value(str(data), placeholder_format)
-            except _AUDIT_NONCRITICAL_EXCEPTIONS:
-                return data
+            except _AUDIT_NONCRITICAL_EXCEPTIONS as fallback_err:
+                logger.error(
+                    "Audit PII redaction failed closed after fallback error ({} / {})",
+                    type(redact_err).__name__,
+                    type(fallback_err).__name__,
+                )
+                return "[REDACTION_FAILED]"
 
 
 # ============================================================================

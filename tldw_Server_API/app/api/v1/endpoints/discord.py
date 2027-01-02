@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import secrets
 from typing import Any
 from urllib.parse import urlencode
@@ -117,7 +118,11 @@ def _enqueue_discord_job(
 
 @router.post("/interactions")
 async def discord_interactions(request: Request) -> JSONResponse:
-    raw_body = await request.body()
+    try:
+        raw_body = await _chatops_ingress.read_bounded_body(request)
+    except _chatops_ingress.PayloadTooLargeError:
+        _emit_discord_counter("discord_requests_total", endpoint="interactions", outcome="payload_too_large")
+        return _chatops_ingress.payload_too_large_response()
     ok, error = _verify_discord_signature(
         raw_body,
         request.headers.get("x-signature-timestamp"),
@@ -133,8 +138,8 @@ async def discord_interactions(request: Request) -> JSONResponse:
         return _error_response(status, str(error or "invalid_request"), "Discord request verification failed")
 
     try:
-        payload = await request.json()
-    except Exception:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError):
         return _error_response(400, "invalid_json", "Invalid JSON payload")
 
     if not isinstance(payload, dict):

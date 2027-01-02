@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -78,3 +79,70 @@ def resource_governor_policy_store_env() -> str | None:
 def recovery_directory_env() -> str | None:
     """Keep an explicitly empty directory distinct from an unconfigured fence."""
     return resolve(("TLDW_RECOVERY_DIR",), blank_env=True).value
+
+
+def acp_mcp_dns_cache_max_entries() -> int:
+    raw = (resolve(("ACP_MCP_DNS_CACHE_MAX_ENTRIES",)).value or "").strip()
+    if raw:
+        try:
+            return max(1, int(raw))
+        except ValueError:
+            pass
+    return 2048
+
+
+def chatops_webhook_max_body_bytes() -> int:
+    raw = (resolve(("CHATOPS_WEBHOOK_MAX_BODY_BYTES",)).value or "").strip()
+    if raw:
+        try:
+            parsed = int(raw)
+            if parsed > 0:
+                return parsed
+        except ValueError:
+            pass
+    return 1_048_576
+
+
+def prompt_studio_import_max_bytes() -> int:
+    raw = (resolve(("PROMPT_STUDIO_IMPORT_MAX_BYTES",)).value or "").strip()
+    if raw:
+        try:
+            parsed = int(raw)
+            if parsed > 0:
+                return parsed
+        except ValueError:
+            pass
+    return 10 * 1024 * 1024
+
+
+def document_zip_extraction_limits() -> tuple[int, int, int, float]:
+    """Return validated positive ``(max_members, max_member_bytes, max_total_bytes, max_ratio)``."""
+
+    def _pos_int(key: str, default: int) -> int:
+        raw = (resolve((key,)).value or "").strip()
+        if raw:
+            try:
+                parsed = int(raw)
+                if parsed > 0:
+                    return parsed
+            except ValueError:
+                pass
+        return default
+
+    def _pos_finite_float(key: str, default: float) -> float:
+        raw = (resolve((key,)).value or "").strip()
+        if raw:
+            try:
+                parsed = float(raw)
+                if math.isfinite(parsed) and parsed > 0.0:
+                    return parsed
+            except ValueError:
+                pass
+        return default
+
+    return (
+        _pos_int("DOCUMENT_ZIP_MAX_MEMBERS", 1000),
+        _pos_int("DOCUMENT_ZIP_MAX_MEMBER_BYTES", 25 * 1024 * 1024),
+        _pos_int("DOCUMENT_ZIP_MAX_TOTAL_BYTES", 100 * 1024 * 1024),
+        _pos_finite_float("DOCUMENT_ZIP_MAX_COMPRESSION_RATIO", 100.0),
+    )

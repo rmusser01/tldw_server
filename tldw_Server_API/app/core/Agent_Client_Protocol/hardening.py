@@ -13,8 +13,9 @@ import json
 import os
 import re
 import socket
+import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from pathlib import Path
 from typing import Any
 from urllib.parse import ParseResult, urlparse
@@ -49,7 +50,20 @@ ACP_DEFAULT_RPC_TIMEOUT_SECONDS = _float_env("ACP_RPC_TIMEOUT_SECONDS", 60.0)
 ACP_SESSION_UPDATE_QUEUE_MAXLEN = max(1, _int_env("ACP_SESSION_UPDATE_QUEUE_MAXLEN", 1000))
 ACP_SESSION_UPDATE_MAX_BYTES = max(1024, _int_env("ACP_SESSION_UPDATE_MAX_BYTES", 262_144))
 ACP_STREAM_BUFFER_MAX_BYTES = max(1024, _int_env("ACP_STREAM_BUFFER_MAX_BYTES", 1_048_576))
+from tldw_Server_API.app.core.config_sections.server import acp_mcp_dns_cache_max_entries
+
 ACP_MCP_DNS_CACHE_TTL_SECONDS = max(0.0, _float_env("ACP_MCP_DNS_CACHE_TTL_SECONDS", 60.0))
+ACP_MCP_DNS_CACHE_MAX_ENTRIES = acp_mcp_dns_cache_max_entries()
+
+_BLOCKED_SPECIAL_NETWORKS = (
+    ipaddress.ip_network("100.100.100.200/32"),  # Alibaba Cloud metadata
+    ipaddress.ip_network("168.63.129.16/32"),  # Azure WireServer / IMDS
+    ipaddress.ip_network("::/96"),  # deprecated IPv4-compatible IPv6
+    ipaddress.ip_network("64:ff9b::/96"),  # NAT64
+    ipaddress.ip_network("2002::/16"),  # 6to4
+    ipaddress.ip_network("fec0::/10"),  # deprecated site-local
+    ipaddress.ip_network("fd00:ec2::254/128"),  # AWS IPv6 IMDS
+)
 
 _PRIVATE_KEY_RE = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
@@ -64,7 +78,8 @@ _KEY_VALUE_SECRET_RE = re.compile(
     r"(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password)\s*[:=]\s*['\"]?[^'\"\s,;]+"
 )
 _OPENAI_STYLE_TOKEN_RE = re.compile(r"\bsk-[A-Za-z0-9_-]{8,}\b")
-_DNS_RESOLUTION_CACHE: dict[str, tuple[float, tuple[str, ...]]] = {}
+_DNS_RESOLUTION_CACHE: OrderedDict[str, tuple[float, tuple[str, ...]]] = OrderedDict()
+_DNS_RESOLUTION_CACHE_LOCK = threading.Lock()
 
 
 def make_session_update_queue() -> deque[dict[str, Any]]:
@@ -134,6 +149,11 @@ def _normalized_origin(parsed: ParseResult) -> tuple[str, str, int | None]:
 
 def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     """Return True when an IP is unsafe for default MCP HTTP access."""
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        if _is_blocked_ip(ip.ipv4_mapped):
+            return True
+    if any(ip in network for network in _BLOCKED_SPECIAL_NETWORKS):
+        return True
     return any(
         (
             ip.is_loopback,
@@ -146,12 +166,29 @@ def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     )
 
 
+def _evict_dns_cache_if_needed(now: float) -> None:
+    """Evict expired entries and enforce ACP_MCP_DNS_CACHE_MAX_ENTRIES in O(1) amortized time."""
+    if len(_DNS_RESOLUTION_CACHE) < ACP_MCP_DNS_CACHE_MAX_ENTRIES:
+        return
+    while _DNS_RESOLUTION_CACHE:
+        oldest_key, (oldest_ts, _addrs) = next(iter(_DNS_RESOLUTION_CACHE.items()))
+        if now - oldest_ts > ACP_MCP_DNS_CACHE_TTL_SECONDS:
+            _DNS_RESOLUTION_CACHE.pop(oldest_key, None)
+        else:
+            break
+    while len(_DNS_RESOLUTION_CACHE) >= ACP_MCP_DNS_CACHE_MAX_ENTRIES:
+        _DNS_RESOLUTION_CACHE.popitem(last=False)
+
+
 def _resolved_hostname_addresses(host: str) -> tuple[str, ...]:
-    """Resolve a hostname to IP address strings using a short process cache."""
+    """Resolve a hostname to IP address strings using a short bounded process cache."""
     now = time.monotonic()
-    cached = _DNS_RESOLUTION_CACHE.get(host)
-    if cached is not None and now - cached[0] <= ACP_MCP_DNS_CACHE_TTL_SECONDS:
-        return cached[1]
+    with _DNS_RESOLUTION_CACHE_LOCK:
+        cached = _DNS_RESOLUTION_CACHE.get(host)
+        if cached is not None:
+            if now - cached[0] <= ACP_MCP_DNS_CACHE_TTL_SECONDS:
+                return cached[1]
+            _DNS_RESOLUTION_CACHE.pop(host, None)
 
     try:
         addr_infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
@@ -160,7 +197,11 @@ def _resolved_hostname_addresses(host: str) -> tuple[str, ...]:
 
     addresses = tuple(sorted({str(info[4][0]) for info in addr_infos if info and info[4]}))
     if ACP_MCP_DNS_CACHE_TTL_SECONDS > 0.0 and addresses:
-        _DNS_RESOLUTION_CACHE[host] = (now, addresses)
+        with _DNS_RESOLUTION_CACHE_LOCK:
+            if host not in _DNS_RESOLUTION_CACHE:
+                _evict_dns_cache_if_needed(now)
+            _DNS_RESOLUTION_CACHE[host] = (now, addresses)
+            _DNS_RESOLUTION_CACHE.move_to_end(host)
     return addresses
 
 

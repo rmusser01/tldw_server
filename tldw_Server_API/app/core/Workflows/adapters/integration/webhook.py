@@ -140,6 +140,44 @@ def _read_webhook_body(response: httpx.Response, max_bytes: int | None) -> bytes
     return bytes(body)
 
 
+def _canonical_origin(raw_url: str) -> tuple[str, str, int] | None:
+    try:
+        parsed = urlparse(raw_url.strip())
+        scheme = (parsed.scheme or "").lower()
+        host = (parsed.hostname or "").lower().rstrip(".")
+        if scheme not in {"http", "https"} or not host:
+            return None
+        port = parsed.port
+        if port is None:
+            port = 443 if scheme == "https" else 80
+        return (scheme, host, port)
+    except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
+        return None
+
+
+def _default_auth_origin_allowed(target_url: str) -> bool:
+    from tldw_Server_API.app.core.config_sections.workflows import workflows_default_auth_allowed_origins
+
+    target_origin = _canonical_origin(target_url)
+    if target_origin is None:
+        return False
+    allowed_raw: list[str] = []
+    raw_origins = workflows_default_auth_allowed_origins()
+    if raw_origins:
+        allowed_raw.extend(part.strip() for part in raw_origins.split(",") if part.strip())
+    internal_base = os.getenv("WORKFLOWS_INTERNAL_BASE_URL", "").strip()
+    if internal_base:
+        allowed_raw.append(internal_base)
+    elif not raw_origins:
+        # Preserve local API scheduled-workflow calls while never sending default creds externally.
+        allowed_raw.append("http://127.0.0.1:8000")
+    for entry in allowed_raw:
+        origin = _canonical_origin(entry)
+        if origin is not None and origin == target_origin:
+            return True
+    return False
+
+
 @registry.register(
     "webhook",
     category="integration",
@@ -270,14 +308,11 @@ async def run_webhook_adapter(config: dict[str, Any], context: dict[str, Any]) -
         try:
             secrets = context.get("secrets") if isinstance(context, dict) else None
             if isinstance(secrets, dict) and ref in secrets:
-                return str(secrets.get(ref))
-        except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
-            pass
-        try:
-            val = os.getenv(ref, "")
-            return val if val else None
+                val = str(secrets.get(ref) or "")
+                return val if val else None
         except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
             return None
+        return None
 
     def _policy_allows(url_val: str) -> tuple[bool, str | None]:
         policy_cfg = config.get("egress_policy") or config.get("egress") or {}
@@ -374,11 +409,11 @@ async def run_webhook_adapter(config: dict[str, Any], context: dict[str, Any]) -
             if not _global_allows(url_t) or not step_allowed:
                 _record_blocked(url_t)
                 return {"dispatched": False, "error": "blocked_egress", "reason": reason}
-            # Default auth fallbacks for scheduled runs (optional)
+            # Default auth fallbacks for scheduled runs (only for explicitly allowlisted origins)
             try:
                 _had_auth = any(k.lower() == "authorization" for k in headers_r) or any(k.lower() == "x-api-key" for k in headers_r)
                 used_fallback = False
-                if not _had_auth:
+                if not _had_auth and _default_auth_origin_allowed(url_t):
                     _bear = os.getenv("WORKFLOWS_DEFAULT_BEARER_TOKEN", "").strip()
                     _key = os.getenv("WORKFLOWS_DEFAULT_API_KEY", "").strip()
                     if _bear:
@@ -505,12 +540,16 @@ async def run_webhook_adapter(config: dict[str, Any], context: dict[str, Any]) -
                     redirects += 1
                     if redirects > max_redirects:
                         return {"dispatched": False, "error": "redirects_exceeded"}
+                    prev_origin = _canonical_origin(cur_url)
                     try:
                         from urllib.parse import urljoin
 
                         cur_url = urljoin(cur_url, location)
                     except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
                         cur_url = location
+                    if used_fallback and _canonical_origin(cur_url) != prev_origin:
+                        for auth_hdr in [k for k in headers_r if k.lower() in {"authorization", "x-api-key"}]:
+                            headers_r.pop(auth_hdr, None)
                     if resp.status_code in (301, 302, 303) and method_cur not in ("GET", "HEAD"):
                         method_cur = "GET"
                         req_kwargs_cur = {k: v for k, v in req_kwargs_cur.items() if k == "params"}

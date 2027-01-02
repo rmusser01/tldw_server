@@ -124,7 +124,8 @@ class LeaderElection:
             return await self.backend.renew_leader(
                 resource, self.instance_id, self.config.leader_ttl_seconds
             )
-        except Exception:
+        except Exception as exc:  # noqa: BLE001 -- log backend failures while failing closed on leadership check
+            logger.error(f"Failed to verify leadership for {resource}: {exc}")
             return False
 
     async def maintain_leadership(self,

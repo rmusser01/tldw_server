@@ -17,6 +17,53 @@ from fastapi.responses import JSONResponse
 
 Emit = Callable[..., None]
 
+DEFAULT_CHATOPS_WEBHOOK_MAX_BODY_BYTES = 1_048_576  # 1 MiB
+
+
+class PayloadTooLargeError(Exception):
+    """Raised when an incoming ChatOps webhook body exceeds the configured byte cap."""
+
+
+def chatops_webhook_max_body_bytes() -> int:
+    from tldw_Server_API.app.core.config_sections.server import (
+        chatops_webhook_max_body_bytes as _configured_max_body_bytes,
+    )
+
+    return _configured_max_body_bytes()
+
+
+def payload_too_large_response() -> JSONResponse:
+    return JSONResponse(
+        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+        content={
+            "ok": False,
+            "error": "payload_too_large",
+            "message": "Request body exceeds maximum allowed size",
+        },
+    )
+
+
+async def read_bounded_body(request: Request, max_bytes: int | None = None) -> bytes:
+    """Read an incoming request body with pre-read Content-Length and streaming size caps."""
+    limit = max_bytes if (isinstance(max_bytes, int) and max_bytes > 0) else chatops_webhook_max_body_bytes()
+    content_length = request.headers.get("content-length")
+    if content_length is not None:
+        try:
+            if int(content_length.strip()) > limit:
+                raise PayloadTooLargeError("Content-Length exceeds limit")
+        except ValueError:
+            # Invalid Content-Length header; enforce limit while streaming chunks below.
+            pass
+
+    buf = bytearray()
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        if len(buf) + len(chunk) > limit:
+            raise PayloadTooLargeError("Streamed body exceeds limit")
+        buf.extend(chunk)
+    return bytes(buf)
+
 
 def rate_limited_response(retry_after: int) -> JSONResponse:
     return JSONResponse(

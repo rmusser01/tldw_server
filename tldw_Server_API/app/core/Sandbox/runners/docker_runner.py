@@ -993,7 +993,7 @@ class DockerRunner:
         # Resolve image digest (best-effort)
         image_digest: str | None = None
         try:
-            out = subprocess.check_output(["docker", "image", "inspect", image, "--format", "{{.Id}}"], text=True).strip()
+            out = subprocess.check_output(["docker", "image", "inspect", image, "--format", "{{.Id}}"], text=True, timeout=15).strip()
             if out:
                 image_digest = out
         except _DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS:
@@ -1010,7 +1010,7 @@ class DockerRunner:
                 else:
                     host_ws = tempfile.mkdtemp(prefix="tldw_ws_copy_")
                     try:
-                        subprocess.check_call(["docker", "cp", f"{cid}:/workspace/.", f"{host_ws}/"])
+                        subprocess.check_call(["docker", "cp", f"{cid}:/workspace/.", f"{host_ws}/"], timeout=60)
                         artifact_result = collect_runner_artifacts(host_ws, spec.capture_patterns)
                         artifacts_map = artifact_result.artifacts
                         artifact_counters = artifact_result.counters

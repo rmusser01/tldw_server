@@ -531,27 +531,136 @@ class ProgramEvaluator:
         return float(max(-1.0, min(10.0, reward))), metrics
 
     # --------------------------------------------------------------------------------------------
-    # Safe constraint evaluation via AST
+    # Safe constraint evaluation via bounded AST interpreter
     def _safe_eval_constraint(self, expr: str, names: dict[str, Any]) -> bool:
+        max_number = 1e12
+        max_nodes = 128
+        max_str_len = 10_000
+
         try:
             tree = ast.parse(str(expr), mode="eval")
-        except Exception:
+        except Exception:  # noqa: BLE001 -- reject malformed constraint expressions
             return False
 
         allowed_nodes = (
             ast.Expression, ast.BinOp, ast.UnaryOp, ast.BoolOp, ast.Compare,
             ast.Name, ast.Load, ast.Constant,
-            ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Mod, ast.Pow,
+            ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod,
             ast.And, ast.Or, ast.Not,
             ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE,
             ast.USub, ast.UAdd,
         )
 
-        for node in ast.walk(tree):
-            if not isinstance(node, allowed_nodes):
+        for node_count, node in enumerate(ast.walk(tree), start=1):
+            if node_count > max_nodes or not isinstance(node, allowed_nodes):
                 return False
+
+        def _checked_number(value: Any) -> int | float:
+            if (
+                not isinstance(value, (int, float))
+                or isinstance(value, bool)
+                or not math.isfinite(value)
+                or abs(value) > max_number
+            ):
+                raise ValueError("unsafe_numeric_value")
+            return value
+
+        def _eval_node(node: ast.AST) -> Any:
+            if isinstance(node, ast.Expression):
+                return _eval_node(node.body)
+            if isinstance(node, ast.Constant):
+                val = node.value
+                if val is None or isinstance(val, bool):
+                    return val
+                if isinstance(val, (int, float)):
+                    return _checked_number(val)
+                if isinstance(val, str):
+                    if len(val) > max_str_len:
+                        raise ValueError("unsafe_string_length")
+                    return val
+                raise ValueError("unsupported_constant_type")
+            if isinstance(node, ast.Name):
+                if node.id not in names:
+                    raise KeyError(node.id)
+                val = names[node.id]
+                if isinstance(val, bytes):
+                    raise ValueError("unsupported_bytes_value")
+                if isinstance(val, (int, float)) and not isinstance(val, bool):
+                    return _checked_number(val)
+                return val
+            if isinstance(node, ast.UnaryOp):
+                operand = _eval_node(node.operand)
+                if isinstance(node.op, ast.Not):
+                    return not operand
+                num = _checked_number(operand)
+                if isinstance(node.op, ast.UAdd):
+                    return +num
+                if isinstance(node.op, ast.USub):
+                    return _checked_number(-num)
+                raise ValueError("unsupported_unary_op")
+            if isinstance(node, ast.BinOp):
+                left = _checked_number(_eval_node(node.left))
+                right = _checked_number(_eval_node(node.right))
+                if isinstance(node.op, ast.Add):
+                    return _checked_number(left + right)
+                if isinstance(node.op, ast.Sub):
+                    return _checked_number(left - right)
+                if isinstance(node.op, ast.Mult):
+                    return _checked_number(left * right)
+                if isinstance(node.op, ast.Div):
+                    if right == 0:
+                        raise ZeroDivisionError("division by zero")
+                    return _checked_number(left / right)
+                if isinstance(node.op, ast.FloorDiv):
+                    if right == 0:
+                        raise ZeroDivisionError("division by zero")
+                    return _checked_number(left // right)
+                if isinstance(node.op, ast.Mod):
+                    if right == 0:
+                        raise ZeroDivisionError("modulo by zero")
+                    return _checked_number(left % right)
+                raise ValueError("unsupported_binary_op")
+            if isinstance(node, ast.BoolOp):
+                if isinstance(node.op, ast.And):
+                    result: Any = True
+                    for value_node in node.values:
+                        result = _eval_node(value_node)
+                        if not result:
+                            return result
+                    return result
+                if isinstance(node.op, ast.Or):
+                    result = False
+                    for value_node in node.values:
+                        result = _eval_node(value_node)
+                        if result:
+                            return result
+                    return result
+                raise ValueError("unsupported_bool_op")
+            if isinstance(node, ast.Compare):
+                left_val = _eval_node(node.left)
+                for op, comp in zip(node.ops, node.comparators):
+                    right_val = _eval_node(comp)
+                    if isinstance(op, ast.Eq):
+                        ok = left_val == right_val
+                    elif isinstance(op, ast.NotEq):
+                        ok = left_val != right_val
+                    elif isinstance(op, ast.Lt):
+                        ok = left_val < right_val
+                    elif isinstance(op, ast.LtE):
+                        ok = left_val <= right_val
+                    elif isinstance(op, ast.Gt):
+                        ok = left_val > right_val
+                    elif isinstance(op, ast.GtE):
+                        ok = left_val >= right_val
+                    else:
+                        raise ValueError("unsupported_compare_op")
+                    if not ok:
+                        return False
+                    left_val = right_val
+                return True
+            raise ValueError("unsupported_ast_node")
+
         try:
-            env = {k: names.get(k) for k in names}
-            return bool(eval(compile(tree, "<constraint>", "eval"), {"__builtins__": {}}, env))  # nosec B307
-        except Exception:
+            return bool(_eval_node(tree))
+        except Exception:  # noqa: BLE001 -- fail closed on unsafe or invalid constraint evaluation
             return False

@@ -31,7 +31,7 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Optional
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import aiofiles
 import httpx
@@ -1450,6 +1450,133 @@ class EnhancedWebScraper:
             "extraction_successful": False,
         }
 
+    @staticmethod
+    async def _install_playwright_egress_guards(context: Any) -> None:
+        from tldw_Server_API.app.core.Security import egress as _egress_mod
+
+        async def _dispose_response(resp: Any) -> None:
+            dispose_fn = getattr(resp, "dispose", None)
+            if callable(dispose_fn):
+                with contextlib.suppress(Exception):
+                    await dispose_fn()
+
+        # Note: Playwright route interception validates every request/redirect URL before
+        # Chromium connects, but Chromium performs its own DNS resolution separately from
+        # evaluate_url_policy (so DNS rebinding between check and connect remains possible).
+        # Full DNS-rebinding defense requires routing Chromium through an egress proxy or
+        # pinning resolved IPs with --host-resolver-rules.
+        async def _guard_playwright_route(route: Any) -> None:
+            req_url = str(getattr(getattr(route, "request", None), "url", "") or "").strip()
+            if req_url == "about:blank":
+                await route.continue_()
+                return
+            try:
+                decision = await asyncio.to_thread(_egress_mod.evaluate_url_policy, req_url)
+            except Exception as exc:  # noqa: BLE001 -- fail closed on egress policy evaluation failure
+                logger.warning(
+                    "Playwright egress guard failed closed for route ({})",
+                    exception_type_for_log(exc),
+                )
+                await route.abort("blockedbyclient")
+                return
+            if not getattr(decision, "allowed", False):
+                logger.warning(
+                    "Playwright egress guard blocked request (reason={})",
+                    getattr(decision, "reason", "blocked"),
+                )
+                await route.abort("blockedbyclient")
+                return
+
+            fetch_fn = getattr(route, "fetch", None)
+            fulfill_fn = getattr(route, "fulfill", None)
+            if callable(fetch_fn) and callable(fulfill_fn):
+                try:
+                    resp = await fetch_fn(max_redirects=0)
+                except Exception as exc:  # noqa: BLE001 -- fail closed if guarded fetch fails
+                    logger.warning(
+                        "Playwright egress guard fetch failed ({})",
+                        exception_type_for_log(exc),
+                    )
+                    await route.abort("blockedbyclient")
+                    return
+                resp_status = getattr(resp, "status", 0)
+                if isinstance(resp_status, int) and 300 <= resp_status < 400:
+                    resp_headers = getattr(resp, "headers", None)
+                    location = ""
+                    if isinstance(resp_headers, dict):
+                        for h_key, h_val in resp_headers.items():
+                            if str(h_key).lower() == "location" and h_val:
+                                location = str(h_val).strip()
+                                break
+                    if location:
+                        redirect_target = urljoin(req_url, location)
+                        try:
+                            loc_decision = await asyncio.to_thread(
+                                _egress_mod.evaluate_url_policy, redirect_target
+                            )
+                        except Exception as exc:  # noqa: BLE001 -- fail closed on redirect target check
+                            logger.warning(
+                                "Playwright egress guard failed closed on redirect ({})",
+                                exception_type_for_log(exc),
+                            )
+                            await _dispose_response(resp)
+                            await route.abort("blockedbyclient")
+                            return
+                        if not getattr(loc_decision, "allowed", False):
+                            logger.warning(
+                                "Playwright egress guard blocked redirect (reason={})",
+                                getattr(loc_decision, "reason", "blocked"),
+                            )
+                            await _dispose_response(resp)
+                            await route.abort("blockedbyclient")
+                            return
+                try:
+                    await fulfill_fn(response=resp)
+                except Exception as exc:  # noqa: BLE001 -- fail closed if fulfill fails
+                    logger.warning(
+                        "Playwright egress guard fulfill failed ({})",
+                        exception_type_for_log(exc),
+                    )
+                    await _dispose_response(resp)
+                    await route.abort("blockedbyclient")
+                return
+
+            await route.continue_()
+
+        if hasattr(context, "route"):
+            await context.route("**/*", _guard_playwright_route)
+
+        if hasattr(context, "route_web_socket"):
+            async def _guard_playwright_ws(ws_route: Any) -> None:
+                ws_url = str(getattr(ws_route, "url", "") or "").strip()
+                mapped_url = ""
+                lower_ws = ws_url.lower()
+                if lower_ws.startswith("ws://"):
+                    mapped_url = "http://" + ws_url[5:]
+                elif lower_ws.startswith("wss://"):
+                    mapped_url = "https://" + ws_url[6:]
+                allowed_ws = False
+                if mapped_url:
+                    try:
+                        decision = await asyncio.to_thread(_egress_mod.evaluate_url_policy, mapped_url)
+                        allowed_ws = bool(getattr(decision, "allowed", False))
+                    except Exception as exc:  # noqa: BLE001 -- fail closed on websocket policy evaluation failure
+                        logger.warning(
+                            "Playwright websocket egress guard failed closed ({})",
+                            exception_type_for_log(exc),
+                        )
+                        allowed_ws = False
+                if not allowed_ws:
+                    close_fn = getattr(ws_route, "close", None)
+                    if callable(close_fn):
+                        await close_fn(code=1008, reason="Blocked by egress policy")
+                    return
+                connect_fn = getattr(ws_route, "connect_to_server", None)
+                if callable(connect_fn):
+                    connect_fn()
+
+            await context.route_web_socket("**/*", _guard_playwright_ws)
+
     async def _scrape_with_playwright(
         self,
         url: str,
@@ -1509,19 +1636,27 @@ class EnhancedWebScraper:
             except _WEBSCRAPE_NONCRITICAL_EXCEPTIONS as exc:
                 logger.debug("Playwright proxy validation failed ({})", exception_type_for_log(exc))
 
+        context_kwargs: dict[str, Any] = {
+            "user_agent": effective_user_agent,
+            "service_workers": "block",
+        }
         if proxy_cfg:
-            context = await self._browser.new_context(user_agent=effective_user_agent, proxy=proxy_cfg)
-        else:
-            context = await self._browser.new_context(user_agent=effective_user_agent)
+            context_kwargs["proxy"] = proxy_cfg
+        context = await self._browser.new_context(**context_kwargs)
+        from tldw_Server_API.app.core.Security import egress as _egress_mod
 
-        if headers_copy:
-            await context.set_extra_http_headers(headers_copy)
-
-        pw_cookies = self._normalize_playwright_cookies(url, custom_cookies)
-        if pw_cookies:
-            await context.add_cookies(pw_cookies)
-
-        page = await context.new_page()
+        try:
+            await self._install_playwright_egress_guards(context)
+            if headers_copy:
+                await context.set_extra_http_headers(headers_copy)
+            pw_cookies = self._normalize_playwright_cookies(url, custom_cookies)
+            if pw_cookies:
+                await context.add_cookies(pw_cookies)
+            page = await context.new_page()
+        except BaseException:
+            with contextlib.suppress(Exception):
+                await context.close()
+            raise
         t0 = time.time()
 
         try:
@@ -1530,6 +1665,17 @@ class EnhancedWebScraper:
             if response is None:
                 raise ArticleRetrievalError(
                     "Article retrieval failed: no navigation response (expected terminal 2xx response)"
+                )
+            final_url = str(getattr(response, "url", None) or getattr(page, "url", None) or url).strip()
+            try:
+                final_decision = await asyncio.to_thread(_egress_mod.evaluate_url_policy, final_url)
+            except Exception as exc:  # noqa: BLE001 -- fail closed on post-navigation egress check
+                raise ArticleRetrievalError(
+                    f"Article retrieval blocked by egress policy ({exception_type_for_log(exc)})"
+                ) from exc
+            if not getattr(final_decision, "allowed", False):
+                raise ArticleRetrievalError(
+                    f"Article retrieval blocked by egress policy (reason={getattr(final_decision, 'reason', 'blocked')})"
                 )
             if not 200 <= response.status < 300:
                 raise ArticleRetrievalError(

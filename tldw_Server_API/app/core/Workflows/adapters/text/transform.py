@@ -175,7 +175,20 @@ async def run_xml_transform_adapter(config: dict[str, Any], context: dict[str, A
 
     try:
         from lxml import etree
-        root = etree.fromstring(xml_data.encode() if isinstance(xml_data, str) else xml_data)
+
+        xml_bytes = xml_data.encode("utf-8") if isinstance(xml_data, str) else bytes(xml_data)
+        xml_lower = xml_bytes.lower()
+        if b"<!entity" in xml_lower:
+            return {"error": "xml_dtd_forbidden", "results": []}
+
+        parser = etree.XMLParser(
+            resolve_entities=False,
+            no_network=True,
+            load_dtd=False,
+            dtd_validation=False,
+            huge_tree=False,
+        )
+        root = etree.fromstring(xml_bytes, parser=parser)
         results = root.xpath(xpath)
         output = []
         for r in results:
@@ -287,17 +300,60 @@ async def run_regex_extract_adapter(config: dict[str, Any], context: dict[str, A
         flags |= re.DOTALL
 
     try:
-        regex = re.compile(pattern, flags)
-        matches = []
-        for match in regex.finditer(text):
-            m = {"full": match.group(0), "start": match.start(), "end": match.end()}
-            if match.groupdict():
-                m["groups"] = match.groupdict()
-            elif match.groups():
-                m["groups"] = list(match.groups())
-            matches.append(m)
+        import asyncio
 
-        return {"matches": matches, "count": len(matches), "pattern": pattern}
+        from tldw_Server_API.app.core.Web_Scraping.safe_regex import (
+            SafeRegexLimits,
+            finditer_untrusted,
+        )
+
+        max_pattern_chars = 4_096
+        max_input_chars = 65_536
+        max_matches = 1_000
+        if len(pattern) > max_pattern_chars or len(text) > max_input_chars:
+            return {"error": "regex_too_large", "matches": [], "count": 0}
+
+        # Validate regex syntax via stdlib first so malformed patterns return invalid_pattern.
+        re.compile(pattern, flags)
+
+        limits = SafeRegexLimits(
+            max_pattern_chars=max_pattern_chars,
+            max_input_chars=max_input_chars,
+            timeout_s=0.100,
+        )
+
+        def _extract_bounded() -> dict[str, Any]:
+            res = finditer_untrusted(
+                pattern,
+                text,
+                flags=flags,
+                max_matches=max_matches,
+                limits=limits,
+            )
+            if res.code == "regex_timeout":
+                return {"error": "regex_timeout", "matches": [], "count": 0}
+            if res.code == "regex_too_large":
+                return {"error": "regex_too_large", "matches": [], "count": 0}
+            if res.code == "regex_invalid":
+                return {"error": "invalid_pattern", "matches": [], "count": 0}
+
+            matches: list[dict[str, Any]] = []
+            for match in res.matches:
+                m: dict[str, Any] = {
+                    "full": match.group(0),
+                    "start": match.start(),
+                    "end": match.end(),
+                }
+                groupdict = match.groupdict()
+                groups = match.groups()
+                if groupdict:
+                    m["groups"] = groupdict
+                elif groups:
+                    m["groups"] = list(groups)
+                matches.append(m)
+            return {"matches": matches, "count": len(matches), "pattern": pattern}
+
+        return await asyncio.to_thread(_extract_bounded)
     except re.error:
         return {"error": "invalid_pattern", "matches": [], "count": 0}
     except Exception:

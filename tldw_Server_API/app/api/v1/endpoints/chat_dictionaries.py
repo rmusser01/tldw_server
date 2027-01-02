@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import datetime
 import json
 import re
@@ -221,9 +222,57 @@ def _parse_regex_pattern(raw_pattern: str) -> tuple[str, int]:
     return pattern_body, flags
 
 
-def _compile_entry_regex(entry_data: dict[str, Any]) -> re.Pattern[str] | None:
+_CONFLICT_ANALYSIS_BUDGET_SECONDS = 2.0
+
+
+def _safe_search_entry_regex(
+    entry_data: dict[str, Any],
+    text: str,
+    *,
+    check_full_match: bool = True,
+    timeout_s: float = 0.050,
+) -> tuple[bool, bool, bool]:
+    """Safely search ``text`` with an entry's regex under bounded safe_regex limits.
+
+    Returns ``(matched, full_match, timed_out)``; rejects invalid/oversized patterns as ``(False, False, False)``.
+    """
+    from tldw_Server_API.app.core.Web_Scraping.safe_regex import SafeRegexLimits, search_untrusted
+
     pattern_body, flags = _parse_regex_pattern(_entry_pattern(entry_data))
     if not pattern_body:
+        return False, False, False
+    bounded_timeout = max(0.005, min(0.050, float(timeout_s)))
+    limits = SafeRegexLimits(max_pattern_chars=4_096, max_input_chars=8_192, timeout_s=bounded_timeout)
+    res = search_untrusted(pattern_body, text, flags=flags, limits=limits)
+    if res.code == "regex_timeout":
+        return False, False, True
+    if res.code is not None or not res.matched or res.match is None:
+        return False, False, False
+    if not check_full_match:
+        return True, False, False
+    start, end = res.match.span()
+    if start == 0 and end == len(text):
+        return True, True, False
+    full_body = pattern_body
+    full_flags = flags
+    _flag_map = {"a": re.ASCII, "i": re.IGNORECASE, "L": re.LOCALE, "m": re.MULTILINE, "s": re.DOTALL, "u": re.UNICODE, "x": re.VERBOSE}
+    while True:
+        m_flag = re.match(r"^\(\?([aiLmsux]+)\)", full_body)
+        if not m_flag:
+            break
+        for ch in m_flag.group(1):
+            full_flags |= _flag_map[ch]
+        full_body = full_body[m_flag.end() :]
+    full_limits = SafeRegexLimits(max_pattern_chars=4_112, max_input_chars=8_192, timeout_s=bounded_timeout)
+    full_res = search_untrusted(f"\\A(?:{full_body})\\Z", text, flags=full_flags, limits=full_limits)
+    if full_res.code == "regex_timeout":
+        return True, False, True
+    return True, bool(full_res.code is None and full_res.matched), False
+
+
+def _compile_entry_regex(entry_data: dict[str, Any]) -> re.Pattern[str] | None:
+    pattern_body, flags = _parse_regex_pattern(_entry_pattern(entry_data))
+    if not pattern_body or len(pattern_body) > 4_096:
         return None
     try:
         return re.compile(pattern_body, flags)
@@ -286,7 +335,13 @@ def _build_conflict(
     }
 
 
-def _detect_pair_conflict(entry_a: dict[str, Any], entry_b: dict[str, Any]) -> dict[str, Any] | None:
+def _detect_pair_conflict(
+    entry_a: dict[str, Any],
+    entry_b: dict[str, Any],
+    *,
+    deadline: float | None = None,
+    timed_out_ids: set[int] | None = None,
+) -> dict[str, Any] | None:
     type_a = _entry_type(entry_a)
     type_b = _entry_type(entry_b)
     pattern_a = _entry_pattern(entry_a)
@@ -294,6 +349,18 @@ def _detect_pair_conflict(entry_a: dict[str, Any], entry_b: dict[str, Any]) -> d
 
     if not pattern_a or not pattern_b:
         return None
+
+    def _remaining_timeout() -> float | None:
+        if deadline is None:
+            return 0.050
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        return min(0.050, remaining)
+
+    def _mark_timed_out(entry: dict[str, Any]) -> None:
+        if timed_out_ids is not None and entry.get("id") is not None:
+            timed_out_ids.add(int(entry["id"]))
 
     # literal-literal overlap
     if type_a == "literal" and type_b == "literal":
@@ -319,28 +386,32 @@ def _detect_pair_conflict(entry_a: dict[str, Any], entry_b: dict[str, Any]) -> d
 
     # literal-regex overlap
     if {type_a, type_b} == {"literal", "regex"}:
+        step_timeout = _remaining_timeout()
+        if step_timeout is None:
+            return None
         literal_entry = entry_a if type_a == "literal" else entry_b
         regex_entry = entry_a if type_a == "regex" else entry_b
         literal_pattern = _entry_pattern(literal_entry)
-        compiled_regex = _compile_entry_regex(regex_entry)
-        if not compiled_regex:
-            return None
-        try:
-            if compiled_regex.search(literal_pattern):
-                full_match = compiled_regex.fullmatch(literal_pattern) is not None
-                return _build_conflict(
-                    entry_a,
-                    entry_b,
-                    conflict_type="literal-regex",
-                    severity="high" if full_match else "medium",
-                    reason=(
-                        "Regex pattern fully matches a literal pattern."
-                        if full_match
-                        else "Regex pattern overlaps with a literal pattern and may trigger on the same input."
-                    ),
-                )
-        except re.error:
-            return None
+        matched, full_match, timed_out = _safe_search_entry_regex(
+            regex_entry,
+            literal_pattern,
+            check_full_match=True,
+            timeout_s=step_timeout,
+        )
+        if timed_out:
+            _mark_timed_out(regex_entry)
+        if matched:
+            return _build_conflict(
+                entry_a,
+                entry_b,
+                conflict_type="literal-regex",
+                severity="high" if full_match else "medium",
+                reason=(
+                    "Regex pattern fully matches a literal pattern."
+                    if full_match
+                    else "Regex pattern overlaps with a literal pattern and may trigger on the same input."
+                ),
+            )
         return None
 
     # regex-regex overlap
@@ -373,45 +444,89 @@ def _detect_pair_conflict(entry_a: dict[str, Any], entry_b: dict[str, Any]) -> d
                     reason="Regex entries share a literal prefix and may overlap on similar text.",
                 )
 
-        regex_a = _compile_entry_regex(entry_a)
-        regex_b = _compile_entry_regex(entry_b)
-        if not regex_a or not regex_b:
+        if not _compile_entry_regex(entry_a) or not _compile_entry_regex(entry_b):
             return None
         samples = _regex_seed_samples(pattern_a) + _regex_seed_samples(pattern_b)
         for sample in samples[:16]:
-            try:
-                if regex_a.search(sample) and regex_b.search(sample):
-                    return _build_conflict(
-                        entry_a,
-                        entry_b,
-                        conflict_type="regex-regex",
-                        severity="low",
-                        reason=f"Both regex entries match representative sample '{sample}'.",
-                    )
-            except re.error:
+            step_timeout = _remaining_timeout()
+            if step_timeout is None:
                 return None
+            matched_a, _full_a, timed_out_a = _safe_search_entry_regex(
+                entry_a,
+                sample,
+                check_full_match=False,
+                timeout_s=step_timeout,
+            )
+            if timed_out_a:
+                _mark_timed_out(entry_a)
+                return None
+            if not matched_a:
+                continue
+            step_timeout = _remaining_timeout()
+            if step_timeout is None:
+                return None
+            matched_b, _full_b, timed_out_b = _safe_search_entry_regex(
+                entry_b,
+                sample,
+                check_full_match=False,
+                timeout_s=step_timeout,
+            )
+            if timed_out_b:
+                _mark_timed_out(entry_b)
+                return None
+            if matched_b:
+                return _build_conflict(
+                    entry_a,
+                    entry_b,
+                    conflict_type="regex-regex",
+                    severity="low",
+                    reason=f"Both regex entries match representative sample '{sample}'.",
+                )
         return None
 
     return None
 
 
-def _analyze_pattern_conflicts(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _analyze_pattern_conflicts(
+    entries: list[dict[str, Any]],
+    *,
+    max_duration_s: float = _CONFLICT_ANALYSIS_BUDGET_SECONDS,
+) -> list[dict[str, Any]]:
     conflicts: list[dict[str, Any]] = []
     severity_weight = {"high": 3, "medium": 2, "low": 1}
 
     indexed_entries = [entry for entry in entries if entry.get("id") is not None]
     max_pairs = 2400
     inspected_pairs = 0
+    deadline = time.monotonic() + max(0.05, float(max_duration_s))
+    timed_out_ids: set[int] = set()
+    budget_exhausted = False
 
     for idx, entry_a in enumerate(indexed_entries):
+        entry_id_a = int(entry_a["id"])
+        if entry_id_a in timed_out_ids:
+            continue
         for entry_b in indexed_entries[idx + 1 :]:
+            if time.monotonic() >= deadline:
+                budget_exhausted = True
+                break
+            entry_id_b = int(entry_b["id"])
+            if entry_id_a in timed_out_ids:
+                break
+            if entry_id_b in timed_out_ids:
+                continue
             inspected_pairs += 1
             if inspected_pairs > max_pairs:
                 break
-            conflict = _detect_pair_conflict(entry_a, entry_b)
+            conflict = _detect_pair_conflict(
+                entry_a,
+                entry_b,
+                deadline=deadline,
+                timed_out_ids=timed_out_ids,
+            )
             if conflict:
                 conflicts.append(conflict)
-        if inspected_pairs > max_pairs:
+        if budget_exhausted or inspected_pairs > max_pairs:
             break
 
     conflicts.sort(
@@ -1580,7 +1695,7 @@ async def get_dictionary_statistics(
         reverse=True,
     )
     zero_usage_entries = sum(1 for item in entry_usage if int(item.get("usage_count", 0) or 0) == 0)
-    pattern_conflicts = _analyze_pattern_conflicts(entries)
+    pattern_conflicts = await asyncio.to_thread(_analyze_pattern_conflicts, entries)
 
     return DictionaryStatistics(
         dictionary_id=dictionary_id,

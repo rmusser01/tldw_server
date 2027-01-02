@@ -864,11 +864,34 @@ class BaseModule(ABC):
         - metadata write flags such as write_capable/is_write/mutates_state
         - metadata.category in {ingestion, management, write, mutation, admin}
         - or name matches keywords (ingest|update|delete|create|import)
+        - fails closed (returns True) on malformed tool definitions or metadata
         """
         try:
+            if not isinstance(tool_def, dict):
+                logger.warning("Malformed MCP tool definition (non-dict); failing closed as write-capable")
+                return True
             name = str(tool_def.get("name") or "").lower()
-            meta = tool_def.get("metadata") or {}
-            category = (meta.get("category") or "").lower()
+            raw_meta = tool_def.get("metadata")
+            if raw_meta is None:
+                meta: dict[str, Any] = {}
+            elif isinstance(raw_meta, dict):
+                meta = raw_meta
+            else:
+                logger.warning(
+                    "Malformed MCP tool metadata for tool '{}': expected dict, got {}; failing closed as write-capable",
+                    name or "<unknown>",
+                    type(raw_meta).__name__,
+                )
+                return True
+            raw_category = meta.get("category")
+            if raw_category is not None and not isinstance(raw_category, str):
+                logger.warning(
+                    "Malformed MCP tool category for tool '{}': expected str, got {}; failing closed as write-capable",
+                    name or "<unknown>",
+                    type(raw_category).__name__,
+                )
+                return True
+            category = (raw_category or "").lower()
             write_flags: list[bool] = []
             for flag_name in ("write_capable", "is_write", "mutates_state"):
                 flag_value = meta.get(flag_name)
@@ -882,8 +905,12 @@ class BaseModule(ABC):
                 return True
             import re as _re
             return bool(_re.search(r"(ingest|update|delete|create|import)", name))
-        except Exception:
-            return False
+        except Exception as exc:  # noqa: BLE001 -- fail closed when tool classification errors
+            logger.warning(
+                "MCP write-tool classification failed ({}); failing closed as write-capable",
+                type(exc).__name__,
+            )
+            return True
 
     def is_write_tool_call(
         self,
@@ -895,21 +922,27 @@ class BaseModule(ABC):
 
         Default behavior:
         - Prefer tool-definition classification when ``tool_def`` is available
-        - Fallback to legacy name-based heuristic otherwise
+        - Fallback to legacy name-based heuristic otherwise (failing closed on errors)
         """
         try:
             if tool_def is not None:
-                return self.is_write_tool_def(tool_def)
-        except Exception:
-            logger.debug(
-                "Falling back to tool-name write heuristic after tool definition classification failure",
+                return bool(self.is_write_tool_def(tool_def))
+        except Exception as exc:  # noqa: BLE001 -- fail closed when subclass definition classifier raises
+            logger.warning(
+                "MCP write-tool definition classification failed closed ({})",
+                type(exc).__name__,
             )
+            return True
         try:
             import re as _re
 
             return bool(_re.search(r"(ingest|update|delete|create|import)", str(tool_name).lower()))
-        except Exception:
-            return False
+        except Exception as exc:  # noqa: BLE001 -- fail closed when fallback heuristic errors
+            logger.warning(
+                "MCP fallback write-tool heuristic failed ({}); failing closed as write-capable",
+                type(exc).__name__,
+            )
+            return True
 
 
 # Helper functions for creating MCP-compliant definitions

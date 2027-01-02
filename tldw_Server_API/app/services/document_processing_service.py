@@ -3,6 +3,7 @@
 # Legacy placeholder service kept for non-production scaffolding only.
 # Production deployments should use dedicated media/document ingestion paths.
 
+import contextlib
 import json
 import os
 import tempfile
@@ -552,8 +553,20 @@ def _extract_zip_and_combine(zip_path: str) -> str:
     """
     combined_text = []
     def _safe_extractall(zf: zipfile.ZipFile, dst: str) -> None:
+        from tldw_Server_API.app.core.config_sections.server import document_zip_extraction_limits
+
         base = os.path.abspath(dst)
-        for member in zf.infolist():
+        max_members, max_member_bytes, max_total_bytes, max_ratio = document_zip_extraction_limits()
+
+        members = zf.infolist()
+        if max_members > 0 and len(members) > max_members:
+            raise RuntimeError(f"Zip archive exceeds maximum member count ({len(members)} > {max_members})")
+
+        total_extracted = 0
+        chunk_size = 65_536
+        ratio_threshold_bytes = 64 * 1024
+
+        for member in members:
             # Prevent Zip Slip (path traversal)
             name = member.filename
             if name.endswith('/'):
@@ -574,9 +587,40 @@ def _extract_zip_and_combine(zip_path: str) -> str:
                 else:
                     logging.warning(f"[file_security] non-strict: skipping unsafe file entry: {name}")
                     continue
+            if max_member_bytes > 0 and member.file_size > max_member_bytes:
+                raise RuntimeError(f"Zip member exceeds maximum size ({member.file_size} > {max_member_bytes})")
+            if max_ratio > 0 and member.file_size > ratio_threshold_bytes:
+                compress_sz = max(1, int(member.compress_size))
+                if (member.file_size / compress_sz) > max_ratio:
+                    raise RuntimeError("Zip member exceeds maximum compression ratio")
             os.makedirs(os.path.dirname(out_path), exist_ok=True)
-            with zf.open(member, 'r') as src, open(out_path, 'wb') as dst_f:
-                dst_f.write(src.read())
+            member_written = 0
+            try:
+                with zf.open(member, 'r') as src, open(out_path, 'wb') as dst_f:
+                    while True:
+                        chunk = src.read(chunk_size)
+                        if not chunk:
+                            break
+                        member_written += len(chunk)
+                        total_extracted += len(chunk)
+                        if max_member_bytes > 0 and member_written > max_member_bytes:
+                            raise RuntimeError(
+                                f"Zip member exceeds maximum size ({member_written} > {max_member_bytes})"
+                            )
+                        if max_total_bytes > 0 and total_extracted > max_total_bytes:
+                            raise RuntimeError(
+                                f"Zip archive exceeds maximum total extracted size ({total_extracted} > {max_total_bytes})"
+                            )
+                        if max_ratio > 0 and member_written > ratio_threshold_bytes:
+                            compress_sz = max(1, int(member.compress_size))
+                            if (member_written / compress_sz) > max_ratio:
+                                raise RuntimeError("Zip member exceeds maximum compression ratio")
+                        dst_f.write(chunk)
+            except Exception:
+                with contextlib.suppress(OSError):
+                    if os.path.exists(out_path):
+                        os.remove(out_path)
+                raise
 
     with tempfile.TemporaryDirectory() as temp_dir:
         with zipfile.ZipFile(zip_path, "r") as zip_ref:

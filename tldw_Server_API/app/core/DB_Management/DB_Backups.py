@@ -703,12 +703,53 @@ class PostgresToolTimeout(TimeoutError):
         self.process = process
 
 
+_DEFAULT_POSTGRES_TOOL_TIMEOUT_SECONDS = 3600.0
+_POSTGRES_TOOL_TIMEOUT_ENV = "DB_BACKUP_SUBPROCESS_TIMEOUT_SECONDS"
+
+
+def _default_postgres_tool_timeout_seconds() -> float | None:
+    """Return the configured default PostgreSQL tool timeout, or None when explicitly disabled (0)."""
+    from tldw_Server_API.app.core.config_sections.database import db_backup_subprocess_timeout_raw
+
+    raw = db_backup_subprocess_timeout_raw()
+    if not raw:
+        return _DEFAULT_POSTGRES_TOOL_TIMEOUT_SECONDS
+    try:
+        parsed = float(raw)
+    except ValueError:
+        logger.warning(
+            "Invalid {} value {!r}; falling back to default {}s",
+            _POSTGRES_TOOL_TIMEOUT_ENV,
+            raw,
+            _DEFAULT_POSTGRES_TOOL_TIMEOUT_SECONDS,
+        )
+        return _DEFAULT_POSTGRES_TOOL_TIMEOUT_SECONDS
+    if parsed == 0:
+        return None
+    if not math.isfinite(parsed) or parsed < 0:
+        logger.warning(
+            "Non-positive/non-finite {} value {!r}; falling back to default {}s",
+            _POSTGRES_TOOL_TIMEOUT_ENV,
+            raw,
+            _DEFAULT_POSTGRES_TOOL_TIMEOUT_SECONDS,
+        )
+        return _DEFAULT_POSTGRES_TOOL_TIMEOUT_SECONDS
+    return parsed
+
+
 def _run_postgres_tool(
     command: list[str], *, env: dict[str, str], timeout_seconds: float | None, allow_legacy_auth: bool = False
 ) -> subprocess.CompletedProcess:
     """Run the client, retaining ownership through shutdown when given a deadline."""
     if timeout_seconds is None:
-        return subprocess.run(command, env=env, capture_output=True, text=True)  # nosec B603 -- trusted tool, no shell.
+        effective_timeout = _default_postgres_tool_timeout_seconds()
+        return subprocess.run(
+            command,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=effective_timeout,
+        )  # nosec B603 -- trusted tool, no shell, configurable default timeout.
     if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
         raise ValueError("positive_finite_tool_timeout_required")
     deadline = time.monotonic() + timeout_seconds
@@ -863,6 +904,10 @@ def create_postgres_backup(
         return out_file
     except PostgresToolTimeout:
         raise
+    except subprocess.TimeoutExpired as exc:
+        msg = f"pg_dump timed out after {exc.timeout}s"
+        logger.error(msg)
+        return msg
     except subprocess.CalledProcessError as exc:
         msg = f"pg_dump failed (exit status {exc.returncode})"
         logger.error(msg)
@@ -1037,6 +1082,10 @@ def restore_postgres_backup(
             return "ok"
     except PostgresToolTimeout:
         raise
+    except subprocess.TimeoutExpired as exc:
+        msg = f"pg_restore timed out after {exc.timeout}s"
+        logger.error(msg)
+        return msg
     except FileNotFoundError:
         msg = "pg_restore executable not found; ensure PostgreSQL client tools are installed"
         logger.error(msg)

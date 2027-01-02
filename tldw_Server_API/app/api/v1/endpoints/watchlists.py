@@ -2451,7 +2451,21 @@ async def import_sources_opml(
     db=Depends(get_watchlists_db_for_user),
     response: Response = None,  # type: ignore[assignment]
 ):
-    content = await file.read()
+    from tldw_Server_API.app.core.config_sections.watchlists import watchlists_opml_max_bytes
+
+    max_opml_bytes = watchlists_opml_max_bytes()
+    chunks: list[bytes] = []
+    total_read = 0
+    chunk_size = 65_536
+    while True:
+        chunk = await file.read(chunk_size)
+        if not chunk:
+            break
+        total_read += len(chunk)
+        if total_read > max_opml_bytes:
+            raise HTTPException(status_code=413, detail="OPML upload exceeds maximum allowed size")
+        chunks.append(chunk)
+    content = b"".join(chunks)
     entries = parse_opml(content)
     if group_id is not None:
         _validate_group_ids(db, [group_id])

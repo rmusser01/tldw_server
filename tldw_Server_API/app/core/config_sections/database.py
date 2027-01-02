@@ -143,3 +143,8 @@ def sync_sqlite_path() -> str:
 def sync_notes_deletion_bindings_env() -> str | None:
     """Return live operator pins, retaining malformed blank input for validation."""
     return resolve(("SYNC_V2_NOTES_DELETION_BINDINGS",), blank_env=True).value
+
+
+def db_backup_subprocess_timeout_raw() -> str:
+    """Return the raw ``DB_BACKUP_SUBPROCESS_TIMEOUT_SECONDS`` override, stripped."""
+    return (resolve(("DB_BACKUP_SUBPROCESS_TIMEOUT_SECONDS",)).value or "").strip()

@@ -119,7 +119,11 @@ def _enqueue_slack_job(
 
 @router.post("/events")
 async def slack_events(request: Request) -> JSONResponse:
-    raw_body = await request.body()
+    try:
+        raw_body = await _chatops_ingress.read_bounded_body(request)
+    except _chatops_ingress.PayloadTooLargeError:
+        _emit_slack_counter("slack_requests_total", endpoint="events", outcome="payload_too_large")
+        return _chatops_ingress.payload_too_large_response()
     ok, error = _verify_slack_signature(
         raw_body,
         request.headers.get("x-slack-request-timestamp"),
@@ -222,7 +226,11 @@ async def slack_events(request: Request) -> JSONResponse:
 
 @router.post("/commands")
 async def slack_commands(request: Request) -> JSONResponse:
-    raw_body = await request.body()
+    try:
+        raw_body = await _chatops_ingress.read_bounded_body(request)
+    except _chatops_ingress.PayloadTooLargeError:
+        _emit_slack_counter("slack_requests_total", endpoint="commands", outcome="payload_too_large")
+        return _chatops_ingress.payload_too_large_response()
     ok, error = _verify_slack_signature(
         raw_body,
         request.headers.get("x-slack-request-timestamp"),

@@ -885,54 +885,100 @@ class SQLiteBackend(QueueBackend):
         """Try to acquire leadership for a resource using TTL semantics."""
         now = datetime.now(timezone.utc).replace(tzinfo=None)
         async with self._lock:
+            conn = self._connection
+            if conn is None:
+                return False
             # Begin immediate transaction to avoid races
-            await self._connection.execute("BEGIN IMMEDIATE")
+            await conn.execute("BEGIN IMMEDIATE")
             try:
-                cursor = await self._connection.execute(
+                cursor = await conn.execute(
                     "SELECT leader_id, acquired_at FROM service_leaders WHERE service_name = ?",
                     (resource,)
                 )
                 row = await cursor.fetchone()
                 if not row:
                     # No leader, acquire
-                    await self._connection.execute(
+                    await conn.execute(
                         "INSERT INTO service_leaders (service_name, leader_id, acquired_at) VALUES (?, ?, ?)",
                         (resource, leader_id, now.isoformat())
                     )
-                    await self._connection.commit()
+                    await conn.commit()
                     return True
                 # Existing leader; check TTL expiry or same leader
                 current_leader, acquired_at = row[0], row[1]
                 expired = False
+                corrupt_timestamp = False
                 try:
-                    acquired_dt = datetime.fromisoformat(acquired_at) if isinstance(acquired_at, str) else now
+                    if isinstance(acquired_at, datetime):
+                        acquired_dt = acquired_at
+                    elif isinstance(acquired_at, str) and acquired_at.strip():
+                        raw_ts = acquired_at.strip()
+                        if raw_ts.endswith("Z"):
+                            raw_ts = raw_ts[:-1] + "+00:00"
+                        acquired_dt = datetime.fromisoformat(raw_ts)
+                    else:
+                        raise ValueError(f"Unsupported acquired_at value: {type(acquired_at).__name__}")
+                    if acquired_dt.tzinfo is not None:
+                        acquired_dt = acquired_dt.astimezone(timezone.utc).replace(tzinfo=None)
                     expired = (now - acquired_dt).total_seconds() >= ttl
-                except Exception:
-                    expired = True
+                except Exception as exc:  # noqa: BLE001 -- fail closed on invalid/unparseable leader timestamp
+                    logger.warning(
+                        "Failed to parse leader acquired_at for resource={}; failing closed and healing timestamp ({})",
+                        resource,
+                        type(exc).__name__,
+                    )
+                    expired = False
+                    corrupt_timestamp = True
                 if expired or current_leader == leader_id:
-                    await self._connection.execute(
+                    await conn.execute(
                         "UPDATE service_leaders SET leader_id = ?, acquired_at = ? WHERE service_name = ?",
                         (leader_id, now.isoformat(), resource)
                     )
-                    await self._connection.commit()
+                    await conn.commit()
                     return True
+                if corrupt_timestamp:
+                    # Heal the unparseable timestamp while keeping current_leader unchanged so
+                    # leadership expires normally after one TTL instead of locking permanently.
+                    await conn.execute(
+                        "UPDATE service_leaders SET acquired_at = ? WHERE service_name = ?",
+                        (now.isoformat(), resource),
+                    )
+                    await conn.commit()
+                    return False
                 # Another valid leader holds it
-                await self._connection.rollback()
+                await conn.rollback()
                 return False
-            except Exception:
-                await self._connection.rollback()
+            except Exception as exc:  # noqa: BLE001 -- log DB errors before rolling back leader acquisition
+                logger.error(
+                    "SQLite acquire_leader failed for resource={}: {}",
+                    resource,
+                    type(exc).__name__,
+                )
+                await conn.rollback()
                 return False
 
     async def renew_leader(self, resource: str, leader_id: str, ttl: int) -> bool:
         """Renew leadership by updating acquired_at if leader matches."""
         now = datetime.now(timezone.utc).replace(tzinfo=None)
         async with self._lock:
-            affected = await self._connection.execute(
-                "UPDATE service_leaders SET acquired_at = ? WHERE service_name = ? AND leader_id = ?",
-                (now.isoformat(), resource, leader_id),
-            )
-            await self._connection.commit()
-            return affected.rowcount > 0
+            conn = self._connection
+            if conn is None:
+                return False
+            try:
+                affected = await conn.execute(
+                    "UPDATE service_leaders SET acquired_at = ? WHERE service_name = ? AND leader_id = ?",
+                    (now.isoformat(), resource, leader_id),
+                )
+                await conn.commit()
+                return affected.rowcount > 0
+            except Exception as exc:  # noqa: BLE001 -- log DB errors on leadership renewal failure
+                logger.error(
+                    "SQLite renew_leader failed for resource={}: {}",
+                    resource,
+                    type(exc).__name__,
+                )
+                await conn.rollback()
+                return False
 
     async def release_leader(self, resource: str, leader_id: str) -> bool:
         """Release leadership if currently held by leader_id."""

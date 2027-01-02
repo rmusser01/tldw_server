@@ -23,6 +23,11 @@ from tldw_Server_API.app.api.v1.schemas.telegram_schemas import (
     TelegramLinkedActorRevokeResponse,
     TelegramWebhookUpdate,
 )
+from tldw_Server_API.app.api.v1.utils.chatops.ingress import (
+    PayloadTooLargeError,
+    payload_too_large_response,
+    read_bounded_body,
+)
 from tldw_Server_API.app.core.AuthNZ.account_lock import is_user_security_locked
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.exceptions import (
@@ -901,7 +906,10 @@ async def telegram_webhook_impl(
     configured_bot_username = webhook_context.bot_username
     runtime_repo = await get_telegram_runtime_repo()
 
-    raw_body = await request.body()
+    try:
+        raw_body = await read_bounded_body(request)
+    except PayloadTooLargeError:
+        return payload_too_large_response()
     try:
         webhook_update = TelegramWebhookUpdate.model_validate_json(raw_body or b"{}")
     except ValidationError as exc:
