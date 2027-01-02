@@ -25,6 +25,14 @@ When a role has a positive `max_jobs_per_day`, manual imports and syncs share th
 
 Checkpoint writes preserve webhook state and the active job reservation. Subscription renewals preserve the cursor. Omitting a field keeps its current value, while an explicit null clears a nullable field.
 
+### Google Drive watch renewal
+
+The worker keeps the current notification channel active while registering a replacement. It validates the new channel and expiry, then saves the replacement and the pending stop together before asking Drive to stop the previous channel. If registration fails, the current channel remains usable until its own expiry.
+
+Only the saved channel routes notifications. The callback still checks the channel token and deduplicates delivery receipts. The connector scheduler requests an incremental sync after the switch to cover notifications that arrived during renewal. It also retries unfinished stops without creating another replacement. A stop that reports the channel already absent counts as successful.
+
+Keep the connector scheduler and worker running for automatic recovery. If the worker exits between remote registration and saving the replacement, the unrecorded channel may remain at Drive until it expires. Its notifications cannot select the source.
+
 ## Resuming a Quick Ingest collection
 
 The WebUI keeps its plan key with the draft and uses a stable source key for each queue row. The authenticated account owns the plan. A fresh draft may import the same URL into a separate collection.

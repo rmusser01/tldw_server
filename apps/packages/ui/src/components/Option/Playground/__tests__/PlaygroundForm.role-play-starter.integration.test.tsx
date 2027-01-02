@@ -543,9 +543,9 @@ vi.mock("@tanstack/react-query", () => ({
   useQuery: ({ queryKey, enabled }: { queryKey: string[]; enabled?: boolean }) => {
     if (queryKey[0] === "playground:chatModels") modelCatalogQueryOptions.enabled.push(Boolean(enabled))
     return { data: queryKey[0] === "playground:chatModels" && nativeSetupFixture.settings
-      ? nativeSetupFixture.models : [], isSuccess: !modelCatalogQueryOptions.loading, isFetching: queryKey[0] === "playground:chatModels" && modelCatalogQueryOptions.loading, isError: false, refetch: vi.fn() }
+      ? nativeSetupFixture.models : [], isSuccess: !modelCatalogQueryOptions.loading, isFetching: queryKey[0] === "playground:chatModels" && modelCatalogQueryOptions.loading, isError: false, refetch: () => undefined }
   },
-  useQueryClient: () => ({ invalidateQueries: vi.fn(), getQueryState: vi.fn(() => undefined) }),
+  useQueryClient: () => ({ invalidateQueries: () => undefined, getQueryState: () => undefined }),
   useMutation: ({
     mutationFn,
     onSuccess,
@@ -849,7 +849,7 @@ vi.mock("react-router-dom", () => ({
       {children}
     </a>
   ),
-  useNavigate: () => vi.fn(),
+  useNavigate: () => () => undefined,
   useLocation: () => ({ pathname: "/playground", search: "", hash: "" })
 }))
 
@@ -858,7 +858,7 @@ vi.mock("@/context/demo-mode", () => ({
 }))
 
 vi.mock("@/store/tutorials", () => ({
-  useHelpModal: () => ({ open: vi.fn() })
+  useHelpModal: () => ({ open: () => undefined })
 }))
 
 vi.mock("@/components/ui/feedback", () => ({
@@ -889,7 +889,7 @@ vi.mock("@/components/ui/feedback", () => ({
 }))
 
 vi.mock("~/hooks/useDynamicTextareaSize", () => ({
-  default: vi.fn()
+  default: () => undefined
 }))
 
 vi.mock("~/hooks/useMessageOption", () => ({
@@ -914,8 +914,8 @@ vi.mock("@/store/option", () => ({
     (selector: (state: any) => unknown) =>
       selector({
         ...playgroundFormMessageOptionState.value,
-        setRagMediaIds: vi.fn(),
-        setRagPinnedResults: vi.fn()
+        setRagMediaIds: () => undefined,
+        setRagPinnedResults: () => undefined
       }),
     {
       getState: () => ({ ...playgroundFormMessageOptionState.value }),
@@ -951,9 +951,9 @@ vi.mock("@/store/model", async (importOriginal) => {
       numCtx: 8192,
       updateSetting: chatModelSettingsState.updateSetting,
       updateSettings: chatModelSettingsState.updateSettings,
-      setActiveSettingsScope: vi.fn(),
-      updateScopedSetting: vi.fn(),
-      getEffectiveSettings: vi.fn(() => ({}))
+      setActiveSettingsScope: () => undefined,
+      updateScopedSetting: () => undefined,
+      getEffectiveSettings: () => ({})
     })
   }
   return {
@@ -978,7 +978,7 @@ vi.mock("@/store/model", async (importOriginal) => {
 vi.mock("~/store/webui", () => ({
   useWebUI: () => ({
     sendWhenEnter: true,
-    setSendWhenEnter: vi.fn(),
+    setSendWhenEnter: () => undefined,
     ttsEnabled: false
   })
 }))
@@ -1079,7 +1079,7 @@ vi.mock("~/hooks/useTabMentions", () => ({
 }))
 
 vi.mock("~/hooks/keyboard", () => ({
-  useFocusShortcuts: vi.fn()
+  useFocusShortcuts: () => undefined
 }))
 
 vi.mock("@/hooks/useKeyboardShortcuts", async (importOriginal) => ({
@@ -1167,7 +1167,7 @@ vi.mock("@/hooks/useDraftPersistence", async original => {
   const actual = await original<typeof import("@/hooks/useDraftPersistence")>()
   return { ...actual, useDraftPersistence: (...args: Parameters<typeof actual.useDraftPersistence>) => nativeSetupFixture.realDrafts
     ? actual.useDraftPersistence(...args)
-    : { draftSaved: false, draftReady: true, retainDraft: nativeSetupFixture.retain, flushDraft: vi.fn() } }
+    : { draftSaved: false, draftReady: true, retainDraft: nativeSetupFixture.retain, flushDraft: () => undefined } }
 })
 
 vi.mock("@/hooks/useSelectedCharacter", () => ({
@@ -1230,10 +1230,10 @@ vi.mock("@/hooks/useVoiceChatStream", () => ({
 
 vi.mock("@/hooks/useVoiceChatMessages", () => ({
   useVoiceChatMessages: () => ({
-    beginTurn: vi.fn(),
-    appendAssistantDelta: vi.fn(),
-    finalizeAssistant: vi.fn(async () => undefined),
-    abandonTurn: vi.fn()
+    beginTurn: () => undefined,
+    appendAssistantDelta: () => undefined,
+    finalizeAssistant: async () => undefined,
+    abandonTurn: () => undefined
   })
 }))
 
@@ -1686,7 +1686,7 @@ vi.mock("@/components/Common/Button", () => ({
 
 vi.mock("@/hooks/useAntdNotification", () => ({
   useAntdNotification: () => ({
-    success: vi.fn(),
+    success: () => undefined,
     error: nativeSetupFixture.error,
     warning: notificationWarning,
     info: notificationInfo
@@ -1732,11 +1732,11 @@ vi.mock("@/hooks/playground", () => ({
       modelDropdownOpen: nativeSetupFixture.realModelPicker && open,
       setModelDropdownOpen: nativeSetupFixture.realModelPicker
         ? setOpen
-        : vi.fn(),
+        : () => undefined,
       modelSearchQuery: "",
-      setModelSearchQuery: vi.fn(),
+      setModelSearchQuery: () => undefined,
       modelSortMode: "favorites",
-      setModelSortMode: vi.fn(),
+      setModelSortMode: () => undefined,
       selectedModelMeta: null,
       modelContextLength: 8192,
       modelCapabilities: ["streaming"],
@@ -1749,7 +1749,7 @@ vi.mock("@/hooks/playground", () => ({
       favoriteModels: [],
       favoriteModelsIsLoading: false,
       favoriteModelSet: new Set(),
-      toggleFavoriteModel: vi.fn(),
+      toggleFavoriteModel: () => undefined,
       filteredModels: [],
       modelDropdownMenuItems: [],
       isSmallModel: false
@@ -1766,7 +1766,7 @@ vi.mock("@/hooks/playground", () => ({
   }),
   useImageBackend: () => ({
     imageBackendDefault: "mock-backend",
-    setImageBackendDefault: vi.fn(),
+    setImageBackendDefault: () => undefined,
     imageBackendOptions: [
       { value: "mock-backend", label: "Mock Backend", provider: "custom" }
     ],
@@ -1780,21 +1780,21 @@ vi.mock("@/hooks/playground", () => ({
     actionBarVisible: true,
     actionBarVisibilityClass: "",
     handlers: {
-      onMouseEnter: vi.fn(),
-      onMouseLeave: vi.fn(),
-      onFocusCapture: vi.fn(),
-      onBlurCapture: vi.fn()
+      onMouseEnter: () => undefined,
+      onMouseLeave: () => undefined,
+      onFocusCapture: () => undefined,
+      onBlurCapture: () => undefined
     }
   }),
   usePersistenceMode: () => ({
     persistenceTooltip: "Saved",
-    focusConnectionCard: vi.fn(),
+    focusConnectionCard: () => undefined,
     getPersistenceModeLabel: () => "Saved"
   }),
   useSlashCommands: () => ({
     showSlashMenu: false,
     slashActiveIndex: 0,
-    setSlashActiveIndex: vi.fn(),
+    setSlashActiveIndex: () => undefined,
     filteredSlashCommands: [],
     resolveSubmissionIntent: (message: string) => ({
       message,
@@ -1805,7 +1805,7 @@ vi.mock("@/hooks/playground", () => ({
       imageBackendOverride: undefined
     }),
     activeImageCommand: modelCatalogQueryOptions.imageCommand,
-    handleSlashCommandSelect: vi.fn()
+    handleSlashCommandSelect: () => undefined
   }),
   useMessageCollapse: () => ({
     isMessageCollapsed: false,
@@ -7846,6 +7846,16 @@ it("keeps offline connection guidance with a selected model", () => {
   render(<PlaygroundForm droppedFiles={[]} />)
 
   expect(screen.getByTestId("model-selector")).toHaveTextContent("Offline")
+})
+
+// Vitest keeps every vi.fn() until this file ends. Spies made per render fill the worker heap, and one
+// long garbage collection can then outlast the 1 s findBy wait of whichever case it hits (TASK-17792).
+it("mounts the form without creating Vitest spies", () => {
+  const created = vi.spyOn(vi, "fn")
+  render(<PlaygroundForm droppedFiles={[]} />).unmount()
+  const count = created.mock.calls.length
+  created.mockRestore()
+  expect(count, "a hook mock calls vi.fn() on render; return a plain callback instead").toBe(0)
 })
 
 // Finding 9: Character & scene driven through the real form, not the sheet alone (Stage 4, Task 22).

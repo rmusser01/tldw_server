@@ -2506,3 +2506,70 @@ async def test_sqlite_connector_policy_keeps_lazy_provisioning_and_restrictions(
             "/private/*"
         ]  # nosec B101 -- actual SQLite policy compatibility.
         assert await service.get_policy(db, 42) == {}  # nosec B101 -- existing unconfigured policy behavior.
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_scoped_jobs_allow_only_the_fixed_single_user_without_memberships(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.core.AuthNZ import settings
+    from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import AuthnzOrgsTeamsRepo
+    from tldw_Server_API.app.core.External_Sources import connectors_service as svc
+    from tldw_Server_API.app.services import connectors_worker as worker
+
+    config = SimpleNamespace(AUTH_MODE="single_user", SINGLE_USER_FIXED_ID=42)
+    monkeypatch.setattr(settings, "get_settings", lambda: config)
+    monkeypatch.setattr(AuthnzOrgsTeamsRepo, "list_org_memberships_for_user", AsyncMock(return_value=[]))
+    monkeypatch.setattr(svc, "get_policy", AsyncMock(return_value={"org_id": 1}))
+    assert await worker._load_import_policy(None, None, 42, 1) == {"org_id": 1}
+    for user_id, org_id in [(42, 2), (41, 1)]:
+        with pytest.raises(ValueError, match="membership"):
+            await worker._load_import_policy(None, None, user_id, org_id)
+    config.AUTH_MODE = "multi_user"
+    with pytest.raises(ValueError, match="membership"):
+        await worker._load_import_policy(None, None, 42, 1)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_unscoped_job_does_not_assume_the_first_of_multiple_organizations(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.core.AuthNZ import orgs_teams
+    from tldw_Server_API.app.services import connectors_worker as worker
+
+    monkeypatch.setattr(orgs_teams, "list_memberships_for_user", AsyncMock(return_value=[{"org_id": 5}, {"org_id": 7}]))
+    with pytest.raises(ValueError, match="Ambiguous"):
+        await worker._load_import_policy(None, None, 42, None)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_membership_read_error_is_handled_without_crashing_worker(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.core.AuthNZ import orgs_teams
+    from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import AuthnzOrgsTeamsRepo
+    from tldw_Server_API.app.core.exceptions import MembershipReadError
+    from tldw_Server_API.app.services import connectors_worker as worker
+
+    assert issubclass(MembershipReadError, worker._CONNECTOR_NONCRITICAL_EXCEPTIONS)
+    assert issubclass(MembershipReadError, worker._CONNECTOR_STATE_ERRORS)
+
+    monkeypatch.setattr(
+        orgs_teams,
+        "list_memberships_for_user",
+        AsyncMock(side_effect=MembershipReadError()),
+    )
+    policy = await worker._load_import_policy(None, None, 42, None)
+    assert policy["org_id"] == 1
+
+    monkeypatch.setattr(
+        AuthnzOrgsTeamsRepo,
+        "list_org_memberships_for_user",
+        AsyncMock(side_effect=MembershipReadError()),
+    )
+    with pytest.raises(MembershipReadError):
+        await worker._load_import_policy(None, None, 42, 7)

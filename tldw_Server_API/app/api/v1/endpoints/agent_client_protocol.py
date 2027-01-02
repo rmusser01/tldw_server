@@ -11,6 +11,7 @@ import time
 import uuid
 from collections import OrderedDict, deque
 from collections.abc import Awaitable, Callable
+from copy import deepcopy
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
@@ -353,6 +354,17 @@ def _sanitize_audit_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
     }
 
 
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.DB_Management.ACP_Audit_DB import ACPAuditDB
+
+
+def _acp_audit_store() -> ACPAuditDB:
+    """Resolve the shared writer lazily for event recording and both history views."""
+    from tldw_Server_API.app.core.DB_Management.ACP_Audit_DB import get_acp_audit_db
+
+    return get_acp_audit_db()
+
+
 def _acp_record_audit_event(
     *,
     action: str,
@@ -370,8 +382,7 @@ def _acp_record_audit_event(
     }
     # Persist to SQLite audit DB (best-effort)
     try:
-        from tldw_Server_API.app.core.DB_Management.ACP_Audit_DB import get_acp_audit_db
-        audit_db = get_acp_audit_db()
+        audit_db = _acp_audit_store()
         event = audit_db.record_event(
             action=action,
             user_id=user_id,
@@ -391,7 +402,14 @@ def _acp_record_audit_event(
         event["user_id"],
         event["session_id"],
     )
-    return event
+    return deepcopy(event)
+
+
+def _acp_count_audit_events(*, session_ids: set[str], user_id: int) -> dict[str, int]:
+    """Snapshot the endpoint cache once for all owned orchestration sessions."""
+    with _ACP_AUDIT_LOCK:
+        events = [item for item in _ACP_AUDIT_EVENTS if item.get("session_id") in session_ids]
+    return _acp_audit_store().count_session_events(session_ids, user_id, events)
 
 
 def _acp_list_audit_events(*, session_id: str) -> list[dict[str, Any]]:
@@ -399,9 +417,7 @@ def _acp_list_audit_events(*, session_id: str) -> list[dict[str, Any]]:
     retention_days = 30
     now_seconds = time.time()
     try:
-        from tldw_Server_API.app.core.DB_Management.ACP_Audit_DB import get_acp_audit_db
-
-        audit_db = get_acp_audit_db()
+        audit_db = _acp_audit_store()
         retention_days = max(0, int(getattr(audit_db, "_retention_days", retention_days)))
         audit_db.flush()
         events.extend(audit_db.query_events(session_id=session_id, limit=5000))
@@ -412,12 +428,13 @@ def _acp_list_audit_events(*, session_id: str) -> list[dict[str, Any]]:
     except Exception:
         logger.warning("ACP audit DB read failed")
     with _ACP_AUDIT_LOCK:
-        events.extend(
-            dict(item)
-            for item in _ACP_AUDIT_EVENTS
-            if str(item.get("session_id")) == str(session_id)
-            and _acp_audit_event_within_retention(item, retention_days=retention_days, now=now_seconds)
-        )
+        cached = list(_ACP_AUDIT_EVENTS)
+    events.extend(
+        deepcopy(item)
+        for item in cached
+        if str(item.get("session_id")) == str(session_id)
+        and _acp_audit_event_within_retention(item, retention_days=retention_days, now=now_seconds)
+    )
 
     deduped: dict[tuple[str, str, str, int, str], dict[str, Any]] = {}
     for event in events:
