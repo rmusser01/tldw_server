@@ -7,6 +7,7 @@ Provides guards that check subscription limits before allowing operations.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
@@ -296,7 +297,8 @@ def require_within_limit(category: LimitCategory, units: int = 1):
                 },
             )
 
-        return result
+        # Settlement must target the same organization even if membership order changes.
+        return replace(result, admitted_org_id=org_id)
 
     return _check_limit
 

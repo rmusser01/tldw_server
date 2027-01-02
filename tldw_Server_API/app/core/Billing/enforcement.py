@@ -100,6 +100,7 @@ class LimitCheckResult:
     unlimited: bool = False
     message: str | None = None
     retry_after: int | None = None  # For rate limits
+    admitted_org_id: int | None = None
 
     @property
     def should_block(self) -> bool:
