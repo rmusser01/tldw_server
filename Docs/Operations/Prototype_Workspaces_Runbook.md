@@ -115,6 +115,68 @@ Use the structured error `category`, `frontend_state`, and `retryable` fields fi
 | Archived workspace link fails | `workspace_unavailable` | Expected. Owner must unarchive or create a new workspace. |
 | Active collaborator session suddenly fails | `inactive_session` | Check `expires_at`, `revoked_at`, actor revocation, and signing secret stability. A fresh link/session is usually required. |
 
+## Preview gateway setup
+
+Promotion can publish a logical `runtime://canonical/{workspace_id}/{snapshot_id}`
+target. The deployment running the preview must register its rendered app under this
+reference. For branch previews use the exact reference supplied at preview boot.
+The API does not host a renderer. Keep custom external broker base URLs on their
+existing handler. For the standard relative URL, route GETs on the preview origin
+to a gateway and leave owner renewals on the API.
+
+1. Place the renderer on a private listener accessible only to the gateway. Keep
+   rendered documents on an isolated origin without application cookies. Disable
+   request URL and credential logging and caching on the gateway, API and renderer.
+2. Send the exact GET path and query to the fixed, trusted API origin with the
+   requesting actor's authentication. Supply the external collaborator session via
+   `X-Prototype-Session` when applicable. Never use a shared gateway account.
+3. Require status 200 and a matching `X-Prototype-Preview-Handle` response header.
+   Forward only that handle to the renderer. Drop incoming handoff headers, query
+   strings, cookies and credentials. Repeat authorization for every retrieval.
+4. The renderer calls `PrototypeWorkspacesRepo.get_preview_handle_record(handle)`
+   on the shared repository. Require an active row, then look up `target_ref` in
+   its own runtime registry. Refuse missing or unknown targets. Never fetch the
+   reference as an arbitrary URL or put it in a response or redirect.
+
+Example gateway handler for single-document previews. Mount on the isolated preview
+site. Supply deployment-owned `api` and `renderer` HTTP clients pinned to their
+respective origins with redirects disabled, per-request cookie isolation and bounded
+timeouts. The private renderer serves a self-contained document at `/render` and
+returns 404 for an unavailable target. The gateway discards upstream headers.
+
+```python
+@preview.get("/api/v1/prototype-previews/{handle}")
+async def preview_document(handle: str, request: Request) -> Response:
+    if not re.fullmatch(r"pph_[a-f0-9]{32}", handle):
+        raise HTTPException(404)
+    auth = {
+        name: request.headers[name]
+        for name in ("Authorization", "X-API-KEY", "X-Prototype-Session")
+        if name in request.headers
+    }
+    check = await api.get(
+        f"/api/v1/prototype-previews/{handle}",
+        params=request.query_params.multi_items(),
+        headers=auth,
+    )
+    approved = check.headers.get("X-Prototype-Preview-Handle")
+    if check.status_code != 200 or approved != handle:
+        raise HTTPException(404)
+    page = await renderer.get("/render", headers={"X-Prototype-Preview-Handle": approved})
+    if page.status_code != 200:
+        raise HTTPException(404)
+    return Response(page.content, media_type="text/html", headers={
+        "Cache-Control": "private, no-store",
+        "Referrer-Policy": "no-referrer",
+        "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:",
+    })
+```
+
+The example requires an authenticated fetch. A browser navigation without credentials
+cannot redeem a grant. A deployment that supports browser sessions must authenticate
+at the gateway and use the current user's server-side session for the API check.
+Never put account or collaborator credentials in the URL.
+
 ## Preview Health Triage
 
 Preview access is intentionally brokered. Clients should never receive raw runtime target URLs.
