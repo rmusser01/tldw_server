@@ -353,6 +353,20 @@ def get_media_status_by_id(
     )
 
 
+def get_document_source_revision(db: MediaDbLike | MediaDbSession, media_id: int) -> dict[str, Any] | None:
+    """Return the active media and selected transcript revision for derived document reads."""
+    db_instance = unwrap_media_database_like(db)
+    if is_media_database_like(db_instance):
+        return MediaLookupRepository.from_legacy_db(db_instance).document_source_revision(media_id)
+    reader = _require_read_method(
+        db,
+        "get_document_source_revision",
+        error_message="db must expose the document source revision read contract.",
+    )
+    revision: dict[str, Any] | None = reader.get_document_source_revision(media_id)
+    return revision
+
+
 def get_media_source_projection(
     db: MediaDbLike | MediaDbReadLike,
     media_id: int,
@@ -1713,6 +1727,7 @@ __all__ = [
     "read_operation_owned_clone_media_readiness",
     "read_operation_owned_clone_media_publication_state",
     "get_media_by_id",
+    "get_document_source_revision",
     "get_media_source_projection",
     "get_media_status_by_id",
     "get_media_by_uuid",
