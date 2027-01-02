@@ -1502,7 +1502,8 @@ export const chatRagMethods = {
             ? {
                 include_native_completion: true,
                 include_reasoning_history_support: true,
-                include_existing_input_system_messages_support: true
+                include_existing_input_system_messages_support: true,
+                include_saved_context_rows_support: true
               }
             : {})
         })

@@ -484,6 +484,13 @@ async def _prepare_versioned_history(
                 return _admit_selected_durable_history(
                     chat_db, final_conversation_id, request_data, turn_spec, history_runtime, state, conn,
                 )
+            arming = _sync_outbox_arming.current_sync_outbox_arming.get()
+            if arming is not None and chat_db.conversation_store.has_document_chat_link(
+                final_conversation_id, owner_id=arming.owner_id, conn=conn,
+            ):
+                raise _fastapi.HTTPException(409, detail={
+                    "status": "unsupported_history_capability", "code": "sync_owner_unsupported",
+                })
             if selection is None:
                 raise HistorySelectionError("unsupported_projection")
             snap, content = chat_db.validate_history_selection(
@@ -580,6 +587,7 @@ async def _prepare_versioned_history(
                 else:
                     content = tuple(item for item in content if item["id"] != regenerate_reply_id)
             else:
+                appended_ids: list[str] = []
                 accepted = chat_db.append_selected_history_inputs(
                     final_conversation_id,
                     selection,
@@ -589,7 +597,10 @@ async def _prepare_versioned_history(
                     conn=conn,
                     history_branch=getattr(request_data, "tldw_history_branch", None),
                     history_edit=edit_target,
+                    appended_ids_out=appended_ids,
                 )
+                if arming is not None:
+                    arming.enqueue_messages(chat_db, conn, final_conversation_id, appended_ids)
             return snap, content, accepted, state["conversation"], context
 
     try:

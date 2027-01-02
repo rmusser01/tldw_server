@@ -1532,6 +1532,19 @@ def test_a_message_in_a_chat_another_dataset_holds_is_not_published(
     assert chacha_db.get_message_by_id(QUESTION) is not None
 
 
+def test_document_attached_after_admission_is_not_published(chacha_db: CharactersRAGDB, sync_service: SyncV2Service) -> None:
+    _save_chat(chacha_db)
+    _save_message(chacha_db, QUESTION)
+    store = chacha_db.conversation_store
+    store.attach_document_chat(
+        CHAT, owner_id=USER, media_uuid="private-media",
+        expected_record=store.document_chat_record(chacha_db.get_conversation_by_id(CHAT)),
+    )
+    assert _drain(chacha_db, sync_service) == _result(dropped=2)
+    assert _log(sync_service) == []
+    assert _outbox(chacha_db) == []
+
+
 def test_a_workspace_chat_is_never_published(chacha_db: CharactersRAGDB, sync_service: SyncV2Service) -> None:
     chacha_db.workspace_store.upsert_workspace("outbox-workspace", "Outbox workspace")
     _save_chat(chacha_db, scope_type="workspace", workspace_id="outbox-workspace")

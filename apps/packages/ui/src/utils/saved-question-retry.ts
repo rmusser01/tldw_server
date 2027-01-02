@@ -66,13 +66,14 @@ export const savedQuestionChatKindOf = (
  */
 export const plainSavedQuestionClientManaged = (capture: HistoryCaptureResultV1 | null | undefined): boolean => {
   if (capture?.status !== "captured" || capture.native_completion_v1?.supported !== true) return true
+  const savedRowsKept = capture.native_completion_v1.saved_context_rows_supported === true
   const reasoningKept = capture.native_completion_v1.reasoning_history_supported === true
   const text = new Map(capture.selected_content.map((row) => [row.id, row.message]))
   return capture.rows.some((row) => {
-    if (row.role === "system") return true
+    if (row.role === "system") return !savedRowsKept
     if (row.role !== "assistant") return false
     const content = text.get(row.id) ?? ""
-    return Boolean(decodeChatErrorPayload(content)) || (!reasoningKept && removeReasoning(content) !== content)
+    return (!savedRowsKept && Boolean(decodeChatErrorPayload(content))) || (!reasoningKept && removeReasoning(content) !== content)
   })
 }
 
