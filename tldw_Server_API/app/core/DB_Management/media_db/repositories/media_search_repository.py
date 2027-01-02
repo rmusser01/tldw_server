@@ -145,6 +145,58 @@ def _is_sqlite_fts_query_error(err: Exception) -> bool:
     )
 
 
+_PG_URL_HOSTNAME_PATTERN = r"^(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//(?:[^/?#]*@)?(\[[^][]+\]|[^@:/?#\[\]]+)(?:[:/?#]|$)"
+
+
+def _append_domain_filter(
+    backend_type: BackendType,
+    domain: str | None,
+    conditions: list[str],
+    params: list[Any],
+) -> None:
+    """Append a case-insensitive hostname equality filter for SQLite or PostgreSQL."""
+    if not isinstance(domain, str) or not domain:
+        return
+    raw = domain.strip()
+    if raw.startswith("[") and raw.endswith("]"):
+        normalized = raw[1:-1].strip().lower()
+    else:
+        normalized = raw.lower()
+    if not normalized:
+        conditions.append("1 = 0")
+        return
+    if backend_type == BackendType.SQLITE:
+        conditions.append("media_hostname(m.url) = ?")
+    else:
+        # Match just the hostname within the authority, dropping
+        # userinfo, IPv6 brackets and port, as urlparse().hostname does.
+        conditions.append("lower(btrim(substring(m.url FROM ?), '[]')) = ?")
+        params.append(_PG_URL_HOSTNAME_PATTERN)
+    params.append(normalized)
+
+
+def _resolve_sort_order(backend_type: BackendType, sort_by: str | None, default_order: str) -> str:
+    """Return the SQL ORDER BY clause for a supported media search sort key."""
+    if sort_by in ("title_asc", "title_desc"):
+        direction = "ASC" if sort_by == "title_asc" else "DESC"
+        if backend_type == BackendType.POSTGRESQL:
+            return f"LOWER(m.title) {direction}, m.title {direction}, m.id {direction}"
+        return f"m.title COLLATE NOCASE {direction}, m.id {direction}"
+    return {
+        "date_desc": "m.ingestion_date DESC, m.last_modified DESC, m.id DESC",
+        "date_asc": "m.ingestion_date ASC, m.last_modified ASC, m.id ASC",
+        "last_modified_asc": "m.last_modified ASC, m.id ASC",
+    }.get(sort_by or "", default_order)
+
+
+def _select_version_projection(backend_type: BackendType, include_analysis: bool) -> tuple[str, str]:
+    """Return the latest-version SELECT list and JOIN clause for page reads."""
+    if not include_analysis:
+        return LATEST_SOURCE_METADATA, ""
+    join = LATEST_SOURCE_JOIN_POSTGRES if backend_type == BackendType.POSTGRESQL else LATEST_SOURCE_JOIN_SQLITE
+    return "latest.safe_metadata, latest.analysis_content", join
+
+
 class MediaSearchRepository:
     """Repository for canonical media search reads."""
 
@@ -243,15 +295,7 @@ class MediaSearchRepository:
         if backend_type == BackendType.SQLITE:
             append_sqlite_media_visibility(conditions, params)
 
-        if domain:
-            if backend_type == BackendType.SQLITE:
-                conditions.append("media_hostname(m.url) = ?")
-            else:
-                # Match just the hostname within the authority, dropping
-                # userinfo, IPv6 brackets and port, as urlparse().hostname does.
-                conditions.append("lower(btrim(substring(m.url FROM ?), '[]')) = ?")
-                params.append(r"^(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//(?:[^/?#]*@)?(\[[^][]+\]|[^@:/?#\[\]]+)(?:[:/?#]|$)")
-            params.append(domain)
+        _append_domain_filter(backend_type, domain, conditions, params)
 
         if media_ids_filter:
             if not all(isinstance(media_id, (int, str)) for media_id in media_ids_filter):
@@ -313,17 +357,7 @@ class MediaSearchRepository:
                 fts_query = sqlite_match_expression(term)
 
         default_order = "m.last_modified DESC, m.id DESC"
-        order = {
-            "date_desc": "m.ingestion_date DESC, m.last_modified DESC, m.id DESC",
-            "date_asc": "m.ingestion_date ASC, m.last_modified ASC, m.id ASC",
-            "last_modified_asc": "m.last_modified ASC, m.id ASC",
-        }.get(sort_by or "", default_order)
-        if sort_by in ("title_asc", "title_desc"):
-            direction = "ASC" if sort_by == "title_asc" else "DESC"
-            if backend_type == BackendType.POSTGRESQL:
-                order = f"LOWER(m.title) {direction}, m.title {direction}, m.id {direction}"
-            else:
-                order = f"m.title COLLATE NOCASE {direction}, m.id {direction}"
+        order = _resolve_sort_order(backend_type, sort_by, default_order)
 
         def _read_page(query: str | None) -> tuple[list[dict[str, Any]], int]:
             """Count and page the same field alternatives inside the independent filters."""
@@ -428,13 +462,7 @@ class MediaSearchRepository:
             # Every search source yields one row per Media id. Select the
             # page before reading version metadata so off-page history stays
             # out of the query.
-            version_fields = LATEST_SOURCE_METADATA
-            version_join = ""
-            if include_analysis:
-                version_fields = "latest.safe_metadata, latest.analysis_content"
-                version_join = (
-                    LATEST_SOURCE_JOIN_POSTGRES if backend_type == BackendType.POSTGRESQL else LATEST_SOURCE_JOIN_SQLITE
-                )
+            version_fields, version_join = _select_version_projection(backend_type, include_analysis)
             page_sql = (
                 f"SELECT m.*, {version_fields} FROM ("  # nosec B608
                 f"SELECT {', '.join(select_parts)} {source} {where} ORDER BY {page_order} LIMIT ? OFFSET ?"
