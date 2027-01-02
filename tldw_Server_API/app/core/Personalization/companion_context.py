@@ -17,7 +17,7 @@ from tldw_Server_API.app.core.Personalization.companion_relevance import (
     rank_companion_candidates,
 )
 from tldw_Server_API.app.core.Personalization.companion_user_ids import (
-    resolve_existing_companion_storage_user_id,
+    open_companion_database,
 )
 
 _MAX_COMPANION_CONTEXT_TOTAL_CHARS = 1_200
@@ -138,7 +138,7 @@ def _load_ranked_companion_candidates(
 ) -> dict[str, Any]:
     personalization_db = db
     if personalization_db is None:
-        personalization_db = PersonalizationDB.for_user(resolve_existing_companion_storage_user_id(user_id))
+        personalization_db = open_companion_database(user_id)
     profile = personalization_db.get_or_create_profile(user_id)
     if not bool(profile.get("enabled", 0)):
         return {

@@ -25,6 +25,7 @@ from tldw_Server_API.app.core.DB_Management.Personalization_DB import Personaliz
 from tldw_Server_API.app.core.Metrics import get_metrics_registry
 from tldw_Server_API.app.core.Personalization.companion_derivations import refresh_companion_knowledge_cards
 from tldw_Server_API.app.core.Personalization.companion_user_ids import (
+    open_companion_database,
     resolve_existing_companion_storage_user_id,
 )
 
@@ -359,7 +360,7 @@ class PersonalizationConsolidationService:
                 targets.append(
                     ConsolidationTarget(
                         logical_user_id=str(logical_user_id),
-                        storage_user_id=storage_user_id,
+                        storage_user_id=_resolve_user_storage_id(logical_user_id),
                     )
                 )
 
@@ -384,7 +385,7 @@ class PersonalizationConsolidationService:
                 targets = []
 
         return sorted(
-            {target for target in targets},
+            set(targets),
             key=lambda target: (target.logical_user_id, target.storage_user_id),
         )
 
@@ -396,8 +397,8 @@ class PersonalizationConsolidationService:
 
     @staticmethod
     def _get_user_db(user_id: str, *, storage_user_id: str | None = None) -> PersonalizationDB:
-        storage_user_id = storage_user_id or _resolve_user_storage_id(user_id)
-        return PersonalizationDB.for_user(storage_user_id)
+        # An enumerated path may have become stale since the scan.
+        return open_companion_database(user_id)
 
     @staticmethod
     def _score_topics_from_events(events: list[dict]) -> dict[str, float]:

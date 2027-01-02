@@ -72,7 +72,8 @@ Personalization provides opt-in user memory and companion-context helpers for pr
 
 - `PersonalizationDB` owns profiles, opt-in state, semantic memories, explicit activity, derived cards, goals, and reflections.
 - Collections DB stores companion reflection notifications and related delivery artifacts.
-- `companion_user_ids.py` provides stable companion storage identifiers so adjacent modules do not invent user-id mappings.
+- Use `companion_user_ids.open_companion_database(user_id)` for personalization reads and writes. Pass the logical user ID to row operations. Numeric IDs retain their directories. Text IDs use the existing preferred HMAC directory, then an owner-matched legacy HMAC or SHA-1 directory, falling back to the preferred directory for new accounts.
+- When historical files overlap, opening the store copies only the matching owner's profile, memories, events, topics, cards and goals. Current preferences, prior purges and existing rows win conflicts. An import receipt commits with the rows and survives deletion, purge and later migration. A purge also blocks future imports for that owner from legacy stores that were offline during the purge, even after a new opt-in. This also applies when the selected profile comes from a legacy file that recorded the purge before import receipts existed. Historical source files remain read-only and may still contain old data. Retire older writers before upgrading. Encrypted Personal Context records have a separate lifecycle and are excluded.
 - Raw activity and derived cards are separate data classes; preserve that distinction when adding new companion features.
 
 ### Security And Operations
