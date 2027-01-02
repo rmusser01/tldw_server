@@ -1,7 +1,7 @@
 """Read-only generation configuration checks and output estimates."""
 
-from collections.abc import Sequence
-from typing import Literal
+from collections.abc import Awaitable, Callable, Sequence
+from typing import Any, Literal
 
 from loguru import logger
 
@@ -21,7 +21,6 @@ from tldw_Server_API.app.core.VN_Assets.vn_asset_schemas import (
     VNAssetSlotPreflight,
     VNAssetSlotResponse,
 )
-from tldw_Server_API.app.services import storage_quota_service
 from tldw_Server_API.app.services.worker_startup_policy import worker_route_default
 
 
@@ -104,6 +103,7 @@ async def populate_preflight_storage(
     preflight: VNAssetGenerationPreflightResponse,
     items: Sequence[VNAssetItemResponse],
     *,
+    storage_service_provider: Callable[[], Awaitable[Any]],
     owner_user_id: int,
     pack_id: int,
 ) -> VNAssetGenerationPreflightResponse:
@@ -115,7 +115,7 @@ async def populate_preflight_storage(
         storage.registered_bytes = storage.approved_bytes = 0
     try:
         if has_registered_items or (estimate and storage.unknown_output_count == 0):
-            storage_service = await storage_quota_service.get_storage_service()
+            storage_service = await storage_service_provider()
             if has_registered_items:
                 files_repo = await storage_service.get_generated_files_repo()
                 storage.registered_bytes, storage.approved_bytes = await registered_pack_storage(

@@ -54,7 +54,6 @@ core.Audit -> core.RAG: 2
 core.AuthNZ -> api.v1.API_Deps: 3
 core.AuthNZ -> services: 1
 core.Claims_Extraction -> api.v1.utils: 1
-core.CodeGraph -> services: 1
 core.Collections -> services: 1
 core.DB_Management -> core.Admin_Webhooks: 2
 core.DB_Management -> core.Agent_Client_Protocol: 1
@@ -102,7 +101,7 @@ core.Sharing -> api.v1.API_Deps: 1
 core.Slides -> services: 1
 core.TTS -> services: 1
 core.UserProfiles -> services: 1
-core.VN_Assets -> services: 2
+core.VN_Assets -> services: 1
 core.Watchlists -> services: 4
 core.Workflows -> services: 2
 core.Workspaces -> services: 1

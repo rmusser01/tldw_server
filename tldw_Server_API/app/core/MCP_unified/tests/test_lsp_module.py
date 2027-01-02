@@ -21,7 +21,7 @@ from mcp_unified.lsp import (
 from tldw_Server_API.app.core.MCP_unified.modules.base import ModuleConfig
 from tldw_Server_API.app.core.MCP_unified.modules.implementations.lsp_module import LSPModule
 from tldw_Server_API.app.core.MCP_unified.protocol import RequestContext
-from tldw_Server_API.app.services.mcp_hub_workspace_root_resolver import McpHubWorkspaceRootResolver
+from tldw_Server_API.app.core.Sandbox.workspace_root_resolver import McpHubWorkspaceRootResolver
 
 pytestmark = pytest.mark.unit
 _Result = TypeVar("_Result")
