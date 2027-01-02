@@ -12,6 +12,7 @@ PROVIDER_STREAM_ERROR_MESSAGES = {
     ),
     "model_denied": "The selected model is disabled by administrator policy.",
     "provider_configuration_invalid": "The selected provider configuration is invalid.",
+    "invalid_provider_request": "The request is not valid for the selected provider.",
     "model_not_available": "The selected model is not available for this provider.",
     "provider_model_inventory_unavailable": (
         "The provider's model list could not be checked right now, so the model could not be confirmed. "

@@ -3099,3 +3099,51 @@ def test_pbt_update_character_api(
         assert db_char_after_update["name"] == payload_sent_to_lib["name"]
     if "image_base64" in payload_sent_to_lib:
         assert (db_char_after_update["image"] is not None) == (payload_sent_to_lib["image_base64"] is not None)
+
+
+def test_build_conflict_import_response_handles_lookup_errors_and_reuses_name_row():
+    from tldw_Server_API.app.api.v1.endpoints.characters_endpoint import _build_conflict_import_response
+
+    class _FailingLookupDB:
+        backend_type = "sqlite"
+
+        def get_character_card_by_id(self, _cid: int):
+            raise CharactersRAGDBError("transient lookup failure")
+
+    err = ConflictError("duplicate", entity_id=42)
+    assert _build_conflict_import_response(err, _FailingLookupDB()) is None
+
+    class _NameReuseDB:
+        backend_type = "sqlite"
+        id_lookups = 0
+
+        def get_character_card_by_name(self, name: str):
+            return {
+                "id": 7,
+                "name": name,
+                "description": "Saved card",
+                "personality": "",
+                "scenario": "",
+                "system_prompt": "",
+                "first_message": "Hi",
+                "message_example": "",
+                "creator_notes": "",
+                "alternate_greetings": [],
+                "tags": [],
+                "creator": "",
+                "character_version": "1",
+                "extensions": {},
+                "version": 1,
+                "client_id": "test",
+            }
+
+        def get_character_card_by_id(self, _cid: int):
+            self.id_lookups += 1
+            raise AssertionError("should reuse name-lookup row instead of re-querying by id")
+
+    reuse_db = _NameReuseDB()
+    resp = _build_conflict_import_response(ConflictError("duplicate", entity_id="ReuseMe"), reuse_db)
+    assert resp is not None
+    assert resp.id == 7
+    assert resp.name == "ReuseMe"
+    assert reuse_db.id_lookups == 0

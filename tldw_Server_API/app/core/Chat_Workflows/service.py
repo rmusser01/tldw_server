@@ -322,7 +322,7 @@ class ChatWorkflowService:
         if not normalized_user_message:
             raise ValueError("user_message must not be empty")
 
-        run = await self._require_run_async(run_id)
+        run: dict[str, Any] | None = None
         if idempotency_key is not None:
             existing_by_key = await self._db_call_async(
                 "get_round_by_idempotency_key",
@@ -330,6 +330,7 @@ class ChatWorkflowService:
                 idempotency_key,
             )
             if existing_by_key is not None:
+                run = await self._require_run_async(run_id)
                 self._validate_replayed_round(
                     existing_round=existing_by_key,
                     run=run,
@@ -338,6 +339,9 @@ class ChatWorkflowService:
                 )
                 if str(existing_by_key.get("status") or "").strip().lower() != "failed":
                     return await self.project_run(run)
+
+        if run is None:
+            run = await self._require_run_async(run_id)
 
         if run.get("status") != "active":
             raise ValueError("run is not active")

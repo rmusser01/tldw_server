@@ -1047,3 +1047,85 @@ async def test_respond_to_round_preserves_current_prompt_when_continue_omits_nex
     assert first["current_prompt"] == "Defend your evidence."
     assert second["current_prompt"] == "Defend your evidence."
     assert second["current_round_index"] == 2
+
+
+@pytest.mark.asyncio
+async def test_respond_to_round_reads_run_after_idempotency_replay_hit(fake_chat_workflows_db):
+    """Concurrent replay must project the run snapshot fetched after the idempotency hit."""
+    class SingleRoundOrchestrator:
+        async def run_round(self, **kwargs):
+            return {
+                "debate_llm_message": "Noted.",
+                "moderator_decision": "finish",
+                "moderator_summary": "Done.",
+                "next_user_prompt": None,
+            }
+
+    call_order: list[str] = []
+    orig_get_round = fake_chat_workflows_db.get_round_by_idempotency_key
+    orig_get_run = fake_chat_workflows_db.get_run
+
+    def tracked_get_round(run_id: str, key: str):
+        call_order.append("get_round_by_idempotency_key")
+        return orig_get_round(run_id, key)
+
+    def tracked_get_run(run_id: str):
+        call_order.append("get_run")
+        return orig_get_run(run_id)
+
+    service = ChatWorkflowService(
+        db=fake_chat_workflows_db,
+        question_renderer=None,
+        dialogue_orchestrator=SingleRoundOrchestrator(),
+    )
+    run = service.start_run(
+        tenant_id="default",
+        user_id="user-1",
+        template={
+            "id": 25,
+            "title": "Replay Ordering",
+            "version": 1,
+            "steps": [
+                {
+                    "id": "debate",
+                    "step_index": 0,
+                    "step_type": "dialogue_round_step",
+                    "base_question": "State your thesis.",
+                    "question_mode": "stock",
+                    "context_refs": [],
+                    "dialogue_config": {
+                        "goal_prompt": "Test replay order.",
+                        "opening_prompt_mode": "base_question",
+                        "user_role_label": "Author",
+                        "debate_llm_config": {"provider": "openai", "model": "gpt-4o-mini"},
+                        "moderator_llm_config": {"provider": "openai", "model": "gpt-4o-mini"},
+                        "max_rounds": 2,
+                        "finish_conditions": ["done"],
+                        "context_refs": [],
+                        "debate_instruction_prompt": "Reply.",
+                        "moderator_instruction_prompt": "Finish.",
+                    },
+                }
+            ],
+        },
+        source_mode="saved_template",
+        selected_context_refs=[],
+    )
+    first = await service.respond_to_round(
+        run_id=run["run_id"],
+        round_index=0,
+        user_message="Thesis",
+        idempotency_key="replay-order-key",
+    )
+    assert first["status"] == "completed"
+
+    fake_chat_workflows_db.get_round_by_idempotency_key = tracked_get_round
+    fake_chat_workflows_db.get_run = tracked_get_run
+    replayed = await service.respond_to_round(
+        run_id=run["run_id"],
+        round_index=0,
+        user_message="Thesis",
+        idempotency_key="replay-order-key",
+    )
+    assert replayed["status"] == "completed"
+    assert call_order[:2] == ["get_round_by_idempotency_key", "get_run"]

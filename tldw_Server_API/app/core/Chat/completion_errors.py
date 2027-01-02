@@ -89,7 +89,9 @@ def _provider_credential_http_exception_for_code(code: str, message: str | None 
             status_code=status.HTTP_400_BAD_REQUEST,
             detail={"error_code": code, "message": message or _PROVIDER_CREDENTIAL_MESSAGES[code]},
         )
-    if code in ADMIN_POLICY_CODES:
+    if code == "invalid_provider_request":
+        status_code = status.HTTP_400_BAD_REQUEST
+    elif code in ADMIN_POLICY_CODES:
         status_code = status.HTTP_403_FORBIDDEN
     elif code == "provider_rate_limited":
         status_code = status.HTTP_429_TOO_MANY_REQUESTS
