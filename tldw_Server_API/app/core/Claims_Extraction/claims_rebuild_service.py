@@ -119,18 +119,18 @@ def rebuild_claims_for_media(*, db_path: str, media_id: int) -> dict[str, Any]:
             meta = (ch or {}).get("metadata", {}) or {}
             idx = int(meta.get("chunk_index") or meta.get("index") or 0)
             chunk_text_map[idx] = (ch or {}).get("text") or (ch or {}).get("content") or ""
-        # Replace old claims atomically so failed writes keep the previous claim set active.
-        with db.transaction():
-            deleted = db.soft_delete_claims_for_media(media_id)
-            inserted = store_claims(
-                db,
-                media_id=media_id,
-                chunk_texts_by_index=chunk_text_map,
-                claims=claims,
-                extractor=mode,
-            )
-            if inserted <= 0:
-                raise RuntimeError(f"Claims rebuild stored zero replacement claims for media_id={media_id}")
+        # store_claims replaces atomically and notifies reviewers after its commit, so no transaction here.
+        counts: dict[str, int] = {}
+        inserted = store_claims(
+            db,
+            media_id=media_id,
+            chunk_texts_by_index=chunk_text_map,
+            claims=claims,
+            extractor=mode,
+            replace=True,
+            counts=counts,
+        )
+        deleted = counts["deleted"]
         logger.info(f"Claims rebuild: media_id={media_id} deleted={deleted} inserted={inserted}")
         return {
             "outcome": "ok",
@@ -249,17 +249,11 @@ class ClaimsRebuildService:
     def _write_health(self) -> None:
         queue_size = self._queue.qsize()
         user_id = get_claims_monitoring_system_user_id()
-        db_path = None
-        try:
-            db_path = get_user_media_db_path(user_id)
-        except _CLAIMS_REBUILD_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug("Claims rebuild health persistence skipped: {}", exc)
-            return
         should_initialize = not self._health_db_initialized
         try:
             with managed_media_database(
                 client_id=str(settings.get("SERVER_CLIENT_ID", "SERVER_API_V1")),
-                db_path=db_path,
+                db_path=get_user_media_db_path(user_id),
                 initialize=should_initialize,
                 suppress_close_exceptions=_CLAIMS_REBUILD_NONCRITICAL_EXCEPTIONS,
             ) as db:
@@ -277,7 +271,7 @@ class ClaimsRebuildService:
                     last_failure_at=_format_timestamp(failure.get("timestamp")),
                     last_failure_reason=failure.get("error"),
                 )
-        except _CLAIMS_REBUILD_NONCRITICAL_EXCEPTIONS as exc:
+        except Exception as exc:  # noqa: BLE001 - best effort; it must not end the worker or fail a submit
             if should_initialize and not self._health_db_initialized:
                 logger.debug("Claims rebuild health persistence DB setup failed: {}", exc)
             else:
@@ -313,15 +307,15 @@ class ClaimsRebuildService:
                     duration_s=time.time() - start_time,
                     queue_size=self._queue.qsize(),
                 )
-            # A quota refusal fails this task only; uncaught, it would end the worker thread.
-            except (*_CLAIMS_REBUILD_NONCRITICAL_EXCEPTIONS, LLMQuotaExceededError, LLMPolicyRefusal) as e:
+            # Any error fails this task only; uncaught, it would end a worker thread that nothing restarts.
+            except Exception as e:  # noqa: BLE001 - thread boundary, recorded as a failed rebuild
                 if isinstance(e, (LLMQuotaExceededError, LLMPolicyRefusal)):
                     # The owner's limit or a moderation refusal, not a fault: a warning, and no details in the shared health row.
                     error = "llm_quota_exceeded" if isinstance(e, LLMQuotaExceededError) else "llm_policy_refused"
                     logger.warning(f"Claims rebuild refused for media_id={task.media_id}: {error}")
                 else:
                     error = str(e)
-                    logger.error(f"Claims rebuild failed for media_id={task.media_id}: {e}")
+                    logger.error(f"Claims rebuild failed for media_id={task.media_id} ({type(e).__name__}): {e}")
                 failed = True
                 with self._stats_lock:
                     self._stats["failed"] += 1

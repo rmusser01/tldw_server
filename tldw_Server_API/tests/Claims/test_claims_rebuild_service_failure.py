@@ -1,11 +1,16 @@
+import threading
 import time
 from contextlib import contextmanager
 
+import psycopg
 import pytest
+from psycopg_pool import PoolTimeout
 
 from tldw_Server_API.app.core.Claims_Extraction import claims_rebuild_service
 from tldw_Server_API.app.core.Claims_Extraction.claims_rebuild_service import ClaimsRebuildService, ClaimsRebuildTask
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+from tldw_Server_API.app.core.exceptions import StorageUnavailableError
 
 pytestmark = pytest.mark.unit
 
@@ -46,6 +51,45 @@ def test_claims_rebuild_service_worker_handles_failure(monkeypatch):
         assert stats.get("processed", 0) == 0
     finally:
         svc.stop()
+
+
+@pytest.mark.parametrize("error", [BackendDatabaseError, psycopg.OperationalError, PoolTimeout])
+def test_a_database_failure_does_not_end_the_rebuild_worker(monkeypatch, error):
+    """The service never replaces a dead worker, so one failure would stop every later rebuild."""
+    rebuilt = threading.Event()
+
+    def _fail_then_rebuild(*, media_id: int, **_kwargs) -> dict[str, object]:
+        if media_id == 1:
+            raise error("connection lost")
+        rebuilt.set()
+        return {"outcome": "ok"}
+
+    def _health_write_fails_too(*_args, **_kwargs):
+        raise error("connection lost")
+
+    monkeypatch.setattr(claims_rebuild_service, "rebuild_claims_for_media", _fail_then_rebuild)
+    monkeypatch.setattr(claims_rebuild_service, "get_user_media_db_path", lambda _user_id: "health.db")
+    monkeypatch.setattr(claims_rebuild_service, "managed_media_database", _health_write_fails_too)
+    svc = ClaimsRebuildService(worker_threads=1)
+    svc.submit(media_id=1, db_path=":memory:")
+    svc.submit(media_id=2, db_path=":memory:")
+    svc.start()
+    try:
+        assert rebuilt.wait(timeout=30)
+        assert svc.get_stats()["failed"] == 1
+        assert svc.get_health()["last_failure"]["media_id"] == 1
+    finally:
+        svc.stop()
+
+
+def test_unavailable_storage_does_not_fail_the_health_write(monkeypatch):
+    def _no_storage(_user_id):
+        raise StorageUnavailableError("data directory is missing")
+
+    monkeypatch.setattr(claims_rebuild_service, "get_user_media_db_path", _no_storage)
+    svc = ClaimsRebuildService(worker_threads=1)
+    svc.submit(media_id=1, db_path=":memory:")
+    assert svc.get_queue_length() == 1
 
 
 def test_claims_rebuild_service_process_task_delegates_to_rebuild_helper(monkeypatch, tmp_path):
@@ -186,7 +230,9 @@ def test_claims_rebuild_service_process_task_uses_managed_media_database(monkeyp
         ],
     )
 
-    def _fake_store_claims(db, media_id, chunk_texts_by_index, claims, extractor="heuristic"):
+    def _fake_store_claims(db, media_id, chunk_texts_by_index, claims, extractor="heuristic", *, replace, counts):
+        assert replace is True
+        counts["deleted"] = db.soft_delete_claims_for_media(media_id)
         store_calls.append(
             {
                 "db": db,
@@ -280,7 +326,9 @@ def test_rebuild_claims_for_media_returns_success_result(monkeypatch, tmp_path):
         ],
     )
 
-    def _fake_store_claims(db, media_id, chunk_texts_by_index, claims, extractor="heuristic"):
+    def _fake_store_claims(db, media_id, chunk_texts_by_index, claims, extractor="heuristic", *, replace, counts):
+        assert replace is True
+        counts["deleted"] = db.soft_delete_claims_for_media(media_id)
         store_calls.append(
             {
                 "db": db,
@@ -434,10 +482,10 @@ def test_claims_rebuild_process_task_rolls_back_soft_delete_when_store_returns_z
             }
         ],
     )
-    monkeypatch.setattr(claims_rebuild_service, "store_claims", lambda *args, **kwargs: 0)
+    monkeypatch.setattr(MediaDatabase, "upsert_claims", lambda *args, **kwargs: 0)
 
     svc = ClaimsRebuildService(worker_threads=1)
-    with pytest.raises(RuntimeError, match="zero replacement claims"):
+    with pytest.raises(RuntimeError, match="No replacement claims were stored"):
         svc._process_task(ClaimsRebuildTask(media_id=media_id, db_path=db_path))
 
     verify_db = MediaDatabase(db_path=db_path, client_id="1")

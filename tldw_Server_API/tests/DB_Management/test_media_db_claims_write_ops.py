@@ -383,6 +383,7 @@ def test_soft_delete_claims_for_media_respects_backend_specific_cleanup(
         transaction=transaction,
         _get_current_utc_timestamp_str=lambda: "2026-03-22T00:00:00.000Z",
         _execute_with_connection=_execute_with_connection,
+        _fetchone_with_connection=_execute_with_connection,
     )
 
     deleted = runtime_module.soft_delete_claims_for_media(db, 37)
@@ -393,6 +394,7 @@ def test_soft_delete_claims_for_media_respects_backend_specific_cleanup(
         assert any("claims_fts(claims_fts, rowid, claim_text)" in query for query in execute_calls)
     else:
         assert not any("claims_fts(claims_fts, rowid, claim_text)" in query for query in execute_calls)
+        assert execute_calls[0] == "SELECT id FROM Media WHERE id = ? FOR UPDATE"
 
 
 def test_soft_delete_claims_for_media_logs_warning_when_sqlite_cleanup_fails(
