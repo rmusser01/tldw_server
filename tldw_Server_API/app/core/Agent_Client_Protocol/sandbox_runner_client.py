@@ -8,7 +8,7 @@ import os
 import socket
 import uuid
 import weakref
-from collections import defaultdict, deque
+from collections import deque
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,7 +19,6 @@ from loguru import logger
 from tldw_Server_API.app.core.Agent_Client_Protocol.config import ACPSandboxConfig, load_acp_sandbox_config
 from tldw_Server_API.app.core.Agent_Client_Protocol.hardening import (
     bounded_session_update_payload,
-    make_session_update_queue,
     prepare_mcp_servers_for_session,
 )
 from tldw_Server_API.app.core.Agent_Client_Protocol.permission_tiers import determine_permission_tier
@@ -36,7 +35,6 @@ from tldw_Server_API.app.core.Agent_Client_Protocol.runner_client import (
     _exact_tool_input_hash,
     _is_method_not_found_error,
     _merge_runtime_and_governance_permission_outcome,
-    _publish_acp_bus_event,
     _resolve_runtime_permission_outcome,
 )
 from tldw_Server_API.app.core.Agent_Client_Protocol.stdio_client import ACPMessage, ACPResponseError
@@ -111,7 +109,8 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
         self._worker_slots = asyncio.Semaphore(4)
         self._opening: set[asyncio.Future[None]] = set()
         self._stopping = False
-        self._updates: dict[str, deque[dict[str, Any]]] = defaultdict(make_session_update_queue)
+        self._event_buses = {}
+        self._updates: dict[str, deque[dict[str, Any]]] = {}
         self._agent_capabilities: dict[str, Any] = {}
         self._ws_registry: dict[str, SessionWebSocketRegistry] = {}
         self._ws_registry_lock = asyncio.Lock()
@@ -771,13 +770,14 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
                     await self._blocking(self._store_control_record, handle, required=True)
                     self._ensure_running()
                 except BaseException:
-                    self._updates.pop(session_id, None)
+                    self._stop_notifications(session_id)
                     await await_cancellation_safe_cleanup(
                         self._release_backend(self._delete_control_record, session_id)
                     )
                     raise
                 self._sessions[session_id] = handle
                 self._agent_capabilities = capabilities
+                self._start_notifications(session_id, handle.user_id, handle.reader_task)
             return session_id
 
     async def prompt(
@@ -858,7 +858,7 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
             await asyncio.gather(operation.stop_task, return_exceptions=True)
         if self._active_prompts.get(session_id) is operation:
             self._active_prompts.pop(session_id, None)
-            await _publish_acp_bus_event(
+            await self._publish_event(
                 session_id,
                 "prompt_settled",
                 {
@@ -965,7 +965,7 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
             await self._release_ssh_port(ssh_port)
         self._sessions.pop(session_id, None)
         await self._close_session_websockets(session_id)
-        self._updates.pop(session_id, None)
+        self._stop_notifications(session_id)
         self._clear_runtime_policy_session_state(session_id)
         await self._release_backend(self._delete_control_record, session_id)
 
@@ -1093,7 +1093,7 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
         if pending.future is not None and not pending.future.done():
             pending.future.set_result({"outcome": outcome})
 
-        await _publish_acp_bus_event(
+        await self._publish_event(
             session_id,
             "permission_response",
             {
@@ -1133,7 +1133,10 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
             if isinstance(content, dict) and content.get("type") == "text" and isinstance(content.get("text"), str):
                 operation.capture_native_text(content["text"])
 
-        self._updates[str(session_id)].append(bounded_session_update_payload(params))
+        queue = self._updates.get(str(session_id))
+        if queue is None:
+            return
+        queue.append(bounded_session_update_payload(params))
 
         operation = self._active_prompts.get(session_id)
         prompt_active = bool(
@@ -1148,7 +1151,7 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
             "prompt_active": prompt_active,
             "data": params,
         }
-        seq = await _publish_acp_bus_event(
+        seq = await self._publish_event(
             session_id,
             str(kind),
             update_message,
@@ -1226,7 +1229,7 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
             except ValueError as exc:
                 return ACPMessage(jsonrpc="2.0", id=msg.id, error={"code": -32602, "message": str(exc)})
             card = pending_ask.to_wire_card()
-            seq = await _publish_acp_bus_event(
+            seq = await self._publish_event(
                 session_id,
                 "ask_user_request",
                 card,
@@ -1378,7 +1381,7 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
         }
         if isinstance(governance, dict) and governance:
             permission_message["governance"] = governance
-        seq = await _publish_acp_bus_event(
+        seq = await self._publish_event(
             session_id,
             "permission_request",
             permission_message,
@@ -1564,6 +1567,7 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
                         self._sessions[session_id] = restored
                         if restored.agent_capabilities:
                             self._agent_capabilities = restored.agent_capabilities
+                        self._start_notifications(session_id, restored.user_id, restored.reader_task)
                         return restored
 
         if required:
