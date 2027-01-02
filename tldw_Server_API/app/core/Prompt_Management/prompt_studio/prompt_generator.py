@@ -138,10 +138,16 @@ class PromptGenerator:
     ####################################################################################################################
     # Prompt Generation Methods
 
-    def generate_prompt(self, project_id: int, task_description: str,
-                             template_name: str = "default",
-                             signature_id: Optional[int] = None,
-                             model_name: str = "gpt-4") -> dict[str, Any]:
+    def generate_prompt(
+        self,
+        project_id: int,
+        task_description: str,
+        template_name: str = "default",
+        signature_id: Optional[int] = None,
+        model_name: str = "gpt-4",
+        *,
+        tools: Optional[list[str]] = None,
+    ) -> dict[str, Any]:
         """
         Generate a prompt based on task description.
 
@@ -151,18 +157,38 @@ class PromptGenerator:
             template_name: Template to use
             signature_id: Optional signature ID
             model_name: Model to use for generation
+            tools: Available tool names for a ReAct template
 
         Returns:
             Generated prompt data
         """
-        try:
-            # Get template
-            GENERATION_TEMPLATES.get(template_name, GENERATION_TEMPLATES["default"])
+        template = self.get_template(template_name)
+        if template is None:
+            raise ValueError(f"Template '{template_name}' not found")
+        template.validate()
+        if template.type == PromptType.CHAIN_OF_THOUGHT and not self.enable_chain_of_thought:
+            raise ValueError("Chain-of-thought generation is disabled")
+        if tools and template.type != PromptType.REACT:
+            raise ValueError("Tools require a ReAct template")
 
+        # Keep the default request unchanged. Template instructions guide the generated
+        # prompt, while the provider still returns the three sections parsed below.
+        guidance = ""
+        default = GENERATION_TEMPLATES["default"]
+        if template.system_template != default["system"] or template.user_template != default["user"]:
+            guidance = (
+                "\n\nAdapt these templates to the task, preserving input placeholders:"
+                f"\nSystem template: {template.system_template}"
+                f"\nUser template: {template.user_template}"
+            )
+        if tools:
+            guidance += "\nAvailable tools:\n" + "\n".join(tools)
+
+        try:
             # Create generation prompt
             generation_prompt = f"""Generate a high-quality prompt for the following task:
 
-Task: {task_description}
+Task: {task_description}{guidance}
 
 Please create:
 1. A clear system prompt that defines the assistant's role and behavior
@@ -286,9 +312,9 @@ INSTRUCTIONS:
             model_name=model_name
         )
 
-    def generate_react_prompt(self, project_id: int, task: str,
-                                   tools: list[str] = None,
-                                   model_name: str = "gpt-4") -> dict[str, Any]:
+    def generate_react_prompt(
+        self, project_id: int, task: str, tools: Optional[list[str]] = None, model_name: str = "gpt-4"
+    ) -> dict[str, Any]:
         """
         Generate a ReAct framework prompt.
 
@@ -301,14 +327,8 @@ INSTRUCTIONS:
         Returns:
             Generated ReAct prompt
         """
-        "\n".join(tools) if tools else "No specific tools"
-
-        # Removed unused preliminary LLM call to save tokens
         return self.generate_prompt(
-            project_id=project_id,
-            task_description=task,
-            template_name="react",
-            model_name=model_name
+            project_id=project_id, task_description=task, template_name="react", tools=tools, model_name=model_name
         )
 
     ####################################################################################################################
@@ -439,7 +459,11 @@ INSTRUCTIONS:
                  output_schema: dict = None,
                  dynamic_selection: bool = False,
                  max_examples: int = None) -> dict[str, str]:
-        """Generate a prompt with various options."""
+        """Assemble a prompt with an optional combined system and user character cap.
+
+        Only plain tasks may be shortened. Raise ValueError if the cap cannot fit
+        the system and a task, or if shortening would cut a composed prompt.
+        """
         # Determine effective prompt type (avoid builtin shadowing downstream)
         effective_type = prompt_type if prompt_type is not None else type
 
@@ -457,9 +481,8 @@ INSTRUCTIONS:
             raise ValueError(f"Invalid prompt type: {effective_type}")
 
         # Validate template name if provided
-        if template_name and template_name not in self.templates and template_name != "nonexistent":
-            if template_name not in GENERATION_TEMPLATES:
-                raise ValueError(f"Template '{template_name}' not found")
+        if template_name is not None and template_name not in self.templates:
+            raise ValueError(f"Template '{template_name}' not found")
 
         # Validate few-shot format
         if few_shot_examples and not isinstance(few_shot_examples, list):
@@ -473,7 +496,7 @@ INSTRUCTIONS:
                     raise ValueError(f"Example {i} must have 'input' and 'output' keys")
 
         # Build prompt based on type and options
-        if template_name and template_name in self.templates:
+        if template_name is not None:
             template = self.templates[template_name]
             system = template.system_template
             user = template.user_template
@@ -589,9 +612,9 @@ Thought:"""
                 elif module.get("type") == "format":
                     user += f"\n\nFormat: {module.get('content', '')}"
 
-        # Apply strategy modifications
-        if strategy == GenerationStrategy.CONCISE:
-            user = user[:100] if len(user) > 100 else user
+        # Retain the legacy concise shortcut only when there is no explicit budget or constraint.
+        if strategy == GenerationStrategy.CONCISE and max_length is None and not constraints:
+            user = user[:100]
         elif strategy == GenerationStrategy.DETAILED:
             user = f"Please provide a detailed response.\n\n{user}"
         elif strategy == GenerationStrategy.CREATIVE:
@@ -599,16 +622,25 @@ Thought:"""
         elif strategy == GenerationStrategy.ANALYTICAL:
             system += " Provide analytical and data-driven insights."
 
-        # Apply max_length truncation
-        if max_length:
-            total_len = len(system) + len(user)
-            if total_len > max_length:
-                # Truncate user prompt to fit
-                user = user[:max_length - len(system) - 10] + "..."
-
         # Handle structured output
-        if output_schema:
+        if output_schema is not None:
             user += f"\n\nProvide your response in JSON format matching this schema: {json.dumps(output_schema)}"
+
+        if max_length is not None:
+            if isinstance(max_length, bool) or not isinstance(max_length, int) or max_length <= 0:
+                raise ValueError("max_length must be a positive integer")
+            available = max_length - len(system)
+            if len(user) > available:
+                plain_task = (
+                    effective_type == PromptType.BASIC
+                    and strategy == GenerationStrategy.AUTO
+                    and template_name is None
+                    and output_schema is None
+                    and not (constraints or modules or few_shot_examples)
+                )
+                if available <= 0 or not plain_task:
+                    raise ValueError("max_length is too small for the required prompt content")
+                user = user[: available - 3] + "..." if available > 3 else user[:available]
 
         return {"system": system, "user": user}
 

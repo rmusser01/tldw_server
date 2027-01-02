@@ -25,7 +25,7 @@ from tldw_Server_API.app.core.Chat.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.Chat.Chat_Deps import SanitizedProviderStreamError
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio import test_runner
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_case_manager import (
-    TestCaseManager,
+    TestCaseManager as StudioTestCaseManager,
 )
 
 pytestmark = pytest.mark.unit
@@ -679,7 +679,7 @@ async def test_test_case_manager_strict_mode_does_not_convert_failure_to_empty_l
         raise safe_error
 
     monkeypatch.setattr(test_runner.TestRunner, "run_multiple_tests", _fail, raising=True)
-    manager = TestCaseManager(_EndpointDb())
+    manager = StudioTestCaseManager(_EndpointDb())
 
     with pytest.raises(SanitizedProviderStreamError) as exc_info:
         await manager.run_batch_tests(

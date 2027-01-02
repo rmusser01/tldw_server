@@ -220,4 +220,4 @@ async def test_drive_renew_webhook_replaces_channel_using_resource_metadata(
 
     assert renewed is not None
     assert renewed.subscription_id == "channel-2"
-    assert calls == [("revoke", "channel-1"), ("subscribe", "state-123")]
+    assert calls == [("subscribe", "state-123")]

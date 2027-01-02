@@ -106,6 +106,12 @@ Get a paginated list of characters.
 ]
 ```
 
+### Filter and edit character tags
+
+- `GET /api/v1/characters/filter` matches exact, case-sensitive tags across the full catalog before applying `offset` and `limit`. Repeat `tags` to match any supplied tag, or set `match_all=true` to require every tag. Percent signs and underscores are literal. With no tags, the route lists active cards in name order.
+- `GET /api/v1/characters/query` omits portrait bytes by default. `image_present` indicates a nonempty stored portrait. Set `include_image_base64=true` to receive it.
+- `POST /api/v1/characters/tags/operations` applies a rename, merge or delete to every active card with the exact source tag. Check `failed_character_ids` for individual edits that failed, including version conflicts.
+
 ### Update Character
 
 Update an existing character's information.
@@ -149,6 +155,21 @@ Soft delete a character (marks as deleted but preserves data).
 ```
 
 ---
+
+### Cross-session character memories
+
+The memory routes under `/api/v1/characters/{character_id}/memories` use the
+resolved card ID. For example, `/characters/007/memories` and
+`/characters/7/memories` return the same collection for the signed-in user.
+Responses use `"7"` as the character ID. Creation and extraction save new
+memories under that canonical ID.
+
+Older zero-padded profiles remain intact. Their memories participate in the
+same pagination, edits, archive and delete operations, extraction duplicate
+checks and chat recall. Memory IDs and source conversations stay unchanged.
+Archived entries appear only with `include_archived=true`. New chat snapshots
+include active memories from both histories. Previously saved snapshots stay
+unchanged.
 
 ### Deprecated: Legacy Completion Endpoint
 
