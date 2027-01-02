@@ -185,7 +185,7 @@ class HuggingFaceEmbeddingsAdapter(EngineEmbeddingsMixin, EmbeddingsProvider):
             or len(data) != len(texts)
             or any(not isinstance(vector, list) or not vector for vector in data)
         ):
-            raise EmbeddingsUpstreamError(502, "Invalid Hugging Face embeddings response format")
+            raise EmbeddingsUpstreamError(502, "Invalid Hugging Face embeddings response format", malformed=True)
         return {
             "data": [{"index": i, "embedding": vec} for i, vec in enumerate(data)],
             "object": "list",

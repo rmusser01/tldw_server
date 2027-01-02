@@ -39,6 +39,7 @@
   - Runtime: `core/Embeddings/provider_runtime.py` (`create_embeddings_batch_async`: cache, circuit breaker, vector validation)
   - Engine: `Embeddings_Server/Embeddings_Create.py` provides provider adapters, batching, warmup, and model storage resolution
   - Vector store: `ChromaDB_Library.py` manages per-user collections and safe pathing; pgvector via RAG vector store factory
+  - Media and content jobs share `media_embeddings.generate_media_embedding_batch`. If the primary call fails, the whole batch can fall back once to Hugging Face. A malformed returned batch or a storage failure never triggers another provider call. Job results, stage checkpoints and stored vector metadata use the successful batch's `embedding_provider` and `embedding_model`. Empty-media handling stays with the caller.
   - Redis worker: `services/redis_worker.py` (media embeddings via Redis Streams; root Jobs status)
 - Key Components:
   - Circuit breaker and registry — `tldw_Server_API/app/core/Infrastructure/circuit_breaker.py`

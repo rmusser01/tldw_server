@@ -47,7 +47,7 @@ class CohereEmbeddingsAdapter(EmbeddingsProvider):
         except (AttributeError, IndexError, KeyError, TypeError, ValueError):
             embs = None
         if not embs:
-            raise EmbeddingsUpstreamError(502, "Invalid Cohere response format")
+            raise EmbeddingsUpstreamError(502, "Invalid Cohere response format", malformed=True)
         return {
             # A non-list value passes through so provider_runtime's validation answers 502.
             "data": [{"index": i, "embedding": vec} for i, vec in enumerate(embs)]

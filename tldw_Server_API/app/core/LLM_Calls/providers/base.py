@@ -269,10 +269,11 @@ class EmbeddingsUpstreamError(Exception):
     swallow it. ``message`` is fixed text and never carries upstream content.
     """
 
-    def __init__(self, status_code: int, message: str) -> None:
+    def __init__(self, status_code: int, message: str, *, malformed: bool = False) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.message = message
+        self.malformed = malformed
 
 
 class EmbeddingsProvider(ABC):

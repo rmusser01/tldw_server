@@ -1005,7 +1005,7 @@ class MLXEmbeddingsAdapter(EmbeddingsProvider):
             result = await super().aembed(request)
             data = result.get("data") if isinstance(result, dict) else None
             if not data:
-                raise EmbeddingsUpstreamError(502, "MLX embeddings returned empty data")
+                raise EmbeddingsUpstreamError(502, "MLX embeddings returned empty data", malformed=True)
             rows = [{"index": i, "embedding": item.get("embedding", [])} for i, item in enumerate(data)]
         except (AttributeError, IndexError, KeyError, OSError, RuntimeError, TimeoutError, TypeError, ValueError):
             failed = True
