@@ -87,6 +87,33 @@ def test_failed_negotiation_is_retried_without_retaining_connection_details(
                for key, value in pg_util._NEGOTIATED_OPTIONS_CACHE.items())
 
 
+def test_explicit_caller_options_are_never_overwritten_on_guc_error(
+    probes: list[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import psycopg
+
+    def reject_guc(dsn: str):
+        probes.append(_options(dsn))
+        raise RuntimeError("unrecognized configuration parameter \"custom.guc\"")
+
+    monkeypatch.setattr(psycopg, "connect", reject_guc)
+    dsn = "postgresql://reader:secret1@db.local/jobs?options=-c%20search_path%3Dtenant_a%20-c%20custom.guc%3D1"
+    result = pg_util.negotiate_pg_dsn(dsn)
+    assert _options(result) == "-c search_path=tenant_a -c custom.guc=1"
+    # Only the caller's explicit options should have been probed (no generated-timeout fallback)
+    assert probes == ["-c search_path=tenant_a -c custom.guc=1"]
+    assert pg_util._NEGOTIATED_OPTIONS_CACHE == {}
+
+
+def test_password_rotation_reuses_negotiated_cache_entry(probes: list[str]) -> None:
+    dsn1 = "postgresql://reader:pass-one@db.local/jobs?password=q1"
+    dsn2 = "postgresql://reader:pass-two@db.local/jobs?password=q2"
+    out1 = pg_util.negotiate_pg_dsn(dsn1)
+    out2 = pg_util.negotiate_pg_dsn(dsn2)
+    assert "pass-one" in out1 and "pass-two" in out2
+    assert len(probes) == 1
+
+
 @pytest.mark.pg_jobs
 def test_real_server_sees_requested_session_settings(jobs_pg_dsn: str) -> None:
     import psycopg

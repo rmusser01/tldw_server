@@ -197,6 +197,7 @@ class _WFRecurringScheduler:
         self._aps: AsyncIOScheduler | None = None
         self._cron_executor: RecurringCronExecutor | None = None
         self._db = WorkflowsSchedulerDB()
+        WorkflowsSchedulerDB.register_shared_postgres_db(self._db)
         self._lock = asyncio.Lock()
         self._scan_lock = asyncio.Lock()
         self._started = False
@@ -216,7 +217,9 @@ class _WFRecurringScheduler:
             self._db_cache.clear()
             self._sqlite_stores.clear()
             previous_db = self._db
+            WorkflowsSchedulerDB.unregister_shared_postgres_db(previous_db)
             self._db = WorkflowsSchedulerDB()
+            WorkflowsSchedulerDB.register_shared_postgres_db(self._db)
             if previous_db.backend.config.backend_type == BackendType.POSTGRESQL:
                 previous_db.backend.get_pool().close_all()
             # Start or reuse the global core job scheduler (workers)
@@ -320,6 +323,7 @@ class _WFRecurringScheduler:
                 # changes (e.g. USER_DB_BASE_DIR) do not leak stale scheduler paths.
                 self._db_cache.clear()
                 self._sqlite_stores.clear()
+                WorkflowsSchedulerDB.unregister_shared_postgres_db(self._db)
                 self._started = False
                 logger.info("Workflows recurring scheduler stopped")
 

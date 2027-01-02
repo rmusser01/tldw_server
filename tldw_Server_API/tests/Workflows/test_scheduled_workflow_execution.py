@@ -681,3 +681,4 @@ async def test_scheduled_virtual_key_postgres_authority(pg_temp_db, owned_db, vi
         assert virtual_key.issued[0][1]["schedule_id"] == sid
     finally:
         service._db.backend.get_pool().close_all()
+

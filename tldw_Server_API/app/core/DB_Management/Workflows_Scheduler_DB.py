@@ -13,6 +13,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import threading
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
@@ -157,16 +158,68 @@ class WorkflowsSchedulerDB:
         if sqlite_target is not None:
             logger.info("WorkflowsSchedulerDB using SQLite path: {}", sqlite_target)
 
+    @staticmethod
+    def _pg_target_key(cfg: DatabaseConfig) -> tuple[Any, ...]:
+        return (
+            cfg.backend_type,
+            cfg.connection_string,
+            cfg.pg_host,
+            cfg.pg_port,
+            cfg.pg_database,
+            cfg.pg_user,
+        )
+
+    _SHARED_POSTGRES_DBS: list[WorkflowsSchedulerDB] = []
+    _SHARED_POSTGRES_LOCK = threading.Lock()
+
+    @classmethod
+    def register_shared_postgres_db(cls, db: WorkflowsSchedulerDB) -> None:
+        with cls._SHARED_POSTGRES_LOCK:
+            if db not in cls._SHARED_POSTGRES_DBS:
+                cls._SHARED_POSTGRES_DBS.append(db)
+
+    @classmethod
+    def unregister_shared_postgres_db(cls, db: WorkflowsSchedulerDB) -> None:
+        with cls._SHARED_POSTGRES_LOCK:
+            cls._SHARED_POSTGRES_DBS = [entry for entry in cls._SHARED_POSTGRES_DBS if entry is not db]
+
+    @classmethod
+    def _shared_postgres_db_for_worker(cls, cfg: DatabaseConfig) -> WorkflowsSchedulerDB | None:
+        target = cls._pg_target_key(cfg)
+        with cls._SHARED_POSTGRES_LOCK:
+            candidates = list(reversed(cls._SHARED_POSTGRES_DBS))
+        for shared_db in candidates:
+            shared_cfg = getattr(getattr(shared_db, "backend", None), "config", None)
+            if isinstance(shared_db, cls) and shared_cfg is not None and cls._pg_target_key(shared_cfg) == target:
+                pool = getattr(shared_db.backend, "_pool", None)
+                if pool is not None and (getattr(pool, "closed", False) or getattr(pool, "_closed", False)):
+                    continue
+                return shared_db
+        return None
+
     @classmethod
     def lookup_for_worker(cls, user_id: int, schedule_id: str) -> WorkflowSchedule | None:
         """Look up the owner's live schedule without running schema setup per fire."""
+        cfg = cls.resolve_config(user_id)
+        if cfg.backend_type == BackendType.SQLITE and cfg.sqlite_path != ":memory:":
+            with cls.open_existing_sqlite(user_id) as existing_db:
+                if existing_db is None:
+                    return None
+                return existing_db.get_schedule(schedule_id)
+        if cfg.backend_type == BackendType.POSTGRESQL:
+            shared_db = cls._shared_postgres_db_for_worker(cfg)
+            if shared_db is not None:
+                return shared_db.get_schedule(schedule_id)
         db = cls(user_id=user_id, initialize_schema=False)
         try:
             return db.get_schedule(schedule_id)
         finally:
-            # The backend factory owns shared SQLite pools. PostgreSQL is per handle.
+            # The backend factory owns shared SQLite pools. PostgreSQL is per handle;
+            # guard _pool directly so pool-init failures never trigger a second pool creation.
             if db.backend.config.backend_type == BackendType.POSTGRESQL:
-                db.backend.get_pool().close_all()
+                pool = getattr(db.backend, "_pool", None)
+                if pool is not None:
+                    pool.close_all()
 
     @staticmethod
     def resolve_config(user_id: int | None = None) -> DatabaseConfig:
@@ -600,19 +653,18 @@ class WorkflowsSchedulerDB:
 
     def dispatch_already_confirmed(self, schedule: WorkflowSchedule, slot: str) -> bool:
         """Include decisions ahead of the cursor while an earlier dispatch is outstanding."""
-        with self.backend.transaction() as conn:
-            result = self.backend.execute(
-                """SELECT 1 FROM workflow_schedules s
-                   WHERE s.id = ? AND s.tenant_id = ? AND s.user_id = ? AND s.enabled
-                   AND s.cron = ? AND COALESCE(s.timezone, '') = ?
-                   AND (s.dispatch_cursor IS NULL OR s.dispatch_cursor <= ?)
-                   AND NOT EXISTS (
-                       SELECT 1 FROM workflow_schedule_confirmed_batches b
-                       WHERE b.schedule_id = s.id AND b.first_slot <= ? AND b.after_slot > ?)""",
-                (schedule.id, schedule.tenant_id, schedule.user_id, schedule.cron, schedule.timezone or "",
-                 slot, slot, slot), connection=conn,
-            )
-            return not result.rows
+        result = self._read_schedules(
+            """SELECT 1 FROM workflow_schedules s
+               WHERE s.id = ? AND s.tenant_id = ? AND s.user_id = ? AND s.enabled
+               AND s.cron = ? AND COALESCE(s.timezone, '') = ?
+               AND (s.dispatch_cursor IS NULL OR s.dispatch_cursor <= ?)
+               AND NOT EXISTS (
+                   SELECT 1 FROM workflow_schedule_confirmed_batches b
+                   WHERE b.schedule_id = s.id AND b.first_slot <= ? AND b.after_slot > ?)""",
+            (schedule.id, schedule.tenant_id, schedule.user_id, schedule.cron, schedule.timezone or "",
+             slot, slot, slot),
+        )
+        return not result.rows
 
     def confirm_dispatch_batch(self, schedule: WorkflowSchedule, first: str, after: str) -> None:
         """Merge contiguous acknowledged batches, preserving holes for handoff retry."""
