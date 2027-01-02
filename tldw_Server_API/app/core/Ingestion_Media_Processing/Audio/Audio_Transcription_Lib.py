@@ -3345,11 +3345,12 @@ def create_segments_from_parakeet_mlx_artifact(
 def speech_to_text_parakeet(
     audio_file_path: str,
     variant: str = "standard",
-    selected_source_lang: str = 'en',
+    selected_source_lang: str = "en",
     vad_filter: bool = False,
     base_dir: Optional[Path] = None,
     *,
     execution_plan: SttBatchExecutionPlan | None = None,
+    allow_variant_fallback: bool = True,
 ) -> list | SttTranscriptionOutcome:
     """
     Transcribe audio using Parakeet with specified variant.
@@ -3360,6 +3361,7 @@ def speech_to_text_parakeet(
         selected_source_lang: Language code (not used by Parakeet currently)
         vad_filter: VAD filter flag (not used by Parakeet currently)
         base_dir: Optional base directory used to validate local input paths.
+        allow_variant_fallback: Permit legacy MLX callers to use standard Parakeet when MLX is unavailable.
 
     Returns:
         List of segments in whisper-compatible format
@@ -3462,6 +3464,8 @@ def speech_to_text_parakeet(
                 )
 
                 if not check_mlx_available():
+                    if not allow_variant_fallback:
+                        raise STTTranscriptionError("Parakeet MLX is unavailable")
                     logging.warning("MLX not available on this platform, falling back to standard Parakeet")
                     variant = "standard"
                 else:
@@ -3587,6 +3591,8 @@ def speech_to_text_parakeet(
                     return create_segments_from_parakeet_mlx_artifact(mlx_result, audio_duration)
 
             except ImportError as e:
+                if not allow_variant_fallback:
+                    raise STTTranscriptionError("Parakeet MLX could not be loaded") from e
                 logging.warning(f"Could not import Parakeet MLX: {e}. Falling back to standard.")
                 variant = "standard"
 
@@ -3627,11 +3633,12 @@ def speech_to_text_parakeet(
         # Convert to segment format with sentence-level segmentation
         return create_segments_from_text(text, audio_duration, segmentation="sentence")
 
-    except STTTranscriptionError:
+    except (STTTranscriptionError, TranscriptionCancelled, CancelCheckError):
         raise
     except _AUDIO_TRANSCRIPTION_NONCRITICAL_EXCEPTIONS as e:
         logging.error(f"Parakeet transcription failed: {e}")
         raise STTTranscriptionError(f"Parakeet transcription error: {str(e)}") from e
+
 
 def speech_to_text_canary(
     audio_file_path: str,
@@ -3724,6 +3731,8 @@ def speech_to_text_canary(
         # Convert to segment format with sentence-level segmentation
         return create_segments_from_text(text, audio_duration, segmentation="sentence")
 
+    except (TranscriptionCancelled, CancelCheckError):
+        raise
     except _AUDIO_TRANSCRIPTION_NONCRITICAL_EXCEPTIONS as e:
         logging.error(f"Canary transcription failed: {e}")
         raise RuntimeError(f"Canary transcription error: {str(e)}") from e
@@ -3825,6 +3834,8 @@ def speech_to_text_qwen2audio(
         # Convert to segment format with sentence-level segmentation
         return create_segments_from_text(text, audio_duration, segmentation="sentence")
 
+    except (TranscriptionCancelled, CancelCheckError):
+        raise
     except _AUDIO_TRANSCRIPTION_NONCRITICAL_EXCEPTIONS as e:
         logging.error(f"Qwen2Audio transcription failed: {e}")
         raise RuntimeError(f"Qwen2Audio transcription error: {str(e)}") from e
@@ -3934,6 +3945,39 @@ def _speech_to_text_planned(
     )
 
 
+def _whisper_segment_payload(segment: Any, *, word_timestamps: bool) -> dict[str, Any]:
+    """Keep both timing conventions and preserve the transcript if optional details fail."""
+    text = segment.text.strip()
+    chunk: dict[str, Any] = {
+        "start_seconds": segment.start,
+        "end_seconds": segment.end,
+        "Time_Start": segment.start,
+        "Time_End": segment.end,
+        "Text": text,
+    }
+    if word_timestamps and getattr(segment, "words", None):
+        try:
+            words = [
+                {
+                    "start": float(word.start) if word.start is not None else None,
+                    "end": float(word.end) if word.end is not None else None,
+                    "word": getattr(word, "word", getattr(word, "text", "")).strip(),
+                }
+                for word in segment.words
+            ]
+            if words:
+                chunk["words"] = words
+        except _AUDIO_TRANSCRIPTION_NONCRITICAL_EXCEPTIONS as exc:
+            logging.debug("Whisper word timings unavailable: {}", type(exc).__name__)
+    try:
+        from .Audio_Custom_Vocabulary import postprocess_text_if_enabled
+
+        chunk["Text"] = postprocess_text_if_enabled(text) or text
+    except _AUDIO_TRANSCRIPTION_NONCRITICAL_EXCEPTIONS as exc:
+        logging.debug("Whisper vocabulary postprocessing unavailable: {}", type(exc).__name__)
+    return chunk
+
+
 def speech_to_text(
     audio_input: Union[str, Path, np.ndarray],
     whisper_model: str = "distil-large-v3",
@@ -3967,6 +4011,10 @@ def speech_to_text(
     work with files (or occasionally in-memory waveforms). It loads the
     requested model/provider, performs transcription, and returns structured
     segments suitable for storage and downstream processing.
+
+    Legacy offline callers permit a Whisper retry on ordinary provider failure,
+    except for Parakeet ONNX. Explicit batch adapters use provider-specific
+    operations instead. Cancellation is terminal on both paths.
 
     Args:
         audio_input: Path to the WAV audio file to be transcribed, or a NumPy array
@@ -4120,6 +4168,7 @@ def speech_to_text(
     _check_cancel(cancel_check, label="speech-to-text")
 
     # Route to the appropriate transcription provider (only supports file paths today)
+    requested_provider = provider
     if provider == "parakeet":
         _check_cancel(cancel_check, label="speech-to-text")
         if file_path is None:
@@ -4136,6 +4185,8 @@ def speech_to_text(
             if return_language:
                 return segments_parakeet, selected_source_lang
             return segments_parakeet
+        except (TranscriptionCancelled, CancelCheckError):
+            raise
         except _AUDIO_TRANSCRIPTION_NONCRITICAL_EXCEPTIONS as e:
             normalized_variant = str(variant or "").strip().lower()
             if normalized_variant == "onnx":
@@ -4160,6 +4211,8 @@ def speech_to_text(
             if return_language:
                 return segments_canary, selected_source_lang
             return segments_canary
+        except (TranscriptionCancelled, CancelCheckError):
+            raise
         except _AUDIO_TRANSCRIPTION_NONCRITICAL_EXCEPTIONS as e:
             logging.error(f"Canary transcription failed, falling back to whisper: {e}")
             provider = "whisper"
@@ -4180,6 +4233,8 @@ def speech_to_text(
             if return_language:
                 return segments_qwen, selected_source_lang
             return segments_qwen
+        except (TranscriptionCancelled, CancelCheckError):
+            raise
         except _AUDIO_TRANSCRIPTION_NONCRITICAL_EXCEPTIONS as e:
             logging.error(f"Qwen2Audio transcription failed, falling back to whisper: {e}")
             provider = "whisper"
@@ -4214,6 +4269,8 @@ def speech_to_text(
             if return_language:
                 return segments_qwen3, language_qwen3
             return segments_qwen3
+        except (TranscriptionCancelled, CancelCheckError):
+            raise
         except _AUDIO_TRANSCRIPTION_NONCRITICAL_EXCEPTIONS as e:
             logging.error(f"Qwen3-ASR transcription failed, falling back to whisper: {e}")
             provider = "whisper"
@@ -4248,6 +4305,8 @@ def speech_to_text(
             if return_language:
                 return segments_vibe, language_vibe
             return segments_vibe
+        except (TranscriptionCancelled, CancelCheckError):
+            raise
         except _AUDIO_TRANSCRIPTION_NONCRITICAL_EXCEPTIONS as e:
             logging.error(f"VibeVoice-ASR transcription failed, falling back to whisper: {e}")
             provider = "whisper"
@@ -4321,34 +4380,15 @@ def speech_to_text(
         segments = []
         for segment_chunk in segments_raw:
             _check_cancel(cancel_check, label="whisper segments")
-            chunk = {
-                "start_seconds": segment_chunk.start,
-                "end_seconds": segment_chunk.end,
-                "Time_Start": segment_chunk.start,
-                "Time_End": segment_chunk.end,
-                "Text": segment_chunk.text.strip() # Strip whitespace from text
+            segments.append(_whisper_segment_payload(segment_chunk, word_timestamps=word_timestamps))
+
+        if segments and requested_provider != "whisper":
+            # Keep provenance available even when callers suppress the text header.
+            segments[0]["metadata"] = {
+                "provider": "faster-whisper",
+                "model": whisper_model,
+                "fallback_from": requested_provider,
             }
-            if word_timestamps and hasattr(segment_chunk, 'words') and segment_chunk.words:
-                try:
-                    words_list = []
-                    for w in segment_chunk.words:
-                        words_list.append({
-                            "start": float(w.start) if w.start is not None else None,
-                            "end": float(w.end) if w.end is not None else None,
-                            "word": getattr(w, 'word', getattr(w, 'text', '')).strip(),
-                        })
-                    if words_list:
-                        chunk["words"] = words_list
-                except _AUDIO_TRANSCRIPTION_NONCRITICAL_EXCEPTIONS:
-                    pass
-            logging.debug(f"Segment: {chunk}")
-            try:
-                from .Audio_Custom_Vocabulary import postprocess_text_if_enabled
-                chunk["Text"] = postprocess_text_if_enabled(chunk["Text"]) or chunk["Text"]
-            except _AUDIO_TRANSCRIPTION_NONCRITICAL_EXCEPTIONS:
-                pass
-            segments.append(chunk)
-            logging.debug(f"Segment: [{chunk['start_seconds']:.2f}-{chunk['end_seconds']:.2f}] {chunk['Text'][:100]}...")
 
         if segments and include_metadata_header:
             segments[0]["Text"] = (
@@ -4366,7 +4406,7 @@ def speech_to_text(
         log_histogram(
             "speech_to_text_duration",
             transcription_time,
-            labels={"file_path": file_path_label, "model": whisper_model}
+            labels={"file_path": file_path_label, "provider": "faster-whisper", "model": whisper_model},
         )
         log_counter("speech_to_text_success", labels={"file_path": file_path_label, "model": whisper_model, "segments": len(segments)})
 
@@ -4400,7 +4440,7 @@ def speech_to_text(
             return segments, detected_lang
         return segments
 
-    except TranscriptionCancelled:
+    except (TranscriptionCancelled, CancelCheckError):
         raise
     except _AUDIO_TRANSCRIPTION_NONCRITICAL_EXCEPTIONS as e:
         logging.error(f"speech-to-text: Error transcribing audio {file_path_label}: {e}", exc_info=True)

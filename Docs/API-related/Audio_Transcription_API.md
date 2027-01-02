@@ -244,9 +244,15 @@ Privacy contract:
 - Diagnostics payloads never include transcript text, prompt text, raw audio, or binary payloads.
 - Only strategy state and taxonomy metadata are serialized.
 
-Internal STT helpers:
-- `speech_to_text(...)` (file or NumPy input) is the canonical segment-based helper used by media ingestion and offline workers; it returns a list of segments (or `(segments, language)` when requested).
-- `transcribe_audio(...)` (NumPy waveform input) is the canonical plain-text helper used by this HTTP endpoint, speech-chat, and streaming sinks; it routes to the configured provider and returns a single transcript string. Provider failures are surfaced as error sentinel strings (for example, `"[Transcription error] Qwen2Audio ..."`), which HTTP handlers detect via `is_transcription_error_message(...)` and map to appropriate HTTP error responses rather than returning the sentinel text as user content.
+### Batch provider selection and cancellation
+
+Both HTTP batch routes run the selected provider once. A Parakeet or Qwen2Audio failure returns a typed error to the caller. Any client decision to retry with another provider is separate from that request. The `qwen` alias selects Qwen2Audio.
+
+Conversion, duration probing and inference run in bounded worker threads. If a request is cancelled during one of these operations, its files and admission slots remain in use until the active worker exits. The cancelled request does not start the next stage.
+
+The legacy offline `speech_to_text(...)` helper retains its Whisper fallback for ordinary provider failures except Parakeet ONNX. The first fallback segment carries `metadata.provider`, `metadata.model` and `metadata.fallback_from` even with the text header disabled. Timestamps come from the model that ran. Cancellation never triggers fallback.
+
+Speech-chat and streaming sinks can use `transcribe_audio(...)` for plain-text waveform transcription. Callers check `is_transcription_error_message(...)` before presenting its output.
 
 ### Word-level Timestamps Example
 
