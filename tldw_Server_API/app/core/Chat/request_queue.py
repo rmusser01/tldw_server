@@ -1135,9 +1135,8 @@ class RequestQueue:
         Returns:
             Dictionary with queue statistics
         """
-        capacity = self.max_concurrent
-        if self._running:
-            capacity = min(capacity, sum(not worker.done() for worker in self._workers))
+        active_workers = sum(not worker.done() for worker in self._workers) if self._running else 0
+        capacity = min(self.max_concurrent, active_workers) if self._running else self.max_concurrent
         return {
             "queue_size": len(self.queue),
             "processing_count": self.processing_count,
@@ -1145,7 +1144,7 @@ class RequestQueue:
             "max_concurrent": capacity,
             "total_processed": self.total_processed,
             "total_rejected": self.total_rejected,
-            "is_running": self._running
+            "is_running": bool(self._running and active_workers > 0),
         }
 
     def get_recent_activity(self, limit: Optional[int] = None) -> Any:

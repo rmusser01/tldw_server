@@ -75,7 +75,7 @@ def test_requested_parallelism_and_ordered_failures(
     ]
 
 
-@pytest.mark.parametrize("parallel", [-1, 0, 33])
+@pytest.mark.parametrize("parallel", [-1, 0, 9, 33])
 def test_invalid_parallelism_is_rejected(tmp_path: Path, parallel: int) -> None:
     source = tmp_path / "items.json"
     source.write_text("[{}]", encoding="utf-8")

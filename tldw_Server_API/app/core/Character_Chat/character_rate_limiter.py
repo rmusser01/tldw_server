@@ -205,8 +205,9 @@ class CharacterRateLimiter:
         if gov is None:
             return payload
         try:
+            effective_entity, _ = _effective_character_entity(user_id)
             peek = await gov.peek_with_policy(
-                entity=f"user:{user_id}",
+                entity=effective_entity,
                 categories=["requests"],
                 policy_id=self.policy_id,
             )
@@ -317,6 +318,19 @@ def _rg_character_enforce_requests() -> bool:
     return is_truthy(val)
 
 
+def _effective_character_entity(user_id: int) -> tuple[str, Any]:
+    """Return the effective RG entity (tenant when scoped for this validated principal, else user:<id>)."""
+    user_entity = f"user:{user_id}"
+    context = request_governor.get()
+    if (
+        context is not None
+        and context.principal_entity == user_entity
+        and context.tenant_entity
+    ):
+        return context.tenant_entity, context
+    return user_entity, context
+
+
 async def _get_character_rg_governor():
     global _rg_char_governor, _rg_char_loader
     if not _rg_character_enabled():
@@ -378,16 +392,16 @@ async def _maybe_enforce_with_rg_character(
     gov = await _get_character_rg_governor()
     if gov is None:
         return None
-    # Match the exact ingress charge. A different user or policy still owes
-    # its dedicated character reservation (ADR-056).
-    context = request_governor.get()
-    if context is not None and context.charged == (policy_id, f"user:{user_id}"):
+    # Match the exact ingress charge (user or tenant-scoped) and consume it on first use.
+    effective_entity, context = _effective_character_entity(user_id)
+    if context is not None and context.charged == (policy_id, effective_entity):
+        request_governor.set(context._replace(charged=None))
         return {"allowed": True, "retry_after": None, "policy_id": policy_id}
     op_id = f"character-{user_id}-{operation}-{time.time_ns()}"
     try:
         decision, handle = await gov.reserve(
             RGRequest(
-                entity=f"user:{user_id}",
+                entity=effective_entity,
                 categories={"requests": {"units": 1}},
                 tags={
                     "policy_id": policy_id,

@@ -23,10 +23,14 @@ def reservation_identity(req: RGRequest, op_id: str) -> tuple[str, str]:
     return f"reserve:v2:{scope}", _digest([operation, req.categories])
 
 
+class ReplayConflictError(ValueError):
+    """Raised when a reservation operation ID is reused with a different request payload."""
+
+
 def check_replay(original: str, current: str) -> None:
     """Reject conflicting use of a retry token without disclosing the original charge."""
     if original != current:
-        raise ValueError("reservation operation ID already used with a different request")
+        raise ReplayConflictError("reservation operation ID already used with a different request")
 
 
 def callback_key(phase: str, handle_id: str, op_id: str) -> str:

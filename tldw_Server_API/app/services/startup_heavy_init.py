@@ -278,11 +278,24 @@ async def _init_request_queue(*, deferred: bool) -> Any | None:
         if cfg and cfg.has_section("Chat-Module"):
             chat_cfg = dict(cfg.items("Chat-Module"))
         if chat_queued_execution_enabled(cfg):
+            from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import (
+                STREAM_DAEMON_POOL,
+                SYNC_ADAPTER_CALL_POOL,
+            )
+
             configured = int(chat_cfg.get("max_concurrent_requests", 10))
-            # Bound task creation at the same ceiling as the chat daemon pools.
-            capacity = max(1, min(configured, 256))
+            pool_ceiling = max(1, min(SYNC_ADAPTER_CALL_POOL.capacity, STREAM_DAEMON_POOL.capacity))
+            # Bound worker concurrency to active daemon pool capacity so bursts queue
+            # instead of triggering immediate DaemonCapacityError 503 rejections.
+            capacity = max(1, min(configured, pool_ceiling))
             if configured != capacity:
-                logger.warning("Adjusted chat queue concurrency from {} to {}", configured, capacity)
+                logger.warning(
+                    "Adjusted chat queue concurrency from {} to {} (daemon pool ceiling {}; "
+                    "tune CHAT_SYNC_ADAPTER_MAX_WORKERS / CHAT_STREAM_DAEMON_MAX_WORKERS to raise)",
+                    configured,
+                    capacity,
+                    pool_ceiling,
+                )
             previous = get_request_queue()
             request_queue = initialize_request_queue(
                 max_queue_size=int(chat_cfg.get("max_queue_size", 100)),
