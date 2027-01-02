@@ -387,8 +387,7 @@ async def test_async_scrapers_offload_extraction_pipeline(monkeypatch, method):
     )
 
     assert result["allow_llm_extraction"] is False
-    assert len(offload_calls) == 1
-    assert offload_calls[0]["func"] is fake_extract
+    assert [call["func"] for call in offload_calls] == [fake_extract, scraper._apply_dedup]
 
 
 @pytest.mark.unit

@@ -416,6 +416,8 @@ async def fetch_site_top_links(
     if top_n <= 0:
         return []
 
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
     from urllib.parse import urljoin, urlparse
 
     parsed_base = urlparse(base_url)
@@ -434,7 +436,7 @@ async def fetch_site_top_links(
         from bs4 import BeautifulSoup
 
         from tldw_Server_API.app.core.http_client import afetch
-        from tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping import EnhancedWebScraper
+        from tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping import ContentDeduplicator, EnhancedWebScraper
         from tldw_Server_API.app.core.Web_Scraping.filters import is_content_page
 
         parsed = parsed_base
@@ -507,9 +509,15 @@ async def fetch_site_top_links(
             ):
                 logger.debug(f"fetch_site_top_links scrape_sitemap blocked: {sitemap_to_use}")
                 return []
-            scraper = EnhancedWebScraper()
-            # We only need URLs; call scrape_sitemap then pluck the url fields
-            results = await scraper.scrape_sitemap(sitemap_to_use, filter_func=is_content_page, max_urls=top_n)
+            # Discovery has no article owner. Keep duplicate checks within this
+            # sitemap and drain workers before releasing its temporary cache.
+            with TemporaryDirectory(prefix="watchlist-sitemap-") as scratch:
+                scraper = EnhancedWebScraper()
+                scraper.deduplicator = ContentDeduplicator(Path(scratch) / "fingerprints.json")
+                try:
+                    results = await scraper.scrape_sitemap(sitemap_to_use, filter_func=is_content_page, max_urls=top_n)
+                finally:
+                    await scraper.stop()
             urls = []
             for r in results:
                 u = r.get("url") or r.get("source_url")

@@ -17,7 +17,7 @@ This runbook documents security hardening changes shipped for review findings re
 3. Scheduler external payload files now use JSON by default.
 4. Scheduler payload reference validation now rejects malformed/non-conforming refs.
 5. Scheduler legacy pickle payload load/store is disabled by default.
-6. Web scraper dedupe hashes now persist to JSON (`content_hashes.json`) by default.
+6. Web scraper fingerprints persist in `content_hashes.sqlite3`. The previous `content_hashes.json` is read only for migration.
 7. Web scraper legacy pickle dedupe loading is disabled by default.
 8. Placeholder processing services are blocked in production-like environments even when enabled.
 
@@ -33,7 +33,7 @@ This runbook documents security hardening changes shipped for review findings re
 
 - Flag: `WEBSCRAPER_ALLOW_LEGACY_PICKLE_HASHES`
 - Default: `false`
-- Purpose: One-time migration of legacy `content_hashes.pkl` data into JSON storage.
+- Purpose: One-time import of valid legacy `content_hashes.pkl` records into the unowned SQLite cache when no JSON history exists.
 
 ### Placeholder service toggle
 
@@ -50,7 +50,7 @@ This runbook documents security hardening changes shipped for review findings re
    - unset the flag.
 3. If web dedupe state exists only as `content_hashes.pkl`:
    - set `WEBSCRAPER_ALLOW_LEGACY_PICKLE_HASHES=true` temporarily,
-   - start service once to migrate to JSON,
+   - run one successful enhanced scrape to initialize the cache and migrate unowned history,
    - unset the flag.
 4. Keep `PLACEHOLDER_SERVICES_ENABLED` unset/false in all production deployments.
 
