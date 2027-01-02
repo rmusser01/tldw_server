@@ -166,6 +166,10 @@ class CapturedNoteSourceChanged(ConflictError):
     """The physical parent or a committed first-successor receipt no longer matches."""
 
 
+class SyncNoteSourceChanged(ConflictError):
+    """A local edit displaced the expected Sync parent or its committed successor."""
+
+
 class NoteStore:
     """Focused persistence seam for note CRUD operations."""
 
@@ -570,6 +574,124 @@ class NoteStore:
             )
             return True
 
+    @staticmethod
+    def _successor_receipt(successor_identity: tuple[object, ...], row: Mapping[str, object]) -> str:
+        """Bind a journal identity to the exact physical Note it projected."""
+        # Timestamps distinguish native rewrites with otherwise identical postimages.
+        fields = dict(row)
+        for key in ("created_at", "last_modified"):
+            stamp = fields[key]
+            if isinstance(stamp, datetime):
+                fields[key] = (stamp.astimezone(timezone.utc) if stamp.tzinfo else stamp).isoformat()
+        data = json.dumps([successor_identity, fields], sort_keys=True, separators=(",", ":")).encode()
+        return "captured-successor-v1:" + hashlib.sha256(data).hexdigest()
+
+    @staticmethod
+    def _successor_identity_digest(successor_identity: tuple[object, ...]) -> str:
+        """Bind a journal identity independently of subsequent product mutations."""
+        data = json.dumps(list(successor_identity), sort_keys=True, separators=(",", ":")).encode()
+        return "captured-successor-id-v1:" + hashlib.sha256(data).hexdigest()
+
+    def _normalize_sync_payload(self, payload: Mapping[str, object]) -> dict[str, object]:
+        conversation_id = payload.get("conversation_id")
+        message_id = payload.get("message_id")
+        return {
+            "title": payload.get("title"),
+            "content": payload.get("content"),
+            "conversation_id": self._ctx.normalize_nullable_text(
+                conversation_id if isinstance(conversation_id, str) else None
+            ),
+            "message_id": self._ctx.normalize_nullable_text(
+                message_id if isinstance(message_id, str) else None
+            ),
+        }
+
+    @contextmanager
+    def guard_sync_note_successor(
+        self,
+        conn: sqlite3.Connection | BackendConnectionWrapper,
+        *,
+        dataset_id: str,
+        note_id: str,
+        parent_version: int,
+        active_parent_payload: Mapping[str, object] | None,
+        successor_identity: tuple[object, ...],
+        parent_deleted: bool = False,
+        tombstone_parent_payload: Mapping[str, object] | None = None,
+        allow_product_overwrite: bool = False,
+        allow_satisfied_tombstone_restore: bool = False,
+    ) -> Iterator[bool]:
+        """Check the product base and commit one rolling receipt with the edit.
+
+        The Sync dataset fence orders successors. The product row lock also
+        protects against local writers that do not participate in that fence.
+        """
+        before = self._locked_source_row(conn, note_id)
+        key = "sync-note-head:" + hashlib.sha256(json.dumps([dataset_id, note_id]).encode()).hexdigest()
+        params = (self._ctx.client_id, key)
+        prior = conn.execute(
+            "SELECT request_fingerprint, response_json FROM notes_provenance_receipts WHERE owner_user_id=? AND request_key=?",
+            params,
+        ).fetchone()
+        identity_json = json.dumps(
+            {"sync_successor_id": self._successor_identity_digest(successor_identity)},
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        if prior is not None and before is not None:
+            if prior["request_fingerprint"] == self._successor_receipt(successor_identity, before):
+                yield False
+                return
+            if prior["response_json"] == identity_json and before["version"] > parent_version:
+                # This Sync successor already committed to the product DB before a
+                # newer local edit advanced the row; complete the checkpoint without
+                # reverting the intervening edit.
+                yield False
+                return
+        if allow_product_overwrite or allow_satisfied_tombstone_restore or before is None:
+            if conn.execute(
+                "SELECT 1 FROM notes_purged_identities WHERE owner_user_id=? AND note_id=?",
+                (self._ctx.client_id, note_id),
+            ).fetchone():
+                raise SyncNoteSourceChanged("Sync Note identity was permanently purged", entity="notes")
+        if allow_product_overwrite:
+            pass
+        elif allow_satisfied_tombstone_restore:
+            if before is not None and not bool(before["deleted"]):
+                raise SyncNoteSourceChanged("Sync Note parent has changed", entity="notes")
+        else:
+            if before is None:
+                raise SyncNoteSourceChanged("Sync Note parent is missing", entity="notes")
+            if active_parent_payload is not None:
+                normalized = self._normalize_sync_payload(active_parent_payload)
+                # A local move to Trash advances only the product version. Sync still
+                # owns the live head until a purge publishes its tombstone or a peer edits it.
+                if not (
+                    self._matches_captured_source(before, parent_version, False, normalized)
+                    or self._matches_captured_source(before, parent_version + 1, True, normalized)
+                ):
+                    raise SyncNoteSourceChanged("Sync Note parent has changed", entity="notes")
+            elif parent_deleted:
+                if before["version"] != parent_version or not bool(before["deleted"]):
+                    raise SyncNoteSourceChanged("Sync Note parent has changed", entity="notes")
+                if tombstone_parent_payload is not None and not self._matches_captured_source(
+                    before, parent_version, True, self._normalize_sync_payload(tombstone_parent_payload)
+                ):
+                    raise SyncNoteSourceChanged("Sync Note parent has changed", entity="notes")
+            elif before["version"] != parent_version:
+                raise SyncNoteSourceChanged("Sync Note parent has changed", entity="notes")
+        yield True
+        after = self._locked_source_row(conn, note_id)
+        if after is None:
+            raise SyncNoteSourceChanged("Sync Note successor is missing", entity="notes")
+        conn.execute(
+            """INSERT INTO notes_provenance_receipts(owner_user_id, request_key, request_fingerprint, response_json)
+               VALUES (?, ?, ?, ?) ON CONFLICT(owner_user_id, request_key) DO UPDATE SET
+               request_fingerprint=excluded.request_fingerprint,
+               response_json=excluded.response_json""",
+            (*params, self._successor_receipt(successor_identity, after), identity_json),
+        )
+
     @contextmanager
     def guard_captured_note_successor(
         self,
@@ -590,16 +712,6 @@ class NoteStore:
             else None
         )
 
-        def receipt(row: Mapping[str, object]) -> str:
-            # Timestamps distinguish native rewrites with otherwise identical postimages.
-            fields = dict(row)
-            for key in ("created_at", "last_modified"):
-                stamp = fields[key]
-                if isinstance(stamp, datetime):
-                    fields[key] = (stamp.astimezone(timezone.utc) if stamp.tzinfo else stamp).isoformat()
-            data = json.dumps([successor_identity, fields], sort_keys=True, separators=(",", ":")).encode()
-            return "captured-successor-v1:" + hashlib.sha256(data).hexdigest()
-
         def changed() -> CapturedNoteSourceChanged:
             return CapturedNoteSourceChanged("Captured Note source changed", entity="notes")
 
@@ -611,7 +723,7 @@ class NoteStore:
         ).fetchone()
         prior = existing["receipt"] if existing is not None else None
         if prior != marker:
-            if prior != receipt(before):
+            if prior != self._successor_receipt(successor_identity, before):
                 raise changed()
             yield False
             return
@@ -621,7 +733,7 @@ class NoteStore:
         after = self._locked_source_row(conn, note_id)
         if after is None:
             raise changed()
-        committed = receipt(after)
+        committed = self._successor_receipt(successor_identity, after)
         if marker is None:
             conn.execute(
                 "INSERT INTO notes_sync_first_create_receipts(note_id,owner_user_id,receipt) VALUES(?,?,?)",

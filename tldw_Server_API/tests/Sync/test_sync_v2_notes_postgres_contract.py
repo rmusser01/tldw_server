@@ -574,9 +574,12 @@ def _push(service: SyncV2Service, envelope: SyncEnvelopeCreate):
     )
 
 
+@pytest.mark.parametrize("lost_checkpoint", [False, True])
 def test_postgresql_notes_sync_contract_round_trip(
     tmp_path,
     pg_database_config: DatabaseConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    lost_checkpoint: bool,
 ) -> None:
     backend = DatabaseBackendFactory.create_backend(pg_database_config)
     note_db = CharactersRAGDB(
@@ -650,9 +653,20 @@ def test_postgresql_notes_sync_contract_round_trip(
             },
             payload_hash="sha256:pg-note-v2",
         )
-        assert [item.client_envelope_id for item in _push(service, update).accepted] == [
-            "env-update"
-        ]
+
+        def interrupt(*args: object, **kwargs: object) -> None:
+            raise RuntimeError("Sync checkpoint unavailable")
+
+        with monkeypatch.context() as fault:
+            if lost_checkpoint:
+                fault.setattr(service.store.db, "upsert_object_state", interrupt)
+            assert [item.client_envelope_id for item in _push(service, update).accepted] == ["env-update"]
+        if lost_checkpoint:
+            projected = note_db.get_note_by_id("note-postgres")
+            assert projected is not None and projected["version"] == 2
+            repair = service.repair(user_id="user-postgres", dataset_id="dataset-postgres", failed_only=True)
+            assert repair.applied_count == 1
+            assert note_db.get_note_by_id("note-postgres") == projected
         updated = service.store.get_object_state(
             "dataset-postgres", "notes.note", "note-postgres"
         )
@@ -741,3 +755,91 @@ def test_postgresql_notes_sync_contract_round_trip(
         note_db.close_connection()
         if note_db.backend_type == BackendType.POSTGRESQL:
             backend.get_pool().close_all()
+
+
+def test_postgresql_restricted_rls_sync_note_receipt_isolation(
+    tmp_path,
+    pg_restricted_backend,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """guard_sync_note_successor binds client_id under FORCE ROW LEVEL SECURITY and isolates receipts across owners."""
+    owner_db = CharactersRAGDB(
+        db_path=":memory:",
+        client_id="user-rls-a",
+        owner_user_id="user-rls-a",
+        backend=pg_restricted_backend,
+    )
+    other_db = CharactersRAGDB(
+        db_path=":memory:",
+        client_id="user-rls-b",
+        owner_user_id="user-rls-b",
+        backend=pg_restricted_backend,
+    )
+    try:
+        service = SyncV2Service(
+            store=SyncV2Store(SyncDatabase(sqlite_path=tmp_path / "Sync_v2_rls.db")),
+            adapters=SyncAdapterRegistry([NotesDomainAdapter()]),
+            materializers={"notes.note": NotesMaterializer(owner_db)},
+            clock=lambda: "2026-05-23T18:12:00+00:00",
+            settings=SyncV2Settings(
+                supported_domains=["notes.note"],
+                operations={"notes.note": ["upsert", "tombstone"]},
+                server_trusted_encryption=_ready_encryption(),
+            ),
+        )
+        service.register_device(
+            user_id="user-rls-a",
+            display_name="Restricted PG client",
+            client_type="chatbook",
+            device_id="device-rls-a",
+        )
+        service.enroll_dataset(
+            user_id="user-rls-a",
+            dataset_id="dataset-rls-a",
+            domains=["notes.note"],
+        )
+        create = _envelope(
+            client_envelope_id="env-rls-create",
+            client_sequence=1,
+            object_revision=1,
+            payload={"title": "RLS Note", "content": "initial"},
+            payload_hash="sha256:rls-create",
+            device_id="device-rls-a",
+        )
+        service.push(user_id="user-rls-a", dataset_id="dataset-rls-a", device_id="device-rls-a", envelopes=[create])
+        base = service.store.get_object_state("dataset-rls-a", "notes.note", "note-postgres")
+        assert base is not None
+
+        def fail_once(*args: object, **kwargs: object) -> None:
+            raise RuntimeError("lost checkpoint")
+
+        update = _envelope(
+            client_envelope_id="env-rls-update",
+            client_sequence=2,
+            base_server_cursor=base.latest_server_cursor,
+            base_object_revision=base.object_revision,
+            base_object_hash=base.object_hash,
+            object_revision=2,
+            payload={"title": "RLS Note", "content": "updated"},
+            payload_hash="sha256:rls-update",
+            device_id="device-rls-a",
+        )
+        with monkeypatch.context() as fault:
+            fault.setattr(service.store.db, "upsert_object_state", fail_once)
+            service.push(user_id="user-rls-a", dataset_id="dataset-rls-a", device_id="device-rls-a", envelopes=[update])
+
+        repaired = service.repair(user_id="user-rls-a", dataset_id="dataset-rls-a", failed_only=True)
+        assert repaired.applied_count == 1
+        with owner_db.transaction() as conn:
+            owner_receipts = conn.execute(
+                "SELECT request_key FROM notes_provenance_receipts WHERE request_key LIKE 'sync-note-head:%'"
+            ).fetchall()
+        with other_db.transaction() as conn:
+            other_receipts = conn.execute(
+                "SELECT request_key FROM notes_provenance_receipts WHERE request_key LIKE 'sync-note-head:%'"
+            ).fetchall()
+        assert len(owner_receipts) == 1
+        assert other_receipts == []
+    finally:
+        other_db.close_connection()
+        owner_db.close_connection()

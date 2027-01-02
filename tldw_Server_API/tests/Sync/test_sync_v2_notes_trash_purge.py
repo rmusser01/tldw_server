@@ -1062,7 +1062,7 @@ def test_stale_native_restore_cannot_recreate_purged_note(
     assert chacha_db.get_note_by_id(note_id, include_deleted=True) is None
 
 
-@pytest.mark.parametrize("outcome", ["restored", "archived", "purged"])
+@pytest.mark.parametrize("outcome", ["restored", "archived", "purged", "changed"])
 def test_pending_snapshot_cannot_replay_after_restore_or_archive(
     sync_service: SyncV2Service, chacha_db: CharactersRAGDB, monkeypatch: pytest.MonkeyPatch, outcome: str
 ) -> None:
@@ -1097,6 +1097,16 @@ def test_pending_snapshot_cannot_replay_after_restore_or_archive(
             chacha_db, user_id=USER, note_id=note_id, expected_version=row["version"],
             reason="user_purged", sync_service=sync_service,
         )
+    if outcome == "changed":
+        # A replacement Trash row can have the same version and different bytes.
+        with chacha_db.transaction() as conn:
+            conn.execute("UPDATE notes SET content = ? WHERE id = ?", ("replacement", note_id))
+        with pytest.raises(server_origin.SyncServerOriginMaterializationError):
+            server_origin.complete_server_origin_capture(sync_service, pending)
+        current = chacha_db.get_note_by_id(note_id, include_deleted=True)
+        assert current["deleted"] and current["content"] == "replacement"
+        assert _state(sync_service, NOTE, note_id).deleted
+        return
     if outcome == "purged":
         # The owner can purge locally when the Sync service is unavailable.
         assert trash_purge.purge_trashed_note(

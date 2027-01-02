@@ -517,6 +517,11 @@ def _erase(sync, sc, product, pc, b, key):
                 pc, dataset=dataset, generation_id=generation["generation_id"]
             )
     pc.execute("DELETE FROM sync_log WHERE entity='notes' AND entity_id=? AND client_id=?", (note, owner))
+    head_key = "sync-note-head:" + hashlib.sha256(json.dumps([dataset, note]).encode()).hexdigest()
+    pc.execute(
+        "DELETE FROM notes_provenance_receipts WHERE owner_user_id=? AND request_key=?",
+        (owner, head_key),
+    )
     id_field = (
         "(response_json::jsonb ->> 'id')"
         if product.backend_type == BackendType.POSTGRESQL
