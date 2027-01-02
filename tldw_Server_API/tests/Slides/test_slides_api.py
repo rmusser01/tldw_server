@@ -25,6 +25,7 @@ from tldw_Server_API.app.core.Slides.slides_db import ConflictError as SlidesCon
 from tldw_Server_API.app.core.Slides.slides_db import InputError as SlidesInputError
 from tldw_Server_API.app.core.Slides.slides_db import SlidesDatabase
 from tldw_Server_API.app.core.Slides.slides_export import SlidesExportError, SlidesExportInputError
+from tldw_Server_API.app.core.Slides import slides_generator as slides_generator_mod
 from tldw_Server_API.app.core.Slides.slides_generator import SlidesGenerationError
 from tldw_Server_API.app.core.Slides.slides_templates import SlidesTemplateInvalidError
 from tldw_Server_API.app.core.Slides.visual_styles import list_builtin_visual_styles
@@ -2342,14 +2343,14 @@ def test_slides_chat_history_reaches_generator_in_order(slides_client, slides_ch
                 conn=conn,
             )
     seen = []
-    generate = slides_ep._slides_generator.SlidesGenerator.generate_from_text
+    generate = slides_generator_mod.SlidesGenerator.generate_from_text
 
     def capture(self, **kwargs):
         seen.append(kwargs["source_text"])
         return generate(self, **kwargs)
 
-    monkeypatch.setattr(slides_ep._slides_generator.SlidesGenerator, "generate_from_text", capture)
-    monkeypatch.setattr(slides_ep._slides_generator, "perform_chat_api_call", _build_llm_stub("History"))
+    monkeypatch.setattr(slides_generator_mod.SlidesGenerator, "generate_from_text", capture)
+    monkeypatch.setattr(slides_generator_mod, "perform_chat_api_call", _build_llm_stub("History"))
     url = "/api/v1/slides/generate/from-chat"
     request = {"conversation_id": chat_id, "theme": "black"}
     expected = "\n".join(f"user: {text}" for text in contents)
@@ -2375,12 +2376,12 @@ def test_slides_chat_history_empty_and_overflow(slides_client, slides_chat_db, m
     assert empty.status_code == 404
     assert empty.json()["detail"] == "conversation_empty"
 
-    settings = slides_ep._slides_generator.settings
+    settings = slides_generator_mod.settings
     monkeypatch.setitem(settings, "SLIDES_MAX_SOURCE_CHARS", 20)
     monkeypatch.setitem(settings, "SLIDES_MAX_SOURCE_CHUNKS", 1)
     monkeypatch.setitem(settings, "TOKEN_CHAR_APPROX_DIVISOR", 4)
     db.add_message({"conversation_id": chat_id, "sender": "user", "content": "x" * 17000})
-    monkeypatch.setattr(slides_ep._slides_generator, "perform_chat_api_call", _build_llm_stub("History"))
+    monkeypatch.setattr(slides_generator_mod, "perform_chat_api_call", _build_llm_stub("History"))
     for chunked in (False, True):
         oversized = slides_client.post(url, json={**payload, "enable_chunking": chunked})
         assert oversized.status_code == 413

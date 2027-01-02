@@ -1598,6 +1598,60 @@ def _completed_optimization_result(
     return result
 
 
+async def _resolve_mcts_scorer_config(
+    *,
+    runtime: ProviderCredentialRuntime,
+    model_selection: dict[str, Any],
+    credentials: Any,
+    app_config: dict[str, Any],
+    durable_config: dict[str, Any],
+    payload: dict[str, Any],
+) -> tuple[str, Any, dict[str, Any] | None, bool]:
+    """Resolve strategy name and optional MCTS scorer credentials/runtime config."""
+    scorer_credentials = credentials
+    scorer_execution_config: dict[str, Any] | None = None
+    distinct_scorer_success_required = False
+    raw_strategy_params = durable_config.get("strategy_params")
+    strategy_params = raw_strategy_params if isinstance(raw_strategy_params, dict) else {}
+    scorer_model = strategy_params.get("scorer_model")
+    strategy = str(
+        durable_config.get("optimizer_type")
+        or payload.get("optimizer_type")
+        or ""
+    ).strip().lower()
+    if strategy == "mcts" and scorer_model is not None:
+        if not isinstance(scorer_model, str) or not scorer_model.strip():
+            raise ValueError("MCTS scorer model is invalid")
+        scorer_model = scorer_model.strip()
+        if scorer_model != model_selection["model"]:
+            distinct_scorer_success_required = True
+            scorer_credentials = await runtime.resolve(
+                model_selection["provider"],
+                model=scorer_model,
+            )
+            scorer_app_config = scorer_credentials.app_config or {}
+            if provider_requires_api_key(model_selection["provider"]) and not provider_auth_is_resolved(
+                model_selection["provider"],
+                api_key=scorer_credentials.api_key,
+                app_config=scorer_app_config,
+                credentials_resolved=scorer_credentials.credentials_resolved,
+            ):
+                raise PromptStudioJobError(
+                    "Provider credentials are unavailable",
+                    retryable=False,
+                    failure_code="missing_provider_credentials",
+                )
+        else:
+            scorer_app_config = app_config
+        scorer_execution_config = runtime_model_config(
+            {**model_selection, "model": scorer_model},
+            api_key=scorer_credentials.api_key,
+            app_config=scorer_app_config,
+            credentials_resolved=scorer_credentials.credentials_resolved,
+        )
+    return strategy, scorer_credentials, scorer_execution_config, distinct_scorer_success_required
+
+
 async def _handle_job(
     job: dict[str, Any],
     *,
@@ -1729,57 +1783,19 @@ async def _handle_job(
                     app_config=app_config,
                     credentials_resolved=credentials.credentials_resolved,
                 )
-                scorer_credentials = credentials
-                scorer_execution_config: dict[str, Any] | None = None
-                distinct_scorer_success_required = False
-                raw_strategy_params = durable_config.get("strategy_params")
-                strategy_params = (
-                    raw_strategy_params
-                    if isinstance(raw_strategy_params, dict)
-                    else {}
+                (
+                    strategy,
+                    scorer_credentials,
+                    scorer_execution_config,
+                    distinct_scorer_success_required,
+                ) = await _resolve_mcts_scorer_config(
+                    runtime=runtime,
+                    model_selection=model_selection,
+                    credentials=credentials,
+                    app_config=app_config,
+                    durable_config=durable_config,
+                    payload=payload,
                 )
-                scorer_model = strategy_params.get("scorer_model")
-                strategy = str(
-                    durable_config.get("optimizer_type")
-                    or payload.get("optimizer_type")
-                    or ""
-                ).strip().lower()
-                if strategy == "mcts" and scorer_model is not None:
-                    if not isinstance(scorer_model, str) or not scorer_model.strip():
-                        raise ValueError("MCTS scorer model is invalid")
-                    scorer_model = scorer_model.strip()
-                    if scorer_model != model_selection["model"]:
-                        distinct_scorer_success_required = True
-                        scorer_credentials = await runtime.resolve(
-                            model_selection["provider"],
-                            model=scorer_model,
-                        )
-                        scorer_app_config = scorer_credentials.app_config or {}
-                        if provider_requires_api_key(
-                            model_selection["provider"]
-                        ) and not provider_auth_is_resolved(
-                            model_selection["provider"],
-                            api_key=scorer_credentials.api_key,
-                            app_config=scorer_app_config,
-                            credentials_resolved=(
-                                scorer_credentials.credentials_resolved
-                            ),
-                        ):
-                            raise PromptStudioJobError(
-                                "Provider credentials are unavailable",
-                                retryable=False,
-                                failure_code="missing_provider_credentials",
-                            )
-                    else:
-                        scorer_app_config = app_config
-                    scorer_execution_config = runtime_model_config(
-                        {**model_selection, "model": scorer_model},
-                        api_key=scorer_credentials.api_key,
-                        app_config=scorer_app_config,
-                        credentials_resolved=(
-                            scorer_credentials.credentials_resolved
-                        ),
-                    )
 
                 marked = False
                 mark_lock = asyncio.Lock()

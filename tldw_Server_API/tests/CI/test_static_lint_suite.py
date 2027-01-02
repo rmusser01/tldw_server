@@ -53,11 +53,46 @@ def test_dev_and_pending_lists_are_disjoint_and_unique() -> None:
         assert (REPO_ROOT / rel).is_file(), f"Missing pending test file: {rel}"
 
 
+_SUBPROCESS_EXEC_ATTRS = frozenset({"Popen", "call", "check_call", "check_output", "run"})
+
+
+def _non_git_subprocess_calls(tree: ast.Module) -> list[str]:
+    """Return descriptions of subprocess exec calls whose command is not a literal ``git`` list."""
+    subprocess_aliases: set[str] = set()
+    imported_callables: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "subprocess":
+                    subprocess_aliases.add(alias.asname or "subprocess")
+        elif isinstance(node, ast.ImportFrom) and node.module == "subprocess":
+            for alias in node.names:
+                if alias.name in _SUBPROCESS_EXEC_ATTRS:
+                    imported_callables.add(alias.asname or alias.name)
+    bad: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        is_subproc_call = (
+            isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id in subprocess_aliases
+            and node.func.attr in _SUBPROCESS_EXEC_ATTRS
+        ) or (isinstance(node.func, ast.Name) and node.func.id in imported_callables)
+        if not is_subproc_call:
+            continue
+        cmd = node.args[0] if node.args else next((kw.value for kw in node.keywords if kw.arg == "args"), None)
+        first = cmd.elts[0] if isinstance(cmd, (ast.List, ast.Tuple)) and cmd.elts else None
+        if not (isinstance(first, ast.Constant) and first.value == "git"):
+            bad.append(f"line {node.lineno}")
+    return bad
+
+
 def test_dev_static_lint_tests_are_bare_python_safe() -> None:
-    """Every dev-gated lint test must use only stdlib, pytest, and test/CI helpers."""
+    """Every dev-gated lint test must use only stdlib, pytest, git, and test/CI helpers."""
     for rel in static_lint_suite.DEV_STATIC_LINT_TESTS:
         path = REPO_ROOT / rel
-        source = path.read_text(encoding="utf-8")
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         imports = _ast_imports(path)
         for mod in imports:
             top = mod.split(".", 1)[0]
@@ -67,9 +102,18 @@ def test_dev_static_lint_tests_are_bare_python_safe() -> None:
             assert not mod.startswith("tldw_Server_API.app"), (
                 f"{rel} imports runtime app module {mod!r}; dev PRs run bare Python without app deps"
             )
-        assert "import subprocess" not in source and "from subprocess " not in source, (
-            f"{rel} uses subprocess; bare-Python dev lint tests must stay pure in-process AST checks"
+        bad_subproc = _non_git_subprocess_calls(tree)
+        assert not bad_subproc, (
+            f"{rel} executes non-git subprocess at {', '.join(bad_subproc)}; "
+            "bare-Python dev lint tests must not spawn Python/app subprocesses"
         )
+
+
+def test_non_git_subprocess_detector_allows_git_and_rejects_python() -> None:
+    allowed = ast.parse("import subprocess\nsubprocess.run(['git', 'status'], check=True)\n")
+    assert _non_git_subprocess_calls(allowed) == []
+    disallowed = ast.parse("import subprocess, sys\nsubprocess.run([sys.executable, '-c', 'pass'])\n")
+    assert _non_git_subprocess_calls(disallowed) == ["line 2"]
 
 
 def test_every_dev_static_lint_test_is_covered_by_main_backend_required() -> None:

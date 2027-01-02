@@ -5,9 +5,10 @@ This module is the single source of truth shared by ``backend-required.yml`` on
 ``dev`` PRs and ``Helper_Scripts/ci/run_local_ci.py``. Every test listed in
 ``DEV_STATIC_LINT_TESTS`` must:
 
-1. Require only the Python standard library, ``pytest``, and in-repo lint/CI
-   helpers (zero heavy app runtime imports and zero subprocess app imports), so
-   ``dev`` PR CI stays within ADR-106's bare-Python budget.
+1. Require only the Python standard library, ``pytest``, ``git`` (for merge-base
+   or temp-repo checks), and in-repo lint/CI helpers (zero heavy app runtime
+   imports and zero Python/app subprocesses), so ``dev`` PR CI stays within
+   ADR-106's bare-Python budget.
 2. Be green on ``origin/dev`` without rubber-stamping pre-existing drift.
 3. Also remain in ``main``'s ``backend-required.yml`` superset.
 
@@ -27,9 +28,12 @@ from pathlib import Path
 
 DEV_STATIC_LINT_TESTS: tuple[str, ...] = (
     "tldw_Server_API/tests/lint/test_auth_token_parsing_ratchet.py",
+    "tldw_Server_API/tests/lint/test_db_management_logic_imports.py",
     "tldw_Server_API/tests/lint/test_direct_llm_adapter_calls_ratchet.py",
     "tldw_Server_API/tests/lint/test_embeddings_structure_pins.py",
     "tldw_Server_API/tests/lint/test_endpoint_auth_deps_import_boundary.py",
+    "tldw_Server_API/tests/lint/test_endpoint_monkeypatch_ratchet.py",
+    "tldw_Server_API/tests/lint/test_function_size_ratchet.py",
     "tldw_Server_API/tests/lint/test_llm_worker_hook_registration.py",
     "tldw_Server_API/tests/lint/test_no_import_time_env_writes.py",
     "tldw_Server_API/tests/lint/test_no_inline_sse_frames.py",
@@ -43,10 +47,7 @@ DEV_STATIC_LINT_TESTS: tuple[str, ...] = (
 PENDING_DEV_PROMOTION_LINT_TESTS: tuple[str, ...] = (
     "tldw_Server_API/tests/CI/test_rls_coverage_ratchet.py",
     "tldw_Server_API/tests/lint/test_core_to_api_import_boundary.py",
-    "tldw_Server_API/tests/lint/test_db_management_logic_imports.py",
-    "tldw_Server_API/tests/lint/test_endpoint_monkeypatch_ratchet.py",
     "tldw_Server_API/tests/lint/test_env_read_ratchet.py",
-    "tldw_Server_API/tests/lint/test_function_size_ratchet.py",
     "tldw_Server_API/tests/lint/test_keyword_identity_ratchet.py",
     "tldw_Server_API/tests/lint/test_layering_contract.py",
     "tldw_Server_API/tests/lint/test_no_raw_sql_in_endpoints.py",
