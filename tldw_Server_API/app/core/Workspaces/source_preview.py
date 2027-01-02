@@ -41,6 +41,7 @@ def _content_excerpt_snippet(
     source_id: str,
     media_id: int | None,
     text_preview: str,
+    start_char: int,
 ) -> dict[str, Any]:
     return {
         "id": "content:0",
@@ -48,8 +49,8 @@ def _content_excerpt_snippet(
         "media_id": media_id,
         "kind": "content_excerpt",
         "text": text_preview,
-        "start_char": 0,
-        "end_char": len(text_preview),
+        "start_char": start_char,
+        "end_char": start_char + len(text_preview),
         "chunk_index": None,
         "chunk_uuid": None,
         "chunk_type": None,
@@ -117,14 +118,20 @@ def build_workspace_source_preview(
     chunk_limit: int,
     focus_chunk_index: int | None = None,
     version_number: int | None = None,
+    start_char: int = 0,
 ) -> dict[str, Any]:
-    """Build the existing local preview shape with bounded optional focus."""
+    """Build the existing local preview shape with bounded optional focus.
+
+    ``start_char`` moves the text excerpt to a passage. Past the end of the text it starts at the beginning.
+    """
     if not 1 <= max_chars <= _MAX_PREVIEW_CHARS:
         raise ValueError(f"max_chars must be between 1 and {_MAX_PREVIEW_CHARS}")
     if not 0 <= chunk_limit <= _MAX_PREVIEW_CHUNKS:
         raise ValueError(f"chunk_limit must be between 0 and {_MAX_PREVIEW_CHUNKS}")
     if focus_chunk_index is not None and focus_chunk_index < 0:
         raise ValueError("focus_chunk_index must be non-negative")
+    if start_char < 0:
+        raise ValueError("start_char must be non-negative")
 
     if version_number is not None and version_number < 1:
         raise ValueError("version_number must be positive")
@@ -180,12 +187,15 @@ def build_workspace_source_preview(
             "generated_at": _utc_now_iso(),
         }
 
-    text_preview = content[:max_chars]
+    if start_char >= len(content):
+        start_char = 0
+    text_preview = content[start_char : start_char + max_chars]
     snippets = [
         _content_excerpt_snippet(
             source_id=str(source["id"]),
             media_id=media_id,
             text_preview=text_preview,
+            start_char=start_char,
         )
     ]
     if version_number is None:

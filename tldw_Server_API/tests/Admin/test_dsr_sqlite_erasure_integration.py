@@ -148,6 +148,44 @@ async def test_erasure_failure_logs_exclude_database_exception_content(
     assert private_marker not in repr(result)
 
 
+async def test_workspace_erasure_counts_and_removes_only_the_subjects_workspaces(user_databases, monkeypatch) -> None:
+    """Shares live in another store, so each erased workspace also ends its shares there."""
+    for db in user_databases.values():
+        db.workspace_store.upsert_workspace("same-id", "Research")
+    user_databases[7].workspace_store.upsert_workspace("second", "Research 2")
+    # An older version labelled workspaces with the device. The file still belongs to one owner, who sees all three.
+    user_databases[7].workspace_store.upsert_workspace("labelled", "Research 3")
+    with user_databases[7].transaction() as conn:
+        conn.execute("UPDATE workspaces SET client_id = 'old-laptop' WHERE id = 'labelled'")
+    assert len(user_databases[7].workspace_store.list_workspaces()) == 3
+    revoked = AsyncMock()
+    monkeypatch.setattr(service, "on_workspace_deleted", revoked)
+    monkeypatch.setattr(service, "_end_workspace_shares", AsyncMock())
+
+    assert await service._count_workspaces(7) == 3
+    assert await service._erase_workspaces(7) == 3
+
+    assert await service._count_workspaces(7) == 0
+    assert await service._count_workspaces(8) == 1
+    assert sorted(call.args for call in revoked.await_args_list) == [("labelled", 7), ("same-id", 7), ("second", 7)]
+    assert "workspaces" in service._SUPPORTED_CATEGORY_KEYS
+
+
+async def test_workspace_preview_reads_a_library_from_before_workspaces(tmp_path, monkeypatch) -> None:
+    """An account that has not signed in since then must not break every preview."""
+    import sqlite3
+
+    path = tmp_path / "old.db"
+    monkeypatch.setattr(service.DatabasePaths, "get_chacha_db_path", lambda _owner: path)
+    monkeypatch.setattr(service, "_end_workspace_shares", AsyncMock())
+    with pytest.raises(service.DataSubjectRequestCoverageUnavailableError):
+        await service._count_workspaces(7)
+    assert await service._erase_workspaces(7) == 0
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE notes (id TEXT)")
+    assert await service._count_workspaces(7) == 0
+
+
 async def test_notes_erasure_rejects_silent_partial_cleanup(user_databases):
     db = user_databases[7]
     before = _rows(db, "notes")
@@ -157,3 +195,54 @@ async def test_notes_erasure_rejects_silent_partial_cleanup(user_databases):
         await service._erase_notes(7)
     assert _rows(db, "notes") == before
     assert _rows(db, "note_wikilink_edges")
+
+
+async def test_a_rated_chat_can_be_erased(user_databases) -> None:
+    for db in user_databases.values():
+        chat_id = db.add_conversation({"title": "Rated"})
+        db.execute_query(
+            "INSERT INTO conversation_feedback(id, conversation_id, user_notes) VALUES ('f', ?, 'Private note')",
+            (chat_id,), commit=True,
+        )
+    assert await service._erase_chat_messages(7) == 1
+    for owner, kept in ((7, 0), (8, 1)):
+        rows = user_databases[owner].execute_query("SELECT id FROM conversation_feedback").fetchall()
+        assert len(rows) == kept
+
+
+@pytest.mark.parametrize("categories", [["workspaces", "chat_messages"], ["chat_messages", "workspaces"]])
+async def test_a_failed_workspace_erasure_resumes_in_any_order(user_databases, monkeypatch, categories) -> None:
+    db, saved = user_databases[7], {}
+    for name in ("one", "two"):
+        db.workspace_store.upsert_workspace(name, name)
+        db.add_conversation({"title": "Private", "scope_type": "workspace", "workspace_id": name})
+    db.add_conversation({"title": "Private"})
+
+    async def checkpoint(_request_id, _status, *, completed=None, **_kwargs):
+        saved.update(completed or {})
+        return dict(saved)
+
+    repo = MagicMock()
+    repo.erasure_guard.side_effect = lambda _request_id: nullcontext()
+    repo.update_request_status = checkpoint
+    monkeypatch.setattr(service, "on_workspace_deleted", AsyncMock())
+    monkeypatch.setattr(service, "_end_workspace_shares", AsyncMock())
+    with db.transaction() as conn:
+        conn.execute(
+            "CREATE TRIGGER fail_two BEFORE DELETE ON workspaces WHEN OLD.id = 'two' BEGIN SELECT RAISE(ABORT, 'x'); END"
+        )
+    run = {"request_id": 1, "user_id": 7, "selected_categories": categories, "dsr_repo": repo}
+
+    assert (await service.execute_dsr_erasure(**run))["status"] == "failed"
+    assert list(saved) == ["chat_messages"]
+    assert db.workspace_store.owned_workspace_ids() == ["two"]
+    with db.transaction() as conn:
+        conn.execute("DROP TRIGGER fail_two")
+    assert (await service.execute_dsr_erasure(**run))["status"] == "completed"
+
+    assert db.workspace_store.owned_workspace_ids() == []
+    assert db.execute_query("SELECT id FROM conversations").fetchall() == []
+    assert db.execute_query("SELECT payload FROM sync_log WHERE payload LIKE '%Private%'").fetchall() == [
+        row for row in db.execute_query("SELECT payload FROM sync_log WHERE entity = 'notes'").fetchall()
+        if "Private" in row["payload"]
+    ]

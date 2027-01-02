@@ -13,6 +13,7 @@ from typing import Any, Mapping
 
 from loguru import logger
 
+from tldw_Server_API.app.core.Research_Workspace import claim_recheck_jobs, comparison_jobs
 from tldw_Server_API.app.core.Research_Workspace.research_workspace_capabilities import (
     ResearchWorkspaceCapabilitiesResponse,
     ResearchWorkspaceCapability,
@@ -30,10 +31,12 @@ RESEARCH_WORKSPACE_CAPABILITY_IDS = (
     "video_overview_generation",
     "image_generation",
     "infographic_generation",
+    "claim_ledger",
+    "evidence_comparison",
     "export_download",
     "sync_share",
 )
-_OVERALL_STATUS_EXCLUDED_CAPABILITY_IDS = {"sync_share"}
+_OVERALL_STATUS_EXCLUDED_CAPABILITY_IDS = {"sync_share", "claim_ledger", "evidence_comparison"}
 _DEFAULT_PROBE_TIMEOUT_SECONDS = 2.0
 
 _READY_STATUSES = {"healthy", "ok", "ready", "available", "up", "operational"}
@@ -76,6 +79,7 @@ def build_research_workspace_capabilities(
     tts_health: Mapping[str, Any] | None = None,
     render_health: Mapping[str, Any] | None = None,
     image_health: Mapping[str, Any] | None = None,
+    jobs_worker_enabled: bool = True,
     timestamp: datetime | None = None,
     ttl_seconds: int = 30,
 ) -> ResearchWorkspaceCapabilitiesResponse:
@@ -121,6 +125,26 @@ def build_research_workspace_capabilities(
             dependencies=["source_browse", "llm", "image_generation"],
             required=[source, llm, image],
         ),
+        "claim_ledger": _cap("ready", "allow", ["claim_ledger"])
+        if claim_recheck_jobs.enabled()
+        else _cap("unavailable", "block", ["claim_ledger"], "claim_ledger_disabled"),
+        # A server that does not offer comparisons is not degraded, so neither state counts towards the overall one.
+        "evidence_comparison": _compose_capability(
+            dependencies=["source_browse", "llm", "jobs_worker"],
+            # The first warning is the one reported, and only this one tells the owner that a run may stay queued.
+            # It is not a block, because another server on the same database may run the worker.
+            required=[
+                *(
+                    []
+                    if jobs_worker_enabled
+                    else [_cap("degraded", "warn", ["jobs_worker"], "comparison_worker_off")]
+                ),
+                source,
+                llm,
+            ],
+        )
+        if comparison_jobs.enabled()
+        else _cap("unavailable", "block", ["comparisons"], "comparisons_disabled"),
         "export_download": _cap("ready", "allow", ["local_artifact_state"]),
         "sync_share": _cap("unknown", "warn", ["sync"], "sync_health_unknown"),
     }
@@ -136,6 +160,7 @@ def build_research_workspace_capabilities(
 async def collect_research_workspace_capabilities(
     *,
     user_id: int | str | None = None,
+    jobs_worker_enabled: bool = True,
     collectors: ResearchWorkspaceHealthCollectors | None = None,
     probe_timeout_seconds: float = _DEFAULT_PROBE_TIMEOUT_SECONDS,
 ) -> ResearchWorkspaceCapabilitiesResponse:
@@ -182,6 +207,7 @@ async def collect_research_workspace_capabilities(
     )
 
     return build_research_workspace_capabilities(
+        jobs_worker_enabled=jobs_worker_enabled,
         aggregate_health=aggregate,
         rag_health=rag,
         llm_health=llm,

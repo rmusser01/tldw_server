@@ -2345,6 +2345,9 @@ class ConversationStore:
                 self._ctx.db.native_forks.mark_child_gone(self._ctx.client_id, conversation_id, conn=conn)
                 self._ctx.db.workspace_chat_startups.lock_conversation(conversation_id, conn=conn)
                 self._ctx.db.workspace_chat_startups.mark_hard_deleted(conversation_id, conn=conn)
+                if self._ctx.backend_type == BackendType.SQLITE:
+                    # PostgreSQL cascades here. SQLite would refuse to delete a rated chat.
+                    conn.execute("DELETE FROM conversation_feedback WHERE conversation_id = ?", (conversation_id,))
                 rowcount = conn.execute(
                     "DELETE FROM conversations WHERE id = ?",
                     (conversation_id,),

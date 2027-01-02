@@ -1,0 +1,38 @@
+---
+id: TASK-18530
+title: Erase the copies of chat text that other tables keep
+status: To Do
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Account erasure removes chats, messages, ratings and their sync-log copies, but some tables hold chat text without a link to the chat. The review of the 2026-12-28 dev merge into PR 5986 confirmed that generated_documents (title and content) and chat_macro_runs (arguments, context snapshot, final output) keep their rows after both the chat and the workspace erasure. By schema, generation_jobs.result_content, native_chat_operations.canonical_request_json, buddy_turns.conversation_title and feedback_idempotency (issues, user_notes) look the same. This also applies to the chat erasure that is already on dev.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 Every table that can hold a subject's chat text is listed, with a decision to erase it or a reason to keep it
+- [ ] #2 Chat and workspace erasure remove those rows for the subject only, on SQLite and PostgreSQL
+- [ ] #3 A test puts a marker in every such table, erases, and finds the marker in none of them
+<!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+<!-- SECTION:IMPLEMENTATION_NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+<!-- SECTION:FINAL_SUMMARY:END -->
+
+## Definition of Done
+<!-- DOD:BEGIN -->
+- [ ] #1 Acceptance criteria completed
+- [ ] #2 Tests or verification recorded
+- [ ] #3 Documentation updated when relevant
+- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [ ] #5 Final summary added
+- [ ] #6 Known skips or blockers documented
+<!-- DOD:END -->

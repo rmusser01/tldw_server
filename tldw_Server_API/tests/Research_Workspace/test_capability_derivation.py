@@ -20,6 +20,8 @@ from tldw_Server_API.app.core.Research_Workspace.capabilities import (
     build_research_workspace_capabilities,
     collect_research_workspace_capabilities,
 )
+from tldw_Server_API.app.core.Research_Workspace.claim_recheck_jobs import SWITCH as LEDGER_SWITCH
+from tldw_Server_API.app.core.Research_Workspace.comparison_jobs import SWITCH
 
 pytestmark = pytest.mark.unit
 
@@ -357,6 +359,49 @@ def test_llm_unavailable_blocks_generation_but_not_read_only_browsing():
     assert response.capabilities["slides_generation"].mode == "block"
     assert response.capabilities["audio_summary"].mode == "block"
     assert response.capabilities["export_download"].mode == "allow"
+
+
+@pytest.mark.parametrize(
+    ("switch", "worker", "llm", "expected"),
+    [
+        (None, True, {}, ("unavailable", "block", "comparisons_disabled")),
+        ("false", True, {}, ("unavailable", "block", "comparisons_disabled")),
+        ("true", True, {}, ("ready", "allow", None)),
+        ("true", False, {}, ("degraded", "warn", "comparison_worker_off")),
+        ("true", False, {"llm_health": {"status": "unavailable"}}, ("unavailable", "block", "llm_unavailable")),
+        ("true", False, {"llm_health": {"status": "degraded"}}, ("degraded", "warn", "comparison_worker_off")),
+    ],
+)
+def test_comparisons_report_their_switch_worker_and_model_apart(monkeypatch, switch, worker, llm, expected):
+    """Studio hides the entry only for the switch. Without a model it stays, so saved comparisons can be read.
+
+    A worker that is off here only warns, because another server on the same database may run it.
+    """
+    monkeypatch.setenv(SWITCH, switch) if switch else monkeypatch.delenv(SWITCH, raising=False)
+
+    response = build_research_workspace_capabilities(**_health_inputs(**llm), jobs_worker_enabled=worker)
+
+    seen = response.capabilities["evidence_comparison"]
+    assert (seen.status, seen.mode, seen.reason_code) == expected
+    assert seen.dependencies  # Studio reads an empty list as a server that does not know comparisons.
+    if not llm:
+        assert response.status == "ready"  # A switch that is off is not a fault.
+
+
+@pytest.mark.parametrize(
+    ("switch", "expected"),
+    [
+        (None, ("ready", "allow", None)),
+        ("true", ("ready", "allow", None)),
+        ("false", ("unavailable", "block", "claim_ledger_disabled")),
+    ],
+)
+def test_the_claim_ledger_reports_its_switch(monkeypatch, switch, expected):
+    monkeypatch.setenv(LEDGER_SWITCH, switch) if switch else monkeypatch.delenv(LEDGER_SWITCH, raising=False)
+    response = build_research_workspace_capabilities(**_health_inputs())
+    seen = response.capabilities["claim_ledger"]
+    assert (seen.status, seen.mode, seen.reason_code) == expected
+    assert response.status == "ready"
 
 
 def test_rag_degraded_warns_chat_without_blocking_text_artifacts():

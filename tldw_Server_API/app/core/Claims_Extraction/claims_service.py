@@ -560,7 +560,8 @@ def _fva_claims_analyze_call(
     except (LLMQuotaExceededError, LLMPolicyRefusal):
         raise  # the user's limit or a moderation refusal: not an empty reply for the verifier to score without the LLM
     except _CLAIMS_NONCRITICAL_EXCEPTIONS as exc:
-        logger.warning(f"FVA analyze function failed: {exc}")
+        # A provider's message may quote the private prompt.
+        logger.warning(f"FVA analyze function failed: {type(exc).__name__}")
         return ""
 
 

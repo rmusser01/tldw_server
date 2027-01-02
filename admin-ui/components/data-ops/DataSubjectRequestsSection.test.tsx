@@ -351,4 +351,14 @@ describe('DataSubjectRequestsSection', () => {
     expect(screen.queryByTestId('dsr-access-summary')).not.toBeInTheDocument();
     expect(screen.getByText('No recorded requests yet.')).toBeInTheDocument();
   });
+
+  it('asks for every category that an erasure can remove, private workspaces included', async () => {
+    const user = userEvent.setup();
+    render(<DataSubjectRequestsSection refreshSignal={0} />);
+    await user.type(screen.getByLabelText('User identifier (email or user ID)'), 'erasure@example.com');
+    await user.selectOptions(screen.getByLabelText('Request type'), 'erasure');
+    await user.click(screen.getByRole('button', { name: /preview/i }));
+    await waitFor(() => expect(apiMock.previewDataSubjectRequest).toHaveBeenCalled());
+    expect(apiMock.previewDataSubjectRequest.mock.lastCall?.[0].categories).toContain('workspaces');
+  });
 });

@@ -270,3 +270,27 @@ describe("TraceableArtifactDetail", () => {
     expect(onReviewStateChange).toHaveBeenCalledWith("needs_revision")
   })
 })
+
+describe("Studio verifier contract", () => {
+  it("shows claims from the server report, including the original checked text", () => {
+    const artifact = baseArtifact({
+      type: "data_table",
+      content: "| Output |\n| --- |\n| 13% |",
+      data: { claimVerification: {
+        verdict: "grounded",
+        report: { claims: [{
+          claim_id: "data_table:row:1:c1", claim_text: "Output: 13%",
+          status: "verified", evidence: [], rationale: "Verified against the study"
+        }] },
+        unitResults: [{
+          unit_id: "data_table:row:1", claim_ids: ["data_table:row:1:c1"],
+          statuses: ["verified"], verdict: "grounded", metadata: { row_index: 1 }
+        }],
+        metadata: { artifact_type: "data_table" }
+      } }
+    })
+    render(<MemoryRouter><TraceableArtifactDetail artifact={artifact} /></MemoryRouter>)
+    expect(screen.getByText("Output: 13%")).toBeInTheDocument()
+    expect(screen.getByText("Verified against the study")).toBeInTheDocument()
+  })
+})

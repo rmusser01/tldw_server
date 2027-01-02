@@ -14,6 +14,29 @@ const SUMMARY_TEST_MODEL = "gpt-4o-mini"
 const SUMMARY_SOURCE_TEXT =
   "Workspace studio source content that should keep generation busy until the test releases it."
 
+const seedClaimLedgerTable = async (page: Page) => {
+  await page.evaluate(() => {
+    const store = (window as unknown as {
+      __tldw_useWorkspaceStore: { setState(state: Record<string, unknown>): void }
+    }).__tldw_useWorkspaceStore
+    const rows = Array.from({ length: 12 }, (_, i) => String(i + 1))
+    store.setState({
+      generatedArtifacts: [{
+        id: "ledger-study", type: "data_table", title: "Study outputs",
+        status: "completed", createdAt: new Date(), ownerScope: "user",
+        content: ["| Output |", "| --- |", ...rows.map(n => "| " + n + " |")].join("\n"),
+        data: { claimVerification: {
+          verdict: "grounded",
+          report: { claims: rows.map(n => ({
+            claim_id: "c" + n, claim_text: "Output: " + n, status: "verified"
+          })) },
+          unitResults: rows.map(n => ({ unit_id: "data_table:row:" + n, claim_ids: ["c" + n] }))
+        } }
+      }]
+    })
+  })
+}
+
 const createDeferred = () => {
   let resolve!: () => void
   const promise = new Promise<void>((resolver) => {
@@ -309,6 +332,203 @@ test.describe("Research Workspace Workflow", () => {
       })
     })
   })
+
+  for (const [layout, viewport] of [
+    ["desktop", DESKTOP_VIEWPORT],
+    ["mobile", { width: 360, height: 800 }]
+  ] as const) {
+    test(`reviews a saved claim ledger, rechecks and retires stale evidence on ${layout}`, async ({
+      authedPage: page
+    }) => {
+      test.setTimeout(180_000)
+      await page.setViewportSize(viewport)
+      page.setDefaultTimeout(30_000)
+      const root = "/api/v1/workspaces/ledger-e2e"
+      const ledgerPath = root + "/artifacts/native-table/ledger"
+      const version = "native-table:v1"
+      const ledgerId = "10000000-0000-4000-8000-000000000001"
+      const run = "20000000-0000-4000-8000-000000000001"
+      const occurrence = "30000000-0000-4000-8000-000000000001"
+      const time = "2026-12-17T19:00:00Z"
+      let revision = 0
+      let operation = ""
+      let stale = false
+      let polls = 0
+      let decisions = 0
+      const head = () => ({
+        artifact_version_id: version, ledger_id: ledgerId, revision, run_id: revision ? run : null
+      })
+      await page.route("**/api/v1/notes/search/**", route => route.fulfill({ json: { notes: [] } }))
+      await page.route("**/api/v1/workspaces/ledger-e2e**", async route => {
+        const request = route.request()
+        const { pathname, searchParams } = new URL(request.url())
+        const respond = (json: unknown, status = 200) => route.fulfill({ json, status })
+        if (pathname === root) return respond({
+          id: "ledger-e2e", name: "Ledger E2E", workspace_profile: "research",
+          study_materials_policy: "workspace", version: 1, created_at: time
+        })
+        if (pathname === root + "/sources") return respond([{
+          workspace_id: "ledger-e2e", id: "study", title: "Field notes", source_type: "text",
+          media_id: 42, selected: true, added_at: time
+        }])
+        if (pathname === root + "/notes") return respond([])
+        if (pathname === root + "/artifacts") return respond([{
+          workspace_id: "ledger-e2e", id: "native-table", artifact_version_id: version,
+          artifact_type: "data_table", version: 1, status: "completed", owner_scope: "user",
+          review_state: "draft", title: "Measured outputs", content_type: "text/markdown",
+          content: "| Output |\n| --- |\n| 13% |", created_at: time
+        }])
+        if (!pathname.startsWith(ledgerPath)) return route.fallback()
+        if (request.method() === "POST") {
+          const body = request.postDataJSON()
+          expect(body.artifact_version_id).toBe(version)
+          if (pathname === ledgerPath) return respond(head())
+          expect(body.expected_ledger_revision).toBe(revision)
+          expect(body.ledger_id).toBe(ledgerId)
+          expect(body.run_id).toBe(head().run_id)
+          expect(body.operation_id).toMatch(/^[0-9a-f-]{36}$/)
+          if (pathname === ledgerPath + "/rechecks") {
+            expect(body.scope).toBe("full")
+            operation = body.operation_id
+            return respond({ state: "queued", operation_id: operation, job_uuid: operation, run_id: null }, 202)
+          }
+          expect(pathname).toBe(ledgerPath + "/" + occurrence + "/decisions")
+          expect(body.action).toBe("approve")
+          expect(body.expected_review_version).toBe(0)
+          decisions++
+          revision++
+          return respond({ ...head(), event_id: body.operation_id })
+        }
+        if (pathname === ledgerPath + "/rechecks/" + operation && operation) {
+          expect(searchParams.get("ledger_id")).toBe(ledgerId)
+          if (++polls > 1) revision = 1
+          return respond({ operation_id: operation, job_uuid: operation, run_id: head().run_id,
+            state: revision ? "installed" : "awaiting_installation" })
+        }
+        if (pathname === ledgerPath + "/worksheet") {
+          const format = searchParams.get("format")!
+          expect(Object.fromEntries(searchParams)).toEqual({
+            ledger_id: ledgerId, run_id: run, artifact_version_id: version,
+            expected_ledger_revision: String(revision), format
+          })
+          const files = {
+            json: ["application/json", JSON.stringify({ run_id: run, worksheet_status: "reviewed" })],
+            csv: ["text/csv", "run_id,worksheet_status\r\n" + run + ",reviewed\r\n"],
+            md: ["text/markdown", "# Private worksheet\n\n" + run]
+          }
+          const [contentType, body] = files[format as keyof typeof files]
+          return route.fulfill({ contentType, body })
+        }
+        if (pathname === ledgerPath + "/" + occurrence + "/history") {
+          expect(searchParams.get("ledger_id")).toBe(ledgerId)
+          expect(searchParams.get("run_id")).toBe(run)
+          expect(searchParams.get("artifact_version_id")).toBe(version)
+          return respond({ events: [{
+            event_id: occurrence, action: "approve", reason: "Checked in field notes",
+            review_version: 1, decided_at: time, actor: "1"
+          }] })
+        }
+        expect(pathname).toBe(ledgerPath)
+        expect(searchParams.get("artifact_version_id")).toBe(version)
+        if (!revision) return respond({ state: "uninitialized", artifact_version_id: version, occurrences: [] })
+        if (stale) return respond({ ...head(), state: "stale", occurrences: [] })
+        return respond({ ...head(), state: "current", expected_units: 1, checked_units: 1, occurrences: [{
+          occurrence_id: occurrence, unit_key: "data_table:row:1", unit_ordinal: 1,
+          machine_status: "verified", checked_at: time, review_version: decisions,
+          action: decisions ? "approve" : "pending", issues: [],
+          evidence: [{ source_id: "study", snippet: "Observed output was 13%", start: 0, end: 23 }]
+        }] })
+      })
+
+      await page.goto("/research-workspace?workspace=ledger-e2e")
+      const workspace = new ResearchWorkspacePage(page)
+      await workspace.waitForReady()
+      if (layout === "mobile") {
+        const studio = page.getByRole("tab", { name: /^Studio(?: \d+)?$/ })
+        await studio.click()
+        await expect(studio).toHaveAttribute("aria-selected", "true")
+      }
+      const card = workspace.getStudioArtifactCards().filter({ hasText: "Measured outputs" })
+      await card.getByRole("button", { name: "View", exact: true }).click()
+      await page.locator("summary").filter({ hasText: /claims verification/i }).click()
+      const ledger = page.getByRole("region", { name: "Claim Ledger" })
+      await expect(ledger.getByText("Recheck this saved table to start reviewing.")).toBeVisible()
+      expect(operation).toBe("")
+      await ledger.getByRole("button", { name: "Recheck table" }).click()
+      await ledger.getByRole("button", { name: "Start recheck" }).click()
+      await expect(ledger.getByText("Observed output was 13%")).toBeVisible()
+      expect(polls).toBe(2)
+      await expect.poll(() => ledger.evaluate(el => {
+        const { left, right } = el.getBoundingClientRect()
+        return left >= -1 && right <= window.innerWidth + 1 && el.scrollWidth <= el.clientWidth + 1
+      })).toBe(true)
+      await ledger.getByRole("button", { name: "Approve", exact: true }).click()
+      await expect(ledger.getByText("Approved", { exact: true })).toBeVisible()
+      await expect(ledger.getByRole("listitem").getByText("Supported", { exact: true })).toBeVisible()
+      expect(decisions).toBe(1)
+      for (const [label, ext] of [["JSON", "json"], ["CSV", "csv"], ["Markdown", "md"]]) {
+        const button = ledger.getByRole("button", { name: `Download ${label} worksheet` })
+        await expect(button).toBeEnabled()
+        const [file] = await Promise.all([page.waitForEvent("download"), button.click()])
+        expect(file.suggestedFilename()).toBe("claim-worksheet." + ext)
+        const stream = await file.createReadStream()
+        let text = ""
+        for await (const chunk of stream) text += chunk.toString()
+        expect(text).toContain(run)
+        expect(text).not.toContain("Checked in field notes")
+      }
+      await ledger.getByRole("button", { name: "Review history", exact: true }).click()
+      await expect(ledger.getByText("Checked in field notes")).toBeVisible()
+      stale = true
+      await ledger.getByRole("button", { name: "Refresh ledger" }).click()
+      await expect(ledger.getByText(/Evidence changed or is unavailable/)).toBeVisible()
+      await expect(ledger.getByText("Observed output was 13%")).toHaveCount(0)
+      await expect(ledger.getByText("Checked in field notes")).toHaveCount(0)
+      await expect(ledger.getByRole("button", { name: /Download .* worksheet/ })).toHaveCount(0)
+      await expect(ledger.getByRole("button", { name: "Reopen" })).toHaveCount(0)
+      await expect(ledger.getByRole("button", { name: "Recheck table" })).toBeEnabled()
+    })
+
+    test(`inspects the saved claim ledger and locates a row after filtering on ${layout}`, async ({
+      authedPage: page
+    }) => {
+      test.setTimeout(180_000)
+      await page.setViewportSize(viewport)
+      const workspace = new ResearchWorkspacePage(page)
+      await workspace.goto()
+      await workspace.waitForReady()
+      if (layout === "mobile") {
+        const studioTab = page.getByRole("tab", { name: "Studio", exact: true })
+        await studioTab.click()
+        await expect(studioTab).toHaveAttribute("aria-selected", "true")
+      }
+      await expect(workspace.studioPanel).toBeVisible()
+      await seedClaimLedgerTable(page)
+      const card = workspace.getStudioArtifactCards().filter({ hasText: "Study outputs" })
+      await card.getByRole("button", { name: "View", exact: true }).click()
+
+      const filter = page.getByLabel("Filter table rows")
+      const target = page.locator('tr[data-row-key="12"]')
+      await filter.fill("7")
+      await expect(page.locator('tr[data-row-key="7"]')).toBeVisible()
+      await expect(target).toBeHidden()
+      await page.locator("summary").filter({ hasText: /claims verification/i }).click()
+      const ledger = page.getByRole("region", { name: "Claim Ledger" })
+      await expect(ledger).toContainText("12 of 12 rows checked")
+      await ledger.getByRole("searchbox").fill("Output: 12")
+      await expect(ledger).toContainText("1 of 12 entries")
+      await expect(ledger).toContainText("12 of 12 rows checked")
+      await expect.poll(() => ledger.evaluate(el => {
+        const { left, right } = el.getBoundingClientRect()
+        return left >= -1 && right <= window.innerWidth + 1 && el.scrollWidth <= el.clientWidth + 1
+      })).toBe(true)
+
+      await ledger.getByRole("button", { name: "Row 12", exact: true }).press("Enter")
+      await expect(filter).toHaveValue("")
+      await expect(target).toBeFocused()
+      await expect(target).toBeInViewport()
+    })
+  }
 
   test("loads research workspace and renders core panes", async ({
     authedPage,
