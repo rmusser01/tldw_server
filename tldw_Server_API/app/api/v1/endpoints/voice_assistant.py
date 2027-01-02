@@ -12,6 +12,7 @@ import contextlib
 import json
 import time
 import uuid
+import weakref
 from functools import partial
 from typing import Any, Literal, Optional
 
@@ -990,6 +991,7 @@ class _VoiceSocket:
         self.subscription: asyncio.Task[None] | None = None
         self.run_id: str | None = None
         self.completed_run: str | None = None
+        self.session_id: str | None = None
         self.pending_config: dict[str, Any] | None = None
 
     def __getattr__(self, name: str) -> Any:
@@ -1003,7 +1005,11 @@ class _VoiceSocket:
             if task is not None and task.cancelling():
                 raise asyncio.CancelledError
             await self.transport.send_json(frame)
-            if frame["type"] == WSMessageType.WORKFLOW_COMPLETE and frame["run_id"] == self.run_id:
+            if (
+                frame["type"] == WSMessageType.WORKFLOW_COMPLETE
+                and frame["run_id"] == self.run_id
+                and frame.get("status") not in {"timeout", "error"}
+            ):
                 self.completed_run = frame["run_id"]
 
     async def receive_json(self) -> dict[str, Any]:
@@ -1094,6 +1100,10 @@ async def _serve_voice_socket(websocket: _VoiceSocket) -> None:
             await websocket.close(code=4400 if refused.reason == "expected_auth_frame" else 4401)
             return
 
+        from tldw_Server_API.app.core.Usage.llm_call_context import bind_llm_call_user
+
+        bind_llm_call_user(user_id)
+
         # Create session
         session_manager = _VoiceAssistant.get_voice_session_manager()
         await session_manager.start()
@@ -1109,6 +1119,8 @@ async def _serve_voice_socket(websocket: _VoiceSocket) -> None:
         async def ensure_session(requested: str | None = None) -> str:
             """Resolve CONFIG or lazily start a session for a command without CONFIG."""
             nonlocal session_id, db, session_persisted
+            if websocket.session_id:
+                session_id = websocket.session_id
             if session_id and (not requested or db is None):
                 return session_id
             session, created = await session_manager.get_or_create_session(
@@ -1116,6 +1128,7 @@ async def _serve_voice_socket(websocket: _VoiceSocket) -> None:
                 reserved_id=reserved_id if session_id is None else None,
             )
             session_id = session.session_id
+            websocket.session_id = session_id
             if created and db is not None:
                 try:
                     await asyncio.to_thread(
@@ -1298,9 +1311,11 @@ async def _serve_voice_socket(websocket: _VoiceSocket) -> None:
                     websocket.command = None
                     audio_buffer.clear()
                     discard_until_boundary = False
-                    if session_id:
+                    active_session_id = websocket.session_id or session_id
+                    if active_session_id:
+                        session_id = active_session_id
                         try:
-                            cancelled = await session_manager.cancel_pending(session_id, user_id, db)
+                            cancelled = await session_manager.cancel_pending(active_session_id, user_id, db)
                         except Exception as exc:  # noqa: BLE001 - keep WebSocket session responsive on storage errors
                             logger.warning("Voice cancellation failed ({})", type(exc).__name__)
                             await websocket.send_json(
@@ -1345,7 +1360,10 @@ async def _serve_voice_socket(websocket: _VoiceSocket) -> None:
                         )
                         if cancelled:
                             if websocket.run_id == workflow_run_id:
-                                await websocket.stop(websocket.subscription)
+                                try:
+                                    await websocket.stop(websocket.subscription)
+                                except Exception as exc:  # noqa: BLE001 -- preserve cancelled ack when racing stream error
+                                    logger.warning("Workflow subscription ended during cancel ({})", type(exc).__name__)
                                 websocket.subscription = None
                                 already_completed = websocket.completed_run == workflow_run_id
                                 websocket.run_id = None
@@ -1499,11 +1517,42 @@ async def _process_audio_command(
     )
 
 
+_STT_CONCURRENCY_LIMIT = 4
+_STT_SEMAPHORES: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _get_stt_semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    sem = _STT_SEMAPHORES.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(_STT_CONCURRENCY_LIMIT)
+        _STT_SEMAPHORES[loop] = sem
+    return sem
+
+
 async def _transcribe_audio(audio_bytes: bytes | bytearray, config: dict[str, Any]) -> str:
-    """Transcribe a complete float32 utterance on a worker thread."""
+    """Transcribe a complete float32 utterance on a bounded worker slot."""
+    loop = asyncio.get_running_loop()
+    sem = _get_stt_semaphore()
+    await sem.acquire()
+    released_by_worker = False
+
+    def _run_and_release() -> str:
+        try:
+            return _transcribe_voice_pcm(audio_bytes, config)
+        finally:
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(sem.release)
+
     try:
-        return await asyncio.to_thread(_transcribe_voice_pcm, audio_bytes, config)
+        task = asyncio.to_thread(_run_and_release)
+        released_by_worker = True
+        return await task
     except Exception:
+        if not released_by_worker:
+            sem.release()
         logger.error("Audio transcription failed")
         raise
 
@@ -1565,12 +1614,14 @@ async def _process_text_command(
     """Process text through Intent -> Action -> TTS pipeline."""
     # No operation around the command: the router runs each of its ChaCha call groups off
     # the event loop in its own, so no checkout spans the LLM call, MCP action or workflow.
-    result, _ = await router_instance.process_command(
+    result, active_session_id = await router_instance.process_command(
         text=text,
         user_id=user_id,
         session_id=session_id,
         db=db,
     )
+    if active_session_id:
+        websocket.session_id = active_session_id
 
     # Send intent
     await websocket.send_json(
@@ -1695,6 +1746,7 @@ async def _stream_workflow_progress(
 ) -> None:
     """Stream workflow progress events to WebSocket."""
     stream = None
+    terminal_sent = False
     try:
         stream = router_instance.stream_workflow_progress(
             run_id=run_id,
@@ -1715,6 +1767,7 @@ async def _stream_workflow_progress(
                         response_text=event.message or "Workflow completed.",
                     ).model_dump()
                 )
+                terminal_sent = True
                 break
             else:
                 # Send progress update
@@ -1730,15 +1783,19 @@ async def _stream_workflow_progress(
 
     except (AttributeError, OSError, RuntimeError, TypeError, ValueError, asyncio.TimeoutError) as e:
         logger.error("Workflow progress streaming failed")
-        await websocket.send_json(
-            WSErrorMessage(
-                error=f"Workflow progress failed: {e}",
-                recoverable=True,
-            ).model_dump()
-        )
+        if not terminal_sent:
+            await websocket.send_json(
+                WSErrorMessage(
+                    error=f"Workflow progress failed: {e}",
+                    recoverable=True,
+                ).model_dump()
+            )
     finally:
         if stream is not None:
-            await stream.aclose()
+            try:
+                await stream.aclose()
+            except Exception as exc:  # noqa: BLE001 -- do not unwind WS after workflow stream finishes
+                logger.warning("Workflow progress stream cleanup failed ({})", type(exc).__name__)
 
 
 #######################################################################################################################
@@ -1789,6 +1846,7 @@ async def voice_command_dry_run(
     """
     try:
         from tldw_Server_API.app.core.VoiceAssistant.intent_parser import IntentParser
+        from tldw_Server_API.app.core.VoiceAssistant.llm import VoiceProviderError
 
         registry = _VoiceAssistant.get_voice_command_registry()
         registry.load_defaults()
@@ -1830,6 +1888,19 @@ async def voice_command_dry_run(
         raise HTTPException(
             status_code=501,
             detail="Voice assistant module not available",
+        ) from exc
+    except VoiceProviderError as exc:
+        if exc.code == "llm_policy_refused":
+            status_code = 400
+        elif exc.code == "llm_quota_exceeded":
+            status_code = 402
+        elif exc.code == "provider_rate_limited":
+            status_code = 429
+        else:
+            status_code = 502
+        raise HTTPException(
+            status_code=status_code,
+            detail={"error_code": exc.code, "message": str(exc)},
         ) from exc
     except Exception as exc:
         logger.error("Voice command dry-run failed")

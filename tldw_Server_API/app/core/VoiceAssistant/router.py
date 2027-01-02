@@ -278,8 +278,12 @@ class VoiceCommandRouter:
             except Exception as e:
                 logger.warning(f"Failed to refresh voice commands from DB: {e}")
                 if pending is not None:
-                    if session.pending_intent is pending:
-                        await self.session_manager.set_pending_intent(session.session_id, None)
+                    if (
+                        session.state == VoiceSessionState.AWAITING_CONFIRMATION
+                        and session.pending_intent is pending
+                    ):
+                        session.pending_intent = None
+                        session.state = VoiceSessionState.IDLE
                         await _discard_stored_confirmation(db, session, pending)
                     return ActionResult(
                         success=False,
@@ -308,15 +312,9 @@ class VoiceCommandRouter:
                     error_message="Voice session conflict.",
                 ), session.session_id
 
-            # Update session state
-            await self.session_manager.update_state(
-                session.session_id, VoiceSessionState.PROCESSING
-            )
-
-            # Add user turn to history
-            await self.session_manager.add_turn(
-                session.session_id, "user", text, {"persona_id": persona_id}
-            )
+            # Update local session state directly so mid-turn cache eviction cannot desync persistence
+            session.state = VoiceSessionState.PROCESSING
+            session.add_turn("user", text, {"persona_id": persona_id})
 
             # Build context for parser
             context = {
@@ -342,8 +340,7 @@ class VoiceCommandRouter:
                 result = await self._execute_intent(parsed.intent, session, db=db, persona_id=persona_id)
 
             # Add assistant response to history
-            await self.session_manager.add_turn(
-                session.session_id,
+            session.add_turn(
                 "assistant",
                 result.response_text,
                 {
@@ -358,28 +355,19 @@ class VoiceCommandRouter:
             )
 
             # Store action result
-            await self.session_manager.set_last_action_result(
-                session.session_id,
-                {
-                    "success": result.success,
-                    "action_type": result.action_type.value,
-                    "data": result.result_data,
-                },
-            )
+            session.last_action_result = {
+                "success": result.success,
+                "action_type": result.action_type.value,
+                "data": result.result_data,
+            }
 
             # Update session state
             if session.pending_intent:
-                await self.session_manager.update_state(
-                    session.session_id, VoiceSessionState.AWAITING_CONFIRMATION
-                )
+                session.state = VoiceSessionState.AWAITING_CONFIRMATION
             elif result.success:
-                await self.session_manager.update_state(
-                    session.session_id, VoiceSessionState.IDLE
-                )
+                session.state = VoiceSessionState.IDLE
             else:
-                await self.session_manager.update_state(
-                    session.session_id, VoiceSessionState.ERROR
-                )
+                session.state = VoiceSessionState.ERROR
 
             result.execution_time_ms = (time.time() - start_time) * 1000
 
@@ -412,6 +400,13 @@ class VoiceCommandRouter:
                 except Exception as exc:
                     logger.warning("Failed to prepare voice analytics ({})", type(exc).__name__)
                 if not await _persist_session(db, session, event, expected_activity=expected_activity):
+                    if claimed:
+                        try:
+                            await run_quiescent_operation(
+                                self.session_manager.release_cancelled_turn(session, db, expected_activity)
+                            )
+                        except Exception as exc:  # noqa: BLE001 -- preserve save-failure response if storage went offline
+                            logger.warning("Could not release unsaved voice turn ({})", type(exc).__name__)
                     result = result.model_copy(update={
                         "success": False,
                         "response_text": f"{result.response_text} I couldn't save this voice session.",
@@ -428,6 +423,12 @@ class VoiceCommandRouter:
                     )
                 except Exception as exc:  # noqa: BLE001 - preserve cancellation if storage went offline
                     logger.warning("Could not release cancelled voice turn ({})", type(exc).__name__)
+            else:
+                session.state = (
+                    VoiceSessionState.AWAITING_CONFIRMATION
+                    if session.pending_intent
+                    else VoiceSessionState.IDLE
+                )
             raise
         except Exception as e:
             logger.error(f"Error processing voice command: {e}")
@@ -438,9 +439,7 @@ class VoiceCommandRouter:
                     )
                 except Exception as exc:  # noqa: BLE001 - preserve error response if storage went offline
                     logger.warning("Could not release failed voice turn ({})", type(exc).__name__)
-            await self.session_manager.update_state(
-                session.session_id, VoiceSessionState.ERROR
-            )
+            session.state = VoiceSessionState.ERROR
             return ActionResult(
                 success=False,
                 action_type=ActionType.CUSTOM,
@@ -773,7 +772,8 @@ class VoiceCommandRouter:
             pending = intent.model_copy(
                 update={"confirmation_key": self._confirmation_key(intent, session.user_id, persona_id)}
             )
-            await self.session_manager.set_pending_intent(session.session_id, pending)
+            session.pending_intent = pending
+            session.state = VoiceSessionState.AWAITING_CONFIRMATION
             return ActionResult(
                 success=True,
                 action_type=intent.action_type,
@@ -1262,7 +1262,9 @@ class VoiceCommandRouter:
 Avoid using markdown, code blocks, or special formatting.
 Respond conversationally and get straight to the point."""
 
-            response = await request_reply(messages, system_prompt, temperature=0.7, max_tokens=150)
+            response = await request_reply(
+                messages, system_prompt, temperature=0.7, max_tokens=150, user_id=session.user_id
+            )
 
             if not response:
                 response = "I'm not sure how to respond to that."
@@ -1300,8 +1302,9 @@ Respond conversationally and get straight to the point."""
         session: VoiceSessionContext,
     ) -> ActionResult:
         """Handle stop command."""
-        # Clear any pending operations
-        await self.session_manager.set_pending_intent(session.session_id, None)
+        # Clear any pending operations directly on the claimed session.
+        session.pending_intent = None
+        session.state = VoiceSessionState.IDLE
         return ActionResult(
             success=True,
             action_type=ActionType.CUSTOM,
@@ -1314,9 +1317,10 @@ Respond conversationally and get straight to the point."""
         session: VoiceSessionContext,
     ) -> ActionResult:
         """Handle cancel command."""
-        # Clear pending intent if any
+        # Clear pending intent directly on the claimed session.
         pending = session.pending_intent
-        await self.session_manager.set_pending_intent(session.session_id, None)
+        session.pending_intent = None
+        session.state = VoiceSessionState.IDLE
 
         if pending:
             return ActionResult(
@@ -1391,8 +1395,9 @@ Respond conversationally and get straight to the point."""
         confirmed = intent.action_config.get("confirmed", False)
         pending = session.pending_intent
 
-        # Clear pending intent
-        await self.session_manager.set_pending_intent(session.session_id, None)
+        # Clear pending intent directly on the claimed session
+        session.pending_intent = None
+        session.state = VoiceSessionState.IDLE
 
         if not pending:
             return ActionResult(
