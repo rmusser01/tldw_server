@@ -1,8 +1,20 @@
 import Foundation
 
+struct VMStartupDeadline {
+    private let expiresAt: TimeInterval
+    private let now: () -> TimeInterval
+
+    init(seconds: TimeInterval, now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+        self.now = now
+        self.expiresAt = now() + seconds
+    }
+
+    var remaining: TimeInterval { max(0, expiresAt - now()) }
+}
+
 protocol VZBootDriving {
     @discardableResult
-    func boot(vmID: String, templatePath: String, workspacePath: String, startupTimeoutSeconds: TimeInterval) throws -> VMResourceSnapshot
+    func boot(vmID: String, templatePath: String, workspacePath: String, deadline: VMStartupDeadline) throws -> VMResourceSnapshot
     func stop(vmID: String) throws
 }
 
@@ -14,7 +26,7 @@ enum VZLinuxVMManagerError: Error {
 
 final class PlaceholderVZBootDriver: VZBootDriving {
     @discardableResult
-    func boot(vmID: String, templatePath: String, workspacePath: String, startupTimeoutSeconds: TimeInterval) throws -> VMResourceSnapshot {
+    func boot(vmID: String, templatePath: String, workspacePath: String, deadline: VMStartupDeadline) throws -> VMResourceSnapshot {
         throw VZLinuxVMManagerError.bootNotImplemented
     }
 
@@ -22,6 +34,7 @@ final class PlaceholderVZBootDriver: VZBootDriving {
 }
 
 final class VZLinuxVMManager {
+    private let now: () -> TimeInterval
     private let registry: VMRegistry
     private let bootDriver: VZBootDriving
     private let guestBridge: GuestBridging
@@ -30,8 +43,10 @@ final class VZLinuxVMManager {
         registry: VMRegistry = VMRegistry(),
         bootDriver: VZBootDriving? = nil,
         guestBridge: GuestBridging? = nil,
-        sessionManager: VSockSessionManager = VSockSessionManager()
+        sessionManager: VSockSessionManager = VSockSessionManager(),
+        now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     ) {
+        self.now = now
         self.registry = registry
         self.bootDriver = bootDriver ?? VirtualizationLinuxBootDriver(sessionManager: sessionManager)
         self.guestBridge = guestBridge ?? VSockBridge(transport: sessionManager)
@@ -50,15 +65,19 @@ final class VZLinuxVMManager {
         ) {
             return existing
         }
+        let deadline = VMStartupDeadline(seconds: readinessTimeoutSeconds, now: now)
         do {
             let resourceSnapshot = try bootDriver.boot(
                 vmID: vmID,
                 templatePath: templatePath,
                 workspacePath: workspacePath,
-                startupTimeoutSeconds: readinessTimeoutSeconds
+                deadline: deadline
             )
-            try guestBridge.waitUntilReady(vmID: vmID, timeoutSeconds: readinessTimeoutSeconds)
+            let remaining = deadline.remaining
+            guard remaining > 0 else { throw VSockSessionError.requestTimedOut(vmID) }
+            try guestBridge.waitUntilReady(vmID: vmID, timeoutSeconds: remaining)
             let guestInfo = guestBridge.guestInfo(vmID: vmID)
+            guard deadline.remaining > 0 else { throw VSockSessionError.requestTimedOut(vmID) }
             return registry.upsert(
                 vmID: vmID,
                 state: "running",
