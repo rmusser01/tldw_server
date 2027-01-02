@@ -460,7 +460,9 @@ class SessionQuotaExceeded(Exception):
 class ACPSessionsDB:
     """SQLite-backed ACP session store."""
 
-    def __init__(self, db_path: str | None = None) -> None:
+    @staticmethod
+    def resolve_db_path(db_path: str | None = None) -> str:
+        """Resolve the absolute SQLite path for ACP sessions and triggers."""
         if db_path is None:
             db_path = str(os.getenv("ACP_SESSIONS_DB_PATH") or "").strip()
             if not db_path:
@@ -468,10 +470,18 @@ class ACPSessionsDB:
                     os.path.dirname(__file__),
                     "..", "..", "..", "Databases", "acp_sessions.db",
                 )
-        self._db_path = os.path.abspath(db_path)
+        return os.path.abspath(db_path)
+
+    def __init__(self, db_path: str | None = None) -> None:
+        self._db_path = self.resolve_db_path(db_path)
         self._conn_local = threading.local()
         self._initialized = False
         self._init_lock = threading.Lock()
+
+    @property
+    def db_path(self) -> str:
+        """Return the resolved SQLite path backing this wrapper."""
+        return self._db_path
 
     # ------------------------------------------------------------------
     # Connection helpers
@@ -2499,30 +2509,29 @@ class ACPSessionsDB:
         enabled: bool = True,
     ) -> None:
         """Insert a new webhook trigger row."""
-        conn = self._get_conn()
         now = _utcnow_iso()
-        conn.execute(
-            """
-            INSERT INTO webhook_triggers
-                (id, name, source_type, secret_encrypted, owner_user_id,
-                 agent_config_json, prompt_template, enabled,
-                 created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                trigger_id,
-                name,
-                source_type,
-                secret_encrypted,
-                owner_user_id,
-                agent_config_json,
-                prompt_template,
-                1 if enabled else 0,
-                now,
-                now,
-            ),
-        )
-        conn.commit()
+        with self._transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO webhook_triggers
+                    (id, name, source_type, secret_encrypted, owner_user_id,
+                     agent_config_json, prompt_template, enabled,
+                     created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    trigger_id,
+                    name,
+                    source_type,
+                    secret_encrypted,
+                    owner_user_id,
+                    agent_config_json,
+                    prompt_template,
+                    1 if enabled else 0,
+                    now,
+                    now,
+                ),
+            )
 
     def list_webhook_triggers(self, owner_user_id: int) -> list[dict[str, Any]]:
         """Return all webhook triggers owned by *owner_user_id*."""
@@ -2555,26 +2564,24 @@ class ACPSessionsDB:
         for k in updates:
             if k not in self._WEBHOOK_TRIGGER_UPDATABLE_COLS:
                 raise ValueError(f"Cannot update column: {k!r}")
-        conn = self._get_conn()
         updates["updated_at"] = _utcnow_iso()
         set_clauses = ", ".join(f"{k} = ?" for k in updates)
         values = list(updates.values()) + [trigger_id]
-        cursor = conn.execute(
-            # Trigger keys are checked against the allowed columns above. Values are bound.
-            f"UPDATE webhook_triggers SET {set_clauses} WHERE id = ?",  # nosec B608
-            values,
-        )
-        conn.commit()
-        return cursor.rowcount > 0
+        with self._transaction() as conn:
+            cursor = conn.execute(
+                # Trigger keys are checked against the allowed columns above. Values are bound.
+                f"UPDATE webhook_triggers SET {set_clauses} WHERE id = ?",  # nosec B608
+                values,
+            )
+            return cursor.rowcount > 0
 
     def delete_webhook_trigger(self, trigger_id: str) -> bool:
         """Delete a webhook trigger. Returns True if a row was removed."""
-        conn = self._get_conn()
-        cursor = conn.execute(
-            "DELETE FROM webhook_triggers WHERE id = ?", (trigger_id,)
-        )
-        conn.commit()
-        return cursor.rowcount > 0
+        with self._transaction() as conn:
+            cursor = conn.execute(
+                "DELETE FROM webhook_triggers WHERE id = ?", (trigger_id,)
+            )
+            return cursor.rowcount > 0
 
     # ------------------------------------------------------------------
     # Config Template CRUD
