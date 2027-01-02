@@ -236,6 +236,7 @@ class ChatSessionListItem(BaseModel):
     forked_from_message_id: Optional[str] = Field(None, description="Source message ID for forked chats")
     settings: Optional[dict[str, Any]] = Field(
         None,
+        exclude_if=lambda value: value is None,
         description="Optional per-chat settings payload when explicitly requested.",
     )
 
