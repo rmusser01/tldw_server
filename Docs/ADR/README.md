@@ -218,6 +218,7 @@ The proposed setup provisioning contract covers operation-specific polling and i
 | [ADR-332](332-prompt-studio-four-variant-scoring.md) | Proposed | Compare two saved versions with identical training examples in one Studio job and recommend only from complete four-way evidence. |
 | [ADR-333](333-visual-state-tool.md) | Accepted | Negotiate scoped, ephemeral provider expressions for opted-in native character streams. |
 | [ADR-334](334-persona-shell-links.md) | Accepted | Require explicit authenticated, per-view links for Persona shell reactions to character chats. |
+| [ADR-338](338-guardian-relationship-discovery.md) | Proposed | Route dependent discovery through a rebuildable participant index and verify consent in the guardian’s store. |
 | [ADR-342](342-watchlist-template-ownership.md) | Proposed | Keep editable Watchlist templates and their revisions per account and publish only read-only release defaults. |
 | [ADR-362](362-watchlists-creation-boundaries.md) | Proposed | Keep Watchlists drafts opt-in and account-scoped, and keep each report item linked to its original run. |
 

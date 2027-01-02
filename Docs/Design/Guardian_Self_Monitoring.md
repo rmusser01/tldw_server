@@ -37,7 +37,7 @@ Pattern: RLock + WAL mode + FK ON (same as `Personalization_DB.py`).
 GuardianDB (storage)
     |
     +-- SupervisedPolicyEngine (supervised_policy.py)
-    |       - Compiles guardian policies per-dependent (60s cache TTL)
+    |       - Compiles per dependent (60s cache for local rules, fresh owner reads for indexed links)
     |       - check_text() evaluates all active policies
     |       - build_moderation_policy_overlay() for pipeline integration
     |
@@ -81,6 +81,18 @@ pending  -->  active  -->  suspended  -->  active  -->  dissolved
 - Guardian creates a link (`pending`), dependent accepts (`active`)
 - Either party can dissolve; guardian can suspend/reactivate
 - Supervised policies only enforce when relationship is `active`
+
+### Relationship discovery and upgrades
+
+The guardian's `Guardian.db` holds consent, status, supervised policies, wizard plans and audit history. A private `guardian_relationship_index.db` under `USER_DB_BASE_DIR` maps the dependent and relationship IDs to the guardian ID. The API verifies both participants against that guardian's record. An active relationship with `dependent_visible=false` omits monitoring details, counts and categories from dependent status. Indexed policy evaluation reads current owner state and governance settings so suspension and dissolution take effect on the next check. Self-monitoring and partner approval continue to use their own rules.
+
+New relationships register automatically. For older installations, run the following from the repository root with the server environment active, substituting the existing guardian account IDs. This command is safe to repeat and opens only the named source stores.
+
+```bash
+python -m tldw_Server_API.app.core.DB_Management.guardian_relationship_index 11 33
+```
+
+Alternatively, a guardian listing their relationships repairs that account's missing entries. Until either step occurs, a legacy link stored only with the guardian cannot appear in the dependent's list. Keep the index private when backing up or restoring the user database directory. Rebuild missing entries after restoring individual accounts. See [ADR-338](../ADR/338-guardian-relationship-discovery.md).
 
 ### Policy Configuration
 
