@@ -122,11 +122,13 @@ def require_unconfigured_default(owner_id: str) -> None:
 def _ledger(binding: dict, local: str | None) -> NotesDeletionLedger:
     from .DB_Backups import _get_backup_base_dir
     from .db_path_utils import DatabasePaths
+    from .sync_storage_target import sqlite_file_path
 
     try:
         roots = tuple(Path(item) for item in binding.get("additional_backup_roots", []))
-        if local and str(local) != ":memory:":
-            roots += (Path(local).resolve().parent,)
+        local_path = sqlite_file_path(str(local)) if local else None
+        if local_path is not None:
+            roots += (local_path.expanduser().resolve().parent,)
         location = LedgerLocation(
             Path(binding["path"]),
             DatabasePaths.resolve_user_db_base_dir(),
@@ -372,9 +374,12 @@ def _existing_owner_rows(owner_id: str, config: DatabaseConfig) -> list[dict]:
             return backend.execute(select, (owner_id,), connection=conn).rows
         finally:
             backend.disconnect(conn)
-    if not config.sqlite_path or config.sqlite_path == ":memory:":
+    from .sync_storage_target import sqlite_file_path
+
+    raw_path = sqlite_file_path(config.sqlite_path)
+    if raw_path is None:
         return []
-    db_path = Path(config.sqlite_path).expanduser().resolve()
+    db_path = raw_path.expanduser().resolve()
     if not db_path.is_file():
         return []
     with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)) as conn:

@@ -5925,11 +5925,21 @@ class SyncV2Service:
 
             object_versions = {
                 domain: [version for version in versions if domain != "attachment.ref" or version == 2]
-                for domain, versions in adapter_versions_by_domain.items() if domain in OBJECT_RESTORE_DOMAINS
+                for domain, versions in adapter_versions_by_domain.items()
+                if domain in OBJECT_RESTORE_DOMAINS and domain in ranges
             }
             remaining_actions = self.settings.restore_preview_action_limit - planned_action_count
-            selected_envelopes = self.store.list_restore_object_heads(
-                dataset.dataset_id, object_versions, selected_object_id_set, limit=remaining_actions + 1,
+            selected_envelopes = (
+                self.store.list_restore_object_heads(
+                    dataset.dataset_id,
+                    object_versions,
+                    selected_object_id_set,
+                    limit=remaining_actions + 1,
+                    max_cursor=latest_cursor,
+                    max_cursors=latest_cursors,
+                )
+                if latest_cursor is not None
+                else []
             )
             if len(selected_envelopes) > remaining_actions:
                 raise SyncStoreError("sync_restore_action_limit_exceeded")
@@ -6243,110 +6253,20 @@ class SyncV2Service:
                     planned_inventory_keys.add(inventory_key)
                     continue
 
-            attachment_heads = []
-            if "attachment.ref" in ranges:
-                attachment_heads = self.store.list_restore_attachment_heads(
-                    dataset.dataset_id, adapter_versions_by_domain["attachment.ref"],
-                    selected_object_id_set, selected_attachment_id_set,
-                )
-            refs = self._selected_restore_attachment_refs(
-                attachment_heads, selected_object_id_set, selected_attachment_id_set,
+            self._append_restore_preview_attachments(
+                dataset=dataset,
+                user_id=user_id,
+                ranges=ranges,
+                adapter_versions_by_domain=adapter_versions_by_domain,
+                selected_object_id_set=selected_object_id_set,
+                selected_attachment_id_set=selected_attachment_id_set,
+                attachment_availability=attachment_availability,
+                metadata_only=metadata_only,
+                blob_details=blob_details,
+                attachment_refs=attachment_refs,
+                missing_blobs=missing_blobs,
+                warnings=warnings,
             )
-            statuses = {}
-            if self.settings.supports_attachments and refs:
-                requests = [
-                    (metadata.attachment_id, metadata.payload_hash,
-                     envelope.object_revision if envelope.adapter_version == 2 else None)
-                    for envelope, metadata in refs
-                    if envelope.adapter_version != 2 or envelope.object_revision is not None
-                ]
-                statuses = self.store.restore_attachment_statuses(
-                    dataset.dataset_id,
-                    dataset_owner=dataset.owner_user_id,
-                    blob_owner=self._blob_owner_user_id(dataset=dataset, user_id=user_id),
-                    requests=requests,
-                )
-            for envelope, metadata in refs:
-                revision = envelope.object_revision if envelope.adapter_version == 2 else None
-                server_availability = "metadata_only"
-                if envelope.adapter_version == 1 or revision is not None:
-                    server_availability = statuses.get(
-                        (metadata.attachment_id, metadata.payload_hash, revision), "metadata_only",
-                    )
-                if (
-                    envelope.adapter_version == 1
-                    and not self.settings.supports_attachments
-                    and _attachment_ref_has_server_blob(metadata.availability)
-                ):
-                    server_availability = "available"
-                download_status = attachment_restore_status(
-                    attachment_availability,
-                    attachment_id=metadata.attachment_id,
-                    payload_hash=metadata.payload_hash,
-                )
-                verified_locally = attachment_verified_locally(
-                    attachment_availability,
-                    attachment_id=metadata.attachment_id,
-                    payload_hash=metadata.payload_hash,
-                )
-                required_for_restore = not metadata_only
-                blob_details.append(
-                    SyncRestoreBlobCompleteness(
-                        attachment_id=metadata.attachment_id,
-                        payload_hash=metadata.payload_hash,
-                        size_bytes=metadata.size_bytes,
-                        content_type=metadata.content_type,
-                        parent_domain=metadata.parent_domain,
-                        parent_object_id=metadata.parent_object_id,
-                        server_availability=server_availability,
-                        download_status=download_status,
-                        required_for_restore=required_for_restore,
-                    )
-                )
-                summary = SyncRestorePreviewAttachmentRef(
-                    dataset_id=dataset.dataset_id,
-                    attachment_id=metadata.attachment_id,
-                    object_id=envelope.object_id,
-                    parent_domain=metadata.parent_domain,
-                    parent_object_id=metadata.parent_object_id,
-                    content_type=metadata.content_type,
-                    size_bytes=metadata.size_bytes,
-                    payload_hash=metadata.payload_hash,
-                    availability=server_availability,
-                    server_cursor=envelope.server_cursor or 0,
-                    adapter_version=envelope.adapter_version,
-                )
-                attachment_refs.append(summary)
-                if required_for_restore and server_availability != "available" and not attachment_available_locally(
-                    attachment_availability,
-                    attachment_id=metadata.attachment_id,
-                    payload_hash=metadata.payload_hash,
-                ):
-                    missing_blobs.append(summary)
-                    warnings.append(
-                        SyncRestorePreviewWarning(
-                            code="sync_attachment_blob_missing",
-                            message=("Attachment blob is not available from the Sync v2 " "M1 server."),
-                            dataset_id=dataset.dataset_id,
-                            attachment_id=metadata.attachment_id,
-                            object_id=envelope.object_id,
-                            payload_hash=metadata.payload_hash,
-                        )
-                    )
-                if verified_locally and server_availability != "available":
-                    warnings.append(
-                        SyncRestorePreviewWarning(
-                            code="sync_attachment_blob_verified_without_server_copy",
-                            message=(
-                                "Attachment blob is verified locally but is not available "
-                                "from the Sync v2 server."
-                            ),
-                            dataset_id=dataset.dataset_id,
-                            attachment_id=metadata.attachment_id,
-                            object_id=envelope.object_id,
-                            payload_hash=metadata.payload_hash,
-                        )
-                    )
 
         domain_details = _build_restore_domain_details(
             safe_applies=safe_applies,
@@ -6387,6 +6307,133 @@ class SyncV2Service:
             blob_details=blob_details,
             metadata_only_allowed=True,
         )
+
+    def _append_restore_preview_attachments(
+        self,
+        *,
+        dataset: Any,
+        user_id: str,
+        ranges: Mapping[SyncDomain, Any],
+        adapter_versions_by_domain: Mapping[SyncDomain, Sequence[int]],
+        selected_object_id_set: set[str],
+        selected_attachment_id_set: set[str],
+        attachment_availability: Any,
+        metadata_only: bool,
+        blob_details: list[SyncRestoreBlobCompleteness],
+        attachment_refs: list[SyncRestorePreviewAttachmentRef],
+        missing_blobs: list[SyncRestorePreviewAttachmentRef],
+        warnings: list[SyncRestorePreviewWarning],
+    ) -> None:
+        attachment_heads = []
+        if "attachment.ref" in ranges:
+            attachment_heads = self.store.list_restore_attachment_heads(
+                dataset.dataset_id,
+                adapter_versions_by_domain["attachment.ref"],
+                selected_object_id_set,
+                selected_attachment_id_set,
+                max_cursor=ranges["attachment.ref"].last_cursor,
+            )
+        refs = self._selected_restore_attachment_refs(
+            attachment_heads, selected_object_id_set, selected_attachment_id_set,
+        )
+        statuses = {}
+        if self.settings.supports_attachments and refs:
+            requests = [
+                (
+                    metadata.attachment_id,
+                    metadata.payload_hash,
+                    envelope.object_revision if envelope.adapter_version == 2 else None,
+                )
+                for envelope, metadata in refs
+                if envelope.adapter_version != 2 or envelope.object_revision is not None
+            ]
+            statuses = self.store.restore_attachment_statuses(
+                dataset.dataset_id,
+                dataset_owner=dataset.owner_user_id,
+                blob_owner=self._blob_owner_user_id(dataset=dataset, user_id=user_id),
+                requests=requests,
+            )
+        for envelope, metadata in refs:
+            revision = envelope.object_revision if envelope.adapter_version == 2 else None
+            server_availability = "metadata_only"
+            if envelope.adapter_version == 1 or revision is not None:
+                server_availability = statuses.get(
+                    (metadata.attachment_id, metadata.payload_hash, revision), "metadata_only",
+                )
+            if (
+                envelope.adapter_version == 1
+                and not self.settings.supports_attachments
+                and _attachment_ref_has_server_blob(metadata.availability)
+            ):
+                server_availability = "available"
+            download_status = attachment_restore_status(
+                attachment_availability,
+                attachment_id=metadata.attachment_id,
+                payload_hash=metadata.payload_hash,
+            )
+            verified_locally = attachment_verified_locally(
+                attachment_availability,
+                attachment_id=metadata.attachment_id,
+                payload_hash=metadata.payload_hash,
+            )
+            required_for_restore = not metadata_only
+            blob_details.append(
+                SyncRestoreBlobCompleteness(
+                    attachment_id=metadata.attachment_id,
+                    payload_hash=metadata.payload_hash,
+                    size_bytes=metadata.size_bytes,
+                    content_type=metadata.content_type,
+                    parent_domain=metadata.parent_domain,
+                    parent_object_id=metadata.parent_object_id,
+                    server_availability=server_availability,
+                    download_status=download_status,
+                    required_for_restore=required_for_restore,
+                )
+            )
+            summary = SyncRestorePreviewAttachmentRef(
+                dataset_id=dataset.dataset_id,
+                attachment_id=metadata.attachment_id,
+                object_id=envelope.object_id,
+                parent_domain=metadata.parent_domain,
+                parent_object_id=metadata.parent_object_id,
+                content_type=metadata.content_type,
+                size_bytes=metadata.size_bytes,
+                payload_hash=metadata.payload_hash,
+                availability=server_availability,
+                server_cursor=envelope.server_cursor or 0,
+                adapter_version=envelope.adapter_version,
+            )
+            attachment_refs.append(summary)
+            if required_for_restore and server_availability != "available" and not attachment_available_locally(
+                attachment_availability,
+                attachment_id=metadata.attachment_id,
+                payload_hash=metadata.payload_hash,
+            ):
+                missing_blobs.append(summary)
+                warnings.append(
+                    SyncRestorePreviewWarning(
+                        code="sync_attachment_blob_missing",
+                        message=("Attachment blob is not available from the Sync v2 " "M1 server."),
+                        dataset_id=dataset.dataset_id,
+                        attachment_id=metadata.attachment_id,
+                        object_id=envelope.object_id,
+                        payload_hash=metadata.payload_hash,
+                    )
+                )
+            if verified_locally and server_availability != "available":
+                warnings.append(
+                    SyncRestorePreviewWarning(
+                        code="sync_attachment_blob_verified_without_server_copy",
+                        message=(
+                            "Attachment blob is verified locally but is not available "
+                            "from the Sync v2 server."
+                        ),
+                        dataset_id=dataset.dataset_id,
+                        attachment_id=metadata.attachment_id,
+                        object_id=envelope.object_id,
+                        payload_hash=metadata.payload_hash,
+                    )
+                )
 
     def repair(
         self,

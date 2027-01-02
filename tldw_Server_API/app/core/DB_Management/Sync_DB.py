@@ -2540,6 +2540,8 @@ class SyncDatabase:
         initialize: bool = True,
         storage_target: SyncStorageTarget | None = None,
     ) -> None:
+        self._restore_attachment_parser_sql: str | None = None
+        self._restore_attachment_parser_checked: bool = False
         if backend is not None:
             self.backend = backend
         else:
@@ -2585,6 +2587,7 @@ class SyncDatabase:
                 from .sync_restore_attachments import ensure_restore_attachment_parser
 
                 self._restore_attachment_parser_sql = ensure_restore_attachment_parser(self, connection=conn)
+                self._restore_attachment_parser_checked = True
             self._ensure_device_lifecycle_columns(connection=conn)
             self._ensure_device_lifecycle_tables(connection=conn)
             from .notes_deletion_home import ensure_notes_deletion_schema
@@ -9146,11 +9149,12 @@ class SyncDatabase:
         *,
         connection: Any | None = None,
     ) -> dict[str, int]:
-        """Count attachment projection work across every envelope status."""
+        """Count accepted attachment projection work awaiting apply or repair."""
         rows = self.execute(
             """
             SELECT apply_status, COUNT(*) AS n FROM sync_envelopes
-             WHERE dataset_id = ? AND domain = 'attachment.ref' AND apply_status IN ('pending','failed')
+             WHERE dataset_id = ? AND domain = 'attachment.ref' AND status = 'accepted'
+               AND server_sequence > 0 AND apply_status IN ('pending','failed')
              GROUP BY apply_status
             """,
             (dataset_id,),
@@ -9528,6 +9532,15 @@ class SyncDatabase:
             return "SELECT value->>0, value->>1 FROM jsonb_array_elements(CAST(? AS jsonb))"
         return "SELECT json_extract(value,'$[0]'), json_extract(value,'$[1]') FROM json_each(?)"
 
+    def _restore_key_triples_sql(self) -> str:
+        """Expand a single bound JSON array of (domain, version, max_cursor) triples."""
+        if self.backend_type == BackendType.POSTGRESQL:
+            return "SELECT value->>0, value->>1, value->>2 FROM jsonb_array_elements(CAST(? AS jsonb))"
+        return (
+            "SELECT json_extract(value,'$[0]'), json_extract(value,'$[1]'), json_extract(value,'$[2]') "
+            "FROM json_each(?)"
+        )
+
     def restore_candidate_ranges(
         self, dataset_id: str, versions: Mapping[SyncDomain, Sequence[int]], *, connection: Any = None,
     ) -> dict[SyncDomain, SyncRestoreCandidateRange]:
@@ -9538,17 +9551,28 @@ class SyncDatabase:
         # Match unpublished_research_step before filtering to selected heads. Even
         # an unselected pending step would advance the published cursor range.
         if self.backend_type == BackendType.POSTGRESQL:
-            placement = """CAST(CAST(e.routing_metadata_json AS json) -> '_research_note_placement_v1' AS text) = 'true'
-                AND CAST(e.routing_metadata_json AS json) ->> 'source' IN ('notes-api', 'research-workspace-note-edit')"""
+            from .sync_restore_attachments import resolve_restore_attachment_parser
+
+            parse = resolve_restore_attachment_parser(self, connection=connection)
+            if parse is None:
+                placement = """(CASE WHEN pg_catalog.pg_input_is_valid(e.routing_metadata_json, 'jsonb') THEN
+                (CAST(e.routing_metadata_json AS jsonb) -> '_research_note_placement_v1' = 'true'::jsonb
+                 AND CAST(e.routing_metadata_json AS jsonb) ->> 'source' IN ('notes-api', 'research-workspace-note-edit'))
+                ELSE FALSE END)"""
+            else:
+                placement = f"""({parse}(e.routing_metadata_json) -> '_research_note_placement_v1' = 'true'::jsonb
+                AND {parse}(e.routing_metadata_json) ->> 'source' IN ('notes-api', 'research-workspace-note-edit'))"""
         else:
-            placement = """json_type(e.routing_metadata_json, '$._research_note_placement_v1') = 'true'
-                AND json_extract(e.routing_metadata_json, '$.source') IN ('notes-api', 'research-workspace-note-edit')"""
+            placement = """(CASE WHEN json_valid(e.routing_metadata_json) THEN
+                (json_type(e.routing_metadata_json, '$._research_note_placement_v1') = 'true'
+                 AND json_extract(e.routing_metadata_json, '$.source') IN ('notes-api', 'research-workspace-note-edit'))
+                ELSE 0 END) = 1"""
         sql = f"""
             WITH allowed(domain, version) AS ({self._restore_key_pairs_sql()})
             SELECT e.domain, MIN(e.server_sequence) AS first_cursor, MAX(e.server_sequence) AS last_cursor,
                    COUNT(*) AS n, SUM(COALESCE(e.payload_size_bytes, 0)) AS payload_bytes,
                    MAX(CASE WHEN e.device_id = 'server-origin' AND e.mutation_group_id IS NOT NULL
-                             AND e.apply_status NOT IN ('applied', 'superseded')
+                             AND COALESCE(e.apply_status, 'pending') NOT IN ('applied', 'superseded')
                              AND {placement} THEN 1 ELSE 0 END) AS placement_pending
               FROM sync_envelopes e JOIN allowed a
                 ON a.domain=e.domain AND CAST(a.version AS INTEGER)=e.adapter_version
@@ -9565,14 +9589,39 @@ class SyncDatabase:
         }
 
     def list_restore_object_heads(
-        self, dataset_id: str, versions: Mapping[SyncDomain, Sequence[int]], object_ids: set[str],
-        *, limit: int, connection: Any = None,
+        self,
+        dataset_id: str,
+        versions: Mapping[SyncDomain, Sequence[int]],
+        object_ids: set[str],
+        *,
+        limit: int,
+        max_cursor: int | None = None,
+        max_cursors: Mapping[str, int] | None = None,
+        connection: Any = None,
     ) -> list[SyncEnvelope]:
         """Pick eligible heads by cursor before loading fields required to order the selected actions."""
-        keys = [(domain, version) for domain, allowed in versions.items() for version in allowed]
+        if max_cursors is not None:
+            keys: list[tuple[Any, ...]] = [
+                (domain, version, int(max_cursors[domain]) if domain in max_cursors else None)
+                for domain, allowed in versions.items()
+                for version in allowed
+            ]
+        else:
+            keys = [(domain, version) for domain, allowed in versions.items() for version in allowed]
         if not keys:
             return []
         params: list[Any] = [json.dumps(keys), dataset_id]
+        cursor_sql = ""
+        if max_cursor is not None:
+            cursor_sql = " AND e.server_sequence <= ?"
+            params.append(int(max_cursor))
+        if max_cursors is not None:
+            allowed_cte = f"allowed(domain, version, max_cursor) AS ({self._restore_key_triples_sql()})"
+            cast_type = "BIGINT" if self.backend_type == BackendType.POSTGRESQL else "INTEGER"
+            domain_cursor_sql = f" AND (a.max_cursor IS NULL OR e.server_sequence <= CAST(a.max_cursor AS {cast_type}))"
+        else:
+            allowed_cte = f"allowed(domain, version) AS ({self._restore_key_pairs_sql()})"
+            domain_cursor_sql = ""
         selected_sql = ""
         if object_ids:
             if self.backend_type == BackendType.POSTGRESQL:
@@ -9591,12 +9640,12 @@ class SyncDatabase:
         # Other domains may supply relationship IDs inside their payload.
         needs_payload = "e.domain NOT IN ('notes.note','chat.conversation','chat.message','media.item','source_cache.entry')"
         sql = f"""
-            WITH allowed(domain, version) AS ({self._restore_key_pairs_sql()}),
+            WITH {allowed_cte},
             heads AS (
                 SELECT MAX(e.server_sequence) AS seq
                   FROM sync_envelopes e JOIN allowed a
                     ON a.domain=e.domain AND CAST(a.version AS INTEGER)=e.adapter_version
-                 WHERE e.dataset_id=? AND e.status='accepted' AND e.server_sequence>0
+                 WHERE e.dataset_id=? AND e.status='accepted' AND e.server_sequence>0{cursor_sql}{domain_cursor_sql}
                    AND COALESCE(e.apply_status,'pending') <> 'superseded' {selected_sql}
                  GROUP BY e.domain,e.entity_id
                  ORDER BY seq LIMIT ?
