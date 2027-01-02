@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from typing import Any
 
 import pytest
@@ -904,6 +904,12 @@ def test_apply_authnz_migrations_from_v85_includes_prototype_tables(tmp_path) ->
     finally:
         conn.close()
 
+    # Existing deployments have already used version 114 for sharing.
+    apply_authnz_migrations(db_path, target_version=114)
+    with closing(sqlite3.connect(db_path)) as conn:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(prototype_promotion_requests)")}
+        assert "request_reason" not in columns  # nosec B101 -- Version 114 predates promotion reasons.
+
     apply_authnz_migrations(db_path)
 
     conn = sqlite3.connect(db_path)
@@ -917,5 +923,23 @@ def test_apply_authnz_migrations_from_v85_includes_prototype_tables(tmp_path) ->
             "prototype_shared_actors",
             "prototype_promotion_requests",
         }.issubset(table_names)
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(prototype_promotion_requests)")}
+        assert "request_reason" in columns
+        indexes = {row[1] for row in conn.execute("PRAGMA index_list(sharing_config)")}
+        assert "uq_sharing_config_global_key" in indexes  # nosec B101 -- Preserve the sharing upgrade.
     finally:
         conn.close()
+
+
+def test_legacy_promotion_reason_upgrade_preserves_reviewer_notes():
+    from tldw_Server_API.app.core.AuthNZ.migrations import get_authnz_migrations
+
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("CREATE TABLE prototype_promotion_requests(id TEXT PRIMARY KEY, review_notes TEXT)")
+        db.execute("INSERT INTO prototype_promotion_requests VALUES ('old', 'reviewer')")
+        upgrade = next(m for m in get_authnz_migrations() if m.name == "Keep prototype promotion request reasons")
+        upgrade.up(db)
+        upgrade.up(db)
+        assert db.execute("SELECT review_notes, request_reason FROM prototype_promotion_requests").fetchall() == [
+            ("reviewer", None)
+        ]

@@ -1,6 +1,7 @@
 """Task 4 coverage for candidate promotion and publish validation."""
 from __future__ import annotations
 
+import asyncio
 import importlib
 from typing import Any
 
@@ -496,3 +497,34 @@ async def test_promote_candidate_revokes_preview_and_reverts_workspace_when_requ
     assert updated_workspace["canonical_snapshot_id"] == base_snapshot["snapshot_id"]
     assert updated_workspace["last_known_good_snapshot_id"] == base_snapshot["snapshot_id"]
     assert revoked_handles
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verdict", ["yes", 1, {"ok": "false"}, {"ok": 1}, {}, None])
+async def test_publish_requires_an_explicit_positive_verdict(repo, prototype_db, verdict):
+    from tldw_Server_API.app.core.Prototype_Workspaces.service import PrototypeWorkspaceService
+
+    workspace, base, _, candidate = await _seed_promotable_workspace(repo, prototype_db)
+    service = PrototypeWorkspaceService(repo=repo, publish_validator=lambda **kwargs: verdict)
+    result = await service.promote_candidate(
+        prototype_workspace_id=workspace["id"], candidate_snapshot_id=candidate["snapshot_id"], reviewer_user_id=1
+    )
+    assert result["status"] == "failed"
+    after = await repo.get_workspace(workspace["id"])
+    assert after["canonical_snapshot_id"] == after["last_known_good_snapshot_id"] == base["snapshot_id"]
+
+
+@pytest.mark.asyncio
+async def test_publish_validator_cancellation_propagates(repo, prototype_db):
+    """Caller cancellation must not be converted into a failed promotion result."""
+    from tldw_Server_API.app.core.Prototype_Workspaces.service import PrototypeWorkspaceService
+
+    async def cancelled(**kwargs: Any) -> None:
+        raise asyncio.CancelledError
+
+    workspace, _, _, candidate = await _seed_promotable_workspace(repo, prototype_db)
+    service = PrototypeWorkspaceService(repo=repo, publish_validator=cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        await service.promote_candidate(
+            prototype_workspace_id=workspace["id"], candidate_snapshot_id=candidate["snapshot_id"], reviewer_user_id=1
+        )
