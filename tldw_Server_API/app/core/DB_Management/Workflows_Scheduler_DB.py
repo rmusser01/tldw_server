@@ -24,6 +24,7 @@ from urllib.parse import urlparse
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.security_utils import is_mangled_connection_string, redact_sqlite_path
 
 from .backends.base import BackendType, DatabaseBackend, DatabaseConfig, DatabaseError, QueryResult
 from .backends.factory import DatabaseBackendFactory
@@ -147,7 +148,10 @@ class WorkflowsSchedulerDB:
                 try:
                     parent.mkdir(parents=True, exist_ok=True)
                 except OSError as e:
-                    logger.error(f"WorkflowsSchedulerDB: failed to create directory {parent}: {e}")
+                    logger.error(
+                        "WorkflowsSchedulerDB: failed to create directory {}: {}",
+                        redact_sqlite_path(str(parent)), e.strerror,
+                    )
                     raise
             backend = DatabaseBackendFactory.create_backend(cfg)
         self.backend = backend
@@ -178,6 +182,13 @@ class WorkflowsSchedulerDB:
         # Allow dedicated scheduler database URL override
         custom_url = os.getenv("WORKFLOWS_SCHEDULER_DATABASE_URL")
         if custom_url:
+            if is_mangled_connection_string(custom_url):
+                raise ValueError(
+                    "WORKFLOWS_SCHEDULER_DATABASE_URL is malformed: remove any quotes, use a full URL and percent-encode "
+                    "special characters in the password. "
+                    "Schedules saved with it may be in a SQLite file named after it, in the user's workflows directory "
+                    "(see TASK-18040 in CHANGELOG.md)"
+                )
             parsed = urlparse(custom_url)
             scheme = (parsed.scheme or "").lower()
             if scheme in {"sqlite", ""}:
@@ -257,7 +268,7 @@ class WorkflowsSchedulerDB:
         sqlite_path = getattr(cfg, "sqlite_path", None)
         if backend_type != BackendType.SQLITE or not sqlite_path:
             return None
-        return str(Path(sqlite_path).resolve())
+        return redact_sqlite_path(str(Path(sqlite_path).resolve()))
 
     def _ensure_schema(self) -> None:
         with self.backend.transaction() as conn:

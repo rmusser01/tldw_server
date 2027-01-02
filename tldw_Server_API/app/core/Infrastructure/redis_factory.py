@@ -6,15 +6,17 @@ import fnmatch
 import hashlib
 import inspect
 import os
+import re
 import threading
 import time
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import parse_qs, urlsplit
 
 from loguru import logger
 
 from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.security_utils import redact_connection_url
 
 try:  # pragma: no cover - import guard
     import redis  # type: ignore
@@ -50,6 +52,8 @@ except ImportError:  # pragma: no cover - metrics optional during early startup
     _get_metrics_registry = None  # type: ignore[assignment]
 
 DEFAULT_REDIS_URL = "redis://127.0.0.1:6379"
+# Replaces the text of a ValueError from the redis client, which can quote part of the password.
+INVALID_REDIS_URL = "Invalid Redis URL, or an unknown option in its query"
 
 
 def _settings_lookup(*keys: str) -> str | None:
@@ -82,32 +86,28 @@ def _resolve_url(preferred: str | None = None) -> str:
 
 
 def _redact_redis_url(url: str) -> str:
-    """Return *url* with any username/password userinfo redacted."""
-    text = str(url or "")
+    """Return *url* with credentials redacted."""
     try:
-        parsed = urlsplit(text)
-        password = parsed.password
-        username = parsed.username
-        if password is None and username is None:
-            return text
-
-        host = parsed.hostname or ""
-        port = parsed.port
-        if ":" in host and not host.startswith("["):
-            host = f"[{host}]"
-        if port is not None:
-            host = f"{host}:{port}"
-
-        if password is not None:
-            redacted_username = "" if username is None else "***"
-            userinfo = f"{redacted_username}:***"
-        else:
-            userinfo = "***" if username is not None else ""
-
-        netloc = f"{userinfo}@{host}" if userinfo or password is not None else host
-        return urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment))
+        _ = urlsplit(str(url or "")).port
     except ValueError:
         return "<invalid-redis-url>"
+    return redact_connection_url(url)
+
+
+def check_redis_url(url: str) -> None:
+    """Raise a ConnectionError when an unescaped "/", "?" or "#" ends the password early.
+
+    The client would take part of the password for the host, the port or the socket path, and quote it in its own
+    ConnectionError. The type is the same, so callers handle both alike.
+    """
+    parts = urlsplit(url)
+    if parts.scheme == "unix" and parts.netloc.rpartition("@")[2] in ("", "localhost"):
+        # A socket path can contain an "@". After a userinfo, "@/" is more likely where the password really ends.
+        misread = "@" in parts.netloc and bool(re.search("@(localhost)?/", parts.path))
+    else:
+        misread = "@" in parts.path
+    if misread or "@" in parts.fragment or any("@" in name for name in parse_qs(parts.query, keep_blank_values=True)):
+        raise redis.ConnectionError(INVALID_REDIS_URL)
 
 
 def _metrics_registry():
@@ -218,6 +218,7 @@ async def create_async_redis_client(
     client = None
     try:
         candidate = aioredis.from_url(url, **options)
+        check_redis_url(url)  # from_url does not connect yet
         if inspect.isawaitable(candidate):  # redis<5 compatibility
             candidate = await candidate
         client = candidate
@@ -245,12 +246,17 @@ async def create_async_redis_client(
                 start_time=start_time,
                 error=exc,
             )
+            # A TypeError names an unknown option, which can be the part of a password after a "?".
+            if isinstance(exc, ValueError) or (isinstance(exc, TypeError) and "?" in url):
+                raise ValueError(INVALID_REDIS_URL) from None
+            if str(exc) == INVALID_REDIS_URL:
+                raise exc.with_traceback(None) from None  # the frames hold the URL, which a log can print
             raise
         logger.warning(
             "Redis unavailable at {url} for {context}; using in-memory stub. Error: {err}",
             url=_redact_redis_url(url),
             context=context_label,
-            err=exc,
+            err=type(exc).__name__,  # the text can quote part of the password
         )
         cache_key = f"{url}::{context_label}::{decode_option}"
         fake_client = _ASYNC_STUB_CACHE.get(cache_key)
@@ -325,6 +331,7 @@ def create_sync_redis_client(
 
     try:
         client = redis.from_url(url, **options)
+        check_redis_url(url)  # from_url does not connect yet
         client.ping()
     except _REDIS_NONCRITICAL_EXCEPTIONS as exc:
         if client is not None:
@@ -338,12 +345,17 @@ def create_sync_redis_client(
                 start_time=start_time,
                 error=exc,
             )
+            # A TypeError names an unknown option, which can be the part of a password after a "?".
+            if isinstance(exc, ValueError) or (isinstance(exc, TypeError) and "?" in url):
+                raise ValueError(INVALID_REDIS_URL) from None
+            if str(exc) == INVALID_REDIS_URL:
+                raise exc.with_traceback(None) from None  # the frames hold the URL, which a log can print
             raise
         logger.warning(
             "Redis unavailable at {url} for {context}; using in-memory stub. Error: {err}",
             url=_redact_redis_url(url),
             context=context_label,
-            err=exc,
+            err=type(exc).__name__,  # the text can quote part of the password
         )
         fake_client = InMemorySyncRedis(
             decode_responses=options.get("decode_responses", True)

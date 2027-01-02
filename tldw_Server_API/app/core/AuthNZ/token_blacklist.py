@@ -159,7 +159,8 @@ class TokenBlacklist:
                 await self.redis_client.ping()
                 logger.debug("Redis connected for token blacklist")
             except (OSError, RedisError, RuntimeError, TypeError, ValueError) as e:
-                logger.warning(f"Redis unavailable for token blacklist: {e}")
+                # The text for a malformed URL can quote part of the password.
+                logger.warning(f"Redis unavailable for token blacklist ({type(e).__name__})")
                 self.redis_client = None
 
         self._initialized = True

@@ -10,7 +10,11 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from loguru import logger
+
 from tldw_Server_API.app.core.config_sections.database import sync_notes_deletion_bindings_env
+from tldw_Server_API.app.core.security_utils import check_pg_conninfo
+from tldw_Server_API.app.core.Utils.sync_wire.errors import SyncStoreError
 
 from .backends.base import BackendType, DatabaseError
 from .notes_deletion_ledger import (
@@ -398,6 +402,13 @@ def require_owner_notes_reads(owner_id: str) -> bool:
         target = sync_storage_target_for_user(owner_id)
         if target.configured:
             _reject_shared_sync_store_in_multi_user_mode()
+        if target.backend == BackendType.POSTGRESQL:
+            # The backend refuses this URL too, but this can name the setting. Other callers must keep getting
+            # its DatabaseError: after a SyncStoreConfigurationError, chats saved meanwhile would never reach Sync.
+            try:
+                check_pg_conninfo(target.location)
+            except ValueError as error:
+                raise SyncStoreError(f"SYNC_V2_DATABASE_URL cannot be used: {error}") from None
         config = target.database_config()
         rows = {row["dataset_id"]: row for row in _existing_owner_rows(owner_id, config)}
         for dataset_id in rows.keys() | bindings.keys():
@@ -419,6 +430,10 @@ def require_owner_notes_reads(owner_id: str) -> bool:
         return bool(rows)
     except LedgerUnavailable:
         raise
+    except SyncStoreError as error:
+        # Clients are only told that Notes are paused. This text names the setting to correct, never its value.
+        logger.error("Notes are unavailable: {}", error)
+        raise LedgerUnavailable("Cannot establish the owner's Notes recovery status") from error
     except Exception as error:
         # This is a trust boundary. Driver and deployment errors cannot authorize product access.
         raise LedgerUnavailable("Cannot establish the owner's Notes recovery status") from error
@@ -471,8 +486,14 @@ def _enroll_from_cli() -> None:
             raise LedgerUnavailable("Existing Notes home was not found")
         db = SyncDatabase(user_id=args.owner_id)
         NotesDeletionHome(db).enroll(args.owner_id, args.dataset_id)
+    except SyncStoreError as error:
+        parser.exit(1, f"Enrollment refused. {error}\n")
     except (LedgerUnavailable, DatabaseError):
-        parser.exit(1, "Enrollment refused. Verify the existing home, independent pin and empty ledger.\n")
+        parser.exit(
+            1,
+            "Enrollment refused. Verify the existing home, independent pin, empty ledger "
+            "and any SYNC_V2_DATABASE_URL.\n",
+        )
 
 
 if __name__ == "__main__":

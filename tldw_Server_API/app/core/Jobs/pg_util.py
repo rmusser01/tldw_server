@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import threading
 from collections.abc import MutableMapping
 from urllib.parse import parse_qsl, quote, urlencode, urlparse, urlunparse
 
 from cachetools import LRUCache  # type: ignore[import-untyped]  # CI has no cachetools stubs.
+
+from tldw_Server_API.app.core.security_utils import check_pg_conninfo
 
 # Only remember which candidate succeeded, never the DSN, password or caller options.
 _NEGOTIATED_OPTIONS_CACHE: MutableMapping[bytes, int] = LRUCache(maxsize=256)
@@ -27,8 +30,14 @@ def normalize_pg_dsn(
     """
     if not dsn or not dsn.strip().lower().startswith("postgres"):
         return dsn
-    p = urlparse(dsn)
-    q = dict(parse_qsl(p.query, keep_blank_values=True))
+    try:
+        p = urlparse(dsn.replace("#", "%23"))  # libpq has no fragments
+    except ValueError:
+        # The text can quote the password.
+        raise ValueError("the database URL is malformed; percent-encode special characters in the password") from None
+    # A "+" is literal for libpq. "options" keeps "+" as a space, because existing URLs can depend on it here.
+    query = re.sub(r"(?:^|(?<=&))(?!options=)[^&]+", lambda pair: pair[0].replace("+", "%2B"), p.query)
+    q = dict(parse_qsl(query, keep_blank_values=True))
 
     if "connect_timeout" not in q:
         q["connect_timeout"] = str(int(max(1, connect_timeout_s)))
@@ -88,6 +97,7 @@ def negotiate_pg_dsn(
         4) no options
     - Cache the successful candidate for each normalized connection request.
     - If psycopg is unavailable, return the normalized DSN.
+    - Raise a ValueError when libpq would misread the password in the DSN.
     """
     if not dsn or not dsn.strip().lower().startswith("postgres"):
         return dsn
@@ -112,6 +122,9 @@ def negotiate_pg_dsn(
         import psycopg  # type: ignore
     except Exception:
         return base
+
+    # The probe below would look up part of a misread password as a host name.
+    check_pg_conninfo(base)
 
     def _try_connect(test_dsn: str) -> tuple[bool, str]:
         try:

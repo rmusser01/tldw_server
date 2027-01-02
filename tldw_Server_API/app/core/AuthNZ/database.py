@@ -1014,8 +1014,10 @@ class DatabasePool:
             if self._initialized:
                 return
 
+            use_postgres = False
             try:
-                if self._should_use_postgres():
+                use_postgres = self._should_use_postgres()
+                if use_postgres:
                     # PostgreSQL with connection pooling
                     logger.info("Initializing PostgreSQL connection pool...")
 
@@ -1116,7 +1118,15 @@ class DatabasePool:
                 logger.bind(
                     operation="database_pool_initialize",
                     exception_type=type(e).__name__,
-                ).error("Failed to initialize database pool")
+                ).error(
+                    "Failed to initialize database pool"
+                    + (
+                        # asyncpg takes the rest of the password after an unescaped "@" or "/" for the host or port.
+                        "; check DATABASE_URL and percent-encode special characters in its password"
+                        if use_postgres
+                        else ""
+                    )
+                )
                 if "profile_version" in str(e).lower():
                     raise DatabaseError(
                         "AuthNZ users.profile_version readiness validation failed"

@@ -32,6 +32,7 @@ from tldw_Server_API.app.core.config_sections.auth import (
     single_user_api_key_env,
 )
 from tldw_Server_API.app.core.config_sections.precedence import resolve
+from tldw_Server_API.app.core.security_utils import is_mangled_connection_string, url_scheme
 
 _SETTINGS_IMPORT_EXCEPTIONS = (
     ImportError,
@@ -1298,6 +1299,43 @@ class Settings(BaseSettings):
         """Validate database URL based on auth mode"""
         auth_mode = info.data.get("AUTH_MODE", "single_user")
 
+        # AuthNZ takes anything but PostgreSQL for a SQLite path. With a password in it, that would be logged and
+        # become a file name. Single-user mode ignores other databases' URLs, so only multi-user mode refuses them.
+        scheme = url_scheme(v)
+        problem = ""
+        if is_mangled_connection_string(v):
+            problem = (
+                "DATABASE_URL is malformed: remove any quotes around it and use the form "
+                "postgresql://user:password@host:5432/database, with special characters in the password "
+                "percent-encoded, or sqlite:///path"
+            )
+        # A single letter is a Windows drive, unless the value holds credentials.
+        elif (
+            auth_mode == "multi_user"
+            and (len(scheme) > 1 or (scheme and re.search("://.*(@|password=)", v)))
+            and scheme.split("+", 1)[0] not in {"postgres", "postgresql", "sqlite", "file"}
+        ):
+            problem = "DATABASE_URL must be a PostgreSQL or SQLite URL, starting with postgresql:// or sqlite:///"
+        if problem:
+            # Before this check, the accounts went into that file. With any scheme, single-user mode used users.db.
+            # os.path.isfile returns False for a name that is too long; Path.is_file raises with the name.
+            # The pool only compares the start of the scheme, so with "sqlite3" it used the path after it.
+            accounts_in_file = not scheme.startswith(("postgres", "sqlite", "file"))
+            if os.path.isfile(v) and accounts_in_file and (auth_mode == "multi_user" or not scheme):
+                problem += (
+                    ". An earlier start with this value created a SQLite file named after it, below the directory the "
+                    "server starts in. That file holds the existing accounts, API keys and sessions. "
+                )
+                problem += (
+                    "Keep it: a production multi-user server needs PostgreSQL, and there is no tool that moves the "
+                    "accounts there"
+                    if auth_mode == "multi_user" and _is_production_like_env()
+                    else "To keep them, stop the server, move that file, with its -wal and -shm files if any, to "
+                    "Databases/recovered_users.db and set DATABASE_URL=sqlite:///./Databases/recovered_users.db"
+                )
+                problem += " (see TASK-18040 in CHANGELOG.md)"
+            raise ValueError(problem)
+
         if auth_mode == "multi_user" and v.startswith("sqlite"):
             # In production, disallow SQLite for multi-user mode
             if _is_production_like_env():
@@ -1329,7 +1367,8 @@ class Settings(BaseSettings):
         "env_file": str(AUTHNZ_DEFAULT_ENV_FILE),
         "env_file_encoding": "utf-8",
         "case_sensitive": False,
-        "extra": "allow"  # Allow extra fields for backward compatibility
+        "extra": "allow",  # Allow extra fields for backward compatibility
+        "hide_input_in_errors": True,  # REDIS_URL, DATABASE_URL and the keys here hold secrets
     }
 
 
@@ -1583,7 +1622,11 @@ def get_settings() -> Settings:
                 )
         except _SETTINGS_IMPORT_EXCEPTIONS:
             pass
-        _settings = Settings(**overrides)
+        try:
+            _settings = Settings(**overrides)
+        except ValueError as exc:
+            # Without the inner frames: a log that prints a traceback's variables would show the URL and the keys.
+            raise exc.with_traceback(None) from None
         if os.getenv("DEFAULT_STORAGE_QUOTA_MB") is not None:
             logger.warning(
                 "DEFAULT_STORAGE_QUOTA_MB is deprecated and no longer sets any user's storage quota; "

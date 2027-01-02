@@ -16,6 +16,7 @@ from typing import Any, Optional
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.security_utils import redact_sqlite_path
 
 from .base import BackendType, DatabaseBackend, DatabaseConfig, DatabaseError, normalize_backend_name
 from .sqlite_backend import SQLiteBackend, _sqlite_file_path_from_uri
@@ -51,7 +52,7 @@ def _describe_sqlite_target(config: DatabaseConfig) -> str:
         return ":memory:"
     if raw_path.lower().startswith("file:"):
         return raw_path
-    return str(Path(raw_path).resolve()) if raw_path else "<default>"
+    return redact_sqlite_path(str(Path(raw_path).resolve())) if raw_path else "<default>"
 
 
 def _snapshot_sqlite_config(config: DatabaseConfig) -> DatabaseConfig:

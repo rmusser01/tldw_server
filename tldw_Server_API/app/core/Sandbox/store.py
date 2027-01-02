@@ -20,6 +20,7 @@ from tldw_Server_API.app.core.DB_Management import Sandbox_Volumes_DB as volume_
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
     configure_sqlite_connection,
 )
+from tldw_Server_API.app.core.security_utils import check_pg_conninfo
 
 from .models import RunPhase, RunStatus, RuntimeType, WorkspaceVolume, WorkspaceVolumeState
 from .utils import coerce_optional_nonempty_string
@@ -2965,6 +2966,7 @@ class PostgresStore(SandboxStore):
             from psycopg.rows import dict_row  # noqa: F401
         except _SANDBOX_STORE_NONCRITICAL_EXCEPTIONS as e:  # pragma: no cover
             raise RuntimeError("psycopg is required for PostgresStore") from e
+        check_pg_conninfo(dsn)
         self._init_db()
 
         # Delegate run queue SQL to DB_Management abstraction
@@ -4531,6 +4533,11 @@ def _require_cluster_ready() -> str:
         raise ClusterStoreUnavailable(
             "SANDBOX_STORE_BACKEND=cluster requires psycopg to be installed."
         ) from exc
+    try:
+        # PostgresStore checks this too, but the frames down to it hold the URL, which a log can print.
+        check_pg_conninfo(dsn)
+    except ValueError as exc:
+        raise ClusterStoreUnavailable(f"Cannot connect to the sandbox database: {exc}") from None
     return dsn
 
 

@@ -24,6 +24,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.scope_context import get_scope
 from tldw_Server_API.app.core.DB_Management.sql_utils import split_sql_statements
+from tldw_Server_API.app.core.security_utils import check_pg_conninfo
 from tldw_Server_API.app.core.testing import is_truthy
 
 from .base import (
@@ -174,6 +175,16 @@ def _close_native_pool(pool: "_psycopg_pool.ConnectionPool[psycopg.Connection[An
         pool.close()
 
 
+def _checked_connection_string(config: DatabaseConfig) -> str:
+    """Return the conninfo, refusing one whose password the driver would quote in its error text."""
+    dsn = config.postgres_connection_string()
+    try:
+        check_pg_conninfo(dsn)
+    except ValueError as exc:
+        raise DatabaseError(f"Cannot connect to PostgreSQL: {exc}") from None
+    return dsn
+
+
 class PostgreSQLConnectionPool(ConnectionPool):
     """PostgreSQL connection pool backed by psycopg_pool.
 
@@ -192,7 +203,7 @@ class PostgreSQLConnectionPool(ConnectionPool):
             raise DatabaseError("psycopg-pool is not installed. Install with: pip install psycopg-pool")
 
         self.config = config
-        self._dsn = config.postgres_connection_string()
+        self._dsn = _checked_connection_string(config)
         # Create a psycopg_pool.ConnectionPool with sane production defaults
         max_size, timeout = config.postgres_pool_limits()
         recycle = int(self.config.pool_recycle or 3600)
@@ -773,7 +784,7 @@ class PostgreSQLBackend(DatabaseBackend):
             # Keep message for compatibility with existing tests
             raise DatabaseError("psycopg2 is not installed")
 
-        dsn = self.config.postgres_connection_string()
+        dsn = _checked_connection_string(self.config)
         conn = psycopg.connect(dsn, row_factory=dict_row)
         try:
             self._apply_scope_settings(conn)

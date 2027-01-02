@@ -13,6 +13,7 @@ from tldw_Server_API.app.core.AuthNZ.database import (
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
     configure_sqlite_connection,
 )
+from tldw_Server_API.app.core.security_utils import url_scheme
 
 _SQLITE_INTEGRITY_CHECK_NONCRITICAL_EXCEPTIONS = (
     OSError,
@@ -30,6 +31,8 @@ def _resolve_authnz_sqlite_path(*, database_url: str, auth_mode: str) -> Path | 
         return None
 
     resolved_url = _apply_single_user_fallback(raw_url, auth_mode=auth_mode)
+    if url_scheme(resolved_url).startswith("postgres"):  # "postgresql+asyncpg" too, as in DatabasePool
+        return None
     _, _, fs_path = DatabasePool._resolve_sqlite_paths(resolved_url)
     if not fs_path:
         return None

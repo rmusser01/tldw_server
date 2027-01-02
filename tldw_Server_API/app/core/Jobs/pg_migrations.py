@@ -11,6 +11,7 @@ from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.jobs_failed_requeue import ensure_retry_admission_index
 from tldw_Server_API.app.core.DB_Management.jobs_transaction_helpers import pg_migration_lock
+from tldw_Server_API.app.core.security_utils import check_pg_conninfo
 from tldw_Server_API.app.core.testing import is_truthy as _is_truthy
 
 from .migrations import (
@@ -1623,7 +1624,15 @@ def ensure_jobs_tables_pg(db_url: str) -> str:
     except _JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as e:  # pragma: no cover - environment dependent
         raise RuntimeError("psycopg is required for PostgreSQL Jobs backend. Install extras 'db_postgres'.") from e
 
-    from .pg_util import negotiate_pg_dsn
+    from .pg_util import negotiate_pg_dsn, normalize_pg_dsn
+
+    try:
+        check_pg_conninfo(normalize_pg_dsn(db_url))
+    except ValueError:
+        raise RuntimeError(
+            "Failed to ensure Jobs schema in Postgres: the database URL is malformed or not supported; "
+            "percent-encode special characters in the password"
+        ) from None
     _dsn = negotiate_pg_dsn(db_url)
     try:
         _install_jobs_schema_pg(_dsn)

@@ -355,12 +355,16 @@ def acquire_migration_lock(
                 "Redis package unavailable for migration lock; falling back to file lock",
             )
         else:
+            # Imported here because most users of this module only need FileLock.
+            from tldw_Server_API.app.core.Infrastructure.redis_factory import INVALID_REDIS_URL, check_redis_url
+
             client = None
             lock = None
             try:
                 client = _redis_mod.from_url(
                     redis_url, decode_responses=True, socket_connect_timeout=5, socket_timeout=5,
                 )
+                check_redis_url(redis_url)  # from_url does not connect yet
                 client.ping()
                 key = f"tldw:{lock_name}:lock"
                 lock = RedisLock(client, key=key, timeout=timeout)
@@ -375,9 +379,11 @@ def acquire_migration_lock(
                         )
                     client = None
                 if not allow_file_fallback_on_redis_error:
-                    raise LockAcquisitionError(
-                        "Redis unavailable for migration lock; refusing local file fallback"
-                    ) from exc
+                    message = "Redis unavailable for migration lock; refusing local file fallback"
+                    if isinstance(exc, (TypeError, ValueError)) or str(exc) == INVALID_REDIS_URL:
+                        # The text can quote part of the password, and the frames hold the whole URL.
+                        raise LockAcquisitionError(f"{message} ({INVALID_REDIS_URL})") from None
+                    raise LockAcquisitionError(message) from exc
                 logger.debug(
                     "Redis unavailable for migration lock ({}); falling back to file lock",
                     type(exc).__name__,

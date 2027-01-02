@@ -47,6 +47,7 @@ from tldw_Server_API.app.core.Security.crypto import (
     encrypt_json_blob_with_key,
     rotation_changes_key,
 )
+from tldw_Server_API.app.core.security_utils import check_pg_conninfo
 from tldw_Server_API.app.core.testing import (
     is_test_mode as _is_test_mode,
 )
@@ -657,7 +658,12 @@ class JobManager:
                 pass
             skip_schema = JobManager._is_truthy(os.getenv("JOBS_PG_SKIP_SCHEMA_INIT"))
             if not skip_schema:
-                ensure_jobs_tables_pg(self.db_url)
+                try:
+                    ensure_jobs_tables_pg(self.db_url)
+                except RuntimeError as exc:
+                    if exc.__cause__ is None:  # a refused URL, which the frames hold and a log can print
+                        raise exc.with_traceback(None) from None
+                    raise
             self.db_path = Path(":memory:")  # unused
         else:
             # Prefer explicit db_path, then env override for tests (JOBS_DB_PATH), otherwise default
@@ -790,6 +796,11 @@ class JobManager:
         if self.backend == "postgres":
             import psycopg
 
+            try:
+                check_pg_conninfo(str(self.db_url))
+            except ValueError as exc:
+                # A ValueError would tell the callers that their own input is wrong.
+                raise RuntimeError(f"Cannot connect to the Jobs database: {exc}") from None
             conn = psycopg.connect(self.db_url)
             return conn
         conn = sqlite3.connect(self.db_path, check_same_thread=check_same_thread)
