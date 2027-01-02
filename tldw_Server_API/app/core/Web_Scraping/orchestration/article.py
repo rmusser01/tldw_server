@@ -619,7 +619,7 @@ async def _extract(
         dependencies.parent.check_url(final_url or url)
     deferred_discovery = dependencies.discovery_on_success or dependencies.discovery_gate is not None
     if dependencies.acquired is not None and not deferred_discovery:
-        dependencies.acquired(html, url, final_url or url)
+        await dependencies.executor.run(dependencies.acquired, html, url, final_url or url)
     handler = dependencies.resolve_handler(plan.handler) if use_route_handler and plan.handler else None
     result = await dependencies.executor.run(
         dependencies.extract,
@@ -644,9 +644,11 @@ async def _extract(
     ):
         if dependencies.parent is not None:
             dependencies.parent.check()
-        dependencies.acquired(html, url, final_url or url)
+        await dependencies.executor.run(dependencies.acquired, html, url, final_url or url)
     if copied.get("extraction_successful") and handler is None and copied.get("content"):
-        copied["content"] = dependencies.convert_content(str(copied["content"]))
+        copied["content"] = await dependencies.executor.run(
+            dependencies.convert_content, str(copied["content"])
+        )
     return copied
 
 
@@ -1384,7 +1386,7 @@ def start_page(
                             and (not discovery_on_success or result.get("extraction_successful"))
                             and (discovery_gate is None or discovery_gate(result))
                         ):
-                            acquired(*document)
+                            await dependencies.executor.run(acquired, *document)
                     return PageData(result, sidecar)
             except TimeoutError:
                 if timeout.expired():

@@ -182,6 +182,12 @@ compatibility strings such as `Blocked by outbound policy` or
 results may be unsuccessful without any `error` field. Optional successful
 preflight output is attached under `preflight_analysis` only when configured.
 
+Multiline ingestion reads nonempty URLs as the batch admits work. Blank title
+lines still consume their position. Legacy article parsing and enhanced extraction
+share the bounded worker pool. Cancelling a caller leaves its slot occupied until
+the worker stops. A direct scrape that runs out of capacity reports an
+`extraction_error`.
+
 Metrics use sanitized, bounded stages, backends, outcomes, and failure codes;
 they have no hostname or domain labels. Logs may include a bounded sanitized
 hostname. Do not add full URLs, query strings, raw errors, cookies, headers, or

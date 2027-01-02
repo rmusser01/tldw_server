@@ -4,6 +4,7 @@ import contextlib
 import inspect
 from asyncio import to_thread
 from collections.abc import Awaitable, Callable
+from itertools import islice
 from typing import Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -26,6 +27,7 @@ from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
 from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_by_url
 from tldw_Server_API.app.core.Ingestion_Media_Processing.persistence import DUPLICATE_ANALYSIS_WARNING
 from tldw_Server_API.app.core.Web_Scraping.summary_prompts import resolve_web_summary_overrides
+from tldw_Server_API.app.services.enhanced_web_scraping_service import _input_lines
 from tldw_Server_API.app.services.web_scraping_service import process_web_scraping_task
 
 router = APIRouter()
@@ -78,21 +80,23 @@ async def process_web_scraping_endpoint(
     """
     try:
         if payload.summarize_checkbox:
-            url = payload.url_input.strip()
             if (
                 payload.skip_existing_analysis
                 and payload.mode == "persist"
                 and payload.scrape_method == "Individual URLs"
-                and len(url.splitlines()) == 1
             ):
-                existing = await to_thread(get_media_by_url, db, url)
-                if existing is not None:
-                    return {
-                        "status": "Skipped",
-                        "media_id": existing["id"],
-                        "db_message": "Media already exists. Overwrite not enabled.",
-                        "warnings": [DUPLICATE_ANALYSIS_WARNING],
-                    }
+                candidates = list(
+                    islice((u for line in _input_lines(payload.url_input) if (u := line.strip())), 2)
+                )
+                if len(candidates) == 1:
+                    existing = await to_thread(get_media_by_url, db, candidates[0])
+                    if existing is not None:
+                        return {
+                            "status": "Skipped",
+                            "media_id": existing["id"],
+                            "db_message": "Media already exists. Overwrite not enabled.",
+                            "warnings": [DUPLICATE_ANALYSIS_WARNING],
+                        }
             # Summaries may use a default provider. Admit analysis before any page is fetched.
             with usage_quota_deps.media_analysis_quota_before_save():
                 await usage_quota_deps.enforce_llm_quota(current_user.id)

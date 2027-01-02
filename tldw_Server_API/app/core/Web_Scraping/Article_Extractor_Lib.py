@@ -1364,29 +1364,33 @@ async def scrape_article_async(
     )
     try:
         content = await browser_session.acquire(url)
-        soup = BeautifulSoup(content, "html.parser")
-        title = soup.title.get_text(strip=True) if soup.title else "N/A"
 
-        article_data = await run_extraction_in_thread(
-            extract_article_with_pipeline,
-            content,
-            url,
-            allow_llm_extraction=allow_llm_extraction,
-        )
-        if article_data.get("extraction_successful"):
-            if article_data.get("title") in {None, "", "N/A"}:
-                article_data["title"] = title
-            if article_data.get("content"):
-                article_data["content"] = convert_html_to_markdown(article_data["content"])
-        if browser_session.include_links:
-            base_element = soup.select_one("base[href]")
-            document_base = urljoin(url, str(base_element["href"])) if base_element is not None else url
-            article_data["_discovered_links"] = [
-                urljoin(document_base, str(link["href"]))
-                for link in soup.select("a[href]")
-                if link.get("href") is not None
-            ]
-        return article_data
+        def extract_document() -> dict[str, Any]:
+            """Parse, extract and convert the acquired document in one worker."""
+            soup = BeautifulSoup(content, "html.parser")
+            title = soup.title.get_text(strip=True) if soup.title else "N/A"
+
+            article_data = extract_article_with_pipeline(
+                content,
+                url,
+                allow_llm_extraction=allow_llm_extraction,
+            )
+            if article_data.get("extraction_successful"):
+                if article_data.get("title") in {None, "", "N/A"}:
+                    article_data["title"] = title
+                if article_data.get("content"):
+                    article_data["content"] = convert_html_to_markdown(article_data["content"])
+            if browser_session.include_links:
+                base_element = soup.select_one("base[href]")
+                document_base = urljoin(url, str(base_element["href"])) if base_element is not None else url
+                article_data["_discovered_links"] = [
+                    urljoin(document_base, str(link["href"]))
+                    for link in soup.select("a[href]")
+                    if link.get("href") is not None
+                ]
+            return article_data
+
+        return await run_extraction_in_thread(extract_document)
     except ArticleFailure as failure:
         result = article_failure_result(failure)
         return {"url": url, **result}
