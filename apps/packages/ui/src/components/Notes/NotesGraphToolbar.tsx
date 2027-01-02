@@ -466,7 +466,7 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
                   aria-describedby={
                     recencyUnsupported ? RECENCY_UNSUPPORTED_ID : undefined
                   }
-                  className="h-8 max-w-[160px] border border-border bg-bg px-2 text-sm text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:cursor-not-allowed disabled:opacity-50"
+                  className="h-8 max-w-[160px] border border-border bg-bg px-2 py-0 text-sm text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:cursor-not-allowed disabled:opacity-50"
                   disabled={recencyUnsupported}
                   value={
                     recencyUnsupported
