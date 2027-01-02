@@ -13,7 +13,7 @@ import soundfile as sf
 from fastapi import FastAPI, HTTPException
 
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
-from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware, chacha_operation
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.Streaming import speech_chat_service as service
 from tldw_Server_API.tests.Audio.test_speech_chat_service import (
@@ -151,6 +151,7 @@ async def test_slow_turn_work_allows_asgi_progress(monkeypatch, stage):
 
     monkeypatch.setattr(owner, name, delayed)
     app = FastAPI()
+    app.add_middleware(ChaChaOperationMiddleware)
 
     @app.get("/ping")
     async def ping():

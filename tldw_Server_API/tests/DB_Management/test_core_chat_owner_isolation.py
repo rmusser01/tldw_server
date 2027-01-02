@@ -20,6 +20,7 @@ from tldw_Server_API.app.core.Chat.history_selection import (
     resolve_history_selection,
     snapshot_to_wire,
 )
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
 
@@ -224,6 +225,7 @@ async def test_message_search_total_is_independent_of_offset(chats):
     assert db.soft_delete_message(deleted, expected_version=1)
 
     app = FastAPI()
+    app.add_middleware(ChaChaOperationMiddleware)
     app.include_router(character_messages.router)
     app.dependency_overrides[character_messages.get_chacha_db_for_user] = lambda: db
     app.dependency_overrides[character_messages.get_request_user] = lambda: SimpleNamespace(id=int(ALICE))

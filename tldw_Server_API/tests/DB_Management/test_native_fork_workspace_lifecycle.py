@@ -20,6 +20,7 @@ from tldw_Server_API.app.api.v1.endpoints import character_chat_sessions, worksp
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.backends.postgresql_backend import PostgreSQLBackend
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.chacha.workspace_store import WorkspaceStore
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
 
@@ -111,6 +112,7 @@ def test_message_tombstone_failure_refuses_workspace_delete_until_retry(
             )
 
     app = FastAPI()
+    app.add_middleware(ChaChaOperationMiddleware)
     app.include_router(workspaces.router, prefix="/api/v1/workspaces")
     app.dependency_overrides[workspaces.get_request_user] = lambda: User(id=1, username="alice")
     app.dependency_overrides[workspaces.WORKSPACES_DELETE_RATE_LIMIT] = lambda: None

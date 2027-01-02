@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from tldw_Server_API.app.api.v1.endpoints import quizzes
 from tldw_Server_API.app.core.Claims_Extraction.artifact_verification import ArtifactVerificationResult
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_repository import MediaRepository
@@ -45,6 +46,7 @@ def media_store(tmp_path):
 @pytest.fixture
 def generate(quiz_store, media_store, monkeypatch):
     app = FastAPI()
+    app.add_middleware(ChaChaOperationMiddleware)
     app.include_router(quizzes.router, prefix="/api/v1")
     app.dependency_overrides[quizzes.get_chacha_db_for_user] = lambda: quiz_store
     app.dependency_overrides[quizzes.get_media_db_for_user] = lambda: media_store
