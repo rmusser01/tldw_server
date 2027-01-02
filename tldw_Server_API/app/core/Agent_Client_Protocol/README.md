@@ -4,7 +4,7 @@ Agent_Client_Protocol is the server-side integration layer for ACP-compatible co
 
 ## Start Here
 
-- `agent_registry.py` loads global YAML agent profiles, persists dynamic registrations, and reports runtime availability.
+- `agent_registry.py` loads global YAML agent profiles, persists dynamic registrations, and reports runtime availability. Agent and session listings each capture the merged registry once per response. Dynamic entries override YAML by type. Agent listings share command lookups within a response. Session listings reuse metadata without probing installed commands. Unchanged YAML is checked again after the reload interval.
 - `runner_client.py` is the local stdio runner client and session manager used by the ACP HTTP API.
 - `sandbox_runner_client.py` manages sandbox-backed ACP sessions and SSH connection metadata.
 - `events.py`, `event_bus.py`, and `consumers/` define and deliver the structured ACP event stream.
