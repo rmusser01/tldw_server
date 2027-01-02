@@ -93,7 +93,7 @@ async def resolve_current_session_id(
         return None
     manager = session_manager or await get_session_manager()
     try:
-        rows = await manager.get_user_sessions(user_id, strict=True)
+        live = await manager.has_live_session(user_id, claimed)
     except SessionError:
         raise session_store_unavailable_http_exception() from None
-    return claimed if any(row["id"] == claimed for row in rows) else None
+    return claimed if live else None

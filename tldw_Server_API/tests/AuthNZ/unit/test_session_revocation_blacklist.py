@@ -36,7 +36,7 @@ class _FakeConn:
         self.fetchrow_calls = 0
 
     async def fetchrow(self, query: str, *args):
-        if "SELECT id, user_id" in query:
+        if "RETURNING id, user_id" in query:
             self.fetchrow_calls += 1
             return dict(self._session_record)
         return None

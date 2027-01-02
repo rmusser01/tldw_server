@@ -1629,8 +1629,8 @@ async def test_logout_all_devices_uses_session_manager_only(monkeypatch):
     captured = {"calls": 0, "user_id": None, "reason": None}
 
     class _StubSessionManager:
-        async def get_user_sessions(self, user_id, strict=False):
-            return [{"id": 5}]
+        async def has_live_session(self, user_id: int, session_id: int) -> bool:
+            return session_id == 5
 
         async def revoke_all_user_sessions(
             self,
@@ -1730,8 +1730,8 @@ async def test_logout_all_devices_ignores_blacklist_factory_failure(monkeypatch)
     import tldw_Server_API.app.api.v1.endpoints.auth as auth
 
     class _StubSessionManager:
-        async def get_user_sessions(self, user_id, strict=False):
-            return [{"id": 5}]
+        async def has_live_session(self, user_id: int, session_id: int) -> bool:
+            return session_id == 5
 
         async def revoke_all_user_sessions(
             self,
@@ -1767,8 +1767,8 @@ async def test_logout_all_devices_raises_when_session_revoke_fails(monkeypatch):
     import tldw_Server_API.app.api.v1.endpoints.auth as auth
 
     class _FailingSessionManager:
-        async def get_user_sessions(self, user_id, strict=False):
-            return [{"id": 5}]
+        async def has_live_session(self, user_id: int, session_id: int) -> bool:
+            return session_id == 5
 
         async def revoke_all_user_sessions(
             self,

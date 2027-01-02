@@ -8,7 +8,7 @@ from fastapi import HTTPException
 from tldw_Server_API.app.api.v1.schemas.admin_schemas import AdminPrivilegedActionRequest
 from tldw_Server_API.app.core.AuthNZ.mfa_service import MFAService
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
-from tldw_Server_API.app.core.AuthNZ.session_manager import SessionManager
+from tldw_Server_API.app.core.AuthNZ.session_manager import SessionManager, SessionRevocation
 from tldw_Server_API.app.core.AuthNZ.settings import Settings
 from tldw_Server_API.app.services import admin_sessions_mfa_service as service
 
@@ -20,7 +20,7 @@ class _ExplodingSessionManager:
         assert strict is True
         raise RuntimeError("sessions list failed at /private/sessions.db")
 
-    async def revoke_session(self, **_kwargs):
+    async def revoke_session_with_result(self, **_kwargs):
         raise RuntimeError("session revoke failed at /private/sessions.db")
 
     async def revoke_all_user_sessions(self, **_kwargs):
@@ -159,9 +159,9 @@ async def test_admin_single_session_revoke_binds_authorized_user(monkeypatch):
     captured: dict[str, Any] = {}
 
     class _SessionManager:
-        async def revoke_session(self, **kwargs):
+        async def revoke_session_with_result(self, **kwargs):
             captured.update(kwargs)
-            return True
+            return SessionRevocation(kwargs["session_id"], kwargs["expected_user_id"], changed=True)
 
     async def _record_audit(**_kwargs) -> None:
         return None
@@ -222,8 +222,8 @@ async def test_admin_session_ownership_mismatch_skips_success_audit(monkeypatch)
     audit_calls: list[dict[str, Any]] = []
 
     class _SessionManager:
-        async def revoke_session(self, **_kwargs):
-            return False
+        async def revoke_session_with_result(self, **_kwargs):
+            return None
 
     async def _record_audit(**kwargs) -> None:
         audit_calls.append(kwargs)

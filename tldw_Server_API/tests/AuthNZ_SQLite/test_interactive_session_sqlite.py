@@ -133,10 +133,10 @@ async def test_session_read_failure_is_a_503_not_a_read_only_key(two_user_client
     manager = await get_session_manager()
     tokens = login(ctx.client, "alice", ctx.password)
 
-    async def down(self, user_id):
+    async def down(self, user_id, session_id):
         raise DatabaseError("sessions unavailable")      # core.exceptions.DatabaseError, the class the repo raises
 
-    monkeypatch.setattr(AuthnzSessionsRepo, "get_active_sessions_for_user", down)
+    monkeypatch.setattr(AuthnzSessionsRepo, "has_live_session", down)
     principal = AuthPrincipal(kind="user", user_id=ctx.alice_id, token_type="access")
     with pytest.raises(HTTPException) as caught:
         await resolve_current_session_id(_request(_access(tokens)), principal, manager)

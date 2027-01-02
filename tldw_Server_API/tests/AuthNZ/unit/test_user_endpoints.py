@@ -283,18 +283,7 @@ class TestUserEndpoints:
     @pytest.mark.asyncio
     async def test_revoke_session(self, session_manager, test_user, valid_access_token):
         """Test revoking a user session (ending sessions needs an interactive session, supplied here)."""
-        # Mock get_user_sessions to return a session with id 123
-        session_manager.get_user_sessions = AsyncMock(
-            return_value=[
-                {
-                    "id": 123,
-                    "user_id": test_user["id"],
-                    "created_at": datetime.utcnow(),
-                    "expires_at": datetime.utcnow() + timedelta(hours=1),
-                }
-            ]
-        )
-        session_manager.revoke_session = AsyncMock()
+        session_manager.revoke_session = AsyncMock(return_value=True)
 
         from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_current_active_user, get_session_manager_dep
 
