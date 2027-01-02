@@ -90,27 +90,13 @@ def test_apply_import_status_preserves_terminal_statuses(initial_status):
     assert job.status is initial_status
 
 
-def test_map_jobs_prefers_payload_chatbooks_job_id(monkeypatch):
+def test_map_jobs_prefers_newest_row_for_business_id(monkeypatch):
     class FakeJobManager:
-        def list_jobs(self, **kwargs):
-            assert kwargs == {
-                "domain": "chatbooks",
-                "queue": None,
-                "status": None,
-                "owner_user_id": "user-1",
-                "job_type": "export",
-                "limit": 1,
-            }
+        def chatbook_jobs(self, **kwargs):
+            assert kwargs == {"owner": "user-1", "job_type": "export", "business_ids": {"legacy-export-id"}}
             return [
-                {
-                    "id": 42,
-                    "uuid": "jobs-uuid",
-                    "domain": "chatbooks",
-                    "job_type": "export",
-                    "owner_user_id": "user-1",
-                    "payload": {"chatbooks_job_id": "legacy-export-id"},
-                    "status": "queued",
-                }
+                {"id": 42, "uuid": "jobs-uuid", "chatbooks_job_id": "legacy-export-id", "status": "queued"},
+                {"id": 41, "uuid": "older", "chatbooks_job_id": "legacy-export-id", "status": "failed"},
             ]
 
     monkeypatch.setattr(chatbooks_jobs_adapter, "_jobs_manager", lambda: FakeJobManager())
