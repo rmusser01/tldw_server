@@ -668,6 +668,7 @@ CREATE TABLE IF NOT EXISTS job_queue_controls (
   queue TEXT NOT NULL,
   paused INTEGER DEFAULT 0,
   drain INTEGER DEFAULT 0,
+  worker_seen_at TEXT,
   updated_at TEXT DEFAULT (DATETIME('now')),
   PRIMARY KEY (domain, queue)
 );
@@ -1460,6 +1461,9 @@ def ensure_jobs_tables(db_path: Path | None = None) -> Path:
             _ensure_sqlite_archive_locators(conn)
             if not conn.in_transaction:
                 conn.execute("BEGIN IMMEDIATE")
+            control_columns = {row[1] for row in conn.execute("PRAGMA table_info(job_queue_controls)")}
+            if "worker_seen_at" not in control_columns:
+                conn.execute("ALTER TABLE job_queue_controls ADD COLUMN worker_seen_at TEXT")
             attachment_columns = {row[1] for row in conn.execute("PRAGMA table_info(job_attachments)")}
             if "job_uuid" not in attachment_columns:
                 conn.execute("ALTER TABLE job_attachments ADD COLUMN job_uuid TEXT")

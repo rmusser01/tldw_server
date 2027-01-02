@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 # Core-owned since TASK-13950.15; re-exported for the API layer.
 from tldw_Server_API.app.core.VN_Assets.vn_asset_schemas import (  # noqa: F401 - re-exported (TASK-13950.15)
@@ -132,10 +132,23 @@ class VNPackImportCommitRequest(BaseModel):
         "fail_import",
     ]
     target_character_id: int | None = Field(default=None, ge=1)
+    target_guest_character_id: int | None = Field(default=None, ge=1, strict=True)
     target_pack_id: int | None = Field(default=None, ge=1)
     conflict_decisions: dict[str, Any] = Field(default_factory=dict)
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=160)
     request_id: str | None = Field(default=None, min_length=1, max_length=160)
+
+    @model_validator(mode="before")
+    @classmethod
+    def validate_cast_lead(cls, data: Any) -> Any:
+        """Require integer IDs for both actors while preserving legacy single-character imports."""
+        if (
+            isinstance(data, dict)
+            and data.get("target_guest_character_id") is not None
+            and type(data.get("target_character_id")) is not int
+        ):
+            raise ValueError("invalid_cast_lead_id")
+        return data
 
 
 class VNPackImportCommitStartResponse(BaseModel):
@@ -187,3 +200,42 @@ class VNAssetStarterMatricesResponse(BaseModel):
     """Available VN asset starter matrices."""
 
     matrices: list[VNAssetStarterMatrixSummary] = Field(default_factory=list)
+
+
+class VNQueueObservation(BaseModel):
+    """Aggregate Jobs observations without job or worker identities."""
+
+    queue: str
+    health: Literal["unknown", "recent", "stale", "paused", "draining"]
+    queued: int = Field(ge=0)
+    active: int = Field(ge=0)
+    failed: int = Field(ge=0)
+    diagnostic: str | None = None
+
+
+class VNStorageTotals(BaseModel):
+    """Owner-scoped registered files."""
+
+    file_count: int = Field(ge=0)
+    registered_bytes: int = Field(ge=0)
+
+
+class VNCleanupOutcome(BaseModel):
+    """Bounded cleanup receipt projection."""
+
+    audit_id: int
+    pack_id: int
+    updated_at: str
+    status: Literal["in_progress", "partial_failure", "completed"]
+    files_deleted: int
+    reclaimed_bytes: int
+    blocked_count: int
+
+
+class VNOperationsResponse(VNStorageTotals):
+    """Global queue health and the authenticated operator's own storage."""
+
+    local_workers_enabled: bool
+    queues: list[VNQueueObservation]
+    by_review_status: dict[ReviewStatus, VNStorageTotals]
+    cleanup_history: list[VNCleanupOutcome]

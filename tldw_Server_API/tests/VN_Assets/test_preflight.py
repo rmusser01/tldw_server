@@ -215,3 +215,22 @@ def test_preflight_does_not_generate_images_or_submit_jobs(
     get_adapter.assert_not_called()
     generate.assert_not_called()
     create_job.assert_not_called()
+
+
+def test_preflight_reports_local_backend_limit_once_per_backend(pack, slot, monkeypatch):
+    """Use the effective backend, count aliases once and exclude remote overrides."""
+    monkeypatch.setenv("VN_ASSETS_BACKEND_CONCURRENCY_STABLE_DIFFUSION_CPP", "2")
+    pack.default_backend = "stable-diffusion-cpp"
+    slots = [
+        slot,
+        slot.model_copy(update={"id": 11, "backend_override": "stable_diffusion_cpp"}),
+        slot.model_copy(update={"id": 12, "backend_override": "openrouter"}),
+    ]
+    result = preflight.generation_preflight(pack, slots)
+    limits = [warning for warning in result.warnings if "per process" in warning]
+    assert len(limits) == 1
+    assert "stable_diffusion_cpp" in limits[0] and "2 per process" in limits[0]
+    assert "GPU" in limits[0]
+    assert result.worker_health == "unknown"
+    remote = preflight.generation_preflight(pack, slots[-1:])
+    assert not any("per process" in warning for warning in remote.warnings)

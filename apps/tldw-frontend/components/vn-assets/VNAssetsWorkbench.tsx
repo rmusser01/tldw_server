@@ -15,6 +15,7 @@ import { Badge } from '@web/components/ui/Badge';
 import { Button } from '@web/components/ui/Button';
 import GenerationMonitor from '@web/components/vn-assets/GenerationMonitor';
 import MatrixEditor from '@web/components/vn-assets/MatrixEditor';
+import OperationsPanel from '@web/components/vn-assets/OperationsPanel';
 import PackList from '@web/components/vn-assets/PackList';
 import PackSetup from '@web/components/vn-assets/PackSetup';
 import PortabilityPanel from '@web/components/vn-assets/PortabilityPanel';
@@ -764,6 +765,13 @@ export default function VNAssetsWorkbench() {
             })}
           </div>
         </header>
+        {ready && (
+          <OperationsPanel
+            key={accountRevision + '-' + verifiedRevision}
+            captureCurrent={captureCurrent}
+            isCurrent={isCurrent}
+          />
+        )}
 
         {isLoading && <p className="text-sm text-text-muted">Loading VN asset packs...</p>}
         {error && (

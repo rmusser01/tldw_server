@@ -195,6 +195,16 @@ async def run_vn_asset_generation_jobs_worker(stop_event: asyncio.Event | None =
     )
 
 
+async def _observe_worker(jm: JobManager, queue: str) -> None:
+    """Publish idle and busy observations independently of acquisition and renewal."""
+    while True:
+        try:
+            await asyncio.to_thread(jm.record_queue_heartbeat, VN_ASSETS_DOMAIN, queue)
+        except Exception as exc:  # noqa: BLE001 - advisory writes must never terminate delivery
+            logger.warning("VN worker heartbeat unavailable ({})", type(exc).__name__)
+        await asyncio.sleep(30)
+
+
 async def _run_vn_asset_jobs_worker(
     stop_event: asyncio.Event | None,
     *,
@@ -224,6 +234,7 @@ async def _run_vn_asset_jobs_worker(
         stop_task = asyncio.create_task(_watch_stop(), name="vn_asset_jobs_worker_stop_watch")
 
     logger.info("VN asset Jobs worker starting: queue={} worker_id={}", cfg.queue, worker_id)
+    heartbeat = asyncio.create_task(_observe_worker(jm, queue), name="vn_asset_worker_heartbeat")
     try:
         await sdk.run(
             handler=lambda job_row: handle_vn_asset_job(job_row, job_manager=jm, worker_config=cfg),
@@ -231,6 +242,9 @@ async def _run_vn_asset_jobs_worker(
             on_failed=lambda job_row, error: handle_vn_asset_failed_job(job_row, error, job_manager=jm),
         )
     finally:
+        heartbeat.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await heartbeat
         if stop_task is not None:
             stop_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):

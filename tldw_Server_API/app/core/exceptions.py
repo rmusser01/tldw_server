@@ -81,6 +81,7 @@ class VNAssetGenerationError(ValueError):
     def __init__(self, code: str, *, retryable: bool = False, **context: Any) -> None:
         """Keep the public ValueError string stable and context immutable."""
         self.code = code
+        self.failure_code = code  # The Jobs worker SDK records this as error_code.
         self.retryable = retryable
         self.context = MappingProxyType(dict(context))
         super().__init__(code)

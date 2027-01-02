@@ -7,6 +7,7 @@ import type {
   VNAssetGenerationStatus,
   VNAssetItem,
   VNAssetManifest,
+  VNAssetOperations,
   VNAssetPack,
   VNAssetPackCreate,
   VNAssetPackUpdate,
@@ -211,4 +212,8 @@ export function commitVNPackImport(
 
 export function getVNPackImportJob(jobId: string, config?: ApiRequestConfig): Promise<VNPackImportJob> {
   return apiClient.get(`${VN_ASSETS_BASE}/portability/imports/${encodeURIComponent(jobId)}`, config);
+}
+
+export function getVNAssetOperations(config?: ApiRequestConfig): Promise<VNAssetOperations> {
+  return apiClient.get(`${VN_ASSETS_BASE}/operations`, config);
 }

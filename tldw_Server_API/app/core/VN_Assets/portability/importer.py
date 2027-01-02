@@ -17,6 +17,10 @@ from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.vn_asset_constants import DEFAULT_VN_ASSET_PACK_ITEM_LIMIT
 from tldw_Server_API.app.core.DB_Management.VNAssetPacks_DB import VNAssetPacksRepository
+from tldw_Server_API.app.core.VN_Assets.cast import read_cast
+from tldw_Server_API.app.core.VN_Assets.portability.bindings import destination_cast
+from tldw_Server_API.app.core.VN_Assets.portability.cast import validate_archive_cast
+from tldw_Server_API.app.core.VN_Assets.portability.conflicts import build_update_existing_plan
 from tldw_Server_API.app.core.VN_Assets.portability.constants import (
     ASSET_BYTES_STATUS_MISSING,
     ASSET_BYTES_STATUS_PRESENT,
@@ -25,7 +29,6 @@ from tldw_Server_API.app.core.VN_Assets.portability.constants import (
     TRUST_MODE_TRUSTED_RESTORE,
     TRUST_MODE_UNTRUSTED_IMPORT,
 )
-from tldw_Server_API.app.core.VN_Assets.portability.conflicts import build_update_existing_plan
 from tldw_Server_API.app.core.VN_Assets.portability.fingerprints import sha256_file
 from tldw_Server_API.app.core.VN_Assets.portability.preview import (
     VNPackImportPreviewer,
@@ -82,6 +85,7 @@ class VNPackImporter:
         target_mode: str,
         character_action: str,
         target_character_id: int | None = None,
+        target_guest_character_id: int | None = None,
         target_pack_id: int | None = None,
         conflict_decisions: Mapping[str, Any] | None = None,
         journal_id: int | None = None,
@@ -159,7 +163,13 @@ class VNPackImporter:
         import_id = int(journal["id"])
         try:
             archive_data = _load_archive_payloads(archive_path)
+            bindings = destination_cast(
+                self.repo, version=archive_data["manifest"]["schema_version"], mode=target_mode,
+                action=character_action, lead=target_character_id, guest=target_guest_character_id,
+                target_pack_id=target_pack_id,
+            )
             pack_id, id_maps, created_records = await self._prepare_import(
+                bindings=bindings,
                 journal=journal,
                 preview=preview,
                 archive_data=archive_data,
@@ -178,6 +188,7 @@ class VNPackImporter:
                 progress=progress,
             )
             return self._complete_import(
+                bindings=bindings,
                 journal=journal,
                 preview_id=preview_id,
                 pack_id=pack_id,
@@ -217,6 +228,7 @@ class VNPackImporter:
     async def _prepare_import(
         self,
         *,
+        bindings: dict[str, int] | None,
         journal: dict[str, Any],
         preview: dict[str, Any],
         archive_data: dict[str, Any],
@@ -251,7 +263,7 @@ class VNPackImporter:
             checkpoint = self._resume_checkpoint(current)
             if checkpoint is not None:
                 pack_id = int(checkpoint["pack_id"])
-                self._require_owned_pack(pack_id)
+                self._require_owned_pack(pack_id, bindings)
                 if updating:
                     if pack_id != target_pack_id:
                         raise ValueError("import_target_changed")
@@ -297,8 +309,16 @@ class VNPackImporter:
                 )
                 if character_action != "link_existing_character":
                     created_records["new_character_id"] = character_id
-                pack_id = int(self._create_pack(archive_data["pack"], primary_character_id=character_id)["id"])
+                if bindings:
+                    if character_id != bindings["lead"] or self.repo.get_character(bindings["guest"]) is None:
+                        raise ValueError("import_target_changed")
+                    source_guest = archive_data["pack"]["cast"]["guest"]
+                    id_maps["characters"][str(source_guest)] = bindings["guest"]
+                pack_id = int(self._create_pack(
+                    archive_data["pack"], primary_character_id=character_id, bindings=bindings,
+                )["id"])
                 slot_by_source_id = self._create_slots(
+                    cast_lead=bindings["lead"] if bindings else None,
                     pack_id=pack_id,
                     item_limit=item_limit,
                     slots=archive_data["slots"],
@@ -336,12 +356,14 @@ class VNPackImporter:
             raise ValueError("import_legacy_checkpoint_incomplete")
         return None
 
-    def _require_owned_pack(self, pack_id: int) -> dict[str, Any]:
+    def _require_owned_pack(self, pack_id: int, bindings: dict[str, int] | None = None) -> dict[str, Any]:
         pack = self.repo.get_pack(pack_id)
         if pack is None or bool(pack["deleted"]) or int(pack["owner_user_id"]) != self.owner_user_id:
             raise ValueError("target_pack_not_found")
-        if pack.get("cast_json"):
-            raise ValueError("vn_cast_requires_v2_archive")
+        if read_cast(pack) != bindings:
+            raise ValueError("import_target_changed")
+        if bindings and any(self.repo.get_character(cid) is None for cid in bindings.values()):
+            raise ValueError("target_character_not_found")
         return pack
 
     def _require_processing_import(self, import_id: int) -> dict[str, Any]:
@@ -484,8 +506,11 @@ class VNPackImporter:
 
         raise ValueError("primary_character_unresolved")
 
-    def _create_pack(self, pack: Mapping[str, Any], *, primary_character_id: int) -> dict[str, Any]:
+    def _create_pack(
+        self, pack: Mapping[str, Any], *, primary_character_id: int, bindings: dict[str, int] | None,
+    ) -> dict[str, Any]:
         created = self.repo.create_pack(
+            cast=bindings,
             owner_user_id=self.owner_user_id,
             primary_character_id=primary_character_id,
             title=str(pack.get("title") or "Imported VN Pack"),
@@ -512,11 +537,15 @@ class VNPackImporter:
         id_maps: dict[str, Any],
         created_records: dict[str, Any],
         existing_slots: dict[int, dict[str, Any]] | None = None,
+        cast_lead: int | None = None,
     ) -> dict[int, dict[str, Any]]:
         mapped = {} if existing_slots is None else existing_slots
         for slot in slots:
             source_parent = slot.get("depends_on_slot_id")
-            local_parent = None if source_parent in (None, "") else mapped[int(source_parent)]["id"]
+            parent = None if source_parent in (None, "") else mapped[int(source_parent)]
+            local_parent = parent["id"] if parent else None
+            if cast_lead is not None and slot["asset_type"] != "sprite":
+                slot = _rebind_shared_slot(slot, cast_lead, parent)
             created = self._create_slot(
                 pack_id=pack_id, item_limit=item_limit, slot=slot, depends_on_slot_id=local_parent
             )
@@ -804,6 +833,7 @@ class VNPackImporter:
     def _complete_import(
         self,
         *,
+        bindings: dict[str, int] | None,
         journal: Mapping[str, Any],
         preview_id: int,
         pack_id: int,
@@ -815,7 +845,7 @@ class VNPackImporter:
         import_id = int(journal["id"])
         with self.repo.db.transaction():
             current = self._require_processing_import(import_id)
-            self._require_owned_pack(pack_id)
+            self._require_owned_pack(pack_id, bindings)
             created_records = json.loads(current["created_records_json"])
             owned_item_ids = set(created_records["item_ids"])
             protected_preferences = {
@@ -900,6 +930,23 @@ class VNPackImporter:
         )
 
 
+def _rebind_shared_slot(
+    slot: dict[str, Any], lead: int, parent: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """Translate generated starter keys without rewriting custom slot names."""
+    labels = dict(slot.get("labels") or {})
+    key = slot["slot_key"]
+    if labels.get("matrix") == "starter" and "primary_character_id" in labels:
+        original = labels["primary_character_id"]
+        name = labels.get("slot_name")
+        if name and key == f"{slot['asset_type']}.{original}.{name}":
+            key = f"{slot['asset_type']}.{lead}.{name}"
+        labels["primary_character_id"] = lead
+    if parent and "parent_slot_key" in labels:
+        labels["parent_slot_key"] = parent["slot_key"]
+    return {**slot, "labels": labels, "slot_key": key}
+
+
 def _load_archive_payloads(archive_path: Path) -> dict[str, Any]:
     with zipfile.ZipFile(archive_path, "r") as archive:
         members = _archive_members_by_normalized_name(archive)
@@ -913,6 +960,13 @@ def _load_archive_payloads(archive_path: Path) -> dict[str, Any]:
     pack = _section_record(pack_payload, key="pack", path="metadata/pack.json")
     slots = ordered_slots(_section_list(slots_payload, key="slots", path="metadata/slots.json"))
     items = _section_list(items_payload, key="items", path="metadata/items.json")
+    if validate_archive_cast(manifest, pack, slots):
+        if "metadata/character.json" in members:
+            raise ValueError("vn_cast_character_payload_unsupported")
+        # External job and artifact identities cannot be attached to local records.
+        for item in items:
+            item.pop("generation_job_id", None)
+            item.pop("file_artifact_id", None)
     validate_item_parents(slots, items, source_pack_id=pack.get("source_pack_id"))
     return {
         "manifest": manifest,

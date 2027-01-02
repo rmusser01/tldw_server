@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { ApiError } from '@/services/tldw/api-error';
 import type { VNAssetPack } from '@web/types/vn-assets';
 
 const mocks = vi.hoisted(() => ({
@@ -270,12 +271,120 @@ describe('PortabilityPanel', () => {
     expect(screen.getByLabelText('Import VN pack archive')).toBeEnabled();
   });
 
-  it('explains why a two-character pack cannot use a single-character archive', () => {
-    render(<PortabilityPanel recovery={recovery} selectedPack={{
+  it('excludes character payloads for cast exports even after switching packs', async () => {
+    const view = render(<PortabilityPanel recovery={recovery} selectedPack={pack} />);
+    fireEvent.click(screen.getByLabelText('Include character payload'));
+    view.rerender(<PortabilityPanel recovery={recovery} selectedPack={{
       ...pack, cast: { lead: pack.primary_character_id, guest: 73 },
     }} />);
-    expect(screen.getByText(/Archive transfers support one character/)).toBeVisible();
-    expect(screen.getByRole('button', { name: 'Export backup bundle' })).toBeDisabled();
+    expect(screen.getByText(/two-character backups/i)).toBeVisible();
+    expect(screen.getByLabelText('Include character payload')).toBeDisabled();
+    expect(screen.getByLabelText('Include character payload')).not.toBeChecked();
+    fireEvent.click(screen.getByRole('button', { name: 'Export backup bundle' }));
+    await waitFor(() => expect(mocks.exportVNAssetPack).toHaveBeenCalledWith(9,
+      expect.objectContaining({ include_character_payload: false }), expectedAccount));
+  });
+
+  const castPreview = {
+    preview_id: 33, schema_version: 'tldw.vnpack.v2', status: 'completed', vn_status: 'completed',
+    stage: 'completed', proposed_plan: { update_existing: { candidate_packs: [{ target_pack_id: 9 }] } },
+  };
+
+  function uploadBackup() {
+    fireEvent.change(screen.getByLabelText('Import VN pack archive'), {
+      target: { files: [new File(['backup'], 'cast.tldw-vnpack')] },
+    });
+  }
+
+  it.each([undefined, pack])('requires distinct local actors and recovers the exact cast for selection %j', async (selectedPack) => {
+    mocks.getVNPackImportPreview.mockResolvedValue(castPreview);
+    mocks.commitVNPackImport.mockRejectedValueOnce(new Error('Lost response'));
+    const view = render(<PortabilityPanel recovery={recovery} selectedPack={selectedPack} />);
+    uploadBackup();
+    const lead = await screen.findByLabelText('Local lead character ID');
+    const guest = screen.getByLabelText('Local guest character ID');
+    const commit = screen.getByRole('button', { name: 'Commit import' });
+    expect(commit).toBeDisabled();
+    fireEvent.change(lead, { target: { value: '77' } });
+    for (const value of ['', '77', '-1', '0', '1.5', '1e2', '9007199254740992']) {
+      fireEvent.change(guest, { target: { value } });
+      expect(commit).toBeDisabled();
+    }
+    fireEvent.change(guest, { target: { value: '95' } });
+    fireEvent.click(commit);
+    await screen.findByText(/Unable to confirm the import/);
+    expect(mocks.commitVNPackImport).toHaveBeenCalledWith(expect.objectContaining({
+      target_mode: 'create_new', character_action: 'link_existing_character', target_pack_id: null,
+      target_character_id: 77, target_guest_character_id: 95,
+    }), expectedAccount);
+    view.unmount();
+    render(<PortabilityPanel recovery={recovery} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Recover import request' }));
+    await screen.findByText('Import job: commit-job');
+    expect(mocks.commitVNPackImport).toHaveBeenLastCalledWith(...mocks.commitVNPackImport.mock.calls[0]);
+  });
+
+  it.each([
+    { target_guest_character_id: 77 },
+    { target_guest_character_id: Number.MAX_SAFE_INTEGER + 1 },
+    { target_character_id: null },
+    { target_mode: 'update_existing', target_pack_id: 9 },
+    { character_action: 'import_included_character' },
+  ])('blocks malformed saved cast mappings %j', async (invalid) => {
+    sessionStorage.setItem(`tldw:vn-portability:v1:${encodeURIComponent(authority.server)}:1`, JSON.stringify({
+      import: { request: {
+        preview_id: 33, trust_mode: 'trusted_restore', target_mode: 'create_new',
+        character_action: 'link_existing_character', target_character_id: 77, target_guest_character_id: 95,
+        target_pack_id: null, conflict_decisions: { confirm_all_risky_diffs: false }, idempotency_key: 'saved',
+        ...invalid,
+      } },
+    }));
+    render(<PortabilityPanel recovery={recovery} />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Saved portability requests could not be read');
+    expect(screen.queryByRole('button', { name: 'Recover import request' })).toBeNull();
+  });
+
+  it('keeps both typed IDs and names the problem when a character is not found', async () => {
+    mocks.getVNPackImportPreview.mockResolvedValue(castPreview);
+    mocks.commitVNPackImport.mockRejectedValueOnce(
+      new ApiError('Not found', { status: 404, detail: 'target_character_not_found' })
+    );
+    render(<PortabilityPanel recovery={recovery} />);
+    uploadBackup();
+    fireEvent.change(await screen.findByLabelText('Local lead character ID'), { target: { value: '77' } });
+    fireEvent.change(screen.getByLabelText('Local guest character ID'), { target: { value: '95' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Commit import' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Character not found. Check the character IDs');
+    expect(screen.queryByText(/saved request/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Recover import request' })).toBeNull();
+    expect(screen.getByLabelText('Local lead character ID')).toHaveValue('77');
+    expect(screen.getByLabelText('Local guest character ID')).toHaveValue('95');
+    expect(screen.getByRole('button', { name: 'Commit import' })).toBeEnabled();
+  });
+
+  it('clears cast choices on an account switch with the same preview ID', async () => {
+    mocks.getVNPackImportPreview.mockResolvedValue(castPreview);
+    const view = render(<PortabilityPanel recovery={recovery} />);
+    uploadBackup();
+    fireEvent.change(await screen.findByLabelText('Local lead character ID'), { target: { value: '77' } });
+    const scope = { ...authority, principal: '2' };
+    view.rerender(<PortabilityPanel recovery={{
+      ...recovery, authority: scope, captureCurrent: () => ({ scope, epoch: 2 }),
+    }} />);
+    uploadBackup();
+    expect(await screen.findByLabelText('Local lead character ID')).toHaveValue('');
+  });
+
+  it('clears cast choices when the archive is replaced', async () => {
+    mocks.getVNPackImportPreview.mockResolvedValueOnce(castPreview).mockResolvedValueOnce({ ...castPreview, preview_id: 34 });
+    render(<PortabilityPanel recovery={recovery} />);
+    uploadBackup();
+    fireEvent.change(await screen.findByLabelText('Local lead character ID'), { target: { value: '77' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Remove staged archive' }));
+    await waitFor(() => expect(screen.getByLabelText('Import VN pack archive')).toBeEnabled());
+    mocks.createVNPackImportPreview.mockResolvedValueOnce({ preview_id: 34 });
+    uploadBackup();
+    expect(await screen.findByLabelText('Local lead character ID')).toHaveValue('');
   });
 
   it('renders backup warning and explicit export toggles', () => {

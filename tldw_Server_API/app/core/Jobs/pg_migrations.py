@@ -1672,6 +1672,7 @@ def _install_jobs_schema_pg(dsn: str) -> None:
                     );
                     """
             )
+            cur.execute("ALTER TABLE job_queue_controls ADD COLUMN IF NOT EXISTS worker_seen_at TIMESTAMPTZ")
             _ensure_pg_job_attachments_schema(cur)
             cur.execute(
                 """
@@ -2108,8 +2109,12 @@ def ensure_jobs_rls_policies_pg(db_url: str, *, _connection: Any | None = None) 
                         )
                     )
                     cur.execute(
-                        _sql.SQL("GRANT INSERT ON TABLE {}.job_counters, {}.media_ingest_upload_cancellations TO {}").format(
-                            _sql.Identifier(schema_name), _sql.Identifier(schema_name), _sql.Identifier(role),
+                        _sql.SQL(
+                            "GRANT INSERT ON TABLE {}.job_counters, {}.media_ingest_upload_cancellations, "
+                            "{}.job_queue_controls TO {}"
+                        ).format(
+                            _sql.Identifier(schema_name), _sql.Identifier(schema_name),
+                            _sql.Identifier(schema_name), _sql.Identifier(role),
                         )
                     )
                     # Owner-facing resource admission inserts under this restricted
