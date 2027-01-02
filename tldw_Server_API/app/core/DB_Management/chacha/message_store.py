@@ -32,12 +32,18 @@ from tldw_Server_API.app.core.Chat.history_selection_schemas import (
 from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseError as BackendDatabaseError,
 )
+from tldw_Server_API.app.core.DB_Management.backends.fts_translator import (
+    postgres_note_search_tsquery,
+    postgres_search_tsquery,
+    sqlite_fts_rejected,
+    sqlite_note_search_match,
+    uses_search_operators,
+)
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     _CHACHA_NONCRITICAL_EXCEPTIONS,
     BackendType,
     CharactersRAGDBError,
     ConflictError,
-    FTSQueryTranslator,
     InputError,
     OwnerScope,
     logger,
@@ -3738,7 +3744,18 @@ class MessageStore:
         """
         return self._query_message_content(content_query, conversation_id, limit=limit, offset=offset)
 
-    def count_messages_by_content(self, content_query: str, conversation_id: str) -> int:
+    def _postgres_message_tsquery(self, query: str) -> str:
+        """Resolve a safe PostgreSQL tsquery, falling back to plain-text lexemes on invalid operator syntax."""
+        tsquery = postgres_search_tsquery(query)
+        if not (tsquery and uses_search_operators(query)):
+            return tsquery
+        try:
+            self._ctx.execute_query("SELECT to_tsquery('english', ?)", (tsquery,), read_only=True)
+        except CharactersRAGDBError:
+            return postgres_note_search_tsquery(query)
+        return tsquery
+
+    def count_messages_by_content(self, content_query: str, conversation_id: str | None) -> int:
         """Count all eligible hits even when the requested page is empty."""
         rows = self._query_message_content(content_query, conversation_id, count_only=True)
         return int(rows[0]["total"]) if rows else 0
@@ -3754,7 +3771,7 @@ class MessageStore:
     ) -> list[dict[str, Any]]:
         """Use identical visibility filters and FTS normalization for counts and pages."""
         if self._ctx.backend_type == BackendType.POSTGRESQL:
-            tsquery = FTSQueryTranslator.normalize_query(content_query, 'postgresql')
+            tsquery = self._postgres_message_tsquery(content_query)
             if not tsquery:
                 logger.debug("Message content query normalized to empty tsquery for input '{}'", content_query)
                 return []
@@ -3777,7 +3794,7 @@ class MessageStore:
             if not count_only:
                 params_list.insert(0, tsquery)
 
-            if conversation_id:
+            if conversation_id is not None:
                 base_query.append("AND m.conversation_id = ?")
                 params_list.append(conversation_id)
 
@@ -3787,15 +3804,17 @@ class MessageStore:
                 params_list.extend([limit, offset])
 
             try:
-                cursor = self._ctx.execute_query("\n".join(base_query), tuple(params_list))
+                cursor = self._ctx.execute_query("\n".join(base_query), tuple(params_list), read_only=True)
                 return [dict(row) for row in cursor.fetchall()]
             except CharactersRAGDBError as exc:
                 logger.error("PostgreSQL FTS search failed for messages term '{}': {}", content_query, exc)
                 raise
 
-        safe_literal = content_query.replace('"', '""')
-        safe_search_term = f'"{safe_literal}"' if '"' in content_query else safe_literal
-        if not safe_search_term.strip():
+        if not content_query or not content_query.strip():
+            return []
+        use_operators = uses_search_operators(content_query)
+        safe_search_term = content_query if use_operators else sqlite_note_search_match(content_query)
+        if not safe_search_term or not safe_search_term.strip():
             return []
         projection = "SELECT COUNT(*) AS total" if count_only else "SELECT m.*, c.title AS conversation_title"
         sqlite_query = projection + """
@@ -3807,7 +3826,7 @@ class MessageStore:
                        AND c.deleted = FALSE \
                      """
         params_list = [safe_search_term]
-        if conversation_id:
+        if conversation_id is not None:
             sqlite_query += " AND m.conversation_id = ?"
             params_list.append(conversation_id)
 
@@ -3817,23 +3836,25 @@ class MessageStore:
 
         try:
             try:
-                # Retain valid FTS syntax; normalize only prose parse failures.
                 rows = self._ctx.get_connection().execute(sqlite_query, tuple(params_list)).fetchall()
             except sqlite3.OperationalError as exc:
-                if not any(marker in str(exc).lower() for marker in ("fts5: syntax error", "no such column:")):
+                if not sqlite_fts_rejected(safe_search_term, exc):
                     raise
-                normalized = FTSQueryTranslator.normalize_query(content_query, "sqlite")
-                if normalized == safe_search_term:
+                fallback_term = sqlite_note_search_match(content_query)
+                if not fallback_term or fallback_term == safe_search_term:
+                    return []
+                params_list[0] = fallback_term
+                try:
+                    rows = self._ctx.get_connection().execute(sqlite_query, tuple(params_list)).fetchall()
+                except sqlite3.OperationalError as fallback_exc:
+                    if sqlite_fts_rejected(fallback_term, fallback_exc):
+                        return []
                     raise
-                params_list[0] = normalized
-                rows = self._ctx.get_connection().execute(sqlite_query, tuple(params_list)).fetchall()
             return [dict(row) for row in rows]
         except sqlite3.Error as exc:
-            # A malformed expression such as a bare AND has no page of hits after
-            # normalization. Only that syntax failure can safely yield a zero count.
-            if count_only and isinstance(exc, sqlite3.OperationalError) and "fts5: syntax error" in str(exc).lower():
+            if isinstance(exc, sqlite3.OperationalError) and sqlite_fts_rejected(safe_search_term, exc):
                 return []
-            raise CharactersRAGDBError(f"Message search failed: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Message search failed: {exc}") from exc  # noqa: TRY003 -- preserve DB failure context
         except CharactersRAGDBError as e:
             logger.error("Error searching messages for content '{}': {}", safe_search_term, e)
             raise
