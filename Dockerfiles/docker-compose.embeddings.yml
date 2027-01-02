@@ -8,6 +8,17 @@
 # the admin provider overrides live. An API run on the host from the repo has them in ../Databases instead: replace
 # the two volume lines `app-data:/app/Databases` and `chroma-data:/app/Databases/user_databases` of each worker by
 # `../Databases:/app/Databases`. A worker that finds no users.db at its DATABASE_URL stops at start.
+#
+# The workers must share the API's Jobs database, or they cannot update a root job or tell that it was cancelled.
+# Single-user: leave JOBS_DB_URL unset unless the API has one; both then use jobs.db in the shared app-data volume.
+# Multi-user (docker-compose.multi-user-postgres.yml in place of docker-compose.yml): the API derives its URL inside
+# its container, so export the same value for the workers before starting compose. It is the first of these that is
+# set: TLDW_JOBS_DB_URL_OVERRIDE, TLDW_DATABASE_URL_OVERRIDE, or
+# postgresql://<POSTGRES_USER>:<POSTGRES_PASSWORD>@postgres:5432/<POSTGRES_DB> with each part percent-encoded.
+# That API keeps user_databases inside app-data, so also delete each worker's `chroma-data:` volume line: it would
+# hide the users' media databases from the workers.
+# The API creates the Jobs tables before it queues a message, so the workers skip that step (JOBS_PG_SKIP_SCHEMA_INIT):
+# repeating it for each message takes table locks that deadlock with other workers' updates.
 
 
 services:
@@ -28,6 +39,7 @@ services:
       retries: 5
     networks:
       - tldw-network
+      - default  # the API's network, so that it can queue the workers' messages here
 
   # Redis Commander for monitoring (optional, development only)
   redis-commander:
@@ -55,6 +67,8 @@ services:
       - REDIS_URL=redis://redis:6379
       - EMBEDDINGS_REDIS_WORKERS_CHUNKING=2
       - LOG_LEVEL=INFO
+      - JOBS_DB_URL=${JOBS_DB_URL:-}  # the API's Jobs database (see the top of this file)
+      - JOBS_PG_SKIP_SCHEMA_INIT=true
     depends_on:
       redis:
         condition: service_healthy
@@ -67,6 +81,7 @@ services:
     restart: unless-stopped
     networks:
       - tldw-network
+      - default
 
   # Embedding Worker Pool
   embedding-workers:
@@ -78,6 +93,8 @@ services:
       - REDIS_URL=redis://redis:6379
       - EMBEDDINGS_REDIS_WORKERS_EMBEDDING=2
       - LOG_LEVEL=INFO
+      - JOBS_DB_URL=${JOBS_DB_URL:-}  # the API's Jobs database (see the top of this file)
+      - JOBS_PG_SKIP_SCHEMA_INIT=true
       # The admin provider overrides live in the API's AuthNZ database: give this worker the API's AUTH_MODE and
       # DATABASE_URL, or it enforces another store's policy. Single-user: the default is the API's SQLite users.db in
       # the shared app-data volume. Multi-user: the API builds its URL from POSTGRES_*, so set DATABASE_URL to
@@ -121,6 +138,8 @@ services:
       - REDIS_URL=redis://redis:6379
       - EMBEDDINGS_REDIS_WORKERS_STORAGE=2
       - LOG_LEVEL=INFO
+      - JOBS_DB_URL=${JOBS_DB_URL:-}  # the API's Jobs database (see the top of this file)
+      - JOBS_PG_SKIP_SCHEMA_INIT=true
     depends_on:
       redis:
         condition: service_healthy
@@ -133,6 +152,7 @@ services:
     restart: unless-stopped
     networks:
       - tldw-network
+      - default
 
   # Content Embeddings Worker Pool
   content-workers:
@@ -144,6 +164,8 @@ services:
       - REDIS_URL=redis://redis:6379
       - EMBEDDINGS_REDIS_WORKERS_CONTENT=1
       - LOG_LEVEL=INFO
+      - JOBS_DB_URL=${JOBS_DB_URL:-}  # the API's Jobs database (see the top of this file)
+      - JOBS_PG_SKIP_SCHEMA_INIT=true
       # Same store and settings as the API (see embedding-workers).
       - AUTH_MODE=${AUTH_MODE:-single_user}
       - DATABASE_URL=${DATABASE_URL:-sqlite:///./Databases/users.db}
