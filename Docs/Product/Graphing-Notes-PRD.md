@@ -143,7 +143,7 @@ Derived indices (computed at note save/update):
   - `max_nodes?`, `max_edges?`, `max_degree?`: override within bounds.
   - `format?`: `default` | `cytoscape`.
   - `cursor?`: pagination token from prior response.
-  - `allow_heavy?`: boolean; requires admin role; gate higher caps.
+  - `allow_heavy?`: boolean. Requires the verified `notes.graph.admin` permission or the standard admin role or wildcard grant.
 
 - Response (default format):
 ```json
@@ -255,6 +255,12 @@ Pruning order when over limits:
 
 Cursor semantics:
 - Always return truncation metadata and a `cursor` when pruning occurs. The cursor encodes the last expanded layer and position, supporting stable continuation with the ordering above.
+
+Request admission for both the graph and neighbor routes
+
+- An ordinary request above twice the configured node, edge or degree default returns HTTP 422 with `limits_exceeded` before Notes storage opens. Without a focus note the library also accepts requests for up to 1,000 nodes and 4,000 edges by default. Explicit node and edge settings restrict this allowance. Default library traversal still stops at 625 nodes and 2,500 edges. The neighbors route always uses focused budgets.
+- A caller must set `allow_heavy=true` to use elevated limits. Without the verified graph admin permission or the standard admin bypass, this returns HTTP 403. A profile flag alone does not grant access.
+- Accepted requests still use finite traversal caps. Ordinary requests clamp to the normal budgets. Elevated requests clamp to the elevated traversal budgets. Projection queries remain limited to 1,000 notes.
 
 Radius=2 caps:
 - Unless `allow_heavy=true` (admin), enforce stricter caps when `radius=2`: `max_nodes ≤ 200`, `max_edges ≤ 800`, `max_degree ≤ 20`.

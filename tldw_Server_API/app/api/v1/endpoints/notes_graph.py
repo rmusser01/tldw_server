@@ -41,7 +41,6 @@ from tldw_Server_API.app.core.AuthNZ.permissions import (
     NOTES_GRAPH_READ,
     NOTES_GRAPH_SUGGEST,
     NOTES_GRAPH_WRITE,
-    SYSTEM_CONFIGURE,
 )
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
@@ -493,30 +492,64 @@ def _normalize_edge_id(raw_id: Optional[str]) -> str:
     return text
 
 
-def _can_use_heavy_graph_limits(user: User) -> bool:
-    roles = {str(role).strip().lower() for role in (getattr(user, "roles", []) or [])}
-    legacy_role = str(getattr(user, "role", "") or "").strip().lower()
-    if legacy_role:
-        roles.add(legacy_role)
-    permissions = {str(perm).strip().lower() for perm in (getattr(user, "permissions", []) or [])}
-    admin_permissions = {"*", SYSTEM_CONFIGURE.lower(), NOTES_GRAPH_ADMIN.lower()}
-    return bool(
-        getattr(user, "is_admin", False)
-        or getattr(user, "is_superuser", False)
-        or "admin" in roles
-        or bool(permissions & admin_permissions)
+_require_graph_read = RequirePermission(NOTES_GRAPH_READ)
+_require_graph_scope = TokenScopeGuard("notes", require_if_present=True, endpoint_id="notes.graph.read")
+_require_neighbor_rate_limit = rbac_rate_limit("notes.graph.read")
+
+
+def _can_use_heavy_graph_limits(principal: AuthPrincipal | None) -> bool:
+    """Use the same verified claims as other Notes graph capabilities."""
+    return principal_has_admin_bypass_claims(principal) or NOTES_GRAPH_ADMIN in (
+        getattr(principal, "permissions", None) or ()
     )
 
 
-def _enforce_heavy_graph_permission(req: NoteGraphRequest, current_user: User) -> bool:
-    if not req.allow_heavy:
-        return False
-    if _can_use_heavy_graph_limits(current_user):
-        return True
-    raise HTTPException(
-        status_code=status.HTTP_403_FORBIDDEN,
-        detail=f"{NOTES_GRAPH_ADMIN} permission is required for allow_heavy graph requests",
-    )
+def _check_graph_budget(req: NoteGraphRequest, principal: AuthPrincipal, *, focused: bool) -> None:
+    """Reject excessive public queries before opening the Notes database."""
+    if req.allow_heavy:
+        if not _can_use_heavy_graph_limits(principal):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"{NOTES_GRAPH_ADMIN} permission is required for allow_heavy graph requests",
+            )
+        # Elevated requests still use the traversal's finite hard limits.
+        return
+    limits = _graph_service.graph_admission_limits(focused=focused)
+    for name, ceiling in limits.items():
+        requested = getattr(req, name)
+        if requested is not None and requested > ceiling:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail={"error_code": "limits_exceeded", "field": name, "limit": ceiling},
+            )
+
+
+async def _graph_query(
+    req: Annotated[NoteGraphRequest, Query()],
+    principal: AuthPrincipal = Depends(_require_graph_read),
+    _scope: None = Depends(_require_graph_scope),
+    _rate_limit: None = Depends(_enforce_graph_request_rate_limit),
+    _time_range: None = Depends(_refuse_nested_time_range),
+) -> NoteGraphRequest:
+    """Authorize and validate the query before resolving the graph store."""
+    if req.center_note_id is not None:
+        req.center_note_id = _normalize_note_id(req.center_note_id)
+    _check_graph_budget(req, principal, focused=bool(req.center_note_id))
+    return req
+
+
+async def _neighbor_query(
+    note_id: str,
+    req: NoteGraphRequest = Depends(),
+    principal: AuthPrincipal = Depends(_require_graph_read),
+    _scope: None = Depends(_require_graph_scope),
+    _rate_limit: None = Depends(_require_neighbor_rate_limit),
+    _time_range: None = Depends(_refuse_nested_time_range),
+) -> NoteGraphRequest:
+    """Neighbor budgets are always focused, regardless of the query parameters."""
+    req.center_note_id = _normalize_note_id(note_id)
+    _check_graph_budget(req, principal, focused=True)
+    return req
 
 
 def _suggestions_authorized(principal: AuthPrincipal | None) -> bool:
@@ -565,12 +598,12 @@ def _manual_link_authorized(principal: AuthPrincipal | None) -> bool:
     },
 )
 async def get_notes_graph(
-    req: Annotated[NoteGraphRequest, Query()],
+    req: NoteGraphRequest = Depends(_graph_query),
     current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     _: None = Depends(_enforce_graph_request_rate_limit),
-    principal: AuthPrincipal = Depends(RequirePermission(NOTES_GRAPH_READ)),
-    ___: None = Depends(TokenScopeGuard("notes", require_if_present=True, endpoint_id="notes.graph.read")),
+    principal: AuthPrincipal = Depends(_require_graph_read),
+    ___: None = Depends(_require_graph_scope),
     ____: None = Depends(_refuse_nested_time_range),
 ):
     """Return a bounded subgraph of notes, tags, and sources."""
@@ -579,7 +612,6 @@ async def get_notes_graph(
     try:
         if getattr(req, "center_note_id", None):
             req.center_note_id = _normalize_note_id(req.center_note_id)
-        heavy_limits_allowed = _enforce_heavy_graph_permission(req, current_user)
         dataset_key = _graph_dataset_key(
             user_id=str(current_user.id_str),
             dataset_id=req.dataset_id,
@@ -589,7 +621,7 @@ async def get_notes_graph(
             dataset_id=dataset_key,
             db=db,
             cache=_GRAPH_CACHE,
-            allow_heavy_limits=heavy_limits_allowed,
+            allow_heavy_limits=req.allow_heavy and _can_use_heavy_graph_limits(principal),
         )
         graph = await _generate_graph_off_loop(service, req, db)
         if req.semantic_requested:
@@ -740,12 +772,12 @@ async def get_graph_hub_note(
 async def get_note_neighbors(
     note_id: str,
     request: Request,
-    req: NoteGraphRequest = Depends(),
+    req: NoteGraphRequest = Depends(_neighbor_query),
     current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
-    _: None = Depends(rbac_rate_limit("notes.graph.read")),
-    __: None = Depends(RequirePermission(NOTES_GRAPH_READ)),
-    ___: None = Depends(TokenScopeGuard("notes", require_if_present=True, endpoint_id="notes.graph.read")),
+    _: None = Depends(_require_neighbor_rate_limit),
+    principal: AuthPrincipal = Depends(_require_graph_read),
+    ___: None = Depends(_require_graph_scope),
     ____: None = Depends(_refuse_nested_time_range),
 ):
     """Return a radius=1 ego network for the given note."""
@@ -758,7 +790,6 @@ async def get_note_neighbors(
         normalized_note_id = _normalize_note_id(note_id)
         req.center_note_id = normalized_note_id
         req.radius = 1
-        heavy_limits_allowed = _enforce_heavy_graph_permission(req, current_user)
         dataset_key = _graph_dataset_key(
             user_id=str(current_user.id_str),
             dataset_id=req.dataset_id,
@@ -768,7 +799,7 @@ async def get_note_neighbors(
             dataset_id=dataset_key,
             db=db,
             cache=_GRAPH_CACHE,
-            allow_heavy_limits=heavy_limits_allowed,
+            allow_heavy_limits=req.allow_heavy and _can_use_heavy_graph_limits(principal),
         )
         graph = await _generate_graph_off_loop(service, req, db)
         if req.format == GraphFormat.cytoscape:

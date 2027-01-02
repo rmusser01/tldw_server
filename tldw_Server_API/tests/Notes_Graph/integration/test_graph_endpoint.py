@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.endpoints.notes_graph import _can_use_heavy_graph_limits
 from tldw_Server_API.app.core.AuthNZ.jwt_service import JWTService
+from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings, reset_settings
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
@@ -99,19 +100,6 @@ def _restore_lightweight_app(app_main, monkeypatch):
 
 def _headers():
     return {"Authorization": f"Bearer {_make_token('notes')}"}
-
-
-def _graph_user(**overrides) -> User:
-    data = {
-        "id": 1,
-        "username": "tester",
-        "email": "t@e.com",
-        "is_active": True,
-        "roles": ["user"],
-        "permissions": ["notes.graph.read"],
-    }
-    data.update(overrides)
-    return User(**data)
 
 
 def _create_note(client, title="N", content="body"):
@@ -322,19 +310,21 @@ def test_allow_heavy_requires_graph_admin_permission(client_and_db):
 
 
 @pytest.mark.parametrize(
-    "user",
+    ("roles", "permissions", "is_admin", "allowed"),
     [
-        _graph_user(role="admin", roles=[], permissions=[]),
-        _graph_user(is_admin=True, roles=[], permissions=[]),
-        _graph_user(is_superuser=True, roles=[], permissions=[]),
-        _graph_user(roles=["Admin"], permissions=[]),
-        _graph_user(roles=[], permissions=["SYSTEM.CONFIGURE"]),
-        _graph_user(roles=[], permissions=["notes.graph.admin"]),
-        _graph_user(roles=[], permissions=["*"]),
+        ([], [], True, False),
+        (["Admin"], [], False, True),
+        ([], ["SYSTEM.CONFIGURE"], False, False),
+        ([], ["system.configure"], False, False),
+        ([], ["notes.graph.admin"], False, True),
+        ([], ["*"], False, True),
     ],
 )
-def test_heavy_graph_permission_accepts_authnz_admin_signals(user):
-    assert _can_use_heavy_graph_limits(user) is True
+def test_heavy_graph_permission_requires_verified_claims(roles, permissions, is_admin, allowed):
+    principal = AuthPrincipal(
+        kind="user", user_id=1, roles=roles, permissions=permissions, is_admin=is_admin
+    )
+    assert _can_use_heavy_graph_limits(principal) is allowed
 
 
 def test_edge_type_filter(client_and_db):
@@ -571,9 +561,18 @@ def test_graph_time_window_seeds_a_library_over_the_all_notes_cap(client_and_db,
         _backdate(db, by_day[day], modified=f"2026-03-0{day}T00:00:00.000Z")
 
     unfiltered = client.get("/api/v1/notes/graph", headers=_headers())
+    oversized = client.get(
+        "/api/v1/notes/graph",
+        params={"time_start": "2026-01-01T00:00:00Z", "max_nodes": 1001},
+        headers=_headers(),
+    )
+    assert oversized.status_code == 422
+    assert oversized.json()["detail"] == {
+        "error_code": "limits_exceeded", "field": "max_nodes", "limit": 1000
+    }
     recent = client.get(
         "/api/v1/notes/graph",
-        params={"time_start": "2026-01-01T00:00:00Z", "max_nodes": 1000},
+        params={"time_start": "2026-01-01T00:00:00Z", "max_nodes": 1000, "max_edges": 4000},
         headers=_headers(),
     )
     early_march = client.get(
