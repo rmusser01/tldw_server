@@ -7,7 +7,6 @@ from typing import Annotated, Any, Optional, TypeVar
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from fastapi.exceptions import RequestValidationError
 from loguru import logger
-from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import Response
 
@@ -168,21 +167,12 @@ class _NotesGraphRoute(NotesRecoveryRoute):
         async def handler(request: Request) -> Response:
             try:
                 return await original(request)
-            except ValidationError as exc:
-                # The neighbors route builds NoteGraphRequest through Depends(),
-                # so its cross-field checks fail as a bare pydantic error, which
-                # would be a 500. Report them as the 422 a query error is.
-                if exc.title != NoteGraphRequest.__name__:
-                    raise
-                errors = [
-                    {**error, "loc": ("query", *error["loc"])}
-                    for error in exc.errors(include_url=False, include_context=False)
-                ]
-                raise RequestValidationError(errors) from exc
             except RequestValidationError as exc:
                 if request.method == "GET" and self.path.endswith("/graph"):
                     if _semantic_graph_query_present(request) and _is_semantic_graph_validation_error(exc):
                         raise _invalid_semantic_graph_request() from exc
+                    _query_edge_types(request.query_params.getlist("edge_types"))
+                elif request.method == "GET" and self.path.endswith("/neighbors"):
                     _query_edge_types(request.query_params.getlist("edge_types"))
                 raise
 
@@ -739,8 +729,7 @@ async def get_graph_hub_note(
 )
 async def get_note_neighbors(
     note_id: str,
-    request: Request,
-    req: NoteGraphRequest = Depends(),
+    req: Annotated[NoteGraphRequest, Query()],
     current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     _: None = Depends(rbac_rate_limit("notes.graph.read")),
@@ -752,9 +741,6 @@ async def get_note_neighbors(
     if not _graph_service.NOTES_GRAPH_ENABLED():
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Notes graph is disabled")
     try:
-        # Depends() does not bind a repeated list from the query string.
-        if raw_edges := request.query_params.getlist("edge_types"):
-            req.edge_types = _query_edge_types(raw_edges)
         normalized_note_id = _normalize_note_id(note_id)
         req.center_note_id = normalized_note_id
         req.radius = 1

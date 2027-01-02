@@ -26,15 +26,6 @@ class _LoggerStub:
         self.errors.append(str(message))
 
 
-class _QueryParamsStub:
-    def getlist(self, _name: str) -> list[str]:
-        return []
-
-
-class _RequestStub:
-    query_params = _QueryParamsStub()
-
-
 def _assert_sanitized_error_log(logger_stub: _LoggerStub, expected_message: str) -> None:
     assert logger_stub.errors == [expected_message]
     rendered = " ".join(logger_stub.errors)
@@ -367,7 +358,7 @@ async def test_notes_graph_read_sanitizes_generic_error_log(monkeypatch: pytest.
         await notes_graph_mod.get_notes_graph(
             req=notes_graph_mod.NoteGraphRequest(),
             current_user=SimpleNamespace(id_str="1"),
-            db=object(),  # type: ignore[arg-type]
+            db=object(),  # type: ignore[arg-type]  # minimal stub for error-log test
             _=None,
             principal=_make_principal(permissions=[NOTES_GRAPH_READ]),
             ___=None,
@@ -389,20 +380,21 @@ async def test_notes_graph_neighbors_sanitizes_generic_error_log(monkeypatch: py
 
     monkeypatch.setattr(notes_graph_mod.NoteGraphService, "generate_graph", _raise_generic_error)
 
-    with pytest.raises(Exception) as exc_info:
+    with pytest.raises(HTTPException) as exc_info:
         await notes_graph_mod.get_note_neighbors(
-            "note-1",
-            _RequestStub(),  # type: ignore[arg-type]
-            notes_graph_mod.NoteGraphRequest(),
-            SimpleNamespace(id_str="1"),
-            object(),  # type: ignore[arg-type]
-            None,
-            None,
-            None,
+            note_id="note-1",
+            req=notes_graph_mod.NoteGraphRequest(),
+            current_user=SimpleNamespace(id_str="1"),
+            db=object(),  # type: ignore[arg-type]  # minimal stub for error-log test
+            _=None,
+            __=None,
+            ___=None,
+            ____=None,
         )
 
-    assert getattr(exc_info.value, "status_code", None) == 500
-    assert getattr(exc_info.value, "detail", None) == "Graph fetch failed"
+    assert exc_info.value.status_code == 500
+    assert exc_info.value.detail == "Graph fetch failed"
+    assert isinstance(exc_info.value.__cause__, RuntimeError)
     _assert_sanitized_error_log(logger_stub, "notes.graph.neighbors failed")
 
 
