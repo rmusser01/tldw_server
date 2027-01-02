@@ -51,6 +51,17 @@ write surface with per-user partial reporting.
 - Profile reads enter through `users.py`, resolve the authenticated principal,
   and call `UserProfileService` to assemble identity, membership, security,
   quota, raw override, and effective config sections.
+- Each response reads its profile version through the version gateway. The
+  requested sections then share membership and override rows for that user.
+  Memberships display all rows and load connector policies in a single batch.
+  Only active memberships contribute overrides. Team inheritance also requires
+  an active parent membership, team and organization.
+- Security providers run only for the security section. Quota summaries use
+  the existing quota cache when warm and the response's override rows on a
+  miss. Incomplete reads retain the quota resolver's unlimited fallback and
+  never populate the enforcement cache. Ordinary preferences use the lowest
+  ID within each scope. Numeric limits use the most generous value within
+  each scope, in line with [ADR-064](../../../../Docs/ADR/064-usage-quotas-per-user-limits.md).
 - Profile updates go through `UserProfileUpdateService`, which loads the
   editable catalog, validates requested keys and values, checks actor roles
   against catalog edit rules, and writes user/org/team overrides through
