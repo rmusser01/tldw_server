@@ -8,7 +8,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from copy import copy
 from dataclasses import is_dataclass, replace
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
@@ -37,6 +37,9 @@ from tldw_Server_API.app.core.Sync.v2.server_origin_batch import (
     server_origin_mutation_batch_group_id,
 )
 from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.Chat.sync_outbox_arming import SyncOutboxArming
 
 _MAX_SERVER_ROUTING_METADATA_BYTES = 1_024
 
@@ -318,11 +321,11 @@ def _conversation_keyword_transaction(
     source: str,
     key: str,
     intent: dict[str, Any],
-) -> Iterator[NotesOrganizationCoordinator | None]:
+) -> Iterator[tuple[NotesOrganizationCoordinator | None, Any]]:
     """Serialize the product CAS and all keyword projections under the owner's existing authority."""
     if coordinator is None:
-        with db.transaction():
-            yield None
+        with db.transaction() as conn:
+            yield None, conn
         return
     dataset = coordinator.require_ready()
     domains: tuple[SyncDomain, ...] = ("notes.keyword", "notes.keyword_link")
@@ -343,15 +346,16 @@ def _conversation_keyword_transaction(
             with service.store.projection_fence(
                 dataset.dataset_id, domains, defer_projection_checkpoints=True,
             ) as guarded_store:
-                product.enter_context(db.transaction())
+                conn = product.enter_context(db.transaction())
                 previous = guarded_store.get_conversation_keyword_intent(dataset.dataset_id, group_id)
                 if previous is not None:
                     # An exact retry uses the original generated timestamp. The stored
                     # request fingerprint still checks the incoming caller's actual fields.
                     intent["fields"] = previous["fields"]
+                    intent["queue_chat_update"] = previous.get("queue_chat_update", False)
                 staged = copy(service)
                 staged.store = guarded_store
-                yield replace(coordinator, service=staged)
+                yield replace(coordinator, service=staged), conn
                 has_group = bool(guarded_store.list_mutation_group(dataset.dataset_id, group_id))
                 if has_group:
                     # Record the stored form, including DB-normalized nullable fields
@@ -426,8 +430,9 @@ def conversation_keyword_update(
     *,
     owner_user_id: int | str,
     source: str,
+    arming: SyncOutboxArming | None = None,
 ) -> Iterator[None]:
-    """Apply a versioned edit and keep its complete result readable until commit."""
+    """Commit a versioned edit, keyword replacement and optional global chat update together."""
     coordinator = active_coordinator(db, user_id=owner_user_id)
     key = f"{conversation_id}:{expected_version}"
     # Both automatic and manual edits compete for the same conversation version.
@@ -437,8 +442,10 @@ def conversation_keyword_update(
         "expected_version": expected_version,
         "fields": fields,
         "source": source,
+        # Private journal state, not part of the device payload or the request fingerprint.
+        "queue_chat_update": arming is not None and arming.owner_id == str(owner_user_id),
     }
-    with _conversation_keyword_transaction(db, coordinator, journal_source, key, intent) as scoped:
+    with _conversation_keyword_transaction(db, coordinator, journal_source, key, intent) as (scoped, conn):
         if not db.conversation_store.update_conversation(conversation_id, intent["fields"], expected_version):
             raise ConflictError("Conversation changed during keyword replacement")
         replace_conversation_keywords(
@@ -448,6 +455,12 @@ def conversation_keyword_update(
                 **{name: value for name, value in fields.items() if name != "topic_last_tagged_at"},
             },
         )
+        if intent["queue_chat_update"] is True and db.conversation_store.lock_owned_global_conversation(
+            conversation_id, str(owner_user_id), conn=conn
+        ):
+            db.sync_outbox.enqueue(
+                conn, owner_id=str(owner_user_id), domain="chat.conversation", object_id=conversation_id, kind="update"
+            )
         yield
 
 

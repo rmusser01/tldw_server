@@ -1184,7 +1184,7 @@ def _postgres_schema_is_current(
     if current_version >= 99:
         from .migrations.postgres_sync_history import postgres_history
 
-        postgres_history(ctx, conn, 99, require_outbox=current_version >= 108)
+        postgres_history(ctx, conn, current_version)
         if current_version >= 100:
             from .owned_workspace_schema import verify_postgres
 

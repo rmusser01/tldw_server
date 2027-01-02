@@ -3,12 +3,15 @@
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
 from tldw_Server_API.app.core.Chat import conversation_enrichment as enrichment
+from tldw_Server_API.app.core.Chat import sync_outbox_arming
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.Notes import organization_capture
 
 pytestmark = pytest.mark.integration
 
@@ -189,3 +192,110 @@ def test_last_member_leaves_before_next_discovery(enrichment_db: CharactersRAGDB
     assert cluster["centroid"] == "kept"
     assert db.get_conversation_cluster(other)["size"] == 1
     assert enrichment.cluster_conversations_for_user(db).clusters_written == int(not opt_out)
+
+
+@pytest.fixture
+def armed(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    """Isolate the profile lookup and background drain from the product database."""
+    sync = Mock()
+    sync.profile.return_value = sync_outbox_arming.SyncOutboxArming("3")
+    monkeypatch.setattr(sync_outbox_arming, "_publishable_profile", sync.profile)
+    monkeypatch.setattr(sync_outbox_arming, "start_owner_drain", sync.drain)
+    monkeypatch.setattr(organization_capture, "active_coordinator", lambda db, user_id: None)
+    return sync
+
+
+def _pending_updates(db: CharactersRAGDB) -> set[str]:
+    """A pre-profile conversation must never be implicitly enrolled as a create."""
+    rows = db.sync_outbox.list_pending("3", limit=10)
+    assert all(row["kind"] == "update" and row["domain"] == "chat.conversation" for row in rows)
+    return {row["object_id"] for row in rows}
+
+
+def test_cluster_outbox_uses_only_actual_global_updates(
+    enrichment_db: CharactersRAGDB, armed: Mock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = enrichment_db
+    first = _conversation(db, topic_label="Billing")
+    second = _conversation(db)
+    late = _conversation(db)
+    foreign = _conversation(db, client_id="other")
+    db.workspace_store.upsert_workspace("space", "Workspace")
+    workspace = _conversation(db, scope_type="workspace", workspace_id="space")
+    search = db.search_conversations
+
+    def discover(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        rows = search(*args, **kwargs)
+        monkeypatch.setattr(db, "search_conversations", search)
+        _edit(db, late, cluster_id=enrichment.CLUSTER_ID_OPT_OUT)
+        # Stale discovery cannot authorize a row that now has a different scope or owner.
+        return [*rows, {"id": foreign}, {"id": workspace}]
+
+    monkeypatch.setattr(db, "search_conversations", discover)
+    assert enrichment.cluster_conversations_for_user(db).updated_conversations == 2
+    armed.profile.assert_called_once()
+    assert _pending_updates(db) == {first, second}
+    armed.drain.assert_called_once_with(db, armed.profile.return_value)
+    assert enrichment.cluster_conversations_for_user(db, allow_opt_out=False).updated_conversations == 1
+    assert _pending_updates(db) == {first, second, late}
+    assert enrichment.cluster_conversations_for_user(db, client_id="other").updated_conversations == 1
+    assert _pending_updates(db) == {first, second, late}
+    assert armed.profile.call_count == 2
+
+
+@pytest.mark.parametrize("writer", ["cluster", "auto", "manual"])
+def test_enrichment_outbox_shares_the_product_commit(
+    enrichment_db: CharactersRAGDB, armed: Mock, writer: str
+) -> None:
+    db = enrichment_db
+    cid = _conversation(db)
+    if writer == "manual":
+        _edit(db, cid, topic_label="Chosen", topic_label_source="manual")
+    db.add_message({"conversation_id": cid, "sender": "user", "content": "billing"})
+    before = db.get_conversation_by_id(cid)
+
+    def drain(database: CharactersRAGDB, arming: sync_outbox_arming.SyncOutboxArming) -> None:
+        assert not database.get_connection().in_transaction
+
+    armed.drain.side_effect = drain
+
+    def write() -> None:
+        if writer == "cluster":
+            enrichment.cluster_conversations_for_user(db)
+        else:
+            enrichment.auto_tag_conversation(db, cid, owner_user_id=3, min_new_messages=1, trigger_clustering=False)
+
+    with pytest.raises(RuntimeError, match="abort product transaction"), db.transaction():
+        write()
+        assert _pending_updates(db) == {cid}
+        armed.drain.assert_not_called()
+        raise RuntimeError("abort product transaction")
+    assert _pending_updates(db) == set()
+    assert db.get_keywords_for_conversation(cid) == []
+    assert db.get_conversation_by_id(cid)["version"] == before["version"]
+    write()
+    armed.drain.assert_called_once_with(db, armed.profile.return_value)
+    assert _pending_updates(db) == {cid}
+    assert db.get_conversation_by_id(cid)["version"] == before["version"] + 1
+
+
+@pytest.mark.parametrize("scope", ["workspace", "other", "no-profile"])
+def test_auto_tag_skips_ineligible_outbox(
+    enrichment_db: CharactersRAGDB, armed: Mock, scope: str
+) -> None:
+    db = enrichment_db
+    if scope == "workspace":
+        db.workspace_store.upsert_workspace("space", "Workspace")
+        cid = _conversation(db, scope_type="workspace", workspace_id="space")
+    else:
+        cid = _conversation(db)
+    if scope == "no-profile":
+        armed.profile.return_value = None
+    db.add_message({"conversation_id": cid, "sender": "user", "content": "billing"})
+    result = enrichment.auto_tag_conversation(
+        db, cid, owner_user_id=4 if scope == "other" else 3, min_new_messages=1, trigger_clustering=False
+    )
+    assert result.updated
+    assert armed.profile.call_count == int(scope == "no-profile")
+    assert _pending_updates(db) == set()
+    armed.drain.assert_not_called()

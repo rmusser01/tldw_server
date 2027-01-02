@@ -1092,3 +1092,82 @@ def test_selected_history_omits_ambiguous_legacy_thinking(literal_close):
         "extra_metadata": {},
     }]
     assert chat_service._format_selected_history_messages(snapshot, rows, {})[0]["content"] == "Answer"
+
+
+def test_selected_prompt_ignores_non_object_metadata():
+    instruction = {"role": "system", "content": "current"}
+    request = SimpleNamespace(messages=[instruction], tldw_history_selection_v1={}, metadata="example")
+    system, _ = chat_service.apply_prompt_templating(
+        request, {}, [{"role": "system", "content": "saved"}, instruction],
+    )
+    assert system == "saved\n\ncurrent"
+
+
+@pytest.mark.parametrize("current", [[], ["current one", "current two"]])
+@pytest.mark.parametrize("action", ["send", "retry", "regenerate", "continue"])
+def test_selected_system_rows_reach_prompt_once(current, action):
+    instructions = [{"role": "system", "content": text} for text in current]
+    request = SimpleNamespace(
+        messages=instructions, tldw_history_selection_v1={} if action != "retry" else None,
+        tldw_history_server_existing_input_v1={} if action == "retry" else None,
+        metadata={f"tldw_{action}_from_message_id": "reply"} if action in {"continue", "regenerate"} else {},
+    )
+    question = {"role": "user", "content": "question"}
+    payload = [{"role": "system", "content": text} for text in ("first", "second")] + [question]
+    if action in {"send", "retry"}:
+        payload.extend(instructions)
+    system, messages = chat_service.apply_prompt_templating(request, {}, payload)
+    assert system == "\n\n".join(["first", "second", *current])
+    assert messages == [{"role": "user", "content": [{"type": "text", "text": "question"}]}]
+
+
+def test_selected_history_keeps_saved_system_and_question_without_diagnostic_answer():
+    snapshot = SimpleNamespace(nodes=[
+        {"id": "s", "role": "system"},
+        {"id": "q", "role": "user"},
+        {"id": "a", "role": "assistant"},
+    ])
+    diagnostic = '__tldw_error__:{"summary":"Failed","hint":"Retry"}'
+    rows = [
+        {"id": "s", "message": "Saved instructions", "images": [], "_message_version": 1},
+        {"id": "q", "message": "What happened?", "images": [], "_message_version": 1},
+        {"id": "a", "message": diagnostic, "images": [], "_message_version": 1},
+    ]
+
+    assert chat_service._format_selected_history_messages(snapshot, rows, {}) == [
+        {"role": "system", "content": "Saved instructions"},
+        {"role": "user", "content": "What happened?"},
+    ]
+
+
+@pytest.mark.parametrize(("role", "text"), [
+    ("user", '__tldw_error__:{"summary":"Failed","hint":"Retry"}'),
+    ("system", '__tldw_error__:{"summary":"Failed","hint":"Retry"}'),
+    ("assistant", '__tldw_error__:{"summary":"Not a diagnostic"}'),
+])
+def test_selected_history_preserves_literal_error_like_text(role, text):
+    snapshot = SimpleNamespace(nodes=[{"id": "m", "role": role}])
+    rows = [{"id": "m", "message": text, "images": [], "_message_version": 1}]
+    assert chat_service._format_selected_history_messages(snapshot, rows, {}) == [
+        {"role": role, "content": text},
+    ]
+
+
+def test_selected_history_keeps_tool_placeholders_and_rejects_invalid_ones():
+    snapshot = SimpleNamespace(nodes=[{"id": "a", "role": "assistant"}, {"id": "t", "role": "tool"}])
+    calls = [{"id": "call", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}]
+    rows = [
+        {"id": "a", "message": "[tool_calls]", "images": [], "_message_version": 1,
+         "tool_calls": calls, "extra_metadata": {"content_placeholder_reason": "tool_calls"}},
+        {"id": "t", "message": "[empty tool result]", "images": [], "_message_version": 1,
+         "extra_metadata": {"sender_role": "tool", "tool_call_id": "call",
+                            "content_placeholder_reason": "empty_tool_result"}},
+    ]
+    assert chat_service._format_selected_history_messages(snapshot, rows, {}) == [
+        {"role": "assistant", "content": None, "tool_calls": calls},
+        {"role": "tool", "content": "", "tool_call_id": "call"},
+    ]
+
+    rows[0].pop("tool_calls")
+    with pytest.raises(chat_service.HistorySelectionError, match="unsupported_history_context_content_placeholder"):
+        chat_service._format_selected_history_messages(snapshot, rows, {})

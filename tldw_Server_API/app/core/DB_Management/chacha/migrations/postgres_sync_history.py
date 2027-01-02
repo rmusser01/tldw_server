@@ -10,6 +10,9 @@ from tldw_Server_API.app.core.DB_Management.chacha.chat_files import POSTGRES_TA
 from tldw_Server_API.app.core.DB_Management.chacha.migrations.sync_history import FORK_OBJECTS, identify
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import SchemaError
 
+_OUTBOX_KIND = "CHECK ((kind = ANY (ARRAY['create'::text, 'tombstone'::text])))"
+_OUTBOX_KIND_V111 = "CHECK ((kind = ANY (ARRAY['create'::text, 'update'::text, 'tombstone'::text])))"
+
 # Actual shapes published by the two backends. Each column names its type and
 # uses ! for NOT NULL. Constraints and index keys use PostgreSQL catalog syntax.
 _TABLES = {
@@ -20,7 +23,7 @@ _TABLES = {
         {
             "CHECK (((kind = 'tombstone'::text) = (tombstone_payload_json IS NOT NULL)))",
             'CHECK ((attempts >= 0))',
-            "CHECK ((kind = ANY (ARRAY['create'::text, 'tombstone'::text])))",
+            _OUTBOX_KIND,
             'CHECK ((length(object_id) > 0))',
             'CHECK ((length(owner_id) > 0))',
             "CHECK ((object_domain = ANY (ARRAY['chat.conversation'::text, 'chat.message'::text, 'notes.note'::text])))",
@@ -413,7 +416,7 @@ def postgres_history(
            FROM pg_class c WHERE c.relnamespace=current_schema()::regnamespace AND c.relname=ANY(%s)"""
         )
     }
-    if require_outbox and "sync_outbox" not in relations:
+    if (require_outbox or version >= 108) and "sync_outbox" not in relations:
         raise SchemaError("Missing PostgreSQL Sync outbox.")
     if incoming and "sync_outbox" in relations:
         if version != 99:
@@ -436,6 +439,8 @@ def postgres_history(
         identity = ""
         if r["relname"] == "sync_outbox":
             default = {"state": "'pending'::text", "attempts": "0"}.get(r["attname"])
+            if version >= 111 and r["attname"] == "update_generation":
+                default = "0"
             if r["attname"] == "seq":
                 identity = "a"
         if r["default_expr"] != default or r["attidentity"] != identity or r["attgenerated"]:
@@ -469,6 +474,9 @@ def postgres_history(
 
     for name, table in relations.items():
         cols, keys, idxs = _TABLES[name]
+        if name == "sync_outbox" and version >= 111:
+            cols += ", update_generation bigint!"
+            keys = (keys - {_OUTBOX_KIND}) | {_OUTBOX_KIND_V111}
         if (
             table["relkind"] != "r"
             or not table["owned"]
@@ -547,7 +555,7 @@ def postgres_history(
     purge = group("notes_purged_identities", "notes_purge_export_receipts", "notes_purge_first_link_roots")
     _guard(ctx, conn, purge)
     history = identify(
-        version,
+        min(version, 99),  # Both histories are joined from v99 onward.
         (
             group("research_study_outputs"),
             candidates == ["dev"],

@@ -1421,6 +1421,42 @@ def test_conversation_keyword_retry_after_store_commit_failure(tmp_path, monkeyp
         assert store.get_conversation_keyword_intent(dataset.dataset_id, envelopes[0].mutation_group_id) is None
 
 
+@pytest.mark.parametrize("recovery", ["repair", "retry"])
+@pytest.mark.parametrize("originally_armed", [True, False])
+def test_keyword_recovery_preserves_chat_update_intent(tmp_path, monkeypatch, recovery, originally_armed):
+    """Only the original writer can request an outbox update, including after a product rollback."""
+    from tldw_Server_API.app.core.Chat.sync_outbox_arming import SyncOutboxArming
+    from tldw_Server_API.app.core.Notes.organization_capture import conversation_keyword_update
+
+    db, store, service = build_ready_notes_sync_stack(tmp_path)
+    _patch_active_service(monkeypatch, service)
+    cid = _conversation(db, service)
+    version = db.get_conversation_by_id(cid)["version"]
+    dataset = store.list_datasets_for_user("user-1")[0]
+
+    def edit(armed):
+        with conversation_keyword_update(
+            db, cid, {"state": "resolved"}, version, ["new"], owner_user_id="user-1", source="chat-api",
+            arming=SyncOutboxArming("user-1") if armed else None,
+        ):
+            pass
+
+    with _failed_store_commit(monkeypatch, db, "transaction"):
+        with pytest.raises(RuntimeError, match="injected store commit failure"):
+            edit(originally_armed)
+    assert db.sync_outbox.list_pending("user-1", 10) == []
+    if recovery == "retry":
+        edit(not originally_armed)
+    else:
+        service.repair(user_id="user-1", dataset_id=dataset.dataset_id, domains=["notes.keyword_link"])
+    assert db.get_conversation_by_id(cid)["version"] == version + 1
+    assert db.get_conversation_by_id(cid)["state"] == "resolved"
+    assert [row["keyword"] for row in db.get_keywords_for_conversation(cid)] == ["new"]
+    pending = db.sync_outbox.list_pending("user-1", 10)
+    expected = [("chat.conversation", cid, "update", 1)] if originally_armed else []
+    assert [(row["domain"], row["object_id"], row["kind"], row["update_generation"]) for row in pending] == expected
+
+
 def test_pending_keyword_acknowledgement_recovers_from_journal(tmp_path, monkeypatch):
     from tldw_Server_API.app.core.Notes import organization_capture
     from tldw_Server_API.app.core.Sync.v2.server_origin_batch import resume_server_origin_mutation_group

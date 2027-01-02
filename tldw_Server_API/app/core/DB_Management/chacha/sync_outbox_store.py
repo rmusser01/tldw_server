@@ -9,20 +9,22 @@ deletes the rows it published.
 
 The object is the identity, one row per ``(owner_id, domain, object_id)``:
 
-- enqueueing an object again does nothing;
-- a tombstone replaces its object's create: in the caller's transaction the
-  create row is deleted and the tombstone inserted under a new sequence,
-  pending with no attempts (also when the create had failed). So a tombstone
-  orders after every row enqueued before it, its own children's tombstones
-  included: a chat deleted after its messages is published after them. It
-  still orders after its parent's create, which was enqueued earlier still;
-- a tombstone is never turned back into a create, and the first tombstone
-  payload stays.
+- an update advances only the generation of a pending create or update.
+  The drain can settle the generation it read without losing a later edit;
+- a create promotes a pending update without losing its generation. Either
+  write replaces a failed update or promoted create. An edit also replaces a
+  failed plain create, always as an update so it cannot enroll the object;
+- a tombstone replaces its object's create or update in the caller's
+  transaction under a new sequence, pending with no attempts even if the
+  old row failed. A chat deleted after its messages is published after their
+  tombstones, and a message tombstone still follows its parent's create;
+- a tombstone is never turned back into a create or update, and the first
+  tombstone payload stays.
 
 Sequences are never reused (``AUTOINCREMENT`` on SQLite, an identity column
-on PostgreSQL). A tombstone can replace a create between the drain publishing
-that create and deleting its row; the drain's ``delete`` and
-``record_attempt`` name the create's sequence, so they cannot reach the
+on PostgreSQL). A tombstone can replace a create or update between the drain
+publishing it and deleting its row; the drain's ``delete`` and
+``record_attempt`` name the old sequence, so they cannot reach the
 tombstone, which stays pending for the next drain. Both also take an optional
 ``kind``, the kind of the row as the drain listed it, as a second guard.
 
@@ -67,35 +69,57 @@ if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.chacha.context import ChaChaContext
 
 SyncOutboxDomain = Literal["chat.conversation", "chat.message", "notes.note"]
-SyncOutboxKind = Literal["create", "tombstone"]
+SyncOutboxKind = Literal["create", "update", "tombstone"]
 SyncOutboxState = Literal["pending", "failed"]
 
 # The domains the outbox publishes. The table's CHECK constraint lists the same three.
 SYNC_OUTBOX_DOMAINS: tuple[str, ...] = ("chat.conversation", "chat.message", "notes.note")
-_KINDS: tuple[str, ...] = ("create", "tombstone")
+_KINDS: tuple[str, ...] = ("create", "update", "tombstone")
 # Keeps each DELETE well under SQLite's bound-parameter limit.
 _DELETE_CHUNK = 500
 # The last_error_code of a row whose stored tombstone payload is not a JSON object.
 SYNC_OUTBOX_PAYLOAD_UNREADABLE = "sync_outbox_payload_unreadable"
 
-_INSERT = """
-    INSERT INTO sync_outbox (owner_id, object_domain, object_id, conversation_id, kind, tombstone_payload_json, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT (owner_id, object_domain, object_id) DO NOTHING
+# PostgreSQL locks the conflicting row until commit even if WHERE is false
+# (rowcount zero). Resolve all other transitions under that lock. A DELETE
+# before the insert could miss an uncommitted update and lose a tombstone.
+_INSERT_OR_PROMOTE = """
+    INSERT INTO sync_outbox (owner_id, object_domain, object_id, conversation_id, kind,
+                             tombstone_payload_json, created_at, update_generation)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT (owner_id, object_domain, object_id)
+    DO UPDATE SET kind = 'create'
+    WHERE excluded.kind = 'create' AND sync_outbox.kind = 'update' AND sync_outbox.state = 'pending'
 """
-# A tombstone takes the place of its object's create under a new sequence (see the module docstring).
-_DROP_CREATE = "DELETE FROM sync_outbox WHERE owner_id = ? AND object_domain = ? AND object_id = ? AND kind = 'create'"
+_COALESCE_UPDATE = """
+    UPDATE sync_outbox SET update_generation = update_generation + 1
+    WHERE owner_id = ? AND object_domain = ? AND object_id = ?
+      AND kind IN ('create', 'update') AND state = 'pending'
+"""
+_DROP_REPLACED = """
+    DELETE FROM sync_outbox
+    WHERE owner_id = ? AND object_domain = ? AND object_id = ? AND kind IN ('create', 'update')
+      AND (? = 'tombstone' OR (state = 'failed' AND (? = 'update' OR kind = 'update' OR update_generation > 0)))
+"""
 _LIST_PENDING = """
-    SELECT seq, owner_id, object_domain, object_id, conversation_id, kind, tombstone_payload_json,
+    SELECT seq, owner_id, object_domain, object_id, conversation_id, kind, update_generation, tombstone_payload_json,
            state, attempts, last_attempt_at, last_error_code, error_since, created_at
     FROM sync_outbox
     WHERE owner_id = ? AND state = 'pending'
+      AND ((? AND object_domain IN ('chat.conversation', 'chat.message')) OR (? AND object_domain = 'notes.note'))
     ORDER BY seq
     LIMIT ?
 """
 _HAS_PENDING = "SELECT 1 AS pending FROM sync_outbox WHERE owner_id = ? AND state = 'pending' LIMIT 1"
 _PEEK_HEAD = """
     SELECT seq, last_error_code, last_attempt_at FROM sync_outbox
+    WHERE owner_id = ? AND state = 'pending'
+    ORDER BY seq
+    LIMIT 1
+"""
+_OLDEST_PENDING_METADATA = """
+    SELECT seq, object_domain AS domain, object_id, created_at, attempts, last_error_code
+    FROM sync_outbox
     WHERE owner_id = ? AND state = 'pending'
     ORDER BY seq
     LIMIT 1
@@ -143,7 +167,7 @@ class SyncOutboxRow(TypedDict):
 
     The keys follow ``enqueue``'s arguments: ``domain`` is the
     ``object_domain`` column, and ``tombstone_payload`` is the decoded
-    ``tombstone_payload_json`` (``None`` for a create). Timestamps are ISO 8601
+    ``tombstone_payload_json`` (``None`` for a create or update). Timestamps are ISO 8601
     UTC text on both backends.
     """
 
@@ -153,6 +177,7 @@ class SyncOutboxRow(TypedDict):
     object_id: str
     conversation_id: str | None
     kind: SyncOutboxKind
+    update_generation: int
     tombstone_payload: dict[str, Any] | None
     state: SyncOutboxState
     attempts: int
@@ -211,6 +236,7 @@ def _decode_row(row: Any) -> SyncOutboxRow:
         object_id=row["object_id"],
         conversation_id=row["conversation_id"],
         kind=row["kind"],
+        update_generation=int(row["update_generation"]),
         tombstone_payload=_decode_payload(row["tombstone_payload_json"]),
         state=row["state"],
         attempts=int(row["attempts"]),
@@ -236,14 +262,15 @@ class SyncOutboxStore:
         object_id: str,
         conversation_id: str | None = None,
         tombstone_payload: Mapping[str, Any] | None = None,
+        kind: SyncOutboxKind | None = None,
     ) -> bool:
-        """Record an object in the caller's transaction ``conn``; return whether a row was written.
+        """Record an object in the caller's transaction ``conn``.
 
-        A ``tombstone_payload`` (the id-only payload, never the content) makes
-        the row a tombstone. A ``chat.message`` row names its conversation.
-        Enqueueing the same object again does nothing, except that a tombstone
-        replaces a create under a new sequence (see the module docstring). Every argument is checked
-        before any SQL runs, so a refusal leaves the caller's transaction usable.
+        Without ``kind``, enqueue a create unless an id-only ``tombstone_payload``
+        is supplied. Only conversations and notes accept ``kind="update"``.
+        A ``chat.message`` row names its conversation. Return true for a new
+        row or a promotion to create, false for a coalesced or ignored write.
+        Validation runs before SQL so a refusal leaves the transaction usable.
         """
         if conn is None:
             raise InputError("Sync outbox enqueue needs the caller's transaction connection.")
@@ -257,30 +284,37 @@ class SyncOutboxStore:
             raise InputError("A chat.message outbox row needs its conversation_id.")
         if tombstone_payload is not None and not isinstance(tombstone_payload, Mapping):
             raise InputError("Sync outbox tombstone_payload must be a mapping.")
+        if kind is None:
+            kind = "create" if tombstone_payload is None else "tombstone"
+        _require_kind(kind)
+        if kind == "update" and domain not in ("chat.conversation", "notes.note"):
+            message = f"Sync outbox does not support updates for {domain}."
+            raise InputError(message)
+        if (kind == "tombstone") != (tombstone_payload is not None):
+            message = "Sync outbox tombstone_payload must be supplied exactly for tombstones."
+            raise InputError(message)
         payload_json = (
             None
             if tombstone_payload is None
             else json.dumps(dict(tombstone_payload), sort_keys=True, separators=(",", ":"))
         )
+        identity = (owner_id, domain, object_id)
+        params = (*identity, conversation_id, kind, payload_json, self._ctx.utc_now_iso(), int(kind == "update"))
         with _driver_errors("enqueue"):
-            if payload_json is not None:
-                conn.execute(_DROP_CREATE, (owner_id, domain, object_id))
-            cursor = conn.execute(
-                _INSERT,
-                (
-                    owner_id,
-                    domain,
-                    object_id,
-                    conversation_id,
-                    "create" if payload_json is None else "tombstone",
-                    payload_json,
-                    self._ctx.utc_now_iso(),
-                ),
-            )
-        return int(cursor.rowcount) > 0
+            if conn.execute(_INSERT_OR_PROMOTE, params).rowcount > 0:
+                return True
+            if kind == "update" and conn.execute(_COALESCE_UPDATE, identity).rowcount > 0:
+                return False
+            if conn.execute(_DROP_REPLACED, (*identity, kind, kind)).rowcount > 0:
+                return int(conn.execute(_INSERT_OR_PROMOTE, params).rowcount) > 0
+            return False
 
-    def list_pending(self, owner_id: str, limit: int) -> list[SyncOutboxRow]:
+    def list_pending(
+        self, owner_id: str, limit: int, *, include_chat: bool = True, include_notes: bool = True
+    ) -> list[SyncOutboxRow]:
         """Return up to ``limit`` of the owner's pending rows in sequence order; failed rows are skipped.
+
+        Filter before the limit so a paused product cannot starve another product's queue.
 
         A row whose stored tombstone payload cannot be read (not a JSON
         object) is marked ``failed`` with ``sync_outbox_payload_unreadable``
@@ -292,7 +326,12 @@ class SyncOutboxStore:
         _require_text("owner_id", owner_id)
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
             raise InputError("Sync outbox limit must be a positive integer.")
-        rows = self._ctx.execute_query(_LIST_PENDING, (owner_id, limit), read_only=True).fetchall()
+        include_chat_flag = bool(include_chat)
+        include_notes_flag = bool(include_notes)
+        if not include_chat_flag and not include_notes_flag:
+            return []
+        params = (owner_id, include_chat_flag, include_notes_flag, limit)
+        rows = self._ctx.execute_query(_LIST_PENDING, params, read_only=True).fetchall()
         listed: list[SyncOutboxRow] = []
         for row in rows:
             try:
@@ -337,15 +376,28 @@ class SyncOutboxStore:
             seq=int(row["seq"]), last_error_code=row["last_error_code"], last_attempt_at=row["last_attempt_at"]
         )
 
+    def oldest_pending_metadata(self, owner_id: str) -> dict[str, Any] | None:
+        """Read warning fields only. A deferred row must not be decoded or marked failed by a health check."""
+        _require_text("owner_id", owner_id)
+        row = self._ctx.execute_query(_OLDEST_PENDING_METADATA, (owner_id,), read_only=True).fetchone()
+        return dict(row) if row is not None else None
+
     def has_pending(self, owner_id: str) -> bool:
         """Return whether the owner has any pending row."""
         _require_text("owner_id", owner_id)
         return self._ctx.execute_query(_HAS_PENDING, (owner_id,), read_only=True).fetchone() is not None
 
-    def delete(self, owner_id: str, seqs: Iterable[int], *, kind: str | None = None) -> int:
+    def delete(
+        self,
+        owner_id: str,
+        seqs: Iterable[int],
+        *,
+        kind: str | None = None,
+        update_generation: int | None = None,
+    ) -> int:
         """Delete the owner's rows with these sequences and return how many went.
 
-        With ``kind``, a row is deleted only while it still has that kind.
+        Optional kind and generation guards only settle the version the drain listed.
         """
         _require_text("owner_id", owner_id)
         _require_kind(kind)
@@ -362,6 +414,9 @@ class SyncOutboxStore:
                 if kind is not None:
                     query += " AND kind = ?"
                     params += (kind,)
+                if update_generation is not None:
+                    query += " AND update_generation = ?"
+                    params += (update_generation,)
                 deleted += max(conn.execute(query, params).rowcount, 0)
         return deleted
 
@@ -427,7 +482,14 @@ class SyncOutboxStore:
             return max(int(cursor.rowcount), 0)
 
     def record_attempt(
-        self, owner_id: str, seq: int, *, error_code: str | None, failed: bool, kind: str | None = None
+        self,
+        owner_id: str,
+        seq: int,
+        *,
+        error_code: str | None,
+        failed: bool,
+        kind: str | None = None,
+        update_generation: int | None = None,
     ) -> bool:
         """Count one failed publication attempt; return whether the row was found.
 
@@ -437,7 +499,7 @@ class SyncOutboxStore:
         now. A retryable failure (``failed=False``) leaves the row
         pending. A non-retryable one marks it ``failed``, which
         ``list_pending`` skips; a later retryable attempt does not reopen it.
-        ``kind`` guards the update as it does for ``delete``.
+        ``kind`` and ``update_generation`` guard the update as they do for ``delete``.
         """
         _require_text("owner_id", owner_id)
         _require_seq(seq)
@@ -447,5 +509,8 @@ class SyncOutboxStore:
         if kind is not None:
             query += " AND kind = ?"
             params += (kind,)
+        if update_generation is not None:
+            query += " AND update_generation = ?"
+            params += (update_generation,)
         with _driver_errors("attempt record"), self._ctx.transaction() as conn:
             return int(conn.execute(query, params).rowcount) > 0

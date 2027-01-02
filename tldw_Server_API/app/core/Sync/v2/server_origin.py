@@ -879,12 +879,16 @@ class UnpublishedServerOriginObject:
         object_id: The object's id.
         parent_id: The chat of a ``chat.message``.
         deleted: The owner deleted it: only its id may be published (#3198).
+        update: Refresh existing applied history without enrolling an unseen object.
+        edited_create: A create also carries an edit; refresh it if already enrolled.
     """
 
     domain: SyncDomain
     object_id: str
     parent_id: str | None = None
     deleted: bool = False
+    update: bool = False
+    edited_create: bool = False
 
 
 UnpublishedObjectOutcome = Literal[
@@ -960,6 +964,8 @@ def publish_unpublished_server_origin_objects(
     fence. ``describe`` reads the owner's row inside it, so a routed delete or
     rename of the same id is serialized against the publication. Per object:
 
+    * **Update.** Never enroll a new object or revive a tombstone. Wait for
+      unapplied history and publish only if the live payload has changed.
     * **It has Sync history** (a head or object state). A create is
       ``already_published``: the object id is the identity, so nothing is
       published twice. A delete whose object is already a tombstone in the log
@@ -1093,11 +1099,17 @@ def _publish_one_unpublished_object(
 ) -> UnpublishedObjectResult:
     """Decide and record one object inside the fence of :func:`publish_unpublished_server_origin_objects`."""
 
+    refresh = item.update or item.edited_create
+    if refresh and (item.deleted or item.domain not in {"chat.conversation", "notes.note"}):
+        raise SyncStoreError("Only live conversations and notes can be updated from the outbox")
     head = guarded.get_current_head(dataset.dataset_id, item.domain, item.object_id)
     state = guarded.get_object_state(dataset.dataset_id, item.domain, item.object_id)
     base: SyncObjectState | None = None
-    if head is not None or state is not None:
-        if not item.deleted or _is_tombstoned(head, state):
+    known = head is not None or state is not None
+    if (refresh or not known) and _held_by_another_dataset(guarded, dataset, item, others):
+        return UnpublishedObjectResult(item, "held_by_another_dataset")
+    if known:
+        if not refresh and (not item.deleted or _is_tombstoned(head, state)):
             return UnpublishedObjectResult(item, "already_published")
         if (
             head is None
@@ -1105,29 +1117,51 @@ def _publish_one_unpublished_object(
             or head.apply_status != "applied"
             or head.server_cursor != state.latest_server_cursor
         ):
-            # No tombstone can build on history that is not applied, but that history may apply yet: wait.
+            # Neither an update nor a tombstone can build on history that may still apply.
             return UnpublishedObjectResult(item, "blocked", HISTORY_NOT_APPLIED_CODE)
+        if refresh and _is_tombstoned(head, state):
+            return UnpublishedObjectResult(item, "already_published")
+        if refresh and state.deleted:
+            return UnpublishedObjectResult(item, "withheld")
         base = state
-    elif _held_by_another_dataset(guarded, dataset, item, others):
-        return UnpublishedObjectResult(item, "held_by_another_dataset")
+    elif item.update:
+        return UnpublishedObjectResult(item, "withheld")
     if blocker is not None:
         return UnpublishedObjectResult(item, "blocked", SyncMaterializationPredecessorError.error_code)
     described = describe(item)
     if described is None:
+        if item.domain == "notes.note" and not (item.deleted or item.update):
+            return UnpublishedObjectResult(item, "refused", "sync_outbox_create_unsupported")
         return UnpublishedObjectResult(item, "withheld")
     if (described.domain, described.object_id) != (item.domain, item.object_id):
         raise SyncStoreError("Sync can publish only the object it was asked about")
+    # The fence covers only this dataset. A peer dataset can be enrolled
+    # and project into the shared row during describe. Device history is
+    # committed before projection, so check again against the frozen payload.
+    if refresh and held_by_another_dataset(
+        guarded, dataset_id=dataset.dataset_id, domain=item.domain, object_id=item.object_id
+    ):
+        return UnpublishedObjectResult(item, "held_by_another_dataset")
     if _chat_not_published(guarded, dataset, described):
         return UnpublishedObjectResult(item, "refused", PARENT_NOT_PUBLISHED_CODE)
-    if (item.deleted or base is not None) and described.operation != "tombstone":
+    updating = refresh and base is not None
+    if updating:
+        if head is None or described.operation != "upsert":
+            raise SyncStoreError("An outbox update requires an applied upsert base")
+        if canonical_payload_hash(described.payload)[0] == head.payload_hash:
+            return UnpublishedObjectResult(item, "already_published")
+    if item.deleted and described.operation != "tombstone":
         raise SyncStoreError("Sync publishes only the id-only tombstone of an object the owner deleted")
     if base is None and described.operation not in {*_APPLIED_CAPTURE_OPERATIONS, "tombstone"}:
         raise SyncStoreError("Sync applied capture records only newly created or deleted objects")
     try:
         record_applied_server_origin_object(
-            service, guarded, dataset, described, user_id=user_id, source=source, context=context, base=base
+            service, guarded, dataset, described, user_id=user_id, source=source, context=context, base=base,
+            update=updating,
         )
     except SyncServerOriginRefusedError as exc:
+        if item.domain == "notes.note" and not (item.deleted or updating) and exc.error_code == "notes_note_already_exists":
+            return UnpublishedObjectResult(item, "already_published")
         return UnpublishedObjectResult(item, "blocked" if exc.retryable else "refused", exc.error_code)
     return UnpublishedObjectResult(item, "published")
 
@@ -1279,6 +1313,7 @@ def record_applied_server_origin_object(
     context: SyncAdapterContext,
     base: SyncObjectState | None = None,
     object_revision: int = 1,
+    update: bool = False,
 ) -> SyncEnvelope:
     """Append one envelope the server already projected and mark it applied in the guarded transaction.
 
@@ -1286,10 +1321,9 @@ def record_applied_server_origin_object(
     initial revision, preserving the native revision of first-link snapshots. A tombstone (the id-only delete of a row the
     server deleted directly) is recorded as a deleted object.
 
-    With ``base``, the applied state of an object the server deleted since it
-    was published, the tombstone builds on it as the next revision. Only a
-    tombstone can, because the server's row is already deleted and no
-    materializer runs.
+    With ``base``, record a tombstone or an explicit outbox update on the
+    applied state. Each update needs a distinct key, even when the owner
+    restores an old value. Keep existing snapshot and tombstone ids stable.
 
     Raises:
         SyncServerOriginRefusedError: The domain adapter refused the envelope.
@@ -1297,7 +1331,16 @@ def record_applied_server_origin_object(
     """
 
     deleted = item.operation == "tombstone"
-    if base is not None and not deleted:
+    if update:
+        if (
+            item.operation != "upsert"
+            or item.domain not in {"chat.conversation", "notes.note"}
+            or base is None
+            or base.deleted
+            or (base.dataset_id, base.domain, base.object_id) != (dataset.dataset_id, item.domain, item.object_id)
+        ):
+            raise SyncStoreError("An outbox update requires the live applied state of the same object")
+    elif base is not None and not deleted:
         raise SyncStoreError("Sync records only a tombstone on top of an object's applied state")
     if base is not None:
         object_revision = base.object_revision + 1
@@ -1305,15 +1348,14 @@ def record_applied_server_origin_object(
         from .chat_files import bound_files
         bound_files(service, guarded, dataset, item.object_id, item.payload, read=True)
     payload_hash, payload_size = canonical_payload_hash(item.payload)
+    stable_key = _applied_server_origin_stable_key(
+        source=source, domain=item.domain, operation=item.operation, object_id=item.object_id
+    )
+    if update:
+        stable_key = f"{stable_key}:revision:{object_revision}"
     envelope = SyncEnvelopeCreate(
         dataset_id=dataset.dataset_id,
-        client_envelope_id=applied_server_origin_envelope_id(
-            dataset.dataset_id,
-            source=source,
-            domain=item.domain,
-            operation=item.operation,
-            object_id=item.object_id,
-        ),
+        client_envelope_id=stable_server_origin_envelope_id(dataset.dataset_id, item.domain, stable_key),
         domain=item.domain,
         operation=item.operation,
         object_id=item.object_id,
@@ -1338,12 +1380,7 @@ def record_applied_server_origin_object(
             "server_device_id": SERVER_ORIGIN_DEVICE_ID,
             "server_owner_user_id": user_id,
         },
-        stable_key=_applied_server_origin_stable_key(
-            source=source,
-            domain=item.domain,
-            operation=item.operation,
-            object_id=item.object_id,
-        ),
+        stable_key=stable_key,
     )
     outcome = service._evaluate_envelope(dataset, envelope, context=context)
     if not isinstance(outcome, AdapterAccepted):
@@ -1479,44 +1516,79 @@ def stable_server_origin_envelope_id(
 
 def get_active_server_origin_sync_service_for_user(user_id: str) -> SyncV2Service | None:
     """Return the active personal service subject to the Notes restore barrier."""
-    return _get_active_server_origin_sync_service(user_id, chat_only=False)
+    return _get_active_server_origin_sync_service(user_id, product="notes")
 
 
 def get_active_chat_server_origin_sync_service_for_user(user_id: str) -> SyncV2Service | None:
     """Return the personal Chat service only when a device has selected both Chat domains."""
-    return _get_active_server_origin_sync_service(user_id, chat_only=True)
+    return _get_active_server_origin_sync_service(user_id, product="chat")
 
 
-def _get_active_server_origin_sync_service(user_id: str, *, chat_only: bool) -> SyncV2Service | None:
+def get_active_outbox_sync_service_for_user(user_id: str) -> SyncV2Service | None:
+    """Discover either product for the sweep. Batches containing Notes still check the restore barrier at publish."""
+    return _get_active_server_origin_sync_service(user_id, product="outbox")
+
+
+def _get_active_server_origin_sync_service(
+    user_id: str, *, product: Literal["notes", "chat", "outbox"]
+) -> SyncV2Service | None:
     """Select the active personal service and enforce the relevant product's enrollment."""
     from tldw_Server_API.app.core.DB_Management.notes_deletion_home import require_unconfigured_default
 
-    from .chat_first_link import CHAT_DOMAINS
     from .factory import existing_sync_v2_service_for_user
 
     service = existing_sync_v2_service_for_user(user_id)
     if service is None:
-        if not chat_only:
+        if product != "chat":
             require_unconfigured_default(user_id)
         return None
     default = service._profile_manager()._default_personal_dataset(user_id, check_notes=False)
-    if not chat_only and service.notes_deletion_home is not None:
+    if product == "notes" and service.notes_deletion_home is not None:
         service.notes_deletion_home.require_default_selection(user_id, default.dataset_id if default else None)
     if default is None or default.metadata.get(READING_ONLY_DATASET) is True:
         return None
-    if not chat_only and PRODUCT_SELECTIONS not in default.metadata:
-        return service
-    required_domains = set(CHAT_DOMAINS) if chat_only else {"notes.note"}
-    if not required_domains.issubset(default.domains):
-        return None
+    selected = selected_server_origin_products(service, default, user_id, product=product)
+    return service if selected else None
+
+
+def selected_server_origin_products(
+    service: SyncV2Service,
+    dataset: SyncDataset,
+    user_id: str,
+    *,
+    product: Literal["notes", "chat", "outbox"] = "outbox",
+) -> set[str]:
+    """Return the selected products, keeping pre-selection homes' existing outbox behavior."""
+    from .chat_first_link import CHAT_DOMAINS
+
+    selected: set[str] = set()
+    if product != "chat" and PRODUCT_SELECTIONS not in dataset.metadata:
+        selected.add("notes")
+        if product == "notes":
+            return selected
+    candidates = {"chat": CHAT_DOMAINS, "notes": ("notes.note",)}
+    eligible = {
+        name: domains
+        for name, domains in candidates.items()
+        if name not in selected
+        and product in (name, "outbox")
+        and (
+            set(domains).issubset(dataset.domains)
+            or (product == "outbox" and PRODUCT_SELECTIONS not in dataset.metadata)
+        )
+    }
+    if not eligible:
+        return selected
     # The dataset's default schema covers all M1 domains even when a device selected only Notes.
     # An offline or paused enrolled device still needs writes that happen while it is away.
-    return service if any(
-        dev.client_type == "chatbook" and dev.status in {"active", "paused"}
-        and required_domains.issubset(dev.capabilities.get("requested_domains", []))
-        and selected_for_device(default.metadata, dev.device_id, tuple(required_domains))
+    return selected | {
+        name
         for dev in service.store.list_devices_for_user(user_id)
-    ) else None
+        if dev.client_type == "chatbook" and dev.status in {"active", "paused"}
+        for name, domains in eligible.items()
+        if set(domains).issubset(dev.capabilities.get("requested_domains", []))
+        and selected_for_device(dataset.metadata, dev.device_id, domains)
+    }
 
 
 def canonical_payload_hash(payload: dict[str, object]) -> tuple[str, int]:
@@ -1598,5 +1670,7 @@ __all__ = [
     "default_dataset_object_state",
     "delete_unenrolled_server_origin_objects",
     "get_active_chat_server_origin_sync_service_for_user",
+    "get_active_outbox_sync_service_for_user",
     "get_active_server_origin_sync_service_for_user",
+    "selected_server_origin_products",
 ]

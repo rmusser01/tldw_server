@@ -24,15 +24,22 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
 from tldw_Server_API.app.core.Sync.v2.adapters import AdapterRejected
 from tldw_Server_API.app.core.Sync.v2.chat_payloads import message_tombstone_payload
+from tldw_Server_API.app.core.Sync.v2.models import SyncEnvelopeCreate
 from tldw_Server_API.app.core.Sync.v2.outbox import drain_sync_outbox
+from tldw_Server_API.app.core.Sync.v2.server_origin import canonical_payload_hash
 from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
+from tldw_Server_API.app.core.Sync.v2.store import SyncV2Store
+from tldw_Server_API.tests.Sync.test_sync_v2_fence_lock_timeout_postgres import backends as backends
 from tldw_Server_API.tests.Sync.test_sync_v2_native_history_capture import USER, _active_profile, _block_dataset
+from tldw_Server_API.tests.Sync.test_sync_v2_native_history_capture import chacha_db as chacha_db
+from tldw_Server_API.tests.Sync.test_sync_v2_native_history_capture import projection_db as projection_db
 from tldw_Server_API.tests.Sync.test_sync_v2_outbox_drain import (
     ANSWER,
     CHAT,
     QUESTION,
     TURN,
     _blocker,
+    _check_update_revisions,
     _drain,
     _envelopes,
     _log,
@@ -40,8 +47,10 @@ from tldw_Server_API.tests.Sync.test_sync_v2_outbox_drain import (
     _outbox_ids,
     _patched,
     _published_turn,
+    _queue_edit,
     _resolve_blocker,
     _result,
+    _save_chat,
     _save_message,
     _save_turn,
     _state,
@@ -81,6 +90,52 @@ def stack(
             database.close_all_connections()
         for backend in backends:
             backend.get_pool().close_all()
+
+
+def test_postgres_update_revisions(stack: tuple[CharactersRAGDB, SyncV2Service]) -> None:
+    _check_update_revisions(*stack)
+
+
+def test_postgres_update_excludes_peer_projection_during_read(
+    backends: tuple[DatabaseBackend, DatabaseBackend],
+    chacha_db: CharactersRAGDB,
+    projection_db: CharactersRAGDB,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A peer commits through a second session while the default dataset is fenced."""
+    service = _active_profile(SyncDatabase(backend=backends[0]), projection_db)
+    peer = SyncV2Service(
+        store=SyncV2Store(SyncDatabase(backend=backends[1])),
+        adapters=service.adapters,
+        materializers=service.materializers,
+        settings=service.settings,
+    )
+    _save_chat(chacha_db)
+    assert _drain(chacha_db, service) == _result(published=1)
+    original, = _envelopes(service)
+    _queue_edit(chacha_db, "Local edit")
+    payload = {**original.payload, "title": "Peer edit"}
+    read = chacha_db.conversation_store.get_conversation_by_id
+
+    def read_after_peer_push(*args: Any, **kwargs: Any) -> Any:
+        peer.enroll_dataset(user_id=USER, dataset_id="peer", domains=["chat.conversation", "chat.message"])
+        pushed = peer.push(
+            user_id=USER, dataset_id="peer", device_id="offline-device",
+            envelopes=[SyncEnvelopeCreate(
+                dataset_id="peer", client_envelope_id="peer-chat", device_id="offline-device",
+                domain="chat.conversation", operation="upsert", object_id=CHAT,
+                client_sequence=1, object_revision=1, payload=payload, payload_hash=canonical_payload_hash(payload)[0],
+                encryption_metadata={"policy": "server_trusted_v1"},
+            )],
+        )
+        assert [e.apply_status for e in pushed.accepted] == ["applied"]
+        return read(*args, **kwargs)
+
+    monkeypatch.setattr(chacha_db.conversation_store, "get_conversation_by_id", read_after_peer_push)
+    assert _drain(chacha_db, service) == _result(dropped=1)
+    assert read(CHAT)["title"] == "Peer edit"
+    assert _envelopes(service) == [original]
+    assert _outbox(chacha_db) == []
 
 
 def test_postgres_a_saved_turn_drains_once_in_outbox_order(stack: tuple[CharactersRAGDB, SyncV2Service]) -> None:
@@ -127,7 +182,7 @@ def test_postgres_a_tombstone_that_upgrades_a_create_before_the_outbox_delete_is
     real_delete = chacha_db.sync_outbox.delete
     tombstone = message_tombstone_payload(ANSWER, CHAT, USER)
 
-    def delete_after_a_direct_delete(owner_id: str, seqs: Any, *, kind: str | None = None) -> int:
+    def delete_after_a_direct_delete(owner_id: str, seqs: Any, **guards: Any) -> int:
         if chacha_db.get_message_by_id(ANSWER) is not None:
             with chacha_db.transaction() as conn:
                 chacha_db.soft_delete_message(ANSWER, 1, conn=conn)
@@ -139,7 +194,7 @@ def test_postgres_a_tombstone_that_upgrades_a_create_before_the_outbox_delete_is
                     conversation_id=CHAT,
                     tombstone_payload=tombstone,
                 )
-        return real_delete(owner_id, seqs, kind=kind)
+        return real_delete(owner_id, seqs, **guards)
 
     with _patched(chacha_db.sync_outbox, "delete", delete_after_a_direct_delete):
         assert _drain(chacha_db, sync_service) == _result(published=4)

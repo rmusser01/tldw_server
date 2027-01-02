@@ -1,6 +1,11 @@
-"""Arming the unversioned completion save for the Sync v2 outbox (#3182, Wave 12).
+"""Arming global Chat writes for the Sync v2 outbox (#3182, Waves 12 through 12c).
 
-``POST /chat/completions`` with ``save_to_db`` and no history selection writes
+Non-completion writers check the chat's global scope, then call
+``arm_owner_save`` or ``arm_owner_save_blocking`` before opening the transaction.
+They pass the result explicitly to the writer and, after commit, to
+``start_owner_drain``. Only completions set the request context below.
+
+``POST /chat/completions`` with ``save_to_db`` writes
 the chat and its messages itself, with no Sync envelope. For an owner with an
 active Sync v2 profile, each of those writes also records its object in the
 ChaChaNotes outbox (``db.sync_outbox``) in the row's own transaction, so the row
@@ -13,6 +18,7 @@ result (``None`` when it is not). The writers read it:
 
 - ``_save_message_turn_to_db`` in the chat endpoint, for every message row
   (system, user, assistant, tool and tool-loop replies, streamed or not);
+- Selected history admission and settlement, for the input chain and each result;
 - ``history_context``, for the conversation create (passed explicitly to
   ``chat_helpers.get_or_create_conversation``) and the retry instruction block.
 
@@ -30,8 +36,8 @@ still are. The drain drops it when Sync already has it, and withholds it when
 another dataset holds it.
 
 A save is armed when it persists, is in the global scope (workspace chats are
-never routed to Sync), is neither a saved-media analysis nor a versioned
-history turn, and its owner has an active Sync v2 profile whose default
+never routed to Sync), is neither a saved-media analysis nor a selected
+durable turn, and its owner has an active Sync v2 profile whose default
 dataset can take chats: not client-private, with ``chat.conversation`` and
 ``chat.message`` enrolled. Rows such a dataset refuses could only be marked
 failed, so they are never written.
@@ -53,7 +59,7 @@ forks it into a new global chat. For that case the arming leaves
 creates the chat. It looks the owner's profile up then, as for a global save,
 and arms the rest of the request; a save that does not fork never looks it up.
 
-Every unversioned completion sets both variables before its first write, so a
+Every completion sets both variables before its first write, so a
 value can never carry into another request's saves, even where a caller runs
 the app in its own task (an in-process ASGI transport).
 
@@ -80,6 +86,7 @@ import sqlite3
 import threading
 from collections.abc import Awaitable, Callable, Iterable
 from concurrent.futures import Executor, Future, ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -112,6 +119,7 @@ _ARMED_DOMAINS: tuple[SyncDomain, ...] = ("chat.conversation", "chat.message")
 _TRANSIENT_LOOKUP_ERRORS: tuple[type[BaseException], ...] = (
     TimeoutError,
     asyncio.TimeoutError,
+    FutureTimeoutError,
     ConnectionError,
     sqlite3.OperationalError,
     BackendDatabaseError,
@@ -183,6 +191,10 @@ class SyncOutboxArming:
         """Record a chat this save created, in the transaction ``conn`` that created it."""
         db.sync_outbox.enqueue(conn, owner_id=self.owner_id, domain="chat.conversation", object_id=conversation_id)
 
+    def enqueue_update(self, db: Any, conn: Any, domain: str, object_id: str) -> None:
+        """Record an update in the writer's transaction without enrolling a previously unpublished object."""
+        db.sync_outbox.enqueue(conn, owner_id=self.owner_id, domain=domain, object_id=object_id, kind="update")
+
     def enqueue_messages(self, db: Any, conn: Any, conversation_id: str, message_ids: Iterable[str]) -> None:
         """Record saved messages of ``conversation_id``, in the transaction ``conn`` that saved them.
 
@@ -252,7 +264,7 @@ async def arm_completion_save(
     persists: bool,
     scope_type: str,
     media_analysis: bool,
-    versioned: bool,
+    selected_durable: bool,
     lookup_active_profile: Callable[[], SyncV2Service | None],
     tenant_id: str | None = None,
     lookup_timeout_sec: float = PROFILE_LOOKUP_TIMEOUT_SEC,
@@ -278,7 +290,7 @@ async def arm_completion_save(
     fault: the save goes ahead unarmed, as before the outbox (decision 20).
     """
     arming: SyncOutboxArming | None = None
-    eligible = bool(persists and owner_id and not media_analysis and not versioned)
+    eligible = bool(persists and owner_id and not media_analysis and not selected_durable)
     current_sync_outbox_fork_arming.set(
         functools.partial(
             arm_completion_save,
@@ -286,7 +298,7 @@ async def arm_completion_save(
             persists=True,
             scope_type="global",
             media_analysis=False,
-            versioned=False,
+            selected_durable=False,
             lookup_active_profile=lookup_global_profile,
             tenant_id=tenant_id,
             lookup_timeout_sec=lookup_timeout_sec,
@@ -294,33 +306,83 @@ async def arm_completion_save(
         if eligible and scope_type == "workspace" and lookup_global_profile is not None
         else None
     )
-    if eligible and owner_id and scope_type != "workspace":
-        if tenant_id is not None and str(tenant_id) != owner_id:
-            logger.warning(
-                "A completion save's database is bound to another tenant than its owner; it is not recorded in "
-                "the Sync outbox."
-            )
-            current_sync_outbox_arming.set(None)
-            return None
-        service: SyncV2Service | None = None
-        lookup = functools.partial(
-            contextvars.copy_context().run, _publishable_profile, lookup_active_profile, owner_id
-        )
-        try:
-            service = await asyncio.wait_for(
-                asyncio.get_running_loop().run_in_executor(_PROFILE_LOOKUP_POOL, lookup), timeout=lookup_timeout_sec
-            )
-            active = service is not None
-        except Exception as exc:  # noqa: BLE001 - classified below; a lookup never fails the save
-            active = _lookup_failure_arms(exc, owner_id)
-        if active:
-            arming = SyncOutboxArming(owner_id, sync_service=service)
+    if eligible and owner_id and scope_type != "workspace" and _matches_tenant(owner_id, tenant_id):
+        arming = await _arm_save(owner_id, lookup_active_profile, lookup_timeout_sec)
     current_sync_outbox_arming.set(arming)
     return arming
 
 
-def _publishable_profile(lookup_active_profile: Callable[[], SyncV2Service | None], owner_id: str) -> SyncV2Service | None:
-    """Return the owner's active Sync service when its default dataset can take the chats a save enqueues."""
+def _matches_tenant(owner_id: str, tenant_id: str | None) -> bool:
+    """A known tenant mismatch would roll back the writer's transaction under RLS."""
+    if tenant_id is not None and str(tenant_id) != owner_id:
+        logger.warning("Sync outbox: the save's database belongs to another tenant; not recording the save.")
+        return False
+    return True
+
+
+def _owner_database(db: Any, owner_id: str) -> bool:
+    """Require the owner's ChaCha handle, checking both the trusted owner and the session tenant."""
+    tenant_id = getattr(db, "client_id", None)
+    return bool(
+        owner_id
+        and owner_id.strip()
+        and tenant_id is not None
+        and _matches_tenant(owner_id, tenant_id)
+        and str(getattr(db, "owner_user_id", tenant_id)) == owner_id
+    )
+
+
+def _active_chat_profile(owner_id: str) -> SyncV2Service | None:
+    """Use the same Chat product selection as routed messages, without importing the API layer."""
+    from tldw_Server_API.app.core.Sync.v2.server_origin import get_active_chat_server_origin_sync_service_for_user
+
+    return get_active_chat_server_origin_sync_service_for_user(owner_id)
+
+
+async def arm_owner_save(db: Any, owner_id: str) -> SyncOutboxArming | None:
+    """Arm an explicit global Chat writer before its transaction, leaving completion context untouched."""
+    if not _owner_database(db, owner_id):
+        return None
+    return await _arm_save(owner_id, functools.partial(_active_chat_profile, owner_id), PROFILE_LOOKUP_TIMEOUT_SEC)
+
+
+def arm_owner_save_blocking(db: Any, owner_id: str) -> SyncOutboxArming | None:
+    """Arm a global Chat writer on a worker thread, including queue time in the lookup bound."""
+    if not _owner_database(db, owner_id):
+        return None
+    try:
+        future = _submit_lookup(owner_id, functools.partial(_active_chat_profile, owner_id))
+        try:
+            return future.result(timeout=PROFILE_LOOKUP_TIMEOUT_SEC)
+        except FutureTimeoutError:
+            future.cancel()  # Don't start a queued lookup after the writer has moved on.
+            raise
+    except Exception as exc:  # noqa: BLE001 - classified below; a lookup never fails the save
+        return _failed_lookup(exc, owner_id)
+
+
+async def _arm_save(
+    owner_id: str, lookup_active_profile: Callable[[], SyncV2Service | None], timeout: float
+) -> SyncOutboxArming | None:
+    """Await the lookup without blocking the event loop or using its default executor."""
+    try:
+        future = _submit_lookup(owner_id, lookup_active_profile)
+        return await asyncio.wait_for(asyncio.wrap_future(future), timeout=timeout)
+    except Exception as exc:  # noqa: BLE001 - classified below; a lookup never fails the save
+        return _failed_lookup(exc, owner_id)
+
+
+def _submit_lookup(
+    owner_id: str, lookup_active_profile: Callable[[], SyncV2Service | None]
+) -> Future[SyncOutboxArming | None]:
+    """Keep the profile lookup and dataset checks together on the bounded pool."""
+    return _PROFILE_LOOKUP_POOL.submit(
+        contextvars.copy_context().run, _publishable_profile, lookup_active_profile, owner_id
+    )
+
+
+def _publishable_profile(lookup_active_profile: Callable[[], SyncV2Service | None], owner_id: str) -> SyncOutboxArming | None:
+    """Arm only when the owner's active default dataset can take the chats a save enqueues."""
     from tldw_Server_API.app.core.Sync.v2.server_origin import (  # Sync loads only for a save that could be armed
         applied_capture_refusal,
         find_default_personal_dataset,
@@ -336,33 +398,33 @@ def _publishable_profile(lookup_active_profile: Callable[[], SyncV2Service | Non
         refusal = applied_capture_refusal(service, dataset, domain)
         if refusal is not None:
             logger.debug(
-                "Sync outbox: owner {}'s completion saves are not recorded; their dataset refuses {} ({}).",
+                "Sync outbox: owner {}'s saves are not recorded; their dataset refuses {} ({}).",
                 owner_id,
                 domain,
                 refusal,
             )
             return None
-    return service
+    return SyncOutboxArming(owner_id, sync_service=service)
 
 
-def _lookup_failure_arms(exc: BaseException, owner_id: str) -> bool:
-    """Whether a save whose profile lookup raised ``exc`` is armed: only when the failure may clear by itself."""
+def _failed_lookup(exc: BaseException, owner_id: str) -> SyncOutboxArming | None:
+    """Arm for the sweep only when the lookup failure may clear by itself."""
     transient = isinstance(exc, _TRANSIENT_LOOKUP_ERRORS) or is_retryable_contention(exc)
     if transient and not isinstance(exc, _PERMANENT_LOOKUP_ERRORS):
         logger.warning(
-            "Sync v2 profile lookup failed for now for owner {}'s completion save ({}); its rows are enqueued "
+            "Sync v2 profile lookup failed for now for owner {}'s save ({}); its rows are enqueued "
             "for the sweep to publish.",
             owner_id,
             type(exc).__name__,
         )
-        return True
+        return SyncOutboxArming(owner_id)
     logger.warning(
-        "Sync v2 profile lookup failed for owner {}'s completion save ({}), and would fail again; its rows are "
+        "Sync v2 profile lookup failed for owner {}'s save ({}), and would fail again; its rows are "
         "not recorded in the Sync outbox.",
         owner_id,
         type(exc).__name__,
     )
-    return False
+    return None
 
 
 async def drain_after_completion_save(db: Any) -> None:
@@ -379,7 +441,11 @@ async def drain_after_completion_save(db: Any) -> None:
     failed (a drain given no service would drop the rows), the owner has
     nothing pending, or another drain in this process holds the owner.
     """
-    arming = current_sync_outbox_arming.get()
+    start_owner_drain(db, current_sync_outbox_arming.get())
+
+
+def start_owner_drain(db: Any, arming: SyncOutboxArming | None) -> None:
+    """After commit, start the owner's background drain only if the lookup returned a service."""
     if arming is None or arming.sync_service is None or db is None:
         return
     try:
