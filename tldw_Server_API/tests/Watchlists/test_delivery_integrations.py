@@ -1,12 +1,12 @@
 import json
 import sqlite3
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-
 
 pytestmark = pytest.mark.integration
 
@@ -27,8 +27,9 @@ def client_with_user(monkeypatch, tmp_path):
     monkeypatch.setenv("EMAIL_PROVIDER", "mock")
 
     from fastapi import FastAPI
-    from tldw_Server_API.app.core.config import API_V1_PREFIX
+
     from tldw_Server_API.app.api.v1.endpoints.watchlists import router as watchlists_router
+    from tldw_Server_API.app.core.config import API_V1_PREFIX
 
     app = FastAPI()
     app.include_router(watchlists_router, prefix=f"{API_V1_PREFIX}")
@@ -220,3 +221,56 @@ def test_output_delivery_uses_job_default_email_subject_when_not_overridden(
     assert len(deliveries) == 1
     assert deliveries[0].get("channel") == "email"
     assert deliveries[0].get("status") == "sent"
+
+
+def test_watchlist_email_failure_summaries_on_output_and_retry(
+    client_with_user: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Run both delivery paths through NotificationsService with only the mail transport replaced."""
+    from tldw_Server_API.app.core.Notifications import service
+
+    mail = AsyncMock()
+    mail.send_email.side_effect = [
+        True,
+        OSError("mail.internal.test unavailable for second@example.com"),
+        False,
+        RuntimeError("private transport message"),
+    ]
+    monkeypatch.setattr(service, "get_email_service", lambda: mail)
+    client = client_with_user
+    source = client.post(
+        "/api/v1/watchlists/sources",
+        json={"name": "Test feed", "url": "https://example.com/test.xml", "source_type": "rss", "tags": ["daily"]},
+    )
+    assert source.status_code == 200, source.text
+    job = client.post("/api/v1/watchlists/jobs", json={"name": "Digest", "scope": {"tags": ["daily"]}})
+    assert job.status_code == 200, job.text
+    run = client.post(f"/api/v1/watchlists/jobs/{job.json()['id']}/run")
+    assert run.status_code == 200, run.text
+    run_id = run.json()["id"]
+    recipients = ["first@example.com", "second@example.com"]
+    output = client.post(
+        "/api/v1/watchlists/outputs",
+        json={"run_id": run_id, "title": "Digest", "deliveries": {"email": {"recipients": recipients}}},
+    )
+    assert output.status_code == 200, output.text
+    assert output.json()["metadata"]["deliveries"] == [
+        {
+            "channel": "email",
+            "status": "partial",
+            "delivery_count": 2,
+            "delivery_status_counts": {"sent": 1, "error": 1},
+        }
+    ]
+
+    retry = client.post(f"/api/v1/watchlists/runs/{run_id}/retry-delivery")
+    assert retry.status_code == 200, retry.text
+    assert retry.json()["delivery_results"] == [
+        {
+            "channel": "email",
+            "status": "failed",
+            "delivery_count": 2,
+            "delivery_status_counts": {"failed": 1, "error": 1},
+        }
+    ]
+    assert [call.kwargs["to_email"] for call in mail.send_email.await_args_list] == recipients * 2
