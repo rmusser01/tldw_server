@@ -25,11 +25,14 @@ _IMAGE_LISTING_NONCRITICAL_EXCEPTIONS = (
 )
 
 
-def _path_exists(raw: str | None) -> bool:
+def _is_existing_file(raw: str | None, *, executable: bool = False) -> bool:
     if not raw:
         return False
     try:
-        return Path(str(raw)).expanduser().exists()
+        path = Path(str(raw)).expanduser().resolve(strict=True)
+        if not path.is_file():
+            return False
+        return not executable or os.access(path, os.X_OK)
     except (OSError, RuntimeError, TypeError, ValueError):
         return False
 
@@ -37,9 +40,9 @@ def _path_exists(raw: str | None) -> bool:
 def _is_sd_cpp_configured(cfg, enabled: bool) -> bool:
     if not enabled:
         return False
-    if not _path_exists(cfg.sd_cpp_binary_path):
+    if not _is_existing_file(cfg.sd_cpp_binary_path, executable=True):
         return False
-    return _path_exists(cfg.sd_cpp_diffusion_model_path or cfg.sd_cpp_model_path)
+    return _is_existing_file(cfg.sd_cpp_diffusion_model_path or cfg.sd_cpp_model_path)
 
 
 def _is_swarmui_configured(cfg, enabled: bool) -> bool:

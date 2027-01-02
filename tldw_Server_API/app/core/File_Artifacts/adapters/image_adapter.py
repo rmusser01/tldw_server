@@ -202,7 +202,7 @@ class ImageAdapter:
         try:
             result = adapter.generate(request)
         except ImageBackendUnavailableError as exc:
-            raise FileArtifactsError("image_backend_unavailable", detail=str(exc)) from exc
+            raise FileArtifactsError("image_backend_unavailable", detail="image_backend_unavailable") from exc
         except ImageGenerationError as exc:
             raise FileArtifactsError("image_generation_failed", detail="image_generation_failed") from exc
         except Exception as exc:

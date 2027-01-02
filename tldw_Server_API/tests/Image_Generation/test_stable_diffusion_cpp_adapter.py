@@ -224,3 +224,157 @@ def test_invalid_inputs_rejected_before_launch(monkeypatch, project, fields):
     with pytest.raises(ImageBackendUnavailableError) as exc:
         _adapter(monkeypatch, **fields).generate(_request())
     assert "private-" not in str(exc.value)
+
+
+def test_request_model_confined_to_configured_model_directory_with_uniform_error(monkeypatch, project):
+    outside = project.parent / "outside-secret-model"
+    outside.write_text("secret", encoding="utf-8")
+    symlink_escape = project / "weights" / "symlink-escape"
+    symlink_escape.symlink_to(outside)
+
+    def unexpected_run(*args, **kwargs):
+        pytest.fail("confined model check should reject before subprocess")
+
+    monkeypatch.setattr(stable_module.subprocess, "run", unexpected_run)
+    adapter = _adapter(monkeypatch)
+
+    errors = set()
+    for bad_model in (
+        str(outside),
+        str(symlink_escape),
+        "weights",
+        "weights/does-not-exist",
+        "~/weights/private-model",
+    ):
+        with pytest.raises(ImageGenerationError) as exc:
+            adapter.generate(_request(model=bad_model))
+        assert not isinstance(exc.value, ImageBackendUnavailableError)
+        errors.add(str(exc.value))
+    assert errors == {"invalid model path"}
+
+
+def test_adapter_enforces_allowlist_blocks_output_and_core_flags_and_confines_extra_paths(monkeypatch, project):
+    outside = project.parent / "outside-asset"
+    outside.write_text("secret", encoding="utf-8")
+
+    def unexpected_run(*args, **kwargs):
+        pytest.fail("disallowed extra param or flag reached subprocess")
+
+    monkeypatch.setattr(stable_module.subprocess, "run", unexpected_run)
+
+    # Unallowlisted extra_params rejected directly by adapter even without request_validation.
+    adapter_empty = _adapter(monkeypatch, sd_cpp_allowed_extra_params=[])
+    with pytest.raises(ImageGenerationError, match="not allowlisted"):
+        adapter_empty.generate(_request(cli_args=["--verbose"]))
+
+    # Output/core flags rejected in both structured extra_params and cli_args even if allowlisted.
+    adapter_all = _adapter(
+        monkeypatch,
+        sd_cpp_allowed_extra_params=[
+            "cli_args",
+            "output",
+            "o",
+            "preview",
+            "preview-path",
+            "mode",
+            "batch-count",
+            "vae-tiling",
+            "diffusion-fa",
+            "clip-on-cpu",
+            "llm",
+            "init-img",
+            "t5xxl",
+            "pm-id-embed-path",
+            "pm-id-images-dir",
+        ],
+    )
+    for bad_extra in (
+        {"output": str(project / "pwn.png")},
+        {"o": str(project / "pwn.png")},
+        {"preview": "proj"},
+        {"preview-path": str(project / "pwn.png")},
+        {"mode": "convert"},
+        {"batch-count": 4},
+        {"vae-tiling": f"--output={project / 'pwn.png'}"},
+        {"diffusion-fa": f"-o{project / 'pwn.png'}"},
+        {"clip-on-cpu": "--t5xxl=/etc/passwd"},
+        {"vae-tiling": "--output"},
+        {"vae-tiling": {"nested": "dict"}},
+        {"cli_args": ["-o", str(project / "pwn.png")]},
+        {"cli_args": [f"-o{project / 'pwn.png'}"]},
+        {"cli_args": [f"-o{project / 'pwn=1.png'}"]},
+        {"cli_args": [f"-m{project / 'weights/override=1'}"]},
+        {"cli_args": [f"--output={project / 'pwn.png'}"]},
+        {"cli_args": [f"--OUTPUT={project / 'pwn.png'}"]},
+        {"cli_args": ["--out", str(project / "pwn.png")]},
+        {"cli_args": ["--output-begin-idx", "2"]},
+        {"cli_args": ["--preview", "proj"]},
+        {"cli_args": ["--preview_path", str(project / "pwn.png")]},
+        {"cli_args": ["-M", "convert"]},
+        {"cli_args": ["-Mconvert"]},
+        {"cli_args": ["-s", "42"]},
+        {"cli_args": ["-b", "8"]},
+        {"cli_args": ["--prompt", "override"]},
+        {"cli_args": ["-m", str(project / "weights/override")]},
+        {"cli_args": ["--diffusion_model", str(project / "weights/override")]},
+        {"cli_args": ["--t5xxl", str(outside)]},
+        {"cli_args": ["--init-img", str(outside)]},
+        {"cli_args": [f"-i{outside}"]},
+        {"cli_args": [f"-i{outside}=1"]},
+        {"cli_args": [f"-i={outside}"]},
+        {"cli_args": [f"-r{outside}=1"]},
+        {"cli_args": ["--pm-id-embed-path", str(outside)]},
+        {"cli_args": ["--pm-id-images-dir", str(project.parent)]},
+        {"cli_args": ["--vae"]},
+        {"llm": None},
+        {"llm": True},
+        {"llm": ""},
+        {"llm": str(outside)},
+        {"init-img": str(outside)},
+        {"t5xxl": str(outside)},
+        {"pm-id-embed-path": str(outside)},
+        {"pm-id-images-dir": str(project.parent)},
+    ):
+        with pytest.raises(ImageGenerationError):
+            adapter_all.generate(_request(**bad_extra))
+
+
+def test_structured_extra_param_value_allows_negative_numbers_and_non_path_strings_with_stdin_devnull(
+    monkeypatch, project
+):
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        seen["cmd"] = cmd
+        seen["stdin"] = kwargs.get("stdin")
+        return _write_output(cmd)
+
+    monkeypatch.setattr(stable_module.subprocess, "run", fake_run)
+    adapter = _adapter(monkeypatch, sd_cpp_allowed_extra_params=["custom-tag", "clip-skip"])
+    result = adapter.generate(_request(**{"custom-tag": "weights/override", "clip-skip": "-1"}))
+    assert result.content_type == "image/png"
+    assert seen["stdin"] is stable_module.subprocess.DEVNULL
+    idx = seen["cmd"].index("--custom-tag")
+    assert seen["cmd"][idx + 1] == "weights/override"
+    skip_idx = seen["cmd"].index("--clip-skip")
+    assert seen["cmd"][skip_idx + 1] == "-1"
+
+
+def test_unexpected_exception_wrapped_and_redacted_in_logs(monkeypatch, project):
+    def explode(*args, **kwargs):
+        raise RuntimeError("private-secret-boom")
+
+    monkeypatch.setattr(stable_module.subprocess, "run", explode)
+    adapter = _adapter(monkeypatch)
+    logs = []
+    sink_id = stable_module.logger.add(logs.append, format="{message}")
+    try:
+        with pytest.raises(ImageGenerationError, match="unexpected error") as exc:
+            adapter.generate(_request())
+        assert "private-" not in str(exc.value)
+    finally:
+        stable_module.logger.remove(sink_id)
+    diagnostic = "".join(logs)
+    assert "private-" not in diagnostic
+    assert "RuntimeError" in diagnostic
+    assert "duration_ms=" in diagnostic

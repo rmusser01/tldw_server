@@ -79,13 +79,15 @@ def _make_config(**overrides) -> ImageGenerationConfig:
     return ImageGenerationConfig(**base)
 
 
-def _touch(path: Path) -> Path:
+def _touch(path: Path, *, executable: bool = False) -> Path:
     path.write_text("x", encoding="utf-8")
+    if executable:
+        path.chmod(0o700)
     return path
 
 
 def test_list_image_models_configured(monkeypatch, tmp_path):
-    binary = _touch(tmp_path / "sd-cli")
+    binary = _touch(tmp_path / "sd-cli", executable=True)
     model = _touch(tmp_path / "model.gguf")
     cfg = _make_config(sd_cpp_binary_path=str(binary), sd_cpp_model_path=str(model))
 
@@ -104,7 +106,7 @@ def test_list_image_models_configured(monkeypatch, tmp_path):
 
 
 def test_list_image_models_unconfigured_missing_model(monkeypatch, tmp_path):
-    binary = _touch(tmp_path / "sd-cli")
+    binary = _touch(tmp_path / "sd-cli", executable=True)
     cfg = _make_config(sd_cpp_binary_path=str(binary))
 
     monkeypatch.setattr(listing, "get_image_generation_config", lambda: cfg)
@@ -114,6 +116,25 @@ def test_list_image_models_unconfigured_missing_model(monkeypatch, tmp_path):
     assert len(models) == 1
     entry = models[0]
     assert entry["is_configured"] is False
+
+
+def test_list_image_models_rejects_non_executable_binary_and_directory_model(monkeypatch, tmp_path):
+    non_exec_binary = _touch(tmp_path / "sd-cli-nonexec")
+    non_exec_binary.chmod(0o600)
+    exec_binary = _touch(tmp_path / "sd-cli", executable=True)
+    model = _touch(tmp_path / "model.gguf")
+    model_dir = tmp_path / "models_dir"
+    model_dir.mkdir()
+
+    monkeypatch.setattr(listing, "get_registry", lambda: _FakeRegistry(["stable_diffusion_cpp"]))
+
+    cfg_non_exec = _make_config(sd_cpp_binary_path=str(non_exec_binary), sd_cpp_model_path=str(model))
+    monkeypatch.setattr(listing, "get_image_generation_config", lambda: cfg_non_exec)
+    assert listing.list_image_models_for_catalog()[0]["is_configured"] is False
+
+    cfg_dir_model = _make_config(sd_cpp_binary_path=str(exec_binary), sd_cpp_model_path=str(model_dir))
+    monkeypatch.setattr(listing, "get_image_generation_config", lambda: cfg_dir_model)
+    assert listing.list_image_models_for_catalog()[0]["is_configured"] is False
 
 
 @pytest.mark.parametrize(
@@ -128,7 +149,7 @@ def test_list_image_models_validates_preferred_diffusion_model(
     configured: bool,
 ) -> None:
     """Do not hide an invalid preferred model behind an unused legacy model."""
-    binary = _touch(tmp_path / "sd-cli")
+    binary = _touch(tmp_path / "sd-cli", executable=True)
     preferred = tmp_path / "diffusion.gguf"
     legacy = tmp_path / "legacy.gguf"
     if preferred_exists:

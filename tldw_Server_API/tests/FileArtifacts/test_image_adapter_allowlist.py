@@ -280,6 +280,28 @@ def test_image_adapter_export_sanitizes_backend_generation_failures(monkeypatch,
     assert "token=abc123" not in str(exc_info.value.detail)
 
 
+def test_image_adapter_export_sanitizes_backend_unavailable_detail(monkeypatch):
+    from tldw_Server_API.app.core.Image_Generation.exceptions import ImageBackendUnavailableError
+
+    backend = _StubBackendAdapter(exc=ImageBackendUnavailableError("sd_cpp_model_path must be a file"))
+    monkeypatch.setattr(image_adapter_module, "get_registry", lambda: _StubRegistry(adapter=backend))
+
+    adapter = ImageAdapter()
+
+    with pytest.raises(image_adapter_module.FileArtifactsError) as exc_info:
+        adapter.export(
+            {
+                "backend": "stable_diffusion_cpp",
+                "prompt": "draw a fox",
+                "extra_params": {},
+            },
+            format="png",
+        )
+
+    assert exc_info.value.code == "image_backend_unavailable"
+    assert exc_info.value.detail == "image_backend_unavailable"
+
+
 def test_image_adapter_export_sanitizes_unexpected_backend_failure_log(monkeypatch):
     leaked_path = "/var/private/image-generation.db"
     leaked_token = "token=abc123"
