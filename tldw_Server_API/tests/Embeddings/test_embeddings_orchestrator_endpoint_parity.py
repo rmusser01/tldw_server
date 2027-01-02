@@ -983,6 +983,26 @@ def test_dual_path_partial_cache_hit_calls_provider_for_misses_only(client, monk
     ]
 
 
+def test_public_duplicate_inputs_keep_indices_and_usage_on_mixed_cache_hits(client, monkeypatch):
+    """The provider sees a single miss while the client sees all four inputs."""
+    model = "sentence-transformers/all-MiniLM-L6-v2"
+    hit, miss = [1.0, 0.0], [0.0, 1.0]
+    result = _run_dual_path_embedding_request(
+        client,
+        monkeypatch,
+        payload={"model": model, "input": ["hit", "miss", "miss", "hit"]},
+        headers={"x-provider": "huggingface"},
+        cached_vectors={("hit", "huggingface", model, None, None): hit},
+        provider_vectors={("huggingface", model, "miss"): miss},
+    )
+
+    assert [call[0] for call in result["provider_calls"]] == [["miss"]]
+    assert result["cache_sets"] == [(f"huggingface|{model}||miss", miss)]
+    assert [row["index"] for row in result["json"]["data"]] == [0, 1, 2, 3]
+    assert [row["embedding"] for row in result["json"]["data"]] == [hit, miss, miss, hit]
+    assert result["json"]["usage"]["prompt_tokens"] == 4
+
+
 def test_dual_path_openai_primary_falls_back_to_huggingface_with_headers(client, monkeypatch):
 
     result = _run_dual_path_embedding_request(

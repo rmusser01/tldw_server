@@ -12,6 +12,7 @@ import threading
 import time
 import weakref
 from asyncio import Lock
+from collections import OrderedDict
 from contextlib import suppress
 from dataclasses import dataclass, field
 from enum import Enum
@@ -34,6 +35,7 @@ from tldw_Server_API.app.core.Chat.bounded_daemon import DaemonCapacityError
 from tldw_Server_API.app.core.Embeddings import embedding_policy as embedding_policy_core
 from tldw_Server_API.app.core.Embeddings import sync_loop_thread as _sync_bridge
 from tldw_Server_API.app.core.Embeddings.async_embeddings import EmbeddingProviderError as RuntimeEmbeddingProviderError
+from tldw_Server_API.app.core.Embeddings.cache_keys import derive_cache_keys
 from tldw_Server_API.app.core.Embeddings.provider_resolution import (
     _embedding_model_spec_from_config,
     embedding_call_target,
@@ -276,7 +278,7 @@ class TTLCache:
     def __init__(self, max_size: int = MAX_CACHE_SIZE, ttl_seconds: int = CACHE_TTL_SECONDS):
         self.max_size = max_size
         self.ttl_seconds = ttl_seconds
-        self.cache: dict[str, dict[str, Any]] = {}
+        self.cache: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._lock = threading.RLock()
         self.cleanup_task: asyncio.Task[None] | None = None
         # Optional daemon-thread cleanup to decouple from app loop
@@ -286,15 +288,8 @@ class TTLCache:
             self._use_thread = is_truthy(os.getenv("EMBEDDINGS_TTLCACHE_DAEMON", "true"))
         except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
             self._use_thread = True
-        self._access_sequence = 0
         self.hits = 0
         self.misses = 0
-
-    def _mark_access_locked(self, entry: dict[str, Any], current_time: float) -> None:
-        """Record a deterministic recency order for LRU eviction."""
-        self._access_sequence += 1
-        entry['last_access'] = current_time
-        entry['last_access_order'] = self._access_sequence
 
     async def start_cleanup_task(self):
         """Start background cleanup task"""
@@ -387,7 +382,7 @@ class TTLCache:
 
             current_time = time.time()
             if current_time - entry['timestamp'] <= self.ttl_seconds:
-                self._mark_access_locked(entry, current_time)
+                self.cache.move_to_end(key)
                 self.hits += 1
                 return entry['value']
 
@@ -401,20 +396,16 @@ class TTLCache:
         """Set value in cache with TTL"""
         with self._lock:
             if key not in self.cache and len(self.cache) >= self.max_size:
-                lru_key = min(
-                    self.cache.keys(),
-                    key=lambda k: self.cache[k].get('last_access_order', 0)
-                )
+                lru_key, _ = self.cache.popitem(last=False)
                 with suppress(*_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
                     logger.debug(f"Embeddings TTLCache evict LRU key={lru_key[:8]}..., size={len(self.cache)}")
-                del self.cache[lru_key]
 
             current_time = time.time()
             self.cache[key] = {
                 'value': value,
                 'timestamp': current_time,
             }
-            self._mark_access_locked(self.cache[key], current_time)
+            self.cache.move_to_end(key)
             embedding_cache_size.set(len(self.cache))
 
     async def clear(self):
@@ -1097,8 +1088,7 @@ async def create_embeddings_batch_async(
             model_id = stripped_model
 
     embeddings: list[list[float] | None] = []
-    uncached_texts = []
-    uncached_indices = []
+    uncached_indices: dict[str, list[int]] = {}
 
     try:
         provider_enum = EmbeddingProvider(provider)
@@ -1142,16 +1132,13 @@ async def create_embeddings_batch_async(
     cache_enabled = cache_scope_sensitive is not True
     backend_identity = _normalize_cache_backend_identity(config, provider)
 
-    # Check cache
+    keys = (
+        await derive_cache_keys(texts, get_cache_key, provider, model_id or "default", dimensions, backend_identity)
+        if cache_enabled
+        else {}
+    )
     for i, text in enumerate(texts):
-        cache_key = get_cache_key(
-            text,
-            provider,
-            model_id or "default",
-            dimensions,
-            backend_identity=backend_identity,
-        )
-        cached = await embedding_cache.get(cache_key) if cache_enabled else None
+        cached = await embedding_cache.get(keys[text]) if cache_enabled else None
         validated_cached = (
             validated_embedding_vectors([cached], expected=1)
             if cached is not None
@@ -1164,11 +1151,11 @@ async def create_embeddings_batch_async(
             embedding_cache_hits.labels(provider=provider, model=(model_id or "default")).inc()
         else:
             embeddings.append(None)
-            uncached_texts.append(text)
-            uncached_indices.append(i)
+            uncached_indices.setdefault(text, []).append(i)
 
     # Process uncached texts
-    if uncached_texts:
+    if uncached_indices:
+        uncached_texts = list(uncached_indices)
         # Process in batches with circuit breaker (or synthesize in test mode for OpenAI)
         all_new_embeddings = []
         if (
@@ -1250,20 +1237,11 @@ async def create_embeddings_batch_async(
                 ),
             )
 
-        # Update results and cache
-        for i, (idx, text) in enumerate(zip(uncached_indices, uncached_texts)):
-            embedding = all_new_embeddings[i]
-            embeddings[idx] = embedding
-
-            cache_key = get_cache_key(
-                text,
-                provider,
-                model_id or "default",
-                dimensions,
-                backend_identity=backend_identity,
-            )
+        for text, embedding in zip(uncached_texts, all_new_embeddings, strict=True):
+            for index in uncached_indices[text]:
+                embeddings[index] = embedding
             if cache_enabled:
-                await embedding_cache.set(cache_key, embedding)
+                await embedding_cache.set(keys[text], embedding)
 
     validated = validated_embedding_vectors(embeddings, expected=len(texts))
     if validated is None:
