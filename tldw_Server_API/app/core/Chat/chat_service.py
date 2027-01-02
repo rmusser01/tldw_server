@@ -1243,6 +1243,11 @@ def should_auto_continue_tools_once() -> bool:
     return CHAT_TOOL_AUTO_CONTINUE_ONCE
 
 
+_TOOL_CONTINUATION_REASONING_PROVIDERS = frozenset(
+    {"moonshot", "deepseek", "qwen", "openrouter", "anthropic", "google"}
+)
+
+
 def _tool_continuation_assistant_message(
     choice: NonStreamChoice | None,
     provider: str,
@@ -1259,10 +1264,14 @@ def _tool_continuation_assistant_message(
         message["tool_calls"] = tool_calls
     if function_call is not None:
         message["function_call"] = function_call
-    if provider == "moonshot" and choice is not None:
+    normalized_provider = (provider or "").strip().lower()
+    if normalized_provider in _TOOL_CONTINUATION_REASONING_PROVIDERS and choice is not None:
         reasoning = choice.message.get("reasoning_content")
         if isinstance(reasoning, str):
             message["reasoning_content"] = reasoning
+        reasoning_details = choice.message.get("reasoning_details")
+        if isinstance(reasoning_details, list) and reasoning_details:
+            message["reasoning_details"] = reasoning_details
     return message
 
 
@@ -1707,14 +1716,34 @@ def build_call_params_from_request(
     from tldw_Server_API.app.core.Chat.chat_request_schemas import (
         _is_server_managed_chat_request_field,
     )
+    from tldw_Server_API.app.core.LLM_Calls.capability_registry import get_allowed_fields
 
+    _provider_gated_generation_fields = frozenset(
+        {
+            "reasoning_effort",
+            "thinking",
+            "reasoning",
+            "enable_thinking",
+            "chat_template_kwargs",
+            "top_k",
+            "min_p",
+            "repetition_penalty",
+        }
+    )
+    allowed_provider_fields = get_allowed_fields(
+        canonical_provider_name(target_api_provider) or target_api_provider
+    )
     declared_fields = getattr(type(request_data), "model_fields", None)
     call_params = {
         key: value
         for key, value in call_params.items()
         if (
             not _is_server_managed_chat_request_field(key)
-            and (not isinstance(declared_fields, Mapping) or key in declared_fields)
+            and (
+                key in allowed_provider_fields
+                if key in _provider_gated_generation_fields
+                else (not isinstance(declared_fields, Mapping) or key in declared_fields)
+            )
         )
     }
     request_metadata = getattr(request_data, "metadata", None)

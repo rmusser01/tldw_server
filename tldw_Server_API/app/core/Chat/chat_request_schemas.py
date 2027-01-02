@@ -28,6 +28,15 @@ from tldw_Server_API.app.core.Chat.history_selection_schemas import (
     HistoryResultPayloadV1,
     HistorySelectionV1,
 )
+from tldw_Server_API.app.core.Chat.retained_thinking import (
+    _MAX_FIELD_CHARS as _MAX_REASONING_DETAIL_FIELD_CHARS,
+)
+from tldw_Server_API.app.core.Chat.retained_thinking import (
+    _MAX_THINKING_BLOCKS as _MAX_REASONING_DETAIL_BLOCKS,
+)
+from tldw_Server_API.app.core.Chat.retained_thinking import (
+    _MAX_THINKING_TOTAL_CHARS as _MAX_REASONING_DETAIL_TOTAL_CHARS,
+)
 from tldw_Server_API.app.core.LLM_Calls.payload_utils import (
     is_safe_extra_header_value,
     is_server_managed_extra_header,
@@ -511,6 +520,11 @@ class ChatCompletionAssistantMessageParam(BaseMessage):
         max_length=MAX_MESSAGE_CONTENT_LENGTH,
         description="Provider reasoning to echo during a Moonshot tool continuation.",
     )
+    reasoning_details: Optional[list[dict[str, Any]]] = Field(
+        None,
+        max_length=_MAX_REASONING_DETAIL_BLOCKS,
+        description="Structured provider reasoning blocks (e.g. thinking/redacted_thinking with signatures) for multi-turn replay.",
+    )
     moonshot_reasoning_content: Optional[str] = Field(
         None, max_length=MAX_MESSAGE_CONTENT_LENGTH, description="History reasoning scoped to direct Moonshot requests."
     )
@@ -518,6 +532,48 @@ class ChatCompletionAssistantMessageParam(BaseMessage):
     function_call: Optional[FunctionCall] = Field(
         None, deprecated=True, description="Deprecated and replaced by `tool_calls`."
     )
+
+    @field_validator("reasoning_details")
+    @classmethod
+    def validate_reasoning_details_bounds(
+        cls, v: Optional[list[dict[str, Any]]]
+    ) -> Optional[list[dict[str, Any]]]:
+        if v is None:
+            return None
+        if len(v) > _MAX_REASONING_DETAIL_BLOCKS:
+            raise ValueError(
+                f"reasoning_details exceeds maximum block count ({_MAX_REASONING_DETAIL_BLOCKS})"
+            )
+        total_chars = 0
+        for entry in v:
+            if len(entry) > 32:
+                raise ValueError("reasoning_details entry exceeds maximum key count (32)")
+            for field_name, field_value in entry.items():
+                key_len = len(str(field_name))
+                if key_len > _MAX_REASONING_DETAIL_FIELD_CHARS:
+                    raise ValueError(
+                        f"reasoning_details key exceeds maximum length ({_MAX_REASONING_DETAIL_FIELD_CHARS} chars)"
+                    )
+                if isinstance(field_value, str):
+                    field_len = len(field_value)
+                    if field_len > _MAX_REASONING_DETAIL_FIELD_CHARS:
+                        raise ValueError(
+                            f"reasoning_details field '{field_name}' exceeds maximum length "
+                            f"({_MAX_REASONING_DETAIL_FIELD_CHARS} chars)"
+                        )
+                elif isinstance(field_value, (dict, list)):
+                    serialized_len = len(json.dumps(field_value, default=str))
+                    if serialized_len > _MAX_REASONING_DETAIL_FIELD_CHARS:
+                        raise ValueError(
+                            f"reasoning_details field '{field_name}' exceeds maximum serialized length "
+                            f"({_MAX_REASONING_DETAIL_FIELD_CHARS} chars)"
+                        )
+            total_chars += len(json.dumps(entry, default=str))
+            if total_chars > _MAX_REASONING_DETAIL_TOTAL_CHARS:
+                raise ValueError(
+                    f"reasoning_details exceeds maximum total size ({_MAX_REASONING_DETAIL_TOTAL_CHARS} chars)"
+                )
+        return v
 
     @field_validator("content")
     @classmethod
@@ -971,6 +1027,28 @@ class ChatCompletionRequest(BaseModel):
     )
 
     # --- Extended Parameters for chat_api_call ---
+    thinking: Optional[dict[str, Any]] = Field(
+        None,
+        description="[Extension] Provider thinking configuration (e.g., {'type': 'enabled', 'budget_tokens': 4096}).",
+    )
+    reasoning: Optional[dict[str, Any]] = Field(
+        None,
+        description="[Extension] Structured reasoning configuration (e.g., {'effort': 'high'}).",
+    )
+    enable_thinking: Optional[bool] = Field(
+        None,
+        description="[Extension] Boolean toggle to enable or disable model thinking (provider specific).",
+    )
+    chat_template_kwargs: Optional[dict[str, Any]] = Field(
+        None,
+        description="[Extension] Additional chat template keyword arguments for compatible backends.",
+    )
+    top_k: Optional[int] = Field(None, description="[Extension] Top-K sampling parameter (provider specific).")
+    min_p: Optional[float] = Field(None, description="[Extension] Minimum probability threshold (provider specific).")
+    repetition_penalty: Optional[float] = Field(
+        None,
+        description="[Extension] Repetition penalty sampling parameter (provider specific).",
+    )
     minp: Optional[float] = Field(None, description="[Extension] Minimum probability threshold (provider specific).")
     topk: Optional[int] = Field(None, description="[Extension] Top-K sampling parameter (provider specific).")
     # topp: Optional[float] = Field(None, description="[Extension] Explicit Top-P if needed separately from top_p.") # Uncomment if needed

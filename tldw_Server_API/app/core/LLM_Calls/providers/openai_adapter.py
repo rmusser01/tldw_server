@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 from collections.abc import AsyncIterator, Iterable
 from typing import Any
 from urllib.parse import urlparse
@@ -77,6 +78,7 @@ class OpenAIAdapter(ChatProvider):
         return {
             "supports_streaming": True,
             "supports_tools": True,
+            "supports_json_object": True,
             "default_timeout_seconds": 90,
             "max_output_tokens_default": 4096,
         }
@@ -107,6 +109,10 @@ class OpenAIAdapter(ChatProvider):
             "response_format",
             "stop",
         ):
+            if key == "max_completion_tokens" and request.get("max_tokens") is not None:
+                continue
+            if key == "max_tokens" and request.get("max_completion_tokens") is not None:
+                continue
             if request.get(key) is None and oa.get(key) is not None:
                 value = oa.get(key)
                 caster = numeric_casts.get(key)
@@ -161,34 +167,94 @@ class OpenAIAdapter(ChatProvider):
         v = (os.getenv("LLM_ADAPTERS_NATIVE_HTTP_OPENAI") or "").lower()
         return v not in {"0", "false", "no", "off"}
 
-    def _build_openai_payload(self, request: dict[str, Any]) -> dict[str, Any]:
-        payload = build_openai_chat_payload(request)
+    @staticmethod
+    def _is_o_series_reasoning_model(model: Any) -> bool:
+        if not isinstance(model, str):
+            return False
+        lowered = model.strip().lower()
+        return lowered in {"o1", "o3"} or lowered.startswith(("o1-", "o3-", "o4-"))
+
+    @staticmethod
+    def _is_gpt5_chat_model(model: Any) -> bool:
+        if not isinstance(model, str):
+            return False
+        lowered = model.strip().lower()
+        return lowered == "gpt-5-chat-latest" or lowered.startswith("gpt-5-chat-")
+
+    @staticmethod
+    def _is_gpt5_model(model: Any) -> bool:
+        return (
+            isinstance(model, str)
+            and model.strip().lower().startswith("gpt-5")
+            and not OpenAIAdapter._is_gpt5_chat_model(model)
+        )
+
+    @staticmethod
+    def _is_gpt5_1_or_later_model(model: Any) -> bool:
+        if not isinstance(model, str):
+            return False
+        return bool(re.match(r"^gpt-5\.[1-9]", model.strip().lower()))
+
+    def _normalize_openai_model_payload(
+        self,
+        payload: dict[str, Any],
+        request: dict[str, Any],
+    ) -> dict[str, Any]:
         from tldw_Server_API.app.core.LLM_Calls.commercial_model_defaults import is_bundled_model_endpoint
 
         model = payload.get("model")
-        bundled = model == "gpt-6-luna" and is_bundled_model_endpoint(self.name, model, self._resolve_base_url(request))
-        is_gpt5 = isinstance(model, str) and model.lower().startswith("gpt-5")
-        if bundled or is_gpt5:
+        bundled = model == "gpt-6-luna" and is_bundled_model_endpoint(
+            self.name, model, self._resolve_base_url(request)
+        )
+        is_o_series = self._is_o_series_reasoning_model(model)
+        is_gpt5_chat = self._is_gpt5_chat_model(model)
+        is_gpt5 = self._is_gpt5_model(model)
+        is_gpt5_1_plus = is_gpt5 and self._is_gpt5_1_or_later_model(model)
+        supports_reasoning_effort = bundled or is_o_series or is_gpt5
+
+        if bundled or is_o_series or is_gpt5 or is_gpt5_chat:
             if "max_tokens" in payload and "max_completion_tokens" not in payload:
                 payload["max_completion_tokens"] = payload.pop("max_tokens")
             else:
                 payload.pop("max_tokens", None)
-            if is_gpt5:
-                payload.pop("top_p", None)
-        if bundled and "reasoning_effort" not in (request.get("extra_body") or {}):
-            payload["reasoning_effort"] = request.get("reasoning_effort") or "none"
-        return payload
 
-    def _finalize_openai_payload(self, payload: dict[str, Any], request: dict[str, Any]) -> dict[str, Any]:
-        from tldw_Server_API.app.core.LLM_Calls.commercial_model_defaults import is_bundled_model_endpoint
+        extra_body = request.get("extra_body")
+        extra_dict = extra_body if isinstance(extra_body, dict) else {}
+        if not supports_reasoning_effort:
+            payload.pop("reasoning_effort", None)
+        elif bundled and payload.get("reasoning_effort") is None and "reasoning_effort" not in extra_dict:
+            payload["reasoning_effort"] = "none"
 
-        payload = merge_extra_body(payload, request)
-        if payload.get("reasoning_effort") not in (None, "none") and is_bundled_model_endpoint(
-            self.name, payload.get("model"), self._resolve_base_url(request)
-        ):
-            for key in ("temperature", "top_p", "top_logprobs", "logprobs"):
+        if is_o_series:
+            for key in ("temperature", "top_p", "logprobs", "top_logprobs"):
+                payload.pop(key, None)
+        elif is_gpt5:
+            payload.pop("top_p", None)
+            effective_effort = payload.get("reasoning_effort")
+            if effective_effort is None:
+                effective_effort = extra_dict.get("reasoning_effort")
+            reasoning_active = (
+                effective_effort not in (None, "none")
+                if is_gpt5_1_plus
+                else effective_effort != "none"
+            )
+            if reasoning_active:
+                if payload.get("temperature") != 1.0:
+                    payload.pop("temperature", None)
+                for key in ("logprobs", "top_logprobs"):
+                    payload.pop(key, None)
+        elif bundled and payload.get("reasoning_effort") not in (None, "none"):
+            for key in ("temperature", "top_p", "logprobs", "top_logprobs"):
                 payload.pop(key, None)
         return payload
+
+    def _build_openai_payload(self, request: dict[str, Any]) -> dict[str, Any]:
+        payload = build_openai_chat_payload(request)
+        return self._normalize_openai_model_payload(payload, request)
+
+    def _finalize_openai_payload(self, payload: dict[str, Any], request: dict[str, Any]) -> dict[str, Any]:
+        payload = merge_extra_body(payload, request)
+        return self._normalize_openai_model_payload(payload, request)
 
     def _openai_base_url(self) -> str:
         import os

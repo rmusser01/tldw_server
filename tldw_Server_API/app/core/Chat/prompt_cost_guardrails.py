@@ -375,15 +375,25 @@ def _resolve_output_token_cap(options: Mapping[str, Any]) -> int | None:
     return max(caps) if caps else None
 
 
-def _resolve_reasoning_effort(options: Mapping[str, Any]) -> str | None:
-    effort = options.get("reasoning_effort")
+def _extract_reasoning_effort_from_mapping(source: Mapping[str, Any]) -> str | None:
+    effort = source.get("reasoning_effort")
     if isinstance(effort, str) and effort.strip():
         return effort.strip()
-    reasoning = options.get("reasoning")
+    reasoning = source.get("reasoning")
     if isinstance(reasoning, Mapping):
         nested_effort = reasoning.get("effort")
         if isinstance(nested_effort, str) and nested_effort.strip():
             return nested_effort.strip()
+    return None
+
+
+def _resolve_reasoning_effort(options: Mapping[str, Any]) -> str | None:
+    effort = _extract_reasoning_effort_from_mapping(options)
+    if effort is not None:
+        return effort
+    extra_body = options.get("extra_body")
+    if isinstance(extra_body, Mapping):
+        return _extract_reasoning_effort_from_mapping(extra_body)
     return None
 
 

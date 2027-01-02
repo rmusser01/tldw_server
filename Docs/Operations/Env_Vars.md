@@ -972,5 +972,6 @@ Notes:
 - `WORKFLOWS_PAUSE_POLL_MAX_SEC`: Maximum poll interval (seconds) under exponential backoff while a workflow run is paused.
 
 ## Speculative Voice Turns (ADR-138 / M10)
+- `QWEN2AUDIO_MAX_NEW_TOKENS`: Positive integer override for Qwen2Audio transcription `max_new_tokens` when no explicit parameter is provided (default `1024`).
 - `TLDW_VOICE_SPECULATIVE_TURN_ENABLED`: Master server capability switch enabling cohort-gated speculative voice turn pre-generation (`true|false|1|0`). Default `0` (disabled).
 - `TLDW_VOICE_SPECULATIVE_ROLLOUT_PERCENT`: Integer percentage (`0..100`) of user cohorts eligible for speculative voice turns when `TLDW_VOICE_SPECULATIVE_TURN_ENABLED` is enabled. Default `0`.

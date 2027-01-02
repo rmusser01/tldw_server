@@ -190,9 +190,9 @@ class KokoroAdapter(TTSAdapter):
 
     # Chunking configuration (from Kokoro-FastAPI)
     CHUNK_CONFIG = {
-        "target_min_tokens": 30,  # Lowered for testing
-        "target_max_tokens": 60,  # Lowered for testing (80 tokens in test > 60)
-        "absolute_max_tokens": 150  # Lowered for testing
+        "target_min_tokens": 150,
+        "target_max_tokens": 300,
+        "absolute_max_tokens": 450,
     }
 
     def __init__(self, config: Optional[dict[str, Any]] = None):

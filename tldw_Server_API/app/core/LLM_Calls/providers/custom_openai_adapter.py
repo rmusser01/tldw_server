@@ -81,6 +81,8 @@ class CustomOpenAIAdapter(ChatProvider):
         return {
             "supports_streaming": True,
             "supports_tools": True,
+            "supports_json_object": True,
+            "supports_json_schema": True,
             "default_timeout_seconds": 120,
             "max_output_tokens_default": 4096,
         }
@@ -251,6 +253,7 @@ class CustomOpenAIAdapter(ChatProvider):
             "top_p",
             "top_k",
             "min_p",
+            "repetition_penalty",
             "max_tokens",
             "n",
             "stop",
@@ -259,6 +262,11 @@ class CustomOpenAIAdapter(ChatProvider):
             "logit_bias",
             "seed",
             "response_format",
+            "reasoning_effort",
+            "reasoning",
+            "thinking",
+            "enable_thinking",
+            "chat_template_kwargs",
         ):
             if request.get(k) is not None:
                 payload[k] = request.get(k)

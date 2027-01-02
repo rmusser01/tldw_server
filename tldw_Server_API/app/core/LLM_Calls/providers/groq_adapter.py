@@ -27,6 +27,7 @@ class GroqAdapter(ChatProvider):
         return {
             "supports_streaming": True,
             "supports_tools": True,
+            "supports_json_object": True,
             "default_timeout_seconds": 90,
             "max_output_tokens_default": 4096,
         }
@@ -97,6 +98,7 @@ class GroqAdapter(ChatProvider):
             "frequency_penalty",
             "logit_bias",
             "user",
+            "reasoning_effort",
         ):
             value = request.get(key)
             if value is not None:

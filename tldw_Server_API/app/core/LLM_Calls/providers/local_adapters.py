@@ -963,7 +963,7 @@ def _kobold_request(
     current_temp = temp if temp is not None else float(cfg.get("temperature", 0.7))  # Kobold native 'temp'
     current_top_k = top_k if top_k is not None else cfg.get("top_k")
     current_top_p = top_p if top_p is not None else cfg.get("top_p")
-    current_max_length = max_length if max_length is not None else int(cfg.get('max_length', 200))
+    current_max_length = max_length if max_length is not None else int(cfg.get('max_length', 1024))
     current_stop_sequence = stop_sequence if stop_sequence is not None else cfg.get('stop_sequence')
     current_num_responses = num_responses if num_responses is not None else cfg.get('num_responses')
     current_seed = seed if seed is not None else cfg.get("seed")
@@ -1994,11 +1994,27 @@ def _ollama_request(
     )
 
 
+def _merge_local_extension_extra_body(
+    request: dict[str, Any],
+    keys: tuple[str, ...],
+) -> dict[str, Any] | None:
+    """Fold top-level local-backend extension fields into extra_body when present."""
+    present = {k: request[k] for k in keys if request.get(k) is not None}
+    existing = request.get("extra_body")
+    if not present:
+        return existing if isinstance(existing, dict) else None
+    merged = dict(existing) if isinstance(existing, dict) else {}
+    merged.update(present)
+    return merged
+
+
 class _LocalAdapterBase(ChatProvider):
     """Base adapter for local providers backed by local adapter helpers."""
 
     supports_streaming = True
     supports_tools = False
+    supports_json_object: bool | None = None
+    supports_json_schema: bool | None = None
     default_timeout_seconds = 120
     max_output_tokens_default: int | None = 4096
     _handler = None
@@ -2023,12 +2039,17 @@ class _LocalAdapterBase(ChatProvider):
     )
 
     def capabilities(self) -> dict[str, Any]:
-        return {
+        caps: dict[str, Any] = {
             "supports_streaming": bool(self.supports_streaming),
             "supports_tools": bool(self.supports_tools),
             "default_timeout_seconds": self.default_timeout_seconds,
             "max_output_tokens_default": self.max_output_tokens_default,
         }
+        if self.supports_json_object is not None:
+            caps["supports_json_object"] = bool(self.supports_json_object)
+        if self.supports_json_schema is not None:
+            caps["supports_json_schema"] = bool(self.supports_json_schema)
+        return caps
 
     def _sanitize_request(self, request: dict[str, Any]) -> dict[str, Any]:
         """Discard all request-owned endpoint and transport context."""
@@ -2151,6 +2172,8 @@ class LocalLLMAdapter(_LocalAdapterBase):
 class LlamaCppAdapter(_LocalAdapterBase):
     name = "llama.cpp"
     supports_tools = False
+    supports_json_object = True
+    supports_json_schema = True
     _handler = staticmethod(_llama_request)
 
     strict_async_chat_is_native = True
@@ -2204,6 +2227,18 @@ class LlamaCppAdapter(_LocalAdapterBase):
                     raise ChatConfigurationError(provider=self.name, message="Configured endpoint scope mismatch.")
                 sanitized = validate_payload(self.name, self._sanitize_request(raw))
                 payload = build_openai_chat_payload(sanitized)
+                for local_key in (
+                    "top_k",
+                    "min_p",
+                    "repetition_penalty",
+                    "reasoning_effort",
+                    "reasoning",
+                    "thinking",
+                    "enable_thinking",
+                    "chat_template_kwargs",
+                ):
+                    if sanitized.get(local_key) is not None:
+                        payload[local_key] = sanitized[local_key]
                 payload["stream"] = False
                 payload = merge_extra_body(payload, sanitized)
                 headers = {"Content-Type": "application/json"}
@@ -2239,6 +2274,17 @@ class LlamaCppAdapter(_LocalAdapterBase):
         stream_flag = request.get("stream")
         if streaming is not None:
             stream_flag = streaming
+        extra_body = _merge_local_extension_extra_body(
+            request,
+            (
+                "repetition_penalty",
+                "reasoning_effort",
+                "reasoning",
+                "thinking",
+                "enable_thinking",
+                "chat_template_kwargs",
+            ),
+        )
         return {
             "input_data": request.get("messages") or [],
             "api_key": request.get("api_key"),
@@ -2262,7 +2308,7 @@ class LlamaCppAdapter(_LocalAdapterBase):
             "app_config": request.get("app_config"),
             "credentials_resolved": request.get("credentials_resolved") is True,
             "extra_headers": request.get("extra_headers"),
-            "extra_body": request.get("extra_body"),
+            "extra_body": extra_body,
             "inference_prefix_cache_intent": request.get("inference_prefix_cache_intent"),
         }
 
@@ -2398,12 +2444,25 @@ class TabbyAPIAdapter(_LocalAdapterBase):
 class VLLMAdapter(_LocalAdapterBase):
     name = "vllm"
     supports_tools = True
+    supports_json_object = True
+    supports_json_schema = True
     _handler = staticmethod(_vllm_request)
 
     def _to_handler_args(self, request: dict[str, Any], *, streaming: bool | None) -> dict[str, Any]:
         stream_flag = request.get("stream")
         if streaming is not None:
             stream_flag = streaming
+        extra_body = _merge_local_extension_extra_body(
+            request,
+            (
+                "repetition_penalty",
+                "reasoning_effort",
+                "reasoning",
+                "thinking",
+                "enable_thinking",
+                "chat_template_kwargs",
+            ),
+        )
         return {
             "input_data": request.get("messages") or [],
             "api_key": request.get("api_key"),
@@ -2432,7 +2491,7 @@ class VLLMAdapter(_LocalAdapterBase):
             "app_config": request.get("app_config"),
             "credentials_resolved": request.get("credentials_resolved") is True,
             "extra_headers": request.get("extra_headers"),
-            "extra_body": request.get("extra_body"),
+            "extra_body": extra_body,
             "inference_prefix_cache_intent": request.get("inference_prefix_cache_intent"),
         }
 

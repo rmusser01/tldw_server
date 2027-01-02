@@ -77,15 +77,32 @@ def _truncate_content_by_tokens(
         # A token boundary can bisect a Unicode code point. Drop its incomplete bytes.
         prefix: str = encoding.decode(tokens[:limit], errors="ignore").rstrip()
         candidate = prefix + suffix
-        # Joining the suffix can change token boundaries. Check once, without
-        # searching over and re-encoding increasingly large prefixes.
+        # Joining the suffix can change token boundaries. Trim once if needed, or
+        # fall back to decoding raw tokens[:max_tokens] without exceeding max_tokens.
         if len(encoding.encode(candidate, disallowed_special=())) <= max_tokens:
             return candidate
+        if suffix and limit > 0:
+            trimmed = encoding.decode(tokens[: limit - 1], errors="ignore").rstrip() + suffix
+            if len(encoding.encode(trimmed, disallowed_special=())) <= max_tokens:
+                return trimmed
+        return encoding.decode(tokens[:max_tokens], errors="ignore").rstrip()
     except (ImportError, KeyError, OSError, RuntimeError, ValueError):
         logger.debug("Web evidence tokenizer unavailable, using UTF-8 byte limit")
 
-    # Each BPE token represents at least one byte. This conservative limit
-    # also handles an unavailable tokenizer without splitting a character.
+    # Fallback when tiktoken is unavailable or when its single-pass suffix check
+    # does not fit within max_tokens: approximate ASCII text at ~3 chars/token
+    # (max_chars = max_tokens * 3), which is a safer upper bound for code, URLs,
+    # and digits than 4 chars/token while avoiding 3-4x over-truncation of plain
+    # English evidence. For multi-byte Unicode text (e.g. CJK/emoji where a
+    # single character can encode to multiple BPE tokens), keep the conservative
+    # UTF-8 byte limit so token counts remain safely upper-bounded.
+    if content.isascii():
+        max_chars = max_tokens * 3
+        if len(content) <= max_chars:
+            return content
+        suffix = marker if len(marker) < max_chars else ""
+        return content[:max_chars - len(suffix)].rstrip() + suffix
+
     data = content[:max_tokens + 1].encode("utf-8")
     if len(data) <= max_tokens:
         return content

@@ -117,6 +117,8 @@ def anthropic_messages_to_openai(
 
         if role == "assistant":
             text_parts: list[str] = []
+            thinking_parts: list[str] = []
+            reasoning_details: list[dict[str, Any]] = []
             tool_calls: list[dict[str, Any]] = []
             tool_index = 0
             for block in content:
@@ -127,6 +129,20 @@ def anthropic_messages_to_openai(
                     text = block.get("text")
                     if text is not None:
                         text_parts.append(str(text))
+                elif block_type == "thinking":
+                    thinking_val = block.get("thinking") if block.get("thinking") is not None else block.get("text")
+                    if isinstance(thinking_val, str):
+                        if thinking_val:
+                            thinking_parts.append(thinking_val)
+                        detail: dict[str, Any] = {"type": "thinking", "text": thinking_val}
+                        sig = block.get("signature")
+                        if isinstance(sig, str) and sig:
+                            detail["signature"] = sig
+                        reasoning_details.append(detail)
+                elif block_type == "redacted_thinking":
+                    redacted_data = block.get("data")
+                    if isinstance(redacted_data, str) and redacted_data:
+                        reasoning_details.append({"type": "redacted_thinking", "data": redacted_data})
                 elif block_type == "tool_use":
                     call = _tool_use_to_openai_call(block, tool_index)
                     if call:
@@ -136,6 +152,10 @@ def anthropic_messages_to_openai(
                 "role": "assistant",
                 "content": "".join(text_parts),
             }
+            if thinking_parts:
+                message_payload["reasoning_content"] = "\n".join(thinking_parts)
+            if reasoning_details:
+                message_payload["reasoning_details"] = reasoning_details
             if tool_calls:
                 message_payload["tool_calls"] = tool_calls
             openai_messages.append(message_payload)
@@ -281,7 +301,32 @@ def openai_response_to_anthropic(response: dict[str, Any], *, model: str | None)
     if isinstance(response.get("choices"), list) and response["choices"]:
         choice = response["choices"][0]
     message = (choice or {}).get("message") or {}
-    content_blocks = _openai_content_to_blocks(message.get("content"))
+    content_blocks: list[dict[str, Any]] = []
+    raw_details = message.get("reasoning_details")
+    if isinstance(raw_details, list) and raw_details:
+        for detail in raw_details:
+            if not isinstance(detail, dict):
+                continue
+            dtype = str(detail.get("type") or "thinking").strip().lower()
+            if dtype in {"redacted_thinking", "reasoning.encrypted"}:
+                data = detail.get("data") or detail.get("encrypted")
+                if isinstance(data, str) and data:
+                    content_blocks.append({"type": "redacted_thinking", "data": data})
+            else:
+                thinking_text = detail.get("thinking") if isinstance(detail.get("thinking"), str) else detail.get("text")
+                if isinstance(thinking_text, str) and thinking_text:
+                    blk: dict[str, Any] = {"type": "thinking", "thinking": thinking_text}
+                    sig = detail.get("signature")
+                    if isinstance(sig, str) and sig:
+                        blk["signature"] = sig
+                    content_blocks.append(blk)
+    else:
+        for reasoning_key in ("reasoning_content", "reasoning"):
+            raw_reasoning = message.get(reasoning_key)
+            if isinstance(raw_reasoning, str) and raw_reasoning:
+                content_blocks.append({"type": "thinking", "thinking": raw_reasoning})
+                break
+    content_blocks.extend(_openai_content_to_blocks(message.get("content")))
 
     tool_calls = message.get("tool_calls") or []
     legacy_function_call = message.get("function_call")
@@ -465,6 +510,7 @@ async def openai_stream_to_anthropic(
 ) -> AsyncIterator[str]:
     message_id = f"msg_{uuid.uuid4().hex}"
     message_started = False
+    thinking_block_index: int | None = None
     text_block_index: int | None = None
     next_block_index = 0
     open_blocks: list[int] = []
@@ -624,12 +670,85 @@ async def openai_stream_to_anthropic(
                 )
 
             if isinstance(delta, dict):
+                reasoning_chunk = delta.get("reasoning_content")
+                if reasoning_chunk is None:
+                    reasoning_chunk = delta.get("reasoning")
+                if isinstance(reasoning_chunk, str) and reasoning_chunk:
+                    if text_block_index is not None and text_block_index in open_blocks:
+                        yield _sse_event("content_block_stop", {"index": text_block_index})
+                        open_blocks.remove(text_block_index)
+                        text_block_index = None
+                    if thinking_block_index is None or thinking_block_index not in open_blocks:
+                        thinking_block_index = next_block_index
+                        next_block_index += 1
+                        open_blocks.append(thinking_block_index)
+                        yield _sse_event(
+                            "content_block_start",
+                            {
+                                "index": thinking_block_index,
+                                "content_block": {"type": "thinking", "thinking": ""},
+                            },
+                        )
+                    yield _sse_event(
+                        "content_block_delta",
+                        {
+                            "index": thinking_block_index,
+                            "delta": {"type": "thinking_delta", "thinking": reasoning_chunk},
+                        },
+                    )
+                delta_details = delta.get("reasoning_details")
+                if isinstance(delta_details, list):
+                    for detail in delta_details:
+                        if not isinstance(detail, dict):
+                            continue
+                        detail_type = str(detail.get("type") or "").strip().lower()
+                        if detail_type == "redacted_thinking":
+                            redacted_data = detail.get("data")
+                            if isinstance(redacted_data, str) and redacted_data:
+                                if thinking_block_index is not None and thinking_block_index in open_blocks:
+                                    yield _sse_event("content_block_stop", {"index": thinking_block_index})
+                                    open_blocks.remove(thinking_block_index)
+                                    thinking_block_index = None
+                                if text_block_index is not None and text_block_index in open_blocks:
+                                    yield _sse_event("content_block_stop", {"index": text_block_index})
+                                    open_blocks.remove(text_block_index)
+                                    text_block_index = None
+                                redacted_index = next_block_index
+                                next_block_index += 1
+                                yield _sse_event(
+                                    "content_block_start",
+                                    {
+                                        "index": redacted_index,
+                                        "content_block": {
+                                            "type": "redacted_thinking",
+                                            "data": redacted_data,
+                                        },
+                                    },
+                                )
+                                yield _sse_event("content_block_stop", {"index": redacted_index})
+                        elif (
+                            isinstance(detail.get("signature"), str)
+                            and detail["signature"]
+                            and thinking_block_index is not None
+                            and thinking_block_index in open_blocks
+                        ):
+                            yield _sse_event(
+                                "content_block_delta",
+                                {
+                                    "index": thinking_block_index,
+                                    "delta": {"type": "signature_delta", "signature": detail["signature"]},
+                                },
+                            )
                 content = delta.get("content")
                 if content is not None:
                     if not isinstance(content, str):
                         yield _openai_error_to_anthropic_event({})
                         return
-                    if text_block_index is None:
+                    if thinking_block_index is not None and thinking_block_index in open_blocks:
+                        yield _sse_event("content_block_stop", {"index": thinking_block_index})
+                        open_blocks.remove(thinking_block_index)
+                        thinking_block_index = None
+                    if text_block_index is None or text_block_index not in open_blocks:
                         text_block_index = next_block_index
                         next_block_index += 1
                         open_blocks.append(text_block_index)

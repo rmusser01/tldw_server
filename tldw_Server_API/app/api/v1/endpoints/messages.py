@@ -1183,6 +1183,10 @@ def _build_openai_call_params(
     ) if request_data.tools else None
     tool_choice = anthropic_tool_choice_to_openai(request_data.tool_choice)
 
+    from tldw_Server_API.app.core.LLM_Calls.capability_registry import get_allowed_fields
+    from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
+
+    allowed_provider_fields = get_allowed_fields(canonical_provider_name(provider) or provider)
     call_params: dict[str, Any] = {
         "api_provider": provider,
         "model": model,
@@ -1195,12 +1199,15 @@ def _build_openai_call_params(
         "stream": _extract_stream_flag(request_data.stream),
         "temperature": request_data.temperature,
         "top_p": request_data.top_p,
-        "top_k": request_data.top_k,
+        "top_k": request_data.top_k if "top_k" in allowed_provider_fields else None,
         "max_tokens": request_data.max_tokens,
         "stop": request_data.stop_sequences,
         "tools": tools,
         "tool_choice": tool_choice,
     }
+    thinking_cfg = getattr(request_data, "thinking", None)
+    if thinking_cfg is not None and "thinking" in allowed_provider_fields:
+        call_params["thinking"] = thinking_cfg
     return call_params
 
 

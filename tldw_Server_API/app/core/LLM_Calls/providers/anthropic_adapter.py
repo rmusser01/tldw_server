@@ -286,7 +286,8 @@ class AnthropicAdapter(ChatProvider):
                 continue
             content = msg.get("content")
             parts: list[dict[str, Any]] = []
-            if isinstance(content, str):
+            has_thinking_parts = False
+            if isinstance(content, str) and content:
                 parts.append({"type": "text", "text": content})
             elif isinstance(content, list):
                 for p in content:
@@ -299,7 +300,36 @@ class AnthropicAdapter(ChatProvider):
                         src = self._anthropic_image_source_from_part(p.get("image_url", {}))
                         if src:
                             parts.append({"type": "image", "source": src})
+                    elif role == "assistant" and pt == "thinking":
+                        t_block: dict[str, Any] = {
+                            "type": "thinking",
+                            "thinking": str(p.get("thinking") if p.get("thinking") is not None else p.get("text", "")),
+                        }
+                        if isinstance(p.get("signature"), str) and p["signature"]:
+                            t_block["signature"] = p["signature"]
+                        parts.append(t_block)
+                        has_thinking_parts = True
+                    elif role == "assistant" and pt == "redacted_thinking" and isinstance(p.get("data"), str):
+                        parts.append({"type": "redacted_thinking", "data": p["data"]})
+                        has_thinking_parts = True
             if role == "assistant":
+                if not has_thinking_parts and isinstance(msg.get("reasoning_details"), list):
+                    thinking_prefix: list[dict[str, Any]] = []
+                    for detail in msg["reasoning_details"]:
+                        if not isinstance(detail, dict):
+                            continue
+                        dtype = str(detail.get("type") or "").strip().lower()
+                        if dtype == "redacted_thinking" and isinstance(detail.get("data"), str) and detail["data"]:
+                            thinking_prefix.append({"type": "redacted_thinking", "data": detail["data"]})
+                        elif dtype in {"thinking", "reasoning"}:
+                            t_text = detail.get("thinking") if isinstance(detail.get("thinking"), str) else detail.get("text")
+                            sig = detail.get("signature")
+                            if isinstance(t_text, str) and isinstance(sig, str) and sig:
+                                thinking_prefix.append(
+                                    {"type": "thinking", "thinking": t_text, "signature": sig}
+                                )
+                    if thinking_prefix:
+                        parts = thinking_prefix + parts
                 tool_calls = msg.get("tool_calls")
                 if isinstance(tool_calls, list):
                     for tc in tool_calls:
@@ -335,14 +365,37 @@ class AnthropicAdapter(ChatProvider):
                     "role": "user",
                     "content": "Continue from where your previous response ended. Return only the continuation.",
                 })
-        payload = {
+        extra_body = request.get("extra_body")
+        extra_max_tokens = extra_body.get("max_tokens") if isinstance(extra_body, dict) else None
+        thinking_cfg = request.get("thinking")
+        effective_thinking = thinking_cfg if isinstance(thinking_cfg, dict) else (
+            extra_body.get("thinking")
+            if isinstance(extra_body, dict) and isinstance(extra_body.get("thinking"), dict)
+            else None
+        )
+        resolved_max_tokens = request.get("max_tokens")
+        if resolved_max_tokens is None:
+            resolved_max_tokens = extra_max_tokens
+        if resolved_max_tokens is None:
+            budget_tokens = (
+                effective_thinking.get("budget_tokens")
+                if isinstance(effective_thinking, dict)
+                else None
+            )
+            if isinstance(budget_tokens, int) and not isinstance(budget_tokens, bool) and budget_tokens > 0:
+                resolved_max_tokens = max(8192, budget_tokens + 1024)
+            else:
+                resolved_max_tokens = 8192
+        payload: dict[str, Any] = {
             "model": model,
             "messages": messages,
-            "max_tokens": request.get("max_tokens") or 1024,
+            "max_tokens": resolved_max_tokens,
         }
         system_message = self._system_content(request.get("system_message"), system_roles)
         if system_message:
             payload["system"] = system_message
+        if thinking_cfg is not None:
+            payload["thinking"] = thinking_cfg
         if request.get("temperature") is not None:
             payload["temperature"] = request.get("temperature")
         if request.get("top_p") is not None:
@@ -406,7 +459,20 @@ class AnthropicAdapter(ChatProvider):
                         payload["tool_choice"] = {"type": "tool", "name": str(name)}
             except _ANTHROPIC_NONCRITICAL_EXCEPTIONS:
                 pass
+        return self._strip_incompatible_thinking_sampling_params(payload)
+
+    @staticmethod
+    def _strip_incompatible_thinking_sampling_params(payload: dict[str, Any]) -> dict[str, Any]:
+        """Strip sampling parameters Anthropic rejects when extended/adaptive thinking is enabled."""
+        thinking = payload.get("thinking")
+        if isinstance(thinking, dict) and thinking.get("type") in {"enabled", "adaptive"}:
+            for incompatible in ("temperature", "top_p", "top_k"):
+                payload.pop(incompatible, None)
         return payload
+
+    def _finalize_payload(self, payload: dict[str, Any], request: dict[str, Any]) -> dict[str, Any]:
+        payload = merge_extra_body(payload, request)
+        return self._strip_incompatible_thinking_sampling_params(payload)
 
     @staticmethod
     def _usage_block(usage: dict[str, Any]) -> dict[str, Any]:
@@ -448,6 +514,8 @@ class AnthropicAdapter(ChatProvider):
             return data
         parts = data.get("content") or []
         text_parts: list[str] = []
+        thinking_parts: list[str] = []
+        reasoning_details: list[dict[str, Any]] = []
         tool_calls: list[dict[str, Any]] = []
         if isinstance(parts, list):
             for p in parts:
@@ -455,6 +523,20 @@ class AnthropicAdapter(ChatProvider):
                     continue
                 if p.get("type") == "text":
                     text_parts.append(p.get("text", ""))
+                elif p.get("type") == "thinking":
+                    thinking_text = p.get("thinking")
+                    if isinstance(thinking_text, str):
+                        if thinking_text:
+                            thinking_parts.append(thinking_text)
+                        detail: dict[str, Any] = {"type": "thinking", "text": thinking_text}
+                        sig = p.get("signature")
+                        if isinstance(sig, str) and sig:
+                            detail["signature"] = sig
+                        reasoning_details.append(detail)
+                elif p.get("type") == "redacted_thinking":
+                    redacted_data = p.get("data")
+                    if isinstance(redacted_data, str) and redacted_data:
+                        reasoning_details.append({"type": "redacted_thinking", "data": redacted_data})
                 elif p.get("type") == "tool_use":
                     tool_id = p.get("id") or f"anthropic_tool_{len(tool_calls)}"
                     name = p.get("name") or ""
@@ -471,6 +553,11 @@ class AnthropicAdapter(ChatProvider):
         content_text = "\n".join([t for t in text_parts if t]).strip()
         if content_text:
             message_payload["content"] = content_text
+        reasoning_text = "\n".join(thinking_parts)
+        if reasoning_text:
+            message_payload["reasoning_content"] = reasoning_text
+        if reasoning_details:
+            message_payload["reasoning_details"] = reasoning_details
         if tool_calls:
             message_payload["tool_calls"] = tool_calls
         finish_reason_map = {"end_turn": "stop", "max_tokens": "length", "stop_sequence": "stop", "tool_use": "tool_calls"}
@@ -502,7 +589,7 @@ class AnthropicAdapter(ChatProvider):
             payload = self._build_payload(request)
             payload["stream"] = False
             payload, cache_intent_diagnostic = apply_billing_prompt_cache_intent(self.name, payload, request)
-            payload = merge_extra_body(payload, request)
+            payload = self._finalize_payload(payload, request)
             headers = merge_extra_headers(headers, request)
             try:
                 resolved_timeout = self._resolve_timeout(request, timeout)
@@ -531,7 +618,7 @@ class AnthropicAdapter(ChatProvider):
             payload = self._build_payload(request)
             payload["stream"] = True
             payload, _cache_intent_diagnostic = apply_billing_prompt_cache_intent(self.name, payload, request)
-            payload = merge_extra_body(payload, request)
+            payload = self._finalize_payload(payload, request)
             headers = merge_extra_headers(headers, request)
             usage: dict[str, Any] = {}
             try:
@@ -579,7 +666,8 @@ class AnthropicAdapter(ChatProvider):
                                     usage.update({k: v for k, v in counts.items() if v is not None})
                             if ev_type == "content_block_start":
                                 cb = ev.get("content_block", {})
-                                if cb.get("type") == "tool_use":
+                                cb_type = cb.get("type")
+                                if cb_type == "tool_use":
                                     idx = int(ev.get("index", 0))
                                     tool_id = cb.get("id") or f"anthropic_tool_{tool_counter}"
                                     tool_name = cb.get("name") or None
@@ -588,6 +676,25 @@ class AnthropicAdapter(ChatProvider):
                                     tool_states[idx] = block
                                     tool_counter += 1
                                     yield block.chunk("", tool_id=tool_id, name=tool_name, provider_response=ev)
+                                elif cb_type == "thinking":
+                                    initial_thinking = cb.get("thinking")
+                                    if isinstance(initial_thinking, str) and initial_thinking:
+                                        yield sse_data({
+                                            "choices": [{"index": 0, "delta": {"reasoning_content": initial_thinking}}],
+                                            "provider_response": ev,
+                                        })
+                                elif cb_type == "redacted_thinking":
+                                    redacted_data = cb.get("data")
+                                    if isinstance(redacted_data, str) and redacted_data:
+                                        yield sse_data({
+                                            "choices": [{
+                                                "index": 0,
+                                                "delta": {
+                                                    "reasoning_details": [{"type": "redacted_thinking", "data": redacted_data}]
+                                                },
+                                            }],
+                                            "provider_response": ev,
+                                        })
                             elif ev_type == "content_block_delta":
                                 delta = ev.get("delta", {})
                                 idx = int(ev.get("index", 0))
@@ -598,6 +705,25 @@ class AnthropicAdapter(ChatProvider):
                                         "choices": [{"delta": {"content": text}}],
                                         "provider_response": ev,
                                     })
+                                elif dt == "thinking_delta" and "thinking" in delta:
+                                    thinking_text = delta.get("thinking") or ""
+                                    if thinking_text:
+                                        yield sse_data({
+                                            "choices": [{"index": 0, "delta": {"reasoning_content": thinking_text}}],
+                                            "provider_response": ev,
+                                        })
+                                elif dt == "signature_delta" and "signature" in delta:
+                                    signature = delta.get("signature") or ""
+                                    if signature:
+                                        yield sse_data({
+                                            "choices": [{
+                                                "index": 0,
+                                                "delta": {
+                                                    "reasoning_details": [{"type": "thinking", "signature": signature}]
+                                                },
+                                            }],
+                                            "provider_response": ev,
+                                        })
                                 elif dt == "input_json_delta" and idx in tool_states:
                                     partial = delta.get("partial_json", "")
                                     if partial:

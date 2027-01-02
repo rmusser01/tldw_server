@@ -53,6 +53,7 @@ class OpenRouterAdapter(ChatProvider):
         return {
             "supports_streaming": True,
             "supports_tools": True,
+            "supports_json_object": True,
             "default_timeout_seconds": 90,
             "max_output_tokens_default": 8192,
         }
@@ -145,12 +146,18 @@ class OpenRouterAdapter(ChatProvider):
             "top_p",
             "top_k",
             "min_p",
+            "repetition_penalty",
             "max_tokens",
             "n",
             "presence_penalty",
             "frequency_penalty",
             "logit_bias",
             "user",
+            "reasoning_effort",
+            "reasoning",
+            "thinking",
+            "enable_thinking",
+            "chat_template_kwargs",
         ):
             val = request.get(key)
             if val is not None:

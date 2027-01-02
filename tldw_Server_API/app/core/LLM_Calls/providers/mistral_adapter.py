@@ -8,6 +8,7 @@ from typing import Any
 from tldw_Server_API.app.core.http_client import (
     create_client as _hc_create_client,
 )
+from tldw_Server_API.app.core.LLM_Calls.adapter_utils import _safe_cast
 from tldw_Server_API.app.core.LLM_Calls.capability_registry import validate_payload
 from tldw_Server_API.app.core.LLM_Calls.payload_utils import merge_extra_body, merge_extra_headers
 from tldw_Server_API.app.core.LLM_Calls.streaming import (
@@ -28,6 +29,7 @@ class MistralAdapter(ChatProvider):
         return {
             "supports_streaming": True,
             "supports_tools": True,
+            "supports_json_object": True,
             "default_timeout_seconds": 60,
             "max_output_tokens_default": 8192,
         }
@@ -63,15 +65,25 @@ class MistralAdapter(ChatProvider):
         if merged.get("model") is None:
             merged["model"] = cfg.get("model") or "mistral-large-latest"
         if merged.get("temperature") is None and cfg.get("temperature") is not None:
-            merged["temperature"] = cfg.get("temperature")
+            cast_temp = _safe_cast(cfg.get("temperature"), float, None)
+            if cast_temp is not None:
+                merged["temperature"] = cast_temp
         if merged.get("top_p") is None and cfg.get("top_p") is not None:
-            merged["top_p"] = cfg.get("top_p")
+            cast_top_p = _safe_cast(cfg.get("top_p"), float, None)
+            if cast_top_p is not None:
+                merged["top_p"] = cast_top_p
         if merged.get("max_tokens") is None and cfg.get("max_tokens") is not None:
-            merged["max_tokens"] = cfg.get("max_tokens")
+            cast_max = _safe_cast(cfg.get("max_tokens"), int, None)
+            if cast_max is not None:
+                merged["max_tokens"] = cast_max
         if merged.get("seed") is None and cfg.get("random_seed") is not None:
-            merged["seed"] = cfg.get("random_seed")
+            cast_seed = _safe_cast(cfg.get("random_seed"), int, None)
+            if cast_seed is not None:
+                merged["seed"] = cast_seed
         if merged.get("top_k") is None and cfg.get("top_k") is not None:
-            merged["top_k"] = cfg.get("top_k")
+            cast_top_k = _safe_cast(cfg.get("top_k"), int, None)
+            if cast_top_k is not None:
+                merged["top_k"] = cast_top_k
         if merged.get("safe_prompt") is None and cfg.get("safe_prompt") is not None:
             merged["safe_prompt"] = cfg.get("safe_prompt")
         if merged.get("tools") is None and cfg.get("tools") is not None:
