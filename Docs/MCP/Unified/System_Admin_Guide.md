@@ -139,7 +139,6 @@ MCP_WS_ALLOW_QUERY_AUTH=false
 
 # Monitoring
 MCP_METRICS_ENABLED=true
-MCP_METRICS_PORT=9090
 MCP_HEALTH_PATH=/api/v1/mcp/health
 
 # Module Configuration
@@ -213,11 +212,15 @@ server {
         client_max_body_size 10M;
     }
 
-    # Metrics endpoint (internal only)
-    location /metrics {
+    # Metrics (internal only); the API serves them itself, there is no separate metrics port
+    location /api/v1/mcp/metrics {
         allow 10.0.0.0/8;
         deny all;
-        proxy_pass http://127.0.0.1:9090/metrics;
+        proxy_pass http://mcp_backend;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
     }
 }
 ```
@@ -263,7 +266,6 @@ certbot certonly --nginx -d mcp.example.com
 ufw allow 22/tcp        # SSH
 ufw allow 443/tcp       # HTTPS
 ufw allow 8000/tcp      # MCP API (if direct access needed)
-ufw allow from 10.0.0.0/8 to any port 9090  # Metrics (internal only)
 ufw enable
 ```
 
@@ -397,14 +399,20 @@ MCP_REDIS_POOL_SIZE=10
 # /etc/prometheus/prometheus.yml
 scrape_configs:
   - job_name: 'mcp_unified'
+    metrics_path: /api/v1/mcp/metrics/prometheus
+    authorization:
+      type: Bearer
+      # File with an API key whose principal has the system.logs permission
+      credentials_file: /etc/prometheus/secrets/tldw_metrics_api_key
     static_configs:
-      - targets: ['localhost:9090']
-    metrics_path: '/metrics'
+      - targets: ['localhost:8000']
     scrape_interval: 30s
 ```
 
+The MCP metrics are only on this route of the API, not on its `/metrics` route or on a port of their own. The example fits a Prometheus on the API's host. From another host or a container the API answers `403 Client IP not allowed` until `MCP_ALLOWED_IPS` includes the address of Prometheus; see "MCP Unified" in `Docs/Deployment/Monitoring/Metrics_Cheatsheet.md`.
+
 ### 2. Grafana Dashboard
-Import the provided dashboard JSONs from `Docs/Deployment/Monitoring/` (or the curated samples in `Samples/Grafana/`) to bootstrap observability.
+Import the provided dashboard JSONs from `Docs/Deployment/Monitoring/` (or the curated samples in `Helper_Scripts/Samples/Grafana/`) to bootstrap observability.
 
 Key metrics to monitor:
 - Request rate and latency
@@ -685,7 +693,7 @@ systemctl reload tldw-mcp
 
 ### Monitoring URLs
 - Health check: `https://mcp.example.com/api/v1/mcp/health`
-- Metrics: `http://localhost:9090/metrics` (internal only)
+- Metrics: `http://localhost:8000/api/v1/mcp/metrics/prometheus` (internal only, needs a login)
 - Status: `https://mcp.example.com/api/v1/mcp/status`
 
 ### Emergency Procedures

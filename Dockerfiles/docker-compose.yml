@@ -29,6 +29,9 @@ services:
       # Jobs module backend (optional): set to Postgres DSN to use the postgres service
       # Example: postgresql://tldw_user:TestPassword123!@postgres:5432/tldw_users
       - JOBS_DB_URL=${JOBS_DB_URL:-}
+      # Clients the MCP routes accept, also for a Prometheus container
+      # (Docs/Deployment/Monitoring/Metrics_Cheatsheet.md, "MCP Unified").
+      - MCP_ALLOWED_IPS=${MCP_ALLOWED_IPS:-127.0.0.1,::1}
       # Optional OpenTelemetry envs can be passed through here
       # Worker count. Default 4. Set to 1-2 for machines with <4GB RAM.
       - UVICORN_WORKERS=${UVICORN_WORKERS:-4}
@@ -53,10 +56,11 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-tldw_users}
       POSTGRES_USER: ${POSTGRES_USER:-tldw_user}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-TestPassword123!}
+    # This machine only: "Database ports" in README.md says how to connect from another one.
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -67,7 +71,7 @@ services:
     image: redis:7-alpine
     container_name: tldw-redis
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     command: redis-server --appendonly yes --maxmemory 512mb --maxmemory-policy allkeys-lru
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]

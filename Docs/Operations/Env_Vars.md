@@ -125,7 +125,7 @@ Config file overrides (`Config_Files/config.txt`)
 - `RUN_PG_JOBS_TESTS`: Enable Jobs outbox Postgres tests (`1|true|yes`). Disabled by default due to environment variability.
 - `TLDW_TEST_NO_DOCKER`: When set (`1|true|yes`), disables auto-start of a local Postgres Docker container during Jobs tests.
 - `TLDW_TEST_PG_IMAGE`: Docker image for the optional local Postgres used by Jobs tests (default `postgres:15`).
-- `TLDW_TEST_PG_CONTAINER_NAME`: Container name for the optional local Postgres (default `tldw_jobs_postgres_test`).
+- `TLDW_TEST_PG_CONTAINER_NAME`: Container name for the optional local Postgres (default `tldw_postgres_test`).
   - The Jobs tests/fixtures first try a TCP probe to the configured DSN; when unreachable and the host is local, they attempt to start this container unless `TLDW_TEST_NO_DOCKER` is set.
   - You can also set `POSTGRES_TEST_*` vars or `JOBS_DB_URL` explicitly to point at an existing cluster.
 
@@ -869,12 +869,13 @@ Non‑prod defaults
 
 - Prometheus container
   - Configured via mounted `prometheus.yml`; see `tldw_Server_API/Config_Files/prometheus.yml` (sample provided).
+  - `TLDW_PROMETHEUS_CONFIG`: Absolute path of your own copy, mounted instead by `Dockerfiles/docker-compose.embeddings.yml`.
   - No mandatory env vars by default; override scrape targets in the YAML.
 
 Dashboards/Alerts/Annotations
 - Dashboards are provisioned from `Docs/Deployment/Monitoring/` (mounted to `/var/lib/grafana/dashboards`).
 - Alerts are provisioned from `Docs/Deployment/Monitoring/Alerts` (mounted to `/etc/grafana/provisioning/alerting`).
-- A sample Prometheus-backed annotations source is provisioned from `Samples/Grafana/provisioning/annotations/deploys.yml`.
+- A sample Prometheus-backed annotations source is provisioned from `Helper_Scripts/Samples/Grafana/provisioning/annotations/deploys.yml`.
   - Push a metric like `tldw_deploy_info{version="vX.Y.Z",git_sha="..."} 1` at deploy time to see release markers.
 
 ## Monitoring & Alerts

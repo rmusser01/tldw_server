@@ -23,7 +23,7 @@ Deployment mode chooser:
 | Offline or air-gapped | [Offline and air-gapped deployment](../Deployment/offline-air-gapped.md) | You need controlled egress, preloaded models, or disconnected operation. | Validate provider, model, and package assumptions before first production use. |
 | Sidecar workers | [Sidecar workers](../Deployment/Sidecar_Workers.md) | You want background workers split from the API/WebUI process. | Use the profile guide first, then add worker compose or service units after the base stack verifies. |
 | Audio or GPU setup | [CPU audio setup](./First_Time_Audio_Setup_CPU.md) or [GPU/accelerated audio setup](./First_Time_Audio_Setup_GPU_Accelerated.md) | Speech, transcription, TTS, or diarization is part of day-one setup. | Start from a healthy base profile, then add CPU or GPU audio prerequisites. |
-| Monitoring and operations | `make monitoring-up` plus `Docs/Deployment/Monitoring/README.md` | You need Prometheus, Grafana, Alertmanager, or operator runbooks. | Monitoring published output is generated as top-level `Docs/Published/Monitoring`; do not move it by hand. |
+| Monitoring and operations | `make monitoring-up` plus `Docs/Operations/monitoring/README.md` | You need Prometheus, Grafana, Alertmanager, or operator runbooks. | Monitoring published output is generated as top-level `Docs/Published/Monitoring`; do not move it by hand. |
 
 Canonical base profiles:
 

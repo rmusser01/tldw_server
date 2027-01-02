@@ -201,7 +201,7 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"  # this host only; tldw_server uses postgres:5432
 
   tldw_server:
     build: .
@@ -217,6 +217,8 @@ services:
 volumes:
   postgres_data:
 ```
+
+To connect to PostgreSQL from another machine, see [Database ports](https://github.com/rmusser01/tldw_server/blob/dev/Dockerfiles/README.md#database-ports).
 
 ### Docker with SQLite
 

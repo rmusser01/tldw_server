@@ -223,6 +223,21 @@ Notes:
   - Security: access is enforced via authentication and the `system.logs` permission on the AuthPrincipal; the endpoint can be safely exposed to Prometheus scrapers that authenticate with a suitably privileged principal, though restricting network exposure or using an authing proxy remains recommended for defense in depth.
   - If Prometheus client is not installed, the endpoint returns a placeholder comment.
   - Migration note: existing Prometheus scrapers must authenticate using a principal that holds the `system.logs` permission (for example, via an API key or JWT with that claim). Without this permission, the endpoint returns `403 Forbidden` and no metrics are exposed.
+  - Like every MCP route it accepts only the addresses in `MCP_ALLOWED_IPS` (default `127.0.0.1,::1`) and answers `403 Client IP not allowed` to others, also to a Prometheus container. Set it in the API's environment to the loopback addresses plus the address of Prometheus, for example `MCP_ALLOWED_IPS=127.0.0.1,::1,172.30.0.200`. The Compose files in `Dockerfiles` pass it to the API from your shell or `--env-file`, the multi-user and production files from their own env file. A container keeps its address only if you give it a fixed one, as below. The API then refuses to start without its own `MCP_JWT_SECRET` and `MCP_API_KEY_SALT` (at least 32 characters each); the app container generates them on its first run. Avoid the whole Docker subnet: clients that come through a published port or a reverse proxy can have an address in it, so they would all pass. MCP tools and metrics still need a login, but the MCP status, health and catalog routes do not. Behind a proxy set `MCP_TRUST_X_FORWARDED=true` and `MCP_TRUSTED_PROXY_IPS`, so that the API checks the client's own address.
+  - To give Prometheus a fixed address, save this as `prometheus-address.yml` and add `-f prometheus-address.yml` after the other Compose files. The address needs a subnet of your choice that no other Docker network uses. The next `docker compose ... up -d` recreates the network and its containers (checked with Compose 5.8; before 2.37 run `docker compose ... down` first, without `-v`, which deletes the data). In the production stack the network is `edge` and already has your `TLDW_EDGE_SUBNET`, so there Prometheus only needs the `ipv4_address`, on `edge`.
+    ```yaml
+    services:
+      prometheus:
+        networks:
+          default:
+            ipv4_address: 172.30.0.200
+    networks:
+      default:
+        ipam:
+          config:
+            - subnet: 172.30.0.0/24
+              ip_range: 172.30.0.0/25  # the other containers get addresses below .128
+    ```
 
 ## Grafana Provisioning
 
@@ -268,6 +283,8 @@ Note: If your Prometheus datasource UID is not `prometheus`, update dashboards v
 Copy alert rules to a mounted path, e.g., `/etc/grafana/provisioning/alerting`:
 - `Docs/Deployment/Monitoring/Alerts/app-alerts.yml`
 - `Docs/Deployment/Monitoring/Alerts/mcp-alerts.yml`
+- `Docs/Deployment/Monitoring/Alerts/rag-alerts.yml`
+- `Docs/Deployment/Monitoring/Alerts/rag-slo-alerts.yml`
 
 Grafana auto-discovers `.yml` rules under the alerting directory on startup.
 

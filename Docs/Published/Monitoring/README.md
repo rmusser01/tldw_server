@@ -53,7 +53,7 @@ Tracing quick check (OTLP)
 - Providers that support `traceparent` will receive the header injected by the HTTP client.
 
 Provisioning
-- Example provisioning files: `Samples/Grafana/provisioning/*`
+- Example provisioning files: `Helper_Scripts/Samples/Grafana/provisioning/*`
 - Map this directory into `/var/lib/grafana/dashboards` to auto-load all dashboards.
 
 Prometheus Scrape

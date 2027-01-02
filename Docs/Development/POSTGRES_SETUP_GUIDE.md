@@ -9,16 +9,16 @@ This guide will help you set up PostgreSQL to test the multi-user authentication
 If you have Docker installed, this is the quickest way:
 
 ```bash
-# 1. Start PostgreSQL container
+# 1. Start PostgreSQL container, for this machine only: the password below is public
 docker run --name tldw-postgres \
   -e POSTGRES_USER=tldw_user \
   -e POSTGRES_PASSWORD=TestPassword123! \
   -e POSTGRES_DB=tldw_multiuser \
-  -p 5432:5432 \
+  -p 127.0.0.1:5432:5432 \
   -d postgres:18-bookworm
 
-# 2. Wait a few seconds for it to start, then apply the schema
-sleep 5
+# 2. Wait until it accepts TCP connections (its first-start server does not), then apply the schema
+until docker exec tldw-postgres pg_isready -h 127.0.0.1 -U tldw_user; do sleep 1; done
 docker exec -i tldw-postgres psql -U tldw_user -d tldw_multiuser < tldw_Server_API/Databases/Postgres/Schema/postgresql_users.sql
 
 # 3. Test the connection
@@ -28,6 +28,8 @@ python test_postgres_connection.py
 docker stop tldw-postgres
 docker rm tldw-postgres
 ```
+
+To connect from another machine, see [Database ports](https://github.com/rmusser01/tldw_server/blob/dev/Dockerfiles/README.md#database-ports).
 
 ### Option 2: macOS with Homebrew
 

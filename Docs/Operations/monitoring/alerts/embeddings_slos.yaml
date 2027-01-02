@@ -2,11 +2,12 @@ groups:
   - name: tldw-embeddings-slos
     rules:
       - alert: EmbeddingsErrorBudgetBurn
-        expr: (
-          sum(increase(embedding_stage_jobs_failed_total[1h]))
-          /
-          (sum(increase(embedding_stage_jobs_failed_total[1h])) + sum(increase(embedding_stage_jobs_processed_total[1h])))
-        ) > 0.005
+        expr: |
+          (
+            sum(increase(embedding_stage_jobs_failed_total[1h]))
+            /
+            (sum(increase(embedding_stage_jobs_failed_total[1h])) + sum(increase(embedding_stage_jobs_processed_total[1h])))
+          ) > 0.005
         for: 10m
         labels:
           severity: critical

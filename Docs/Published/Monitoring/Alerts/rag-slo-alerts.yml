@@ -8,8 +8,10 @@ groups:
       # p95 latency SLO for RAG endpoints
       - uid: tldw_rag_p95_latency
         title: RAG p95 latency high
-        condition: C
+        condition: B
         for: 10m
+        noDataState: OK
+        execErrState: Error
         annotations:
           summary: 'RAG p95 latency over SLO threshold'
           description: 'p95(http_request_duration_seconds{endpoint=~"/api/v1/rag.*"}) > 2.0s'
@@ -18,28 +20,32 @@ groups:
         data:
           - refId: A
             datasourceUid: prometheus
+            relativeTimeRange:
+              from: 300
+              to: 0
             model:
               editorMode: code
               expr: histogram_quantile(0.95, sum by (le,endpoint) (rate(http_request_duration_seconds_bucket{endpoint=~"/api/v1/rag.*"}[5m])))
-              instant: false
-              range: true
+              instant: true
+              range: false
           - refId: B
             datasourceUid: __expr__
             model:
-              type: math
-              expression: A
-          - refId: C
-            datasourceUid: __expr__
-            model:
               type: threshold
-              params:
-                - 2
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 2
 
       # Faithfulness SLO: supported/(supported+refuted+nei) >= X
       - uid: tldw_rag_faithfulness_low
         title: RAG faithfulness ratio low
         condition: D
         for: 15m
+        noDataState: OK
+        execErrState: Error
         annotations:
           summary: 'RAG faithfulness below threshold'
           description: '1 - (unsupported/total) < 0.85 over 15m'
@@ -48,35 +54,47 @@ groups:
         data:
           - refId: A
             datasourceUid: prometheus
+            relativeTimeRange:
+              from: 900
+              to: 0
             model:
               editorMode: code
               expr: sum(rate(rag_unsupported_claims_total[15m]))
-              instant: false
-              range: true
+              instant: true
+              range: false
           - refId: B
             datasourceUid: prometheus
+            relativeTimeRange:
+              from: 900
+              to: 0
             model:
               editorMode: code
               expr: sum(rate(rag_total_claims_checked_total[15m]))
-              instant: false
-              range: true
+              instant: true
+              range: false
           - refId: C
             datasourceUid: __expr__
             model:
               type: math
-              expression: 1 - (A / clamp_min(B, 1))
+              expression: 1 - $A / $B
           - refId: D
             datasourceUid: __expr__
             model:
               type: threshold
-              params:
-                - 0.85
+              expression: C
+              conditions:
+                - evaluator:
+                    type: lt
+                    params:
+                      - 0.85
 
       # Burn rate: combine error budget ratio with short window
       - uid: tldw_rag_burn_rate
         title: RAG burn rate high
-        condition: E
+        condition: D
         for: 15m
+        noDataState: OK
+        execErrState: Error
         annotations:
           summary: 'RAG burn rate high for endpoints'
           description: 'p95 latency and faithfulness SLOs breaching while traffic present'
@@ -85,30 +103,36 @@ groups:
         data:
           - refId: A
             datasourceUid: prometheus
+            relativeTimeRange:
+              from: 300
+              to: 0
             model:
               editorMode: code
               expr: histogram_quantile(0.95, sum by (le,endpoint) (rate(http_request_duration_seconds_bucket{endpoint=~"/api/v1/rag.*"}[5m])))
-              instant: false
-              range: true
+              instant: true
+              range: false
           - refId: B
+            datasourceUid: prometheus
+            relativeTimeRange:
+              from: 300
+              to: 0
+            model:
+              editorMode: code
+              expr: (1 - (sum(rate(rag_unsupported_claims_total[5m])) / sum(rate(rag_total_claims_checked_total[5m]))))
+              instant: true
+              range: false
+          - refId: C
             datasourceUid: __expr__
             model:
               type: math
-              expression: A - 2
-          - refId: C
-            datasourceUid: prometheus
-            model:
-              editorMode: code
-              expr: (1 - (sum(rate(rag_unsupported_claims_total[5m])) / clamp_min(sum(rate(rag_total_claims_checked_total[5m])), 1)))
-              instant: false
-              range: true
+              expression: $A > 2 && $B < 0.85
           - refId: D
             datasourceUid: __expr__
             model:
-              type: math
-              expression: 0.85 - C
-          - refId: E
-            datasourceUid: __expr__
-            model:
-              type: math
-              expression: (B > 0) * (D > 0)
+              type: threshold
+              expression: C
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 0

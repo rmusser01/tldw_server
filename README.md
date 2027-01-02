@@ -915,42 +915,40 @@ docker compose -f Dockerfiles/docker-compose.yml up -d postgres redis
 
 Prometheus + Grafana (embeddings compose, monitoring profile)
 ```bash
-docker compose -f Dockerfiles/docker-compose.embeddings.yml --profile monitoring up -d prometheus grafana
+docker compose -f Dockerfiles/docker-compose.yml -f Dockerfiles/docker-compose.embeddings.yml --profile monitoring up -d prometheus grafana
 ```
 
 All four together
 ```bash
 docker compose -f Dockerfiles/docker-compose.yml up -d postgres redis
-docker compose -f Dockerfiles/docker-compose.embeddings.yml --profile monitoring up -d prometheus grafana
+docker compose -f Dockerfiles/docker-compose.yml -f Dockerfiles/docker-compose.embeddings.yml --profile monitoring up -d prometheus grafana
 ```
 
 Manage and verify
 ```bash
 # Status
-docker compose -f Dockerfiles/docker-compose.yml ps
-docker compose -f Dockerfiles/docker-compose.embeddings.yml ps
+docker compose -f Dockerfiles/docker-compose.yml -f Dockerfiles/docker-compose.embeddings.yml ps
 
 # Logs
 docker compose -f Dockerfiles/docker-compose.yml logs -f postgres redis
-docker compose -f Dockerfiles/docker-compose.embeddings.yml logs -f prometheus grafana
+docker compose -f Dockerfiles/docker-compose.yml -f Dockerfiles/docker-compose.embeddings.yml logs -f prometheus grafana
 
 # Stop
 docker compose -f Dockerfiles/docker-compose.yml stop postgres redis
-docker compose -f Dockerfiles/docker-compose.embeddings.yml stop prometheus grafana
+docker compose -f Dockerfiles/docker-compose.yml -f Dockerfiles/docker-compose.embeddings.yml stop prometheus grafana
 
 # Remove
-docker compose -f Dockerfiles/docker-compose.yml down
-docker compose -f Dockerfiles/docker-compose.embeddings.yml down
+docker compose -f Dockerfiles/docker-compose.yml -f Dockerfiles/docker-compose.embeddings.yml down
 ```
 
 Ports
-- Postgres: 5432
-- Redis: 6379
-- Prometheus: 9091 (container listens on 9090)
-- Grafana: 3000
+- Postgres: 5432 (this machine only)
+- Redis: 6379 (this machine only)
+- Prometheus: 9091 (container listens on 9090; this machine only)
+- Grafana: 3000 (this machine only)
 
 Prometheus config
-- Create `Config_Files/prometheus.yml` to define scrape targets. Minimal self-scrape example:
+- `tldw_Server_API/Config_Files/prometheus.yml` scrapes the API when it runs in the same stack, and gets 401 until you add credentials. To change it, copy the file out of the checkout, edit the copy and set `TLDW_PROMETHEUS_CONFIG` to its absolute path. For an API on the host, use the target `host.docker.internal:8000` in your copy (Docker Desktop). Minimal self-scrape example:
 ```yaml
 global:
   scrape_interval: 15s

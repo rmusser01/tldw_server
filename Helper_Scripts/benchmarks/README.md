@@ -226,12 +226,13 @@ Monitoring Stack (Prometheus + Grafana)
 - Compose files: `Dockerfiles/Monitoring/`
 - Start stack:
 
-  docker compose -f Dockerfiles/Monitoring/docker-compose.monitoring.yml up -d
+  make monitoring-up
 
-- Prometheus scrapes `host.docker.internal:8000/metrics` by default (adjust `Dockerfiles/Monitoring/prometheus.yml`).
-- Grafana at http://localhost:3000 (admin/admin). The `LLM Gateway` dashboard is auto-provisioned from `Docs/Monitoring/Grafana_Dashboards/`.
+- It needs the settings listed in `Docs/Operations/monitoring/README.md`.
+- Prometheus scrapes the API container at `app:8000`. For a server outside Docker, such as `make server-up-dev`, change the targets in `Dockerfiles/Monitoring/prometheus.yml` to `host.docker.internal:8000`.
+- Grafana at http://localhost:3002, with the login you set. Dashboards are auto-provisioned from `Docs/Monitoring/Grafana_Dashboards/`.
 - To enable SSE panels (enqueue→yield), set on the server: `STREAMS_UNIFIED=1`.
- - Linux note: if `host-gateway` is unsupported, change the Prometheus target to your host IP (e.g., `172.17.0.1:8000`).
+ - Linux note: use your host IP (e.g., `172.17.0.1:8000`) instead of `host.docker.internal`.
 
 One‑Command Full Run
 - Start monitoring + run both sweeps (non-stream and stream) and print links:
@@ -240,13 +241,12 @@ One‑Command Full Run
     FULL_CONCURRENCY="1 2 4 8" FULL_STREAM_CONCURRENCY="4 8 16" FULL_DURATION=20
 
   Results are saved to `.benchmarks/bench_nonstream.json` and `.benchmarks/bench_stream.json`. Open Grafana at:
-  - http://localhost:3000/d/tldw-llm-gateway
-  - Login: admin / admin
+  - http://localhost:3002, with the login you set
   - Tip: ensure the server runs with `STREAMS_UNIFIED=1` for SSE metrics.
 
 Make Targets (summary)
 - `server-up-dev`        — run uvicorn in mock mode with SSE metrics enabled
-- `monitoring-up`        — start Prometheus (9090) + Grafana (3000)
+- `monitoring-up`        — start Prometheus (9090) + Grafana (3002)
 - `monitoring-down`      — stop monitoring stack
 - `monitoring-logs`      — tail monitoring logs
 - `bench-sweep`          — non-stream concurrency sweep (writes `.benchmarks/bench_nonstream.json`)

@@ -143,9 +143,11 @@ def test_monitoring_rotation_stages_restarts_verifies_then_revokes_old_key() -> 
     """Rotation must verify the new target before revoking the old working key."""
     rotation = _rotation_block(RUNBOOK.read_text(encoding="utf-8"))
     stage_function = rotation[rotation.index("stage_and_restart()") : rotation.index("wait_for_tldw_target()")]
-    assert stage_function.index("run --rm --no-deps metrics-credential-init") < stage_function.index(
-        "restart prometheus"
+    # Stopping both empties the tmpfs, so the staging service cannot look healthy with the old key.
+    assert stage_function.index("stop prometheus metrics-credential-init &&") < stage_function.index(
+        "up -d prometheus"
     )
+    assert "run --rm" not in stage_function
 
     transaction = rotation[rotation.index("TLDW_NEW_METRICS_KEY_RESPONSE=") :]
     ordered_transaction = (

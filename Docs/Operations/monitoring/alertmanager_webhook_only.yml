@@ -2,7 +2,7 @@
 # Sends alerts to a webhook endpoint (configurable via ALERTMANAGER_WEBHOOK_URL).
 #
 # For email or Slack alerting, override with the full config:
-#   ALERTMANAGER_CONFIG=../../Docs/Operations/monitoring/alertmanager_email_webhook.yml
+#   ALERTMANAGER_CONFIG=../Docs/Operations/monitoring/alertmanager_email_webhook.yml
 #
 global:
   resolve_timeout: 5m

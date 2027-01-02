@@ -26,6 +26,9 @@ services:
       - DATABASE_URL=${DATABASE_URL:-sqlite:///./Databases/users.db}
       - REDIS_URL=${REDIS_URL:-redis://redis:6379}
       - JOBS_DB_URL=${JOBS_DB_URL:-}
+      # Clients the MCP routes accept, also for a Prometheus container
+      # (Docs/Deployment/Monitoring/Metrics_Cheatsheet.md, "MCP Unified").
+      - MCP_ALLOWED_IPS=${MCP_ALLOWED_IPS:-127.0.0.1,::1}
       - UVICORN_WORKERS=${UVICORN_WORKERS:-4}
       - LOG_LEVEL=${LOG_LEVEL:-info}
     volumes:
@@ -49,10 +52,11 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-tldw_user}
       # Local-only fallback; always override this outside disposable development.
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-TestPassword123!}
+    # This machine only: "Database ports" in README.md says how to connect from another one.
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -64,7 +68,7 @@ services:
     container_name: tldw-redis
     restart: unless-stopped
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     command: redis-server --appendonly yes --maxmemory 512mb --maxmemory-policy allkeys-lru
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]

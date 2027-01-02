@@ -193,10 +193,10 @@ still publishes 8000. These overlays do not change database or Redis ports.
 
 - Postgres (basic standalone): `Dockerfiles/docker-compose.postgres.yml`
   - Start standalone Postgres for advanced/custom stacks.
-  - Public multi-user profile overrides belong in `tldw_Server_API/Config_Files/.env`:
-    - `TLDW_DATABASE_URL_OVERRIDE=postgresql://tldw_user:generated-password@localhost:5432/tldw_users`
-    - `TLDW_JOBS_DB_URL_OVERRIDE=postgresql://tldw_user:generated-password@localhost:5432/tldw_jobs`
-  - Start the helper database with `docker compose -f Dockerfiles/docker-compose.postgres.yml up -d`.
+  - Start the helper database with `docker compose -f Dockerfiles/docker-compose.postgres.yml up -d`. An API that runs on the host reaches it at `localhost:5432`.
+  - The public multi-user profile has its own PostgreSQL. To use an external one, set overrides in `tldw_Server_API/Config_Files/.env`, with an address that the API's container can reach (`localhost` is the container itself):
+    - `TLDW_DATABASE_URL_OVERRIDE=postgresql://tldw_user:generated-password@your-host:5432/tldw_users`
+    - `TLDW_JOBS_DB_URL_OVERRIDE=postgresql://tldw_user:generated-password@your-host:5432/tldw_jobs`
 
 - Postgres + pgvector + pgbouncer (dev): `Dockerfiles/docker-compose.pg.yml`
   - `docker compose -f Dockerfiles/docker-compose.pg.yml up -d`
@@ -220,12 +220,44 @@ still publishes 8000. These overlays do not change database or Redis ports.
   - A hard reload or browser relaunch with the same profile reuses the persistent session until expiry. Logout revokes only the current server-side session and clears its cookie. Changing `SINGLE_USER_API_KEY` and restarting the API changes the session-token verification key, so previously issued cookies stop authenticating; restart the WebUI with the same new server-side key before provisioning replacement sessions.
 
 - Embeddings workers + monitoring: `Dockerfiles/docker-compose.embeddings.yml`
-  - Base workers only: `docker compose -f Dockerfiles/docker-compose.embeddings.yml up -d`
+  - Always pass it after the file that runs the API: `docker-compose.yml`, `docker-compose.single-user.yml`, `docker-compose.host-storage.yml` or `docker-compose.multi-user-postgres.yml`. The workers then use that API's Redis, storage, databases and keys.
+  - API and workers: `docker compose -f Dockerfiles/docker-compose.yml -f Dockerfiles/docker-compose.embeddings.yml up -d --build`
   - With monitoring profile (Prometheus + Grafana):
-    - `docker compose -f Dockerfiles/docker-compose.embeddings.yml --profile monitoring up -d`
+    - `docker compose -f Dockerfiles/docker-compose.yml -f Dockerfiles/docker-compose.embeddings.yml --profile monitoring up -d`
   - With debug profile (Redis Commander):
-    - `docker compose -f Dockerfiles/docker-compose.embeddings.yml --profile debug up -d`
-  - Scale workers: `docker compose -f Dockerfiles/docker-compose.embeddings.yml up -d --scale chunking-workers=3 --scale embedding-workers=2 --scale storage-workers=1 --scale content-workers=1`
+    - `docker compose -f Dockerfiles/docker-compose.yml -f Dockerfiles/docker-compose.embeddings.yml --profile debug up -d`
+  - Scale workers: `docker compose -f Dockerfiles/docker-compose.yml -f Dockerfiles/docker-compose.embeddings.yml up -d --scale chunking-workers=3 --scale embedding-workers=2 --scale storage-workers=1 --scale content-workers=1`
+  - On a host with an NVIDIA GPU, add `-f Dockerfiles/docker-compose.embeddings-gpu.yml` after the embeddings file; the embedding workers run on the CPU otherwise.
+  - The file publishes no Redis port, because this Redis has no password, and Redis Commander, Prometheus and Grafana on `127.0.0.1` only. `docker-compose.yml` and `docker-compose.host-storage.yml` publish port 6379 themselves, on `127.0.0.1` only as well.
+  - Prometheus reads `tldw_Server_API/Config_Files/prometheus.yml`, or the file at the absolute path in `TLDW_PROMETHEUS_CONFIG`.
+
+## Database ports
+
+`docker-compose.yml`, `docker-compose.host-storage.yml`, `docker-compose.postgres.yml` and `docker-compose.pg.yml`
+publish PostgreSQL (5432), Redis (6379) and PgBouncer (6432) on `127.0.0.1` only. Redis has no password, and the
+fallback PostgreSQL passwords are public. Programs on the Docker host connect to `localhost` as before.
+
+On Linux, Docker Engine before 28.0.0 still lets hosts on the same network segment reach such ports; upgrade it.
+
+To connect from another machine, use an SSH tunnel, for example for PostgreSQL:
+
+```bash
+ssh -N -L 5432:127.0.0.1:5432 you@docker-host
+```
+
+PostgreSQL can be published on a private network instead, but not with `docker-compose.pg.yml`, whose passwords are fixed.
+Keep that file and Redis, which has no password setting here, on the tunnel. First set your own `POSTGRES_PASSWORD`. It
+applies only to a new database volume; on an existing one, use `ALTER USER`. Put the new password in `DATABASE_URL` and
+`JOBS_DB_URL` if they point to this database. Then add a compose file with the host's private address after the others:
+
+```yaml
+services:
+  postgres:
+    ports:
+      - "192.168.1.10:5432:5432"
+```
+
+Always name the address: Compose adds the port lists up, and a plain `5432:5432` clashes with the `127.0.0.1` one.
 
 ## Images
 

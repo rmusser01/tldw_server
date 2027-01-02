@@ -28,6 +28,7 @@ import time
 import uuid
 import socket
 import shutil
+import struct
 import subprocess
 from typing import Dict, Generator
 
@@ -59,10 +60,23 @@ def _tcp_reachable(host: str, port: int, timeout: float = 1.5) -> bool:
         return False
 
 
+def _postgres_answers(host: str, port: int, timeout: float = 1.5) -> bool:
+    """Return whether PostgreSQL itself answers; Docker's proxy opens the port before it does."""
+    try:
+        with socket.create_connection((host, int(port)), timeout=timeout) as conn:
+            conn.sendall(struct.pack("!ii", 8, 80877103))  # SSLRequest: answered before any login
+            return conn.recv(1) in (b"S", b"N")
+    except OSError:
+        return False
+
+
 def start_postgres_container(
-    docker_bin: str, port: int, user: str, password: str, default_db: str = "postgres"
+    docker_bin: str, host: str, port: int, user: str, password: str, default_db: str = "postgres"
 ) -> None:
-    """Reuse the named test server even if a worker's readiness probe failed."""
+    """Reuse the named test server even if a worker's readiness probe failed.
+
+    A new container is published on loopback only: its password is in the repository.
+    """
     container = os.getenv("TLDW_TEST_PG_CONTAINER_NAME", "tldw_postgres_test")
     # Both callers resolve Docker with shutil.which and use argument lists without a shell.
     started = subprocess.run(  # nosec B603
@@ -73,11 +87,14 @@ def start_postgres_container(
 
     # A concurrent creator may win the name. Both callers check readiness afterwards.
     image = os.getenv("TLDW_TEST_PG_IMAGE", "postgres:18")
+    publish = ["-p", f"127.0.0.1:{port}:5432"]
+    if host == "::1":  # not by default: Docker refuses it where IPv6 is off
+        publish += ["-p", f"[::1]:{port}:5432"]
     subprocess.run(  # nosec B603
         [
             docker_bin, "run", "-d", "--name", container,
             "-e", "POSTGRES_USER", "-e", "POSTGRES_PASSWORD", "-e", "POSTGRES_DB",
-            "-p", f"{port}:5432", "--", image,
+            *publish, "--", image,
         ],
         env=dict(os.environ, POSTGRES_USER=user, POSTGRES_PASSWORD=password, POSTGRES_DB=default_db),
         check=False,
@@ -88,34 +105,35 @@ def start_postgres_container(
 def _ensure_postgres_available(host: str, port: int, user: str, password: str, *, require_pg: bool) -> bool:
     """Try to connect; if not available and local, attempt to start docker, then retry.
 
-    Returns True if Postgres becomes reachable; otherwise False (caller may skip tests).
+    Returns True if Postgres becomes reachable, or if its port was already in use;
+    otherwise False (caller may skip tests).
     """
-    # Quick TCP probe first
-    if _tcp_reachable(host, port):
-        return True
+    # An open port may belong to a container that another worker has just started: only wait for it.
+    port_in_use = _tcp_reachable(host, port)
+    if not port_in_use:
+        # Only attempt Docker on local hostnames
+        if str(host) not in {"localhost", "127.0.0.1", "::1"}:
+            return False
 
-    # Only attempt Docker on local hostnames
-    if str(host) not in {"localhost", "127.0.0.1", "::1"}:
-        return False
+        if os.getenv("TLDW_TEST_NO_DOCKER", "").lower() in ("1", "true", "yes"):
+            return False
 
-    if os.getenv("TLDW_TEST_NO_DOCKER", "").lower() in ("1", "true", "yes"):
-        return False
+        docker_bin = shutil.which("docker")
+        if not docker_bin:
+            return False
 
-    docker_bin = shutil.which("docker")
-    if not docker_bin:
-        return False
+        try:
+            start_postgres_container(docker_bin, host, port, user, password)
+        except OSError:
+            return False
 
-    try:
-        start_postgres_container(docker_bin, port, user, password)
-    except OSError:
-        return False
-
-    # Wait up to ~30 seconds for readiness
+    # Wait up to ~30 seconds for readiness (longer if the port accepts but stays silent)
     for _ in range(30):
-        if _tcp_reachable(host, port):
+        if _postgres_answers(host, port):
             return True
         time.sleep(1)
-    return False
+    # Something else may hold the port: the caller's connection reports it and tries the alternate port.
+    return port_in_use
 
 
 def _connect_admin(host: str, port: int, user: str, password: str):
@@ -209,6 +227,8 @@ def pg_server() -> Dict[str, str | int]:
 
 
 def _temp_db_generator(pg_server) -> Generator[Dict[str, object], None, None]:
+    from tldw_Server_API.tests.helpers.pg_env import url_host
+
     host = str(pg_server["host"])  # type: ignore[index]
     port = int(pg_server["port"])  # type: ignore[index]
     user = str(pg_server["user"])  # type: ignore[index]
@@ -265,7 +285,7 @@ def _temp_db_generator(pg_server) -> Generator[Dict[str, object], None, None]:
             pytest.fail(msg)
         else:
             pytest.skip(msg)
-    dsn = f"postgresql://{user}:{password}@{host}:{port}/{db_name}"
+    dsn = f"postgresql://{user}:{password}@{url_host(host)}:{port}/{db_name}"
     params: Dict[str, object] = {
         "host": host,
         "port": port,

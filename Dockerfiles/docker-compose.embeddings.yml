@@ -1,22 +1,53 @@
 # docker-compose.embeddings.yml
-# Docker Compose configuration for the embeddings job infrastructure
-# This extends the main application with Redis and worker services
+# Redis and the embeddings workers for the API of another compose file.
 #
-# Run it next to docker-compose.yml, from this directory and in the same compose project:
-#   docker compose -f docker-compose.yml -f docker-compose.embeddings.yml up -d
-# The workers then mount the API's named volumes (app-data, chroma-data), so they read the API's users.db, where
-# the admin provider overrides live. An API run on the host from the repo has them in ../Databases instead: replace
-# the two volume lines `app-data:/app/Databases` and `chroma-data:/app/Databases/user_databases` of each worker by
-# `../Databases:/app/Databases`. A worker that finds no users.db at its DATABASE_URL stops at start.
+# Always pass the API's file first, from this directory (or with Dockerfiles/ in front of both from the repo root):
+#   docker compose -f docker-compose.yml -f docker-compose.embeddings.yml up -d --build
+# or with docker-compose.single-user.yml, docker-compose.host-storage.yml or docker-compose.multi-user-postgres.yml in
+# place of docker-compose.yml. Pass the same --env-file or TLDW_ENV_FILE, if any, as for the API alone.
+#
+# The workers need no storage, database, Redis or key settings of their own:
+# - volumes_from gives them the API's own data mounts, whatever volumes or bind mounts its file uses.
+# - entrypoints/embeddings-worker.sh resolves the API's auth mode, AuthNZ and Jobs databases and keys.
+# - The API and the workers use the redis service of this file.
+# On a host with an NVIDIA GPU, add -f docker-compose.embeddings-gpu.yml after this file.
+# For an API that runs on the host, run the workers there too (Docs/Deployment/Embeddings-Deployment-Guide.md).
 
+x-worker: &worker
+  entrypoint: ["sh", "/app/entrypoints/embeddings-worker.sh"]
+  env_file:
+    # The multi-user API's env file, read the same way. entrypoints/embeddings-worker.sh covers its default path.
+    - path: ${TLDW_ENV_FILE:-no-env-file}
+      required: false
+      format: raw
+  volumes_from:
+    - app
+  depends_on:
+    app:
+      condition: service_healthy  # it creates the accounts, settings and Jobs tables that the workers read
+    redis:
+      condition: service_healthy
+  restart: unless-stopped
+  networks:
+    - tldw-network
+    - default
 
 services:
-  # Redis for job queues and caching
+  # The API of the other file. Without this, docker-compose.yml's API looks for Redis on localhost.
+  app:
+    environment:
+      - REDIS_URL=redis://redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      start_period: 5m  # the workers wait for it; a slow first start must not count as a failure
+
+  # Redis for job queues and caching. It has no password, so this file publishes no port for it. docker-compose.yml and
+  # docker-compose.host-storage.yml publish 6379 on 127.0.0.1 themselves.
   redis:
     image: redis:7-alpine
     container_name: tldw-redis
-    ports:
-      - "6379:6379"
     volumes:
       - redis-data:/data
     command: redis-server --appendonly yes --maxmemory 2gb --maxmemory-policy allkeys-lru
@@ -28,6 +59,7 @@ services:
       retries: 5
     networks:
       - tldw-network
+      - default  # the API's network, so that it can queue the workers' messages here
 
   # Redis Commander for monitoring (optional, development only)
   redis-commander:
@@ -36,7 +68,7 @@ services:
     environment:
       - REDIS_HOSTS=local:redis:6379
     ports:
-      - "8081:8081"
+      - "127.0.0.1:8081:8081"  # no login, full access to Redis
     depends_on:
       - redis
     networks:
@@ -46,129 +78,90 @@ services:
 
   # Chunking Worker Pool
   chunking-workers:
+    <<: *worker
     build:
       # Build from repo root so Dockerfile path resolves consistently
       context: ..
       dockerfile: Dockerfiles/Dockerfile.worker
-    container_name: tldw-chunking-workers
     environment:
       - REDIS_URL=redis://redis:6379
       - EMBEDDINGS_REDIS_WORKERS_CHUNKING=2
       - LOG_LEVEL=INFO
-    depends_on:
-      redis:
-        condition: service_healthy
+      - JOBS_PG_SKIP_SCHEMA_INIT=true  # the API creates the tables; repeating it per message deadlocks
+      - POSTGRES_HOST=postgres
+      - POSTGRES_PORT=5432
     volumes:
       - ../tldw_Server_API:/app/tldw_Server_API
       - ../tldw_Server_API/Config_Files:/app/Config_Files
-      - app-data:/app/Databases
-      - chroma-data:/app/Databases/user_databases
+      - ./entrypoints:/app/entrypoints:ro
     command: python -m tldw_Server_API.app.core.Embeddings.services.redis_worker --stage chunking
-    restart: unless-stopped
-    networks:
-      - tldw-network
 
   # Embedding Worker Pool
   embedding-workers:
+    <<: *worker
     build:
       context: ..
       dockerfile: Dockerfiles/Dockerfile.worker
-    container_name: tldw-embedding-workers
     environment:
       - REDIS_URL=redis://redis:6379
       - EMBEDDINGS_REDIS_WORKERS_EMBEDDING=2
       - LOG_LEVEL=INFO
-      # The admin provider overrides live in the API's AuthNZ database: give this worker the API's AUTH_MODE and
-      # DATABASE_URL, or it enforces another store's policy. Single-user: the default is the API's SQLite users.db in
-      # the shared app-data volume. Multi-user: the API builds its URL from POSTGRES_*, so set DATABASE_URL to
-      # postgresql://<POSTGRES_USER>:<POSTGRES_PASSWORD>@postgres:5432/<POSTGRES_DB> (the default network below
-      # reaches `postgres`). Reading the store needs the API's SINGLE_USER_API_KEY (single-user) or JWT_SECRET_KEY
-      # (multi-user): set it in the shell or .env that starts compose; a bare name passes it only when it is set.
-      - AUTH_MODE=${AUTH_MODE:-single_user}
-      - DATABASE_URL=${DATABASE_URL:-sqlite:///./Databases/users.db}
-      - SINGLE_USER_API_KEY
-      - JWT_SECRET_KEY
-      - CUDA_VISIBLE_DEVICES=0  # For GPU support
-    depends_on:
-      redis:
-        condition: service_healthy
+      - JOBS_PG_SKIP_SCHEMA_INIT=true  # the API creates the tables; repeating it per message deadlocks
+      - POSTGRES_HOST=postgres
+      - POSTGRES_PORT=5432
     volumes:
       - ../tldw_Server_API:/app/tldw_Server_API
       - ../tldw_Server_API/Config_Files:/app/Config_Files
-      - app-data:/app/Databases
-      - chroma-data:/app/Databases/user_databases
-      - ../models:/app/Models  # For model caching
+      - ./entrypoints:/app/entrypoints:ro
+      - ../models:/app/models  # keeps downloaded models
     command: python -m tldw_Server_API.app.core.Embeddings.services.redis_worker --stage embedding
-    restart: unless-stopped
-    networks:
-      - tldw-network
-      - default
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]
 
   # Storage Worker Pool
   storage-workers:
+    <<: *worker
     build:
       context: ..
       dockerfile: Dockerfiles/Dockerfile.worker
-    container_name: tldw-storage-workers
     environment:
       - REDIS_URL=redis://redis:6379
       - EMBEDDINGS_REDIS_WORKERS_STORAGE=2
       - LOG_LEVEL=INFO
-    depends_on:
-      redis:
-        condition: service_healthy
+      - JOBS_PG_SKIP_SCHEMA_INIT=true  # the API creates the tables; repeating it per message deadlocks
+      - POSTGRES_HOST=postgres
+      - POSTGRES_PORT=5432
     volumes:
       - ../tldw_Server_API:/app/tldw_Server_API
       - ../tldw_Server_API/Config_Files:/app/Config_Files
-      - app-data:/app/Databases
-      - chroma-data:/app/Databases/user_databases
+      - ./entrypoints:/app/entrypoints:ro
     command: python -m tldw_Server_API.app.core.Embeddings.services.redis_worker --stage storage
-    restart: unless-stopped
-    networks:
-      - tldw-network
 
   # Content Embeddings Worker Pool
   content-workers:
+    <<: *worker
     build:
       context: ..
       dockerfile: Dockerfiles/Dockerfile.worker
-    container_name: tldw-content-workers
     environment:
       - REDIS_URL=redis://redis:6379
       - EMBEDDINGS_REDIS_WORKERS_CONTENT=1
       - LOG_LEVEL=INFO
-      # Same store and settings as the API (see embedding-workers).
-      - AUTH_MODE=${AUTH_MODE:-single_user}
-      - DATABASE_URL=${DATABASE_URL:-sqlite:///./Databases/users.db}
-      - SINGLE_USER_API_KEY
-      - JWT_SECRET_KEY
-    depends_on:
-      redis:
-        condition: service_healthy
+      - JOBS_PG_SKIP_SCHEMA_INIT=true  # the API creates the tables; repeating it per message deadlocks
+      - POSTGRES_HOST=postgres
+      - POSTGRES_PORT=5432
     volumes:
       - ../tldw_Server_API:/app/tldw_Server_API
       - ../tldw_Server_API/Config_Files:/app/Config_Files
-      - app-data:/app/Databases
-      - chroma-data:/app/Databases/user_databases
+      - ./entrypoints:/app/entrypoints:ro
+      - ../models:/app/models  # this stage embeds as well
     command: python -m tldw_Server_API.app.core.Embeddings.services.redis_worker --stage content
-    restart: unless-stopped
-    networks:
-      - tldw-network
-      - default
 
   # Prometheus for metrics collection
   prometheus:
     image: prom/prometheus:latest
     container_name: tldw-prometheus
     volumes:
-      - ../Config_Files/prometheus.yml:/etc/prometheus/prometheus.yml
+      # Set this to the absolute path of your own copy, for example to add credentials outside the checkout.
+      - ${TLDW_PROMETHEUS_CONFIG:-../tldw_Server_API/Config_Files/prometheus.yml}:/etc/prometheus/prometheus.yml
       - prometheus-data:/prometheus
     command:
       - '--config.file=/etc/prometheus/prometheus.yml'
@@ -177,9 +170,10 @@ services:
       - '--web.console.templates=/etc/prometheus/consoles'
       - '--web.enable-lifecycle'
     ports:
-      - "9091:9090"
+      - "127.0.0.1:9091:9090"  # no login
     networks:
       - tldw-network
+      - default  # the API's network, to scrape it
     profiles:
       - monitoring
 
@@ -196,13 +190,13 @@ services:
       # Provisioning files: either point to your own provisioning directory
       # - ./Config_Files/grafana:/etc/grafana/provisioning
       # Or use the sample provisioning included in this repo:
-      - ../Samples/Grafana/provisioning:/etc/grafana/provisioning
+      - ../Helper_Scripts/Samples/Grafana/provisioning:/etc/grafana/provisioning
       # Mount dashboards directory so Grafana auto-loads JSONs
       - ../Docs/Deployment/Monitoring:/var/lib/grafana/dashboards
       # Mount alerting rules for Grafana managed alerting
       - ../Docs/Deployment/Monitoring/Alerts:/etc/grafana/provisioning/alerting
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"  # admin/admin, and it can query Redis
     depends_on:
       - prometheus
     networks:
@@ -211,8 +205,6 @@ services:
       - monitoring
 
 volumes:
-  app-data:
-  chroma-data:
   redis-data:
     driver: local
   prometheus-data:
@@ -224,25 +216,22 @@ networks:
   tldw-network:
     driver: bridge
 
-# Usage:
-#
-# Start basic infrastructure (Redis + Workers):
-#   docker-compose -f docker-compose.embeddings.yml up -d
+# Usage, with FILES="-f <the API's file> -f docker-compose.embeddings.yml":
 #
 # Start with monitoring (includes Prometheus and Grafana):
-#   docker-compose -f docker-compose.embeddings.yml --profile monitoring up -d
+#   docker compose $FILES --profile monitoring up -d
 #
 # Start with debugging tools (includes Redis Commander):
-#   docker-compose -f docker-compose.embeddings.yml --profile debug up -d
+#   docker compose $FILES --profile debug up -d
 #
 # Scale workers:
-#   docker-compose -f docker-compose.embeddings.yml up -d --scale chunking-workers=3 --scale embedding-workers=2 --scale storage-workers=1 --scale content-workers=1
+#   docker compose $FILES up -d --scale chunking-workers=3 --scale embedding-workers=2 --scale storage-workers=1 --scale content-workers=1
 #
 # View logs:
-#   docker-compose -f docker-compose.embeddings.yml logs -f chunking-workers
+#   docker compose $FILES logs -f chunking-workers
 #
-# Stop all services:
-#   docker-compose -f docker-compose.embeddings.yml down
+# Stop the workers only:
+#   docker compose $FILES stop chunking-workers embedding-workers storage-workers content-workers
 #
-# Clean up (including volumes):
-#   docker-compose -f docker-compose.embeddings.yml down -v
+# Stop the whole stack, the API included (-v also deletes its data):
+#   docker compose $FILES down

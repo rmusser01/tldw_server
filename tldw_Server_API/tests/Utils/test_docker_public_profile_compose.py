@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess  # nosec B404
 import sys
@@ -297,6 +298,81 @@ def test_rendered_api_port_publication(
         ("80", 80),
         ("443", 443),
     }
+
+
+_DATABASE_PORTS = {5432, 6379, 6432}  # PostgreSQL, Redis, PgBouncer
+
+
+def _exposes_a_database(port: object) -> bool:
+    """Whether a ports entry, in short or long syntax, publishes a database port beyond 127.0.0.1."""
+    if isinstance(port, dict):
+        host, target = port.get("host_ip"), str(port["target"])
+    else:
+        host, _, _ = str(port).partition(":")
+        target = str(port).rsplit(":", 1)[-1]  # ${NAME:-5432} leaves its default
+    numbers = [int(number) for number in re.findall(r"\d+", target)]  # two for a range
+    return host != "127.0.0.1" and any(min(numbers) <= number <= max(numbers) for number in _DATABASE_PORTS)
+
+
+@pytest.mark.parametrize(
+    ("port", "exposed"),
+    [
+        ("127.0.0.1:5432:5432", False),
+        ("127.0.0.1:15432:5432/tcp", False),
+        ({"target": 6379, "published": "6379", "host_ip": "127.0.0.1"}, False),
+        ("8080:15432", False),
+        ("5432:5432", True),
+        (5432, True),
+        ("0.0.0.0:15432:5432/tcp", True),
+        ("[::]:6379:6379", True),
+        ("5432-5433:5432-5433", True),
+        ("6432:${PORT:-6432}", True),
+        ({"target": 6379, "published": "6379"}, True),
+    ],
+)
+def test_database_port_check_reads_every_ports_form(port: object, exposed: bool) -> None:
+    _require_equal(_exposes_a_database(port), exposed, f"{port}")
+
+
+@pytest.mark.parametrize(
+    "path", sorted((Path(__file__).parents[3] / "Dockerfiles").rglob("*compose*.yml")), ids=lambda path: path.name
+)
+def test_compose_files_publish_databases_on_loopback_only(path: Path) -> None:
+    """These services have no password or a published fallback one."""
+    services = yaml.safe_load(path.read_text(encoding="utf-8").replace("!reset", ""))["services"]
+    exposed = [
+        (name, port)
+        for name, service in services.items()
+        for port in service.get("ports") or ()
+        if _exposes_a_database(port)
+    ]
+    _require_equal(exposed, [], f"{path} publishes a database beyond this machine")
+
+
+@pytest.mark.parametrize(
+    ("files", "expected"),
+    [
+        (["docker-compose.yml"], {5432, 6379}),
+        (["docker-compose.host-storage.yml"], {5432, 6379}),
+        (["docker-compose.postgres.yml"], {5432}),
+        (["docker-compose.pg.yml"], {5432, 6432}),
+        (["docker-compose.yml", "docker-compose.postgres.yml"], {5432, 6379}),
+        (["docker-compose.yml", "docker-compose.pg.yml"], {5432, 6379, 6432}),
+    ],
+    ids=["base", "host", "standalone", "pgvector", "base-standalone", "base-pgvector"],
+)
+def test_rendered_database_ports_are_published_once_on_loopback(
+    docker_compose_cli: str, tmp_path: Path, files: list[str], expected: set[int]
+) -> None:
+    """Compose adds port lists up: two files that bind one port to different addresses cannot start together."""
+    services = _render_services(docker_compose_cli, tmp_path, files)
+    published = sorted(
+        (port.get("host_ip"), port["published"], port["target"])
+        for service in services.values()
+        for port in service.get("ports") or ()
+        if port["target"] in _DATABASE_PORTS
+    )
+    _require_equal(published, [("127.0.0.1", str(port), port) for port in sorted(expected)], "Published ports")
 
 
 @pytest.mark.parametrize(

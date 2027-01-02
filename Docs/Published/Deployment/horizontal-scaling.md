@@ -18,7 +18,7 @@ Set these on every application instance:
 
 ```bash
 # Required for shared governance state
-REDIS_URL=redis://redis-host:6379/0
+REDIS_URL=redis://:pass@redis-host:6379/0
 
 # Supported high-scale backend for cross-process OpenAI credential mutations.
 # The db backend remains valid with direct/session-pooled PostgreSQL at modest
@@ -27,6 +27,10 @@ OPENAI_OAUTH_REFRESH_LOCK_BACKEND=redis
 
 # AuthNZ — use PostgreSQL for multi-node (SQLite does not support concurrent writers)
 DATABASE_URL=postgresql+asyncpg://user:pass@pg-host:5432/tldw_auth
+
+# Multi-user mode, with the same secret on every instance: tokens issued by one must be valid on the others
+AUTH_MODE=multi_user
+JWT_SECRET_KEY=change-me-to-a-random-value
 
 # Optional: tune governor fail mode when Redis becomes unreachable at runtime
 # Options: "allow" (default, open-fail) or "deny" (closed-fail)
@@ -178,6 +182,10 @@ values use the listed default, and changes require an application restart.
 
 ## Docker Compose example
 
+Everything here runs on one Docker host. The containers reach Redis and PostgreSQL by service name, so both ports are
+published on `127.0.0.1` only. For application instances on other hosts, see
+[Application instances on other hosts](#application-instances-on-other-hosts).
+
 ```yaml
 version: "3.9"
 
@@ -185,7 +193,7 @@ services:
   redis:
     image: redis:7-alpine
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     command: redis-server --appendonly yes
@@ -202,11 +210,11 @@ services:
       POSTGRES_PASSWORD: changeme
       POSTGRES_DB: tldw_auth
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pg_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U tldw"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U tldw"]
       interval: 10s
       timeout: 3s
       retries: 5
@@ -222,6 +230,7 @@ services:
       OPENAI_OAUTH_REFRESH_LOCK_BACKEND: redis
       DATABASE_URL: postgresql+asyncpg://tldw:changeme@postgres:5432/tldw_auth
       AUTH_MODE: multi_user
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?}
       RG_REDIS_FAIL_MODE: allow
     depends_on:
       redis:
@@ -245,6 +254,41 @@ volumes:
   pg_data:
   shared_data:
 ```
+
+### Application instances on other hosts
+
+Instances on other hosts cannot use `127.0.0.1`. Publish both ports on the host's private address, never on all interfaces,
+and set your own passwords first: the Redis above has none, and the PostgreSQL password above is public. Add a compose
+file with the private address after the one above:
+
+```yaml
+services:
+  redis:
+    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD:?}
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?}  # for the health check
+    ports:
+      - "192.168.1.10:6379:6379"
+
+  postgres:
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+    ports:
+      - "192.168.1.10:5432:5432"
+
+  app:
+    environment:
+      REDIS_URL: redis://:${REDIS_PASSWORD:?}@redis:6379/0
+      DATABASE_URL: postgresql+asyncpg://tldw:${POSTGRES_PASSWORD:?}@postgres:5432/tldw_auth
+```
+
+Use letters and digits only, since the passwords become part of a URL. On the other hosts, set everything under
+[Environment variables](#environment-variables), with these two URLs and `192.168.1.10` in place of `redis` and `postgres`.
+Add each host to the load balancer. The `shared_data` volume is local to one host; see [Limitations](#limitations).
+
+`POSTGRES_PASSWORD` applies only to a new database volume; on an existing one, use `ALTER USER`. These connections are not
+encrypted, so keep them on a network you trust.
+[Database ports](https://github.com/rmusser01/tldw_server/blob/dev/Dockerfiles/README.md#database-ports) has more, such as an SSH tunnel for occasional access.
 
 ## Load balancer configuration
 

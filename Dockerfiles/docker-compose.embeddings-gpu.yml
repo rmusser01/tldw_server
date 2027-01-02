@@ -1,0 +1,17 @@
+# docker-compose.embeddings-gpu.yml
+# Gives the embedding workers one NVIDIA GPU. The host needs the NVIDIA Container Toolkit.
+#
+# Add it after the API's file and docker-compose.embeddings.yml:
+#   docker compose -f docker-compose.yml -f docker-compose.embeddings.yml -f docker-compose.embeddings-gpu.yml up -d --build
+
+services:
+  embedding-workers:
+    environment:
+      - CUDA_VISIBLE_DEVICES=0
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
