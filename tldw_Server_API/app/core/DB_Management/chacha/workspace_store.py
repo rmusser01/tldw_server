@@ -462,18 +462,20 @@ class WorkspaceStore:
         conn: sqlite3.Connection | BackendConnectionWrapper,
         workspace_id: str,
         root_id: str,
+        *,
+        for_update: bool = False,
     ) -> dict[str, Any] | None:
-        row = conn.execute(
-            """
+        query = """
             SELECT r.*
               FROM workspace_project_roots r
               JOIN workspaces w ON w.id = r.workspace_id
              WHERE r.workspace_id = ?
                AND r.root_id = ?
                AND w.deleted = ?
-            """,
-            (workspace_id, root_id, self._workspace_active_deleted_value()),
-        ).fetchone()
+            """
+        if for_update and self._ctx.backend_type == BackendType.POSTGRESQL:
+            query += " FOR UPDATE OF r"
+        row = conn.execute(query, (workspace_id, root_id, self._workspace_active_deleted_value())).fetchone()
         return dict(row) if row else None
 
     def _workspace_project_root_integrity_error(self, exc: Exception) -> CharactersRAGDBError:
@@ -2943,6 +2945,29 @@ class WorkspaceStore:
         normalized = "/".join(parts)
         return f"{normalized}/" if had_trailing_slash else normalized
 
+    @staticmethod
+    def _latest_inventory_scan(conn: Any, workspace_id: str, root_id: str) -> dict[str, Any] | None:
+        """Use the status projection's ordering for both reuse and publication."""
+        row = conn.execute(
+            """SELECT * FROM workspace_file_inventory_scans
+               WHERE workspace_id = ? AND root_id = ?
+               ORDER BY created_at DESC, scan_id DESC LIMIT 1""",
+            (workspace_id, root_id),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def _locked_inventory_scan(self, conn: Any, scan_id: str) -> tuple[dict[str, Any], str | None]:
+        """Serialize with enqueue and root changes, then re-read after any lock wait."""
+        scan = self._workspace_file_inventory_require_scan(scan_id, conn=conn)
+        workspace_id, root_id = scan["workspace_id"], scan["root_id"]
+        root = self._workspace_project_root_row_by_id(conn, workspace_id, root_id, for_update=True)
+        latest = self._latest_inventory_scan(conn, workspace_id, root_id)
+        if latest is None or latest["scan_id"] != scan_id:
+            return self._workspace_file_inventory_require_scan(scan_id, conn=conn), "inventory_scan_superseded"
+        if not root or not root["is_primary"] or root["version"] != latest["root_version"]:
+            return latest, "root_version_mismatch"
+        return latest, None
+
     def begin_workspace_file_inventory_scan(
         self,
         workspace_id: str,
@@ -2964,12 +2989,13 @@ class WorkspaceStore:
         if not normalized_workspace_id or not normalized_root_id or not normalized_policy:
             raise InputError("workspace_id, root_id, and policy_fingerprint are required.")
 
-        now = self._ctx.utc_now_iso()
         scan_id = f"ws-file-scan-{uuid.uuid4().hex}"
         try:
             with self._ctx.transaction() as conn:
-                root = self._workspace_project_root_row_by_id(conn, normalized_workspace_id, normalized_root_id)
-                if root is None:
+                root = self._workspace_project_root_row_by_id(
+                    conn, normalized_workspace_id, normalized_root_id, for_update=True
+                )
+                if not root or not root["is_primary"]:
                     raise ConflictError(
                         f"Workspace project root '{normalized_root_id}' not found.",
                         entity="workspace_project_roots",
@@ -2981,28 +3007,27 @@ class WorkspaceStore:
                         entity="workspace_project_roots",
                         entity_id=normalized_root_id,
                     )
-                active = conn.execute(
-                    """
-                    SELECT *
-                      FROM workspace_file_inventory_scans
-                     WHERE workspace_id = ?
-                       AND root_id = ?
-                       AND root_version = ?
-                       AND ignore_policy_fingerprint = ?
-                       AND state IN ('queued', 'scanning')
-                       AND job_id IS NOT NULL
-                     ORDER BY created_at DESC, scan_id DESC
-                     LIMIT 1
-                    """,
-                    (
-                        normalized_workspace_id,
-                        normalized_root_id,
-                        normalized_root_version,
-                        normalized_policy,
-                    ),
-                ).fetchone()
-                if active is not None:
-                    return dict(active)
+                latest = self._latest_inventory_scan(conn, normalized_workspace_id, normalized_root_id)
+                if (
+                    latest
+                    and latest["root_version"] == normalized_root_version
+                    and latest["ignore_policy_fingerprint"] == normalized_policy
+                    and latest["state"] in {"queued", "scanning"}
+                    and latest["job_id"] is not None
+                ):
+                    return latest
+
+                # Multiple requests can arrive in the same millisecond. A random
+                # scan UUID must never put the older request back on top.
+                now = self._ctx.utc_now_iso()
+                if latest:
+                    previous = datetime.fromisoformat(str(latest["created_at"])).replace(tzinfo=timezone.utc)
+                    if previous >= datetime.fromisoformat(now):
+                        now = (
+                            (previous + timedelta(milliseconds=1))
+                            .isoformat(timespec="milliseconds")
+                            .replace("+00:00", "Z")
+                        )
 
                 conn.execute(
                     """
@@ -3063,7 +3088,7 @@ class WorkspaceStore:
         now = self._ctx.utc_now_iso()
         try:
             with self._ctx.transaction() as conn:
-                scan = self._workspace_file_inventory_require_scan(normalized_scan_id, conn=conn)
+                scan, _ = self._locked_inventory_scan(conn, normalized_scan_id)
                 if scan.get("job_id") is not None:
                     if int(scan["job_id"]) == int(job_id) and str(scan.get("job_uuid") or "") == job_uuid:
                         return scan
@@ -3098,89 +3123,48 @@ class WorkspaceStore:
         except sqlite3.Error as exc:
             raise CharactersRAGDBError(f"Workspace file inventory job attach failed: {exc}") from exc
 
-    def mark_workspace_file_inventory_enqueue_failed(
-        self,
-        scan_id: str,
-        diagnostics: Any,
-    ) -> dict[str, Any]:
+    def mark_workspace_file_inventory_enqueue_failed(self, scan_id: str, diagnostics: Any) -> dict[str, Any]:
         """Mark a queued scan failed when Jobs enqueue fails after scan-row creation."""
-        return self._transition_workspace_file_inventory_scan(
-            scan_id,
-            state="failed",
-            diagnostics=diagnostics,
-            set_completed=True,
-            set_started=False,
-        )
+        with self._ctx.transaction() as conn:
+            scan, _ = self._locked_inventory_scan(conn, scan_id)
+            if scan["state"] != "queued" or scan["job_id"] is not None:
+                # A retry can reuse an active job. Its enqueue error cannot revoke that job.
+                return scan
+            return self.complete_workspace_file_inventory_scan(scan_id, "failed", {}, diagnostics)
 
-    def mark_workspace_file_inventory_scanning(self, scan_id: str) -> dict[str, Any]:
-        """Mark a Workspace file inventory scan as acquired by a worker."""
-        return self._transition_workspace_file_inventory_scan(
-            scan_id,
-            state="scanning",
-            diagnostics=None,
-            set_completed=False,
-            set_started=True,
-        )
-
-    def _transition_workspace_file_inventory_scan(
-        self,
-        scan_id: str,
-        *,
-        state: str,
-        diagnostics: Any,
-        set_completed: bool,
-        set_started: bool,
+    def mark_workspace_file_inventory_scanning(
+        self, scan_id: str, *, payload: Mapping[str, Any] | None = None, job: Mapping[str, Any] | None = None
     ) -> dict[str, Any]:
-        normalized_scan_id = str(scan_id or "").strip()
-        normalized_state = normalize_durable_inventory_state(state)
-        if not normalized_scan_id:
-            raise InputError("scan_id is required.")
-        now = self._ctx.utc_now_iso()
-        diagnostics_json = self._workspace_file_inventory_diagnostics_json(diagnostics)
-        try:
-            with self._ctx.transaction() as conn:
-                scan = self._workspace_file_inventory_require_scan(normalized_scan_id, conn=conn)
-                set_clauses = ["state = ?", "updated_at = ?", "version = version + 1"]
-                params: list[Any] = [normalized_state, now]
-                if diagnostics is not None:
-                    set_clauses.append("diagnostics_json = ?")
-                    params.append(diagnostics_json)
-                if set_started:
-                    set_clauses.append("started_at = COALESCE(started_at, ?)")
-                    params.append(now)
-                if set_completed:
-                    set_clauses.append("completed_at = ?")
-                    params.append(now)
-                params.append(normalized_scan_id)
-                conn.execute(
-                    f"""
-                    UPDATE workspace_file_inventory_scans
-                       SET {', '.join(set_clauses)}
-                     WHERE scan_id = ?
-                    """,  # nosec B608
-                    tuple(params),
+        """Claim the current scan. Each acquisition advances its publication version."""
+        with self._ctx.transaction() as conn:
+            scan, stale = self._locked_inventory_scan(conn, scan_id)
+            if payload is not None and any(
+                scan[key] != payload[key]
+                for key in ("workspace_id", "root_id", "root_version", "ignore_policy_fingerprint")
+            ):
+                raise ConflictError(
+                    "Inventory job does not match the stored request.",
+                    entity="workspace_file_inventory_scans",
+                    entity_id=scan_id,
                 )
-                self._workspace_file_inventory_update_root_state(
-                    conn,
-                    workspace_id=str(scan["workspace_id"]),
-                    root_id=str(scan["root_id"]),
-                    state=normalized_state,
-                    updated_at=now,
-                )
-                updated = self._workspace_file_inventory_scan_by_id(normalized_scan_id, conn=conn)
-                if updated is None:
-                    raise CharactersRAGDBError(
-                        f"Failed to read workspace file inventory scan '{normalized_scan_id}' after update."
-                    )
-                return updated
-        except ConflictError:
-            raise
-        except sqlite3.IntegrityError as exc:
-            raise self._workspace_file_inventory_integrity_error(exc) from exc
-        except BackendDatabaseError as exc:
-            raise self._workspace_file_inventory_integrity_error(exc) from exc
-        except sqlite3.Error as exc:
-            raise CharactersRAGDBError(f"Workspace file inventory scan update failed: {exc}") from exc
+            if scan["state"] not in {"queued", "scanning"}:
+                return scan
+            if stale:
+                return self.complete_workspace_file_inventory_scan(scan_id, "failed", {}, [])
+            # Jobs can dispatch between create_job and the enqueuer attaching its receipt.
+            if job and job.get("id") is not None:
+                self.attach_workspace_file_inventory_job(scan_id, job)
+            now = self._ctx.utc_now_iso()
+            conn.execute(
+                """UPDATE workspace_file_inventory_scans
+                   SET state = 'scanning', started_at = COALESCE(started_at, ?), updated_at = ?, version = version + 1
+                   WHERE scan_id = ?""",
+                (now, now, scan_id),
+            )
+            self._workspace_file_inventory_update_root_state(
+                conn, workspace_id=scan["workspace_id"], root_id=scan["root_id"], state="scanning", updated_at=now
+            )
+            return self._workspace_file_inventory_require_scan(scan_id, conn=conn)
 
     def complete_workspace_file_inventory_scan(
         self,
@@ -3190,8 +3174,10 @@ class WorkspaceStore:
         diagnostics: Any,
         *,
         root_snapshot_token: str | None = None,
+        items: Sequence[Mapping[str, Any]] | None = None,
+        expected_version: int | None = None,
     ) -> dict[str, Any]:
-        """Complete a Workspace file inventory scan with durable counts and diagnostics."""
+        """Publish the current attempt and its rows together. Stale scans only update their own history."""
         normalized_state = str(state or "").strip().lower()
         if normalized_state not in {"current", "partial", "failed"}:
             raise InputError("completed inventory state must be current, partial, or failed.")
@@ -3203,7 +3189,31 @@ class WorkspaceStore:
         diagnostics_json = self._workspace_file_inventory_diagnostics_json(diagnostics)
         try:
             with self._ctx.transaction() as conn:
-                scan = self._workspace_file_inventory_require_scan(normalized_scan_id, conn=conn)
+                scan, stale = self._locked_inventory_scan(conn, normalized_scan_id)
+                if expected_version is not None and scan["version"] != expected_version:
+                    raise ConflictError(
+                        "Inventory attempt is no longer current.",
+                        entity="workspace_file_inventory_scans",
+                        entity_id=normalized_scan_id,
+                    )
+                if scan["state"] not in {"queued", "scanning"}:
+                    return scan
+                if stale:
+                    normalized_state = "failed"
+                    root_snapshot_token = None
+                    counts_json = self._workspace_file_inventory_counts_json({})
+                    diagnostics_json = self._workspace_file_inventory_diagnostics_json(
+                        [{"code": stale, "message": "The inventory scan or project root has changed."}]
+                    )
+                elif items is not None and normalized_state != "failed":
+                    # Nested ChaCha transactions join this connection on both backends.
+                    self.replace_workspace_file_inventory_items(
+                        scan["workspace_id"],
+                        scan["root_id"],
+                        normalized_scan_id,
+                        items,
+                        scan_coverage_complete=normalized_state == "current",
+                    )
                 conn.execute(
                     """
                     UPDATE workspace_file_inventory_scans
@@ -3226,13 +3236,14 @@ class WorkspaceStore:
                         normalized_scan_id,
                     ),
                 )
-                self._workspace_file_inventory_update_root_state(
-                    conn,
-                    workspace_id=str(scan["workspace_id"]),
-                    root_id=str(scan["root_id"]),
-                    state=normalized_state,
-                    updated_at=now,
-                )
+                if not stale:
+                    self._workspace_file_inventory_update_root_state(
+                        conn,
+                        workspace_id=str(scan["workspace_id"]),
+                        root_id=str(scan["root_id"]),
+                        state=normalized_state,
+                        updated_at=now,
+                    )
                 updated = self._workspace_file_inventory_scan_by_id(normalized_scan_id, conn=conn)
                 if updated is None:
                     raise CharactersRAGDBError(
@@ -3253,7 +3264,7 @@ class WorkspaceStore:
         workspace_id: str,
         root_id: str,
         scan_id: str,
-        items: list[Mapping[str, Any]],
+        items: Sequence[Mapping[str, Any]],
         *,
         scan_coverage_complete: bool,
     ) -> int:
@@ -3292,8 +3303,8 @@ class WorkspaceStore:
             )
         try:
             with self._ctx.transaction() as conn:
-                scan = self._workspace_file_inventory_require_scan(normalized_scan_id, conn=conn)
-                if scan["workspace_id"] != normalized_workspace_id or scan["root_id"] != normalized_root_id:
+                scan, stale = self._locked_inventory_scan(conn, normalized_scan_id)
+                if stale or scan["state"] == "failed" or scan["workspace_id"] != normalized_workspace_id or scan["root_id"] != normalized_root_id:
                     raise ConflictError(
                         "Workspace file inventory scan does not match workspace/root.",
                         entity="workspace_file_inventory_scans",

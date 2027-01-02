@@ -204,7 +204,9 @@ def test_scan_force_semantics_return_current_or_create_new_scan(
     workspace_app: FastAPI,
     db: CharactersRAGDB,
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr("tldw_Server_API.app.core.config.get_workspace_project_root_allowed_roots", lambda: (tmp_path,))
     root = _workspace_with_root(db, tmp_path / "project")
     completed = _completed_scan(db, root)
     jobs = _RecordingJobs()
