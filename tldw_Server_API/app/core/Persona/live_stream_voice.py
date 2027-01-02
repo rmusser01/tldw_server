@@ -36,6 +36,50 @@ if TYPE_CHECKING:
     from tldw_Server_API.app.core.Persona.live_stream_state import PersonaLiveStream
 
 
+async def _touch_live_session(st: PersonaLiveStream, session_id: str) -> None:
+    """Retire idle and least recently used links before dispatching an admitted frame."""
+    now = time.monotonic()
+    active = st.active_sessions
+    while active:
+        oldest = next(iter(active))
+        expired = now - active[oldest] >= st.session_manager.session_ttl_seconds
+        if not expired and (session_id in active or len(active) < st.session_manager.max_sessions_per_user):
+            break
+        await st._retire_live_session(oldest)
+    active.pop(session_id, None)
+    active[session_id] = now
+
+
+async def _retire_live_session(st: PersonaLiveStream, session_id: str, *, force: bool = False) -> None:
+    """Release only this connection's resources, never another socket's turn or readiness."""
+    was_active = st.active_sessions.pop(session_id, None) is not None
+    if not was_active and not force:
+        return
+    try:
+        if session_id in st.observed_live_control_session_ids:
+            st.observed_live_control_session_ids.remove(session_id)
+            key = {"user_id": st.authenticated_user_id, "session_id": session_id, "connection_id": st.voice_connection_id}
+            persona_live_voice_registry.clear(**key)
+            persona_live_stream_registry.mark_disconnected(**key)
+        turns = [task for task, sid in st.owned_turn_tasks.items() if sid == session_id]
+        for task in turns:
+            task.cancel()
+        if turns:
+            await asyncio.gather(*turns, return_exceptions=True)
+    finally:
+        st._cleanup_persona_live_stt_state(session_id)
+        st._clear_persona_live_wake_state(session_id)
+        for mapping in (
+            st.persona_live_voice_configs, st.audio_rate_windows, st.transcript_seq_by_session,
+            st.tts_seq_by_session, st.tts_in_flight_by_session, st.ws_event_seq_by_session,
+            st.turn_locks, st.preference_locks,
+        ):
+            mapping.pop(session_id, None)
+    if session_id in st.persona_live_summary_sessions_seen:
+        await st._upsert_persona_live_session_summary_safe(session_id=session_id, voice_runtime=None, finalize=True)
+        st.persona_live_summary_sessions_seen.discard(session_id)
+
+
 def _mark_live_control_stream_connected(st: PersonaLiveStream, session_id: str) -> None:
     sid = str(session_id or "").strip()
     if not sid:
@@ -46,10 +90,9 @@ def _mark_live_control_stream_connected(st: PersonaLiveStream, session_id: str) 
     loop = asyncio.get_running_loop()
 
     async def notify_stopped() -> None:
-        st.turn_locks.pop(sid, None)
-        st._cleanup_persona_live_stt_state(sid)
-        st._clear_persona_live_wake_state(sid)
-        st._cancel_persona_live_processing_notice(sid)
+        if sid not in st.observed_live_control_session_ids:
+            return
+        await st._retire_live_session(sid)
         with contextlib.suppress(Exception):
             await st.active_stream.send_json({"event": "notice", "session_id": sid,
                                     "reason_code": "SESSION_TERMINAL", "level": "info",
@@ -380,6 +423,7 @@ async def _prepare_persona_live_voice(st: PersonaLiveStream, *, session_id: str,
     """Prepare only owned real services; stale worker completion never grants readiness."""
     key = {"user_id": st.authenticated_user_id, "session_id": session_id, "connection_id": st.voice_connection_id}
     transcriber = None
+    turn_detector = None
     installed = False
     initialization_cleanup_claimed = threading.Event()
     reason_code = "VOICE_CONVERSATION_UNAVAILABLE"
@@ -399,8 +443,16 @@ async def _prepare_persona_live_voice(st: PersonaLiveStream, *, session_id: str,
             raise ValueError("Voice configuration required")
         reason_code = "VOICE_STT_UNAVAILABLE"
         message = "The selected speech model could not load. Install its local model and dependencies or select another speech model."
-        transcriber = st.deps._create_persona_live_stt_transcriber(voice_runtime=voice_runtime)
+        from tldw_Server_API.app.core.Chat.bounded_daemon import await_owned_worker
         from tldw_Server_API.app.core.Chat.streaming_utils import await_bounded_owned_operation
+
+        # Construction imports the backend but does not initialize its native model.
+        transcriber = await await_owned_worker(
+            asyncio.to_thread(st.deps._create_persona_live_stt_transcriber, voice_runtime=voice_runtime),
+            on_cancel_result=lambda model: asyncio.to_thread(model.cleanup),
+        )
+        if not persona_live_voice_registry.is_preparing(**key, token=token):
+            return
 
         async def cleanup_abandoned_initialization() -> None:
             try:
@@ -427,9 +479,15 @@ async def _prepare_persona_live_voice(st: PersonaLiveStream, *, session_id: str,
         await st.deps._prepare_persona_live_tts(voice_runtime, user_id=int(st.authenticated_user_id), auth_request=st.ws)
         if not persona_live_voice_registry.is_preparing(**key, token=token):
             return
-        turn_detector = None
         try:
-            turn_detector = await asyncio.to_thread(st.deps._create_persona_live_turn_detector, voice_runtime=voice_runtime)
+            from tldw_Server_API.app.core.Audio.speech_model_lifetime import prepare_speech_resource
+
+            turn_detector = await prepare_speech_resource(
+                lambda: st.deps._create_persona_live_turn_detector(voice_runtime=voice_runtime),
+                initialize=False,
+                timeout=st.deps._PERSONA_LIVE_STT_INITIALIZE_TIMEOUT_SECONDS,
+                pending=st.persona_voice_initialization_pending,
+            )
         except Exception:
             # Manual Send now remains a real supported speech path without VAD.
             turn_detector = None
@@ -470,6 +528,9 @@ async def _prepare_persona_live_voice(st: PersonaLiveStream, *, session_id: str,
                     "reason_code": reason_code, "message": message,
                 })
     finally:
+        if turn_detector is not None and not installed:
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(turn_detector.reset)
         if transcriber is not None and not installed and not initialization_cleanup_claimed.is_set():
             with contextlib.suppress(Exception):
                 await asyncio.to_thread(transcriber.cleanup)
