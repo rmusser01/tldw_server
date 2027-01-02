@@ -11,7 +11,9 @@ import os
 import sqlite3
 import time
 from collections.abc import Awaitable
+from pathlib import Path
 from statistics import fmean
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from typing import Annotated, Any, Optional, Union
 
@@ -2258,6 +2260,33 @@ async def evaluate_ocr_endpoint(
         ) from e
 
 
+def _ocr_pdf_limit(name: str, default: int) -> int:
+    """Use a positive deployment limit and retain a finite default for invalid settings."""
+    raw = os.getenv(f"EVALS_OCR_PDF_{name}")
+    if raw is None:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 0
+    if value > 0:
+        return value
+    logger.warning("Invalid EVALS_OCR_PDF_{} setting, using {}", name, default)
+    return default
+
+
+def _stage_ocr_pdf(upload: UploadFile, path: Path, limit: int) -> int:
+    """Copy a single parser-owned stream off the event loop, probing one byte past the limit."""
+    size = 0
+    with upload.file as source, path.open("xb") as destination:
+        while chunk := source.read(min(64 * 1024, limit - size + 1)):
+            size += len(chunk)
+            if size > limit:
+                raise HTTPException(status_code=413, detail="OCR PDF upload exceeds the file or batch byte limit")
+            destination.write(chunk)
+    return size
+
+
 @router.post("/ocr-pdf", response_model=OCREvaluationResponse, dependencies=[Depends(check_evaluation_rate_limit)])
 async def evaluate_ocr_pdf_endpoint(
     response: Response,
@@ -2280,21 +2309,8 @@ async def evaluate_ocr_pdf_endpoint(
 ):
     """Evaluate OCR by running OCR on uploaded PDFs and comparing to provided ground-truths."""
     try:
-        # Per-user usage limits (approximate by file sizes if available)
-        limiter = _user_rate_limiter.get_user_rate_limiter_for_user(current_user.id)
-        size_est = 0
-        try:
-            for f in files:
-                s = getattr(f, "size", None)
-                if isinstance(s, int):
-                    size_est += s
-        except _EVALS_NONCRITICAL_EXCEPTIONS:
-            pass
-        tokens_est = max(0, size_est // 4)
-        allowed, meta = await limiter.check_rate_limit(str(current_user.id), endpoint="evals:ocr_pdf", is_batch=False, tokens_requested=tokens_est)
-        if not allowed:
-            retry_after = meta.get("retry_after", 60)
-            raise HTTPException(status_code=429, detail=meta.get("error", "Rate limit exceeded"), headers={"Retry-After": str(retry_after)})
+        if len(files) > _ocr_pdf_limit("MAX_FILES", 16):
+            raise HTTPException(status_code=413, detail="Too many OCR PDF files")
         if ground_truths is not None and len(ground_truths) not in (0, len(files)):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="ground_truths count must match files length or be omitted")
 
@@ -2323,18 +2339,6 @@ async def evaluate_ocr_pdf_endpoint(
             if isinstance(parsed_pages, list):
                 gt_pages_list = parsed_pages
 
-        for idx, f in enumerate(files):
-            content = await f.read()
-            gt = gt_list[idx] if idx < len(gt_list) else None
-            item = {
-                "id": f.filename or f"file_{idx}",
-                "pdf_bytes": content,
-                "ground_truth_text": gt,
-            }
-            if gt_pages_list and idx < len(gt_pages_list) and isinstance(gt_pages_list[idx], list):
-                item["ground_truth_pages"] = gt_pages_list[idx]
-            items.append(item)
-
         ocr_options = {
             "enable_ocr": enable_ocr,
             "ocr_backend": ocr_backend,
@@ -2357,13 +2361,43 @@ async def evaluate_ocr_pdf_endpoint(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="Invalid thresholds_json",
                 ) from exc
-        result = await service.evaluate_ocr(
-            items=items,
-            metrics=metrics,
-            ocr_options=ocr_options,
-            thresholds=thresholds,
-            user_id=stable_user_id,
-        )
+        file_limit = _ocr_pdf_limit("MAX_FILE_BYTES", 64 * 1024 * 1024)
+        batch_limit = _ocr_pdf_limit("MAX_TOTAL_BYTES", 256 * 1024 * 1024)
+        total = 0
+        with TemporaryDirectory(prefix="eval-ocr-") as directory:
+            for idx, upload in enumerate(files):
+                path = Path(directory) / f"{idx}.pdf"
+                # Drain a pending copy on cancellation before its directory is removed.
+                total += await await_owned_worker(
+                    asyncio.to_thread(_stage_ocr_pdf, upload, path, min(file_limit, batch_limit - total))
+                )
+                item = {
+                    "id": upload.filename or f"file_{idx}",
+                    "pdf_path": str(path),
+                    "ground_truth_text": gt_list[idx] if idx < len(gt_list) else None,
+                }
+                if gt_pages_list and idx < len(gt_pages_list) and isinstance(gt_pages_list[idx], list):
+                    item["ground_truth_pages"] = gt_pages_list[idx]
+                items.append(item)
+
+            limiter = _user_rate_limiter.get_user_rate_limiter_for_user(current_user.id)
+            tokens_est = total // 4
+            allowed, meta = await limiter.check_rate_limit(
+                str(current_user.id), endpoint="evals:ocr_pdf", is_batch=False, tokens_requested=tokens_est
+            )
+            if not allowed:
+                raise HTTPException(
+                    status_code=429,
+                    detail=meta.get("error", "Rate limit exceeded"),
+                    headers={"Retry-After": str(meta.get("retry_after", 60))},
+                )
+            result = await service.evaluate_ocr(
+                items=items,
+                metrics=metrics,
+                ocr_options=ocr_options,
+                thresholds=thresholds,
+                user_id=stable_user_id,
+            )
         try:
             usage = result.get("usage") if isinstance(result, dict) else None
             if usage and isinstance(usage, dict):

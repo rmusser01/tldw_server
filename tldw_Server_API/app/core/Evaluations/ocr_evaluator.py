@@ -9,6 +9,7 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.exceptions import OCRThresholdError
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 
 from .ocr_metrics import char_error_rate as char_error_rate
 from .ocr_metrics import word_error_rate as word_error_rate
@@ -173,16 +174,18 @@ async def _run_process_pdf_fallback(
     require_page_slices: bool = False,
 ) -> tuple[str | None, dict[str, Any], list[str | None]]:
     """Run ``process_pdf`` off-thread and normalize OCR details for evaluation."""
-    out = await _asyncio.to_thread(
-        process_pdf,
-        **_build_process_pdf_kwargs(
-            item=item,
-            lang=lang,
-            dpi=dpi,
-            output_format=output_format,
-            prompt_preset=prompt_preset,
-            ocr_options=ocr_options,
-        ),
+    out = await await_owned_worker(
+        _asyncio.to_thread(
+            process_pdf,
+            **_build_process_pdf_kwargs(
+                item=item,
+                lang=lang,
+                dpi=dpi,
+                output_format=output_format,
+                prompt_preset=prompt_preset,
+                ocr_options=ocr_options,
+            ),
+        )
     )
     content = (out or {}).get("content")
     hyp_text = str(content) if content is not None else None
@@ -386,9 +389,12 @@ class OCREvaluator:
                             else:
                                 cancelled = Event()
                                 try:
-                                    hyp_text, ocr_info, page_texts = await _asyncio.to_thread(
-                                        _evaluate_direct_pdf, item, backend, lang, dpi,
-                                        output_format, prompt_preset, cancelled,
+                                    hyp_text, ocr_info, page_texts = await await_owned_worker(
+                                        _asyncio.to_thread(
+                                            _evaluate_direct_pdf, item, backend, lang, dpi,
+                                            output_format, prompt_preset, cancelled,
+                                        ),
+                                        cancel_event=cancelled,
                                     )
                                 finally:
                                     # Running provider calls can finish, but a cancelled evaluation must stop rendering.
