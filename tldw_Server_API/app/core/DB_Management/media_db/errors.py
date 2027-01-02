@@ -4,9 +4,20 @@ from __future__ import annotations
 
 from typing import Any
 
+from tldw_Server_API.app.core.DB_Management.backends.base import ConnectionUnavailableError
+
 
 class DatabaseError(Exception):
     """Base exception for database related errors."""
+
+
+class MediaConnectionUnavailableError(DatabaseError, ConnectionUnavailableError):
+    """A Media DB call that could not check out a connection. Callers can catch either base."""
+
+
+def wrapper_type(exc: BaseException) -> type[DatabaseError]:
+    """Return the type to wrap ``exc`` in, so "no connection was available" stays recognisable."""
+    return MediaConnectionUnavailableError if isinstance(exc, ConnectionUnavailableError) else DatabaseError
 
 
 class MediaDatabaseFileNotFound(FileNotFoundError):

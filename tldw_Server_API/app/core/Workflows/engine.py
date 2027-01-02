@@ -924,7 +924,7 @@ class WorkflowEngine:
                             if current is not None and current.cancelling():
                                 raise  # the run's task was cancelled: propagate, as before, with no DB read
                             run_cancelled = True  # if the flag cannot be read, the CancelledError propagates, as on dev
-                            with contextlib.suppress(Exception):  # any read failure, e.g. the pool's unwrapped PoolTimeout
+                            with contextlib.suppress(Exception):  # any read failure, e.g. an exhausted PostgreSQL pool
                                 run_cancelled = self.db.is_cancel_requested(run_id)
                             if run_cancelled:
                                 raise  # the run was cancelled through the API (engine.cancel cancels no task)
@@ -1541,7 +1541,7 @@ class WorkflowEngine:
                     if current is not None and current.cancelling():
                         raise  # the run's task was cancelled: propagate, as before, with no DB read
                     run_cancelled = True  # if the flag cannot be read, the CancelledError propagates, as on dev
-                    with contextlib.suppress(Exception):  # any read failure, e.g. the pool's unwrapped PoolTimeout
+                    with contextlib.suppress(Exception):  # any read failure, e.g. an exhausted PostgreSQL pool
                         run_cancelled = self.db.is_cancel_requested(run_id)
                     if run_cancelled:
                         raise  # the run was cancelled through the API (engine.cancel cancels no task)

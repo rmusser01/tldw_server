@@ -43,7 +43,7 @@ _WORKFLOWS_DLQ_NONCRITICAL_EXCEPTIONS = (
     TypeError,
     UnicodeDecodeError,
     ValueError,
-    psycopg.Error,  # the pool's PoolTimeout escapes get_connection() unwrapped
+    psycopg.Error,  # a driver error raised outside the backend's own wrappers
     sqlite3.Error,
 )
 

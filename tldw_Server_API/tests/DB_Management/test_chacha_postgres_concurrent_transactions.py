@@ -14,7 +14,7 @@ import pytest
 
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 
 pytestmark = pytest.mark.integration
 _INSERT = "INSERT INTO tx_probe (name) VALUES (?)"
@@ -192,20 +192,18 @@ def _insert_in_a_transaction(db, name):
 
 def test_a_transaction_that_cannot_get_its_connection_releases_its_claim(tx_db, monkeypatch):
     """Left claimed, every later transaction of another thread in the operation would be refused."""
-    from psycopg_pool import PoolTimeout
-
     db, committed = tx_db
     real_get, calls = db._get_thread_connection, []
 
     def get_connection_failing_once():
         if not calls:
             calls.append(1)
-            raise PoolTimeout("the pool is full")
+            raise CharactersRAGDBError("the pool is full")
         return real_get()
 
     monkeypatch.setattr(db, "_get_thread_connection", get_connection_failing_once)
     with chacha_operation(independent=True):
-        with pytest.raises(PoolTimeout), db.transaction():
+        with pytest.raises(CharactersRAGDBError), db.transaction():
             pass
         errors = _on_a_thread(_insert_in_a_transaction(db, "after"))
 

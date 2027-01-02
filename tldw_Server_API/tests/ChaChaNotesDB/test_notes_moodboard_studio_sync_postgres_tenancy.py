@@ -226,7 +226,8 @@ def test_postgres_v63_migration_contract_is_bounded_and_version_last() -> None:
     schema_source = inspect.getsource(
         postgres_schema._notes_moodboard_studio_v61_postgres_schema_sql
     )
-    initializer_order = ladder.names(ladder.ladder_calls(ladder.postgres_init_function()))
+    calls = ladder.ladder_calls(ladder.postgres_init_function())
+    initializer_order = ladder.names(calls)
 
     assert CharactersRAGDB._POSTGRES_SCHEMA_VERSION >= 63
     assert "lock_timeout" in configure_source
@@ -245,10 +246,7 @@ def test_postgres_v63_migration_contract_is_bounded_and_version_last() -> None:
     assert source.index(
         'verification_phase = f"aggregate_verification:{source_phase}"'
     ) < source.index('if not begin_phase("RLS phase")')
-    first_lock = ladder.ladder_calls(ladder.postgres_init_function())[
-        initializer_order.index("_get_schema_version_postgres")
-    ]
-    assert first_lock.kwargs == {"lock": True}
+    ladder.assert_schema_locks_before(calls, "_migrate_from_v62_to_v63_postgres")
     assert initializer_order.index(
         "_configure_notes_moodboard_studio_v61_postgres_transaction"
     ) < initializer_order.index("_get_schema_version_postgres")

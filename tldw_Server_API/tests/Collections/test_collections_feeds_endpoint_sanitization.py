@@ -4,14 +4,17 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, call
 
 import pytest
-from fastapi import BackgroundTasks, HTTPException
+from fastapi import BackgroundTasks, FastAPI, HTTPException
+from fastapi.testclient import TestClient
 from loguru import logger
 
+from tldw_Server_API.app import main as app_main
 from tldw_Server_API.app.api.v1.endpoints import collections_feeds
 from tldw_Server_API.app.api.v1.schemas.collections_feeds_schemas import (
     CollectionsFeedCreateRequest,
     CollectionsFeedUpdateRequest,
 )
+from tldw_Server_API.app.core.DB_Management.backends.base import ConnectionUnavailableError
 
 pytestmark = pytest.mark.unit
 
@@ -489,3 +492,30 @@ async def test_url_edit_checks_validated_source_inside_the_chosen_write(monkeypa
     assert write.call_args.kwargs["expected_source"] is source
     (db.update_source if with_job else db.update_feed_and_job).assert_not_called()
     db.set_job_history.assert_not_called()
+
+
+@pytest.mark.parametrize("operation", ["create", "update-source", "update-job"])
+def test_feed_write_without_a_connection_is_unavailable_not_a_bad_request(operation):
+    settings = {"collections_origin": collections_feeds.FEED_ORIGIN, "collections_feed_job_id": 9}
+
+    def exhausted(*_args, **_kwargs):
+        raise ConnectionUnavailableError("driver text")
+
+    db = SimpleNamespace(
+        ensure_default_watchlist=exhausted, update_source=exhausted, update_feed_and_job=exhausted,
+        get_source=lambda _feed_id: _source_row(settings=settings if operation == "update-job" else None),
+        get_job=lambda _job_id: _job_row(),
+    )
+    app = FastAPI(exception_handlers=dict(app_main.app.exception_handlers))
+    app.include_router(collections_feeds.router)
+    app.dependency_overrides[collections_feeds.get_request_user] = lambda: SimpleNamespace(id=42)
+    app.dependency_overrides[collections_feeds.get_watchlists_db_for_user] = lambda: db
+    client = TestClient(app, raise_server_exceptions=False)
+
+    if operation == "create":
+        response = client.post("/collections/feeds", json={"url": "https://example.com/feed.xml", "active": False})
+    else:
+        payload = {"name": "Updated"} if operation == "update-source" else {"schedule_expr": "*/15 * * * *"}
+        response = client.patch("/collections/feeds/7", json=payload)
+
+    assert (response.status_code, response.json()) == (503, {"detail": "database_unavailable"})

@@ -25,6 +25,7 @@ from fastapi.responses import JSONResponse, Response
 from loguru import logger
 from starlette.requests import ClientDisconnect
 
+from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
 from tldw_Server_API.app.core.exceptions import ChatConfigurationError
 from tldw_Server_API.app.core.LLM_Calls.provider_results import ADMIN_REFUSAL_STATUS, PROVIDER_STREAM_ERROR_MESSAGES
 
@@ -124,6 +125,20 @@ async def admin_refusal_exception_handler(request: Request, exc: ChatConfigurati
     )
 
 
+async def connection_unavailable_exception_handler(
+    request: Request,
+    exc: Exception,
+) -> Response:
+    """Answer 503 ``database_unavailable`` when a request found no PostgreSQL connection (TASK-17985)."""
+    logger.warning(
+        "No database connection for {method} {path} (request_id={rid})",
+        method=request.method,
+        path=request.url.path,
+        rid=_get_request_id(request),
+    )
+    return await http_exception_handler(request, map_db_error_to_http(exc, log_error=False))
+
+
 async def tts_public_http_exception_handler(
     request: Request,
     exc: HTTPException,
@@ -140,6 +155,7 @@ async def tts_public_http_exception_handler(
 __all__ = [
     "admin_refusal_exception_handler",
     "client_disconnect_handler",
+    "connection_unavailable_exception_handler",
     "global_unhandled_exception_handler",
     "tts_public_http_exception_handler",
 ]

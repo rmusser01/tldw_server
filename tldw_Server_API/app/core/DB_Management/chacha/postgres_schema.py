@@ -3454,6 +3454,7 @@ def _ensure_note_semantic_schema_postgres(ctx, conn: Any) -> None:
         table for table in required_tables if not ctx.backend.table_exists(table, connection=conn)
     ]
     if missing:
+        _refuse_hidden_tables_postgres(ctx, conn, missing)
         raise SchemaError(f"Notes semantic v86 PostgreSQL schema is incomplete: {missing}")
 
 
@@ -6548,6 +6549,41 @@ def _apply_postgres_migration_script(ctx, script: str, conn, *, expected_version
             _ensure_postgres_flashcards_tsvector(ctx, conn)
     except _CHACHA_NONCRITICAL_EXCEPTIONS as _e:
         logger.debug(f"Skipping ensure flashcards tsvector after migration to v{expected_version}: {_e}")
+
+
+def _require_schema_access_postgres(ctx, conn: Any) -> None:
+    """Refuse a role that cannot use schema public, where no table grant takes effect."""
+    # NULL means there is no schema public, which is not a missing grant.
+    if ctx.backend.execute(
+        "SELECT has_schema_privilege(to_regnamespace('public'), 'USAGE')", connection=conn,
+    ).scalar is False:
+        role = ctx.backend.execute("SELECT quote_ident(current_user)", connection=conn).scalar
+        raise SchemaError(
+            f"PostgreSQL role {role} cannot use schema public; ask the schema owner to run "
+            f"GRANT USAGE ON SCHEMA public TO {role}. "
+            "The PostgreSQL migration guide lists the other grants needed to open ChaChaNotes."
+        )
+
+
+def _refuse_hidden_tables_postgres(ctx, conn: Any, tables: Sequence[str]) -> None:
+    """Name the missing grants when tables reported absent exist but are hidden from this role.
+
+    ``table_exists`` reads information_schema, which omits tables the role has no privilege on.
+    """
+    hidden = [
+        table for table in tables
+        if ctx.backend.execute(
+            "SELECT to_regclass(%s) IS NOT NULL", (f"public.{table}",), connection=conn,
+        ).scalar
+    ]
+    if hidden:
+        role = ctx.backend.execute("SELECT quote_ident(current_user)", connection=conn).scalar
+        raise SchemaError(
+            f"PostgreSQL role {role} has no access to tables that exist; ask their owner to run "
+            f"GRANT SELECT ON {', '.join(hidden)} TO {role}, or connect as the owner to upgrade the schema. "
+            "The PostgreSQL migration guide lists the grants needed to open ChaChaNotes; "
+            "features that write to these tables need further grants."
+        )
 
 
 def _get_schema_version_postgres(ctx, conn, *, lock: bool = False) -> int:

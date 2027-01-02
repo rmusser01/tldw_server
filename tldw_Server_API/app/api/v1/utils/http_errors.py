@@ -34,6 +34,7 @@ from tldw_Server_API.app.core.DB_Management.db_errors import (
     SchemaError as UnifiedSchemaError,
 )
 from tldw_Server_API.app.core.DB_Management.backends.base import (
+    ConnectionUnavailableError,
     DatabaseError as BackendDatabaseError,
 )
 
@@ -142,6 +143,15 @@ except ImportError:
     pass
 
 
+def no_connection_was_available(exc: BaseException | None) -> bool:
+    """Whether ``exc`` is a failed checkout, or a store's own error raised from one."""
+    for _ in range(5):  # stores wrap it once per layer; the limit also stops an error that causes itself
+        if isinstance(exc, ConnectionUnavailableError):
+            return True
+        exc = exc.__cause__ if exc is not None else None
+    return False
+
+
 def map_db_error_to_http(
     exc: Exception,
     *,
@@ -167,6 +177,8 @@ def map_db_error_to_http(
     Kanban_DB, ChaChaNotes_DB, Prompts_DB) via consolidated type tuples.
 
     Mapping rules:
+    - ConnectionUnavailableError, or an error raised from one -> 503 `database_unavailable`,
+      whatever status the caller asked for
     - InputError-like    -> `input_status` (defaults to 400 Bad Request)
     - NotFoundError-like -> 404 Not Found
     - DataIntegrityError -> 422 Unprocessable Entity
@@ -192,6 +204,11 @@ def map_db_error_to_http(
             return
         message = f"{log_context}: {label}" if log_context else label
         logger.error(message, exc_info=True)
+
+    if no_connection_was_available(exc):
+        if log_error:
+            logger.warning(f"{log_context or 'Request'}: no database connection was available")
+        return HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="database_unavailable")
 
     # Backward compatibility: some endpoints still model absence as InputError
     # and pass not_found_status=404. Real NotFoundError handling is below.
@@ -281,4 +298,4 @@ def map_db_error_to_http(
     )
 
 
-__all__ = ["map_db_error_to_http"]
+__all__ = ["map_db_error_to_http", "no_connection_was_available"]
