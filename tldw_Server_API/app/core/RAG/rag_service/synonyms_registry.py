@@ -9,9 +9,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
 from loguru import logger
+
+from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import open_safe_local_path
 
 
 def _find_project_root(start: Path | None = None) -> Path:
@@ -40,7 +43,7 @@ def _get_config_root() -> Path:
     env_config_dir = os.getenv("TLDW_CONFIG_DIR")
     if env_config_dir:
         cfg_dir = Path(env_config_dir).expanduser()
-        if cfg_dir.exists():
+        if cfg_dir.is_dir():
             logger.debug(f"Synonyms config root via TLDW_CONFIG_DIR: {cfg_dir}")
             return cfg_dir
 
@@ -61,59 +64,50 @@ def _get_config_root() -> Path:
     return candidates[0]
 
 
-def get_corpus_synonyms(corpus: str | None) -> dict[str, list[str]]:
-    if not corpus:
-        return {}
-
-    config_root = _get_config_root()
-
-    candidates: list[Path] = [
-        config_root / "Synonyms" / f"{corpus}.json",
-        config_root / f"{corpus}.json",
-    ]
-
-    # Back-compatibility: honour historically searched locations in case files
-    # are still mounted there (e.g., legacy deployments).
-    base = _find_project_root()
-    candidates.extend([
-        base / "tldw_Server_API" / "Config_Files" / "Synonyms" / f"{corpus}.json",
-        base / "Config_Files" / "Synonyms" / f"{corpus}.json",
-    ])
-
-    start = Path(__file__).resolve()
-    for anc in start.parents:
-        candidates.append(anc / "tldw_Server_API" / "Config_Files" / "Synonyms" / f"{corpus}.json")
-        candidates.append(anc / "Config_Files" / "Synonyms" / f"{corpus}.json")
-
-    # Deduplicate while preserving order
-    seen: set[Path] = set()
-    ordered_candidates: list[Path] = []
-    for candidate in candidates:
-        if candidate not in seen:
-            ordered_candidates.append(candidate)
-            seen.add(candidate)
-
-    path = next((c for c in ordered_candidates if c.exists()), ordered_candidates[0])
-    logger.debug(
-        "Synonyms file selection: path='{}' exists={} corpus='{}'",
-        path,
-        path.exists(),
-        corpus,
+def _dictionary_path(corpus: str) -> tuple[Path, Path] | None:
+    """Resolve the configured and legacy locations without searching arbitrary ancestors."""
+    config = _get_config_root()
+    project = _find_project_root()
+    locations = (
+        (config, "Synonyms"),
+        (config, ""),
+        (project / "tldw_Server_API" / "Config_Files", "Synonyms"),
+        (project / "Config_Files", "Synonyms"),
     )
+    for root, folder in dict.fromkeys(locations):
+        base = root.resolve()
+        candidate = base / folder / f"{corpus}.json"
+        target = candidate.resolve()
+        if not target.is_relative_to(base) or target.suffix.lower() != ".json":
+            return None
+        if target.is_file():
+            return base, target
+    return None
+
+
+def get_corpus_synonyms(corpus: str | None) -> dict[str, list[str]]:
+    """Load an optional named dictionary for both search expansion and indexing."""
+    if not isinstance(corpus, str) or not re.fullmatch(r"[\w-][\w .-]*", corpus):
+        return {}
     try:
-        if path.exists():
-            with open(path, encoding="utf-8") as f:
-                data = json.load(f)
-                if isinstance(data, dict):
-                    # normalize to str -> list[str]
-                    out: dict[str, list[str]] = {}
-                    for k, v in data.items():
-                        if isinstance(k, str):
-                            if isinstance(v, list):
-                                out[k.lower()] = [str(x).lower() for x in v]
-                            elif isinstance(v, str):
-                                out[k.lower()] = [v.lower()]
-                    return out
-    except Exception:
-        logger.warning(f"Failed to load synonyms for corpus '{corpus}'")
-    return {}
+        selected = _dictionary_path(corpus)
+        logger.debug("Synonyms file selection: exists={} corpus='{}'", selected is not None, corpus)
+        if selected is None:
+            return {}
+        root, path = selected
+        stream = open_safe_local_path(path, root)
+        if stream is None:
+            return {}
+        with stream:
+            data = json.load(stream)
+        out: dict[str, list[str]] = {}
+        if isinstance(data, dict):
+            for term, values in data.items():
+                if isinstance(values, list):
+                    out[term.lower()] = [str(value).lower() for value in values]
+                elif isinstance(values, str):
+                    out[term.lower()] = [values.lower()]
+        return out
+    except (OSError, ValueError, RuntimeError, TypeError):
+        logger.warning("Failed to load synonyms for corpus '{}'", corpus)
+        return {}
