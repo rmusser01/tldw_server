@@ -78,14 +78,17 @@ def _missing_chunk_ids(declared: list[dict[str, Any]], accepted: list[dict[str, 
     ]
 
 
-def _default_recovery_manifest(
+def _receipt_snapshot(
     row: dict[str, Any],
     *,
     missing_chunk_ids: list[str],
     accepted_chunk_count: int,
     declared_chunk_count: int,
 ) -> dict[str, Any]:
+    """Keep diagnostic details but use the current session and scoped receipt counts."""
+    stored = _loads_json(row.get("recovery_manifest_json"), None)
     return {
+        **(stored if isinstance(stored, dict) else {}),
         "migration_id": row["id"],
         "target_workspace_id": row["target_workspace_id"],
         "source_product": row["source_product"],
@@ -96,6 +99,7 @@ def _default_recovery_manifest(
         "missing_chunk_ids": missing_chunk_ids,
         "client_delete_eligible": False,
         "can_delete_legacy_storage": False,
+        "server_readback_verified": False,
     }
 
 
@@ -104,14 +108,12 @@ def _migration_to_response(row: dict[str, Any]) -> WorkspaceMigrationResponse:
     chunks = [_chunk_to_response(chunk) for chunk in chunk_rows]
     declared = _declared_chunks(row)
     missing = _missing_chunk_ids(declared, chunk_rows)
-    recovery = _loads_json(row.get("recovery_manifest_json"), None)
-    if not isinstance(recovery, dict):
-        recovery = _default_recovery_manifest(
-            row,
-            missing_chunk_ids=missing,
-            accepted_chunk_count=len(chunks),
-            declared_chunk_count=len(declared),
-        )
+    recovery = _receipt_snapshot(
+        row,
+        missing_chunk_ids=missing,
+        accepted_chunk_count=len(chunks),
+        declared_chunk_count=len(declared),
+    )
 
     return WorkspaceMigrationResponse(
         id=str(row["id"]),
@@ -124,7 +126,7 @@ def _migration_to_response(row: dict[str, Any]) -> WorkspaceMigrationResponse:
         declared_chunk_count=len(declared),
         accepted_chunk_count=len(chunks),
         missing_chunk_ids=missing,
-        client_delete_eligible=bool(row.get("client_delete_eligible", False)),
+        client_delete_eligible=recovery["client_delete_eligible"],
         created_at=str(row.get("created_at", "")),
         updated_at=str(row.get("updated_at", "")),
         finalized_at=str(row["finalized_at"]) if row.get("finalized_at") else None,
