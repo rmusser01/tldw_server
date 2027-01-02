@@ -64,6 +64,7 @@ from tldw_Server_API.app.core.Web_Scraping.content import (
     ContentMetadataHandler,
     convert_html_to_markdown,
 )
+from tldw_Server_API.app.core.Web_Scraping.content.formatting import convert_extracted_html
 from tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping import RateLimiter
 from tldw_Server_API.app.core.Web_Scraping.extraction import (  # noqa: F401
     DEFAULT_EXTRACTION_STRATEGY_ORDER,
@@ -1376,8 +1377,7 @@ async def scrape_article_async(
         if article_data.get("extraction_successful"):
             if article_data.get("title") in {None, "", "N/A"}:
                 article_data["title"] = title
-            if article_data.get("content"):
-                article_data["content"] = convert_html_to_markdown(article_data["content"])
+            convert_extracted_html(article_data, convert_html_to_markdown)
         if browser_session.include_links:
             base_element = soup.select_one("base[href]")
             document_base = urljoin(url, str(base_element["href"])) if base_element is not None else url

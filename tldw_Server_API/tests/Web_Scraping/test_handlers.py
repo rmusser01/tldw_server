@@ -24,7 +24,7 @@ def test_resolve_handler_valid_path():
 def test_generic_html_handler_uses_canonical_extraction_and_converts_successful_content(monkeypatch):
     from tldw_Server_API.app.core.Web_Scraping import content, extraction, handlers
 
-    result = {"content": "<p>body</p>", "extraction_successful": True}
+    result = {"content": "<p>body</p>", "content_type": "text/html", "extraction_successful": True}
     calls = []
 
     def extract(html, url, *, allow_llm_extraction=True):

@@ -250,7 +250,10 @@ def test_blocking_profile_uses_governed_admission_reduced_cookies_timeout_and_co
             "path": "/",
         }
     ]
-    dependencies, observations = _dependencies(config=source_config)
+    dependencies, observations = _dependencies(
+        config=source_config,
+        extract=lambda html, url, **_kwargs: {**_article(html, url), "content_type": "text/html"},
+    )
 
     def resolve_plan(_url: str, config: Mapping[str, Any]) -> ArticlePlan:
         assert config["web_scraper"]["nested"]["value"] == "original"
@@ -279,6 +282,7 @@ def test_blocking_profile_uses_governed_admission_reduced_cookies_timeout_and_co
         "author": "Author",
         "date": "2026-08-13",
         "content": "converted:article body",
+        "content_type": "text/plain",
         "extraction_successful": True,
     }
     request = observations["fetch"].requests[0]
