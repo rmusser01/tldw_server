@@ -490,6 +490,14 @@ verification and replay controls. Trigger secrets are encrypted at rest through
 `ACP_TRIGGER_ENCRYPTION_KEY`, CRUD responses strip stored encrypted secrets, and
 webhook errors are sanitized to stable public error codes.
 
+The receiver accepts up to 1 MiB (1,048,576 bytes) per delivery by default.
+Set `ACP_WEBHOOK_MAX_BODY_BYTES` to a positive integer to change the limit.
+Missing, invalid or nonpositive values use the default. The receiver checks
+both `Content-Length` and the bytes read from the stream. Oversized deliveries
+return HTTP 413 with `detail.error` set to `payload_too_large` before trigger
+lookup or queue submission. GitHub, Slack and generic HMAC verification use
+the original body bytes, including whitespace and line endings.
+
 ### WebSocket Endpoint
 
 **URL:** `WS /api/v1/acp/sessions/{session_id}/stream`
@@ -644,6 +652,7 @@ ACP_SESSION_TTL_SECONDS=86400
 ACP_MAX_SESSION_DURATION_SECONDS=14400
 ACP_SESSION_RETENTION_DAYS=30
 ACP_AUDIT_RETENTION_DAYS=30
+ACP_WEBHOOK_MAX_BODY_BYTES=1048576
 ```
 
 ### Workspace Roots And Session Environment

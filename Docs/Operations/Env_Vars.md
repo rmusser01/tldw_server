@@ -28,6 +28,7 @@ Note: Secrets should be set via environment or `.env`. `config.txt` is supported
 ## ACP webhook delivery
 
 - `ACP_WEBHOOK_MAX_PER_MINUTE` limits distinct webhook deliveries per trigger in a sliding 60-second window. Set the same positive integer on every replica. Missing or invalid values default to 60. New deliveries above the limit receive HTTP 429.
+- `ACP_WEBHOOK_MAX_BODY_BYTES` bounds inbound ACP webhook request bodies (both declared `Content-Length` and streamed bytes) before trigger lookup or scheduler dispatch. Missing, non-integer, or non-positive values default to `1048576` (1 MiB). Oversized payloads receive HTTP 413.
 
 ## Storage
 - `USER_DB_BASE_DIR`: Base directory for per-user DBs and assets (defined in `tldw_Server_API.app.core.config`). Defaults to `Databases/user_databases` under the repo root; relative paths resolve from repo root and `~` expands. Override via environment variable or `Config_Files/config.txt` as needed.
