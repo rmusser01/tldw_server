@@ -109,4 +109,20 @@ describe("ExpertSettings accessibility", () => {
       !DEFAULT_RAG_SETTINGS.enable_generation
     )
   })
+
+  it("does not offer removed options that older saved settings still hold", () => {
+    state.settings = {
+      ...DEFAULT_RAG_SETTINGS,
+      user_id: null,
+      feedback_user_id: "",
+    } as typeof DEFAULT_RAG_SETTINGS
+    render(<ExpertSettings />)
+
+    fireEvent.click(screen.getByRole("button", { name: /All Options/i }))
+    fireEvent.change(screen.getByLabelText(/Filter option keys/i), {
+      target: { value: "user_id" },
+    })
+
+    expect(screen.getByText("No option keys match this filter.")).toBeInTheDocument()
+  })
 })

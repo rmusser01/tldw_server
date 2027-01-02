@@ -1959,7 +1959,7 @@ class UnifiedBatchRequest(BaseModel):
         description="Enable incremental checkpointing for batch runs (supports resume).",
     )
 
-    # Include all optional parameters from UnifiedRAGRequest that will be applied to all queries
+    # The UnifiedRAGRequest parameters a batch supports, applied to all queries. Others are ignored.
     # Data Sources
     sources: Optional[list[str]] = Field(
         default=["media_db", "notes", "characters"],
@@ -2012,6 +2012,15 @@ class UnifiedBatchRequest(BaseModel):
 
     # Filtering
     keyword_filter: Optional[list[str]] = Field(default=None)
+    include_media_ids: Optional[list[int]] = Field(
+        default=None, description="Restrict every query to these Media DB item IDs"
+    )
+    collection_id: Optional[int] = Field(
+        default=None, ge=1, description="Restrict every query to ready media items in this durable media collection"
+    )
+    include_note_ids: Optional[list[str]] = Field(
+        default=None, description="Restrict every query to these Note IDs (ChaChaNotes UUIDs)"
+    )
 
     # Security & Privacy
     enable_security_filter: bool = Field(default=False)
@@ -2122,7 +2131,9 @@ class UnifiedBatchRequest(BaseModel):
 
     # Feedback
     collect_feedback: bool = Field(default=False)
-    feedback_user_id: Optional[str] = Field(default=None)
+    feedback_user_id: Optional[str] = Field(
+        default=None, description="Ignored for authenticated requests: feedback is stored for the signed-in user"
+    )
     apply_feedback_boost: bool = Field(default=False)
 
     # Monitoring
@@ -2156,7 +2167,10 @@ class UnifiedBatchRequest(BaseModel):
     circuit_breaker: bool = Field(default=False)
 
     # User Context
-    user_id: Optional[str] = Field(default=None)
+    user_id: Optional[str] = Field(
+        default=None,
+        description="Ignored for authenticated requests: storage and personalization use the signed-in user",
+    )
     session_id: Optional[str] = Field(default=None)
 
     # ========== RETRIEVAL QUALITY METRICS ==========

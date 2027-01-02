@@ -11,7 +11,7 @@ import os
 import time
 from collections.abc import Mapping
 from contextlib import ExitStack
-from typing import Any, Optional
+from typing import Any, Optional, TypeVar, cast
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
@@ -263,15 +263,15 @@ def _resolved_rag_settings(request: Any, current_user: Any, allowed_fields: set[
     ).payload
 
 
+_RAGRequestT = TypeVar("_RAGRequestT", bound=UnifiedRAGRequest | UnifiedBatchRequest)
+
+
 def _copy_rag_request_with_updates(
-    request: UnifiedRAGRequest,
+    request: _RAGRequestT,
     updates: dict[str, Any],
-) -> UnifiedRAGRequest:
-    """Return a copy of a RAG request using the active Pydantic compatibility API."""
-    model_copy = getattr(request, "model_copy", None)
-    if callable(model_copy):
-        return model_copy(update=updates)
-    return request.copy(update=updates)
+) -> _RAGRequestT:
+    """Return a copy of a RAG request with ``updates`` applied."""
+    return cast(_RAGRequestT, request.model_copy(update=updates))
 
 
 def _sanitize_rag_stream_value(value: Any, *, diagnostic: bool = False) -> Any:
@@ -322,9 +322,9 @@ def _ready_media_ids_from_collection(collection: Any) -> list[int]:
 
 
 def _apply_media_collection_scope(
-    request: UnifiedRAGRequest,
+    request: _RAGRequestT,
     collections_db: CollectionsDatabase,
-) -> UnifiedRAGRequest:
+) -> _RAGRequestT:
     """Resolve request.collection_id to backend-owned ready media IDs for RAG retrieval."""
     collection_id = getattr(request, "collection_id", None)
     if collection_id is None:
@@ -455,6 +455,9 @@ def _build_batch_request_bundle(
     db_paths: dict[str, Optional[str]],
 ) -> ResolvedRequestBundle:
     """Resolve a batch request once and attach endpoint-owned pipeline paths."""
+    if current_user is not None:
+        # Guard only (401 for an unusable principal); the resolver binds the owner itself.
+        _authenticated_retrieval_owner(current_user)
     return build_request_bundle(
         request=request,
         current_user=current_user,
@@ -485,6 +488,11 @@ def _build_resume_batch_request(
     request_payload["max_concurrent"] = max_concurrent
     request_payload["enable_checkpoint"] = False
     return UnifiedBatchRequest(**request_payload)
+
+
+def _batch_searches_notes(sources: Any, include_note_ids: Any) -> bool:
+    """Whether a batch may read Notes; naming a note can search Notes even when ``sources`` leaves it out."""
+    return bool(include_note_ids) or any(source in {"notes", "sql"} for source in (sources or ()))
 
 
 _CHECKPOINT_UNSUPPORTED = object()
@@ -1188,7 +1196,7 @@ async def get_capabilities(request: Request):
         },
         "user_context": {
             "supported": True,
-            "fields": ["user_id", "session_id"]
+            "fields": ["session_id"]
         },
         "webui": {
             "supported": True,
@@ -1665,8 +1673,8 @@ async def rag_implicit_feedback(
     description="""
     Process multiple queries concurrently using the unified pipeline.
 
-    All parameters from the single search endpoint are available and will
-    be applied to all queries in the batch.
+    The parameters in the request schema are applied to every query in the
+    batch. Parameters only the single search endpoint has are ignored.
     """,
     response_description="Batch processing results",
     dependencies=[
@@ -1684,6 +1692,7 @@ async def unified_batch_endpoint(
     media_db: Any = Depends(get_media_db_for_user),
     chacha_db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     prompts_db: PromptsDatabase = Depends(get_prompts_db_for_user),
+    collections_db: CollectionsDatabase = Depends(get_collections_db_for_user),
 ):
     """
     Batch processing endpoint for multiple queries.
@@ -1704,6 +1713,7 @@ async def unified_batch_endpoint(
     admission_complete = False
     batch_headers: dict[str, str] = {}
     try:
+        retrieval_owner = _authenticated_retrieval_owner(current_user)
         requested_units = len(request.queries or [])
         limit_checker = _billing_deps.require_within_limit(LimitCategory.RAG_QUERIES_DAY, requested_units)
         org_header = request_raw.headers.get("X-TLDW-Org-Id")
@@ -1724,6 +1734,8 @@ async def unified_batch_endpoint(
             org_id=org_query_id,
         )
         await enforce_rag_query_quota(getattr(current_user, "id", None), requested_units)
+        # A checkpoint stores the resolved media IDs, so a resumed batch keeps this scope.
+        request = _apply_media_collection_scope(request, collections_db)
         if request.enable_generation:
             # Usage quotas (LLM usage accounting spec §4a): one flag turns generation on for every query. The
             # providers come from the resolved request, which carries the server's search defaults (TASK-13956).
@@ -1765,8 +1777,8 @@ async def unified_batch_endpoint(
             checkpoint_config["queries"] = list(request.queries)
             checkpoint_config["max_concurrent"] = request.max_concurrent
             checkpoint_metadata = _checkpoint_creation_metadata(credential_scope)
-            if any(source in {"notes", "sql"} for source in (request.sources or ())):
-                deletion_epoch = await asyncio.to_thread(_notes_deletion_epoch, str(current_user.id))
+            if _batch_searches_notes(request.sources, request.include_note_ids):
+                deletion_epoch = await asyncio.to_thread(_notes_deletion_epoch, retrieval_owner)
                 if deletion_epoch is not None:
                     checkpoint_metadata["notes_deletion_epoch"] = deletion_epoch
             checkpoint_state = checkpoint_manager.create(
@@ -2034,8 +2046,10 @@ async def resume_batch_endpoint(
             checkpoint,
             principal,
         )
-        if any(source in {"notes", "sql"} for source in (checkpoint.config.get("sources") or ())):
-            deletion_epoch = await asyncio.to_thread(_notes_deletion_epoch, str(credential_scope[0]))
+        if _batch_searches_notes(checkpoint.config.get("sources"), checkpoint.config.get("include_note_ids")):
+            # An older checkpoint without an owner runs as the administrator who resumes it.
+            notes_owner = str(credential_scope[0] or _authenticated_retrieval_owner(current_user))
+            deletion_epoch = await asyncio.to_thread(_notes_deletion_epoch, notes_owner)
             if deletion_epoch != (checkpoint.metadata or {}).get("notes_deletion_epoch"):
                 raise HTTPException(status_code=409, detail="Restart Notes retrieval after permanent deletion.")
 
@@ -2318,6 +2332,7 @@ async def unified_search_stream_endpoint(
 ):
     if not request.enable_generation:
         raise HTTPException(status_code=400, detail="enable_generation must be true for streaming.")
+    _authenticated_retrieval_owner(current_user)
     # Usage quotas (LLM usage accounting spec §4a), before the streaming response starts. The providers come
     # from the resolved request, which carries a profile's switches and the server's search defaults (TASK-13956).
     resolved_settings = _resolved_rag_settings(request, current_user)
@@ -2570,7 +2585,7 @@ async def list_features():
         },
         "feedback": {
                 "description": "Collect and apply user feedback",
-                "parameters": ["collect_feedback", "feedback_user_id", "apply_feedback_boost"]
+                "parameters": ["collect_feedback", "apply_feedback_boost"]
         },
         "monitoring": {
                 "description": "Performance monitoring and observability",

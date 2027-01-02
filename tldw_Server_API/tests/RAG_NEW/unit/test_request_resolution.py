@@ -123,6 +123,7 @@ def test_resolve_rag_request_binds_authenticated_user_before_explicit_user_id() 
             "queries": ["fallback query"],
             "strategy": None,
             "user_id": "explicit-user",
+            "feedback_user_id": "another-user",
         },
         current_user=SimpleNamespace(id=77),
         get_profile_kwargs_fn=lambda profile: {},
