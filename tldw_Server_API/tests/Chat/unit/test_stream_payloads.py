@@ -236,3 +236,141 @@ async def test_selected_chat_reassembles_split_multibyte_text():
     frames = [frame async for frame in handler.safe_stream_generator(stream())]
     assert not handler.error_occurred
     assert any("猫" in frame or "\\u732b" in frame for frame in frames)
+
+
+@pytest.mark.asyncio
+async def test_moderation_block_clears_primary_and_alternative_holdbacks(monkeypatch):
+    """A moderation block on any choice must never flush primary or alternative holdback text (#5233 C1)."""
+    from types import SimpleNamespace
+    import tldw_Server_API.app.core.Chat.streaming_pipeline as pipeline
+
+    state = SimpleNamespace(
+        stream_buffer_limit=10,
+        stream_holdback="",
+        stream_mod_state={},
+    )
+
+    async def blocking_transform(cst, text):
+        if "BAD" in text:
+            cst.stream_mod_state["pending_stop_error"] = "blocked"
+            cst.stream_holdback = ""
+            return ""
+        return pipeline._emit_with_holdback(cst, cst.stream_holdback + text)
+
+    monkeypatch.setattr(pipeline._moderation_pipeline, "_out_transform", blocking_transform)
+    transform = pipeline._ChoiceTransform(state)
+    chunks = [
+        event(choice("SECRET0"), choice("SECRET1", 1)),
+        event(choice("ok"), {**choice("BAD", 1), "finish_reason": "stop"}),
+        event({"index": 0, "delta": {}, "finish_reason": "stop"}),
+        DONE,
+    ]
+    _, choices, _ = await collect(chunks, text_transform=transform)
+    emitted = "".join(str(c.get("delta", {}).get("content") or "") for c in choices)
+    assert "SECRET0" not in emitted
+    assert "SECRET1" not in emitted
+    assert state.stream_holdback == ""
+    assert transform.alternatives == {}
+
+    # Also verify primary-choice block clears alternative holdback.
+    state2 = SimpleNamespace(stream_buffer_limit=10, stream_holdback="", stream_mod_state={})
+    transform2 = pipeline._ChoiceTransform(state2)
+    chunks2 = [
+        event(choice("KEEP0"), choice("SECRET_ALT", 1)),
+        event({**choice("BAD", 0), "finish_reason": "stop"}, {**choice("ok", 1), "finish_reason": "stop"}),
+        DONE,
+    ]
+    _, choices2, _ = await collect(chunks2, text_transform=transform2)
+    emitted2 = "".join(str(c.get("delta", {}).get("content") or "") for c in choices2)
+    assert "SECRET_ALT" not in emitted2
+    assert state2.stream_holdback == ""
+    assert transform2.alternatives == {}
+
+
+@pytest.mark.asyncio
+async def test_index_null_persists_primary_and_indexless_alt_tool_call_does_not_clobber_index():
+    """Explicit index:null still saves primary reply, bool/unhashable indexes never collide or crash (#5233 C2)."""
+    saved, _, _ = await collect([event({"index": None, "delta": {"content": "hello"}, "finish_reason": "stop"}), DONE])
+    assert saved == [("hello", None, None)]
+
+    # Choice 1 without explicit index carries both tool_calls and content; must not clobber index to 0.
+    saved2, _, _ = await collect([
+        event(
+            {"index": 0, "delta": {"content": "primary"}, "finish_reason": "stop"},
+            {"delta": {"content": "alt", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "f", "arguments": "{}"}}]}},
+        ),
+        DONE,
+    ])
+    assert saved2 == [("primary", None, None)]
+
+    # Boolean and unhashable indexes must not be treated as primary (False == 0) or crash.
+    for bad_index in (False, True, [], {"k": "v"}):
+        saved_bad, _, _ = await collect([
+            event(
+                {"index": bad_index, "delta": {"content": "nonprimary"}, "finish_reason": "stop"},
+                {"index": 0, "delta": {"content": "real-primary"}, "finish_reason": "stop"},
+            ),
+            DONE,
+        ])
+        assert saved_bad == [("real-primary", None, None)]
+
+
+def test_provider_stream_decoder_blocks_comment_injection_leading_newline_and_nonjson_split():
+    """Verify SSE split-comment injection, leading-newline SSE bypass, and non-JSON data split (#5233 C3)."""
+    from tldw_Server_API.app.core.LLM_Calls.sse import ProviderStreamDecoder
+
+    # Split byte comment followed by "data: INJECTED\n\n" must stay one comment line, never a data: line.
+    comment_lines = list(ProviderStreamDecoder().decode([b": waiting for ", b"data: INJECTED\n\n"]))
+    assert not any(line.startswith("data:") for line, _ in comment_lines)
+
+    # Leading newline before framed SSE (single-chunk, byte-split, and id: frame) must parse as framed SSE.
+    leading = list(ProviderStreamDecoder().decode(["\ndata: {\"a\": 1}\n\ndata: {\"a\": 2}\n\n"]))
+    assert leading == [('data: {"a": 1}', True), ('data: {"a": 2}', True)]
+
+    split_leading = list(ProviderStreamDecoder().decode([b"\n", b'data: {"a": 1}\n\n']))
+    assert split_leading == [('data: {"a": 1}', True)]
+
+    leading_id = list(ProviderStreamDecoder().decode(['\nid: 42\ndata: {"a": 1}\n\n']))
+    assert leading_id == [("id: 42", True), ('data: {"a": 1}', True)]
+
+    # Split non-JSON data: line must not leak trailing \n\n delimiters as unframed text.
+    nonjson = list(ProviderStreamDecoder().decode(["data: hel", "lo\n\n"]))
+    assert nonjson == [("data: hello", True)]
+
+
+@pytest.mark.asyncio
+async def test_alternative_reasoning_charged_and_malformed_deltas_safe():
+    """Alternative reasoning/analysis is charged against max_response_size and malformed deltas never crash (#5233 I1)."""
+    handler = su.StreamingResponseHandler("conv", "model", max_response_size=16)
+
+    async def big_alt_reasoning():
+        yield event({"index": 1, "delta": {"reasoning_content": "R" * 100}})
+        yield DONE
+
+    frames = "".join([frame async for frame in handler.safe_stream_generator(big_alt_reasoning())])
+    assert handler.error_occurred
+    assert "Response size limit exceeded" in frames
+
+    # Malformed non-dict tool_calls / non-dict function / non-str fields must not raise TypeError/AttributeError.
+    handler2 = su.StreamingResponseHandler("conv", "model", max_response_size=1024)
+
+    async def malformed_alt():
+        yield event(
+            {"index": 0, "delta": {"content": "ok"}, "finish_reason": "stop"},
+            {
+                "index": 1,
+                "delta": {
+                    "content": 123,
+                    "tool_calls": ["not-a-dict", {"function": "not-a-dict"}],
+                    "function_call": "not-a-dict",
+                },
+            },
+        )
+        yield DONE
+
+    _ = [frame async for frame in handler2.safe_stream_generator(malformed_alt())]
+    assert not handler2.error_occurred
+
+    # Non-primary-only streams still invoke settlement save_callback with empty primary payload so usage/RG settles.
+    saved, _, _ = await collect([event({"index": 1, "delta": {"content": "only-alt"}, "finish_reason": "stop"}), DONE])
+    assert saved == [("", None, None)]

@@ -32,26 +32,35 @@ class ProviderStreamDecoder:
     def __init__(self, max_pending: int = 10 * 1024 * 1024, *, strict_utf8: bool = False) -> None:
         self._decoder = codecs.getincrementaldecoder("utf-8")(errors="strict" if strict_utf8 else "replace")
         self._pending = ""
+        self._pending_from_bytes = False
         self._framed = False
         self._max_pending = max_pending
 
     def feed(self, chunk: str | bytes, *, final: bool = False) -> Iterable[tuple[str, bool]]:
         """Return complete (line, framed) pairs and flush any plain tail at EOF."""
         if isinstance(chunk, str):
+            is_bytes = False
             decoded = self._decoder.decode(b"", final=True) + chunk
         else:
+            is_bytes = True
             decoded = self._decoder.decode(chunk, final=final)
         if not decoded and not final:
             return
-        # Some adapters yield one complete control field per item without LF.
-        if self._pending.startswith((":", *SSE_CONTROL_FIELD_PREFIXES)) and decoded.startswith(
-            ("data:", *SSE_CONTROL_FIELD_PREFIXES)
+        # Some str-yielding adapters emit one complete control field per item without LF.
+        # Never split raw byte chunks without a newline (prevents split-comment data: injection).
+        if (
+            not is_bytes
+            and not self._pending_from_bytes
+            and self._pending.startswith((":", *SSE_CONTROL_FIELD_PREFIXES))
+            and decoded.startswith(("data:", *SSE_CONTROL_FIELD_PREFIXES))
         ):
             # An initial id/retry without a line ending can be literal assistant text.
             yield self._pending, self._framed or not self._pending.startswith(("id:", "retry:"))
             self._pending = ""
+            self._pending_from_bytes = False
         text = self._pending + decoded
         self._pending = ""
+        self._pending_from_bytes = False
         if not text:
             return
         start = text.lstrip("\ufeff\u200b\u200c\u200d\u2060 \t")
@@ -59,14 +68,38 @@ class ProviderStreamDecoder:
             start = start.lstrip("\r\n")
             if not start:
                 return
+        elif start.startswith(("\r", "\n")):
+            stripped = start.lstrip("\r\n")
+            if not stripped:
+                if not final and len(text) <= self._max_pending:
+                    self._pending = text
+                    self._pending_from_bytes = is_bytes
+                    return
+            elif stripped.startswith(("data:", "event:", ":")):
+                start = stripped
+            elif stripped.startswith(("id:", "retry:")):
+                if "\n" in stripped or "\r" in stripped:
+                    start = stripped
+                elif not final and len(text) <= self._max_pending:
+                    self._pending = text
+                    self._pending_from_bytes = is_bytes
+                    return
+            elif not final and len(text) <= self._max_pending and any(
+                field.startswith(stripped) for field in ("data:", *SSE_CONTROL_FIELD_PREFIXES)
+            ):
+                self._pending = text
+                self._pending_from_bytes = is_bytes
+                return
         if not final and start and any(field.startswith(start) for field in ("data:", *SSE_CONTROL_FIELD_PREFIXES)):
             self._pending = text
+            self._pending_from_bytes = is_bytes
             return
         ambiguous = start.startswith(("id:", "retry:"))
         line_ended = "\n" in start or "\r" in start
         if ambiguous and not self._framed and not line_ended and not final and len(text) <= self._max_pending:
             # Wait for a split terminator before deciding this is ordinary text.
             self._pending = text
+            self._pending_from_bytes = is_bytes
             return
         if not (
             start.startswith(("data:", "event:", ":"))
@@ -89,6 +122,7 @@ class ProviderStreamDecoder:
             raise ValueError("Provider stream line exceeds buffer limit")
         else:
             self._pending = tail
+            self._pending_from_bytes = is_bytes
 
     @staticmethod
     def _complete_data(line: str) -> bool:
@@ -98,7 +132,7 @@ class ProviderStreamDecoder:
         if not payload or "[done]".startswith(payload.lower()):
             return is_done_line(line)
         if not payload.startswith(("{", "[")):
-            return True
+            return False
         if not payload.endswith(("}", "]")):
             return False
         try:
