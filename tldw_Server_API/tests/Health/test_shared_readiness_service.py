@@ -299,7 +299,7 @@ async def test_healthy_auth_cannot_hide_rejected_postgres_workflows(monkeypatch,
     from tldw_Server_API.app.core.Chat import provider_manager
     from tldw_Server_API.app.core.DB_Management import DB_Manager
     from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseError
-    from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsSchemaError
+    from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase, WorkflowsSchemaError
     from tldw_Server_API.app.core.Workflows.engine import WorkflowScheduler
 
     monkeypatch.setattr(WorkflowScheduler, "instance", staticmethod(lambda: SimpleNamespace(stats=lambda: {})))
@@ -319,26 +319,21 @@ async def test_healthy_auth_cannot_hide_rejected_postgres_workflows(monkeypatch,
     )
     monkeypatch.setattr(provider_manager, "get_provider_manager", lambda: None)
 
-    def workflow_store(**kwargs):
+    def probe_schema(**kwargs):
         if case == "rejected":
             raise WorkflowsSchemaError("synthetic-private-missing-schema")
         if case == "constructor-error":
             raise RuntimeError("synthetic-private-constructor")
-        version = None if case in {"unknown", "sqlite"} else 8 if case == "older" else 9
+        if case == "probe-error":
+            raise RuntimeError("synthetic-private-probe")
+        if case == "backend-error":
+            raise DatabaseError("synthetic-private-backend")
+        return {
+            "schema_version": None if case in {"unknown", "sqlite"} else 8 if case == "older" else 9,
+            "expected_version": None if case in {"unknown", "sqlite"} else 9,
+        }
 
-        def health_probe():
-            if case == "probe-error":
-                raise RuntimeError("synthetic-private-probe")
-            if case == "backend-error":
-                raise DatabaseError("synthetic-private-backend")
-            return {
-                "schema_version": version,
-                "expected_version": None if case in {"unknown", "sqlite"} else 9,
-            }
-
-        return SimpleNamespace(_using_backend=lambda: case != "sqlite", health_probe=health_probe)
-
-    monkeypatch.setattr(DB_Manager, "create_workflows_database", workflow_store)
+    monkeypatch.setattr(WorkflowsDatabase, "probe_schema", staticmethod(probe_schema))
     actual = await readiness_service.collect_readiness_snapshot(FastAPI())
     assert actual.ready is expected  # nosec B101 -- actual canonical admission with healthy AuthNZ.
     assert internal_readiness_payload(actual) == {"status": "ready" if expected else "not_ready"}  # nosec B101 -- public projection preserves refusal.

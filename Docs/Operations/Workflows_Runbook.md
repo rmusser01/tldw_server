@@ -5,7 +5,7 @@ Operational guidance for running, migrating, backing up, and troubleshooting the
 ## Migrations
 
 - Postgres
-  - Schema management: created/updated by `WorkflowsDatabase._initialize_schema_backend()` on startup.
+  - Initialize or upgrade the database as its owner before starting an ordinary serving role. Concurrent initializers serialize with a transaction advisory lock and recheck the stored version. Serving roles continue to validate the owner-provisioned schema and permissions on each open.
   - Check current schema: `SELECT version FROM workflow_schema_version;` Compare to `_CURRENT_SCHEMA_VERSION` in `Workflows_DB.py`.
   - Known migration (v3): convert `workflow_events.payload_json` from `TEXT` to `JSONB` and add GIN index; ensures efficient JSON filtering. Validate with `\d+ workflow_events`.
   - Dry-run checklist:
@@ -15,8 +15,16 @@ Operational guidance for running, migrating, backing up, and troubleshooting the
   - Rollback: stop app, restore snapshot, and restart a previous version of the app binary.
 
 - SQLite
-  - Schema is applied idempotently at startup. WAL mode and busy timeouts are enabled; write bursts use backoff.
+  - The first open of a new or legacy database runs schema changes, tenant backfill and version updates in one `BEGIN IMMEDIATE` transaction. Subsequent opens read the version and retain connection settings such as foreign keys, WAL and busy timeouts.
   - If custom migration is needed, back up the DB file and run statements within a transaction (`BEGIN IMMEDIATE; ... COMMIT;`).
+
+## Readiness
+
+All readiness routes share a read-only Workflow check. A missing SQLite database is provisioned on first application use. Probes leave it absent and keep SQLite version metadata optional. PostgreSQL requires a current, readable schema. A future version on either backend requires a compatible release.
+
+If a restore leaves the current version marker but omits a required Workflow table, readiness returns HTTP 503 and new adapters refuse to open the incomplete store. Restore a complete snapshot before retrying. The next probe checks the catalog again without requiring a restart.
+
+The server permits two concurrent Workflow probes per process. Each request waits up to two seconds. A timed-out worker holds its slot until it releases the connection. If checks report `workflows_schema_not_ready`, check the version, serving role, database contention and pool availability before retrying.
 
 ## Backups
 
