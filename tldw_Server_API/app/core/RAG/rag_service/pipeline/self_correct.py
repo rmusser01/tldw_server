@@ -185,6 +185,8 @@ async def run_rewrite_loop(rcfg: RagRunConfig, state: "PipelineState") -> None:
                             source_failures=state.source_failures,
                             index_namespace=state.retrieval_index_namespace,
                             retrieval_plan=state.retrieval_plan_for(rewritten_query),
+                            allowed_media_ids=rcfg.scope.include_media_ids,
+                            allowed_note_ids=rcfg.scope.include_note_ids,
                         )
 
                         if new_docs:

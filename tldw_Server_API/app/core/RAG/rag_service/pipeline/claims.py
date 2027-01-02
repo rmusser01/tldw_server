@@ -111,9 +111,13 @@ def prepare_claims_job(rcfg: RagRunConfig, state: "PipelineState") -> None:
                 ):
                     rh = getattr(med, "retrieve_hybrid", None)
                     if rh is not None and asyncio.iscoroutinefunction(rh) and rcfg.retrieval.search_mode == "hybrid":
-                        media_docs = await rh(query=c_text, alpha=state.hybrid_alpha)
+                        media_docs = await rh(
+                            query=c_text, alpha=state.hybrid_alpha, allowed_media_ids=rcfg.scope.include_media_ids
+                        )
                     else:
-                        media_docs = await med.retrieve(query=c_text)
+                        media_docs = await med.retrieve(
+                            query=c_text, allowed_media_ids=rcfg.scope.include_media_ids
+                        )
                     docs.extend(media_docs)
                 # Other sources
                 for src in ds:
@@ -122,7 +126,11 @@ def prepare_claims_job(rcfg: RagRunConfig, state: "PipelineState") -> None:
                     retr = mdr.retrievers.get(src)
                     if retr is not None:
                         try:
-                            more = await retr.retrieve(query=c_text)
+                            # Only Notes has an ID filter; naming IDs already removed the other sources.
+                            selected = (
+                                {"allowed_note_ids": rcfg.scope.include_note_ids} if src == up.DataSource.NOTES else {}
+                            )
+                            more = await retr.retrieve(query=c_text, **selected)
                             docs.extend(more)
                         except up._RAG_PROVIDER_FAILURES:
                             raise
