@@ -245,6 +245,12 @@ for support-safe sharing. The current release posture is:
   day of steady availability. Transitions and explicit checks also count toward
   the limit. Cleanup includes retired agents and leaves live monitor state
   unchanged.
+- History reads check the stored owner before fetching messages and remain
+  available after the runtime closes. A sandbox control record alone leaves
+  `runtime_available` false. Route live requests to the worker running the
+  sandbox input pump. Recovery uses a fresh handshake on that worker and
+  ignores buffered output. Both initial setup and recovery have a 60-second
+  ceiling even when per-call timeouts are disabled.
 - `ACP_SESSION_TTL_SECONDS` and `ACP_MAX_SESSION_DURATION_SECONDS` close active
   sessions through the ACP session cleanup task. `ACP_SESSION_RETENTION_DAYS`
   then hard-deletes closed/error sessions older than the retention window, with
