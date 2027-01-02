@@ -90,8 +90,8 @@ def test_concurrent_persisted_updates_keep_disk_and_responses_in_order(settings_
     second_started = Event()
     update_config = setup_manager.update_config
 
-    def pause_after_first_write(updates):
-        result = update_config(updates)
+    def pause_after_first_write(updates, **kwargs):
+        result = update_config(updates, **kwargs)
         if updates["Claims"]["CLAIMS_LLM_MODEL"] == "first":
             first_written.set()
             if not release_first.wait(timeout=10):

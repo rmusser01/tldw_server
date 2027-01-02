@@ -109,7 +109,7 @@ def test_update_claims_settings_sanitizes_persist_failure(
     restore_claims_settings,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def raise_config_error(_payload):
+    def raise_config_error(_payload, **_kwargs):
         raise RuntimeError("config write leaked /private/claims/config/token")
 
     monkeypatch.setattr(claims_service.setup_manager, "update_config", raise_config_error)

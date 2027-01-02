@@ -74,11 +74,19 @@ What to back up
 
 ### Admin configuration profiles
 
+Setup and admin edits share a native file lock beside the resolved INI file (usually `config.txt.lock`). Leave the lock file in place between saves. The service account needs permission to create files in this directory and replace the INI. Mount the containing directory when deploying with editable configuration. Section updates and imports preserve unrelated lines, key spelling and comments. An inline annotation on a changed value moves above the setting so the parser reads the new value correctly.
+
+Admin section edits and imports accept LF and CRLF line breaks. If reading a multiline value back would discard text or whitespace, the service rejects the request before changing the INI or its rollback history. Check for indented continuation text, lines starting with `#` or `;`, and trailing line breaks.
+
+When a setup save requests a backup, it creates a separate `config.txt.pre-setup-<UTC timestamp>-<unique suffix>.bak` file containing the exact previous bytes. Protect these backups like the live configuration. Multiple saves within one second have distinct backups.
+
 The admin configuration API keeps named rollback snapshots in `Databases/config_profiles.json`. Set `TLDW_CONFIG_PROFILES_FILE` to choose another path. All workers editing the same configuration must share the profile store and its lock file on a filesystem that supports file locks and atomic renames. Back up this store with the same confidentiality controls as the INI file. It contains the original values of file-backed credentials needed for rollback.
 
 The service publishes snapshots with owner-only permissions on POSIX and a protected owner and Local System ACL on Windows. On first access it tightens existing store permissions. Unreadable, malformed or unprotectable stores block administrative changes until repaired. Profile listings contain metadata. Explicit privileged profile detail and configuration export can include secret values.
 
-Restoring a named profile replaces the INI sections and options with the captured settings. It also creates `pre_restore_<name>` from the configuration being replaced. Section updates and JSON imports merge settings after publishing the previous state in `pre_edit_<section>` and `pre_import`, respectively. The names always refer to the latest operation of that kind. External environment overrides remain in effect. The serving worker clears its configuration cache after publication. Restart other long-running workers when their loaded settings must take effect immediately.
+Restoring a named profile replaces the INI sections and options with the captured settings. It also creates `pre_restore_<name>` from the configuration being replaced. Section updates and JSON imports merge settings after publishing the previous state in `pre_edit_<section>` and `pre_import`, respectively. These names always refer to the latest operation of that kind. Before reusing a name, the service keeps the previous profile under `rollback_<unique ID>` with its original timestamp and description. These profiles retain the original options in the same protected store. Use the admin profile list to restore or delete older snapshots. Review them periodically since each one occupies space and can contain previous credentials.
+
+External environment overrides remain in effect. The serving worker clears its configuration cache after publication. Restart other long-running workers when their loaded settings must take effect immediately.
 
 PostgreSQL (example)
 ```bash
