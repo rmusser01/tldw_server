@@ -7,9 +7,8 @@ subsequent tool calls.
 """
 from __future__ import annotations
 
-import fnmatch
 import uuid
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
@@ -36,20 +35,7 @@ class PermissionDecisionService:
         Checks global decisions first, then session-scoped if *session_id*
         is provided.  Uses :func:`fnmatch.fnmatch` for pattern matching.
         """
-        decisions = self._db.list_permission_decisions(user_id=user_id)
-        # Global scope first, then session scope
-        for d in decisions:
-            if fnmatch.fnmatch(tool_name, d["tool_pattern"]) and d["scope"] == "global":
-                return d["decision"]
-        if session_id is not None:
-            for d in decisions:
-                if (
-                    fnmatch.fnmatch(tool_name, d["tool_pattern"])
-                    and d["scope"] == "session"
-                    and d.get("session_id") == session_id
-                ):
-                    return d["decision"]
-        return None
+        return self._db.check_permission_decision(user_id, tool_name, session_id)
 
     # ------------------------------------------------------------------
     # Persist
