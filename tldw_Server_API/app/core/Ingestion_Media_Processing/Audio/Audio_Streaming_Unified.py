@@ -2110,6 +2110,15 @@ class WhisperStreamingTranscriber(BaseStreamingTranscriber):
     Optimized for accuracy with configurable model sizes and features.
     """
 
+    model: Any
+
+    def cleanup(self) -> None:
+        """Release the stream's cache pin only after its model is no longer used."""
+        super().cleanup()
+        release = getattr(self, "_release_whisper", None)
+        if release is not None:
+            release()
+
     def initialize(self):
         """Load the Whisper model based on configuration."""
         logger.info(f"WhisperStreamingTranscriber.initialize() called with config: "
@@ -2117,13 +2126,11 @@ class WhisperStreamingTranscriber(BaseStreamingTranscriber):
                    f"language={self.config.language}, task={self.config.task}")
 
         try:
-            # Prefer a module-level override (tests may monkeypatch this symbol on
-            # Audio_Streaming_Unified) and fall back to the library import.
-            get_whisper_model = globals().get('get_whisper_model')  # type: ignore[assignment]
-            if get_whisper_model is None:
-                logger.debug("Importing get_whisper_model from Audio_Transcription_Lib")
-                from .Audio_Transcription_Lib import get_whisper_model  # type: ignore[no-redef]
-                logger.debug("Successfully imported get_whisper_model")
+            from contextlib import ExitStack
+            from weakref import finalize
+
+            if self.model is not None:
+                self.cleanup()
 
             # Determine device and compute type. Handle partial torch stubs that
             # may not expose a cuda namespace in unit tests.
@@ -2141,7 +2148,7 @@ class WhisperStreamingTranscriber(BaseStreamingTranscriber):
             # overridden via [STT-Settings].whisper_compute_type when set to a
             # non-empty value other than "auto", mirroring the offline
             # speech_to_text path.
-            _CT_OVERRIDE = globals().get("_WHISPER_COMPUTE_TYPE_OVERRIDE", "")  # type: ignore
+            _CT_OVERRIDE = globals().get("_WHISPER_COMPUTE_TYPE_OVERRIDE", "")
 
             if _CT_OVERRIDE and str(_CT_OVERRIDE).strip().lower() != "auto":
                 compute_type = str(_CT_OVERRIDE).strip()
@@ -2150,8 +2157,16 @@ class WhisperStreamingTranscriber(BaseStreamingTranscriber):
 
             logger.info(f"Loading Whisper model: {self.config.whisper_model_size} on {device} with compute_type: {compute_type}")
 
-            # Load the model using existing function
-            self.model = get_whisper_model(self.config.whisper_model_size, device)  # type: ignore[misc]
+            # A long-lived stream pins one resident model until cleanup. An
+            # injected provider controls its own lifetime outside this cache.
+            if get_whisper_model is not None:
+                self.model = get_whisper_model(self.config.whisper_model_size, device)
+            else:
+                from .Audio_Transcription_Lib import get_whisper_model as load_model
+
+                with ExitStack() as lease:
+                    self.model = load_model(self.config.whisper_model_size, device, _lease=lease)
+                    self._release_whisper = finalize(self, lease.pop_all().close)
 
             if self.model is None:
                 raise RuntimeError(f"Failed to load Whisper model: {self.config.whisper_model_size}")
@@ -2183,9 +2198,11 @@ class WhisperStreamingTranscriber(BaseStreamingTranscriber):
             self.optimal_chunk_duration = 5.0  # Optimal chunk size for Whisper
 
         except ImportError as e:
+            self.cleanup()
             logger.error(f"Failed to import Whisper dependencies: {e}")
             raise RuntimeError("Whisper dependencies not available") from e
         except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS as e:
+            self.cleanup()
             logger.error(f"Failed to initialize Whisper model: {e}")
             raise
 
@@ -2287,11 +2304,11 @@ class WhisperStreamingTranscriber(BaseStreamingTranscriber):
                 **self.transcribe_options
             )
 
-            text_parts = []
-            for segment in segments_raw:
-                text_parts.append(segment.text.strip())
-
-            text = " ".join(text_parts)
+            try:
+                text = " ".join(segment.text.strip() for segment in segments_raw)
+            finally:
+                if callable(close_segments := getattr(segments_raw, "close", None)):
+                    close_segments()
             try:
                 from .Audio_Custom_Vocabulary import postprocess_text_if_enabled
                 text = postprocess_text_if_enabled(text)

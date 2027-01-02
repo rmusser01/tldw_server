@@ -52,6 +52,18 @@ The tldw_server provides a comprehensive audio transcription API that is fully c
 - **Languages**: 99+ languages
 - **Best For**: General-purpose transcription, multi-language support
 
+Each API or worker process keeps up to two faster-whisper engines by default.
+Set `STT_WHISPER_MODEL_CACHE_SIZE` to a positive integer before startup to
+adjust this limit. Loading engines count toward the limit. Different model,
+device, compute type and offline loading choices can occupy separate slots.
+A CUDA fallback shares its CPU engine with matching CPU requests.
+
+When full, the cache evicts the least recently used idle engine. If every
+slot is loading, retiring or in use, a new variant fails with a capacity
+error. Retry after an active transcription finishes or a stream closes.
+Shared lookups for an existing model can still proceed. Unloading retires
+active engines after their final use, including lazy segment decoding.
+
 ### 2. NVIDIA Canary-1b
 - **Model**: `canary`
 - **Size**: 1 billion parameters
