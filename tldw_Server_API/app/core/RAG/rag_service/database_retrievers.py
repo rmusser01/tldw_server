@@ -557,8 +557,10 @@ def _explicit_sqlite_fts_query(query: str, columns: dict[str, str]) -> str:
         if text.endswith(":*"):
             text = text[:-2] + "*"
         if re.search(r'[()+<!&"]', text) and not re.fullmatch(r'"(?:[^"]|"")*"\*?', text):
-            if scope.startswith("-") and text.startswith("(") and words:
-                # A minus before a bracket excludes all its words, not only the first.
+            if scope.startswith("-") and text.startswith("(") and words and (
+                words[-1] == "NOT" or text.count("(") > text.count(")")
+            ):
+                # A minus before an open bracket excludes all its words, not only the first.
                 if words[-1] != "NOT":
                     words.append("NOT")
                 scope = scope[1:]

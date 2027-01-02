@@ -375,6 +375,7 @@ async def test_brackets_and_ampersands_stay_text_in_a_deliberate_search(media_da
     "penalties NOT (emissions OR roses)", "penalties -(emissions decree)", "penalties -emissions (1990)",
     "penalties & !emissions (1990)", 'AT&T "consent order"', "R&D AND roses", "consent&cause AND penalties",
     "penalties -( decree )", "penalties -content:( decree )", "emissions -content:(penalties decree)",
+    "penalties -content:(emissions) roses", "penalties -(emissions) roses",
 ])
 async def test_brackets_and_ampersands_do_not_widen_a_deliberate_search(media_database, query):
     add_policy(media_database, title="Statute", content=STATUTE)
