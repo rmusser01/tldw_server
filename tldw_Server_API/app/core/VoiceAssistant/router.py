@@ -581,7 +581,7 @@ class VoiceCommandRouter:
             return await self._validate_mcp_tool_exists(config)
 
         if action_type == ActionType.WORKFLOW:
-            return self._validate_workflow_target_exists(config)
+            return await self._validate_workflow_target_exists(config, command.user_id)
 
         if action_type == ActionType.CUSTOM:
             return self._validate_custom_handler_exists(config, command=command, db=db, persona_id=persona_id)
@@ -652,7 +652,9 @@ class VoiceCommandRouter:
                 "details": None,
             }
 
-    def _validate_workflow_target_exists(self, config: dict[str, Any]) -> dict[str, Any]:
+    async def _validate_workflow_target_exists(
+        self, config: dict[str, Any], user_id: int,
+    ) -> dict[str, Any]:
         """Check whether a workflow template or ID resolves."""
         template_name = config.get("workflow_template")
         workflow_id = config.get("workflow_id")
@@ -674,11 +676,12 @@ class VoiceCommandRouter:
                 "details": {"available_templates": list(templates.keys())},
             }
 
-        if workflow_id:
+        if workflow_id is not None:
+            definition = await self.workflow_handler.resolve_saved_definition(workflow_id, user_id)
             return {
                 "name": "action_target",
-                "passed": True,
-                "message": f"Workflow ID '{workflow_id}' configured (runtime resolution)",
+                "passed": definition is not None,
+                "message": "Workflow found" if definition else "Workflow not found",
                 "details": None,
             }
 
@@ -1200,6 +1203,7 @@ class VoiceCommandRouter:
 
         # Check for workflow template (built-in voice workflow)
         if workflow_template:
+            workflow_id = None
             templates = self.workflow_handler.get_voice_workflow_templates()
             workflow_definition = templates.get(workflow_template)
             if not workflow_definition:

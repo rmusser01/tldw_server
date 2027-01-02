@@ -56,6 +56,12 @@ The classifier and help share the enabled system commands and the selected perso
 - For session behavior, update `session.py`, `db_helpers.py`, and session/persistence tests.
 - For workflow commands, inspect `workflow_handler.py` and progress sanitization tests.
 
+## Workflow commands
+
+Validation and execution each look up a saved `workflow_id` in the authenticated caller’s tenant. The definition must be active and belong to the caller unless they have workflows admin access. Missing or blank tenant claims use `default`. Inline definitions and built-in templates run in the same caller scope.
+
+Progress frames include the stored `event_seq` and decoded event data. A subscription replays all pages in sequence order before sending one completion frame for a succeeded, failed or cancelled run.
+
 ## Testing
 
 - `tests/VoiceAssistant/test_intent_parser.py`
@@ -66,6 +72,7 @@ The classifier and help share the enabled system commands and the selected perso
 - `tests/VoiceAssistant/test_e2e_pipeline.py`
 - `tests/VoiceAssistant/test_voice_command_dry_run_endpoint.py`
 - `tests/VoiceAssistant/test_workflow_progress_sanitization.py`
+- `tests/VoiceAssistant/test_voice_workflows.py`
 - `tests/VoiceAssistant/test_tts_resolution.py`
 - `tests/VoiceAssistant/test_transcription_sanitization.py`
 - Persona voice command tests also live under `tests/Persona/`.
