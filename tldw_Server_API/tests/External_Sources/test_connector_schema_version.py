@@ -229,5 +229,74 @@ async def test_ensure_connectors_tables_unwraps_pool_acquire(tmp_path):
     await ensure_connectors_tables(pool, is_postgres=False)
     assert acquired == 1
     async with aiosqlite.connect(tmp_path / "pool.db") as conn:
-        cur = await conn.execute("SELECT version FROM external_connector_migrations")
-        assert await cur.fetchall() == [(1,)]
+        cur = await conn.execute("SELECT version FROM external_connector_migrations ORDER BY version")
+        assert await cur.fetchall() == [(1,), (2,)]
+
+
+async def test_version_one_upgrade_adds_webhook_delivery_columns_and_index(store):
+    from tldw_Server_API.app.core.DB_Management.Connectors_DB import (
+        ensure_connectors_tables,
+        reserve_webhook_receipts,
+    )
+
+    is_pg = not isinstance(store, Path)
+    async with traced_connection(store, []) as db:
+        await db.execute("CREATE TABLE external_connector_migrations (version INTEGER PRIMARY KEY)")
+        if is_pg:
+            await db.execute(
+                """
+                CREATE TABLE external_webhook_receipts (
+                    id SERIAL PRIMARY KEY,
+                    provider TEXT NOT NULL,
+                    receipt_key TEXT NOT NULL,
+                    source_id INTEGER NULL,
+                    payload_hash TEXT,
+                    received_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(provider, receipt_key)
+                )
+                """
+            )
+        else:
+            await db.execute(
+                """
+                CREATE TABLE external_webhook_receipts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    provider TEXT NOT NULL,
+                    receipt_key TEXT NOT NULL,
+                    source_id INTEGER,
+                    payload_hash TEXT,
+                    received_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(provider, receipt_key)
+                )
+                """
+            )
+        await db.execute("INSERT INTO external_connector_migrations (version) VALUES (1)")
+
+        await ensure_connectors_tables(db, is_postgres=is_pg)
+
+        if is_pg:
+            versions = [row["version"] for row in await db.fetch("SELECT version FROM external_connector_migrations ORDER BY version")]
+        else:
+            cur = await db.execute("SELECT version FROM external_connector_migrations ORDER BY version")
+            versions = [row[0] for row in await cur.fetchall()]
+        assert versions == [1, 2]
+
+        reserved = await reserve_webhook_receipts(
+            db,
+            provider="drive",
+            source_id=1,
+            receipts={"r1": "h1"},
+            delivery_key="deliv-1",
+            postgres=is_pg,
+        )
+        assert reserved == {"deliv-1": 1}
+        if is_pg:
+            idx = await db.fetchval(
+                "SELECT indexname FROM pg_indexes WHERE indexname = 'idx_external_webhook_pending'"
+            )
+            assert idx == "idx_external_webhook_pending"
+        else:
+            cur = await db.execute(
+                "SELECT name FROM sqlite_master WHERE type='index' AND name='idx_external_webhook_pending'"
+            )
+            assert await cur.fetchone() is not None
