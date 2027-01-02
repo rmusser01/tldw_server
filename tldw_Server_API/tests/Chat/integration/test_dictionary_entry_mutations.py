@@ -303,3 +303,112 @@ async def test_dictionary_mutation_response_entry_counts(catalog, monkeypatch, s
     for queries in (creation_reads, active_reads, inactive_reads):
         assert len(queries) == 1 and "count(*)" in queries[0], queries
         assert all(column not in queries[0] for column in ("e.*", "pattern", "content", "compiled"))
+
+
+@pytest.mark.parametrize("size", [1, 100])
+async def test_warm_dictionary_requests_do_not_migrate(catalog, monkeypatch, size):
+    """Request-scoped service construction never rewrites a current catalog."""
+    service = ChatDictionaryService(catalog)
+    target = service.create_dictionary("Target")
+    service.add_entry(target, "seed", "leaf")
+    other = service.create_dictionary("Other")
+    for i in range(size):
+        service.add_entry(other, f"unrelated{i}", "ignored", record_snapshot=False)
+    statements = []
+
+    def trace(query):
+        statements.append(" ".join(query.lower().split()))
+
+    if catalog.backend_type == BackendType.POSTGRESQL:
+        # Include direct schema verification alongside service wrapper calls.
+        execute = catalog.backend.execute
+
+        def observe(sql, *args, **kwargs):
+            trace(sql)
+            return execute(sql, *args, **kwargs)
+
+        monkeypatch.setattr(catalog.backend, "execute", observe)
+    else:
+        trace_catalog_sql(catalog, monkeypatch, trace)
+
+    async with mounted_client(catalog) as client:
+        found = await json_response(client, "GET", f"/{target}")
+        result = await json_response(client, "POST", "/process", json={"text": "seed", "dictionary_id": target})
+    assert found["name"] == "Target"
+    assert result["processed_text"] == "leaf"
+    assert any("dictionary_entries" in sql for sql in statements)
+    assert not [
+        sql
+        for sql in statements
+        if sql.startswith(("create ", "alter ", "drop ", "pragma table_info"))
+        or sql == "select id from chat_dictionaries"
+        or ("update dictionary_entries" in sql and "sort_order" in sql)
+    ]
+
+
+async def test_delete_keeps_only_affected_order_contiguous(catalog):
+    """Deletion closes gaps in the target without repairing unrelated entries."""
+    service = ChatDictionaryService(catalog)
+    target = service.create_dictionary("Target")
+    first = service.add_entry(target, "first", "leaf")
+    middle = service.add_entry(target, "middle", "leaf")
+    last = service.add_entry(target, "last", "leaf")
+    other = service.create_dictionary("Other")
+    untouched = service.add_entry(other, "other", "leaf")
+    with catalog.transaction() as conn:
+        conn.execute("UPDATE dictionary_entries SET sort_order = 17 WHERE id = ?", (untouched,))
+    assert service.delete_entry(middle)
+    reopened = ChatDictionaryService(catalog)
+    assert [reopened.get_entry(i)["sort_order"] for i in (first, last, untouched)] == [1, 2, 17]
+
+
+async def test_revert_legacy_deletion_compacts_priorities_before_snapshot(catalog):
+    service = ChatDictionaryService(catalog)
+    target = service.create_dictionary("Target")
+    first = service.add_entry(target, "first", "leaf")
+    middle = service.add_entry(target, "middle", "leaf")
+    last = service.add_entry(target, "last", "leaf")
+    service.reorder_entries(target, [last, middle, first])
+
+    # Older releases took snapshots after deletion before closing priority gaps.
+    with catalog.transaction() as conn:
+        conn.execute("DELETE FROM dictionary_entries WHERE id = ?", (middle,))
+    service.update_dictionary(target, description="After deletion")
+    revision = service.list_dictionary_versions(target)[0][0]["revision"]
+    service.reorder_entries(target, [first, last])
+
+    result = service.revert_dictionary_to_revision(target, revision)
+    reopened = ChatDictionaryService(catalog)
+    restored = reopened.get_dictionary_version(target, result["current_revision"])
+    original = reopened.get_dictionary_version(target, revision)
+    assert [entry["sort_order"] for entry in original["entries"]] == [1, 3]
+    for entries in (reopened.get_entries(target), restored["entries"]):
+        assert [(entry["id"], entry["sort_order"]) for entry in entries] == [(last, 1), (first, 2)]
+
+
+async def test_bulk_add_and_clone_assign_contiguous_sort_order_across_warm_reopen(catalog):
+    service = ChatDictionaryService(catalog)
+    source = service.create_dictionary("Bulk source")
+    service.bulk_add_entries(
+        source,
+        [
+            {"pattern": "alpha", "replacement": "A"},
+            {"pattern": "beta", "replacement": "B"},
+        ],
+    )
+    service.add_entry(source, "gamma", "C")
+    cloned = service.clone_dictionary(source, "Cloned target")
+    service.add_entry(cloned, "delta", "D")
+
+    reopened = ChatDictionaryService(catalog)
+    assert [(e["pattern"], e["sort_order"]) for e in reopened.get_entries(source)] == [
+        ("alpha", 1),
+        ("beta", 2),
+        ("gamma", 3),
+    ]
+    assert [(e["pattern"], e["sort_order"]) for e in reopened.get_entries(cloned)] == [
+        ("alpha", 1),
+        ("beta", 2),
+        ("gamma", 3),
+        ("delta", 4),
+    ]
