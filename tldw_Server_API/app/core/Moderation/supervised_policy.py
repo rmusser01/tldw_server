@@ -38,7 +38,11 @@ from tldw_Server_API.app.core.DB_Management.guardian_db_resolver import (
 )
 from tldw_Server_API.app.core.exception_types import ModerationExecutionError
 from tldw_Server_API.app.core.Moderation.async_execution import run_moderation_async
-from tldw_Server_API.app.core.Moderation.conflict_resolution import resolve_conflicts
+from tldw_Server_API.app.core.Moderation.conflict_resolution import (
+    ACTION_ORDER,
+    SEVERITY_ORDER,
+    resolve_conflicts,
+)
 from tldw_Server_API.app.core.Moderation.execution_models import (
     ExecutionBounds,
     FailureMetadata,
@@ -94,6 +98,37 @@ class GuardianModerationRuntime:
     chat_type: str = "regular"
     guardian_db: GuardianDB | None = None
     supervised_engine: SupervisedPolicyEngine | None = None
+
+
+_CompiledPolicy = tuple[SupervisedPolicy, re.Pattern, GovernancePolicy | None]
+
+
+def _pattern_group_key(entry: _CompiledPolicy) -> tuple[str, int]:
+    """Group rules whose compiled regexes match identical text spans."""
+    policy, regex, _ = entry
+    if policy.pattern_type != "regex":
+        lowered = policy.pattern.lower()
+        if len(lowered) == len(policy.pattern):
+            return re.escape(lowered), int(regex.flags)
+    return regex.pattern, int(regex.flags)
+
+
+def _policy_rank(entry: _CompiledPolicy) -> tuple[int, int, str]:
+    """Deterministic strictest-wins ordering matching resolve_conflicts."""
+    policy = entry[0]
+    return (
+        ACTION_ORDER.get(str(policy.action), 0),
+        SEVERITY_ORDER.get(str(policy.severity), 0),
+        str(policy.id or ""),
+    )
+
+
+def _winning_entry(entries: list[_CompiledPolicy]) -> _CompiledPolicy:
+    """Keep a nonempty group's winning policy and governance metadata together."""
+    if len(entries) == 1:
+        return entries[0]
+    winner = resolve_conflicts([entry[0] for entry in entries])
+    return next(entry for entry in entries if entry[0] is winner)
 
 
 class SupervisedPolicyEngine:
@@ -207,7 +242,7 @@ class SupervisedPolicyEngine:
                 for pol, regex, _gp in compiled_policies
             ]
             batch = self._execute_supervised_batch(text, rules, phase)
-            return self._assemble_result(text, compiled_policies, batch)
+            return self._assemble_result(text, compiled_policies, batch, phase=phase)
 
     async def check_text_async(
         self,
@@ -232,7 +267,7 @@ class SupervisedPolicyEngine:
                 lambda: execute_batch(text, rules, phase),
                 metadata=FailureMetadata("supervised_evaluate", phase, len(text)),
             )
-            return self._assemble_result(text, compiled_policies, batch)
+            return self._assemble_result(text, compiled_policies, batch, phase=phase)
 
     @staticmethod
     def _execute_supervised_batch(text: str, rules: list[RegexRuleSnapshot], phase: str) -> SupervisedBatchResult:
@@ -271,15 +306,26 @@ class SupervisedPolicyEngine:
     def _assemble_result(
         self,
         text: str,
-        compiled_policies: list[tuple[SupervisedPolicy, re.Pattern, GovernancePolicy | None]],
+        compiled_policies: list[_CompiledPolicy],
         batch: SupervisedBatchResult,
+        *,
+        phase: str = "input",
     ) -> SupervisedCheckResult:
         """Associate validated child indices with the exact submitted parent snapshot."""
         if batch.winner_index is None:
             return SupervisedCheckResult()
         if batch.match_span is None:
             raise ModerationExecutionError("invalid_response")
-        pol, regex, gp = compiled_policies[batch.winner_index]
+        # Keep the child's original rule order for sequential redaction and
+        # unrelated matches. Every rule sharing this pattern and active in this
+        # phase matches the exact same span without parent-process regex work.
+        pattern_key = _pattern_group_key(compiled_policies[batch.winner_index])
+        candidates = [
+            entry
+            for entry in compiled_policies
+            if _pattern_group_key(entry) == pattern_key and entry[0].phase in ("both", phase)
+        ]
+        pol, regex, gp = _winning_entry(candidates)
         snippet = self._build_snippet(text, batch.match_span, pol)
 
         rule_name_visible = None
@@ -339,38 +385,41 @@ class SupervisedPolicyEngine:
 
         # Merge supervised patterns into the base policy's block_patterns.
         # When multiple guardians define overlapping rules for a dependent,
-        # apply deterministic strictest-wins conflict resolution per pattern.
-        grouped_policies: dict[str, list[tuple[SupervisedPolicy, re.Pattern, GovernancePolicy | None]]] = {}
-        for pol, regex, gp in compiled_policies:
-            group_key = f"{regex.pattern}|{pol.phase}|{pol.category or 'supervised'}"
-            grouped_policies.setdefault(group_key, []).append((pol, regex, gp))
+        # apply deterministic strictest-wins conflict resolution per pattern
+        # while preserving distinct (phase, category) coverage and first-seen
+        # order across different patterns.
+        pattern_families: dict[tuple[str, int], list[_CompiledPolicy]] = {}
+        for entry in compiled_policies:
+            pattern_families.setdefault(_pattern_group_key(entry), []).append(entry)
 
         extra_rules: list[PatternRule] = []
-        for group_key, entries in grouped_policies.items():
-            winner = resolve_conflicts([entry[0] for entry in entries])
-            if winner is None:
-                continue
+        for family_entries in pattern_families.values():
+            by_scope: dict[tuple[str, str], list[_CompiledPolicy]] = {}
+            for entry in family_entries:
+                scope_key = (entry[0].phase, entry[0].category or "supervised")
+                by_scope.setdefault(scope_key, []).append(entry)
 
-            selected_entry = next(
-                (entry for entry in entries if entry[0].id == winner.id),
-                entries[0],
-            )
-            pol, regex, _gp = selected_entry
-            rule_action = pol.action if pol.action in ("block", "redact", "warn") else "warn"
-            extra_rules.append(
-                PatternRule(
-                    regex=regex,
-                    action=rule_action,
-                    replacement="[REDACTED]" if pol.action == "redact" else None,
-                    categories={pol.category} if pol.category else {"supervised"},
+            scope_winners = [_winning_entry(entries) for entries in by_scope.values()]
+            scope_winners.sort(key=_policy_rank, reverse=True)
+            for pol, regex, _gp in scope_winners:
+                rule_action = pol.action if pol.action in ("block", "redact", "warn") else "warn"
+                extra_rules.append(
+                    PatternRule(
+                        regex=regex,
+                        action=rule_action,
+                        replacement="[REDACTED]" if pol.action == "redact" else None,
+                        categories={pol.category} if pol.category else {"supervised"},
+                        phase=pol.phase,
+                    )
                 )
-            )
-            if len(entries) > 1:
+            if len(family_entries) > 1:
+                overall_winner = _winning_entry(family_entries)[0]
                 logger.info(
-                    "Resolved shared-dependent policy conflict for {}: winner={} candidates={}",
-                    group_key,
-                    pol.id,
-                    [entry[0].id for entry in entries],
+                    "Resolved shared-dependent policy conflict for phase={} category={}: winner={} candidates={}",
+                    overall_winner.phase,
+                    overall_winner.category or "supervised",
+                    overall_winner.id,
+                    [entry[0].id for entry in family_entries],
                 )
 
         merged_patterns = copy_overlay_rules(base_policy.block_patterns or [])
