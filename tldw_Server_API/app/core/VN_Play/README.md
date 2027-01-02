@@ -67,6 +67,23 @@ at index zero plays before the first line. Cues do not require an extra advance.
 - `app/core/VN_Policy/` supplies policy profiles and safety definitions.
 - LLM provider adapters are used for generated turns and generated script output.
 
+## Model deadline
+
+`GET /api/v1/vn/vn-capabilities` reports the effective per-attempt budget in
+`limits.runtime_model_timeout_seconds`. Set `VN_RUNTIME_MODEL_TIMEOUT_SECONDS`
+to a whole number from 1 through 299, below the 300-second lease. The default
+is 120 seconds, including when the value is invalid or outside that range.
+
+Each model turn, retry and scripted generation gets a fresh budget. The runtime
+cancels the pending adapter call on expiry and passes the same timeout to the
+chat provider. It discards results returned after expiry, even if an adapter
+suppresses cancellation. A remote provider may continue working after local cancellation.
+
+- A timed-out turn releases the session lock and returns retryable HTTP 502
+  with `model_failed`. Use `retry-last-turn` with a new idempotency key.
+- Scripted generation records a failed request, action and revision with
+  `model_timeout` and returns HTTP 400. The scene stays at its previous version.
+
 ## Extension Points
 
 - For a new runtime action, update `models.py`, `service.py`, schemas, and action-request tests.

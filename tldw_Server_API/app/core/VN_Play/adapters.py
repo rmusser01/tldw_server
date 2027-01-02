@@ -14,6 +14,7 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import (
     ChatRateLimitError,
 )
 from tldw_Server_API.app.core.config_llm_providers import get_default_provider
+from tldw_Server_API.app.core.config_sections.vn import runtime_model_timeout_seconds
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
 from tldw_Server_API.app.core.Usage.llm_call_context import current_llm_user_id, llm_call_context
@@ -59,6 +60,7 @@ class VNGenerationCallRequest:
     output_schema: str
     usage_context: Mapping[str, Any] = field(default_factory=dict)
     system_message: str | None = None
+    model_timeout_seconds: int = field(default_factory=runtime_model_timeout_seconds)
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,6 +139,7 @@ class ChatVNPlayTurnAdapter:
             "messages": messages,
             "system_message": VN_PLAY_SYSTEM_MESSAGE,
             "temp": self.temperature,
+            "timeout": getattr(context, "model_timeout_seconds", None) or runtime_model_timeout_seconds(),
             "stream": False,
         }
         if self.max_tokens is not None:
@@ -199,6 +202,7 @@ class ScriptedVNGenerationAdapter:
             "messages": [dict(message) for message in request.messages],
             "system_message": system_message,
             "temp": _profile_temperature(definition),
+            "timeout": request.model_timeout_seconds,
             "stream": False,
             "response_format": {"type": "json_object"},
         }

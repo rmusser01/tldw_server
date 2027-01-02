@@ -6,6 +6,7 @@ from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any
 
+from tldw_Server_API.app.core.config_sections.vn import runtime_model_timeout_seconds
 from tldw_Server_API.app.core.DB_Management.vn_asset_constants import (
     DEFAULT_VN_ASSET_PACK_ITEM_LIMIT,
     DEFAULT_VN_ASSET_SLOT_VARIANT_LIMIT,
@@ -88,7 +89,7 @@ def build_vn_capabilities(
             "max_pack_items": DEFAULT_VN_ASSET_PACK_ITEM_LIMIT,
             "max_slot_variants": DEFAULT_VN_ASSET_SLOT_VARIANT_LIMIT,
             "max_choices_per_scene": 8,
-            "runtime_model_timeout_seconds": 120,
+            "runtime_model_timeout_seconds": runtime_model_timeout_seconds(),
             "max_scripted_generation_output_schemas": len(VN_SCRIPTED_GENERATION_OUTPUT_SCHEMAS),
             "max_automatic_generation_batch_count": VN_SCRIPTED_GENERATION_AUTOMATIC_BATCH_LIMIT,
         },
