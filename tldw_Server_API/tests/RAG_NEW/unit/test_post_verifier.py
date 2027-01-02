@@ -234,8 +234,12 @@ async def test_runtime_bound_real_claims_engine_starts_direct_and_closes_after_e
         await asyncio.wait_for(usage_entered.wait(), timeout=2.0)
         assert "runtime-close" not in lifecycle
         usage_release.set()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, timeout=1.0)
+        # Not wait_for: on timeout it cancels the task and waits for that to finish, and the
+        # owned-worker drain refuses until its worker exits, so a stuck worker wedged the test
+        # with the releases below unreached (TASK-16154). asyncio.wait never cancels.
+        done, _ = await asyncio.wait({task}, timeout=1.0)
+        assert task in done, (task, lifecycle)
+        assert task.cancelled(), task
     finally:
         provider_release.set()
         usage_release.set()
@@ -244,7 +248,9 @@ async def test_runtime_bound_real_claims_engine_starts_direct_and_closes_after_e
         if task is not None and not task.done():
             task.cancel()
         if task is not None:
-            await asyncio.gather(task, return_exceptions=True)
+            cleanup_done, _ = await asyncio.wait({task}, timeout=1.0)
+            if task in cleanup_done and not task.cancelled():
+                task.exception()
         loop.set_default_executor(previous_executor or ThreadPoolExecutor())
         default_executor.shutdown(wait=True, cancel_futures=True)
 
