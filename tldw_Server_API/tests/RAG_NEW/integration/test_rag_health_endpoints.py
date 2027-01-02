@@ -215,6 +215,62 @@ def test_rag_cost_summary_sanitizes_unexpected_error(client: TestClient, monkeyp
     _assert_sanitized_error_log(logger_stub, "Failed to get cost summary")
 
 
+def test_rag_cost_alert_uses_current_utc_day(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import UTC, datetime
+
+    from tldw_Server_API.app.core.RAG.rag_service import quick_wins
+
+    class Clock(datetime):
+        current = datetime(2026, 12, 31, 23, 59, 59, tzinfo=UTC)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.current.astimezone(tz)
+
+    monkeypatch.setattr(quick_wins, "datetime", Clock)
+    monkeypatch.setattr(quick_wins.tiktoken, "encoding_for_model", lambda _: types.SimpleNamespace(encode=str))
+    tracker = quick_wins.CostTracker()
+    monkeypatch.setattr(quick_wins, "_cost_tracker", tracker)
+
+    def report() -> dict:
+        response = client.get("/api/v1/rag/costs/summary")
+        assert response.status_code == 200
+        return response.json()
+
+    tracker.track_cost("openai", "gpt-4", "x" * 200_000, "")  # $6
+    Clock.current = datetime(2027, 1, 1, tzinfo=UTC)
+    tracker.track_cost("anthropic", "claude-3-opus", "x" * 400_000, "")  # $6
+    data = report()
+    assert data["warnings"] == []
+    assert data["daily_budget"] == {"amount_usd": 10, "source": "default"}
+    assert data["summary_period"] == "lifetime"
+    assert data["summary"]["total_cost"] == 12
+    assert data["summary"]["by_provider"] == {"openai": 6, "anthropic": 6}
+    daily = data["daily"]
+    assert daily["window_start"] == data["timestamp"] == "2027-01-01T00:00:00+00:00"
+    assert daily["window_end"] == "2027-01-02T00:00:00+00:00"
+    assert daily["total_cost"] == 6
+    assert daily["by_provider"] == {"anthropic": 6}
+    assert daily["by_model"] == {"anthropic/claude-3-opus": 6}
+    assert daily["total_input_tokens"] == 400_000
+    # Adding these charges using binary floats would put the total just over $10.
+    for _ in range(160):
+        tracker.track_cost("openai", "gpt-4-turbo", "x" * 2_500, "")
+    at_limit = report()
+    assert at_limit["daily"]["total_cost"] == 10
+    assert at_limit["warnings"] == []
+    tracker.track_cost("openai", "gpt-4-turbo", "x" * 100_000, "")
+    assert report()["warnings"] == [{"level": "warning", "message": "Daily budget exceeded: $11.00 > $10.00"}]
+
+    Clock.current = datetime(2027, 1, 2, tzinfo=UTC)
+    empty = report()
+    assert empty["warnings"] == []
+    assert empty["daily"]["call_count"] == empty["daily"]["total_cost"] == 0
+    assert empty["daily"]["by_model"] == empty["daily"]["by_provider"] == {}
+    assert empty["daily"]["last_updated"] is None
+    assert empty["summary"]["total_cost"] == tracker.get_summary()["total_cost"] == 17
+
+
 def test_rag_batch_jobs_sanitizes_unexpected_error(client: TestClient, monkeypatch: pytest.MonkeyPatch):
     logger_stub = _install_logger_stub(monkeypatch)
 
