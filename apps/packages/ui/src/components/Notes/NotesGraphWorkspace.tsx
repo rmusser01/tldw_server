@@ -817,7 +817,25 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
           })}
         </p>
       ) : null}
-      {workspace.graph?.truncated ? (
+      {workspace.isExpanding ? (
+        <p
+          className="border-b border-border bg-surface px-3 py-2 text-xs text-text-muted"
+          data-testid="notes-graph-expanding-state"
+          role="status">
+          {t("option:notesSearch.graphExpanding", {
+            defaultValue: "Loading more graph items…"
+          })}
+        </p>
+      ) : workspace.expansionFailed && workspace.canExpand ? (
+        <p
+          className="border-b border-border bg-surface px-3 py-2 text-xs text-danger"
+          data-testid="notes-graph-expand-failed-state"
+          role="status">
+          {t("option:notesSearch.graphExpandFailed", {
+            defaultValue: "Could not load more graph items. Select Expand graph to try again."
+          })}
+        </p>
+      ) : workspace.graph?.truncated ? (
         <p
           className="border-b border-border bg-surface px-3 py-2 text-xs text-warn"
           data-testid="notes-graph-truncated-warning"
