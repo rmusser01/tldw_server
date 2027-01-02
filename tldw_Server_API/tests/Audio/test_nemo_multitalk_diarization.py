@@ -155,7 +155,7 @@ def test_perform_transcription_prefers_nemo_multitalk(monkeypatch, tmp_path):
     assert audio_file == str(audio_path)
     assert segments and segments[0]["Text"] == "hi"
 
-    diarized_cache = tmp_path / "input-transcription_model-parakeet.diarized.json"
+    (diarized_cache,) = tmp_path.glob("*-transcription_model-*.diarized.json")
     assert diarized_cache.exists()
     payload = json.loads(diarized_cache.read_text())
     assert payload["segments"][0]["speaker_label"] == "SPEAKER_0"

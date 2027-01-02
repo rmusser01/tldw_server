@@ -57,14 +57,17 @@ process_audio_files(
  Tip: To check if a model is ready/downloaded before processing, use `check_transcription_model_status(model_name)` from the same module. `process_audio_files` performs a preflight check for Whisper models and surfaces the status as a warning in each item result.
 
  Performance notes:
- - `convert_to_wav(...)` performs a preflight validation using `ffprobe` by default (via `validate_audio_file(...)`) and then runs the actual `ffmpeg` conversion. In high-throughput deployments you can disable this pre-validation by setting either:
+ - `convert_to_wav(...)` validates the time range before reuse. Only an untrimmed mono 16 kHz, 16-bit PCM WAV can pass through unchanged. Each transformation writes a unique WAV beside the input. The converter checks that the last declared PCM frame exists before passing through a WAV or returning a conversion. Empty clips, including trims past the end of a recording, fail before transcription. Callers should clean up only the generated file. Video ingestion preserves the input and removes the generated WAV even on transcription failure unless intermediate audio was requested.
+ - Before converting, `convert_to_wav(...)` performs a preflight validation using `ffprobe` by default (via `validate_audio_file(...)`) and then runs the actual `ffmpeg` conversion. In high-throughput deployments you can disable this pre-validation by setting either:
    - `[STT-Settings] skip_audio_prevalidation = true` in `config.txt`, or
    - `STT_SKIP_AUDIO_PREVALIDATION=1` in the environment.
    In that mode, invalid files are left for `ffmpeg` to handle directly.
+ - Set `STT_DISABLE_TRANSCRIPT_CACHE=1` or `[STT-Settings] disable_transcript_cache = true` before startup to skip transcript cache reads and writes, including speaker-labeled results. Existing files remain on disk.
+ - Video ingestion reuses versioned transcripts when the source path and content, converted audio, clip bounds, model and provider, language, VAD, hotwords, vocabulary and diarization settings match. A forced refresh replaces the matching entry. Older filenames lack enough information to verify a match, so ingestion ignores them on reads.
  - Transcript cache pruning (`prune_transcript_cache(...)`) runs inline after successful STT when transcript persistence is enabled. To avoid any pruning work on the hot path (for example, when you manage cache directories via an external job), set:
    - `[STT-Settings] disable_transcript_cache_pruning = true`, or
    - `STT_DISABLE_TRANSCRIPT_CACHE_PRUNING=1`.
-   The server will continue to write transcripts but skip age/size-based cleanup.
+   With persistence enabled, the server continues to write transcripts. Pruning normally covers both legacy and versioned artifacts across models, including diarized and formatted transcripts. It protects the file just written. With pruning enabled, an expired entry is regenerated on the next request. Set an individual limit to zero to disable it.
    When pruning is enabled and no explicit limits are set, the server applies
    conservative defaults (max age ≈ 30 days, total cache size ≈ 512MB, and
    up to ≈ 32 transcript files per source). These defaults can be tuned via

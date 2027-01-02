@@ -141,6 +141,12 @@ def test_config_py_exports_canonical_stt_vnext_section(monkeypatch) -> None:
     parser.set("STT-Settings", "allow_unredacted_partials", "true")
     parser.set("STT-Settings", "redact_categories", "email, ssn")
 
+    parser.set("STT-Settings", "disable_transcript_cache", "true")
+    parser.set("STT-Settings", "disable_transcript_cache_pruning", "true")
+    parser.set("STT-Settings", "transcript_cache_max_age_days", "0")
+    parser.set("STT-Settings", "transcript_cache_max_files_per_source", "7")
+    parser.set("STT-Settings", "transcript_cache_max_total_mb", "2.5")
+
     def _fake_load_comprehensive_config():
         return parser
 
@@ -170,6 +176,11 @@ def test_config_py_exports_canonical_stt_vnext_section(monkeypatch) -> None:
     assert legacy_stt_settings["allow_unredacted_partials"] is True
     assert legacy_stt_settings["redact_categories"] == ["email", "ssn"]
 
+    assert exported_stt["disable_transcript_cache"] is True  # nosec B101
+    assert exported_stt["disable_transcript_cache_pruning"] is True  # nosec B101
+    assert exported_stt["transcript_cache_max_age_days"] == "0"  # nosec B101
+    assert exported_stt["transcript_cache_max_files_per_source"] == "7"  # nosec B101
+    assert exported_stt["transcript_cache_max_total_mb"] == "2.5"  # nosec B101
     assert exported_stt["ws_control_v2_enabled"] is True
     assert exported_stt["delete_audio_after_success"] is False
     assert exported_stt["allow_unredacted_partials"] is True

@@ -5,8 +5,6 @@
 # It also handles the ingestion of the videos into the database.
 # It uses yt-dlp to extract video information and download the videos.
 ####
-import json
-
 ####################
 # Function List
 #
@@ -25,6 +23,7 @@ import json
 ####################
 # Import necessary libraries to run solo for testing
 import asyncio
+import json
 import os
 import re
 import shutil
@@ -45,8 +44,8 @@ import yt_dlp
 from loguru import logger
 
 # Import Local
-from tldw_Server_API.app.core.exceptions import ChatAPIError, LLMPolicyRefusal
 from tldw_Server_API.app.core.Evaluations.ms_g_eval import run_geval
+from tldw_Server_API.app.core.exceptions import ChatAPIError, LLMPolicyRefusal
 
 
 # Lazy import for transcription to avoid heavy dependencies at module import time
@@ -1295,6 +1294,34 @@ def process_videos(
     }
 
 
+def _cleanup_intermediate_audio(
+    intermediate_wav_path: Any,
+    local_file_path_for_transcription: str | None,
+    *,
+    keep_intermediate_audio: bool,
+    warnings: Any,
+) -> bool:
+    """Return whether ``intermediate_wav_path`` is a real file, removing conversions when allowed."""
+    has_audio_file = isinstance(intermediate_wav_path, (str, os.PathLike)) and os.path.isfile(intermediate_wav_path)
+    if not keep_intermediate_audio and has_audio_file:
+        try:
+            is_source = (
+                local_file_path_for_transcription is not None
+                and bool(local_file_path_for_transcription)
+                and os.path.exists(local_file_path_for_transcription)
+                and os.path.samefile(intermediate_wav_path, local_file_path_for_transcription)
+            )
+            if not is_source:
+                os.remove(intermediate_wav_path)
+                logger.debug(f"Removed intermediate transcription audio file: {intermediate_wav_path}")
+        except _VIDEO_NONCRITICAL_EXCEPTIONS as e:
+            warn_msg = f"Failed to remove intermediate audio file: {intermediate_wav_path} ({e})"
+            logging.warning(warn_msg)
+            if isinstance(warnings, list):
+                warnings.append(warn_msg)
+    return has_audio_file
+
+
 def process_single_video(
     video_input: str,
     start_seconds: int,
@@ -1520,6 +1547,15 @@ def process_single_video(
             cancel_check=cancel_check,
         )
 
+        # A failed transcription can still return a conversion. Preserve the
+        # untrimmed source and remember file identity for the text fallback.
+        has_audio_file = _cleanup_intermediate_audio(
+            intermediate_wav_path,
+            local_file_path_for_transcription,
+            keep_intermediate_audio=keep_intermediate_audio,
+            warnings=processing_result["warnings"],
+        )
+
         # Check transcription results carefully
         if segments is None:
             error_msg = "Transcription failed (returned None segments)."
@@ -1539,7 +1575,7 @@ def process_single_video(
         # Derive transcript text with a mock/test-friendly fallback: when segments are empty and the
         # first return value looks like plain text (not a file path), treat it as the transcript.
         try:
-            if (not segments) and isinstance(intermediate_wav_path, str) and (not os.path.exists(intermediate_wav_path)) and intermediate_wav_path.strip():
+            if (not segments) and isinstance(intermediate_wav_path, str) and not has_audio_file and intermediate_wav_path.strip():
                 derived_text = intermediate_wav_path
             else:
                 derived_text = extract_text_from_segments(segments, include_timestamps=timestamp_option)
@@ -1549,16 +1585,6 @@ def process_single_video(
         processing_result["analysis_details"]["whisper_model"] = transcription_model
         processing_result["analysis_details"]["transcription_language"] = transcription_language
         # Add other relevant details like diarize, vad_use if needed
-
-        # Cleanup intermediate audio file created by transcription (if applicable)
-        if not keep_intermediate_audio and intermediate_wav_path and os.path.exists(intermediate_wav_path):
-             try:
-                 os.remove(intermediate_wav_path)
-                 logger.debug(f"Removed intermediate transcription audio file: {intermediate_wav_path}")
-             except _VIDEO_NONCRITICAL_EXCEPTIONS as e:
-                 warn_msg = f"Failed to remove intermediate audio file: {intermediate_wav_path} ({e})"
-                 logging.warning(warn_msg)
-                 processing_result["warnings"].append(warn_msg)
 
         # 3. Format Transcript (Content)
         # Possibly strip timestamps based on flag

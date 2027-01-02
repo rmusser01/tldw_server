@@ -1290,11 +1290,11 @@ custom_vocab_prompt_template = Domain terms: {terms}.
 custom_vocab_case_sensitive = False
 
 # --- Transcript cache + retention ---
-# Disable writing transcription cache files (env override: STT_DISABLE_TRANSCRIPT_CACHE)
+# Disable reading and writing cached transcripts, including diarization (env: STT_DISABLE_TRANSCRIPT_CACHE)
 disable_transcript_cache = false
 # When true, keep writing transcripts but skip all age/size-based pruning (env: STT_DISABLE_TRANSCRIPT_CACHE_PRUNING).
 disable_transcript_cache_pruning = false
-# Max cached transcript files per source (newest kept). Leave empty for defaults
+# Max cached transcript files per source across models and speaker labels. Leave empty for defaults
 # or set 0/negative to disable this limit entirely.
 transcript_cache_max_files_per_source =
 # Delete cached transcripts older than this many days. Leave empty for defaults

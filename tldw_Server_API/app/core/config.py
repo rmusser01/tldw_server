@@ -3801,6 +3801,26 @@ def _load_qwen3_asr_settings(
     }
 
 
+def _stt_transcript_cache_settings(
+    config_parser_object: configparser.ConfigParser,
+    get_bool: Callable[[str, str, bool], bool],
+) -> dict[str, Any]:
+    """Read STT transcript cache settings, keeping blank limits distinct from explicit zero."""
+    return {
+        "disable_transcript_cache": get_bool("STT-Settings", "disable_transcript_cache", False),
+        "disable_transcript_cache_pruning": get_bool("STT-Settings", "disable_transcript_cache_pruning", False),
+        "transcript_cache_max_files_per_source": config_parser_object.get(
+            "STT-Settings", "transcript_cache_max_files_per_source", fallback=""
+        ),
+        "transcript_cache_max_age_days": config_parser_object.get(
+            "STT-Settings", "transcript_cache_max_age_days", fallback=""
+        ),
+        "transcript_cache_max_total_mb": config_parser_object.get(
+            "STT-Settings", "transcript_cache_max_total_mb", fallback=""
+        ),
+    }
+
+
 def _build_and_log_configs(
     *,
     environment: Mapping[str, str] | None = None,
@@ -5024,6 +5044,7 @@ def _build_and_log_configs(
             'vibevoice_vllm_model_id': vibevoice_vllm_model_id,
             'vibevoice_vllm_api_key': vibevoice_vllm_api_key,
             'vibevoice_vllm_timeout_seconds': vibevoice_vllm_timeout_seconds,
+            **_stt_transcript_cache_settings(config_parser_object, _get_bool),
             # Custom vocabulary settings
             'custom_vocab_terms_file': stt_custom_vocab_terms_file,
             'custom_vocab_replacements_file': stt_custom_vocab_replacements_file,
