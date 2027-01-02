@@ -238,6 +238,33 @@ complete shutdown draining of its predecessor. Internal test seams can inject
 repositories, billing, governor, clock, and certified transport; none is
 accepted from request metadata.
 
+## External server retries and circuit breakers
+
+For host-managed WebSocket and stdio servers, configure each server in
+[`mcp_external_servers.yaml`](../../../Config_Files/mcp_external_servers.example.yaml).
+Connection and tool discovery each have a separate `retries.max_attempts` budget
+including the first attempt (default 1). The host waits `retries.backoff_seconds`
+between attempts after timeouts and transient transport failures. If a catalog
+continuation loses its connection, a retry starts from the first page. Invalid
+catalogs and local configuration errors do not trigger retries.
+
+**The host never retries a tool invocation.** An upstream write may have completed
+even when its reply timed out. Verify the result upstream before resubmitting.
+
+Each manager tracks consecutive failures per server. Connecting and discovering
+together count as one operation after retries. An exception from a tool dispatch
+also counts once. A completed exchange resets the count, including a valid tool
+error response. Cancellation, policy denials and credential lookup errors do not
+count. Telemetry counts actual adapter attempts separately.
+
+At `circuit_breaker.failure_threshold` failures (default 5), discovery and calls
+return `external_server_circuit_open` without contacting the adapter. After
+`recovery_timeout_seconds` (default 60), the next operation probes the server.
+Success closes the circuit and failure restarts the cooldown. Check
+`telemetry.circuit_state` for `closed`, `open` or `half_open`. If a configuration
+change fails discovery, the replacement keeps its own cooldown and the existing
+adapter keeps its previous circuit until a successful swap.
+
 ## Managed External Credential Brokering
 
 Managed external MCP servers now follow a brokered runtime model instead of static secret hydration.
