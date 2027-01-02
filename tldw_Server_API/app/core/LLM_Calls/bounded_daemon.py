@@ -18,6 +18,14 @@ from tldw_Server_API.app.core.Usage.llm_call_context import (
     run_with_llm_call_state,
 )
 
+_anyio: Any = None
+try:
+    import anyio as _anyio_module
+
+    _anyio = _anyio_module
+except ImportError:  # pragma: no cover - optional runtime dependency
+    _anyio = None
+
 
 class DaemonCapacityError(RuntimeError):
     """Raised when detached streaming work cannot be admitted safely."""
@@ -26,13 +34,15 @@ class DaemonCapacityError(RuntimeError):
 async def _drain_owned_task(task: asyncio.Future[Any]) -> tuple[bool, Any]:
     """Wait through repeated caller cancellation and consume *task*'s outcome."""
 
-    while not task.done():
-        try:
-            await asyncio.shield(task)
-        except asyncio.CancelledError:
-            continue
-        except Exception:  # noqa: BLE001 - arbitrary owned-worker failures are consumed
-            break
+    shield_ctx = _anyio.CancelScope(shield=True) if _anyio is not None else contextlib.nullcontext()
+    with shield_ctx:
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                continue
+            except Exception:  # noqa: BLE001 - arbitrary owned-worker failures are consumed
+                break
 
     if task.cancelled():
         return False, None

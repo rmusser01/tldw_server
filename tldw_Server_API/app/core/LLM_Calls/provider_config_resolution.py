@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import os
+from collections.abc import Callable
 from configparser import ConfigParser
 from dataclasses import dataclass
 from typing import Optional
@@ -130,6 +131,7 @@ _KNOWN_API_KEY_PLACEHOLDERS = {
 _KNOWN_CONFIG_PLACEHOLDERS = {
     "CHANGE_ME",
     "CHANGEME",
+    "PLACEHOLDER",
     "REPLACE_ME",
     "REPLACEME",
     "YOUR_API_KEY",
@@ -174,10 +176,14 @@ def valid_provider_api_key(value: Optional[str]) -> Optional[str]:
     return trimmed
 
 
-def first_env_provider_value(env_keys: tuple[str, ...]) -> Optional[str]:
+def first_env_provider_value(
+    env_keys: tuple[str, ...],
+    *,
+    validator: Callable[[str | None], str | None] = valid_provider_config_value,
+) -> str | None:
     """Return the first non-placeholder value from the requested environment keys."""
     for env_key in env_keys:
-        value = valid_provider_config_value(os.getenv(env_key))
+        value = validator(os.getenv(env_key))
         if value:
             return value
     return None
@@ -185,11 +191,7 @@ def first_env_provider_value(env_keys: tuple[str, ...]) -> Optional[str]:
 
 def _first_env_provider_api_key(env_keys: tuple[str, ...]) -> str | None:
     """Return the first usable API key from the requested environment keys."""
-    for env_key in env_keys:
-        value = valid_provider_api_key(os.getenv(env_key))
-        if value:
-            return value
-    return None
+    return first_env_provider_value(env_keys, validator=valid_provider_api_key)
 
 
 def provider_config_value(
@@ -267,6 +269,26 @@ def resolve_provider_endpoint_url(
     return provider_config_value(config_parser, section_name, endpoint_field)
 
 
+def valid_provider_model_value(value: str | None) -> str | None:
+    """Return only valid comma-delimited model tokens, or None if none are valid."""
+    trimmed = valid_provider_config_value(value)
+    if not trimmed:
+        return None
+    valid_parts = [
+        valid_part
+        for part in trimmed.split(",")
+        if (valid_part := valid_provider_config_value(part))
+    ]
+    if not valid_parts:
+        return None
+    return ", ".join(valid_parts)
+
+
+def _first_env_provider_model_value(env_keys: tuple[str, ...]) -> str | None:
+    """Return the first env model list containing at least one valid model token."""
+    return first_env_provider_value(env_keys, validator=valid_provider_model_value)
+
+
 def resolve_provider_model_value(
     provider_name: str,
     config_parser: ConfigParser,
@@ -276,10 +298,16 @@ def resolve_provider_model_value(
     """Resolve the configured model list for a provider."""
     custom_number = custom_openai_provider_number(provider_name)
     if custom_number is not None:
-        env_model = first_env_provider_value(custom_openai_model_env_keys(custom_number))
+        env_model = _first_env_provider_model_value(custom_openai_model_env_keys(custom_number))
         if env_model:
             return env_model
-    return provider_config_value(config_parser, section_name, model_field)
+    if provider_name == "mlx":
+        env_model = _first_env_provider_model_value(("MLX_MODEL_PATH",))
+        if env_model:
+            return env_model
+    return valid_provider_model_value(
+        provider_config_value(config_parser, section_name, model_field)
+    )
 
 
 def resolve_provider_api_key_value(

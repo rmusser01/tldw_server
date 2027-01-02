@@ -452,6 +452,8 @@ def _merge_stream_usage(final_usage: dict[str, int], usage: Any) -> bool:
         if source not in usage:
             continue
         value = usage[source]
+        if value is None:
+            continue
         if type(value) is not int or value < 0:
             return False
         final_usage[target] = value
@@ -578,11 +580,7 @@ async def openai_stream_to_anthropic(
                 continue
 
             choices = data.get("choices")
-            if (
-                not isinstance(choices, list)
-                or not choices
-                or not isinstance(choices[0], dict)
-            ):
+            if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
                 yield _openai_error_to_anthropic_event({})
                 return
             choice = _extract_choice(data)
@@ -602,7 +600,10 @@ async def openai_stream_to_anthropic(
                 return
 
             if stop_reason is not None:
-                # Later choices cannot reopen a completed message or change its stop reason.
+                usage = data.get("usage")
+                if usage is not None and not _merge_stream_usage(final_usage, usage):
+                    yield _openai_error_to_anthropic_event({})
+                    return
                 continue
 
             if not message_started:
@@ -802,7 +803,7 @@ async def openai_stream_to_anthropic(
                     return
                 # Complete inline counts are authoritative. Avoid exhausting the source
                 # before the caller has processed this terminal and marked credentials.
-                if usage is not None and "prompt_tokens" in usage and "completion_tokens" in usage:
+                if usage is not None and usage.get("prompt_tokens") is not None and usage.get("completion_tokens") is not None:
                     break
 
         if stop_reason is None or tool_events is None:
