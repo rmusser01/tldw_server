@@ -4942,8 +4942,8 @@ class WorkspaceStore:
               FROM workspace_runtime_bindings
              WHERE workspace_id = ?
                AND (? = 1 OR deleted = ?)
-               AND (? IS NULL OR binding_kind = ?)
-               AND (? IS NULL OR owner_domain = ?)
+               AND (CAST(? AS TEXT) IS NULL OR binding_kind = ?)
+               AND (CAST(? AS TEXT) IS NULL OR owner_domain = ?)
              ORDER BY updated_at DESC, binding_id ASC
              LIMIT ?
             """,
@@ -5726,6 +5726,47 @@ class WorkspaceStore:
                 raise CharactersRAGDBError("Delete race left membership active.")
         except (sqlite3.IntegrityError, BackendDatabaseError) as exc:
             raise self._workspace_membership_write_error(exc) from exc
+
+    def get_workspace_membership_rows(
+        self, workspace_id: str, resource_type: str, ids: list[str] | list[int]
+    ) -> dict[str, dict[str, Any]]:
+        """Read display fields, including deleted rows, for one membership batch."""
+        if not ids:
+            return {}
+        params: tuple[Any, ...] = (workspace_id, *ids)
+        key = "id"
+        if resource_type == "workspace_note":
+            require_existing_product_owner(self._ctx.db)
+            query = research_quick_notes.project_sql(self._ctx, summary_only=True) + " AND w.id IN ("
+            params = (self._ctx.owner_user_id, workspace_id, *ids)
+        elif resource_type == "workspace_artifact":
+            query = (
+                "SELECT id, workspace_id, title, artifact_type, review_state, status, completed_at, created_at "
+                "FROM workspace_artifacts WHERE workspace_id = ? AND id IN ("
+            )
+        elif resource_type == "workspace_source":
+            query = (
+                "SELECT id, workspace_id, title, source_type, media_id, added_at "
+                "FROM workspace_sources WHERE workspace_id = ? AND id IN ("
+            )
+        elif resource_type == "chat":
+            # Global chats may also be linked. The adapter checks scope and workspace.
+            query = (
+                "SELECT id, title, workspace_id, scope_type, last_modified, deleted FROM conversations WHERE id IN ("
+            )
+            params = tuple(ids)
+        elif resource_type in {"acp_session", "sandbox_session"}:
+            key = "binding_id"
+            query = (
+                "SELECT binding_id, binding_kind, owner_domain, status, label, path_hint, portability, "
+                "metadata_json, redaction_report_json, deleted, created_at, updated_at "
+                "FROM workspace_runtime_bindings WHERE workspace_id = ? AND binding_id IN ("
+            )
+        else:
+            raise InputError("Unsupported workspace membership type.")  # noqa: TRY003 -- Keep this operation-specific message on the shared input exception.
+        query += ",".join("?" for _ in ids) + ")"
+        rows = self._ctx.execute_query(query, params).fetchall()
+        return {str(row[key]): dict(row) for row in rows}
 
     def get_conversation_for_workspace_membership(
         self,

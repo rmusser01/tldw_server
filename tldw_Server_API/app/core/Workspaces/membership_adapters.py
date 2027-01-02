@@ -4,22 +4,30 @@ from __future__ import annotations
 import inspect
 import json
 import sqlite3
-from collections.abc import Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError
+from loguru import logger
+
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError
 from tldw_Server_API.app.core.DB_Management.media_db import api as media_db_api
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError as MediaDatabaseError
 from tldw_Server_API.app.core.DB_Management.Prompts_DB import (
     ConflictError as PromptsConflictError,
+)
+from tldw_Server_API.app.core.DB_Management.Prompts_DB import (
     DatabaseError as PromptsDatabaseError,
+)
+from tldw_Server_API.app.core.DB_Management.Prompts_DB import (
     InputError as PromptsInputError,
+)
+from tldw_Server_API.app.core.DB_Management.Prompts_DB import (
     SchemaError as PromptsSchemaError,
 )
-from tldw_Server_API.app.core.Workspaces.membership_models import WorkspaceResourceRef
 from tldw_Server_API.app.core.exceptions import WorkspaceMembershipAdapterError
+from tldw_Server_API.app.core.Workspaces.membership_models import WorkspaceResourceRef
 
 _LOOKUP_EXCEPTIONS = (
     AttributeError,
@@ -46,6 +54,7 @@ _PROMPT_LOOKUP_EXCEPTIONS = _LOOKUP_EXCEPTIONS + (
     PromptsSchemaError,
 )
 _RUNTIME_BINDING_LOOKUP_EXCEPTIONS = _LOOKUP_EXCEPTIONS + (CharactersRAGDBError,)
+_BATCH_LOOKUP_EXCEPTIONS = _PROMPT_LOOKUP_EXCEPTIONS + (CharactersRAGDBError, MediaDatabaseError)
 
 
 @dataclass(frozen=True)
@@ -60,6 +69,75 @@ class WorkspaceMembershipContext:
     workflows_db: Any | None = None
     watchlists_db: Any | None = None
     request_metadata: Mapping[str, Any] = field(default_factory=dict)
+    # Populated only for a resolved, single-type page. An absent key means hidden or missing.
+    summary_rows: Mapping[str, Mapping[str, Any]] | None = None
+    unavailable_ids: frozenset[str] = frozenset()
+
+
+def with_summary_rows(
+    context: WorkspaceMembershipContext, resource_type: str, resource_ids: list[str]
+) -> WorkspaceMembershipContext:
+    """Prefetch display rows, keeping per-item state and visibility checks in the adapters."""
+    if not resource_ids:
+        return context
+    rows: dict[str, Mapping[str, Any]] = {}
+    unavailable: set[str] = set()
+    for start in range(0, len(resource_ids), 500):
+        batch = resource_ids[start : start + 500]
+        try:
+            result = _summary_batch(context, resource_type, batch, unavailable)
+        except _BATCH_LOOKUP_EXCEPTIONS:
+            # A failed batch must not trigger one detail read per membership.
+            logger.warning("Workspace summary batch unavailable for {}", resource_type)
+            unavailable.update(batch)
+            continue
+        if result is None:
+            return context
+        rows.update(result)
+    return replace(context, summary_rows=rows, unavailable_ids=frozenset(unavailable))
+
+
+def _summary_batch(
+    context: WorkspaceMembershipContext, resource_type: str, batch: list[str], unavailable: set[str]
+) -> Mapping[str, Mapping[str, Any]] | None:
+    """Return None only for legacy readers without batch support."""
+    if resource_type == "media":
+        if context.media_db is None:
+            return None
+        return media_db_api.get_workspace_membership_rows(context.media_db, _integer_ids(batch, unavailable))
+    domain_stores = {
+        "prompt": context.prompts_db,
+        "workflow": context.workflows_db,
+        "watchlist": context.watchlists_db,
+    }
+    if resource_type in domain_stores:
+        reader = getattr(domain_stores[resource_type], "get_workspace_membership_rows", None)
+        return reader(_integer_ids(batch, unavailable)) if callable(reader) else None
+    reader = getattr(context.chacha_db.workspace_store, "get_workspace_membership_rows", None)
+    if not callable(reader):
+        return None
+    ids: list[int] | list[str]
+    if resource_type == "workspace_note":
+        ids = _integer_ids(batch, unavailable)
+    else:
+        ids = [value.strip() for value in batch]
+    rows: Mapping[str, Mapping[str, Any]] | None = reader(context.workspace_id, resource_type, ids)
+    return rows
+
+
+def _integer_ids(resource_ids: list[str], unavailable: set[str]) -> list[int]:
+    """Isolate out-of-range database keys and leave invalid ID errors to the adapter."""
+    ids = []
+    for value in resource_ids:
+        try:
+            parsed = int(value)
+        except ValueError:
+            continue
+        if parsed > 2**63 - 1:
+            unavailable.add(value)
+        elif parsed >= 0:
+            ids.append(parsed)
+    return ids
 
 
 class WorkspaceMembershipAdapter(Protocol):
@@ -94,12 +172,7 @@ class WorkspaceNoteMembershipAdapter:
 
     def summarize(self, resource_id: str, context: WorkspaceMembershipContext) -> WorkspaceResourceRef:
         note_id = _parse_int_resource_id(resource_id, resource_type=self.resource_type)
-        row = _call_with_optional_include_deleted(
-            context.chacha_db.workspace_store.get_workspace_note,
-            context.workspace_id,
-            note_id,
-            include_deleted=True,
-        )
+        row = _workspace_summary_row(context, context.chacha_db.workspace_store.get_workspace_note, note_id)
         if not row or _row_workspace_mismatch(row, context.workspace_id):
             raise _resource_not_found(self.resource_type, str(note_id))
         return self._ref(row, note_id, state=_resource_state(row))
@@ -133,12 +206,7 @@ class WorkspaceSourceMembershipAdapter:
 
     def summarize(self, resource_id: str, context: WorkspaceMembershipContext) -> WorkspaceResourceRef:
         canonical_id = _require_resource_id(resource_id)
-        row = _call_with_optional_include_deleted(
-            context.chacha_db.workspace_store.get_workspace_source,
-            context.workspace_id,
-            canonical_id,
-            include_deleted=True,
-        )
+        row = _workspace_summary_row(context, context.chacha_db.workspace_store.get_workspace_source, canonical_id)
         if not row or _row_workspace_mismatch(row, context.workspace_id):
             raise _resource_not_found(self.resource_type, canonical_id)
         return self._ref(row, canonical_id, state=_resource_state(row))
@@ -175,12 +243,7 @@ class WorkspaceArtifactMembershipAdapter:
 
     def summarize(self, resource_id: str, context: WorkspaceMembershipContext) -> WorkspaceResourceRef:
         canonical_id = _require_resource_id(resource_id)
-        row = _call_with_optional_include_deleted(
-            context.chacha_db.workspace_store.get_workspace_artifact,
-            context.workspace_id,
-            canonical_id,
-            include_deleted=True,
-        )
+        row = _workspace_summary_row(context, context.chacha_db.workspace_store.get_workspace_artifact, canonical_id)
         if not row or _row_workspace_mismatch(row, context.workspace_id):
             raise _resource_not_found(self.resource_type, canonical_id)
         return self._ref(row, canonical_id, state=_resource_state(row))
@@ -241,19 +304,22 @@ class MediaMembershipAdapter:
                 "Media DB is required to summarize media workspace membership.",
                 status_code=503,
             )
-        try:
-            row = media_db_api.get_media_by_id(
-                context.media_db,
-                media_id,
-                include_deleted=True,
-                include_trash=True,
-            )
-        except _MEDIA_LOOKUP_EXCEPTIONS as exc:  # pragma: no cover - defensive adapter boundary.
-            raise WorkspaceMembershipAdapterError(
-                "media_lookup_failed",
-                "Media lookup failed while summarizing workspace membership.",
-                status_code=503,
-            ) from exc
+        if context.summary_rows is not None:
+            row = context.summary_rows.get(str(media_id))
+        else:
+            try:
+                row = media_db_api.get_media_by_id(
+                    context.media_db,
+                    media_id,
+                    include_deleted=True,
+                    include_trash=True,
+                )
+            except _MEDIA_LOOKUP_EXCEPTIONS as exc:  # pragma: no cover - defensive adapter boundary.
+                raise WorkspaceMembershipAdapterError(
+                    "media_lookup_failed",
+                    "Media lookup failed while summarizing workspace membership.",
+                    status_code=503,
+                ) from exc
         if not row:
             raise _resource_not_found(self.resource_type, str(media_id))
         return self._ref(row, media_id, state=_resource_state(row))
@@ -292,10 +358,11 @@ class ChatMembershipAdapter:
 
     def summarize(self, resource_id: str, context: WorkspaceMembershipContext) -> WorkspaceResourceRef:
         canonical_id = _require_resource_id(resource_id)
-        row = _call_with_optional_include_deleted(
+        row = _workspace_summary_row(
+            context,
             context.chacha_db.workspace_store.get_conversation_for_workspace_membership,
             canonical_id,
-            include_deleted=True,
+            workspace_scoped=False,
         )
         if not row:
             raise _resource_not_found(self.resource_type, canonical_id)
@@ -347,7 +414,11 @@ class PromptMembershipAdapter:
         return self._ref(row)
 
     def summarize(self, resource_id: str, context: WorkspaceMembershipContext) -> WorkspaceResourceRef:
-        row = self._get_prompt(resource_id, context, include_deleted=True)
+        if context.summary_rows is not None and resource_id.isdecimal():
+            row = context.summary_rows.get(str(int(resource_id)))
+        else:
+            # Older links may contain a name or UUID instead of the canonical numeric ID.
+            row = self._get_prompt(resource_id, context, include_deleted=True)
         if not row:
             raise _resource_not_found(self.resource_type, _require_resource_id(resource_id))
         return self._ref(row, state=_resource_state(row))
@@ -409,7 +480,11 @@ class WorkflowMembershipAdapter:
 
     def summarize(self, resource_id: str, context: WorkspaceMembershipContext) -> WorkspaceResourceRef:
         workflow_id = _parse_int_resource_id(resource_id, resource_type=self.resource_type)
-        row = self._get_workflow(workflow_id, context)
+        row = (
+            context.summary_rows.get(str(workflow_id))
+            if context.summary_rows is not None
+            else self._get_workflow(workflow_id, context)
+        )
         if not row or not self._is_visible(row, context):
             raise _resource_not_found(self.resource_type, str(workflow_id))
         state = "available" if _workflow_is_active(row) else "archived"
@@ -480,7 +555,11 @@ class WatchlistMembershipAdapter:
 
     def summarize(self, resource_id: str, context: WorkspaceMembershipContext) -> WorkspaceResourceRef:
         watchlist_id = _parse_int_resource_id(resource_id, resource_type=self.resource_type)
-        row = self._get_watchlist(watchlist_id, context, include_deleted=True)
+        row = (
+            context.summary_rows.get(str(watchlist_id))
+            if context.summary_rows is not None
+            else self._get_watchlist(watchlist_id, context, include_deleted=True)
+        )
         if not row:
             raise _resource_not_found(self.resource_type, str(watchlist_id))
         return self._ref(row, watchlist_id, state=_resource_state(row))
@@ -552,7 +631,13 @@ class _RuntimeBindingSessionResolver:
 
     def summarize(self, resource_id: str, context: WorkspaceMembershipContext) -> WorkspaceResourceRef:
         binding_id = _require_resource_id(resource_id)
-        row = self._get_binding(binding_id, context, include_deleted=True)
+        if context.summary_rows is not None:
+            from tldw_Server_API.app.core.Workspaces.runtime_bindings import runtime_binding_response_payload
+
+            raw = context.summary_rows.get(binding_id)
+            row: Mapping[str, Any] | None = runtime_binding_response_payload(raw) if raw else None
+        else:
+            row = self._get_binding(binding_id, context, include_deleted=True)
         if not row or self._binding_mismatch(row):
             raise _resource_not_found(self.resource_type, binding_id)
         state = "archived" if _is_deleted(row) or row.get("status") == "archived" else "available"
@@ -761,16 +846,26 @@ def _resource_state(row: Mapping[str, Any]) -> str:
     return "available"
 
 
-def _call_with_optional_include_deleted(func: Any, *args: Any, include_deleted: bool) -> Any:
+def _workspace_summary_row(
+    context: WorkspaceMembershipContext,
+    func: Callable[..., Mapping[str, Any] | None],
+    resource_id: str | int,
+    *,
+    workspace_scoped: bool = True,
+) -> Mapping[str, Any] | None:
+    """Use the page's rows when present, otherwise support older single-resource readers."""
+    if context.summary_rows is not None:
+        return context.summary_rows.get(str(resource_id))
+    args = (context.workspace_id, resource_id) if workspace_scoped else (resource_id,)
     try:
         parameters = inspect.signature(func).parameters
     except (TypeError, ValueError):
         try:
-            return func(*args, include_deleted=include_deleted)
+            return func(*args, include_deleted=True)
         except TypeError:
             return func(*args)
     if "include_deleted" in parameters:
-        return func(*args, include_deleted=include_deleted)
+        return func(*args, include_deleted=True)
     return func(*args)
 
 

@@ -15,14 +15,20 @@ from tldw_Server_API.app.core.Utils.sync_wire.errors import SyncStoreError
 
 # An associated integer row is an empty shell. A missing Notes target can never
 # expose a stale body from a clip, shared workspace, or previous incarnation.
-PROJECT = """
+_SUMMARY = """
 SELECT w.id, w.workspace_id, w.created_at, w.deleted,
        CASE WHEN l.note_id IS NULL THEN w.title ELSE n.title END AS title,
+       CASE WHEN n.last_modified > w.last_modified THEN n.last_modified ELSE w.last_modified END AS last_modified
+"""
+
+_DETAILS = """,
        CASE WHEN l.note_id IS NULL THEN w.content ELSE n.content END AS content,
        COALESCE(l.tags_json, w.keywords_json) AS keywords_json, l.messages_json,
-       CASE WHEN n.last_modified > w.last_modified THEN n.last_modified ELSE w.last_modified END AS last_modified,
        w.version + COALESCE(n.version - 1, 0) AS version, l.note_id AS canonical_note_id,
        n.version AS canonical_version
+"""
+
+_VISIBLE = """
   FROM workspace_notes w
   LEFT JOIN research_quick_note_links l ON l.workspace_id=w.workspace_id AND l.native_note=w.id AND l.owner_id=?
   LEFT JOIN notes n ON n.id=l.note_id AND NOT n.deleted
@@ -34,10 +40,12 @@ class ResearchQuickNoteCheckpointPending(CharactersRAGDBError):
     """A native Note request can resume its durable Sync checkpoint."""
 
 
-def project_sql(ctx):
+def project_sql(ctx: Any, *, summary_only: bool = False) -> str:
+    """Share the same canonical Note visibility checks across detail and summary reads."""
+    query = _SUMMARY + ("" if summary_only else _DETAILS) + _VISIBLE
     if ctx.backend_type == BackendType.POSTGRESQL:
-        return PROJECT + " AND (l.note_id IS NULL OR n.client_id=l.owner_id)"
-    return PROJECT
+        query += " AND (l.note_id IS NULL OR n.client_id=l.owner_id)"
+    return query
 
 
 def _lock_workspace(ctx, conn, workspace_id):

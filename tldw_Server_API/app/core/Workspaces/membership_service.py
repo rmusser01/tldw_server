@@ -7,11 +7,16 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.exceptions import (
+    WorkspaceMembershipAdapterError,
+    WorkspaceMembershipServiceError,
+)
 from tldw_Server_API.app.core.Workspaces.membership_adapters import (
     WorkspaceMembershipAdapter,
     WorkspaceMembershipContext,
     default_workspace_membership_adapters,
     get_workspace_membership_adapter,
+    with_summary_rows,
 )
 from tldw_Server_API.app.core.Workspaces.membership_models import (
     WORKSPACE_MEMBERSHIP_MAX_METADATA_BYTES,
@@ -27,11 +32,6 @@ from tldw_Server_API.app.core.Workspaces.membership_models import (
     encode_resource_membership_cursor,
     normalize_membership_json_object,
 )
-from tldw_Server_API.app.core.exceptions import (
-    WorkspaceMembershipAdapterError,
-    WorkspaceMembershipServiceError,
-)
-
 
 _SUMMARY_UNAVAILABLE_MESSAGE = "Workspace resource summary is unavailable."
 _BACKFILL_ERROR_LIMIT = 25
@@ -48,6 +48,7 @@ class WorkspaceMembershipService:
         adapters: Mapping[str, WorkspaceMembershipAdapter] | None = None,
     ) -> None:
         self.chacha_db = chacha_db
+        self._use_default_adapters = adapters is None
         self.adapters = dict(adapters) if adapters is not None else default_workspace_membership_adapters()
 
     def link_membership(
@@ -200,6 +201,10 @@ class WorkspaceMembershipService:
             watchlists_db=watchlists_db,
             request_metadata=request_metadata,
         )
+        if resolve and canonical_resource_type is not None and self._use_default_adapters:
+            context = with_summary_rows(
+                context, canonical_resource_type, [str(row["resource_id"]) for row in page_rows]
+            )
         items = [self._serialize_membership(row, context=context, resolve=resolve) for row in page_rows]
         return {
             "workspace_id": workspace_id,
@@ -805,6 +810,10 @@ class WorkspaceMembershipService:
     ) -> WorkspaceResourceRef:
         resource_type = str(row.get("resource_type") or "")
         resource_id = str(row.get("resource_id") or "")
+        if resource_id in context.unavailable_ids:
+            return self._unresolved_summary(
+                resource_type, resource_id, "summary_unavailable", _SUMMARY_UNAVAILABLE_MESSAGE
+            )
         try:
             adapter = get_workspace_membership_adapter(resource_type, self.adapters)
             return adapter.summarize(resource_id, context)

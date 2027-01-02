@@ -177,6 +177,16 @@ def get_media_repository(db: MediaDbLike | MediaWriterLike) -> MediaRepository |
     return MediaRepository.from_legacy_db(db)
 
 
+def get_workspace_membership_rows(
+    db: MediaDbLike | MediaDbReadLike, ids: list[int]
+) -> dict[str, dict[str, Any]] | None:
+    """Read page headers on native databases, leaving single-record readers to their adapter."""
+    db_instance = unwrap_media_database_like(db)
+    if not is_media_database_like(db_instance):
+        return None
+    return MediaLookupRepository.from_legacy_db(db_instance).workspace_membership_rows(ids)
+
+
 def get_media_by_id(
     db: MediaDbLike | MediaDbReadLike | MediaDbSession,
     media_id: int,
