@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 import re
+import time
 from collections.abc import Iterator
 from typing import Any
 
@@ -149,6 +150,7 @@ class SearchRule:
     def __init__(self, compiled: re.Pattern[str]) -> None:
         self.pattern = compiled.pattern
         self.timeout = _timeout_seconds()
+        self._deadline: float | None = None
         try:
             self.matcher = _matcher(compiled, self.timeout)
         except _REGEX_SAFETY_NONCRITICAL_EXCEPTIONS:
@@ -170,13 +172,22 @@ class SearchRule:
                 logger.debug("Optional chunk regex engine declined a rule")
 
     def search(self, text: str) -> bool:
-        """Stop on timeout without retrying another engine or the next line."""
+        """Stop on cumulative document deadline without retrying another engine or the next line."""
         if self.matcher is None:
             return False
         try:
             if self.timeout is None:
                 return self.matcher.search(text) is not None
-            return self.matcher.search(text, timeout=self.timeout) is not None
+            if self._deadline is None:
+                self._deadline = time.monotonic() + self.timeout
+                remaining = self.timeout
+            else:
+                remaining = self._deadline - time.monotonic()
+            if remaining <= 0:
+                self.matcher = None
+                logger.warning("Chunk template search failed or timed out, skipping rule")
+                return False
+            return self.matcher.search(text, timeout=remaining) is not None
         except _REGEX_SAFETY_NONCRITICAL_EXCEPTIONS:
             self.matcher = None
             logger.warning("Chunk template search failed or timed out, skipping rule")

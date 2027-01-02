@@ -74,7 +74,9 @@ def _bp_limits() -> tuple[int, float]:
 
 
 async def _orchestrator_depth_and_age(client: aioredis.Redis) -> tuple[int, float]:
-    queues = ["embeddings:chunking", "embeddings:embedding", "embeddings:storage", "embeddings:content"]
+    from tldw_Server_API.app.core.Embeddings.redis_pipeline import load_queues
+
+    queues = list(load_queues().streams.values())
     depths = []
     ages = []
     now = time.time()
@@ -87,7 +89,12 @@ async def _orchestrator_depth_and_age(client: aioredis.Redis) -> tuple[int, floa
         try:
             items = await client.xrange(q, "-", "+", count=1)
             if items:
-                first_id = items[0][0]
+                raw_id = items[0][0]
+                first_id = (
+                    raw_id.decode("ascii")
+                    if isinstance(raw_id, (bytes, bytearray))
+                    else str(raw_id)
+                )
                 ts_ms = float(first_id.split("-", 1)[0])
                 ages.append(max(0.0, now - (ts_ms / 1000.0)))
             else:

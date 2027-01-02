@@ -125,12 +125,36 @@ def generate_questions(
         )
         if not isinstance(out, str) or out.lstrip().lower().startswith("error:"):
             return []
-        # Keep the existing allowance around the 6–20 word target. Filter before
-        # deduplication so an invalid line cannot hide a usable question.
+        # Keep the existing allowance around the 6–20 word target for space-delimited
+        # scripts while accepting non-whitespace scripts (e.g. CJK/Japanese/Thai)
+        # including mixed script+ASCII technical queries. Filter before deduplication
+        # so invalid lines never hide valid ones.
+        def _is_non_whitespace_script_char(ch: str) -> bool:
+            cp = ord(ch)
+            return (
+                0x3040 <= cp <= 0x30FF  # Hiragana & Katakana
+                or 0x31F0 <= cp <= 0x31FF  # Katakana Phonetic Extensions
+                or 0x3400 <= cp <= 0x4DBF  # CJK Unified Ideographs Ext A
+                or 0x4E00 <= cp <= 0x9FFF  # CJK Unified Ideographs
+                or 0xF900 <= cp <= 0xFAFF  # CJK Compatibility Ideographs
+                or 0x20000 <= cp <= 0x2FA1F  # CJK Extensions B-F / Compatibility
+                or 0x0E00 <= cp <= 0x0EFF  # Thai & Lao
+                or 0x1000 <= cp <= 0x109F  # Myanmar
+                or 0x1780 <= cp <= 0x17FF  # Khmer
+            )
+
+        def _valid_question_length(question: str) -> bool:
+            words = question.split()
+            if any(_is_non_whitespace_script_char(ch) for ch in question):
+                body = question.rstrip("?？؟").strip()
+                alnum_count = sum(1 for ch in body if unicodedata.category(ch)[0] in ("L", "N"))
+                return 4 <= alnum_count <= 120 and len(words) <= 24
+            return 3 <= len(words) <= 24
+
         bounded = [
             question for question in _split_lines(out)
             if len(question) <= 160
-            and 3 <= len(question.split()) <= 24
+            and _valid_question_length(question)
             and question.endswith(("?", "？", "؟"))
             and not question.lower().startswith("error:")
         ]

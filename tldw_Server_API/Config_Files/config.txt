@@ -439,7 +439,7 @@ json_metadata_reference_key = __meta_ref__
 cache_copy_on_access = true
 verbose_logging = false
 ; Regex safety controls (replaces former env toggles)
-regex_timeout_seconds = 0
+regex_timeout_seconds = 2
 regex_disable_multiprocessing = true
 regex_simple_only = false
 enable_contextual_retrieval = false
