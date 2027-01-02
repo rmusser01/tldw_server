@@ -119,7 +119,7 @@ def test_separate_sqlite_owners_can_create_the_same_local_id(tmp_path):
         bob.close_all_connections()
 
 
-def test_visible_create_race_returns_existing_workspace(tmp_path, monkeypatch):
+def test_visible_create_race_preserves_existing_workspace(tmp_path, monkeypatch):
     db = CharactersRAGDB(tmp_path / "race.db", client_id="1")
     try:
         before = db.workspace_store.upsert_workspace("raced-id", "Existing")
@@ -132,7 +132,9 @@ def test_visible_create_race_returns_existing_workspace(tmp_path, monkeypatch):
             return None if reads == 1 else original(workspace_id, **kwargs)
 
         monkeypatch.setattr(db.workspace_store, "get_workspace", first_read_misses)
-        assert db.workspace_store.upsert_workspace("raced-id", "Losing insert") == before  # nosec B101 - pytest real unique-insert race recovery oracle.
+        with pytest.raises(ConflictError):
+            db.workspace_store.upsert_workspace("raced-id", "Losing insert")
+        assert original("raced-id") == before  # nosec B101 - pytest concurrent winner preservation oracle.
     finally:
         db.close_all_connections()
 
