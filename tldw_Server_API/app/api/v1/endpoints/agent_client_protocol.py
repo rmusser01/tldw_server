@@ -1325,11 +1325,21 @@ async def _authorized_controls(
     return client, get_acp_interactive_control_hub()
 
 
+async def _persisted_session_store() -> ACPSessionStore:
+    """Resolve the ACP session store via the module binding so Depends and legacy patches stay aligned."""
+    return await get_acp_session_store()
+
+
 async def _require_persisted_session_access(
-    *, session_id: str, user_id: int, include_messages: bool = False,
+    *,
+    session_id: str,
+    user_id: int,
+    include_messages: bool = False,
+    store: ACPSessionStore | None = None,
 ) -> tuple[ACPSessionStore, SessionRecord]:
     """Authorize stored reads from the durable owner, without restoring execution."""
-    store = await get_acp_session_store()
+    if store is None:
+        store = await _persisted_session_store()
     read = store.get_session if include_messages else store.get_session_metadata
     record = await read(session_id)
     if record is None or record.user_id != int(user_id):
@@ -3963,15 +3973,16 @@ async def acp_session_events(
         description="Return support-safe redacted event payloads",
     ),
     user: User = Depends(get_request_user),
+    store: ACPSessionStore = Depends(_persisted_session_store),
 ) -> dict[str, Any]:
     """Query persisted ACP session events/messages."""
     _acp_enforce_control_rate_limit(user_id=int(user.id), action="events")
-    _store, rec = await _require_persisted_session_access(
-        session_id=session_id, user_id=int(user.id), include_messages=True,
-    )
-
+    page = await store.get_event_page(session_id, user_id=int(user.id), limit=limit, offset=offset)
+    if page is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="session_not_found")
+    messages, total = page
     events: list[dict[str, Any]] = []
-    for idx, msg in enumerate(getattr(rec, "messages", []) or []):
+    for idx, msg in enumerate(messages, start=offset):
         if not isinstance(msg, dict):
             continue
         content = msg.get("content")
@@ -3999,8 +4010,6 @@ async def acp_session_events(
         }
         events.append(event)
 
-    total = len(events)
-    sliced = events[offset:offset + limit]
     _acp_record_audit_event(
         action="events_query",
         user_id=int(user.id),
@@ -4011,7 +4020,7 @@ async def acp_session_events(
         total=total,
         limit=limit,
         offset=offset,
-        count=len(sliced),
+        count=len(events),
     )
     return {
         "session_id": session_id,
@@ -4021,7 +4030,7 @@ async def acp_session_events(
         "pagination": pagination.model_dump(mode="json"),
         "has_more": pagination.has_more,
         "next_offset": pagination.next_offset,
-        "events": sliced,
+        "events": events,
     }
 
 
@@ -4101,6 +4110,40 @@ async def acp_session_events_stream(
     )
 
 
+def _message_artifacts(message: dict[str, Any]) -> list[dict[str, Any]]:
+    """Read the structured envelope first, falling back to legacy display content."""
+    raw = message.get("raw_result") if message.get("role") == "assistant" else message.get("raw_prompt")
+    found: list[dict[str, Any]] = []
+    seen: set[str | int] = set()
+
+    def add(item: Any) -> None:
+        if not isinstance(item, dict):
+            return
+        key = item.get("id")
+        if isinstance(key, (str, int)) and not isinstance(key, bool):
+            if key in seen:
+                return
+            seen.add(key)
+        found.append(item)
+
+    def read_blocks(content: Any) -> None:
+        for block in content if isinstance(content, list) else [content]:
+            if not isinstance(block, dict):
+                continue
+            listed = block.get("artifacts")
+            if isinstance(listed, list):
+                for item in listed:
+                    add(item)
+            add(block.get("artifact"))
+
+    if isinstance(raw, dict):
+        read_blocks(raw.get("content"))
+        read_blocks(raw)
+    if not found:
+        read_blocks(message.get("content"))
+    return found
+
+
 @router.get(
     "/sessions/{session_id}/artifacts",
     dependencies=[Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="acp.sessions.read"))],
@@ -4112,38 +4155,20 @@ async def acp_session_artifacts(
         description="Return support-safe redacted artifact payloads",
     ),
     user: User = Depends(get_request_user),
+    store: ACPSessionStore = Depends(_persisted_session_store),
 ) -> dict[str, Any]:
     """Query artifacts emitted in ACP session messages."""
     _acp_enforce_control_rate_limit(user_id=int(user.id), action="artifacts")
     _store, rec = await _require_persisted_session_access(
-        session_id=session_id, user_id=int(user.id), include_messages=True,
+        session_id=session_id, user_id=int(user.id), include_messages=True, store=store,
     )
 
-    artifacts: list[dict[str, Any]] = []
-    for msg in getattr(rec, "messages", []) or []:
-        if not isinstance(msg, dict):
-            continue
-        content = msg.get("content")
-        if not isinstance(content, dict):
-            continue
-        listed = content.get("artifacts")
-        if isinstance(listed, list):
-            for artifact in listed:
-                if isinstance(artifact, dict):
-                    artifact_payload = dict(artifact)
-                    artifacts.append(
-                        _redact_acp_value(artifact_payload, key="artifact")
-                        if redacted
-                        else artifact_payload
-                    )
-        single = content.get("artifact")
-        if isinstance(single, dict):
-            single_payload = dict(single)
-            artifacts.append(
-                _redact_acp_value(single_payload, key="artifact")
-                if redacted
-                else single_payload
-            )
+    artifacts = [
+        _redact_acp_value(item, key="artifact") if redacted else item
+        for message in (getattr(rec, "messages", None) or [])
+        if isinstance(message, dict)
+        for item in _message_artifacts(message)
+    ]
 
     _acp_record_audit_event(
         action="artifacts_query",

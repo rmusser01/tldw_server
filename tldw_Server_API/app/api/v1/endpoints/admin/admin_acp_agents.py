@@ -41,9 +41,6 @@ from tldw_Server_API.app.api.v1.schemas.agent_client_protocol import (
     ACPTokenUsage,
 )
 from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
-from tldw_Server_API.app.core.Agent_Client_Protocol.execution_health import (
-    summarize_execution_health,
-)
 from tldw_Server_API.app.core.Usage.pricing_catalog import compute_token_cost
 
 router = APIRouter(tags=["admin-acp"])
@@ -270,7 +267,6 @@ async def get_acp_execution_health_summary(
     """Return a compact ACP execution-health rollup for admin reporting."""
     store = await _admin_acp_sessions_service.get_acp_session_store()
     since = datetime.now(timezone.utc) - timedelta(days=range_days)
-    sessions = await store.list_sessions_with_messages_since(since=since, page_size=1000)
 
     try:
         agents, _default_agent = await _get_available_agents()
@@ -281,7 +277,7 @@ async def get_acp_execution_health_summary(
         )
         agents = []
 
-    summary = summarize_execution_health(sessions=sessions, agents=agents)
+    summary = await store.summarize_execution_health(since=since, agents=agents)
 
     return ACPExecutionHealthSummaryResponse(
         timestamp=_now_iso(),
