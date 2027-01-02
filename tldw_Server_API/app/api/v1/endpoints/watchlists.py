@@ -7076,6 +7076,22 @@ def _select_output_items(
     return items
 
 
+async def _allocate_watchlist_output_version_for_request(collections_db: Any, run_id: int) -> int:
+    """Allocate a Watchlist output version and map exhaustion or DB errors to HTTP errors."""
+    from tldw_Server_API.app.core.DB_Management.watchlist_output_versions import (
+        WatchlistOutputVersionExhaustedError,
+    )
+
+    try:
+        return int(await run_in_threadpool(collections_db.allocate_watchlist_output_version, run_id))
+    except WatchlistOutputVersionExhaustedError as exc:
+        logger.warning("watchlists outputs: output version range exhausted for run_id={}", run_id)
+        raise HTTPException(status_code=409, detail="output_version_exhausted") from exc
+    except (*_WATCHLISTS_NONCRITICAL_EXCEPTIONS, _DatabaseError) as exc:
+        logger.error("watchlists outputs: failed to allocate output version for run_id={}: {}", run_id, exc)
+        raise HTTPException(status_code=500, detail="db_version_allocation_failed") from exc
+
+
 @router.post("/outputs", response_model=WatchlistOutput, summary="Generate an output from scraped items")
 async def create_output(
     payload: WatchlistOutputCreateRequest,
@@ -7419,7 +7435,7 @@ async def create_output(
                 )
         output_groups = group_watchlist_items(items_as_dicts, payload.grouping.model_dump(), source_name_map=source_name_map)
 
-    version = await run_in_threadpool(collections_db.allocate_watchlist_output_version, payload.run_id)
+    version = await _allocate_watchlist_output_version_for_request(collections_db, payload.run_id)
     job_name = getattr(job, "name", None) or f"Job-{job.id}"
     default_title = f"Combined report {version}" if combined else f"{job_name}-Output-{version}"
     title = payload.title or default_title

@@ -278,3 +278,63 @@ async def test_assignment_binding_reports_approval_required_when_slot_secret_exi
     )
 
     assert status["state"] == "approval_required"
+
+
+@pytest.mark.asyncio
+async def test_resolve_managed_secret_material_skips_backend_ensure_tables_on_warm_read(
+    tmp_path,
+    monkeypatch,
+    fresh_services,
+) -> None:
+    """#4697: warm managed-secret resolution must not call backend.ensure_tables()."""
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
+    from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
+    from tldw_Server_API.app.services import mcp_credential_broker_service as broker_mod
+
+    db_path = tmp_path / "users.db"
+    monkeypatch.setenv("AUTH_MODE", "multi_user")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_path}")
+
+    reset_settings()
+    pool = await get_db_pool()
+    ensure_authnz_tables(Path(str(db_path)))
+
+    repo = McpHubRepo(pool)
+    await repo.ensure_tables()
+
+    managed_refs_repo = ManagedSecretRefsRepo(pool)
+    await managed_refs_repo.ensure_tables()
+    await managed_refs_repo.ensure_backend_registration(
+        name="local_encrypted_v1",
+        display_name="Local Encrypted",
+    )
+    managed_ref = await managed_refs_repo.upsert_ref(
+        backend_name="local_encrypted_v1",
+        owner_scope_type="user",
+        owner_scope_id=1,
+        provider_key="github",
+        backend_ref="user:1:github",
+        metadata={"purpose": "mcp_slot"},
+        status="active",
+        created_by=1,
+        updated_by=1,
+    )
+
+    ensure_calls = 0
+
+    class _SpyBackend:
+        async def ensure_tables(self) -> None:
+            nonlocal ensure_calls
+            ensure_calls += 1
+            raise AssertionError("backend.ensure_tables() must not be called on warm resolve")
+
+        async def resolve_for_use(self, secret_ref_id: int) -> dict[str, object]:
+            assert secret_ref_id == int(managed_ref["id"])
+            return {"material": {"api_key": "warm-secret-value"}}
+
+    monkeypatch.setattr(broker_mod, "get_secret_backend", lambda name, *, db_pool: _SpyBackend())
+    service = broker_mod.McpCredentialBrokerService(repo=repo)
+    material = await service._resolve_managed_secret_material(int(managed_ref["id"]))
+    assert material == {"api_key": "warm-secret-value"}
+    assert ensure_calls == 0

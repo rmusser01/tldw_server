@@ -184,6 +184,10 @@ def ensure_output_versions(backend: DatabaseBackend) -> None:
             execute(_sqlite_backfill())
 
 
+class WatchlistOutputVersionExhaustedError(DatabaseError):
+    """Raised when a run's Watchlist output version counter reaches INT64_MAX."""
+
+
 def allocate_output_version(backend: DatabaseBackend, user_id: str, run_id: int) -> int:
     """Reserve one number for a publication group, retaining it after failure or deletion."""
     row = backend.execute(
@@ -196,5 +200,5 @@ def allocate_output_version(backend: DatabaseBackend, user_id: str, run_id: int)
         (user_id, run_id),
     ).first
     if row is None:
-        raise DatabaseError("Watchlist output version range is exhausted")
+        raise WatchlistOutputVersionExhaustedError("Watchlist output version range is exhausted")
     return int(row["last_version"])

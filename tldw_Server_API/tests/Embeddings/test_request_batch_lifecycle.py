@@ -301,3 +301,57 @@ async def test_one_request_batch_limit_serves_repeated_submissions(monkeypatch, 
         assert payloads == [[str(i)] for i in range(10)]
     finally:
         await batcher.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_evicts_callbackless_stale_finished_worker_empty_queue(batcher):
+    """AC #1 (#4656): callback-less stale finished worker on an empty queue must not spin shutdown()."""
+    async def _noop() -> None:
+        return None
+
+    stale = asyncio.create_task(_noop())
+    await stale
+    queue_key = ("huggingface", "test-model", "")
+    batcher._loop = asyncio.get_running_loop()
+    batcher.queues[queue_key] = request_batching.deque()
+    batcher.processing_tasks[queue_key] = stale
+
+    await asyncio.wait_for(batcher.shutdown(), timeout=1)
+    assert not batcher.processing_tasks
+    assert not batcher.queues
+
+
+@pytest.mark.asyncio
+async def test_shutdown_evicts_callbackless_stale_finished_worker_and_drains_queued_request(batcher, monkeypatch):
+    """AC #1 (#4656): callback-less stale finished worker with queued BatchRequest must drain and resolve it."""
+    async def provider(texts, *args, **kwargs):
+        return [[0.25] for _ in texts]
+
+    monkeypatch.setattr(Embeddings_Create, "run_embeddings_batch", provider)
+
+    async def _noop() -> None:
+        return None
+
+    stale = asyncio.create_task(_noop())
+    await stale
+    loop = asyncio.get_running_loop()
+    queue_key = ("huggingface", "test-model", "")
+    future = loop.create_future()
+    queued = request_batching.BatchRequest(
+        request_id="stale-drain-1",
+        text="queued-before-shutdown",
+        model="test-model",
+        provider="huggingface",
+        metadata={},
+        config_override=None,
+        future=future,
+        timestamp=0.0,
+    )
+    batcher._loop = loop
+    batcher.queues[queue_key] = request_batching.deque([queued])
+    batcher.processing_tasks[queue_key] = stale
+
+    await asyncio.wait_for(batcher.shutdown(), timeout=1)
+    assert await asyncio.wait_for(future, timeout=1) == [0.25]
+    assert not batcher.processing_tasks
+    assert not batcher.queues

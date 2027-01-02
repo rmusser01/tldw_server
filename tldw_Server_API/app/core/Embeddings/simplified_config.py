@@ -270,7 +270,14 @@ def _validate_explicit_preset(data: dict[str, Any]) -> None:
         "security": SecurityConfig, "monitoring": MonitoringConfig,
     }
 
-    positive_limits = {"max_models_in_memory", "max_memory_gb", "max_batch_size", "max_input_length"}
+    positive_limits = {
+        "max_models_in_memory",
+        "max_memory_gb",
+        "max_batch_size",
+        "max_input_length",
+        "max_connections",
+        "timeout_seconds",
+    }
 
     def check_fields(section: str, values: Any, model: type) -> None:
         if not isinstance(values, dict):
