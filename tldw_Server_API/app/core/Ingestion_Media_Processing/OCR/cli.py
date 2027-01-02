@@ -17,28 +17,48 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.types import OCRRes
 def _kill_command(process: subprocess.Popen[str]) -> None:
     """Stop the dedicated session, including children that inherited the capture pipes."""
     if os.name == "posix":
-        with suppress(ProcessLookupError):
+        # If the leader was already reaped (e.g. during KeyboardInterrupt handling in
+        # Popen.communicate()), guard against PID reuse before signalling process.pid.
+        if getattr(process, "returncode", None) is not None:
+            try:
+                os.getpgid(process.pid)
+            except ProcessLookupError:
+                pass
+            except OSError:
+                return
+            else:
+                return
+        try:
             os.killpg(process.pid, signal.SIGKILL)
+        except OSError as exc:
+            if not isinstance(exc, ProcessLookupError):
+                logger.warning("Failed to kill OCR process group ({})", type(exc).__name__)
+            if getattr(process, "returncode", None) is None:
+                with suppress(OSError):
+                    process.kill()
     else:
+        if getattr(process, "returncode", None) is not None:
+            return
         import psutil
 
         try:
-            with suppress(psutil.NoSuchProcess):
+            with suppress(psutil.Error, OSError):
                 for child in psutil.Process(process.pid).children(recursive=True):
-                    with suppress(psutil.NoSuchProcess):
+                    with suppress(psutil.Error, OSError):
                         child.kill()
         finally:
-            process.kill()
+            with suppress(OSError):
+                process.kill()
 
 
 def run_ocr_command(argv: list[str], *, timeout: float) -> subprocess.CompletedProcess[str]:
-    """Collect the page result, killing the command tree on timeout before the page is removed."""
+    """Collect the page result, killing the command tree on failure before the page is removed."""
     with subprocess.Popen(  # nosec B603 - provider argv, no shell interpolation
         argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=os.name == "posix"
     ) as process:
         try:
             stdout, stderr = process.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
+        except BaseException:
             _kill_command(process)
             raise
         return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
