@@ -369,9 +369,29 @@ def cleanup_local_note_attachments(user_id: int | str, note_ids: Sequence[str]) 
             ).resolve()
             note_dir.relative_to(base_dir_resolved)
             if note_dir != base_dir_resolved and note_dir.is_dir():
-                shutil.rmtree(note_dir)
+                # Another cleanup may take files at the same time; one missing file must not leave the rest.
+                shutil.rmtree(note_dir, ignore_errors=True)
+                if note_dir.exists():
+                    logger.warning(f"Local attachment files remain for purged note '{note_id}'.")
         except (OSError, ValueError) as exc:
             logger.debug(f"Skipping local attachment cleanup for purged note '{note_id}': {exc}")
+
+
+def remove_files_if_note_purged(db: CharactersRAGDB, *, user_id: int | str, note_id: str) -> bool:
+    """Remove files just written for a note that was permanently deleted meanwhile.
+
+    A writer calls this after its last write. A purge here and data-subject
+    erasure delete the row before the files, so either their cleanup sees the new
+    files or this check sees that the row is gone. A note in Trash keeps its files.
+
+    Returns:
+        ``True`` when the note no longer exists.
+    """
+    if db.get_note_by_id(note_id, include_deleted=True) is not None:
+        return False
+    # ponytail: a clip saved again under this id right here loses its files, as in a purge; lock per note if it matters.
+    cleanup_local_note_attachments(user_id, (note_id,))
+    return True
 
 
 def _purge_with_sync(
@@ -842,4 +862,5 @@ __all__ = [
     "purge_sync_service_for_user",
     "purge_trashed_note",
     "purge_trashed_notes",
+    "remove_files_if_note_purged",
 ]
