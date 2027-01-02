@@ -478,16 +478,6 @@ def _source_preview_href(workspace_id: str, source_id: str) -> str:
     )
 
 
-def _find_source_in_workspace(
-    sources: list[dict[str, Any]],
-    source_id: str,
-) -> dict[str, Any] | None:
-    for source in sources:
-        if str(source.get("id")) == source_id:
-            return source
-    return None
-
-
 def _source_preview_summary(
     workspace_id: str,
     source_status: dict[str, Any],
@@ -2417,10 +2407,9 @@ async def get_source_preview(
     """Return bounded captured text and chunk evidence for one workspace source."""
     _require_workspace(db, workspace_id)
     try:
-        sources = db.workspace_store.list_workspace_sources(workspace_id)
+        source = db.workspace_store.get_workspace_source(workspace_id, source_id)
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to fetch workspace source preview") from exc
-    source = _find_source_in_workspace(sources, source_id)
     if source is None:
         raise HTTPException(status_code=404, detail="Workspace source not found")
 
