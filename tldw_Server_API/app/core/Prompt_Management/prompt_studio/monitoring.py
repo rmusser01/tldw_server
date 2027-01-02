@@ -9,6 +9,8 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.Jobs.queue_stats import QueueSnapshot
+from tldw_Server_API.app.core.Metrics import metrics_manager
 from tldw_Server_API.app.core.Metrics.metrics_manager import MetricDefinition, MetricsRegistry, MetricType
 from tldw_Server_API.app.core.Metrics.traces import trace_operation
 
@@ -21,6 +23,7 @@ class PromptStudioMetrics:
     def __init__(self):
         """Initialize Prompt Studio metrics."""
         self.metrics_manager = MetricsRegistry()
+        self._published_job_types: set[str] = set()
         self._register_metrics()
 
     def _register_metrics(self):
@@ -566,6 +569,33 @@ class PromptStudioMetrics:
             iterations,
             labels={"strategy": strategy}
         )
+
+    def publish_job_queue(self, backend: str, snapshot: QueueSnapshot) -> None:
+        """Publish the service's queue-wide counts, including zeros for drained types."""
+        try:
+            registry = metrics_manager.get_metrics_registry()
+            labels = {"backend": backend}
+            registry.set_gauge("prompt_studio_queue_depth", snapshot.by_status.get("queued", 0), labels=labels)
+            registry.set_gauge("prompt_studio_processing", snapshot.by_status.get("processing", 0), labels=labels)
+            for name, count in snapshot.leases.items():
+                registry.set_gauge(f"prompt_studio_leases_{name}", count, labels=labels)
+        except Exception:  # noqa: BLE001 - global metrics are best effort
+            logger.debug("Failed to set Prompt Studio gauges")
+
+        try:
+            current = set(snapshot.by_type)
+            self._published_job_types.update(current)
+            for job_type in self._published_job_types:
+                queued = snapshot.queued_by_type.get(job_type, 0)
+                processing = snapshot.processing_by_type.get(job_type, 0)
+                labels = {"job_type": job_type}
+                self.update_job_queue_size(job_type, queued)
+                self.metrics_manager.set_gauge("jobs.processing", processing, labels=labels)
+                self.metrics_manager.set_gauge("jobs.backlog", max(0, queued - processing), labels=labels)
+            self.metrics_manager.set_gauge("jobs.stale_processing", snapshot.leases["stale_processing"])
+            self._published_job_types = current
+        except Exception:  # noqa: BLE001 - retry any incomplete resets on the next tick
+            logger.debug("Failed to refresh per-type gauges")
 
     def update_job_queue_size(self, job_type: str, queued_count: int):
         """Update job queue size."""

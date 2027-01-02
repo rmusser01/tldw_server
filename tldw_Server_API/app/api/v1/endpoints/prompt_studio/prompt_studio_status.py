@@ -5,34 +5,35 @@ Provides lightweight observability for the Prompt Studio job queue,
 including queue depth, processing counts, and lease health.
 """
 
-import os
+import asyncio
 
 from fastapi import APIRouter, Depends, Query
 from loguru import logger
 
+from tldw_Server_API.app.api.v1.API_Deps import jobs_deps
 from tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps import (
     get_prompt_studio_user,
 )
 from tldw_Server_API.app.api.v1.schemas.prompt_studio_base import StandardResponse
+from tldw_Server_API.app.core.Jobs import queue_stats
 from tldw_Server_API.app.core.Jobs.manager import JobManager
-from tldw_Server_API.app.core.Prompt_Management.prompt_studio.monitoring import prompt_studio_metrics
-import tldw_Server_API.app.core.Jobs.queue_stats as _queue_stats
-import tldw_Server_API.app.core.Metrics.metrics_manager as _metrics_manager
-
-_PROMPT_STUDIO_DOMAIN = "prompt_studio"
-
-
-def _get_jobs_manager() -> JobManager:
-    db_url = (os.getenv("JOBS_DB_URL") or "").strip()
-    if not db_url:
-        return JobManager()
-    backend = "postgres" if db_url.startswith("postgres") else None
-    return JobManager(backend=backend, db_url=db_url)
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.jobs_adapter import (
+    _PROMPT_STUDIO_DOMAIN,
+    _jobs_queue,
+    _require_user_id,
+)
 
 
-def _get_prompt_studio_queue() -> str:
-    queue = (os.getenv("PROMPT_STUDIO_JOBS_QUEUE") or "default").strip()
-    return queue or "default"
+def _owner_snapshot(owner: str, warn_seconds: int) -> queue_stats.QueueSnapshot:
+    """Resolve the manager, scope and read on the same worker thread."""
+    with JobManager.scoped_rls_context(is_admin=False, domain_allowlist=_PROMPT_STUDIO_DOMAIN, owner_user_id=owner):
+        return queue_stats.get_queue_snapshot(
+            jobs_deps.get_job_manager(),
+            domain=_PROMPT_STUDIO_DOMAIN,
+            queue=_jobs_queue(),
+            owner_user_id=owner,
+            warn_seconds=warn_seconds,
+        )
 
 
 router = APIRouter(
@@ -41,125 +42,55 @@ router = APIRouter(
 )
 
 
-@router.get("", response_model=StandardResponse, openapi_extra={
-    "responses": {
-        "200": {
-            "description": "Prompt Studio queue health and status",
-            "content": {
-                "application/json": {
-                    "examples": {
-                        "ok": {
-                            "summary": "Queue health",
-                            "value": {
-                                "success": True,
-                                "data": {
-                                    "queue_depth": 0,
-                                    "processing": 0,
-                                    "leases": {"active": 0, "expiring_soon": 0, "stale_processing": 0},
-                                    "by_status": {"queued": 0, "processing": 0},
-                                    "by_type": {"optimization": 0},
-                                    "avg_processing_time_seconds": 0,
-                                    "success_rate": 100.0
-                                }
+@router.get(
+    "",
+    response_model=StandardResponse,
+    openapi_extra={
+        "responses": {
+            "200": {
+                "description": "Prompt Studio queue health and status",
+                "content": {
+                    "application/json": {
+                        "examples": {
+                            "ok": {
+                                "summary": "Queue health",
+                                "value": {
+                                    "success": True,
+                                    "data": {
+                                        "queue_depth": 0,
+                                        "processing": 0,
+                                        "leases": {"active": 0, "expiring_soon": 0, "stale_processing": 0},
+                                        "by_status": {"queued": 0, "processing": 0},
+                                        "by_type": {"optimization": 0},
+                                        "avg_processing_time_seconds": 0,
+                                        "success_rate": 100.0,
+                                    },
+                                },
                             }
                         }
                     }
-                }
+                },
             }
         }
-    }
-})
+    },
+)
 async def get_prompt_studio_status(
     warn_seconds: int = Query(30, ge=1, le=3600, description="Threshold for expiring leases"),
     user_context: dict = Depends(get_prompt_studio_user),
 ) -> StandardResponse:
     """Return queue depth, processing count, and lease health stats."""
     try:
-        jm = _get_jobs_manager()
-        owner_user_id = user_context.get("user_id")
-        owner_user_id = str(owner_user_id) if owner_user_id is not None else None
-        queue = _get_prompt_studio_queue()
-        JobManager.set_rls_context(
-            is_admin=bool(user_context.get("is_admin", False)),
-            domain_allowlist=_PROMPT_STUDIO_DOMAIN,
-            owner_user_id=owner_user_id,
-        )
-        try:
-            by_status = _queue_stats.get_by_status(
-                jm,
-                domain=_PROMPT_STUDIO_DOMAIN,
-                queue=queue,
-                owner_user_id=owner_user_id,
-            )
-            by_type, queued_by_type, processing_by_type = _queue_stats.get_by_type_and_status(
-                jm,
-                domain=_PROMPT_STUDIO_DOMAIN,
-                queue=queue,
-                owner_user_id=owner_user_id,
-            )
-            avg_processing_time_seconds = _queue_stats.get_avg_processing_time_seconds(
-                jm,
-                domain=_PROMPT_STUDIO_DOMAIN,
-                queue=queue,
-                owner_user_id=owner_user_id,
-            )
-            success_rate = _queue_stats.get_success_rate(
-                jm,
-                domain=_PROMPT_STUDIO_DOMAIN,
-                queue=queue,
-                owner_user_id=owner_user_id,
-            )
-            leases = _queue_stats.get_lease_stats(
-                jm,
-                domain=_PROMPT_STUDIO_DOMAIN,
-                queue=queue,
-                owner_user_id=owner_user_id,
-                warn_seconds=warn_seconds,
-            )
-        finally:
-            JobManager.clear_rls_context()
-
+        owner = _require_user_id(user_context.get("user_id"))
+        snapshot = await asyncio.to_thread(_owner_snapshot, owner, warn_seconds)
         data = {
-            "queue_depth": int(by_status.get("queued", 0) or 0),
-            "processing": int(by_status.get("processing", 0) or 0),
-            "leases": leases,
-            "by_status": by_status,
-            "by_type": by_type,
-            "avg_processing_time_seconds": avg_processing_time_seconds,
-            "success_rate": success_rate,
+            "queue_depth": snapshot.by_status.get("queued", 0),
+            "processing": snapshot.by_status.get("processing", 0),
+            "leases": snapshot.leases,
+            "by_status": snapshot.by_status,
+            "by_type": snapshot.by_type,
+            "avg_processing_time_seconds": snapshot.avg_processing_time_seconds,
+            "success_rate": snapshot.success_rate,
         }
-        # Prometheus hook: export gauges for queue/lease metrics
-        try:
-            backend_label = jm.backend or "unknown"
-            reg = _metrics_manager.get_metrics_registry()
-            reg.set_gauge("prompt_studio_queue_depth", float(data["queue_depth"]), labels={"backend": backend_label})
-            reg.set_gauge("prompt_studio_processing", float(data["processing"]), labels={"backend": backend_label})
-            reg.set_gauge("prompt_studio_leases_active", float(leases.get("active", 0)), labels={"backend": backend_label})
-            reg.set_gauge("prompt_studio_leases_expiring_soon", float(leases.get("expiring_soon", 0)), labels={"backend": backend_label})
-            reg.set_gauge("prompt_studio_leases_stale_processing", float(leases.get("stale_processing", 0)), labels={"backend": backend_label})
-            # Periodic refresh of per-type gauges (queued/processing/backlog) based on current DB counts
-            try:
-                for jt in by_type:
-                    q = int(queued_by_type.get(jt, 0))
-                    p = int(processing_by_type.get(jt, 0))
-                    prompt_studio_metrics.update_job_queue_size(jt, q)
-                    prompt_studio_metrics.metrics_manager.set_gauge(
-                        "jobs.processing", float(p), labels={"job_type": jt}
-                    )
-                    backlog = max(0, q - p)
-                    prompt_studio_metrics.metrics_manager.set_gauge(
-                        "jobs.backlog", float(backlog), labels={"job_type": jt}
-                    )
-                # Aggregate stale processing value
-                prompt_studio_metrics.metrics_manager.set_gauge(
-                    "jobs.stale_processing",
-                    float(leases.get("stale_processing", 0)),
-                )
-            except Exception:
-                logger.debug("Failed to refresh per-type gauges")
-        except Exception:
-            logger.debug("Failed to set Prompt Studio gauges")
-
         return StandardResponse(success=True, data=data)
     except Exception:  # noqa: BLE001
         logger.error("Failed to compute Prompt Studio status")

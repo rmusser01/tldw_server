@@ -11,6 +11,7 @@ propagates, so callers report a failed read instead of a healthy-looking empty q
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 from loguru import logger
@@ -66,6 +67,11 @@ def get_by_type_and_status(
     rows = JobsQueueStatsRepository(jm).count_by_type_and_status(
         domain=domain, queue=queue, owner_user_id=owner_user_id
     )
+    return _type_counts(rows)
+
+
+def _type_counts(rows: list[dict[str, Any]]) -> tuple[dict[str, int], dict[str, int], dict[str, int]]:
+    """Fold grouped counts without depending on the order of returned rows."""
     totals: dict[str, int] = {}
     queued: dict[str, int] = {}
     processing: dict[str, int] = {}
@@ -125,3 +131,59 @@ def get_lease_stats(
         domain=domain, queue=queue, owner_user_id=owner_user_id, warn_seconds=warn_seconds
     )
     return {key: _to_int(row.get(key), f"leases.{key}") for key in ("active", "expiring_soon", "stale_processing")}
+
+
+@dataclass(frozen=True)
+class QueueSnapshot:
+    """Status and per-type gauges derived from the same Jobs rows."""
+
+    by_status: dict[str, int]
+    by_type: dict[str, int]
+    queued_by_type: dict[str, int]
+    processing_by_type: dict[str, int]
+    leases: dict[str, int]
+    avg_processing_time_seconds: float
+    success_rate: float
+
+
+def get_queue_snapshot(
+    jm: JobManager,
+    *,
+    domain: str,
+    queue: str,
+    owner_user_id: str | None,
+    warn_seconds: int,
+    active_only: bool = False,
+) -> QueueSnapshot:
+    """Read counts and weighted duration from a single grouped query."""
+    rows = JobsQueueStatsRepository(jm).snapshot_rows(
+        domain=domain,
+        queue=queue,
+        owner_user_id=owner_user_id,
+        warn_seconds=max(1, min(3600, int(warn_seconds))),
+        active_only=active_only,
+    )
+    by_type, queued, processing = _type_counts(rows)
+    by_status: dict[str, int] = {}
+    leases = {"active": 0, "expiring_soon": 0, "stale_processing": 0}
+    seconds = 0.0
+    samples = 0
+    for row in rows:
+        if row.get("status"):
+            status = str(row["status"])
+            by_status[status] = by_status.get(status, 0) + _to_int(row["c"], "by_status")
+        for key in leases:
+            leases[key] += _to_int(row[key], f"leases.{key}")
+        seconds += _to_float(row["seconds"], "avg_processing_time_seconds")
+        samples += _to_int(row["samples"], "duration_samples")
+    completed = by_status.get("completed", 0)
+    finished = completed + by_status.get("failed", 0)
+    return QueueSnapshot(
+        by_status=by_status,
+        by_type=by_type,
+        queued_by_type=queued,
+        processing_by_type=processing,
+        leases=leases,
+        avg_processing_time_seconds=seconds / samples if samples else 0.0,
+        success_rate=100.0 * completed / finished if finished else 0.0,
+    )
