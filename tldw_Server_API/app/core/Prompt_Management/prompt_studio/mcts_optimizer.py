@@ -853,7 +853,7 @@ class MCTSOptimizer:
         user_text: str,
         test_case_ids: list[int],
         model_config: dict[str, Any],
-        target_metric: MetricType,
+        target_metric: MetricType | str,
         feedback_enabled: bool,
         feedback_threshold: float,
         feedback_max_retries: int,
@@ -869,19 +869,24 @@ class MCTSOptimizer:
             else {}
         )
         test_case_fingerprint = self._test_case_behavior_fingerprint(test_case_ids)
+        signature_fingerprint = self._signature_behavior_fingerprint(base_prompt.get("signature_id"))
         cache_allowed = (
             self._provider_result_cache_allowed(model_config)
             and test_case_fingerprint is not None
+            and signature_fingerprint is not None
         )
-        eval_cache_key = self._make_eval_cache_key(
-            system_text,
-            user_text,
-            model_config,
-            test_case_ids,
-            target_metric,
-            test_case_fingerprint=test_case_fingerprint,
-        )
-        cached = self._eval_cache.get(eval_cache_key) if cache_allowed else None
+        eval_cache_key: str | None = None
+        if cache_allowed:
+            eval_cache_key = self._make_eval_cache_key(
+                system_text,
+                user_text,
+                model_config,
+                test_case_ids,
+                target_metric,
+                test_case_fingerprint=test_case_fingerprint,
+                signature_fingerprint=signature_fingerprint,
+            )
+        cached = self._eval_cache.get(eval_cache_key) if eval_cache_key is not None else None
         prompt_id = self._create_ephemeral_prompt_version(
             base_prompt=base_prompt,
             system_text=system_text,
@@ -891,9 +896,9 @@ class MCTSOptimizer:
             score = cached
         else:
             # DB cache (rollout)
-            # Older rollout scores could omit failed cases from the denominator.
-            db_key = "eval:fixed-cases-v1:" + eval_cache_key
-            if cache_allowed:
+            # Discard scores stored with ambiguous prompt field boundaries.
+            db_key = ("eval:fixed-cases-v2:" + eval_cache_key) if eval_cache_key is not None else None
+            if db_key is not None:
                 try:
                     cached_db = self._db_cache_get(db_key)
                 except _MCTS_NONCRITICAL_EXCEPTIONS:
@@ -922,7 +927,7 @@ class MCTSOptimizer:
                             strict_provider_errors=strict_provider_errors,
                             **provider_call_kwargs,
                         )
-                if cache_allowed and not failures:
+                if eval_cache_key is not None and db_key is not None and not failures:
                     self._eval_cache[eval_cache_key] = score
                     with contextlib.suppress(_MCTS_NONCRITICAL_EXCEPTIONS):
                         self._db_cache_set(db_key, score, ttl_sec=3600)
@@ -1013,7 +1018,7 @@ class MCTSOptimizer:
         prompt_id: int,
         test_case_ids: list[int],
         model_config: dict[str, Any],
-        target_metric: MetricType,
+        target_metric: MetricType | str,
         *,
         provider_credentials: ProviderCallCredentials | None = None,
         on_provider_success: Callable[[], Awaitable[None]] | None = None,
@@ -1137,32 +1142,53 @@ class MCTSOptimizer:
         except _MCTS_NONCRITICAL_EXCEPTIONS:
             return None
 
+    def _signature_behavior_fingerprint(self, signature_id: Any) -> str | None:
+        """Hash the linked signature record so signature edits invalidate rollout cache."""
+        if signature_id is None:
+            return ""
+        try:
+            record = self.db.get_signature(int(signature_id), include_deleted=False)
+            if not isinstance(record, Mapping):
+                return None
+            encoded = json.dumps(
+                dict(record),
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=True,
+                default=str,
+            ).encode("utf-8")
+            return hashlib.sha256(encoded).hexdigest()
+        except _MCTS_NONCRITICAL_EXCEPTIONS:
+            return None
+
     @staticmethod
     def _make_eval_cache_key(
         system_text: str,
         user_text: str,
         model_config: dict[str, Any],
-        test_case_ids: list[int],
+        test_case_ids: list[int] | None,
         target_metric: MetricType | str | None = None,
         *,
         test_case_fingerprint: str | None = None,
+        signature_fingerprint: str | None = "",
     ) -> str:
-        h = hashlib.sha256()
-        h.update(system_text.encode("utf-8", errors="ignore"))
-        h.update(b"\0")
-        h.update(user_text.encode("utf-8", errors="ignore"))
-        h.update(b"\0")
-        h.update(MCTSOptimizer._model_behavior_fingerprint(model_config).encode("ascii"))
-        h.update(b"\0")
-        h.update(
-            (",".join(str(int(x)) for x in sorted(test_case_ids or []))).encode("utf-8")
-        )
-        h.update(b"\0")
-        h.update(str(test_case_fingerprint or "").encode("ascii", errors="ignore"))
-        h.update(b"\0")
-        metric_value = getattr(target_metric, "value", target_metric)
-        h.update(str(metric_value or "").encode("utf-8", errors="ignore"))
-        return h.hexdigest()
+        """Keep field boundaries unambiguous even when prompt text contains NUL."""
+        metric_raw = getattr(target_metric, "value", target_metric)
+        metric_key = None if metric_raw is None else (metric_raw if isinstance(metric_raw, str) else str(metric_raw))
+        encoded = json.dumps(
+            [
+                system_text,
+                user_text,
+                MCTSOptimizer._model_behavior_fingerprint(model_config),
+                sorted(int(case_id) for case_id in (test_case_ids or [])),
+                test_case_fingerprint,
+                metric_key,
+                signature_fingerprint,
+            ],
+            separators=(",", ":"),
+            ensure_ascii=True,
+        ).encode("ascii")
+        return hashlib.sha256(encoded).hexdigest()
 
     # --- Simple DB-backed cache via sync_log ---
     def _durable_cache_supported(self) -> bool:
