@@ -1,4 +1,5 @@
 """Recovery fence contracts. No production stores or recovery operations."""
+import hashlib
 import os
 import select
 import subprocess
@@ -22,6 +23,7 @@ def test_documented_controller_uses_the_worker_fence():
     assert documented.require_connection is worker.require_connection
     assert documented.ExternalPolicy is worker.ExternalPolicy
     assert documented.RecoveryRecord is worker.RecoveryRecord
+    assert documented.RecoverySources is worker.RecoverySources
 
 
 @pytest.fixture
@@ -35,15 +37,102 @@ def strict(fence):
         key.public_key().public_bytes_raw().hex(), EVIDENCE, ("scheduler", "legacy"), ("hub", "jobs")
     ))
 
+    base = local.root.parent
+    (base / "snapshot").write_bytes(b"archive")
+    (base / "hub").write_bytes(
+        b'{"event":{"revoke":true},"position":8,"store":"hub"}\n'
+        b'{"event":{"deny":true},"position":9,"store":"hub"}\n'
+    )
+    (base / "jobs").write_bytes(b"")
+    sources = gate.RecoverySources(base / "snapshot", {s: base / s for s in ("hub", "jobs")})
+
     def sign(phase, roster=(), **changes):
         record = gate.RecoveryRecord(
-            artifact="b" * 64, history={"hub": "c" * 64, "jobs": "d" * 64},
+            artifact=hashlib.sha256(sources.artifact.read_bytes()).hexdigest(),
+            history={s: hashlib.sha256(p.read_bytes()).hexdigest() for s, p in sources.history.items()},
+            positions={"hub": (7, 9), "jobs": (20, 20)}, sources=sources,
             excluded=("legacy", "scheduler"), report="e" * 64, expires=int(time.time()) + 60,
         )
         record = replace(record, **changes)
         return replace(record, signature=key.sign(record.message(controller.state(), phase, roster)))
 
     return gate, controller, sign
+
+
+@pytest.mark.parametrize("change", ["artifact", "tamper", "missing", "link", "gap", "repeat",
+                                     "wrong_store", "truncated", "extra", "empty", "bad_json"])
+def test_external_verifies_actual_bytes_and_signed_coverage(strict, change):
+    gate, controller, sign = strict
+    state = controller.quiesce(0)
+    proof = sign("excluded")
+    hub = proof.sources.history["hub"]
+    first, last = hub.read_bytes().splitlines(keepends=True)
+    if change == "artifact":
+        proof.sources.artifact.write_bytes(b"changed")
+    elif change == "tamper":
+        hub.write_bytes(first.replace(b"true", b"false") + last)
+    elif change == "missing":
+        hub.unlink()
+    elif change == "link":
+        hub.rename(hub.with_suffix(".real"))
+        hub.symlink_to(hub.with_suffix(".real"))
+    else:
+        # Even a correctly signed digest cannot excuse a broken sequence.
+        hub.write_bytes({
+            "gap": last, "repeat": first + first, "truncated": first,
+            "extra": first + last + last, "empty": b"",
+            "wrong_store": first.replace(b"hub", b"jobs") + last,
+            "bad_json": first + b"not an event\n",
+        }[change])
+        proof = sign("excluded")
+    with pytest.raises(gate.Refused):
+        controller.advance(1, "excluded", proof)
+    assert controller.state() == state
+
+
+def test_external_record_cannot_override_source_verification(strict):
+    gate, controller, sign = strict
+
+    class Unchecked(gate.RecoveryRecord):
+        def verify_sources(self):
+            pass
+
+    controller.quiesce(0)
+    proof = sign("excluded")
+    proof.sources.artifact.unlink()
+    with pytest.raises(gate.Refused):
+        controller.advance(1, "excluded", Unchecked(**vars(proof)))
+
+
+def test_external_checks_again_at_replacement_and_release(strict, monkeypatch):
+    gate, controller, sign = strict
+    monkeypatch.setenv("TLDW_RECOVERY_DIR", str(controller.root))
+    controller.quiesce(0)
+    proof = sign("excluded")
+    for bad in (replace(proof, sources=None), sign("excluded", positions={"hub": (7, 9)}),
+                sign("excluded", positions={"hub": (7, 9), "jobs": (True, True)})):
+        with pytest.raises(gate.Refused):
+            controller.advance(1, "excluded", bad)
+    controller.advance(1, "excluded", proof)
+    shifted = sign("replacement", positions={"hub": (7, 9), "jobs": (21, 21)})
+    with pytest.raises(gate.Refused), controller.replacement(2, evidence=shifted):
+        pytest.fail("identical empty bytes cannot move the sealed checkpoint")
+    permit = sign("replacement")
+    permit.sources.artifact.write_bytes(b"other")
+    with pytest.raises(gate.Refused), controller.replacement(2, evidence=permit):
+        pytest.fail("changed artifact admitted")
+    permit.sources.artifact.write_bytes(b"archive")
+    with controller.replacement(2, evidence=permit):
+        pass
+    for phase in ("replaced", "reconciled", "cold"):
+        controller.advance(controller.state()["revision"], phase, sign(phase))
+    roster = [gate.start_worker()]
+    controller.advance(controller.state()["revision"], "verified", sign("verified", roster), roster=roster)
+    release = sign("released")
+    release.sources.history["jobs"].write_bytes(b"late commit\n")
+    with pytest.raises(gate.Refused):
+        controller.advance(controller.state()["revision"], "released", release)
+    assert not gate.admitted()
 
 
 def test_external_evidence_cannot_be_skipped_or_replayed(strict, monkeypatch):
