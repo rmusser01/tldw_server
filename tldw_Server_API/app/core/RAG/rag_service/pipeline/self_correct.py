@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
 
+from .filters import filter_candidate_documents
 from .run_config import RagRunConfig
 
 if TYPE_CHECKING:
@@ -186,6 +187,8 @@ async def run_rewrite_loop(rcfg: RagRunConfig, state: "PipelineState") -> None:
                             index_namespace=state.retrieval_index_namespace,
                             retrieval_plan=state.retrieval_plan_for(rewritten_query),
                         )
+                        if new_docs and rcfg.safety.enable_security_filter:
+                            new_docs = await filter_candidate_documents(rcfg, state, new_docs)
 
                         if new_docs:
                             # Re-grade the new documents

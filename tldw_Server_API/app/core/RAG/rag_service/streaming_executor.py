@@ -422,6 +422,7 @@ async def _retrieve_standard_documents(
     ) or []
     if not documents and any(
         error in {"document_retrieval_failed", "media_db_fallback_failed", "pipeline_failed"}
+        or (isinstance(error, str) and error.startswith("Security filter failed"))
         for error in errors
     ):
         raise RAGDatabaseError("Document retrieval failed.", operation_type="search")

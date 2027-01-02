@@ -35,6 +35,12 @@ The endpoint layer handles FastAPI concerns: auth dependencies, request validati
 
 Adjacent paths share the same module boundary. `POST /api/v1/rag/batch` uses `UnifiedBatchRequest` and `unified_batch_pipeline()`, `POST /api/v1/rag/search/stream` streams generated answer events, `GET /api/v1/rag/capabilities` and `GET /api/v1/rag/features` expose discovery data, and health/operations routes live in `rag_health.py`.
 
+### Protected standard searches
+
+With `enable_security_filter` enabled, the authenticated user and recognized roles determine the highest eligible sensitivity. The request can lower that ceiling. Unknown roles receive public content only, and workspace boundaries and document access lists still apply. The pipeline bypasses the shared retrieval cache because its snapshot is taken before these checks.
+
+The optional `security_report.pii_detected` contains one list per retained document, in document order. Matches include category and location information without matched text. Use `redact_pii` to mask the document text itself. If the policy or masking step fails, the pipeline returns no documents or answer and records a sanitized error.
+
 ## Module Map
 
 - `API_DOCUMENTATION.md`: in-module pointer to the maintained API reference in `Docs/API-related/RAG_API_Documentation.md`.

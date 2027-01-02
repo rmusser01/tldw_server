@@ -7,7 +7,9 @@ from typing import TYPE_CHECKING, Any
 
 from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
 
+from .filters import filter_candidate_documents
 from .run_config import RagRunConfig
+from .run_state import EarlyReturn
 
 if TYPE_CHECKING:
     from .run_state import PipelineState
@@ -213,8 +215,13 @@ async def run_evidence_accumulation(rcfg: RagRunConfig, state: "PipelineState") 
                 ),
             )
 
+            security_early_return: EarlyReturn | None = None
+
             # Create retrieval function for additional rounds
             async def _additional_retrieval(gap_query: str, exclude_ids: set):
+                nonlocal security_early_return
+                if security_early_return is not None:
+                    return []
                 if state.latched_optional_provider_failure("evidence_accumulation") is not None:
                     return []
                 if not (up.MultiDatabaseRetriever and up.RetrievalConfig):
@@ -251,7 +258,14 @@ async def run_evidence_accumulation(rcfg: RagRunConfig, state: "PipelineState") 
                         allowed_note_ids=rcfg.scope.include_note_ids,
                     )
                     # Filter out already-seen documents
-                    return [d for d in new_docs if d.id not in exclude_ids]
+                    candidates = [d for d in new_docs if d.id not in exclude_ids]
+                    if candidates and rcfg.safety.enable_security_filter:
+                        try:
+                            candidates = await filter_candidate_documents(rcfg, state, candidates)
+                        except EarlyReturn as exc:
+                            security_early_return = exc
+                            raise
+                    return candidates
                 except up._RAG_PROVIDER_FAILURES as exc:
                     if rcfg.runtime.credential_runtime is None:
                         raise
@@ -275,6 +289,8 @@ async def run_evidence_accumulation(rcfg: RagRunConfig, state: "PipelineState") 
                 retrieval_fn=_additional_retrieval,
                 time_budget_sec=rcfg.retrieval.accumulation_time_budget_sec,
             )
+            if security_early_return is not None:
+                raise security_early_return
 
             # Update documents with accumulated results
             state.result.documents = accumulation_result.documents

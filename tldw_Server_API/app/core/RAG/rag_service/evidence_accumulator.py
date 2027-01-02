@@ -197,7 +197,11 @@ class EvidenceAccumulator:
                                 break
                             try:
                                 admit(await retrieval_fn(gap_query, {doc.id for doc in documents}))
-                            except Exception:
+                            except Exception as exc:
+                                from .pipeline.run_state import EarlyReturn
+
+                                if isinstance(exc, EarlyReturn):
+                                    raise
                                 logger.warning("Retrieval error during evidence accumulation round")
                     finally:
                         current.duration_sec = clock() - started

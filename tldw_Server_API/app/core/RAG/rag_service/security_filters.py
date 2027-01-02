@@ -704,10 +704,27 @@ class SecurityFilters:
                 sensitivity=sensitivity,
                 pii_detected=[match.pii_type for match in pii_matches],
                 access_granted=True,
-                metadata=metadata
+                metadata={
+                    k: metadata[k] for k in (
+                        "query_hash", "query_length", "user_id", "pii_detected", "pii_counts", "sensitivity"
+                    )
+                },
             )
 
         return processed_query, metadata
+
+    def bind_document_policy(self, user_id: str, role: str, document_ids: list[str]) -> None:
+        """Bind verified claims to a fresh controller, retaining configured document ACLs."""
+        controller = self.access_controller
+        if controller is None or self.content_filter is None:
+            raise RuntimeError("Document access policy is unavailable")
+        shared = _security_filters.access_controller if _security_filters else None
+        if shared is not None:
+            for document_id in document_ids:
+                acl = shared.document_acls.get(document_id)
+                if acl is not None:
+                    controller.document_acls[document_id] = acl
+        controller.set_user_role(user_id, role)
 
     def filter_documents(
         self,
@@ -728,6 +745,8 @@ class SecurityFilters:
         Returns:
             Filtered documents
         """
+        if mask_pii and self.pii_detector is None:
+            raise RuntimeError("PII masking is unavailable")
         filtered = documents
 
         # Filter by sensitivity
