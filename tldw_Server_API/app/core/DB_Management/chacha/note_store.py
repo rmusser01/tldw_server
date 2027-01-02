@@ -1237,6 +1237,7 @@ class NoteStore:
         Missing IDs are skipped. An empty id list returns ``[]`` without
         querying.
         """
+        self._require_deletion_authority()
         if not note_ids:
             return []
         notes_by_id: dict[str, dict[str, Any]] = {}
