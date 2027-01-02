@@ -126,7 +126,7 @@ PRIVATE_COERCER_BASELINE: dict[str, int] = {
     "tldw_Server_API/app/core/LLM_Calls/provider_readiness.py": 1,
     "tldw_Server_API/app/core/LLM_Calls/routing/candidate_pool.py": 1,
     "tldw_Server_API/app/core/LLM_Calls/routing/runtime.py": 1,
-    "tldw_Server_API/app/core/LLM_Calls/tokenizer_resolver.py": 2,
+    "tldw_Server_API/app/core/LLM_Calls/tokenizer_resolver.py": 1,
     "tldw_Server_API/app/core/Logging/system_log_buffer.py": 1,
     "tldw_Server_API/app/core/MCP_unified/protocol.py": 1,
     "tldw_Server_API/app/core/MCP_unified/server.py": 1,
