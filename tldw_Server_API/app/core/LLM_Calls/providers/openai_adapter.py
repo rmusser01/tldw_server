@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import os
 from collections.abc import AsyncIterator, Iterable
+from contextlib import aclosing
 from typing import Any
 from urllib.parse import urlparse
 
@@ -352,8 +353,9 @@ class OpenAIAdapter(ChatProvider):
         return await asyncio.to_thread(self.chat, request, timeout=timeout)
 
     async def astream(self, request: dict[str, Any], *, timeout: float | None = None) -> AsyncIterator[str]:
-        async for item in wrap_sync_stream(self.stream(request, timeout=timeout)):
-            yield item
+        async with aclosing(wrap_sync_stream(self.stream(request, timeout=timeout))) as stream:
+            async for item in stream:
+                yield item
 
     def normalize_error(self, exc: Exception):  # type: ignore[override]
         """Delegate to the shared bounded error policy."""
