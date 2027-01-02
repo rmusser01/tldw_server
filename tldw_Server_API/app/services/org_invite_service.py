@@ -181,7 +181,7 @@ class OrgInviteService:
         )
 
         logger.info(
-            f"Created invite for org {org_id}"
+            f"Created invite {invite['id']} for org {org_id}"
             f"{f' team {team_id}' if team_id else ''} by user {created_by}"
         )
 

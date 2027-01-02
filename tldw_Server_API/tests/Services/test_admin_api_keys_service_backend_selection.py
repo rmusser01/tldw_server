@@ -413,13 +413,80 @@ async def test_admin_create_user_api_key_passes_actor_metadata_to_manager(
         principal=principal,
         user_id=22,
         request=APIKeyCreateRequest(name="actor-key", scope="read"),
+        credential_checked_at=123,
     )
 
     assert captured["user_id"] == 22
+    assert captured["credential_checked_at"] is None
     assert captured["actor_user_id"] == 999
     assert captured["actor_subject"] == "admin-subject"
     assert captured["actor_kind"] == "user"
     assert captured["actor_roles"] == ["admin"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+@pytest.mark.parametrize("operation", ["rotate", "virtual"])
+@pytest.mark.parametrize(("target_user_id", "expected"), [(999, 123), (22, None)])
+async def test_admin_key_write_passes_check_time_only_for_the_admins_own_account(
+    monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+    target_user_id: int,
+    expected: int | None,
+) -> None:
+    captured: dict[str, object] = {}
+
+    class _CapturingManager:
+        async def rotate_api_key(self, **kwargs):
+            captured.update(kwargs)
+            raise HTTPException(status_code=418)
+
+        async def create_virtual_key(self, **kwargs):
+            captured.update(kwargs)
+            raise HTTPException(status_code=418)
+
+    async def _fake_enforce_admin_user_scope(*_args, **_kwargs):
+        return None
+
+    async def _fake_get_mgr():
+        return _CapturingManager()
+
+    principal = svc.AuthPrincipal(
+        kind="user",
+        user_id=999,
+        api_key_id=None,
+        subject="admin-subject",
+        token_type="acc" + "ess",
+        jti=None,
+        roles=["admin"],
+        permissions=[],
+        is_admin=True,
+        org_ids=[],
+        team_ids=[],
+    )
+    monkeypatch.setattr(svc.admin_scope_service, "enforce_admin_user_scope", _fake_enforce_admin_user_scope)
+    monkeypatch.setattr(svc, "get_api_key_manager", _fake_get_mgr)
+
+    with pytest.raises(HTTPException) as exc_info:
+        if operation == "rotate":
+            await svc.rotate_user_api_key(
+                principal=principal,
+                user_id=target_user_id,
+                key_id=345,
+                request=APIKeyRotateRequest(expires_in_days=90),
+                credential_checked_at=123,
+            )
+        else:
+            await svc.create_virtual_key(
+                principal=principal,
+                user_id=target_user_id,
+                payload=VirtualKeyCreateRequest(name="vk"),
+                credential_checked_at=123,
+            )
+
+    assert exc_info.value.status_code == 418
+    assert captured["user_id"] == target_user_id
+    assert captured["credential_checked_at"] == expected
 
 
 @pytest.mark.asyncio

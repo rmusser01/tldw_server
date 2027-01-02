@@ -4,11 +4,12 @@ import json
 import secrets
 import string
 from collections.abc import Awaitable
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 from uuid import uuid4
 
 from fastapi import HTTPException, status
+from fastapi.responses import JSONResponse
 from loguru import logger
 
 from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
@@ -29,8 +30,10 @@ from tldw_Server_API.app.core.Audit.unified_audit_service import (
     AuditEventCategory,
     AuditEventType,
 )
+from tldw_Server_API.app.core.AuthNZ import account_lock, token_blacklist
 from tldw_Server_API.app.core.AuthNZ.account_lock import clear_lock, write_account_audit
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
+from tldw_Server_API.app.core.AuthNZ.email_change import EMAIL_IN_USE, EMAIL_IN_USE_DETAIL
 from tldw_Server_API.app.core.AuthNZ.exceptions import (
     DuplicateUserError,
     RegistrationDisabledError,
@@ -38,6 +41,7 @@ from tldw_Server_API.app.core.AuthNZ.exceptions import (
     UserNotFoundError,
     WeakPasswordError,
 )
+from tldw_Server_API.app.core.AuthNZ.password_change import user_metadata as _parse_user_metadata
 from tldw_Server_API.app.core.AuthNZ.password_service import hash_password
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.profile_version import (
@@ -48,6 +52,8 @@ from tldw_Server_API.app.core.AuthNZ.profile_version import (
 )
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.AuthNZ.settings import get_profile
+from tldw_Server_API.app.core.AuthNZ.transaction_hooks import defer_until_after_commit
+from tldw_Server_API.app.core.DB_Management.user_profile_writes import email_in_use_by_another_user
 from tldw_Server_API.app.core.Usage import quota_resolver
 from tldw_Server_API.app.core.UserProfiles.overrides_repo import UserProfileOverridesRepo
 from tldw_Server_API.app.services import admin_scope_service
@@ -78,21 +84,6 @@ def _generate_temporary_password(length: int = 20) -> str:
         has_symbol = any(char in "!@#$%^&*()-_=+" for char in password)
         if has_upper and has_lower and has_digit and has_symbol:
             return password
-
-
-def _parse_user_metadata(raw_metadata: Any) -> dict[str, Any]:
-    if raw_metadata is None:
-        return {}
-    if isinstance(raw_metadata, dict):
-        return dict(raw_metadata)
-    if isinstance(raw_metadata, str):
-        try:
-            parsed = json.loads(raw_metadata)
-            if isinstance(parsed, dict):
-                return parsed
-        except Exception:
-            return {}
-    return {}
 
 
 async def _sync_system_role_membership(
@@ -423,7 +414,7 @@ async def update_user(
     password_service,
     *,
     is_pg_fn: Callable[[], Awaitable[bool]],
-) -> dict[str, str]:
+) -> dict[str, str] | JSONResponse:
     try:
         await admin_scope_service.enforce_admin_user_scope(
             principal,
@@ -453,6 +444,17 @@ async def update_user(
         profile_visible_fields: list[str] = []
 
         if request.email is not None:
+            # PUT /users/me's refusal (TASK-16023), read on the request transaction the write below uses.
+            # Returned, not raised, as there: nothing but the step-up's own records was written before it.
+            if await email_in_use_by_another_user(db, (request.email,), user_id=user_id, is_postgres=is_pg):
+                return JSONResponse(
+                    status_code=status.HTTP_409_CONFLICT,
+                    content={
+                        "error_code": EMAIL_IN_USE,
+                        "detail": EMAIL_IN_USE_DETAIL,
+                        "errors": [{"key": "email", "message": EMAIL_IN_USE}],
+                    },
+                )
             param_count += 1
             updates.append(f"email = ${param_count}" if is_pg else "email = ?")
             params.append(request.email)
@@ -683,7 +685,10 @@ async def reset_user_password(
         if not await password_service.check_password_history(user_id, temporary_password, db, is_postgres=is_pg):
             raise HTTPException(status_code=400, detail="Choose a password different from recent passwords")
         existing_metadata["force_password_change"] = force_password_change
-        existing_metadata["password_reset_at"] = datetime.now(timezone.utc).isoformat()
+        now = datetime.now(timezone.utc)
+        existing_metadata["password_reset_at"] = now.isoformat()
+        # Whole-second issue times before this change include pending MFA challenges.
+        valid_after = now.replace(microsecond=0) + timedelta(seconds=1)
         metadata_json = json.dumps(existing_metadata)
 
         if is_pg:
@@ -692,26 +697,35 @@ async def reset_user_password(
                 UPDATE public.users
                 SET password_hash = $1,
                     metadata = $2::jsonb,
-                    updated_at = CURRENT_TIMESTAMP
+                    credentials_valid_after = $4, updated_at = CURRENT_TIMESTAMP
                 WHERE id = $3
                 """,
                 password_hash,
                 metadata_json,
                 user_id,
+                valid_after,
             )
             if type(update_result) is not str or update_result != "UPDATE 1":
                 raise UserNotFoundError(f"User {user_id}")
         else:
-            await db.execute(
+            cursor = await db.execute(
                 """
                 UPDATE users
                 SET password_hash = ?,
-                    metadata = ?,
+                    metadata = ?, credentials_valid_after = ?,
                     updated_at = datetime('now')
                 WHERE id = ?
                 """,
-                (password_hash, metadata_json, user_id),
+                (password_hash, metadata_json, valid_after.isoformat(), user_id),
             )
+            if cursor.rowcount != 1:
+                raise UserNotFoundError(f"User {user_id}")
+
+        await token_blacklist.get_token_blacklist().revoke_all_user_tokens(
+            user_id, "Admin password reset", revoked_by=principal.user_id, conn=db
+        )
+        if not defer_until_after_commit(lambda: account_lock._wait_until_begun(valid_after)):
+            await account_lock._wait_until_begun(valid_after)
 
         await password_service.add_to_password_history(user_id, password_hash, db, is_postgres=is_pg)
         await _emit_admin_account_audit_event(
@@ -787,14 +801,14 @@ async def set_user_mfa_requirement(
         is_pg = await is_pg_fn()
         if is_pg:
             row = await db.fetchrow(
-                "SELECT metadata FROM public.users WHERE id = $1 FOR NO KEY UPDATE",
+                "SELECT metadata, two_factor_enabled FROM public.users WHERE id = $1 FOR NO KEY UPDATE",
                 user_id,
             )
             if not row:
                 raise UserNotFoundError(f"User {user_id}")
             existing_metadata = _parse_user_metadata(row.get("metadata"))
         else:
-            cursor = await db.execute("SELECT metadata FROM users WHERE id = ?", (user_id,))
+            cursor = await db.execute("SELECT metadata, two_factor_enabled FROM users WHERE id = ?", (user_id,))
             row = await cursor.fetchone()
             if not row:
                 raise UserNotFoundError(f"User {user_id}")
@@ -806,6 +820,7 @@ async def set_user_mfa_requirement(
                 metadata_raw = None
             existing_metadata = _parse_user_metadata(metadata_raw)
 
+        enrolled = bool(row[1] if isinstance(row, (tuple, list)) else row["two_factor_enabled"])
         existing_metadata["require_mfa"] = require_mfa
         existing_metadata["mfa_requirement_updated_at"] = datetime.now(timezone.utc).isoformat()
         metadata_json = json.dumps(existing_metadata)
@@ -853,6 +868,7 @@ async def set_user_mfa_requirement(
         return {
             "user_id": user_id,
             "require_mfa": require_mfa,
+            "mfa_required": require_mfa or enrolled,
             "message": "MFA requirement updated successfully",
         }
 

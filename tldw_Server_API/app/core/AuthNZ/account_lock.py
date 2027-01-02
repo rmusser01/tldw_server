@@ -36,6 +36,7 @@ from tldw_Server_API.app.core.AuthNZ.device_label import device_label
 from tldw_Server_API.app.core.AuthNZ.email_service import _mask_email, get_email_service
 from tldw_Server_API.app.core.AuthNZ.exceptions import RollbackSignal, UserRegistrationException
 from tldw_Server_API.app.core.AuthNZ.jwt_service import get_jwt_service
+from tldw_Server_API.app.core.AuthNZ.password_change import required_change_id
 from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService
 from tldw_Server_API.app.core.AuthNZ.repos.api_keys_repo import AuthnzApiKeysRepo
 from tldw_Server_API.app.core.AuthNZ.repos.federated_identity_repo import FederatedIdentityRepo
@@ -45,6 +46,8 @@ from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 from tldw_Server_API.app.core.AuthNZ.take_back_sweep import SweepReport, sweep_account, write_take_back_notice
 from tldw_Server_API.app.core.DB_Management.user_profile_writes import (
+    clear_required_password_change,
+    fetch_user_metadata,
     read_lock_state_for_identity_write,
     restore_previous_email,
 )
@@ -69,6 +72,7 @@ __all__ = [
     "TakeBackUnavailableError",
     "assert_account_not_locked",
     "assert_identity_write_allowed",
+    "assert_key_write_allowed",
     "clear_lock",
     "find_locked_user_by_previous_address",
     "is_security_locked",
@@ -141,6 +145,25 @@ async def assert_identity_write_allowed(
     )
     if state is not None:
         assert_account_not_locked(state, token_iat=token_iat)
+
+
+async def assert_key_write_allowed(
+    db_conn: Any, user_id: int, *, is_postgres: bool, credential_checked_at: int | None
+) -> None:
+    """``assert_identity_write_allowed`` for an API key write, first on its transaction (TASK-16135).
+
+    Raises ``AccountSecurityLockedError`` (423) for a locked account, and the dead-credential 401 when the request's
+    ``credential_checked_at`` (whole seconds) is before ``credentials_valid_after``. With None it checks the lock only
+    (a fresh account's key, or an administrator acting on another account). No row: returns.
+    """
+    try:
+        await assert_identity_write_allowed(db_conn, user_id, is_postgres=is_postgres, token_iat=credential_checked_at)
+    except StaleCredentialError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Could not validate credentials",
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from None
 
 
 async def is_user_security_locked(user_id: int) -> bool:
@@ -233,6 +256,7 @@ async def _restore_address(users: AuthnzUsersRepo, user_id: int, address: str, p
                 raise RollbackSignal() from None  # passes through the transaction wrapper, which rolls back
             if restored.affected_user_ids:
                 await _turn_mfa_off(users, user_id, conn)  # an error here rolls the restore back
+                await _clear_forced_password_change(users, user_id, conn)
     except RollbackSignal:
         raise TakeBackUnavailableError() from None
     return bool(restored.affected_user_ids)
@@ -248,6 +272,14 @@ async def _turn_mfa_off(users: AuthnzUsersRepo, user_id: int, conn: Any) -> None
     await AuthnzMfaRepo(users.db_pool).clear_mfa_config(
         user_id=user_id, updated_at=datetime.now(timezone.utc), conn=conn
     )
+
+
+async def _clear_forced_password_change(users: AuthnzUsersRepo, user_id: int, conn: Any) -> None:
+    """Clear any stale admin temporary-password requirement when a take-back replaces the password."""
+    is_postgres = users._is_postgres_backend()
+    metadata = await fetch_user_metadata(conn, user_id, is_postgres=is_postgres)
+    if required_change_id(metadata) is not None:
+        await clear_required_password_change(conn, user_id, is_postgres=is_postgres)
 
 
 async def _take_address_back(users: AuthnzUsersRepo, user_id: int, address: str, since: datetime) -> None:
@@ -280,6 +312,7 @@ async def _take_address_back(users: AuthnzUsersRepo, user_id: int, address: str,
         async with users.db_pool.transaction() as conn:
             await passwords.set_password(user_id, password_hash, conn, is_postgres=users._is_postgres_backend())
             await _turn_mfa_off(users, user_id, conn)
+            await _clear_forced_password_change(users, user_id, conn)
 
 
 async def _clear_once(
@@ -541,11 +574,20 @@ async def write_account_audit(
         logger.warning("Audit event {} not flushed for user {}", event_type.value, user_id)
 
 
-async def unsuspend_api_key(*, user_id: int, key_id: int) -> dict | None:
-    """Restore one suspended key of the user; its metadata row, or None when it is not theirs or not suspended."""
+async def unsuspend_api_key(*, user_id: int, key_id: int, credential_checked_at: int | None = None) -> dict | None:
+    """Restore one suspended key of the user; its metadata row, or None when it is not theirs or not suspended.
+
+    Under the key-write guard: ``credential_checked_at`` is the request's, see ``assert_key_write_allowed``.
+    """
     repo = AuthnzApiKeysRepo(db_pool=(await AuthnzUsersRepo.from_pool()).db_pool)
     # The restore and its mandatory audit commit together: a failed audit raises and rolls the restore back.
     async with repo.db_pool.transaction() as conn:
+        await assert_key_write_allowed(
+            conn,
+            user_id,
+            is_postgres=getattr(repo.db_pool, "pool", None) is not None,
+            credential_checked_at=credential_checked_at,
+        )
         if not await repo.unsuspend_key_for_user(key_id=key_id, user_id=user_id, conn=conn):
             return None
         await api_key_audit.emit_mandatory_api_key_management_audit(

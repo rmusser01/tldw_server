@@ -11,6 +11,7 @@ from tldw_Server_API.app.core.AuthNZ.membership_writer import (
     MembershipScopeNotFound,
     MembershipTargetNotFound,
 )
+from tldw_Server_API.app.core.UserProfiles import command_service
 from tldw_Server_API.app.core.UserProfiles.command_service import ProfileCommandService
 from tldw_Server_API.app.core.UserProfiles.contracts import ProfileUpdateCommand
 from tldw_Server_API.app.core.UserProfiles.response_mappers import (
@@ -683,7 +684,11 @@ async def test_email_change_for_another_user_skips_the_password_gate(monkeypatch
     async def _must_not_run(**_kwargs):
         raise AssertionError("an admin edit of another user needs no password")
 
+    async def _address_free(*_args, **_kwargs) -> bool:
+        return False
+
     monkeypatch.setattr(email_change, "authorize_own_email_change", _must_not_run)
+    monkeypatch.setattr(command_service, "email_in_use_by_another_user", _address_free)
     executor = _Executor()
     command = ProfileUpdateCommand(
         actor_user_id=99, target_user_id=7, updates=(("identity.email", "new@example.com"),),
@@ -694,3 +699,22 @@ async def test_email_change_for_another_user_skips_the_password_gate(monkeypatch
     ).apply(command, db_conn=object(), scope=None)
     assert result.status_code == 200
     assert executor.called is True
+
+
+@pytest.mark.asyncio
+async def test_email_change_for_another_user_to_an_address_in_use_stops_before_the_executor(monkeypatch) -> None:
+    async def _in_use(*_args, **_kwargs) -> bool:
+        return True
+
+    monkeypatch.setattr(command_service, "email_in_use_by_another_user", _in_use)
+    executor = _Executor()
+    command = ProfileUpdateCommand(
+        actor_user_id=99, target_user_id=7, updates=(("identity.email", "taken@example.com"),),
+        roles=frozenset({"platform_admin", "user"}), dry_run=False,
+    )
+    result = await ProfileCommandService(
+        db_pool=object(), profile_service=_ProfileService(), planner=_Planner(), executor=executor
+    ).apply(command, db_conn=object(), scope=None)
+    assert (result.status_code, result.error_code) == (409, "email_in_use")
+    assert result.skipped == ({"key": "identity.email", "message": "email_in_use"},)
+    assert executor.called is False

@@ -108,6 +108,7 @@ class IdentityProviderMappingPreviewRequest(BaseModel):
 class IdentityProviderMappingResult(BaseModel):
     subject: str | None = None
     email: str | None = None
+    email_verified: bool | None = None
     username: str | None = None
     groups: list[str] = Field(default_factory=list)
     derived_roles: list[str] = Field(default_factory=list)

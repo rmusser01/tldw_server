@@ -28,9 +28,8 @@ async def unlock_user(user_id: int) -> None:
 async def enable_mfa_for(user_id: int, monkeypatch) -> str:
     """Turn TOTP on for the user, with the one backup code ``backup-code-1``; returns the TOTP secret.
 
-    A test that signs in over HTTP turns it off again with ``disable_mfa_for``. Nothing resets the process's MFA
-    service between tests: it stays bound to this test's database file, and the next test's password sign-in
-    reads the user with the same id there. Left on, MFA would answer that sign-in with a challenge.
+    A test that signs in over HTTP turns it off again with ``disable_mfa_for``, so that its password sign-in is
+    not answered with a challenge.
     """
     from tldw_Server_API.app.core.AuthNZ import mfa_service as mfa_module
 

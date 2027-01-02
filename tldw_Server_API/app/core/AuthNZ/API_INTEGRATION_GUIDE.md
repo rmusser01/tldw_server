@@ -19,13 +19,14 @@ Current phase-1 scope is intentionally narrow:
 ### Runtime Invariants
 
 - Federated users do not become external-only principals. A successful OIDC login always maps to a local user and the normal AuthNZ token contract.
-- Email is advisory for linking. The provider subject is the durable identity key.
+- The provider subject is the durable identity key, and an existing subject link is unaffected by the rules below. A sign-in with no subject link is linked to the account with the same email, or creates one, only when the provider marked the email verified: `email_verified` is `true` (or the string `"true"`), read from the claim named by `claim_mapping.email_verified` (default `email_verified`). When `claim_mapping.email` points to another claim (for example `upn`), the default `email_verified` claim does not vouch for it: map the claim that verifies that address with `claim_mapping.email_verified`, or set `assume_email_verified`. Otherwise the callback answers 403, whether or not an account has that address. A provider that never sends the claim can set `provisioning_policy.assume_email_verified` to `true`, only if it verifies every address. Microsoft Entra ID sends no `email_verified`: map the optional claim `xms_edov`. On a multi-tenant Entra app, `assume_email_verified` reopens account takeover by email.
 - Admins can validate provider config and dry-run claim mapping before enabling a provider.
 
 ### Federation Endpoints
 
 - `GET /api/v1/auth/federation/{provider_slug}/login`
 - `GET /api/v1/auth/federation/{provider_slug}/callback`
+  - For an account with MFA on, the callback answers `202` with an `MFAChallengeResponse` instead of tokens; finish at `POST /api/v1/auth/mfa/login` (needs Redis outside tests).
 - `POST /api/v1/admin/identity/providers/test`
 - `POST /api/v1/admin/identity/providers/dry-run`
 - `POST /api/v1/auth/admin/reauth/request`
@@ -340,6 +341,30 @@ export const useAuth = () => {
 ---
 
 ## MFA Integration
+
+With MFA on, `POST /api/v1/auth/login` and the SSO callback (`GET /api/v1/auth/federation/{provider_slug}/callback`) both answer `202` with a short-lived `session_token`; send it with the code to `POST /api/v1/auth/mfa/login` to get the tokens.
+
+In multi-user mode on SQLite or PostgreSQL, submit the password as form data.
+A 200 response contains tokens. A 202 response contains a short-lived
+`session_token`. If it includes `enrollment`, display the QR code and backup
+codes once and ask for the first authenticator code. Keep this data out of logs.
+For an enrolled account, ask for an authenticator or unused backup code.
+
+Send the challenge and code to `POST /auth/mfa/login`. A wrong code leaves
+the challenge usable until expiration, subject to the account's attempt limit.
+A successful check consumes it once. Start again with the password if the
+challenge expired, another request already used it, or session storage failed.
+An MFA status outage returns 503. Retry later. The profile reports
+`security.mfa_enabled` as null while the status is unknown.
+
+The admin response distinguishes the stored `require_mfa` flag from
+`mfa_required`, which also reflects enrollment. Clearing the flag leaves
+existing factors in place. Email links cannot enroll a required account.
+Use password sign-in to complete setup.
+
+A pending challenge uses no live session slot. Session creation, signing,
+token storage and any cap eviction commit together. Redis and sign-in alerts
+see only committed sessions. A failed transaction leaves prior sessions intact.
 
 ### Setting Up MFA
 
@@ -901,11 +926,13 @@ def test_complete_auth_flow():
     assert logout_response.status_code == 200
 
     # 6. Login with MFA
-    login_mfa_response = await auth_client.post("/auth/login", json={
-        "username": "testuser",
-        "password": "TestPass123!",
-        "mfa_token": totp.now()
-    })
+    challenge = await auth_client.post(
+        "/auth/login", data={"username": "testuser", "password": "TestPass123!"}
+    )
+    assert challenge.status_code == 202
+    login_mfa_response = await auth_client.post(
+        "/auth/mfa/login", json={"session_token": challenge.json()["session_token"], "mfa_token": totp.now()}
+    )
     assert login_mfa_response.status_code == 200
 
 @pytest.mark.asyncio

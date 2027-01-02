@@ -10,7 +10,11 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from tldw_Server_API.app.core.AuthNZ.federation import provisioning_service as provisioning_module
-from tldw_Server_API.app.core.AuthNZ.federation.provisioning_service import FederationProvisioningService
+from tldw_Server_API.app.core.AuthNZ.federation.claim_mapping import preview_claim_mapping
+from tldw_Server_API.app.core.AuthNZ.federation.provisioning_service import (
+    FederationProvisioningService,
+    email_claim_trusted,
+)
 from tldw_Server_API.app.core.AuthNZ.membership_writer import AnchorOwnership
 from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import DEFAULT_BASE_TEAM_NAME
 
@@ -265,3 +269,48 @@ async def test_jit_requires_verified_email_before_registration():
         )
     assert exc.value.status_code == 403
     assert not registration.mock_calls
+
+
+@pytest.mark.parametrize(
+    ("claims_extra", "policy", "expected"),
+    (
+        ({"email_verified": True}, {}, True),
+        ({"email_verified": "TRUE "}, {}, True),
+        ({"email_verified": False}, {"assume_email_verified": True}, False),
+        ({"email_verified": "false"}, {}, False),
+        ({"email_verified": 1}, {}, False),
+        ({}, {}, False),
+        ({}, {"assume_email_verified": True}, True),
+        ({}, {"assume_email_verified": "false"}, False),
+    ),
+)
+def test_email_claim_trusted_needs_a_verified_email_or_the_providers_assurance(
+    claims_extra: dict,
+    policy: dict,
+    expected: bool,
+) -> None:
+    mapped = preview_claim_mapping({}, {"sub": "s", "email": "a@example.com", **claims_extra})
+
+    assert email_claim_trusted({"provisioning_policy": policy}, mapped) is expected
+
+
+@pytest.mark.parametrize(
+    ("mapping", "policy", "expected"),
+    (
+        ({"email": "upn"}, {}, False),
+        ({"email": "upn"}, {"assume_email_verified": True}, True),
+        ({"email": "upn", "email_verified": "   "}, {}, False),
+        ({"email": "upn", "email_verified": "upn_verified"}, {}, False),
+        ({"email": "email"}, {}, True),
+    ),
+)
+def test_a_remapped_email_is_not_vouched_for_by_the_default_email_verified_claim(
+    mapping: dict,
+    policy: dict,
+    expected: bool,
+) -> None:
+    claims = {"sub": "s", "email": "a@example.com", "upn": "a@example.com", "email_verified": True}
+
+    mapped = preview_claim_mapping(mapping, claims)
+
+    assert email_claim_trusted({"provisioning_policy": policy}, mapped) is expected

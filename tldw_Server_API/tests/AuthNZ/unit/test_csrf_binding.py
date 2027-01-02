@@ -237,12 +237,13 @@ def test_csrf_middleware_rotates_unbound_cookie(monkeypatch):
 
 
 _CSRF_REFUSAL = {"detail": "CSRF token validation failed"}
-# Each email-link route's own answer to a request a never-signed-in browser can send.
-_EMAIL_LINK_ROUTES = [
+# Each pre-session route's own answer to a request a never-signed-in browser can send.
+_PRE_SESSION_ROUTES = [
     ("/api/v1/auth/magic-link/request", {"email": "nobody@example.com"}, 200),
     ("/api/v1/auth/forgot-password", {"email": "nobody@example.com"}, 200),
     ("/api/v1/auth/magic-link/verify", {"token": "not-a-link-token"}, 400),
     ("/api/v1/auth/reset-password", {"token": "not-a-reset-token", "new_password": "Str0ng-Pass!2026x"}, 400),
+    ("/api/v1/auth/mfa/login", {"session_token": "not-a-challenge", "mfa_token": "000000"}, 400),
 ]
 
 
@@ -275,8 +276,8 @@ async def multi_user_csrf_client(tmp_path, monkeypatch, fresh_services):
         reset_settings()
 
 
-@pytest.mark.parametrize(("path", "body", "status"), _EMAIL_LINK_ROUTES)
-def test_email_link_routes_are_not_refused_by_csrf(multi_user_csrf_client, path, body, status):
+@pytest.mark.parametrize(("path", "body", "status"), _PRE_SESSION_ROUTES)
+def test_pre_session_routes_are_not_refused_by_csrf(multi_user_csrf_client, path, body, status):
     """They run before any session exists and act only on the token or address in their body."""
     multi_user_csrf_client.cookies.clear()
 
@@ -298,10 +299,10 @@ def test_unauthenticated_json_post_elsewhere_is_still_refused_by_csrf(multi_user
     assert response.json() == _CSRF_REFUSAL
 
 
-def test_no_other_route_starts_with_an_exempt_email_link_path(multi_user_csrf_client):
+def test_no_other_route_starts_with_an_exempt_pre_session_path(multi_user_csrf_client):
     from tldw_Server_API.app.core.Utils.fastapi_routes import iter_served_routes
 
-    exempt = {path for path, _body, _status in _EMAIL_LINK_ROUTES}
+    exempt = {path for path, _body, _status in _PRE_SESSION_ROUTES}
     paths = {getattr(route, "path", "") for route in iter_served_routes(multi_user_csrf_client.app.routes)}
 
     assert exempt <= paths

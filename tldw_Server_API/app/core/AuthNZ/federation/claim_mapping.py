@@ -77,6 +77,21 @@ def preview_claim_mapping(
             "preferred_username",
         )
     )
+    raw_verified = _claim_value(claim_values, mapping.get("email_verified"), "email_verified")
+    # The default email_verified claim vouches for the "email" claim only.
+    raw_email_key = mapping.get("email")
+    raw_verified_key = mapping.get("email_verified")
+    mapped_email_key = raw_email_key.strip() if isinstance(raw_email_key, str) else ""
+    mapped_verified_key = raw_verified_key.strip() if isinstance(raw_verified_key, str) else ""
+    remapped_email = mapped_email_key not in ("", "email")
+    if raw_verified is None or (remapped_email and not mapped_verified_key):
+        email_verified: bool | None = None
+    elif isinstance(raw_verified, bool):
+        email_verified = raw_verified
+    elif isinstance(raw_verified, str):
+        email_verified = raw_verified.strip().lower() == "true"
+    else:
+        email_verified = False
     groups = _normalize_string_list(
         _claim_value(claim_values, mapping.get("groups"), "groups")
     )
@@ -99,13 +114,7 @@ def preview_claim_mapping(
     return {
         "subject": subject,
         "email": email,
-        # A provider's verification flag attests only to its standard email claim.
-        "email_verified": (
-            claim_values.get("email_verified") is True
-            and isinstance(claim_values.get("email"), str)
-            and bool(email)
-            and claim_values["email"].strip().lower() == (email or "").lower()
-        ),
+        "email_verified": email_verified,
         "username": username,
         "groups": sorted(dict.fromkeys(groups)),
         "derived_roles": sorted(dict.fromkeys(_normalize_string_list(derived_roles))),

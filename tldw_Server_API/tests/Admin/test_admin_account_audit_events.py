@@ -80,6 +80,8 @@ class _FakeUserDb:
             return _FakeCursor((1, "2026-08-01T12:00:00.000000Z"))
         if "SELECT updated_at FROM users" in concrete:
             return _FakeCursor(("2026-08-01T12:00:01.000000Z",))
+        if "SELECT metadata, two_factor_enabled FROM users" in concrete:
+            return _FakeCursor((self.metadata, 1))
         if "SELECT metadata FROM users" in concrete:
             return _FakeCursor((self.metadata,))
         return _FakeCursor()
@@ -159,7 +161,7 @@ class _PostgresMetadataDb:
 
     async def fetchrow(self, query: str, *_args):
         self.fetchrow_queries.append(query)
-        return {"metadata": {"preserved": True}}
+        return {"metadata": {"preserved": True}, "two_factor_enabled": False}
 
     async def execute(self, *_args):
         return self.update_result
@@ -186,6 +188,10 @@ async def _allow_reauth(*_args, **_kwargs) -> str:
 @pytest.mark.asyncio
 async def test_reset_user_password_emits_durable_audit_event(monkeypatch) -> None:
     emitted: list[dict[str, object]] = []
+    from unittest.mock import AsyncMock
+
+    revoke = AsyncMock()
+    monkeypatch.setattr(admin_users_service.token_blacklist.get_token_blacklist(), "revoke_all_user_tokens", revoke)
     hashed_passwords: list[str] = []
 
     async def _fake_emit(**kwargs) -> None:
@@ -223,6 +229,7 @@ async def test_reset_user_password_emits_durable_audit_event(monkeypatch) -> Non
     assert passwords.add_to_password_history.await_args.args[0] == 42
     assert not db.committed
     assert hashed_passwords == ["TempPass123!"]
+    revoke.assert_awaited_once_with(42, "Admin password reset", revoked_by=7, conn=db)
     assert len(emitted) == 1
     assert emitted[0]["actor_id"] == 7
     assert emitted[0]["target_user_id"] == 42
@@ -696,6 +703,7 @@ async def test_set_user_mfa_requirement_emits_durable_audit_event(monkeypatch) -
     )
 
     assert result["message"] == "MFA requirement updated successfully"
+    assert result["mfa_required"] is True
     assert not db.committed
     assert len(emitted) == 1
     assert emitted[0]["actor_id"] == 7

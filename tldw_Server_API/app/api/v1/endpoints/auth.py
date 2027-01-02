@@ -5,16 +5,17 @@
 import asyncio
 import base64
 import contextlib
+import hashlib
 import json
 import os
 import re
 import secrets
 import sqlite3
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime, timedelta, timezone
 from importlib import import_module
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 from urllib.parse import urlsplit, urlunsplit
 
 #
@@ -76,6 +77,7 @@ from tldw_Server_API.app.api.v1.schemas.auth_schemas import (
     MagicLinkVerifyRequest,
     MessageResponse,
     MFAChallengeResponse,
+    MFASetupResponse,
     RefreshTokenRequest,
     RegisterRequest,
     RegistrationResponse,
@@ -131,7 +133,11 @@ from tldw_Server_API.app.core.AuthNZ.exceptions import (
     WeakPasswordError,
 )
 from tldw_Server_API.app.core.AuthNZ.federation.claim_mapping import preview_claim_mapping
-from tldw_Server_API.app.core.AuthNZ.federation.provisioning_service import FederationProvisioningService
+from tldw_Server_API.app.core.AuthNZ.federation.provisioning_service import (
+    UNVERIFIED_EMAIL_REFUSAL,
+    FederationProvisioningService,
+    email_claim_trusted,
+)
 from tldw_Server_API.app.core.AuthNZ.federation.state_repo import FederationStateRepo
 from tldw_Server_API.app.core.AuthNZ.input_validation import get_input_validator
 from tldw_Server_API.app.core.AuthNZ.interactive_session import (
@@ -149,10 +155,13 @@ from tldw_Server_API.app.core.AuthNZ.lockout_tracker import (
     build_login_client_lockout_key,
     validate_login_client_lockout_key,
 )
+from tldw_Server_API.app.core.AuthNZ.mfa_service import mfa_required_by_admin
+from tldw_Server_API.app.core.AuthNZ.password_change import required_change_id
 from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService
 from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.repos.identity_provider_repo import IdentityProviderRepo
+from tldw_Server_API.app.core.AuthNZ.repos.mfa_repo import MFAAlreadySetError
 from tldw_Server_API.app.core.AuthNZ.repos.sessions_repo import SESSION_CAP_REVOKE_REASON
 from tldw_Server_API.app.core.AuthNZ.session_manager import (
     SessionManager,
@@ -168,6 +177,7 @@ from tldw_Server_API.app.core.AuthNZ.single_user_session import (
 from tldw_Server_API.app.core.AuthNZ.transaction_hooks import defer_until_after_commit
 from tldw_Server_API.app.core.AuthNZ.transaction_policy import get_authnz_transaction_policy
 from tldw_Server_API.app.core.config_sections.auth import api_key_env, single_user_api_key_env
+from tldw_Server_API.app.core.DB_Management.user_profile_writes import clear_required_password_change
 from tldw_Server_API.app.core.exceptions import FederatedIdentityConflict
 from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter, log_histogram
 from tldw_Server_API.app.core.Resource_Governance.governor import MemoryResourceGovernor, RGRequest
@@ -182,6 +192,7 @@ from tldw_Server_API.app.core.testing import (
 from tldw_Server_API.app.core.testing import (
     is_truthy as _is_truthy,
 )
+from tldw_Server_API.app.services import admin_system_ops_service
 from tldw_Server_API.app.services.auth_service import (
     apply_password_reset as _svc_apply_password_reset,
 )
@@ -363,20 +374,16 @@ def _get_mfa_service():
 
 
 async def _is_mfa_backend_supported() -> bool:
-    """Return True when MFA storage is supported by the active AuthNZ backend."""
-    try:
-        mfa_service = _get_mfa_service()
-        initializer = getattr(mfa_service, "initialize", None)
-        if callable(initializer):
-            await initializer()
-        supports_backend = getattr(mfa_service, "supports_backend", None)
-        if callable(supports_backend):
-            return bool(supports_backend())
-        # Test stubs may omit supports_backend(); fall back to canonical backend detection.
-        return await is_postgres_backend()
-    except _AUTH_NONCRITICAL_EXCEPTIONS:
-        logger.debug("Failed to resolve MFA service backend support flag", exc_info=True)
-    return False
+    """Return True when MFA storage is supported by the active AuthNZ backend; a failure to reach it propagates."""
+    mfa_service = _get_mfa_service()
+    initializer = getattr(mfa_service, "initialize", None)
+    if callable(initializer):
+        await initializer()
+    supports_backend = getattr(mfa_service, "supports_backend", None)
+    if callable(supports_backend):
+        return bool(supports_backend())
+    # Test stubs may omit supports_backend(); fall back to canonical backend detection.
+    return await is_postgres_backend()
 
 
 async def _ensure_mfa_available():
@@ -387,10 +394,15 @@ async def _ensure_mfa_available():
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="MFA is only available in multi-user deployments",
         )
-    if not await _is_mfa_backend_supported():
+    try:
+        supported = await _is_mfa_backend_supported()
+    except _AUTH_NONCRITICAL_EXCEPTIONS as exc:
+        logger.error("MFA backend could not be reached ({})", type(exc).__name__)
+        supported = False
+    if not supported:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="MFA requires a PostgreSQL database backend",
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Two-factor authentication is temporarily unavailable",
         )
 
 
@@ -430,6 +442,103 @@ def _get_mfa_login_ttl_seconds() -> int:
     return max(ttl, 60)
 
 
+async def _mfa_enabled_or_503(user_id: int) -> bool:
+    """Whether the user has MFA on; a read that fails refuses the sign-in instead of skipping the second factor."""
+    try:
+        if not await _is_mfa_backend_supported():
+            raise DatabaseError("MFA backend unavailable")
+        decision = (await _get_mfa_service().get_user_mfa_status(user_id, strict=True))["enabled"]
+        if not isinstance(decision, bool):
+            raise DatabaseError("Unknown MFA status")
+        return decision
+    except Exception as exc:
+        logger.error("Sign-in: the MFA status of user {} could not be read ({})", user_id, type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Sign-in is temporarily unavailable"
+        ) from exc
+
+
+async def _sign_in_mfa_step(user: Mapping[str, Any]) -> Literal["code", "enrol"] | None:
+    """What a password or SSO sign-in owes next: a code (MFA on), an enrolment (an administrator requires MFA), or nothing."""
+    if await _mfa_enabled_or_503(int(user["id"])):
+        return "code"
+    return "enrol" if mfa_required_by_admin(user) else None
+
+
+def _password_fingerprint(password_hash: str | None) -> str:
+    """A stable stand-in for the stored password hash; an account with none gets the fingerprint of ``""``."""
+    return hashlib.sha256((password_hash or "").encode()).hexdigest()
+
+
+def _new_mfa_setup(username: str) -> MFASetupResponse:
+    """A fresh TOTP secret with its QR code and backup codes; nothing is stored."""
+    mfa_service = _get_mfa_service()
+    secret = mfa_service.generate_secret()
+    qr_code = mfa_service.generate_qr_code(mfa_service.generate_totp_uri(secret, username))
+    return MFASetupResponse(
+        secret=secret,
+        qr_code=f"data:image/png;base64,{base64.b64encode(qr_code).decode('utf-8')}",
+        backup_codes=mfa_service.generate_backup_codes(),
+    )
+
+
+async def _start_mfa_challenge(
+    response: Response,
+    session_manager: SessionManager,
+    settings: Settings,
+    *,
+    user: Mapping[str, Any],
+    issued_at: int | None,
+    login_lockout_key: str | None = None,
+    enrol: bool = False,
+    admin_reset_at: str | None = None,
+) -> MFAChallengeResponse:
+    """Cache an MFA challenge and answer 202. No session row (and no cap eviction) until mfa_login verifies the code.
+
+    With ``enrol`` (an administrator requires MFA and the account has none) the challenge carries a new secret and
+    backup codes, and the password's fingerprint so a later change of the password voids it (TASK-15900).
+    """
+    await _ensure_mfa_cache_available(session_manager, settings)
+    session_token = secrets.token_urlsafe(32)
+    ttl_seconds = _get_mfa_login_ttl_seconds()
+    payload: dict[str, Any] = {"user_id": int(user["id"]), "issued_at": issued_at}
+    if login_lockout_key is not None:
+        payload["login_lockout_key"] = login_lockout_key
+    if admin_reset_at:
+        payload["admin_reset_at"] = admin_reset_at
+    setup = _new_mfa_setup(str(user["username"])) if enrol else None
+    if setup is not None:
+        payload["enrollment"] = {
+            "secret": setup.secret,
+            "backup_codes": setup.backup_codes,
+            "password_fingerprint": _password_fingerprint(user.get("password_hash")),
+        }
+    try:
+        await session_manager.store_ephemeral_value(
+            _mfa_login_cache_key(session_token), json.dumps(payload), ttl_seconds
+        )
+    except _AUTH_NONCRITICAL_EXCEPTIONS as exc:
+        logger.error("Failed to cache MFA login session: {}", exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to initiate MFA login",
+        ) from exc
+    response.status_code = status.HTTP_202_ACCEPTED
+    log_counter("auth_login_mfa_required")
+    return MFAChallengeResponse(
+        session_token=session_token,
+        mfa_required=True,
+        expires_in=ttl_seconds,
+        message=(
+            "Your administrator requires two-factor authentication. Add the secret to your authenticator app, "
+            "keep the backup codes, then submit a code."
+            if setup is not None
+            else "MFA required. Submit your TOTP or backup code."
+        ),
+        enrollment=setup,
+    )
+
+
 def _normalize_magic_email(email: str) -> str:
     return str(email or "").strip().lower()
 
@@ -464,6 +573,44 @@ async def _safe_audit_log_login_event(
         )
 
 
+async def _create_signed_session(
+    request: Request,
+    user: Mapping[str, Any],
+    jwt_service: JWTService,
+    session_manager: SessionManager,
+    settings: Settings,
+    credential_checked_at: int | None = None,
+) -> tuple[int, str, str]:
+    """Resolve claims before taking the session write lock. Only local signing runs under it."""
+    user_id = int(user["id"])
+    username = str(user.get("username") or "")
+    if settings.AUTH_MODE == "multi_user":
+        await _ensure_user_org_membership(user_id, user.get("username"))
+    scope = await _build_scope_claims(user_id)
+
+    def sign(session_id: int) -> tuple[str, str]:
+        claims = {**scope, "session_id": session_id}
+        access = jwt_service.create_access_token(
+            user_id=user_id,
+            username=username,
+            role=str(user.get("role") or settings.DEFAULT_USER_ROLE),
+            additional_claims=claims,
+        )
+        refresh = jwt_service.create_refresh_token(user_id=user_id, username=username, additional_claims=claims)
+        return access, refresh
+
+    session = await session_manager.create_session(
+        user_id=user_id,
+        token_factory=sign,
+        ip_address=_auth_request_client_ip(request),
+        user_agent=request.headers.get("User-Agent", "Unknown"),
+        device_id=request_device_id(request),
+        alert_new_sign_in=True,
+        credential_checked_at=credential_checked_at,
+    )
+    return int(session["session_id"]), session["access_token"], session["refresh_token"]
+
+
 async def _issue_multi_user_tokens(
     *,
     request: Request,
@@ -480,43 +627,10 @@ async def _issue_multi_user_tokens(
     client_ip = _auth_request_client_ip(request)
     user_agent = request.headers.get("User-Agent", "Unknown")
 
-    temp_access = f"temp_access_{secrets.token_urlsafe(16)}"
-    temp_refresh = f"temp_refresh_{secrets.token_urlsafe(16)}"
-    temp_session_info = await session_manager.create_session(
-        user_id=user_id,
-        access_token=temp_access,
-        refresh_token=temp_refresh,
-        ip_address=client_ip,
-        user_agent=user_agent,
-        device_id=request_device_id(request),
-        alert_new_sign_in=True,
-        credential_checked_at=credential_checked_at,
+    session_id, access_token, refresh_token = await _create_signed_session(
+        request, user, jwt_service, session_manager, settings, credential_checked_at
     )
-    session_id = int(temp_session_info["session_id"])
-
     async with session_manager.revoke_on_failure(session_id, user_id):
-        if settings.AUTH_MODE == "multi_user":
-            await _ensure_user_org_membership(user_id, user.get("username"))
-
-        scope_claims = await _build_scope_claims(user_id)
-        add_claims = dict(scope_claims)
-        add_claims["session_id"] = session_id
-        access_token = jwt_service.create_access_token(
-            user_id=user_id,
-            username=username,
-            role=str(user.get("role") or settings.DEFAULT_USER_ROLE),
-            additional_claims=add_claims,
-        )
-        refresh_token = jwt_service.create_refresh_token(
-            user_id=user_id,
-            username=username,
-            additional_claims=add_claims,
-        )
-        await session_manager.update_session_tokens(
-            session_id=session_id,
-            access_token=access_token,
-            refresh_token=refresh_token,
-        )
         await _auth_service.update_user_last_login(db, user_id)
     await _safe_audit_log_login_event(
         user_id=user_id,
@@ -618,19 +732,21 @@ async def federation_login(
 @router.get(
     "/federation/{provider_slug}/callback",
     name="federation_callback",
-    response_model=TokenResponse,
+    response_model=TokenResponse | MFAChallengeResponse,
     dependencies=[Depends(check_auth_rate_limit)],
+    responses={status.HTTP_202_ACCEPTED: {"model": MFAChallengeResponse}},
 )
 async def federation_callback(
     provider_slug: str,
     code: str,
     state: str,
     request: Request,
+    response: Response,
     jwt_service: JWTService = Depends(get_jwt_service_dep),
     session_manager: SessionManager = Depends(get_session_manager_dep),
     settings: Settings = Depends(get_settings),
     provisioning_service: FederationProvisioningService = Depends(get_federation_provisioning_service_dep),
-) -> TokenResponse:
+) -> TokenResponse | MFAChallengeResponse:
     await _get_admin_module_ensure_sqlite_authnz_ready_if_test_mode()()
     require_enterprise_federation()
 
@@ -728,6 +844,15 @@ async def federation_callback(
         raise HTTPException(status_code=403, detail="Federated account unavailable") from None
     if not user:
         policy = provider.get("provisioning_policy") or {}
+        if (
+            mapped_claims.get("email")
+            and (policy.get("allow_email_account_linking") is True or policy.get("jit_create") is True)
+            and not email_claim_trusted(provider, mapped_claims)
+        ):
+            logger.warning(
+                "SSO sign-in refused: provider {} sent an email it did not mark verified", provider_slug
+            )
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=UNVERIFIED_EMAIL_REFUSAL)
         if policy.get("jit_create") is not True:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -737,6 +862,7 @@ async def federation_callback(
             mapped_claims=mapped_claims,
             registration_service=RegistrationService(db_pool=db_pool),
             default_role=settings.DEFAULT_USER_ROLE,
+            provider=provider,
         )
     if not bool(user.get("is_active", True)):
         raise HTTPException(
@@ -744,6 +870,11 @@ async def federation_callback(
             detail="Account is inactive. Please contact support.",
         )
     assert_account_not_locked(user)
+    if required_change_id(user.get("metadata")) is not None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Password change required before sign-in",
+        )
 
     # The link write and the session insert each refuse an account read before an unlock or take-back (401)
     # and one locked since that read (AccountSecurityLockedError, 423).
@@ -760,6 +891,16 @@ async def federation_callback(
             user_id=int(user["id"]),
             mapped_claims=mapped_claims,
         )
+        step = await _sign_in_mfa_step(user)
+        if step is not None:
+            return await _start_mfa_challenge(
+                response,
+                session_manager,
+                settings,
+                user=user,
+                issued_at=credential_checked_at,
+                enrol=step == "enrol",
+            )
         db_pool = await get_db_pool()
         # Autocommit, like get_login_db_connection: the session manager writes on
         # its own connection, which a SQLite BEGIN IMMEDIATE here would block.
@@ -982,6 +1123,7 @@ async def _provision_federated_user(
     mapped_claims: dict[str, Any],
     registration_service: RegistrationService,
     default_role: str,
+    provider: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     email = str(mapped_claims.get("email") or "").strip().lower()
     if not email:
@@ -990,7 +1132,7 @@ async def _provision_federated_user(
             detail="OIDC claims did not resolve an email for JIT provisioning",
         )
 
-    if mapped_claims.get("email_verified") is not True:
+    if not email_claim_trusted(provider or {}, mapped_claims):
         raise HTTPException(status_code=403, detail="Federated provisioning requires a verified email")
 
     username_base = _derive_username_from_claims(mapped_claims)
@@ -1333,6 +1475,31 @@ async def _ensure_mfa_cache_available(session_manager: SessionManager, settings:
 #
 # Enhanced Auth Schemas
 
+class PasswordChangeChallenge(BaseModel):
+    """Only the password reset endpoint accepts this challenge."""
+
+    password_change_required: bool = True
+    reset_token: str = Field(repr=False)
+
+
+async def _password_change_challenge(
+    request: Request, response: Response, db: Any, jwt_service: JWTService,
+    user: dict[str, Any], change_id: str,
+) -> PasswordChangeChallenge:
+    """Offer the existing one-time recovery flow after all required factors."""
+    user_id = int(user["id"])
+    token = jwt_service.create_password_reset_token(
+        user_id=user_id, email=user["email"], admin_reset_at=change_id,
+    )
+    await _store_password_reset_token(
+        db, user_id=user_id, token_hash=jwt_service.hash_password_reset_token(token),
+        expires_at=datetime.utcnow() + timedelta(hours=1), ip_address=_auth_request_client_ip(request),
+    )
+    response.status_code = status.HTTP_202_ACCEPTED
+    response.headers["Cache-Control"] = "no-store"
+    return PasswordChangeChallenge(reset_token=token)
+
+
 class ForgotPasswordRequest(BaseModel):
     """Request for password reset."""
     email: EmailStr = Field(..., description="Email address to send reset link")
@@ -1352,13 +1519,6 @@ class VerifyEmailRequest(BaseModel):
 class ResendVerificationRequest(BaseModel):
     """Request to resend verification email."""
     email: EmailStr = Field(..., description="Email address to resend verification")
-
-
-class MFASetupResponse(BaseModel):
-    """Response for MFA setup initiation."""
-    secret: str = Field(..., description="TOTP secret (store securely)")
-    qr_code: str = Field(..., description="QR code image as base64")
-    backup_codes: list[str] = Field(..., description="Backup codes for recovery")
 
 
 class MFAVerifyRequest(BaseModel):
@@ -1685,9 +1845,9 @@ async def mint_self_virtual_key(
 
 @router.post(
     "/login",
-    response_model=TokenResponse | MFAChallengeResponse,
+    response_model=TokenResponse | MFAChallengeResponse | PasswordChangeChallenge,
     dependencies=[Depends(check_auth_rate_limit)],
-    responses={status.HTTP_202_ACCEPTED: {"model": MFAChallengeResponse}},
+    responses={status.HTTP_202_ACCEPTED: {"model": MFAChallengeResponse | PasswordChangeChallenge}},
 )
 async def login(
     request: Request,
@@ -1700,7 +1860,7 @@ async def login(
     session_manager: SessionManager = Depends(get_session_manager_dep),
     rate_limiter: RateLimiter = Depends(get_rate_limiter_dep),
     settings: Settings = Depends(get_settings)
-) -> TokenResponse | MFAChallengeResponse:
+) -> TokenResponse | MFAChallengeResponse | PasswordChangeChallenge:
     """
     OAuth2 compatible login endpoint
 
@@ -1947,6 +2107,7 @@ async def login(
         if needs_rehash:
             new_hash = password_service.hash_password(form_data.password)
             await update_user_password_hash(db, int(user['id']), new_hash, verified_hash=user['password_hash'])
+            user["password_hash"] = new_hash  # the enrolment challenge fingerprints the stored hash
             logger.info(f"Updated password hash for user {user['username']} with new parameters")
 
         # Attach user_id for downstream middleware (e.g., CSRF binding) on successful auth.
@@ -1955,18 +2116,8 @@ async def login(
         except _AUTH_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug("Failed to set request.state.user_id during login: {}", exc)
 
-        # Determine whether MFA is required (multi-user + PostgreSQL only).
-        mfa_required = False
-        if settings.AUTH_MODE == "multi_user" and await _is_mfa_backend_supported():
-            try:
-                mfa_service = _get_mfa_service()
-                mfa_status = await mfa_service.get_user_mfa_status(int(user["id"]))
-                mfa_required = bool(mfa_status.get("enabled"))
-            except _AUTH_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug(
-                    "MFA status lookup failed during login; treating as disabled: {}",
-                    exc,
-                )
+        change_id = required_change_id(user.get("metadata"))
+        mfa_step = await _sign_in_mfa_step(user) if settings.AUTH_MODE == "multi_user" else None
 
         user_agent = request.headers.get("User-Agent", "Unknown")
 
@@ -1990,85 +2141,29 @@ async def login(
                 )
             access_token = single_user_key
             refresh_token = single_user_key
-        elif mfa_required:
-            # No session row (and no cap eviction) until mfa_login verifies the second factor.
-            await _ensure_mfa_cache_available(session_manager, settings)
-            session_token = secrets.token_urlsafe(32)
-            ttl_seconds = _get_mfa_login_ttl_seconds()
-            payload = {
-                "user_id": int(user["id"]),
-                "login_lockout_key": client_login_lockout_key,
-                "issued_at": credential_checked_at,
-            }
-            try:
-                await session_manager.store_ephemeral_value(
-                    _mfa_login_cache_key(session_token),
-                    json.dumps(payload),
-                    ttl_seconds,
-                )
-            except _AUTH_NONCRITICAL_EXCEPTIONS as exc:
-                logger.error("Failed to cache MFA login session: {}", exc)
-                raise HTTPException(
-                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                    detail="Failed to initiate MFA login",
-                ) from exc
-            response.status_code = status.HTTP_202_ACCEPTED
-            log_counter("auth_login_mfa_required")
+        elif mfa_step is not None:
+            challenge = await _start_mfa_challenge(
+                response,
+                session_manager,
+                settings,
+                user=user,
+                login_lockout_key=client_login_lockout_key,
+                issued_at=credential_checked_at,
+                enrol=mfa_step == "enrol",
+                admin_reset_at=change_id,
+            )
             with contextlib.suppress(*_AUTH_NONCRITICAL_EXCEPTIONS):
                 _finalize_login_diag(request, response)
-            return MFAChallengeResponse(
-                session_token=session_token,
-                mfa_required=True,
-                expires_in=ttl_seconds,
-                message="MFA required. Submit your TOTP or backup code.",
-            )
+            return challenge
+        elif change_id is not None:
+            pw_challenge = await _password_change_challenge(request, response, db, jwt_service, user, change_id)
+            with contextlib.suppress(*_AUTH_NONCRITICAL_EXCEPTIONS):
+                _finalize_login_diag(request, response)
+            return pw_challenge
         else:
-            # For multi-user mode, create a temporary session first
-            # Use unique placeholders to avoid duplicate token hash constraints
-            temp_access = f"temp_access_{secrets.token_urlsafe(16)}"
-            temp_refresh = f"temp_refresh_{secrets.token_urlsafe(16)}"
-            temp_session_info = await session_manager.create_session(
-                user_id=user['id'],
-                access_token=temp_access,  # Will update with actual token
-                refresh_token=temp_refresh,  # Will update with actual token
-                ip_address=client_ip,
-                user_agent=user_agent,
-                device_id=request_device_id(request),
-                alert_new_sign_in=True,
-                credential_checked_at=credential_checked_at,
+            _, access_token, refresh_token = await _create_signed_session(
+                request, user, jwt_service, session_manager, settings, credential_checked_at
             )
-
-            session_id = temp_session_info['session_id']
-
-            # Ensure org membership before issuing tokens (so claims include org_id)
-            async with session_manager.revoke_on_failure(session_id, int(user["id"])):
-                if settings.AUTH_MODE == "multi_user":
-                    await _ensure_user_org_membership(int(user["id"]), user.get("username"))
-
-                # Create JWT tokens with session_id
-                scope_claims = await _build_scope_claims(int(user["id"]))
-                add_claims = dict(scope_claims)
-                add_claims["session_id"] = session_id
-                access_token = jwt_service.create_access_token(
-                    user_id=user['id'],
-                    username=user['username'],
-                    role=user['role'],
-                    additional_claims=add_claims
-                )
-
-                refresh_token = jwt_service.create_refresh_token(
-                    user_id=user['id'],
-                    username=user['username'],
-                    additional_claims=add_claims
-                )
-
-                # Update session with actual tokens
-                await session_manager.update_session_tokens(
-                    session_id=session_id,
-                    access_token=access_token,
-                    refresh_token=refresh_token
-                )
-
 
         # Update last login time
         await _auth_service.update_user_last_login(db, int(user['id']), datetime.utcnow())
@@ -2908,6 +3003,12 @@ async def reset_password(
         if user and str(payload.get("email") or "").strip().lower() != str(user.get("email") or "").strip().lower():
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid or expired reset token")
 
+        change_id = required_change_id(user.get("metadata")) if user else None
+        if "admin_reset_at" in payload and payload["admin_reset_at"] != change_id:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid or expired reset token")
+        if change_id and user and password_service.verify_password(data.new_password, user["password_hash"])[0]:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Choose a different password")
+
         # Validate new password (service raises WeakPasswordError on failure)
         try:
             password_service.validate_password_strength(data.new_password)
@@ -2934,6 +3035,9 @@ async def reset_password(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="This reset token has already been used",
             )
+
+        if change_id:
+            await clear_required_password_change(db, user_id, is_postgres=is_pg)
 
         if __settings.get_settings().PII_REDACT_LOGS:
             logger.info("Password reset completed for authenticated user (details redacted)")
@@ -3244,12 +3348,26 @@ async def request_admin_reauth(
     return MessageResponse(message="Admin reauthentication link sent", details=None)
 
 
-async def _mfa_code_valid(mfa_service: Any, user_id: int, code: str) -> bool:
-    """Whether ``code`` is the user's current TOTP code, or else an unused backup code, which this spends."""
+async def _mfa_code_valid(mfa_service: Any, user_id: int, code: str, db: Any) -> bool:
+    """Whether ``code`` is the user's current TOTP code, or else an unused backup code, which this spends.
+
+    Behind the per-account wrong-code limit, counted in the database (429 while it holds); a miss is counted on
+    ``db`` (TASK-15901).
+    """
+    wait = await _identity_write_limits.seconds_until_allowed(db, user_id, _identity_write_limits.WRONG_MFA_CODE)
+    if wait:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many MFA attempts. Please try again later.",
+            headers={"Retry-After": str(wait)},
+        )
     secret = await mfa_service.get_user_totp_secret(user_id)
     if secret and mfa_service.verify_totp(secret, code):
         return True
-    return bool(await mfa_service.verify_backup_code(user_id, code))
+    if await mfa_service.verify_backup_code(user_id, code):
+        return True
+    await _identity_write_limits.count(db, user_id, _identity_write_limits.WRONG_MFA_CODE)
+    return False
 
 
 async def _magic_link_mfa_step(
@@ -3263,19 +3381,32 @@ async def _magic_link_mfa_step(
 ) -> None:
     """The second factor of an emailed link, checked before the link is spent (TASK-15680).
 
-    Returns when the account has MFA off or the code is right. Every refusal leaves the link unspent. A link that
-    was already spent is answered as a used link before any code is looked at, so it cannot be used to test
-    codes. A status or a secret that cannot be read fails closed (503). A backup code accepted here is spent even
-    when the claim that follows loses to a concurrent redemption.
+    Returns when the account has MFA off (and no administrator requires it) or the code is right. Every refusal
+    leaves the link unspent. A link that was already spent is answered as a used link before any code is looked
+    at, so it cannot be used to test codes. An account that must enrol is refused (401
+    ``mfa_enrollment_required``). A status or a secret that cannot be read fails closed (503). A backup code
+    accepted here is spent even when the claim that follows loses to a concurrent redemption.
     """
     user_id = int(user["id"])
     try:
         # A service on the current pool, never the process singleton, which can hold an older pool.
         mfa_service = import_module("tldw_Server_API.app.core.AuthNZ.mfa_service").MFAService(db_pool=db_pool)
-        if not (await mfa_service.get_user_mfa_status(user_id, strict=True)).get("enabled"):
+        enabled = bool((await mfa_service.get_user_mfa_status(user_id, strict=True)).get("enabled"))
+        if not enabled and not mfa_required_by_admin(user):
             return
         if await _auth_service.magic_link_spent(db, jti=jti):
             raise HTTPException(status_code=400, detail="Invalid magic link token")
+        if not enabled:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail={
+                    "code": "mfa_enrollment_required",
+                    "message": (
+                        "Your administrator requires two-factor authentication. Sign in with your password to "
+                        "set it up, or use Forgot password first."
+                    ),
+                },
+            )
         code = (mfa_token or "").strip()
         if not code:
             raise HTTPException(
@@ -3297,7 +3428,7 @@ async def _magic_link_mfa_step(
                 detail="Too many MFA attempts. Please try again later.",
                 headers={"Retry-After": str(int(retry_after or 1))},
             )
-        if not await _mfa_code_valid(mfa_service, user_id, code):
+        if not await _mfa_code_valid(mfa_service, user_id, code, db):
             log_counter("auth_mfa_login_invalid_token")
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -3419,6 +3550,11 @@ async def verify_magic_link(
     # and the take-back turns MFA off (owner decision, 2026-11-29).
     is_take_back = payload.get("purpose") == UNLOCK_PURPOSE and take_back_address(user or {}, payload) is not None
     if user and not is_take_back:
+        if required_change_id(user.get("metadata")) is not None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Password change required before sign-in",
+            )
         await _magic_link_mfa_step(request, db, db_pool=db_pool, user=user, jti=jti, mfa_token=data.mfa_token)
 
     try:
@@ -3462,7 +3598,8 @@ async def verify_magic_link(
                 break
             except DuplicateUserError as dupe:
                 if getattr(dupe, "field", None) == "email":
-                    user = await _auth_service.fetch_user_by_login_identifier(db, email)
+                    # An account made meanwhile passed none of this route's checks (address, lock, MFA):
+                    # refuse, as for a recently released address.
                     break
             except _AUTH_NONCRITICAL_EXCEPTIONS as exc:
                 logger.error("Magic link registration failed: {}", exc)
@@ -3496,47 +3633,22 @@ async def verify_magic_link(
     except _AUTH_NONCRITICAL_EXCEPTIONS as exc:
         logger.debug("Magic link verification: failed to mark user verified: {}", exc)
 
-    if settings.AUTH_MODE == "multi_user":
-        await _ensure_user_org_membership(int(user["id"]), user.get("username"))
-
-    # Create a session and issue tokens (similar to login flow)
-    user_agent = request.headers.get("User-Agent", "Unknown")
-    temp_access = f"temp_access_{secrets.token_urlsafe(16)}"
-    temp_refresh = f"temp_refresh_{secrets.token_urlsafe(16)}"
-    temp_session_info = await session_manager.create_session(
-        user_id=user["id"],
-        access_token=temp_access,
-        refresh_token=temp_refresh,
-        ip_address=_auth_request_client_ip(request),
-        user_agent=user_agent,
-        device_id=request_device_id(request),
-        alert_new_sign_in=True,
-    )
-    session_id = temp_session_info["session_id"]
-
+    try:
+        session_id, access_token, refresh_token = await _create_signed_session(
+            request, user, jwt_service, session_manager, settings
+        )
+    except StaleCredentialError:
+        fresh = await _auth_service.fetch_active_user_by_id(db, int(user["id"]))
+        detail = (
+            "Password change required before sign-in"
+            if fresh and required_change_id(fresh.get("metadata")) is not None
+            else "Sign-in expired. Please sign in again."
+        )
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=detail) from None
     async with session_manager.revoke_on_failure(session_id, int(user["id"])):
         # A take-back that committed since the check above moved the email; this session is revoked.
         if not await magic_link_email_current(int(user["id"]), payload):
             raise HTTPException(status_code=400, detail="Invalid magic link token")
-        scope_claims = await _build_scope_claims(int(user["id"]))
-        add_claims = dict(scope_claims)
-        add_claims["session_id"] = session_id
-        access_token = jwt_service.create_access_token(
-            user_id=user["id"],
-            username=user["username"],
-            role=user["role"],
-            additional_claims=add_claims,
-        )
-        refresh_token = jwt_service.create_refresh_token(
-            user_id=user["id"],
-            username=user["username"],
-            additional_claims=add_claims,
-        )
-        await session_manager.update_session_tokens(
-            session_id=session_id,
-            access_token=access_token,
-            refresh_token=refresh_token,
-        )
         await _auth_service.update_user_last_login(db, int(user["id"]), datetime.utcnow())
 
     return TokenResponse(
@@ -3548,6 +3660,69 @@ async def verify_magic_link(
 
 
 # MFA Endpoints
+
+async def _send_mfa_enabled_notice(request: Request, *, user_id: int, email: str | None, username: str) -> None:
+    """Tell the user MFA was turned on. Best effort: MFA enablement has already committed.
+
+    The backup codes are in the route's response only, never in the mail.
+    """
+    if not email:
+        logger.info("MFA enabled for user {} without notification email (no email on profile)", user_id)
+        return
+    try:
+        await _get_email_service().send_mfa_enabled_email(
+            to_email=str(email), username=username, ip_address=_auth_request_client_ip(request)
+        )
+    except _AUTH_NONCRITICAL_EXCEPTIONS as email_exc:
+        logger.warning("MFA enabled but notification email failed for user {}: {}", user_id, email_exc)
+
+
+async def _enrol_at_sign_in(
+    request: Request,
+    *,
+    user: Mapping[str, Any],
+    enrollment: Mapping[str, Any],
+    code: str,
+    issued_at: int | None,
+) -> None:
+    """Turn MFA on with the secret a sign-in challenge issued, once ``code`` proves the authenticator has it.
+
+    The first factor was proven in that challenge, so no password is asked here. One transaction refuses (400,
+    nothing written) an unlock or take-back since the challenge, a changed password, and a secret stored meanwhile.
+    A wrong code answers 401 without counting: the secret is not yet the account's (TASK-15900).
+    """
+    expired = HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="MFA session expired or invalid")
+    mfa_service = _get_mfa_service()
+    if not mfa_service.verify_totp(enrollment["secret"], code):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid MFA token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    uid = int(user["id"])
+    is_pg = await is_postgres_backend()
+    try:
+        async with (await get_db_pool()).transaction() as conn:
+            await assert_identity_write_allowed(conn, uid, is_postgres=is_pg, token_iat=issued_at)
+            stored = await _password_service.fetch_password_hash(conn, uid, is_postgres=is_pg)
+            if _password_fingerprint(stored) != enrollment.get("password_fingerprint"):
+                raise expired
+            if not await mfa_service.enable_mfa(
+                user_id=uid,
+                secret=enrollment["secret"],
+                backup_codes=list(enrollment["backup_codes"]),
+                conn=conn,
+                only_if_unset=True,
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to enable MFA"
+                )
+    except (StaleCredentialError, MFAAlreadySetError):
+        raise expired from None
+    await _send_mfa_enabled_notice(
+        request, user_id=uid, email=user.get("email"), username=str(user["username"])
+    )
+
 
 @router.post("/mfa/setup", response_model=MFASetupResponse)
 async def setup_mfa(
@@ -3585,21 +3760,12 @@ async def setup_mfa(
                 detail="MFA is already enabled for this account",
             )
 
-        # Generate TOTP secret
-        secret = mfa_service.generate_secret()
-
-        # Generate QR code
-        totp_uri = mfa_service.generate_totp_uri(secret, username)
-        qr_code_bytes = mfa_service.generate_qr_code(totp_uri)
-        qr_code_base64 = base64.b64encode(qr_code_bytes).decode("utf-8")
-
-        # Generate backup codes
-        backup_codes = mfa_service.generate_backup_codes()
+        setup = _new_mfa_setup(username)
 
         try:
             payload = json.dumps({
-                "secret": secret,
-                "backup_codes": backup_codes,
+                "secret": setup.secret,
+                "backup_codes": setup.backup_codes,
             })
             await session_manager.store_ephemeral_value(
                 _mfa_setup_cache_key(user_id),
@@ -3613,11 +3779,7 @@ async def setup_mfa(
                 detail="Failed to setup MFA",
             ) from exc
 
-        return MFASetupResponse(
-            secret=secret,
-            qr_code=f"data:image/png;base64,{qr_code_base64}",
-            backup_codes=backup_codes,
-        )
+        return setup
 
     except HTTPException:
         raise
@@ -3746,22 +3908,9 @@ async def verify_mfa_setup(
 
         await session_manager.delete_ephemeral_value(_mfa_setup_cache_key(user_id))
 
-        # Send the notice (best effort; MFA enablement already committed). The backup codes are in this route's
-        # response only, never in the mail.
-        email = _current_user_value(current_user, "email")
-        if email:
-            email_service = _get_email_service()
-            client_ip = _auth_request_client_ip(request)
-            try:
-                await email_service.send_mfa_enabled_email(
-                    to_email=str(email),
-                    username=username,
-                    ip_address=client_ip,
-                )
-            except _AUTH_NONCRITICAL_EXCEPTIONS as email_exc:
-                logger.warning("MFA enabled but notification email failed for user {}: {}", user_id, email_exc)
-        else:
-            logger.info("MFA enabled for user {} without notification email (no email on profile)", user_id)
+        await _send_mfa_enabled_notice(
+            request, user_id=user_id, email=_current_user_value(current_user, "email"), username=username
+        )
 
         logger.info(f"MFA enabled for user {user_id}")
         return {"message": "MFA has been enabled successfully", "backup_codes": backup_codes}
@@ -3805,6 +3954,15 @@ async def disable_mfa(
                 user_record = None
         if not user_record:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
+
+        if mfa_required_by_admin(user_record):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={
+                    "code": "mfa_required_by_admin",
+                    "message": "Your administrator requires two-factor authentication, so it cannot be turned off.",
+                },
+            )
 
         password_hash = user_record.get("password_hash")
         if not isinstance(password_hash, str) or not password_hash:
@@ -3850,7 +4008,11 @@ async def disable_mfa(
         ) from e
 
 
-@router.post("/mfa/login", response_model=TokenResponse)
+@router.post(
+    "/mfa/login",
+    response_model=TokenResponse | PasswordChangeChallenge,
+    responses={status.HTTP_202_ACCEPTED: {"model": PasswordChangeChallenge}},
+)
 async def mfa_login(
     data: MFALoginRequest,
     request: Request,
@@ -3860,7 +4022,7 @@ async def mfa_login(
     session_manager: SessionManager = Depends(get_session_manager_dep),
     rate_limiter: RateLimiter = Depends(get_rate_limiter_dep),
     settings: Settings = Depends(get_settings),
-) -> TokenResponse:
+) -> TokenResponse | PasswordChangeChallenge:
     """
     Complete login with MFA token.
     """
@@ -3933,15 +4095,27 @@ async def mfa_login(
                 detail="MFA session expired or invalid",
             ) from None
 
-        mfa_service = _get_mfa_service()
-        mfa_status = await mfa_service.get_user_mfa_status(user_id)
-        if not mfa_status.get("enabled"):
+        change_id = required_change_id(user.get("metadata"))
+        if payload.get("admin_reset_at") != change_id:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="MFA session expired or invalid")
+
+        mfa_on = await _mfa_enabled_or_503(user_id)
+        enrollment = payload.get("enrollment")
+        if enrollment:
+            if mfa_on:  # fast path; the conditional write decides a race
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="MFA session expired or invalid",
+                )
+            await _enrol_at_sign_in(
+                request, user=user, enrollment=enrollment, code=data.mfa_token, issued_at=payload.get("issued_at")
+            )
+        elif not mfa_on:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="MFA is not enabled for this account",
             )
-
-        if not await _mfa_code_valid(mfa_service, user_id, data.mfa_token):
+        elif not await _mfa_code_valid(_get_mfa_service(), user_id, data.mfa_token, db):
             log_counter("auth_mfa_login_invalid_token")
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -3951,11 +4125,14 @@ async def mfa_login(
 
         # Single use: the atomic consume lets one completion through. A wrong code
         # (rejected above) leaves the challenge usable until it expires.
-        if not await session_manager.consume_ephemeral_value(cache_key):
+        if await session_manager.consume_ephemeral_value(cache_key) != payload_raw:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="MFA session expired or invalid",
             )
+
+        if change_id is not None:
+            return await _password_change_challenge(request, response, db, jwt_service, user, change_id)
 
         try:
             tokens = await _issue_multi_user_tokens(
@@ -3997,7 +4174,7 @@ async def mfa_login(
         log_histogram("auth_login_duration", time.perf_counter() - start_time)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to complete MFA login",
+            detail="Failed to complete MFA login. Start sign-in again.",
         ) from e
 
 
@@ -4054,6 +4231,9 @@ async def register(
             email=payload.email,
             password=payload.password,
             registration_code=payload.registration_code,
+            invitation_token=(
+                payload.invitation_token.get_secret_value() if payload.invitation_token is not None else None
+            ),
         )
 
         logger.info(f"New user registered: {user_info['username']} (ID: {user_info['user_id']})")
@@ -4073,6 +4253,10 @@ async def register(
                 api_key_value = key_result.get('key')
         except MandatoryAuditWriteError as exc:
             rollback_ok = await registration_service.rollback_user_registration(int(user_info["user_id"]))
+            if rollback_ok and payload.invitation_token is not None:
+                await asyncio.to_thread(
+                    admin_system_ops_service.release_registration_invitation, user_uuid=user_info["uuid"],
+                )
             logger.error(
                 "Mandatory audit write failed while auto-generating default API key for new user {} (rollback_ok={}): {}",
                 user_info["user_id"],

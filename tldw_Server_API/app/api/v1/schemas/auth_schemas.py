@@ -8,7 +8,7 @@ from uuid import UUID
 
 #
 # 3rd-party imports
-from pydantic import BaseModel, EmailStr, Field, SecretStr, field_validator
+from pydantic import AliasChoices, BaseModel, EmailStr, Field, SecretStr, field_validator
 
 #
 # Local imports
@@ -47,6 +47,11 @@ class RegisterRequest(BaseModel):
         ...,
         min_length=10,
         description="Password (min 10 chars, must include upper, lower, number, special)"
+    )
+    invitation_token: SecretStr | None = Field(
+        None,
+        validation_alias=AliasChoices("invitation_token", "token"),
+        description="One-time token from an administrator invitation link. Send instead of registration_code.",
     )
     registration_code: Optional[str] = Field(
         None,
@@ -255,12 +260,26 @@ class TokenResponse(BaseModel):
     }
 
 
+class MFASetupResponse(BaseModel):
+    """Response for MFA setup initiation."""
+    secret: str = Field(..., description="TOTP secret (store securely)")
+    qr_code: str = Field(..., description="QR code image as base64")
+    backup_codes: list[str] = Field(..., description="Backup codes for recovery")
+
+
 class MFAChallengeResponse(BaseModel):
     """MFA challenge response for login flows."""
     session_token: str = Field(..., description="Temporary session token for MFA completion")
     mfa_required: bool = Field(default=True, description="Whether MFA completion is required")
     expires_in: int = Field(..., description="MFA session expiration in seconds")
     message: Optional[str] = Field(default=None, description="Optional MFA instructions")
+    enrollment: MFASetupResponse | None = Field(
+        default=None,
+        description=(
+            "Present when an administrator requires MFA and the account has none: add the secret to an "
+            "authenticator app, keep the backup codes, then submit a code to /auth/mfa/login"
+        ),
+    )
 
     model_config = {
         "json_schema_extra": {
