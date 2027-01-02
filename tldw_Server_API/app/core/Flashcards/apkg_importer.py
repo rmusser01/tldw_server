@@ -5,10 +5,10 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import lzma
 import mimetypes
 import os
 import re
-import shutil
 import sqlite3
 import tempfile
 import zipfile
@@ -161,6 +161,17 @@ def _guess_media_mime(filename: str, content: bytes) -> str:
     return "application/octet-stream"
 
 
+_APKG_ZIP_OPEN_ERRORS = (
+    zipfile.BadZipFile,
+    zipfile.LargeZipFile,
+    zlib.error,
+    lzma.LZMAError,
+    EOFError,
+    NotImplementedError,
+)
+_APKG_ZIP_MEMBER_READ_ERRORS = (*_APKG_ZIP_OPEN_ERRORS, RuntimeError, OSError)
+
+
 def _read_zip_info_with_limit(
     zf: zipfile.ZipFile,
     info: zipfile.ZipInfo,
@@ -171,8 +182,32 @@ def _read_zip_info_with_limit(
     """Read one zip member after verifying its declared uncompressed size is bounded."""
     if info.file_size > max_bytes:
         raise APKGImportError(f"APKG {label} exceeds max size of {max_bytes} bytes")
-    with zf.open(info) as member:
-        return member.read(info.file_size)
+    try:
+        with zf.open(info) as member:
+            return member.read(info.file_size)
+    except _APKG_ZIP_MEMBER_READ_ERRORS as exc:
+        raise APKGImportError("Invalid APKG archive") from exc
+
+
+def _extract_zip_member_to_path(
+    zf: zipfile.ZipFile,
+    info: zipfile.ZipInfo,
+    dest_path: str,
+) -> None:
+    """Stream one zip member to disk while mapping ZIP decompression/encryption faults to APKGImportError."""
+    try:
+        member = zf.open(info)
+    except _APKG_ZIP_MEMBER_READ_ERRORS as exc:
+        raise APKGImportError("Invalid APKG archive") from exc
+    with member, open(dest_path, "wb") as dest:
+        while True:
+            try:
+                chunk = member.read(64 * 1024)
+            except _APKG_ZIP_MEMBER_READ_ERRORS as exc:
+                raise APKGImportError("Invalid APKG archive") from exc
+            if not chunk:
+                break
+            dest.write(chunk)
 
 
 def _rewrite_media_html_to_markdown(
@@ -318,7 +353,7 @@ def _open_apkg_archive(source: BinaryIO) -> Iterator[zipfile.ZipFile]:
     try:
         with zipfile.ZipFile(source) as archive:
             yield archive
-    except (zipfile.BadZipFile, zlib.error) as exc:
+    except _APKG_ZIP_OPEN_ERRORS as exc:
         raise APKGImportError("Invalid APKG archive") from exc
 
 
@@ -363,14 +398,17 @@ def import_rows_from_apkg_file(
         media_infos = {info.filename: info for info in archive_members}
         with contextlib.suppress(KeyError, json.JSONDecodeError):
             media_index_info = media_infos["media"]
-            media_mapping = json.loads(
-                _read_zip_info_with_limit(
-                    zf,
-                    media_index_info,
-                    max_bytes=max_media_mapping_bytes,
-                    label="media mapping",
-                ).decode("utf-8")
+            raw_media_index = _read_zip_info_with_limit(
+                zf,
+                media_index_info,
+                max_bytes=max_media_mapping_bytes,
+                label="media mapping",
             )
+            try:
+                media_index_text = raw_media_index.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise APKGImportError("Invalid APKG media manifest encoding") from exc
+            media_mapping = json.loads(media_index_text)
             if isinstance(media_mapping, dict):
                 total_mapped_media_bytes = 0
                 for archive_name, original_name in media_mapping.items():
@@ -385,8 +423,7 @@ def import_rows_from_apkg_file(
                     media_files[str(original_name)] = media_info
 
         collection_path = os.path.join(tmp_dir, "collection.anki2")
-        with zf.open(collection_info) as member, open(collection_path, "wb") as dest:
-            shutil.copyfileobj(member, dest, length=64 * 1024)
+        _extract_zip_member_to_path(zf, collection_info, collection_path)
 
         try:
             with contextlib.closing(sqlite3.connect(collection_path)) as conn:
@@ -426,8 +463,12 @@ def _import_referenced_media(
     asset_ids_by_note: dict[int, dict[str, str]] = {}
     for name, indices in referenced_by.items():
         info = media[name]
-        with zf.open(info) as member:
-            content = member.read(info.file_size)
+        content = _read_zip_info_with_limit(
+            zf,
+            info,
+            max_bytes=max_file_bytes if max_file_bytes is not None else info.file_size,
+            label="media file",
+        )
         mime_type = _guess_media_mime(name, content)
         for index in indices:
             asset_id = asset_importer(content, mime_type, name)

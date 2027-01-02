@@ -296,4 +296,4 @@ def test_evidence_lookups_use_bounded_batches_and_skip_empty_calls(tmp_path, mon
     items = db.get_companion_activity_events_by_ids("owner", [*reversed(ids), ids[0]])
     assert [row["id"] for row in items] == ids[::-1]
     assert operations.count("connect") == 1
-    assert len([op for op in operations if "FROM companion_activity_events" in op]) == 2
+    assert len([op for op in operations if "CROSS JOIN companion_activity_events" in op]) == 2

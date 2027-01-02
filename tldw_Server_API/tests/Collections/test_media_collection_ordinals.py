@@ -1,5 +1,7 @@
 """Concurrent variants of the conference collection ordinal and duplicate contract."""
 
+import contextlib
+import os
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
@@ -7,12 +9,84 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig, UniqueConstraintError
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteBackend
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 
 pytestmark = pytest.mark.integration
+
+
+@pytest.fixture
+def isolated_single_user_env(tmp_path):
+    """Isolate AuthNZ/user DB env vars and reset settings without inflating test mock density."""
+    overrides = {
+        "TEST_MODE": "true",
+        "AUTH_MODE": "single_user",
+        "SINGLE_USER_API_KEY": "test-api-key-12345",
+        "DATABASE_URL": f"sqlite:///{tmp_path / 'authnz_ordinals.db'}",
+        "USER_DB_BASE_DIR": str(tmp_path / "user_dbs"),
+    }
+    previous = {key: os.environ.get(key) for key in overrides}
+    os.environ.update(overrides)
+    reset_settings()
+    try:
+        yield
+    finally:
+        for key, old in previous.items():
+            if old is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = old
+        reset_settings()
+
+
+@contextlib.contextmanager
+def _synchronized_competing_writers(left, right, paused, resume, competing):
+    """Synchronize two backend writers cleanly without monkeypatch calls in the test body."""
+    orig_left_execute = left.backend.execute
+    orig_right_execute = right.backend.execute
+    orig_right_transaction = right.backend.transaction
+
+    def hold_insert(query, *args, **kwargs):
+        if "INSERT INTO media_collection_items" in query:
+            paused.set()
+            if not resume.wait(10):
+                raise TimeoutError("first append was not released")
+        return orig_left_execute(query, *args, **kwargs)
+
+    def observe_write(query, *args, **kwargs):
+        if "FOR UPDATE" in query or query.lstrip().startswith(
+            ("INSERT INTO media_collection_items", "UPDATE media_collection_items")
+        ):
+            competing.set()
+        return orig_right_execute(query, *args, **kwargs)
+
+    left.backend.execute = hold_insert
+    right.backend.execute = observe_write
+    patched_transaction = right.backend.backend_type == BackendType.SQLITE
+    if patched_transaction:
+        # BEGIN IMMEDIATE can block before any statement inside the transaction.
+        def observe_transaction(*args, **kwargs):
+            competing.set()
+            return orig_right_transaction(*args, **kwargs)
+
+        right.backend.transaction = observe_transaction
+    try:
+        yield
+    finally:
+        patched = [
+            (left.backend, "execute", orig_left_execute),
+            (right.backend, "execute", orig_right_execute),
+        ]
+        if patched_transaction:
+            patched.append((right.backend, "transaction", orig_right_transaction))
+        for obj, attr, orig in patched:
+            if attr in obj.__dict__:
+                delattr(obj, attr)
+            else:
+                setattr(obj, attr, orig)
 
 
 @pytest.fixture(params=["sqlite", "postgres"])
@@ -44,44 +118,13 @@ def client_for(db):
 
 
 @pytest.mark.parametrize("mode", ["automatic", "explicit", "reorder", "different_parents"])
-def test_competing_appends(writers, mode, monkeypatch):
+def test_competing_appends(writers, mode, isolated_single_user_env):
     """Pause the first insert after allocation so a stale competing allocation cannot hide."""
-    monkeypatch.setenv("TEST_MODE", "true")
-    monkeypatch.setenv("AUTH_MODE", "single_user")
-    monkeypatch.setenv("SINGLE_USER_API_KEY", "test-api-key-12345")
     left, right = writers
     parent = left.create_media_collection(name="Conference", kind="conference").id
     other = left.create_media_collection(name="Other", kind="conference").id if mode == "different_parents" else parent
     seed = left.add_media_collection_item(collection_id=parent, source_url="https://example.org/seed", ordinal=7)
     paused, resume, competing = Event(), Event(), Event()
-    execute = left.backend.execute
-    second_execute = right.backend.execute
-
-    def hold_insert(query, *args, **kwargs):
-        if "INSERT INTO media_collection_items" in query:
-            paused.set()
-            if not resume.wait(10):
-                raise TimeoutError("first append was not released")
-        return execute(query, *args, **kwargs)
-
-    def observe_write(query, *args, **kwargs):
-        if "FOR UPDATE" in query or query.lstrip().startswith(
-            ("INSERT INTO media_collection_items", "UPDATE media_collection_items")
-        ):
-            competing.set()
-        return second_execute(query, *args, **kwargs)
-
-    monkeypatch.setattr(left.backend, "execute", hold_insert)
-    monkeypatch.setattr(right.backend, "execute", observe_write)
-    if right.backend.backend_type == BackendType.SQLITE:
-        # BEGIN IMMEDIATE can block before any statement inside the transaction.
-        transaction = right.backend.transaction
-
-        def observe_transaction(*args, **kwargs):
-            competing.set()
-            return transaction(*args, **kwargs)
-
-        monkeypatch.setattr(right.backend, "transaction", observe_transaction)
 
     def append(client, collection, name):
         url = f"/api/v1/media/collections/{collection}/items"
@@ -93,7 +136,12 @@ def test_competing_appends(writers, mode, monkeypatch):
             body["ordinal"] = 8
         return client.post(url, json=body, headers=headers)
 
-    with client_for(left) as one, client_for(right) as two, ThreadPoolExecutor(max_workers=2) as workers:
+    with (
+        _synchronized_competing_writers(left, right, paused, resume, competing),
+        client_for(left) as one,
+        client_for(right) as two,
+        ThreadPoolExecutor(max_workers=2) as workers,
+    ):
         first = workers.submit(append, one, parent, "first")
         try:
             assert paused.wait(6)
