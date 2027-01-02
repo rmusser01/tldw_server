@@ -72,19 +72,21 @@ def test_concurrent_captures_reuse_the_verified_blob(publication, monkeypatch, s
             raise
 
     monkeypatch.setattr(distributed_lock, "_acquire_platform_file_lock", observe_contention)
-    original = service.get_blob_upload_session
+    target, method = (
+        (service.store, "get_blob_upload_admission") if stage == "chunk" else (service, "get_blob_upload_session")
+    )
+    original = getattr(target, method)
 
     def read_session(*args, **kwargs):
         result = original(*args, **kwargs)
         if current_thread().name.startswith("first") and not paused.is_set():
-            if (stage == "chunk") == bool(result.missing_chunks):
-                paused.set()
-                # Let the peer finish first if it can access this session.
-                # A serialized peer waits for the first publication instead.
-                assert peer_progress.wait(20)
+            paused.set()
+            # Let the peer finish first if it can access this session.
+            # A serialized peer waits for the first publication instead.
+            assert peer_progress.wait(20)
         return result
 
-    monkeypatch.setattr(service, "get_blob_upload_session", read_session)
+    monkeypatch.setattr(target, method, read_session)
     with (
         ThreadPoolExecutor(1, thread_name_prefix="first") as left,
         ThreadPoolExecutor(1, thread_name_prefix="peer") as right,

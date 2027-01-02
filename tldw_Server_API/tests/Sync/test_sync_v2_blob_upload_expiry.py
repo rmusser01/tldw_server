@@ -534,7 +534,7 @@ def test_an_expired_chunk_upload_writes_nothing_to_disk(enrolled: SyncV2Store) -
     service.settings = SyncV2Settings(supports_attachments=True)
     service.clock = lambda: "2026-05-23T18:12:00+00:00"
     service._require_blob_transfer = lambda: store
-    service.get_blob_upload_session = lambda **kwargs: session
+    service.notes_deletion_home = None
 
     with pytest.raises(SyncStoreError, match="expired"):
         service.upload_blob_chunk(

@@ -134,7 +134,13 @@ def test_m2_alias_uses_bound_parent_type_and_replays_full_reservation(service):
 
 def test_empty_regular_file_m2_manifest_round_trip(service):
     desc = _descriptor(_dataset_id(service), "empty", 0, b"", "text/plain", "empty.txt")
-    _finish(service, _open(service, "empty", desc), b"")
+    session = _open(service, "empty", desc)
+    scope = {"user_id": USER, "dataset_id": _dataset_id(service), "upload_id": session.upload_id}
+    empty = service.get_blob_upload_session(**scope)
+    assert (empty.uploaded_chunks, empty.missing_chunks) == ([], [0])
+    _finish(service, session, b"")
+    complete = service.get_blob_upload_session(**scope)
+    assert (complete.uploaded_chunks, complete.missing_chunks) == ([0], [])
     manifest = service.blob_download_manifest(
         user_id=USER, dataset_id=_dataset_id(service), attachment_id=desc["attachment_id"]
     )

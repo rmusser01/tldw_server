@@ -21,8 +21,10 @@ from tldw_Server_API.app.core.Notes.attachment_policy import (
     canonicalize_note_attachment_file_name,
 )
 from tldw_Server_API.app.core.Sync.v2.models import (
+    SYNC_BLOB_MAX_CHUNKS,
     SYNC_V2_SUPPORTED_DOMAINS,
     SYNC_V2_SUPPORTED_OPERATIONS,
+    blob_upload_layout_error,
     normalize_supported_adapter_versions,
     normalize_sync_v2_requested_domains,
     sync_v2_dataset_writable_adapter_versions,
@@ -1716,7 +1718,7 @@ class SyncBlobUploadCreateRequest(BaseModel):
     size_bytes: int = Field(..., ge=0)
     payload_hash: str
     chunk_size: int = Field(..., ge=1)
-    chunk_count: int = Field(..., ge=1)
+    chunk_count: int = Field(..., ge=1, le=SYNC_BLOB_MAX_CHUNKS)
     idempotency_key: str | None = None
     encryption_policy: EncryptionPolicy = DEFAULT_M1_ENCRYPTION_POLICY
     metadata: dict[str, Any] = Field(default_factory=dict)
@@ -1728,8 +1730,8 @@ class SyncBlobUploadCreateRequest(BaseModel):
 
     @model_validator(mode="after")
     def _validate_chunk_shape(self) -> SyncBlobUploadCreateRequest:
-        if self.chunk_size * self.chunk_count < self.size_bytes:
-            raise ValueError("chunk_count and chunk_size must cover size_bytes")
+        if blob_upload_layout_error(self.size_bytes, self.chunk_size, self.chunk_count):
+            raise ValueError("chunk_count must exactly cover size_bytes at the requested chunk_size")
         raw_intent = self.metadata.get("notes_attachment_intent")
         if self.domain != "attachment.ref":
             if raw_intent is not None:
