@@ -1039,7 +1039,6 @@ jobs:
 
       - name: Smoke start server (multi-user, Postgres)
         if: matrix.shard.name == 'core-server-smoke'
-        continue-on-error: true
         env:
           SERVER_LABEL: smoke-mu
           AUTH_MODE: multi_user
@@ -1061,7 +1060,6 @@ jobs:
 
       - name: Smoke health check (multi-user)
         if: ${{ always() && matrix.shard.name == 'core-server-smoke' }}
-        continue-on-error: true
         env:
           SERVER_LABEL: smoke-mu
           E2E_TEST_BASE_URL: "http://127.0.0.1:8001"
@@ -1069,6 +1067,21 @@ jobs:
         shell: bash
         run: |
           python tldw_Server_API/tests/scripts/server_lifecycle.py health-check
+
+      - name: Print smoke server log on failure (multi-user)
+        if: ${{ failure() && matrix.shard.name == 'core-server-smoke' }}
+        env:
+          SERVER_LABEL: smoke-mu
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os, pathlib
+          label = os.environ.get('SERVER_LABEL', 'smoke-mu')
+          p = pathlib.Path(f'server-{label}.log')
+          if p.exists():
+              print('===== smoke-mu server log =====')
+              print(p.read_text(encoding='utf-8'))
+          PY
 
       - name: Smoke stop server (multi-user)
         if: ${{ always() && matrix.shard.name == 'core-server-smoke' }}

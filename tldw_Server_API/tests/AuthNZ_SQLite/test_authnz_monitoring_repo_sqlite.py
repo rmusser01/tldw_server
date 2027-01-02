@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
 from tldw_Server_API.app.core.AuthNZ.repos.monitoring_repo import AuthnzMonitoringRepo
 from tldw_Server_API.app.core.AuthNZ.settings import Settings
+from tldw_Server_API.tests.AuthNZ_SQLite._user_fixtures import create_authnz_test_user
 
 
 @pytest.mark.asyncio
@@ -25,19 +28,11 @@ async def test_authnz_monitoring_repo_sqlite_basic(tmp_path):
     await pool.initialize()
 
     try:
-        # Ensure audit_logs table exists (migrations may not have run yet in this temp DB)
-        async with pool.transaction() as conn:
-            await conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS audit_logs (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    user_id INTEGER,
-                    action TEXT NOT NULL,
-                    details TEXT,
-                    created_at TEXT NOT NULL
-                )
-                """
-            )
+        # Provision full AuthNZ SQLite tables and seed a user so FK constraints on sessions/api_keys hold.
+        ensure_authnz_tables(Path(db_path))
+        user_id = await create_authnz_test_user(
+            pool, username="monitoring_user", email="monitoring@example.com"
+        )
 
         repo = AuthnzMonitoringRepo(pool)
         now = datetime.now(timezone.utc)
@@ -65,30 +60,23 @@ async def test_authnz_monitoring_repo_sqlite_basic(tmp_path):
         assert summary["failed_auths"] >= 1
         assert summary["rate_limit_hits"] >= 1
 
-        # Insert a couple of sessions/api_keys rows for count helpers.
-        # These tables and FKs are provisioned by migrations in real DBs;
-        # for this isolated repo test, skip the counts if inserts fail.
-        try:
-            await pool.execute(
-                """
-                INSERT INTO sessions (user_id, token_hash, expires_at, is_revoked)
-                VALUES (?, ?, ?, 0)
-                """,
-                (1, "dummy-hash", (now + timedelta(hours=1)).isoformat()),
-            )
-            await pool.execute(
-                "INSERT INTO api_keys (user_id, key_hash, key_prefix, scope, status) VALUES (?, ?, ?, ?, 'active')",
-                (1, "dummy-key-hash", "dummy-prefix", "read"),
-            )
+        # Insert sessions/api_keys rows and verify count helpers directly without swallowing assertions.
+        await pool.execute(
+            """
+            INSERT INTO sessions (user_id, token_hash, expires_at, is_revoked)
+            VALUES (?, ?, ?, 0)
+            """,
+            (user_id, "dummy-hash", (now + timedelta(hours=1)).isoformat()),
+        )
+        await pool.execute(
+            "INSERT INTO api_keys (user_id, key_hash, key_prefix, scope, status) VALUES (?, ?, ?, ?, 'active')",
+            (user_id, "dummy-key-hash", "dummy-prefix", "read"),
+        )
 
-            active_sessions = await repo.get_active_sessions_count(now)
-            active_keys = await repo.get_active_api_keys_count()
-            assert active_sessions >= 0
-            assert active_keys >= 0
-        except Exception:
-            # Some temp schemas may enforce FKs before users are seeded; the
-            # aggregation helpers are still exercised by metrics summary above.
-            _ = None
+        active_sessions = await repo.get_active_sessions_count(now)
+        active_keys = await repo.get_active_api_keys_count()
+        assert active_sessions >= 1
+        assert active_keys >= 1
 
         # Security alerts list should round-trip through audit_logs
         await repo.insert_metric_audit_log(

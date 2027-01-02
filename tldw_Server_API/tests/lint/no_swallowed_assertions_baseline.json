@@ -1,0 +1,21 @@
+{
+  "AuthNZ/unit/test_singleton_edge_cases.py": {"blocks": 1, "reason": null},
+  "ChaChaNotesDB/test_workspace_source_saved_views_db.py": {"blocks": 3, "reason": null},
+  "ChaChaNotesDB/test_workspace_source_saved_views_postgres.py": {"blocks": 2, "reason": null},
+  "DB_Management/test_chacha_operation_scope.py": {"blocks": 1, "reason": null},
+  "DB_Management/test_chacha_semantic_migration_postgres.py": {"blocks": 1, "reason": null},
+  "Evaluations/unit/test_connection_pool.py": {"blocks": 1, "reason": null},
+  "Notes_Graph/integration/test_semantic_publication.py": {"blocks": 4, "reason": null},
+  "Sync/test_sync_v2_personal_context_relay_recovery.py": {"blocks": 1, "reason": null},
+  "TTS/adapters/test_elevenlabs_adapter_integration.py": {"blocks": 2, "reason": null},
+  "TTS/test_tts_integration.py": {"blocks": 1, "reason": null},
+  "e2e/fixtures.py": {"blocks": 1, "reason": null},
+  "e2e/test_audio_ws_smoke.py": {"blocks": 1, "reason": null},
+  "e2e/test_custom_benchmark.py": {"blocks": 1, "reason": null},
+  "e2e/test_custom_benchmark_real.py": {"blocks": 3, "reason": null},
+  "e2e/test_full_user_workflow.py": {"blocks": 26, "reason": null},
+  "e2e/test_media_processing.py": {"blocks": 1, "reason": null},
+  "e2e/test_search_features.py": {"blocks": 1, "reason": null},
+  "helpers/moderation_supervisor_probe.py": {"blocks": 2, "reason": null},
+  "sandbox/test_session_upload.py": {"blocks": 2, "reason": null}
+}

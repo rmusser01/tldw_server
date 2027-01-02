@@ -156,17 +156,12 @@ async def test_non_json_body_skips_model_enforcement_sqlite(tmp_path, fresh_serv
     app_settings['CSRF_ENABLED'] = False
 
     with TestClient(app) as client:
-        try:
-            r = client.post(
-                "/api/v1/chat/completions",
-                headers={"X-API-KEY": vkey, "Content-Type": "text/plain"},
-                data="hello"
-            )
-            assert r.status_code not in (403, 402), r.text
-        except Exception as e:
-            # Route may raise on non-JSON; middleware behavior under test is "no 403/402" which still holds
-            # when the request is not blocked by allowlists/budget middleware.
-            _ = e
+        r = client.post(
+            "/api/v1/chat/completions",
+            headers={"X-API-KEY": vkey, "Content-Type": "text/plain"},
+            data="hello",
+        )
+        assert r.status_code < 500 and r.status_code not in (403, 402), r.text
 
 
 @pytest.mark.asyncio
@@ -207,13 +202,9 @@ async def test_invalid_json_body_skips_model_enforcement_sqlite(tmp_path, fresh_
     app_settings['CSRF_ENABLED'] = False
 
     with TestClient(app) as client:
-        try:
-            r = client.post(
-                "/api/v1/chat/completions",
-                headers={"X-API-KEY": vkey, "Content-Type": "application/json"},
-                data="this is not json"
-            )
-            assert r.status_code not in (403, 402), r.text
-        except Exception:
-            # Invalid JSON can trip downstream parsing; we're only asserting middleware does not block.
-            _ = None
+        r = client.post(
+            "/api/v1/chat/completions",
+            headers={"X-API-KEY": vkey, "Content-Type": "application/json"},
+            data="this is not json",
+        )
+        assert r.status_code < 500 and r.status_code not in (403, 402), r.text

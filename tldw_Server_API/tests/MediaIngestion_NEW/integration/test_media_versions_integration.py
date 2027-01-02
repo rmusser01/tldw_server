@@ -92,9 +92,7 @@ def test_media_versions_crud_flow(client_with_auth: TestClient):
             "analysis_content": "integration analysis"
         },
     )
-    assert create_v.status_code in (201, 404, 500), create_v.text
-    if create_v.status_code != 201:
-        pytest.skip("Environment does not support version creation (DB backend not ready)")
+    assert create_v.status_code == 201, create_v.text
     # Endpoint now returns MediaDetailResponse (rich). Validate shape basics.
     vinfo = create_v.json()
     assert isinstance(vinfo, dict)
@@ -142,8 +140,7 @@ def test_get_version_strict_404_after_delete_if_enforced(client_with_auth: TestC
         f"/api/v1/media/{media_id}/versions",
         json={"content": "to be deleted", "prompt": "p", "analysis_content": "a"}
     )
-    if cv.status_code != 201:
-        pytest.skip("Version creation unsupported; skipping strict 404 test")
+    assert cv.status_code == 201, cv.text
     # Determine latest version number via list endpoint (response is now rich)
     lst_after_create = client.get(f"/api/v1/media/{media_id}/versions", params={"page": 1, "limit": 10})
     assert lst_after_create.status_code == 200
@@ -153,14 +150,11 @@ def test_get_version_strict_404_after_delete_if_enforced(client_with_auth: TestC
 
     # Delete it
     d = client.delete(f"/api/v1/media/{media_id}/versions/{vnum}")
-    if d.status_code not in (200, 204):
-        pytest.skip("Delete not supported; skipping strict 404 test")
+    assert d.status_code in (200, 204), d.text
 
-    # Get should return 404 when enforcement exists; skip otherwise
+    # Get after delete should return 404
     g = client.get(f"/api/v1/media/{media_id}/versions/{vnum}")
-    if g.status_code != 404:
-        pytest.skip("Backend still exposes soft-deleted versions; skipping strict 404 assertion")
-    assert g.status_code == 404
+    assert g.status_code == 404, g.text
 
 
 def test_media_versions_rollback_flow(client_with_auth: TestClient):
@@ -178,17 +172,14 @@ def test_media_versions_rollback_flow(client_with_auth: TestClient):
             "analysis_content": "integration analysis"
         },
     )
-    if v2_resp.status_code != 201:
-        pytest.skip("Environment does not support version create; skipping rollback test")
+    assert v2_resp.status_code == 201, v2_resp.text
 
     # 3) Rollback to version 1
     rb = client.post(
         f"/api/v1/media/{media_id}/versions/rollback",
         json={"version_number": 1}
     )
-    assert rb.status_code in (200, 409, 404, 500)
-    if rb.status_code != 200:
-        pytest.skip("Rollback not supported/eligible in this environment")
+    assert rb.status_code == 200, rb.text
     rdata = rb.json()
     # Rollback now returns MediaDetailResponse (rich). Validate key presence.
     assert isinstance(rdata, dict) and "media_id" in rdata and "versions" in rdata
@@ -216,8 +207,7 @@ def test_rollback_to_current_version_conflict(client_with_auth: TestClient):
             "analysis_content": "integration analysis"
         },
     )
-    if v2_resp.status_code != 201:
-        pytest.skip("Version creation unsupported; skipping conflict rollback test")
+    assert v2_resp.status_code == 201, v2_resp.text
 
     # Determine latest version number
     lst = client.get(f"/api/v1/media/{media_id}/versions", params={"page": 1, "limit": 10})
@@ -225,14 +215,13 @@ def test_rollback_to_current_version_conflict(client_with_auth: TestClient):
     versions = lst.json()
     latest = max(v.get("version_number", 0) for v in versions) if versions else 2
 
-    # Attempt rollback to current latest version should return 409
+    # Attempt rollback to current latest version must be rejected (400/409, never 200 or 500)
     rb = client.post(
         f"/api/v1/media/{media_id}/versions/rollback",
         json={"version_number": latest}
     )
-    if rb.status_code != 409:
-        pytest.skip("Backend did not enforce 'rollback to current' conflict; skipping assertion")
-    assert rb.status_code == 409
+    assert rb.status_code in (400, 409), rb.text
+    assert "current latest version" in rb.text.lower(), rb.text
 
 
 def test_rollback_to_nonexistent_and_invalid_version(client_with_auth: TestClient):
@@ -240,19 +229,16 @@ def test_rollback_to_nonexistent_and_invalid_version(client_with_auth: TestClien
 
     media_id = _create_media_and_get_id(client, "Rollback Edge Doc")
 
-    # Try rollback to a very high non-existent version -> expect 404 (or skip if backend differs)
+    # Try rollback to a very high non-existent version -> expect 404 (never 500)
     rb_nf = client.post(
         f"/api/v1/media/{media_id}/versions/rollback",
         json={"version_number": 9999}
     )
-    if rb_nf.status_code not in (404, 409, 500):
-        # Accept 404 as ideal; some backends may map errors differently
-        pytest.skip("Backend did not return a not-found-like status for non-existent version rollback")
+    assert rb_nf.status_code in (404, 409), rb_nf.text
 
-    # Try rollback with an invalid version number (e.g., negative)
+    # Try rollback with an invalid version number (e.g., negative) -> expect 4xx (never 500)
     rb_bad = client.post(
         f"/api/v1/media/{media_id}/versions/rollback",
         json={"version_number": -1}
     )
-    # Endpoint may return 400 (invalid input) or map to other error codes depending on DB
-    assert rb_bad.status_code in (400, 404, 409, 500)
+    assert rb_bad.status_code in (400, 404, 409, 422), rb_bad.text

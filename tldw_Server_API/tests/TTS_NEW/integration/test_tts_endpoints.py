@@ -866,34 +866,32 @@ class TestTTSStreamingEndpoint:
 
     @pytest.mark.streaming
     async def test_streaming_with_error(self, test_client, auth_headers):
-        """Test streaming handles errors gracefully."""
+        """Test streaming propagates mid-stream errors after headers are sent."""
+        yielded_chunks: list[bytes] = []
 
         async def mock_error_stream():
+            yielded_chunks.append(b"chunk1")
             yield b"chunk1"
-            raise Exception("Stream error")
+            raise RuntimeError("Stream error")
 
         with patch('tldw_Server_API.app.core.TTS.tts_service_v2.TTSServiceV2.generate_speech') as mock_stream:
             mock_stream.return_value = mock_error_stream()
 
-            try:
-                response = test_client.post(
+            with pytest.raises(RuntimeError, match=r"(?i)response already started") as exc_info:
+                test_client.post(
                     "/api/v1/audio/speech",
                     json={
                         "input": "Error test",
+                        "model": "tts-1",
                         "voice": "alloy",
                         "response_format": "mp3",
-                        "stream": True
+                        "stream": True,
                     },
-                    headers=auth_headers
+                    headers=auth_headers,
                 )
-                # Either we get a 200 with initial chunks, or a 500 error response
-                assert response.status_code in [status.HTTP_200_OK, status.HTTP_500_INTERNAL_SERVER_ERROR]
-                if response.status_code == status.HTTP_200_OK:
-                    chunks = list(response.iter_bytes())
-                    assert len(chunks) > 0
-            except Exception:
-                # Some Starlette versions propagate generator errors; accept as handled for test purposes
-                assert True
+
+            assert "response already started" in str(exc_info.value).lower()
+            assert yielded_chunks == [b"chunk1"]
 
     @pytest.mark.streaming
     async def test_streaming_pocket_tts_cpp_custom_voice_request(self, test_client, auth_headers):

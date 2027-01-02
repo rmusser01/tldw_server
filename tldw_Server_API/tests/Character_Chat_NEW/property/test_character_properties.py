@@ -121,6 +121,7 @@ class TestCharacterCardProperties:
         })
 
         # Try to create duplicate
+        char_id2 = None
         try:
             char_id2 = character_db.add_character_card({
                 'name': unique_name,  # Try with same name
@@ -129,11 +130,13 @@ class TestCharacterCardProperties:
                 'first_message': "Hi",
                 'creator': "test_user"
             })
+        except Exception:
+            # Duplicate rejection is valid; assertion stays outside try so it can never be swallowed
+            char_id2 = None
+
+        if char_id2 is not None:
             # If it succeeds, IDs should be different (versioning)
             assert char_id1 != char_id2
-        except Exception:
-            # Duplicate rejection is also valid
-            _ = None
 
     @pytest.mark.property
     @given(

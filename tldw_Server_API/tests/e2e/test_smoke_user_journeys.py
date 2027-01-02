@@ -116,7 +116,7 @@ def test_smoke_basic_user_journey(api_client, data_tracker):
         tts_health = api_client.client.get("/api/v1/audio/health")
         if tts_health.status_code == 404:
             pytest.skip("TTS routes are disabled in this test app mode")
-        assert tts_health.status_code in (200, 500)  # Degraded/empty configs may return error payloads
+        assert tts_health.status_code == 200, tts_health.text
         # voices catalog should exist even if providers are limited
         voices = api_client.client.get("/api/v1/audio/voices/catalog")
         if voices.status_code == 404:

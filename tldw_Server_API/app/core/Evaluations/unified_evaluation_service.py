@@ -1155,7 +1155,7 @@ class UnifiedEvaluationService:
         api_name: str = "openai",
         api_key: Optional[str] = None,
         temperature: float = 0.0,
-        max_tokens: int = 3,
+        max_tokens: int = 256,
         user_id: str = "system"
     ) -> dict[str, Any]:
         """Evaluate tri-label QA accuracy and PRF per label.
@@ -1183,16 +1183,13 @@ class UnifiedEvaluationService:
             s = aliases.get(s, s)
             return s
 
+        from tldw_Server_API.app.core.Evaluations.eval_runner import (
+            _match_allowed_label,
+            _strip_think_tags,
+        )
+
         def parse_prediction(text: str) -> Optional[str]:
-            t = (text or "").upper()
-            for lab in allowed:
-                if lab in t:
-                    return lab
-            # try exact tokenization
-            for lab in allowed:
-                if t.strip() == lab:
-                    return lab
-            return None
+            return _match_allowed_label(text or "", allowed, structured=False)
 
         # Prompt builder
         def build_prompt(q: str, allowed_str: str, ctx: Optional[str]) -> str:
@@ -1207,28 +1204,56 @@ class UnifiedEvaluationService:
 
         # LLM call helper
         import tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib as sgl
-        def call_llm(prompt: str) -> str:
-            try:
-                # use analyze(api_name, input_data, custom_prompt_arg, api_key, system_message, temp, streaming=False, recursive_summarization=False, chunked_summarization=False)
-                result = sgl.analyze(api_name, prompt, None, api_key, "You output one token only.", temperature, False, False, False, None, llm_surface="evaluations")
-                if isinstance(result, tuple) and result:
-                    return str(result[0])
-                return str(result)
-            except _UNIFIED_EVAL_NONCRITICAL_EXCEPTIONS as e:
-                logger.error(f"LLM call failed in QA3: {e}")
-                return ""
 
-        async def call_llm_async(prompt: str) -> str | None:
+        def call_llm(prompt: str) -> str:
+            # use analyze(api_name, input_data, custom_prompt_arg, api_key, system_message, temp, streaming=False, recursive_summarization=False, chunked_summarization=False)
+            result = sgl.analyze(
+                api_name,
+                prompt,
+                None,
+                api_key,
+                "You output one token only.",
+                temperature,
+                False,
+                False,
+                False,
+                None,
+                max_tokens=max_tokens,
+                llm_surface="evaluations",
+                raise_on_error=True,
+                input_is_literal_text=True,
+            )
+            if isinstance(result, tuple):
+                first = result[0] if result else None
+                return "" if first is None else str(first)
+            return "" if result is None else str(result)
+
+        async def call_llm_async(prompt: str) -> tuple[Optional[str], Optional[str]]:
             try:
-                return await asyncio.wait_for(
+                raw_text = await asyncio.wait_for(
                     asyncio.to_thread(call_llm, prompt),
-                    timeout=qa3_timeout
+                    timeout=qa3_timeout,
                 )
             except asyncio.TimeoutError:
                 logger.error(f"LLM call timed out in QA3 after {qa3_timeout}s")
-                return ""
+                return None, "llm_timeout"
             except LLMPolicyRefusal:
-                return None  # a refused prediction is a sample error below, never a label
+                return None, "llm_policy_refused"  # a refused prediction is a sample error below, never a label
+            except sgl.SummaryProviderError as e:
+                logger.error(f"LLM provider error in QA3: {e}")
+                return None, f"llm_error: {getattr(e, 'code', type(e).__name__)}"
+            except _UNIFIED_EVAL_NONCRITICAL_EXCEPTIONS as e:
+                logger.error(f"LLM call failed in QA3: {e}")
+                return None, f"llm_error: {e}"
+
+            if raw_text.lstrip().startswith("Error:"):
+                return None, f"llm_error: {raw_text.strip()}"
+            cleaned, has_unclosed = _strip_think_tags(raw_text)
+            if has_unclosed:
+                return None, "unclosed_think"
+            if not cleaned:
+                return None, "empty_response"
+            return raw_text, None
 
         # Compute predictions
         results = []
@@ -1238,11 +1263,11 @@ class UnifiedEvaluationService:
             pred = norm_label(it.get("prediction"))
             if generate_predictions or not pred:
                 prompt = build_prompt(q, ", ".join(allowed), it.get("context"))
-                raw = await call_llm_async(prompt)
-                if raw is None:
-                    results.append({"id": it.get("id"), "question": q, "gold": gold, "error": "llm_policy_refused"})
+                raw, err = await call_llm_async(prompt)
+                if err is not None or raw is None:
+                    results.append({"id": it.get("id"), "question": q, "gold": gold, "error": err or "empty_response"})
                     continue  # unscored: in no metric
-                parsed = parse_prediction(raw) or "NEI"
+                parsed = parse_prediction(raw)
                 pred = parsed
                 results.append({"id": it.get("id"), "question": q, "gold": gold, "pred": pred, "raw": raw})
             else:
@@ -1256,7 +1281,9 @@ class UnifiedEvaluationService:
             if r.get("error"):
                 continue  # a sample error is in no matrix, accuracy or F1
             g = r.get("gold") or "NEI"
-            p = r.get("pred") or "NEI"
+            p = r.get("pred")
+            if p is None:
+                p = "UNPARSED"
             if g not in cm:
                 cm[g] = dict.fromkeys(allowed, 0)
             if p not in cm[g]:

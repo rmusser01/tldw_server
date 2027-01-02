@@ -32,7 +32,6 @@ from tldw_Server_API.app.core.Evaluations.scoring import normalize_likert
 from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
     ProviderCallCredentials,
 )
-from tldw_Server_API.app.core.testing import is_test_mode
 
 _RAG_EVAL_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -138,20 +137,6 @@ def _as_context_precision(metric: dict) -> tuple[str, dict]:
         "name": "context_precision",
         "explanation": "Average relevance of retrieved contexts",
     }
-
-
-def _simple_tokens(text: str) -> list[str]:
-    """Lightweight tokenizer with basic stopword filtering for heuristics."""
-    if not isinstance(text, str):
-        text = str(text or "")
-    text = text.lower()
-    stop = {
-        "the", "is", "a", "an", "and", "or", "of", "to", "in", "on", "for", "with",
-        "it", "this", "that", "as", "by", "at", "from", "are", "be"
-    }
-    cleaned = ''.join(ch if ch.isalnum() or ch.isspace() else ' ' for ch in text)
-    tokens = [tok for tok in cleaned.split() if tok and tok not in stop and len(tok) > 2]
-    return tokens
 
 
 # Alias metric keys are recorded alongside their canonical twins (pointing at the
@@ -582,14 +567,6 @@ class RAGEvaluator:
         """
 
         try:
-            # Heuristic lexical overlap to dampen obvious mismatches
-            q_tokens = set(_simple_tokens(query))
-            r_tokens = set(_simple_tokens(response))
-            union_tokens = q_tokens | r_tokens
-            lexical_overlap = 0.0
-            if q_tokens and r_tokens:
-                lexical_overlap = len(q_tokens & r_tokens) / max(1, len(union_tokens))
-
             # Use circuit breaker for LLM call via local alias
             score_str = await llm_circuit_breaker.call_with_breaker(
                 api_name,
@@ -607,16 +584,7 @@ class RAGEvaluator:
             )
 
             raw = _parse_rag_grade(score_str)
-            llm_score = normalize_likert(raw)
-
-            # Clamp heuristics for obvious mismatches/strong matches to stabilize outputs
-            # Only apply when we have enough lexical signal (>=3 distinct tokens)
-            score = llm_score
-            if len(union_tokens) >= 3:
-                if lexical_overlap <= 0.10:
-                    score = min(score, 0.35)
-                elif lexical_overlap >= 0.60:
-                    score = max(score, 0.75)
+            score = normalize_likert(raw)
 
             return ("relevance", {
                 "name": "relevance",
@@ -663,13 +631,6 @@ class RAGEvaluator:
         """
 
         try:
-            # Simple coverage heuristic: fraction of response tokens present in contexts
-            ctx_tokens = set(_simple_tokens(combined_context))
-            resp_tokens = set(_simple_tokens(response))
-            coverage = 0.0
-            if resp_tokens:
-                coverage = len(resp_tokens & ctx_tokens) / len(resp_tokens)
-
             score_str = await llm_circuit_breaker.call_with_breaker(
                 api_name,
                 _run_circuit_bounded_rag_analyze,
@@ -686,14 +647,7 @@ class RAGEvaluator:
             )
 
             raw = _parse_rag_grade(score_str)
-            llm_score = normalize_likert(raw)
-
-            # Clamp for obvious hallucinations (very low coverage) / strong coverage
-            score = llm_score
-            if coverage <= 0.05:
-                score = min(score, 0.55)
-            elif coverage >= 0.70:
-                score = max(score, 0.70)
+            score = normalize_likert(raw)
 
             return ("faithfulness", {
                 "name": "faithfulness",
@@ -767,65 +721,12 @@ class RAGEvaluator:
                 logger.warning("embedding_refused code={}", embeddings_refusal_code(exc))
             except _RAG_EVAL_NONCRITICAL_EXCEPTIONS as e:
                 # A later pair may succeed. Only explicit disablement suppresses future calls.
+                # Never fabricate SHA-256 vectors labeled "embeddings" on failure: fall through to LLM judge.
                 self._embedding_available = False
                 logger.warning(
                     "Embedding-based similarity failed error_type={}; using fallback",
                     type(e).__name__,
                 )
-                # Only synthesize embeddings in TEST_MODE when an API key was explicitly provided
-                if is_test_mode() and key:
-                    import hashlib
-
-                    from sklearn.metrics.pairwise import cosine_similarity
-                    def _cheap_embed(text: str, dim: int = 128):
-                        h = hashlib.sha256((text or "").encode("utf-8")).digest()
-                        # Expand digest to desired dim deterministically
-                        vals = []
-                        while len(vals) < dim:
-                            for b in h:
-                                vals.append(((b / 255.0) - 0.5) * 2.0)
-                                if len(vals) >= dim:
-                                    break
-                        return np.array(vals, dtype=float)
-                    r_vec = _cheap_embed(response)
-                    g_vec = _cheap_embed(ground_truth)
-                    r_vec = r_vec.reshape(1, -1)
-                    g_vec = g_vec.reshape(1, -1)
-                    similarity = _bounded_cosine(cosine_similarity(r_vec, g_vec)[0][0])
-                    raw_score = 1 + (similarity * 4)
-                    return ("answer_similarity", {
-                        "name": "answer_similarity",
-                        "score": float(similarity),
-                        "raw_score": float(raw_score),
-                        "explanation": "Synthetic embedding similarity (TEST_MODE)",
-                        "method": "embeddings"
-                    })
-        # Allow the existing test substitute only for a missing backend, never a disabled model.
-        else:
-            if is_test_mode() and self.embedding_api_key and self.embedding_model and not _RAG_EMBEDDINGS_AVAILABLE:
-                import hashlib
-
-                from sklearn.metrics.pairwise import cosine_similarity
-                def _cheap_embed(text: str, dim: int = 128):
-                    h = hashlib.sha256((text or "").encode("utf-8")).digest()
-                    vals = []
-                    while len(vals) < dim:
-                        for b in h:
-                            vals.append(((b / 255.0) - 0.5) * 2.0)
-                            if len(vals) >= dim:
-                                break
-                    return np.array(vals, dtype=float)
-                r_vec = _cheap_embed(response).reshape(1, -1)
-                g_vec = _cheap_embed(ground_truth).reshape(1, -1)
-                similarity = _bounded_cosine(cosine_similarity(r_vec, g_vec)[0][0])
-                raw_score = 1 + (similarity * 4)
-                return ("answer_similarity", {
-                    "name": "answer_similarity",
-                    "score": float(similarity),
-                    "raw_score": float(raw_score),
-                    "explanation": "Synthetic embedding similarity (TEST_MODE)",
-                    "method": "embeddings"
-                })
 
         # Fallback to LLM-based similarity evaluation
         prompt = f"""

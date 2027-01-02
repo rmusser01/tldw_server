@@ -196,8 +196,9 @@ Score from 1 (worst) to 10 (best) where:
             result["explanation"] = f"String similarity: {result['score']:.1%}"
 
         elif self.scoring_method == "llm_judge":
-            # For LLM judge, return the formatted prompt
+            # For LLM judge, return the formatted prompt; score remains None until judged
             # Actual LLM call would be made by the runner
+            result["score"] = None
             result["judge_prompt"] = self.format_for_llm_judge(
                 question, model_answer, expected_answer
             )
