@@ -1,9 +1,20 @@
 # Text2SQL
 
-Text2SQL turns natural-language questions into guarded, read-only SQL execution against registered data sources. The package centralizes connector lookup, canonical source registration, SQL policy checks, execution budgeting, and service-level orchestration used by the Text2SQL API and RAG database retrieval paths.
+Text2SQL runs guarded, read-only SQL against registered data sources. The package centralizes connector lookup, canonical source registration, SQL policy checks, execution budgeting, and service-level orchestration used by the Text2SQL API and RAG database retrieval paths.
+
+The mounted `POST /api/v1/text2sql/query` endpoint accepts one explicit SQL statement
+beginning with `SELECT` or `WITH` for the authorized `media_db` target. Natural-language
+questions return HTTP 422 with code `sql_input_required`. SQL rejected by the policy
+guard has the separate code `sql_policy_violation`.
+
+The default RAG SQL retriever uses the same explicit SQL generator and skips
+non-SQL input. Natural-language generation requires both an injected service
+with a capable generator and `allow_nl_generation=True`. The flag alone does
+not configure a provider.
 
 ## Start Here
 
+- `explicit_sql.py` defines the default input contract.
 - `service.py` contains the core Text2SQL service orchestration.
 - `sql_guard.py` enforces read-only SQL policy and query normalization.
   The executor supplies the SQL dialect for both parsing and output. SQLite

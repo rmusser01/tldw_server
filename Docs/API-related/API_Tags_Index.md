@@ -97,7 +97,7 @@ Use this page when you are deciding which API area to explore first. Use the lin
 | `evaluations` | Create datasets, run evaluations, manage recipes, and inspect metrics. | RAG evals, prompt scoring, batch model quality checks. | [Evaluations unified API](Evaluations_API_Unified_Reference.md) |
 | `benchmarks` | Run benchmarking endpoints and benchmark utilities. | RAG benchmarks, regression tracking, performance comparisons. | [Benchmark guide](../User_Guides/Server/Benchmark_Creation_API_WebUI_Extension_Guide.md) |
 | `vlm` | Use visual-language model processing endpoints. | Image-aware analysis and multimodal experiments. | Experimental surface |
-| `text2sql` | Convert natural language questions into SQL-oriented workflows. | Database exploration, structured-data question answering. | Live OpenAPI |
+| `text2sql` | Run read-only SQL statements beginning with SELECT or WITH. | Database exploration, structured-data question answering. | Live OpenAPI |
 
 ## Notes, Prompts, Study, And Generated Work
 

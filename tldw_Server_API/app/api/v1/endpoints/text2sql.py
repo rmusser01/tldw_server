@@ -22,24 +22,13 @@ from tldw_Server_API.app.core.AuthNZ.permissions import (
 from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
 from tldw_Server_API.app.core.RAG.rag_service import transport as rag_transport
 from tldw_Server_API.app.core.Text2SQL.executor import SqliteReadOnlyExecutor
+from tldw_Server_API.app.core.Text2SQL.explicit_sql import ExplicitSqlGenerator as _PassThroughSqlGenerator
+from tldw_Server_API.app.core.Text2SQL.explicit_sql import SqlInputRequired
 from tldw_Server_API.app.core.Text2SQL.source_registry import normalize_source
 from tldw_Server_API.app.core.Text2SQL.sql_guard import SqlPolicyViolation
 import tldw_Server_API.app.core.Text2SQL.service as _service
 
 router = APIRouter(prefix="/text2sql", tags=["text2sql"])
-
-
-class _PassThroughSqlGenerator:
-    """Temporary SQL generator: accepts explicit SQL only (fail-closed)."""
-
-    async def generate(self, *, query: str, target_id: str) -> dict[str, str]:
-        _ = target_id
-        text = str(query).strip()
-        if not text:
-            raise ValueError("Query must not be empty")
-        if not text.lower().startswith(("select", "with")):
-            raise ValueError("sql_generation_failed: provide SQL beginning with SELECT or WITH")
-        return {"sql": text}
 
 
 def _resolve_internal_target(target_id: str, media_db: Any) -> tuple[str, str]:
@@ -104,7 +93,10 @@ async def query_text2sql(
     current_user: User = Depends(get_request_user),
     media_db: Any = Depends(get_media_db_for_user),
 ) -> Text2SQLResponse:
-    """Execute a read-only SQL query through Text2SQL policy guardrails."""
+    """Run one read-only SQL statement beginning with SELECT or WITH.
+
+    Natural-language questions return HTTP 422 with code `sql_input_required`.
+    """
     target_id, db_path = _resolve_internal_target(request.target_id, media_db)
     if not _connector_acl_allows(current_user, target_id):
         raise HTTPException(
@@ -127,6 +119,11 @@ async def query_text2sql(
             timeout_ms=request.timeout_ms,
             max_rows=request.max_rows,
         )
+    except SqlInputRequired as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"code": "sql_input_required", "message": str(exc)},
+        ) from exc
     except SqlPolicyViolation as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
