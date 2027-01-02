@@ -232,6 +232,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     ConflictError,
     InputError,
 )
+from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.transaction_utils import sync_db_transaction
 from tldw_Server_API.app.core.exceptions import (
@@ -1870,7 +1871,7 @@ def _persist_knowledge_qa_share_links(
     conversation_id: str,
     links: list[dict[str, Any]],
     *,
-    conversation: dict[str, Any],
+    owner_client_id: str,
     expected_settings_version: int | None,
 ) -> None:
     try:
@@ -1879,7 +1880,7 @@ def _persist_knowledge_qa_share_links(
                 conversation_id,
                 conn=conn,
                 lock_for_update=True,
-                owner_client_id=str(conversation.get("client_id") or ""),
+                owner_client_id=owner_client_id,
             )
             authoritative_conversation = resume_state.get("conversation")
             if not isinstance(authoritative_conversation, dict):
@@ -1903,6 +1904,8 @@ def _persist_knowledge_qa_share_links(
                 conn=conn,
                 expected_settings_version=expected_settings_version,
             )
+    except NotFoundError as exc:
+        raise map_db_error_to_http(exc) from exc
     except ChatSettingsSizeError as exc:
         raise HTTPException(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
@@ -2829,7 +2832,7 @@ async def create_conversation_share_link(
         db,
         conversation_id,
         links,
-        conversation=conversation,
+        owner_client_id=str(current_user.id),
         expected_settings_version=settings_version,
     )
 
@@ -2884,7 +2887,7 @@ async def list_conversation_share_links(
             db,
             conversation_id,
             links,
-            conversation=conversation,
+            owner_client_id=str(current_user.id),
             expected_settings_version=settings_version,
         )
 
@@ -2958,12 +2961,7 @@ async def revoke_conversation_share_link(
     current_user: User = Depends(get_request_user),
 ):
     scope = _resolve_conversation_scope(scope_type, workspace_id)
-    conversation = _verify_conversation_ownership(
-        db,
-        conversation_id,
-        current_user,
-        scope,
-    )
+    _verify_conversation_ownership(db, conversation_id, current_user, scope)
     _settings_payload, existing_links, settings_version = _load_knowledge_qa_share_links(
         db, conversation_id
     )
@@ -2986,7 +2984,7 @@ async def revoke_conversation_share_link(
         db,
         conversation_id,
         links,
-        conversation=conversation,
+        owner_client_id=str(current_user.id),
         expected_settings_version=settings_version,
     )
     return ConversationShareLinkRevokeResponse(success=True, share_id=share_id)

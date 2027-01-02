@@ -56,8 +56,8 @@ def test_other_owner_cannot_add_a_message_to_a_conversation_on_postgres(owners):
 
 
 @pytest.mark.postgres
-def test_sync_append_and_tombstone_still_work_for_the_owner_on_postgres(owners):
-    a, _ = owners
+def test_sync_stable_id_lookup_is_owner_scoped_on_postgres(owners):
+    a, b = owners
     conversation_id = _conversation(a)
     result = a.append_message_from_sync(
         stable_message_id="stable-930201",
@@ -69,10 +69,23 @@ def test_sync_append_and_tombstone_still_work_for_the_owner_on_postgres(owners):
         object_revision=1,
         payload_hash="h1",
     )
-    assert result
+    versions = a.get_messages_by_sync_stable_id("stable-930201")
+    assert [row["id"] for row in versions] == [result["message_id"]]
+    assert b.get_messages_by_sync_stable_id("stable-930201") == []
     assert a.tombstone_message_from_sync(
         stable_message_id="stable-930201", sync_client_id="device-x", object_revision=2, object_hash="h1"
     )
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("lock_for_update", [False, True])
+def test_roleplay_resume_is_owner_scoped_on_postgres(owners, lock_for_update):
+    a, b = owners
+    conversation_id = _conversation(a)
+    state = a.conversation_resume_store.get_roleplay_resume_state(conversation_id, lock_for_update=lock_for_update)
+    assert state["conversation"]["client_id"] == a.client_id
+    with pytest.raises(NotFoundError):
+        b.conversation_resume_store.get_roleplay_resume_state(conversation_id, lock_for_update=lock_for_update)
 
 
 def test_sqlite_message_edit_ignores_device_labels(tmp_path):
