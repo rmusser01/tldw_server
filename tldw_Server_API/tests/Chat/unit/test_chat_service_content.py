@@ -1,11 +1,13 @@
 import asyncio
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
 
 import tldw_Server_API.app.core.Monitoring.topic_monitoring_service as _topic_monitoring_service
 import tldw_Server_API.app.core.Usage.usage_tracker as _usage_tracker
+from tldw_Server_API.app.core.Audit.unified_audit_service import MandatoryAuditWriteError
 from tldw_Server_API.app.core.Chat import chat_service
 from tldw_Server_API.app.core.Chat.chat_service import execute_non_stream_call
 from tldw_Server_API.app.core.Chat.persistence_service import (
@@ -173,8 +175,8 @@ async def test_output_moderation_pipeline_redacts_choices_and_returns_first_choi
             client_id="client",
             conversation_id="conversation-1",
             metrics=_DummyMetrics(),
-            audit_service=None,
-            audit_context=None,
+            audit_service=AsyncMock(),
+            audit_context=object(),
             moderation_getter=lambda: _RedactingModeration(),
             topic_monitoring_getter=lambda: None,
         ),
@@ -278,6 +280,7 @@ async def _run_non_stream_content_test(
     metrics: object | None = None,
     save_calls: list[dict[str, object]] | None = None,
     app_config: dict | None = None,
+    audit: tuple[object | None, object | None] | None = None,
 ) -> tuple[dict, list[dict[str, object]], dict[str, object]]:
     logged_usage: dict[str, object] = {}
 
@@ -312,6 +315,7 @@ async def _run_non_stream_content_test(
     if response_format is not None:
         cleaned_args["response_format"] = response_format
 
+    service, context = audit if audit is not None else (AsyncMock(), object())
     response = await execute_non_stream_call(
         current_loop=asyncio.get_running_loop(),
         cleaned_args=cleaned_args,
@@ -328,8 +332,8 @@ async def _run_non_stream_content_test(
         character_card_for_context={"name": "Test"},
         chat_db=None,
         save_message_fn=save_message_fn,
-        audit_service=None,
-        audit_context=None,
+        audit_service=service,
+        audit_context=context,
         client_id="client",
         queue_execution_enabled=False,
         enable_provider_fallback=False,
@@ -427,8 +431,8 @@ async def test_execute_non_stream_call_redacts_list_content(monkeypatch):
         character_card_for_context={"name": "Test"},
         chat_db=None,
         save_message_fn=save_message_fn,
-        audit_service=None,
-        audit_context=None,
+        audit_service=AsyncMock(),
+        audit_context=object(),
         client_id="client",
         queue_execution_enabled=False,
         enable_provider_fallback=False,
@@ -503,8 +507,8 @@ async def test_execute_non_stream_call_normalizes_gemini_usage_for_logging(monke
         character_card_for_context={"name": "Test"},
         chat_db=None,
         save_message_fn=save_message_fn,
-        audit_service=None,
-        audit_context=None,
+        audit_service=AsyncMock(),
+        audit_context=object(),
         client_id="client",
         queue_execution_enabled=False,
         enable_provider_fallback=False,
@@ -579,8 +583,8 @@ async def test_execute_non_stream_call_records_the_service_tier_the_response_rep
         character_card_for_context={"name": "Test"},
         chat_db=None,
         save_message_fn=save_message_fn,
-        audit_service=None,
-        audit_context=None,
+        audit_service=AsyncMock(),
+        audit_context=object(),
         client_id="client",
         queue_execution_enabled=False,
         enable_provider_fallback=False,
@@ -669,8 +673,8 @@ async def test_execute_non_stream_call_rejects_invalid_structured_output_before_
             character_card_for_context={"name": "Test"},
             chat_db=None,
             save_message_fn=save_message_fn,
-            audit_service=None,
-            audit_context=None,
+            audit_service=AsyncMock(),
+            audit_context=object(),
             client_id="client",
             queue_execution_enabled=False,
             enable_provider_fallback=False,
@@ -855,6 +859,26 @@ def test_response_processor_redacts_dict_content_text():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["redact", "block"])
+@pytest.mark.parametrize("missing", ["service", "context", "both"])
+async def test_missing_mandatory_audit_prevents_reply_save(monkeypatch, action, missing):
+    service = AsyncMock()
+    saved = []
+    with pytest.raises(MandatoryAuditWriteError, match="Mandatory audit persistence unavailable"):
+        await _run_non_stream_content_test(
+            monkeypatch,
+            llm_response={"choices": [{"message": {"role": "assistant", "content": "filtered"}}]},
+            moderation=_KeywordModeration(keyword="filtered", action=action),
+            should_persist=True,
+            save_calls=saved,
+            audit=(service if missing == "context" else None, object() if missing == "service" else None),
+        )
+    assert saved == []
+    service.log_event.assert_not_awaited()
+    service.flush.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_execute_non_stream_call_blocks_when_later_choice_violates(monkeypatch):
     save_calls: list[dict[str, object]] = []
 
@@ -898,8 +922,8 @@ async def test_execute_non_stream_call_blocks_when_later_choice_violates(monkeyp
             character_card_for_context={"name": "Test"},
             chat_db=None,
             save_message_fn=save_message_fn,
-            audit_service=None,
-            audit_context=None,
+            audit_service=AsyncMock(),
+            audit_context=object(),
             client_id="client",
             queue_execution_enabled=False,
             enable_provider_fallback=False,
