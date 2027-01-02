@@ -14,6 +14,7 @@ import tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides as _
 import tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime as _provider_credential_runtime
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User
 from tldw_Server_API.app.api.v1.schemas.chunking_schema import LLMOptionsForChunkerInternalSteps
+from tldw_Server_API.app.api.v1.schemas.chunking_templates_schemas import resolve_stored_template
 from tldw_Server_API.app.core.Chat.bounded_daemon import (
     DaemonCapacityError,
     await_bounded_sync_call,
@@ -173,63 +174,29 @@ def uses_chunking_provider(options: dict[str, Any]) -> bool:
 
 
 def prepare_saved_template(
-    record: dict[str, Any],
-    definition: dict[str, Any],
-    overrides: dict[str, Any],
+    record: dict[str, Any], overrides: dict[str, Any]
 ) -> tuple[Any, dict[str, Any]]:
-    """Resolve the effective options once for both provider admission and execution."""
-    from tldw_Server_API.app.core.Chunking.templates import ChunkingTemplate, TemplateStage
-
-    operation = definition["chunking"]
-    options: dict[str, Any] = {}
-    step_options = {}
-    for layer in (operation.get("config") or {}, operation.get("params") or {}):
-        options.update(layer)
-        if "engine" in layer or "proposition_engine" in layer:
-            options["proposition_engine"] = layer.get("engine", layer.get("proposition_engine"))
-        saved_steps = layer.get("llm_options_for_internal_steps")
-        if saved_steps is not None:
-            if not isinstance(saved_steps, dict):
-                raise HTTPException(status_code=422, detail="Invalid chunking LLM step options.")
-            step_options.update(saved_steps)
-    for key in ("max_size", "overlap", "language"):
-        if key in operation:
-            options[key] = operation[key]
-    options["method"] = operation["method"]
-    options.update(overrides)
-    if "engine" in overrides or "proposition_engine" in overrides:
-        options["proposition_engine"] = overrides.get("engine", overrides.get("proposition_engine"))
-    options.pop("engine", None)
-    if "llm_options_for_internal_steps" in overrides:
-        # Apply accepts arbitrary strategy options, but only public LLM suggestions.
-        requested = overrides["llm_options_for_internal_steps"] or {}
+    """Merge saved provider settings with only validated client suggestions on both routes."""
+    template, options = resolve_stored_template(record, overrides)
+    operation = next(stage.operations[0] for stage in template.stages if stage.name == "chunk")
+    step_options: dict[str, object] = {}
+    for layer in (operation.get("config") or {}, operation.get("params") or {}, operation, overrides):
+        steps = layer.get("llm_options_for_internal_steps")
+        if steps is None:
+            continue
+        if not isinstance(steps, dict):
+            raise HTTPException(status_code=422, detail="Invalid chunking LLM step options.")
         try:
-            suggestions = LLMOptionsForChunkerInternalSteps.model_validate(requested)
+            suggestions = LLMOptionsForChunkerInternalSteps.model_validate(steps)
         except ValueError:
             raise HTTPException(status_code=422, detail="Invalid chunking LLM step options.") from None
-        step_options.update(suggestions.model_dump(exclude_unset=True))
+        validated = suggestions.model_dump(exclude_unset=True)
+        if layer is not overrides and isinstance(steps.get("provider"), str) and steps["provider"].strip():
+            validated["provider"] = steps["provider"]
+        step_options.update(validated)
+    options.pop("engine", None)
     if "llm_options_for_internal_steps" in options:
         options["llm_options_for_internal_steps"] = step_options
-    chunk_stage = {
-        **operation,
-        **{k: options[k] for k in ("method", "max_size", "overlap") if k in options},
-        "params": options,
-        "config": options,
-    }
-    stages = []
-    if "preprocessing" in definition:
-        stages.append(TemplateStage(name="preprocess", operations=definition["preprocessing"]))
-    stages.append(TemplateStage(name="chunk", operations=[chunk_stage]))
-    if "postprocessing" in definition:
-        stages.append(TemplateStage(name="postprocess", operations=definition["postprocessing"]))
-    template = ChunkingTemplate(
-        name=record["name"],
-        description=record["description"] or "",
-        base_method=options["method"],
-        stages=stages,
-        default_options=options,
-        metadata={"tags": record["tags"]},
-    )
     return template, options
 
 
@@ -265,8 +232,11 @@ async def execute_saved_template(
     """Run a resolved template using the authenticated provider lifetime shared by both routes."""
     from tldw_Server_API.app.core.Chunking.templates import TemplateProcessor
 
+    call_options = {k: v for k, v in options.items() if k not in {"text", "template"}}
     if not uses_chunking_provider(options):
-        return await asyncio.to_thread(TemplateProcessor().process_template, text=text, template=template, **options)
+        return await asyncio.to_thread(
+            TemplateProcessor().process_template, text=text, template=template, **call_options
+        )
     server_config = await asyncio.to_thread(_byok_helpers.load_server_config_snapshot)
     if not server_config:
         raise HTTPException(
@@ -309,7 +279,7 @@ async def execute_saved_template(
 
         async def process_and_mark():
             chunks = await await_bounded_sync_call(
-                lambda: processor.process_template(text=text, template=template, **options),
+                lambda: processor.process_template(text=text, template=template, **call_options),
                 pool=_bounded_daemon.SYNC_ADAPTER_CALL_POOL,
                 exhaustion_message=CHUNKING_SYNC_CAPACITY_MESSAGE,
             )
