@@ -15,6 +15,7 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.Jobs.poller_claims import PollerClaims
 from tldw_Server_API.app.services.lifecycle_exceptions import LIFECYCLE_GUARD_EXCEPTIONS
 
 
@@ -37,6 +38,7 @@ class ManagedWorker:
     timeout_sec: float = 5.0
     category: str | None = None
     shutdown_phase: ShutdownPhase = ShutdownPhase.JOB_POLLER_QUIESCE
+    poller_claims: PollerClaims | None = None
 
 
 class WorkerInventory:

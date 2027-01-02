@@ -38,7 +38,7 @@ SERVER_CLIENT_ID = settings.get("SERVER_CLIENT_ID", "prompt_studio_server")
 MAX_CACHED_INSTANCES = settings.get("MAX_CACHED_PROMPT_STUDIO_DB_INSTANCES", 20)
 _db_instances_cache: LRUCache = LRUCache(maxsize=MAX_CACHED_INSTANCES)
 _db_lock = threading.Lock()
-_PromptStudioCacheKey = tuple[str, str, str]
+_PromptStudioCacheKey = tuple[str, str, str, str]
 # Cache creation can hold _db_lock while schema setup waits for read locks.
 # Finishing a lease must therefore require only _lease_lock. If both are
 # needed, always take _db_lock first. Key leases by facade, not by cache key:
@@ -119,14 +119,15 @@ def _resolve_prompt_studio_db_cache_identity(
         else:
             backend_signature = f"{backend.backend_type.value}:{id(backend)}"
 
-    return db_path, backend, (str(db_path), backend_signature, str(client_id))
+    # A shared PostgreSQL store can resolve multiple owners to the same path.
+    return db_path, backend, (str(user_id), str(db_path), backend_signature, str(client_id))
 
 
 def _reader_cleanup(
     db_instance: PromptStudioDatabase,
     thread: threading.Thread | None = None,
 ) -> Callable[[], None] | None:
-    """Detach the finishing thread's reader, or all readers for an idle facade."""
+    """Detach the finishing and ended threads' readers, or all for an idle facade."""
     if getattr(db_instance, "backend_type", None) == BackendType.POSTGRESQL:
         detach = getattr(db_instance, "detach_readers", None)
         if callable(detach):
@@ -181,9 +182,7 @@ def _get_or_create_prompt_studio_db_locked(
     """Get or create one DB while the caller holds ``_db_lock``."""
     if cache_key in _db_instances_cache:
         logger.debug("Using cached PromptStudioDatabase for user {}", user_id)
-        cached_instance = _db_instances_cache[cache_key]
-        cached_instance.user_id = str(user_id)
-        return cached_instance, []
+        return _db_instances_cache[cache_key], []
 
     try:
         db_instance = create_prompt_studio_database(
@@ -241,7 +240,11 @@ def _get_or_create_prompt_studio_db(user_id: str, client_id: str) -> PromptStudi
 
 
 def _finish_db_lease(db_instance: PromptStudioDatabase, thread: threading.Thread) -> None:
-    """Detach this thread's reader, plus offloaded reads when the facade is idle."""
+    """Detach this thread's and ended threads' readers, or all when the facade is idle.
+
+    Nothing is detached while this thread holds another lease, or when a different
+    thread ends the lease beside active ones. The last lease returns those readers.
+    """
     key = id(db_instance)
     with _lease_lock:
         depths = _active_db_leases[key]

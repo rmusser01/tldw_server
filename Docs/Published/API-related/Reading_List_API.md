@@ -127,6 +127,12 @@ Response:
 }
 ```
 
+### Unified items
+
+`GET /api/v1/items` checks Collections first. If no rows match, a query with `job_id`, `run_id`, `origin`, `status_filter` or `favorite` returns an empty page. Other queries can fall back to saved media. The `domain` filter matches the URL hostname before counting and paging, excluding media without a hostname.
+
+Saved media items and output templates use the latest active version’s analysis and publication metadata. With no analysis, the summary uses up to 500 characters of the media text and adds `...` when truncated.
+
 ## Detail
 
 `GET /api/v1/reading/items/{id}`
@@ -377,6 +383,8 @@ Sample template snippet:
 ### List digest outputs
 
 Each archive and digest has its own output ID and file, including revisions created in the same second. Use the returned download URL for that revision. If an active output already has the requested title and format, the new output title includes a short suffix. Downloads by the original title continue to serve the first output.
+
+When a worker receives the same digest job again, it returns the original active output ID and item count. Changes to the Reading List or schedule apply to the next job. If two workers render the same job concurrently, both use the first committed output and the other worker discards its candidate file.
 
 `GET /api/v1/reading/digests/outputs`
 

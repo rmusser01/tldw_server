@@ -109,9 +109,11 @@ Dictionary assignments for native chat input are managed separately.
 ## [Chat-Module]
 - `enable_provider_fallback` (bool): Allow fallback to alt provider on failure.
 - `max_base64_image_size_mb` (int): Per-image Base64 size limit.
-- `max_text_length_per_message` (int): Characters per user message.
-- `max_messages_per_request` (int): Limit messages per API call.
-- `max_images_per_request` (int): Max images per API call.
+- `max_text_length_per_message` limits characters per user message. It defaults to 400000 with a minimum of 1.
+- `max_messages_per_request` limits messages per API call. It defaults to 1000 with a minimum of 1.
+- `max_images_per_request` limits images per API call. It defaults to 10. Set it to 0 to disallow images.
+- `analytics_max_range_days` limits the analytics date range. It defaults to 180 with a minimum of 1.
+- `tree_message_cap_default` and `tree_message_cap_max` limit conversation tree messages. They default to 200 and 500 respectively, with a minimum of 1.
 - `max_request_size_bytes` (int): Hard payload cap for requests.
 - `streaming_idle_timeout_seconds` (int): Idle WS timeout for streaming.
 - `streaming_heartbeat_interval_seconds` (int): Ping interval for streaming.
@@ -130,6 +132,10 @@ Dictionary assignments for native chat input are managed separately.
 - `prompt_guardrails_warn_on_fingerprint_churn` (bool): Warn when static prompt fingerprints churn between requests, indicating lower cache reuse potential. Default: `true`.
 - `history_messages_limit` (int): History window size for context (1-500).
 - `history_messages_order` (str): `asc|desc` ordering of loaded history.
+
+The environment variables `KNOWLEDGE_QA_SHARE_LINK_DEFAULT_TTL_SECONDS` and `KNOWLEDGE_QA_SHARE_LINK_MAX_TTL_SECONDS` set the default and maximum share link lifetime. They default to 604800 and 2592000 seconds respectively, with a minimum of 300 seconds.
+
+During chat registration, malformed integers for these limits fall back to their defaults. Values below a minimum use that minimum. A lower maximum takes precedence over the default for both tree messages and share links. Warnings identify the affected setting without printing the input.
 
 ## [Character-Chat]
 - `CHARACTER_RATE_LIMIT_OPS` (int): Ops allowed per window.
@@ -327,7 +333,7 @@ ONNX supports single-waveform exports and recurrent exports with `input`, option
 - `default_streaming_transcription_model` (str): WebSocket streaming default model id when clients omit `model` (default: `auto`; resolves to `parakeet-mlx` on macOS and `parakeet-tdt-0.6b-v3-onnx` on Linux/Windows; legacy alias `parakeet-onnx` is still accepted).
 - `default_transcriber` (str): legacy provider default (`faster-whisper|parakeet|canary|...`) used for compatibility when explicit model defaults are absent.
 - `nemo_model_variant` (str), `nemo_device` (str), `nemo_cache_dir` (path)
-- `nemo_chunk_duration|nemo_overlap_duration` (sec)
+- `nemo_chunk_duration|nemo_overlap_duration` (sec): longest chunk, and how far back from its end the Parakeet ONNX route looks for a pause to split at, up to a quarter of the chunk (its chunks do not overlap).
 - `parakeet_onnx_model_id` (str): Hugging Face repository id used by Parakeet ONNX loader (default: `istupakov/parakeet-tdt-0.6b-v3-onnx`).
 - `parakeet_onnx_revision` (str|empty): optional pinned revision/commit for deterministic ONNX downloads. Graphs, external data and tokenizer files are fetched together from that revision. A complete cached Hub snapshot works offline.
   - A local standalone export needs exactly one top-level ONNX graph with a waveform or feature input and a primary output of token IDs or vocabulary logits. Install its matching `tokenizer.json`, `vocab.json` or `vocab.txt` beside it. A full Hugging Face tokenizer uses its exported decoder. When several vocabulary files are present, their token IDs must agree.

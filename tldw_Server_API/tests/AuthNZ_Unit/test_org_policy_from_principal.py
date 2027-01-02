@@ -76,3 +76,21 @@ async def test_get_org_policy_from_principal_ignores_legacy_flag_and_stays_princ
 
 def test_get_user_org_policy_shim_removed() -> None:
     assert not hasattr(auth_deps, "get_user_org_policy")  # nosec B101
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("org_ids", "selected", "expected"),
+    [([3, 5], None, 400), ([3, 5], 7, 403), ([3], 7, 403), ([], 7, 403), ([0], 0, 403)],
+)
+async def test_org_policy_refuses_ambiguous_or_invalid_scope(monkeypatch, org_ids, selected, expected):
+    principal = _principal(org_ids=org_ids)
+    principal.active_org_id = selected
+
+    async def unexpected_lookup(*_args):
+        pytest.fail("Policy lookup must wait for an unambiguous membership")
+
+    monkeypatch.setattr(auth_deps, "get_policy", unexpected_lookup)
+    with pytest.raises(HTTPException) as exc:
+        await auth_deps.get_org_policy_from_principal(db=None, principal=principal)
+    assert exc.value.status_code == expected

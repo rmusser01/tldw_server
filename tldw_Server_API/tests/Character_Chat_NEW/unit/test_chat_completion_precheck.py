@@ -371,7 +371,7 @@ async def test_auto_router_dispatch_keeps_one_static_credential_snapshot(
     monkeypatch.setattr(
         config_llm_providers,
         "get_api_keys",
-        lambda: {"local-llm": current_key["value"]},
+        lambda **_: {"local-llm": current_key["value"]},
     )
     monkeypatch.setattr(
         character_chat_sessions,
@@ -1358,7 +1358,7 @@ def test_complete_v2_maps_input_error_to_400(
         raise InputError("completion payload is invalid")
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade.post_message_to_conversation",
+        "tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade.post_character_completion",
         _raise_input_error,
     )
 
@@ -1412,7 +1412,7 @@ def test_complete_v2_maps_oversize_input_error_to_413(
         raise InputError("Completion attachment exceeds maximum size")
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade.post_message_to_conversation",
+        "tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade.post_character_completion",
         _raise_input_error,
     )
 
