@@ -28,6 +28,7 @@ from tldw_Server_API.app.core.Security.egress import is_url_allowed, is_url_allo
 from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.core.Workflows.adapters._common import (
     resolve_workflow_file_uri,
+    sanitize_path_component,
 )
 from tldw_Server_API.app.core.Workflows.adapters._registry import registry
 from tldw_Server_API.app.core.Workflows.adapters.media._config import (
@@ -186,6 +187,22 @@ def _chunk_local_ingest_text(
     return chunks_desc
 
 
+def _allocate_ingest_step_dirs(
+    step_root: Path | None,
+    context: dict[str, Any],
+    idx: int,
+) -> tuple[Path, Path, Path]:
+    if step_root is None:
+        step_tag = sanitize_path_component(str(context.get("step_run_id") or ""), "step")
+        step_root = workflow_ingest_root() / f"ingest_{int(time.time() * 1000)}_{step_tag}"
+        step_root.mkdir(parents=True, exist_ok=True)
+    step_dir = step_root / f"source_{idx}"
+    step_dir.mkdir(parents=True, exist_ok=True)
+    log_dir = step_dir / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    return step_root, step_dir, log_dir
+
+
 @registry.register(
     "media_ingest",
     category="media",
@@ -229,6 +246,7 @@ async def run_media_ingest_adapter(config: dict[str, Any], context: dict[str, An
     allowed_domains = set(safety.get("allowed_domains") or [])
 
     start_ts = time.time()
+    step_root: Path | None = None
     for idx, src in enumerate(sources):
         uri = str(src.get("uri", "")).strip()
         if not uri:
@@ -374,11 +392,7 @@ async def run_media_ingest_adapter(config: dict[str, Any], context: dict[str, An
 
             # Attempt yt-dlp via subprocess for better isolation
             ydl_format = download.get("ydl_format", "bestvideo+bestaudio/best")
-            workdir = workflow_ingest_root()
-            step_dir = workdir / f"ingest_{int(time.time()*1000)}_{idx}"
-            step_dir.mkdir(parents=True, exist_ok=True)
-            log_dir = step_dir / "logs"
-            log_dir.mkdir(parents=True, exist_ok=True)
+            step_root, step_dir, log_dir = _allocate_ingest_step_dirs(step_root, context, idx)
 
             # Build command with safe options
             output_tpl = str(step_dir / "%(title).80s.%(ext)s")
@@ -410,7 +424,7 @@ async def run_media_ingest_adapter(config: dict[str, Any], context: dict[str, An
                     context["record_subprocess"](
                         pid=task.pid,
                         pgid=task.pgid,
-                        workdir=str(step_dir),
+                        workdir=str(step_root),
                         stdout_path=str(task.stdout_path),
                         stderr_path=str(task.stderr_path),
                     )

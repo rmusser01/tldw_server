@@ -2101,6 +2101,8 @@ async def generate_quiz_from_sources(
                 if choices[0].get("finish_reason") == "length":
                     raise QuizMalformedOutputError("Quiz generation exceeded max_tokens before completing JSON")
         content_text = extract_response_content(raw_response)
+        if content_text is None and isinstance(raw_response, dict) and "choices" in raw_response:
+            raise ValueError("LLM response was empty")
         payload = _extract_json_payload(content_text if content_text is not None else raw_response)
         raw_questions = payload.get("questions") if isinstance(payload, dict) else payload
         if not isinstance(raw_questions, list):

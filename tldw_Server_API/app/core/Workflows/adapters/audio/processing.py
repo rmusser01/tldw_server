@@ -254,7 +254,7 @@ async def _process(step: str, success_key: str, config: dict[str, Any], context:
         if callable(context.get("add_artifact")) and (step in {"normalize", "concat"} or config.get("save_artifact")):
             context["add_artifact"](
                 type="audio",
-                uri=output.absolute().as_uri(),
+                uri=f"file://{output.absolute()}",
                 size_bytes=output.stat().st_size,
                 mime_type=mimetypes.guess_type(output.name)[0],
             )

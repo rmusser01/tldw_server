@@ -463,16 +463,29 @@ def _extract_text_from_upstream_sse(chunk_str: str) -> tuple[Optional[str], Opti
             if isinstance(data, dict):
                 choices = data.get("choices")
                 if isinstance(choices, list) and choices:
-                    first = choices[0] or {}
-                    delta = first.get("delta") or {}
-                    content = delta if isinstance(delta, str) else delta.get("content")
-                    if content:
-                        return str(content), None, False
+                    first = choices[0]
+                    if not isinstance(first, dict):
+                        continue
+                    delta = first.get("delta")
+                    if isinstance(delta, str):
+                        if delta:
+                            return delta, None, False
+                    elif isinstance(delta, dict):
+                        raw_delta_content = delta.get("content")
+                        extracted = _extract_message_content_text(raw_delta_content)
+                        if extracted is not None:
+                            return extracted, None, False
+                        if raw_delta_content and not isinstance(raw_delta_content, (str, list)):
+                            return str(raw_delta_content), None, False
                     # Fallback to message.content (non-stream case)
-                    message = first.get("message") or {}
-                    msg_content = message.get("content")
-                    if msg_content:
-                        return str(msg_content), None, False
+                    message = first.get("message")
+                    if isinstance(message, dict):
+                        raw_msg_content = message.get("content")
+                        extracted_msg = _extract_message_content_text(raw_msg_content)
+                        if extracted_msg is not None:
+                            return extracted_msg, None, False
+                        if raw_msg_content and not isinstance(raw_msg_content, (str, list)):
+                            return str(raw_msg_content), None, False
         # If no content found but DONE or error encountered, reflect that
         if first_error is not None:
             return None, first_error, False
@@ -482,6 +495,25 @@ def _extract_text_from_upstream_sse(chunk_str: str) -> tuple[Optional[str], Opti
 
     # Not an SSE frame; treat as plain text chunk
     return chunk_str, None, False
+
+
+def _extract_message_content_text(content: Any) -> Optional[str]:
+    """Normalize string or typed-block message content into a non-empty string or None."""
+    if isinstance(content, str):
+        return content or None
+    if isinstance(content, list):
+        # A provider can split JSON inside a token. Joining with whitespace changes it.
+        return (
+            "".join(
+                part["text"]
+                for part in content
+                if isinstance(part, dict)
+                and part.get("type") in ("text", "output_text")
+                and isinstance(part.get("text"), str)
+            )
+            or None
+        )
+    return None
 
 
 def extract_response_content(llm_response: Any) -> Optional[str]:
@@ -504,19 +536,4 @@ def extract_response_content(llm_response: Any) -> Optional[str]:
     message = choices[0].get("message")
     if not isinstance(message, dict):
         return None
-    content = message.get("content")
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        # A provider can split JSON inside a token. Joining with whitespace changes it.
-        return (
-            "".join(
-                part["text"]
-                for part in content
-                if isinstance(part, dict)
-                and part.get("type") in ("text", "output_text")
-                and isinstance(part.get("text"), str)
-            )
-            or None
-        )
-    return None
+    return _extract_message_content_text(message.get("content"))

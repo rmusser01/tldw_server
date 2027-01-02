@@ -539,7 +539,7 @@ class DocumentGeneratorService:
         if stream:
             return response
         content = extract_response_content(response)
-        if content is None:
+        if not isinstance(content, str) or not content.strip():
             raise ChatAPIError("LLM returned empty document content.")
         return content
 

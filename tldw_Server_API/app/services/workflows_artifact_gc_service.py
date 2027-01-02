@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import os
 import re
 import stat
@@ -52,10 +53,12 @@ def _owned_file(row: dict[str, Any], uri: str) -> Path | None:
         directory = Path(row["gc_workdir"])
         if (
             directory.parent == workflow_ingest_root()
-            and re.fullmatch(r"ingest_[0-9]+_[0-9]+", directory.name)
-            and path.parent == directory
+            and re.fullmatch(r"ingest_[0-9]+_[A-Za-z0-9_.-]+", directory.name)
+            and path != directory
+            and path.is_relative_to(directory)
         ):
-            return directory.parent.parent.resolve() / "workflows" / directory.name / path.name
+            rel = path.relative_to(directory)
+            return directory.parent.parent.resolve() / "workflows" / directory.name / rel
     return None
 
 
@@ -67,18 +70,32 @@ def _unlink_regular_file(path: Path) -> bool:
         path.unlink()
         return True
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    with contextlib.ExitStack() as stack:
-        parent = os.open(path.anchor, flags)
-        stack.callback(os.close, parent)
+    parent: int | None = None
+    try:
+        try:
+            parent = os.open(path.anchor, flags)
+        except OSError as exc:
+            if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
+                return False
+            raise
         for part in path.parts[1:-1]:
             if not stat.S_ISDIR(os.stat(part, dir_fd=parent, follow_symlinks=False).st_mode):
                 return False
-            parent = os.open(part, flags, dir_fd=parent)
-            stack.callback(os.close, parent)
+            try:
+                next_fd = os.open(part, flags, dir_fd=parent)
+            except OSError as exc:
+                if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
+                    return False
+                raise
+            old_parent, parent = parent, next_fd
+            os.close(old_parent)
         if not stat.S_ISREG(os.stat(path.name, dir_fd=parent, follow_symlinks=False).st_mode):
             return False
         os.unlink(path.name, dir_fd=parent)
         return True
+    finally:
+        if parent is not None:
+            os.close(parent)
 
 
 def _retire_artifact(db: WorkflowsDatabase, row: dict[str, Any], cutoff: str) -> str | None:
@@ -99,9 +116,28 @@ def _retire_artifact(db: WorkflowsDatabase, row: dict[str, Any], cutoff: str) ->
             outcome = "missing"
         return False
 
-    removed, _ = db.clean_expired_artifact(
-        str(row["artifact_id"]), cutoff, uri, unlink if path is not None else None, observed=row,
-    )
+    def mark_retained() -> None:
+        nonlocal outcome
+        outcome = "reference_only"
+
+    if isinstance(db, WorkflowsDatabase):
+        removed, _ = db.clean_expired_artifact(
+            str(row["artifact_id"]),
+            cutoff,
+            uri,
+            unlink if path is not None else None,
+            observed=row,
+            resolved_path=path,
+            on_retained=mark_retained,
+        )
+    else:
+        removed, _ = db.clean_expired_artifact(
+            str(row["artifact_id"]),
+            cutoff,
+            uri,
+            unlink if path is not None else None,
+            observed=row,
+        )
     return outcome if removed else None
 
 
@@ -156,7 +192,7 @@ async def run_workflows_artifact_gc_worker(stop_event: asyncio.Event) -> None:
     while not stop_event.is_set():
         try:
             cutoff_iso = WorkflowsDatabase.artifact_retention_cutoff(retention_days, _now_utc())
-            rows = db.list_artifacts_older_than(cutoff_iso)
+            rows = await asyncio.to_thread(db.list_artifacts_older_than, cutoff_iso)
             deleted = 0
             for r in rows:
                 try:
@@ -164,7 +200,7 @@ async def run_workflows_artifact_gc_worker(stop_event: asyncio.Event) -> None:
                     run_id = str(r.get("run_id") or "")
                     artifact_type = r.get("type")
                     try:
-                        outcome = _retire_artifact(db, r, cutoff_iso)
+                        outcome = await asyncio.to_thread(_retire_artifact, db, r, cutoff_iso)
                     except OSError as exc:
                         logger.bind(error_type=type(exc).__name__).warning(
                             "Artifact GC: failed to delete artifact file"
@@ -172,7 +208,8 @@ async def run_workflows_artifact_gc_worker(stop_event: asyncio.Event) -> None:
                         continue
                     if outcome is None:
                         continue
-                    _record_artifact_gc_event(
+                    await asyncio.to_thread(
+                        _record_artifact_gc_event,
                         db,
                         tenant_id=str(r.get("tenant_id") or "default"),
                         run_id=run_id,

@@ -580,23 +580,33 @@ async def test_oldest_subscribed_organization_is_resolved(billing_api) -> None:
         [(i, f"Company {i}", f"company-{i}") for i in range(6, 53)],
     )
     _seed_subscription(conn, org_id=1, status="active", created_at="2026-01-01")
+    _seed_subscription(conn, org_id=2, status="canceled", created_at="2026-01-02")
     conn.commit()
 
     response = await client.get("/api/v1/admin/billing/subscriptions", params={"status": "AcTiVe"})
-    assert response.status_code == 200, response.text  # nosec B101 - pytest
+    assert response.status_code == 200, response.text
     page = response.json()
-    assert page["total"] == 1  # nosec B101 - pytest
+    assert page["total"] == 1
     (oldest,) = page["items"]
-    assert (oldest["org_id"], oldest["org_name"]) == (1, "Acme Corp")  # nosec B101 - pytest
-    assert oldest["plan"]["name"] == "Pro"  # nosec B101 - pytest
+    assert (oldest["org_id"], oldest["org_name"]) == (1, "Acme Corp")
+    assert oldest["plan"]["name"] == "Pro"
 
 
-@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+@pytest.mark.parametrize(
+    "backend",
+    [
+        "sqlite",
+        pytest.param("postgres", marks=[pytest.mark.integration, pytest.mark.postgres]),
+    ],
+)
 async def test_subscription_projection_matches_only_requested_organizations(
     backend: str, request: pytest.FixtureRequest, tmp_path: Path
 ) -> None:
     """Exercise both real drivers and record every read, including the count."""
+    from datetime import datetime, timezone
     from unittest.mock import Mock
+
+    from tldw_Server_API.app.api.v1.endpoints.billing import _subscription_to_response_item
 
     async with _subscription_connection(backend, request, tmp_path) as connection:
         driver = Mock(wraps=connection)
@@ -608,20 +618,21 @@ async def test_subscription_projection_matches_only_requested_organizations(
             async def acquire(self):
                 yield driver
 
-        repo = AuthnzBillingRepo(db_pool=ProjectionPool())  # type: ignore[arg-type]
+        repo = AuthnzBillingRepo(db_pool=ProjectionPool())  # type: ignore[arg-type]  # test stub pool
         rows, total = await repo.list_subscriptions(status="AcTiVe", plan_id="10")
 
-    assert total == 2  # nosec B101 - pytest
-    assert [(r["org_id"], r["org_name"]) for r in rows] == [(99, None), (1, "Oldest")]  # nosec B101 - pytest
+    assert total == 2
+    assert [(r["org_id"], r["org_name"]) for r in rows] == [(99, None), (1, "Oldest")]
+    assert _subscription_to_response_item(rows[1], datetime.now(timezone.utc))["org_name"] == "Oldest"
     projection, count = driver.method_calls
     sql = " ".join(projection.args[0].lower().split())
-    assert "left join organizations" in sql and "lower(os.status)" in sql  # nosec B101 - pytest
-    assert "count(*)" in count.args[0].lower()  # nosec B101 - pytest
+    assert "left join organizations" in sql and "lower(os.status)" in sql and "plan_id" in sql
+    assert "count(*)" in count.args[0].lower()
 
 
 @asynccontextmanager
 async def _subscription_connection(backend: str, request: pytest.FixtureRequest, tmp_path: Path):
-    """Provide the hosted tables, including an orphan, without requiring production billing migrations."""
+    """Provide the hosted tables, including >51 orgs and an orphan, without production migrations."""
     from contextlib import AsyncExitStack
 
     async with AsyncExitStack() as stack:
@@ -630,18 +641,64 @@ async def _subscription_connection(backend: str, request: pytest.FixtureRequest,
 
             connection = await asyncpg.connect(request.getfixturevalue("pg_temp_db")["dsn"])
             stack.push_async_callback(connection.close)
-            execute_script = connection.execute
-        else:
-            import aiosqlite
+            await connection.execute(
+                """
+                CREATE TEMP TABLE organizations (id INTEGER PRIMARY KEY, name TEXT, created_at TIMESTAMPTZ);
+                CREATE TEMP TABLE subscription_plans (
+                    id INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    display_name TEXT,
+                    description TEXT,
+                    price_usd_monthly NUMERIC,
+                    price_usd_yearly NUMERIC,
+                    limits_json TEXT,
+                    is_active BOOLEAN DEFAULT TRUE,
+                    is_public BOOLEAN DEFAULT TRUE,
+                    sort_order INTEGER DEFAULT 0
+                );
+                CREATE TEMP TABLE org_subscriptions (
+                    id INTEGER PRIMARY KEY,
+                    org_id INTEGER NOT NULL,
+                    plan_id INTEGER NOT NULL,
+                    status TEXT NOT NULL,
+                    billing_cycle TEXT,
+                    current_period_start TIMESTAMPTZ,
+                    current_period_end TIMESTAMPTZ,
+                    trial_start TIMESTAMPTZ,
+                    trial_end TIMESTAMPTZ,
+                    canceled_at TIMESTAMPTZ,
+                    cancel_at_period_end BOOLEAN DEFAULT FALSE,
+                    custom_limits_json TEXT,
+                    stripe_customer_id TEXT,
+                    stripe_subscription_id TEXT,
+                    stripe_subscription_status TEXT,
+                    created_at TIMESTAMPTZ NOT NULL,
+                    updated_at TIMESTAMPTZ
+                );
+                INSERT INTO organizations VALUES (1, 'Oldest', '2000-01-01T00:00:00Z');
+                INSERT INTO organizations
+                SELECT g, 'Company ' || g, TIMESTAMPTZ '2025-01-01T00:00:00Z' + (g * INTERVAL '1 day')
+                FROM generate_series(2, 53) AS g;
+                INSERT INTO subscription_plans (id, name, display_name) VALUES (10, 'pro', 'Pro'), (20, 'premium', 'Premium');
+                INSERT INTO org_subscriptions (id, org_id, plan_id, status, created_at) VALUES
+                    (10, 1, 10, 'active', '2026-01-01T00:00:00Z'),
+                    (11, 2, 10, 'canceled', '2026-01-02T00:00:00Z'),
+                    (12, 99, 10, 'active', '2026-01-01T00:00:00Z'),
+                    (13, 3, 20, 'active', '2026-01-03T00:00:00Z');
+                """
+            )
+            yield connection
+            return
 
-            connection = await stack.enter_async_context(aiosqlite.connect(tmp_path / "projection.sqlite"))
-            execute_script = connection.executescript
+        import aiosqlite
 
-        await execute_script(_BILLING_TABLES_SQL.replace("CREATE TABLE IF NOT EXISTS", "CREATE TEMP TABLE"))
-        await execute_script(
-            """
+        connection = await stack.enter_async_context(aiosqlite.connect(tmp_path / "projection.sqlite"))
+        await connection.executescript(_BILLING_TABLES_SQL.replace("CREATE TABLE IF NOT EXISTS", "CREATE TEMP TABLE"))
+        org_rows = ", ".join(f"({i}, 'Company {i}', '2025-01-01')" for i in range(2, 54))
+        await connection.executescript(
+            f"""
             CREATE TEMP TABLE organizations (id INTEGER PRIMARY KEY, name TEXT, created_at TEXT);
-            INSERT INTO organizations VALUES (1, 'Oldest', '2000-01-01'), (2, 'Other', '2001-01-01');
+            INSERT INTO organizations VALUES (1, 'Oldest', '2000-01-01'), {org_rows};
             INSERT INTO subscription_plans (id, name) VALUES (10, 'pro'), (20, 'premium');
             INSERT INTO org_subscriptions (id, org_id, plan_id, status, created_at) VALUES
                 (10, 1, 10, 'active', '2026-01-01'),

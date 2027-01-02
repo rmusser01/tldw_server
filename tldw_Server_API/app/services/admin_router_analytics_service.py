@@ -732,7 +732,14 @@ async def _fetch_quota_key_metadata(
         return {}
 
     columns = await report_columns(db, is_pg, "api_keys")
-    budgets = ("llm_budget_day_tokens", "llm_budget_month_tokens", "llm_budget_day_usd", "llm_budget_month_usd")
+    budgets = (
+        "llm_budget_day_tokens",
+        "llm_budget_month_tokens",
+        "llm_budget_day_usd",
+        "llm_budget_month_usd",
+        "is_virtual",
+        "rotated_from",
+    )
     projection = ", ".join(name if name in columns else f"NULL AS {name}" for name in budgets)
     key_label = "COALESCE(NULLIF(TRIM(name), ''), 'unknown')" if "name" in columns else "'unknown'"
     if is_pg:
@@ -751,12 +758,15 @@ async def _fetch_quota_key_metadata(
         key_id = _as_int(_row_value(row, "id", 0, 0))
         if key_id <= 0:
             continue
+        raw_rotated = _row_value(row, "rotated_from", 7, None)
         out[key_id] = {
             "token_name": _as_text(_row_value(row, "token_name", 1, f"key-{key_id}"), f"key-{key_id}"),
             "llm_budget_day_tokens": _row_value(row, "llm_budget_day_tokens", 2, None),
             "llm_budget_month_tokens": _row_value(row, "llm_budget_month_tokens", 3, None),
             "llm_budget_day_usd": _row_value(row, "llm_budget_day_usd", 4, None),
             "llm_budget_month_usd": _row_value(row, "llm_budget_month_usd", 5, None),
+            "is_virtual": bool(_row_value(row, "is_virtual", 6, False)),
+            "rotated_from": _as_int(raw_rotated, 0) if raw_rotated is not None else None,
         }
     return out
 
@@ -772,7 +782,11 @@ async def get_router_analytics_quota(
     token_id: int | None,
     granularity: RouterAnalyticsGranularity | None,
 ) -> RouterAnalyticsQuotaResponse:
-    from tldw_Server_API.app.core.DB_Management.router_quota import key_budget_query, scoped_key_filter
+    from tldw_Server_API.app.core.DB_Management.router_quota import (
+        key_budget_query,
+        rotation_lineage_query,
+        scoped_key_filter,
+    )
 
     _ = granularity  # reserved for future bucketing variants
     try:
@@ -862,22 +876,54 @@ async def get_router_analytics_quota(
             )
 
         key_ids = sorted(range_usage)
-        month_sql, month_params = key_budget_query(is_pg, key_ids, window_end)
+        key_meta = await _fetch_quota_key_metadata(db=db, is_pg=is_pg, key_ids=key_ids)
+
+        lineage_map: dict[int, list[int]] = {}
+        broken_lineage_keys: set[int] = set()
+        for key_id_val in key_ids:
+            meta = key_meta.get(key_id_val, {})
+            rotated_from = meta.get("rotated_from")
+            if meta.get("is_virtual") and rotated_from is not None:
+                lin_sql, lin_params = rotation_lineage_query(is_pg, key_id_val, int(rotated_from))
+                lin_rows = await _fetch_rows(db, lin_sql, lin_params)
+                lineage_ids = [_as_int(_row_value(r, "id", 0, 0)) for r in lin_rows]
+                lineage_ids = [kid for kid in lineage_ids if kid > 0]
+                root_id = _row_value(lin_rows[0], "root_id", 1, None) if lin_rows else None
+                if not lineage_ids or root_id is None:
+                    broken_lineage_keys.add(key_id_val)
+                    lineage_map[key_id_val] = [key_id_val]
+                else:
+                    lineage_map[key_id_val] = lineage_ids
+            else:
+                lineage_map[key_id_val] = [key_id_val]
+
+        query_key_ids = sorted({kid for kids in lineage_map.values() for kid in kids})
+        month_sql, month_params = key_budget_query(is_pg, query_key_ids, window_end)
         month_rows = await _fetch_rows(db, month_sql, month_params)
 
-        month_usage: dict[int, dict[str, float]] = {}
+        per_key_usage: dict[int, dict[str, float]] = {}
         for row in month_rows:
             key_id_val = _as_int(_row_value(row, "key_id", 0, 0))
             if key_id_val <= 0:
                 continue
-            month_usage[key_id_val] = {
+            per_key_usage[key_id_val] = {
                 "month_tokens": float(_as_int(_row_value(row, "month_tokens", 1, 0))),
                 "day_tokens": float(_as_int(_row_value(row, "day_tokens", 2, 0))),
                 "month_usd": float(_as_float(_row_value(row, "month_usd", 3, 0.0), 0.0) or 0.0),
                 "day_usd": float(_as_float(_row_value(row, "day_usd", 4, 0.0), 0.0) or 0.0),
             }
 
-        key_meta = await _fetch_quota_key_metadata(db=db, is_pg=is_pg, key_ids=key_ids)
+        month_usage: dict[int, dict[str, float]] = {}
+        for key_id_val, kids in lineage_map.items():
+            totals = {"month_tokens": 0.0, "day_tokens": 0.0, "month_usd": 0.0, "day_usd": 0.0}
+            for kid in kids:
+                bucket = per_key_usage.get(kid)
+                if bucket:
+                    totals["month_tokens"] += bucket["month_tokens"]
+                    totals["day_tokens"] += bucket["day_tokens"]
+                    totals["month_usd"] += bucket["month_usd"]
+                    totals["day_usd"] += bucket["day_usd"]
+            month_usage[key_id_val] = totals
 
         items: list[RouterAnalyticsQuotaRow] = []
         budgeted_keys = 0
@@ -902,6 +948,8 @@ async def get_router_analytics_quota(
             month_usd_metric = _build_quota_metric(month_data["month_usd"], month_usd_limit)
 
             reasons: list[str] = []
+            if key_id_val in broken_lineage_keys:
+                reasons.append("budget_check_failed")
             for key_name, metric in (
                 ("day_tokens_exceeded", day_tokens_metric),
                 ("month_tokens_exceeded", month_tokens_metric),

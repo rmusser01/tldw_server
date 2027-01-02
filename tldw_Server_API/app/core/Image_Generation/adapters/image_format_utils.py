@@ -5,9 +5,12 @@ from __future__ import annotations
 import base64
 import binascii
 import io
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
+from tldw_Server_API.app.core.exceptions import ResponseTooLargeError
 from tldw_Server_API.app.core.http_client import (
     DEFAULT_MAX_REDIRECTS,
     RetryPolicy,
@@ -201,12 +204,55 @@ def fetch_image_bytes(
     headers: dict[str, Any] | None = None,
     cookies: dict[str, Any] | None = None,
     max_bytes: int | None = None,
+    url_validator: Callable[[str], None] | None = None,
 ) -> tuple[bytes, str]:
     current_url = url
     try:
         if deadline is not None:
+            limit = _positive_byte_limit(max_bytes)
+            if limit is None:
+                raise ImageGenerationError("image fetch failed: deadline requires positive max_bytes")
             # The shared client bounds redirects and body reads by wall time.
             # As in the stream path, a failed result download is not retried.
+            if url_validator is not None:
+                hop_headers = dict(headers) if headers else None
+                hop_cookies = cookies
+                for _redirect_count in range(DEFAULT_MAX_REDIRECTS + 1):
+                    url_validator(current_url)
+                    response = fetch(
+                        method="GET",
+                        url=current_url,
+                        headers=hop_headers,
+                        cookies=hop_cookies,
+                        timeout=timeout,
+                        deadline=deadline,
+                        max_response_bytes=limit,
+                        allow_redirects=False,
+                        retry=RetryPolicy(attempts=1),
+                    )
+                    status = int(getattr(response, "status_code", 0) or 0)
+                    if status in {301, 302, 303, 307, 308}:
+                        location = response.headers.get("location") or response.headers.get("Location")
+                        if not location:
+                            raise ImageGenerationError("image fetch failed: redirect without location")
+                        next_url = _resolve_redirect_url(str(getattr(response, "url", current_url)), str(location))
+                        if not next_url:
+                            raise ImageGenerationError("image fetch failed: invalid redirect")
+                        hop_headers, hop_cookies = _strip_cross_origin_redirect_auth(
+                            current_url, next_url, hop_headers, hop_cookies
+                        )
+                        current_url = next_url
+                        continue
+                    if status >= 400:
+                        raise ImageGenerationError(f"image fetch failed with status {status}")
+                    _reject_declared_oversize(response.headers, limit)
+                    content_type = (
+                        response.headers.get("content-type")
+                        or response.headers.get("Content-Type")
+                        or "application/octet-stream"
+                    )
+                    return response.content, content_type.split(";", 1)[0].strip().lower()
+                raise ImageGenerationError("image fetch failed: too many redirects")
             response = fetch(
                 method="GET",
                 url=current_url,
@@ -214,22 +260,30 @@ def fetch_image_bytes(
                 cookies=cookies,
                 timeout=timeout,
                 deadline=deadline,
-                max_response_bytes=max_bytes,
+                max_response_bytes=limit,
                 retry=RetryPolicy(attempts=1),
             )
             if response.status_code >= 400:
                 raise ImageGenerationError(f"image fetch failed with status {response.status_code}")
-            _reject_declared_oversize(response.headers, max_bytes)
-            content_type = response.headers.get("content-type") or "application/octet-stream"
+            _reject_declared_oversize(response.headers, limit)
+            content_type = (
+                response.headers.get("content-type")
+                or response.headers.get("Content-Type")
+                or "application/octet-stream"
+            )
             return response.content, content_type.split(";", 1)[0].strip().lower()
         with create_client(timeout=timeout) as client:
+            hop_headers = dict(headers) if headers else None
+            hop_cookies = cookies
             for _redirect_count in range(DEFAULT_MAX_REDIRECTS + 1):
+                if url_validator is not None:
+                    url_validator(current_url)
                 _validate_egress_or_raise(current_url)
                 with client.stream(
                     "GET",
                     current_url,
-                    headers=headers,
-                    cookies=cookies,
+                    headers=hop_headers,
+                    cookies=hop_cookies,
                     timeout=timeout,
                     follow_redirects=False,
                 ) as response:
@@ -241,6 +295,9 @@ def fetch_image_bytes(
                         next_url = _resolve_redirect_url(str(getattr(response, "url", current_url)), str(location))
                         if not next_url:
                             raise ImageGenerationError("image fetch failed: invalid redirect")
+                        hop_headers, hop_cookies = _strip_cross_origin_redirect_auth(
+                            current_url, next_url, hop_headers, hop_cookies
+                        )
                         current_url = next_url
                         continue
                     if status >= 400:
@@ -256,6 +313,8 @@ def fetch_image_bytes(
             raise ImageGenerationError("image fetch failed: too many redirects")
     except ImageGenerationError:
         raise
+    except ResponseTooLargeError as exc:
+        raise ImageGenerationError("image content too large") from exc
     except Exception as exc:
         raise ImageGenerationError(f"image fetch failed: {exc}") from exc
 
@@ -272,6 +331,35 @@ def _enforce_base64_encoded_limit(encoded: str, max_bytes: int | None) -> None:
     max_encoded_chars = ((limit + 2) // 3) * 4
     if len(encoded.strip()) > max_encoded_chars:
         raise ImageGenerationError("image content too large")
+
+
+def _strip_cross_origin_redirect_auth(
+    prev_url: str,
+    next_url: str,
+    hop_headers: dict[str, str] | None,
+    hop_cookies: Any,
+) -> tuple[dict[str, str] | None, Any]:
+    prev_parts = urlsplit(prev_url)
+    next_parts = urlsplit(next_url)
+    prev_origin = (
+        prev_parts.scheme.lower(),
+        (prev_parts.hostname or "").lower(),
+        prev_parts.port,
+    )
+    next_origin = (
+        next_parts.scheme.lower(),
+        (next_parts.hostname or "").lower(),
+        next_parts.port,
+    )
+    if prev_origin != next_origin:
+        if hop_headers:
+            hop_headers = {
+                k: v
+                for k, v in hop_headers.items()
+                if k.lower() not in {"authorization", "cookie", "proxy-authorization"}
+            }
+        hop_cookies = None
+    return hop_headers, hop_cookies
 
 
 def _reject_declared_oversize(headers: Any, max_bytes: int | None) -> None:

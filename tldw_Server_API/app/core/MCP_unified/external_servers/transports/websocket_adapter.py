@@ -367,7 +367,10 @@ class WebSocketExternalMCPAdapter(ExternalMCPTransportAdapter):
         finally:
             if self._pending.get(key) is future:
                 del self._pending[key]
+            if not future.done():
                 future.cancel()
+            elif not future.cancelled():
+                future.exception()
 
     def _fail_pending(self, exc: Exception) -> None:
         pending = list(self._pending.values())

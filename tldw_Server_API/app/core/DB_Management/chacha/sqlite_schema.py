@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import re
@@ -4020,7 +4021,7 @@ def _ensure_flashcard_fts_triggers_sqlite(ctx, conn: sqlite3.Connection) -> None
             "('flashcards_fts','flashcards_ai','flashcards_au','flashcards_ad')"
         )
         expected = {" ".join(sql.strip().rstrip(";").split()) for sql in (table, *triggers)}
-        if {" ".join(row[0].split()) for row in installed} == expected:
+        if {" ".join((row[0] or "").split()) for row in installed} == expected:
             return
 
         logger.info("Rebuilding flashcards_fts for stemmed flashcard search.")
@@ -4037,10 +4038,14 @@ def _ensure_flashcard_fts_triggers_sqlite(ctx, conn: sqlite3.Connection) -> None
             )
             for trigger in triggers:
                 conn.execute(trigger)
-        except sqlite3.Error:
-            conn.execute("ROLLBACK TO repair_flashcard_fts")
+        except BaseException:
+            if conn.in_transaction:
+                with contextlib.suppress(sqlite3.Error):
+                    conn.execute("ROLLBACK TO repair_flashcard_fts")
+                with contextlib.suppress(sqlite3.Error):
+                    conn.execute("RELEASE repair_flashcard_fts")
             raise
-        finally:
+        else:
             conn.execute("RELEASE repair_flashcard_fts")
     except sqlite3.Error as exc:
         raise SchemaError(f"Failed ensuring flashcards FTS triggers: {exc}") from exc  # noqa: TRY003

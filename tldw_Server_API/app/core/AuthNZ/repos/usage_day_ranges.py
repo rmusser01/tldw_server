@@ -2,14 +2,7 @@
 
 from datetime import date, datetime, timezone
 
-# SQLite's date functions can round fractional seconds into the next UTC day.
-# Offsets are minute-granular, so dropping only fractional digits before applying
-# the offset preserves day membership, including 23:59:59.999999.
-SQLITE_UTC_DAY = """
-    DATE(CASE WHEN substr(ts, 20, 1) = '.'
-              THEN substr(ts, 1, 19) || ltrim(substr(ts, 21), '0123456789')
-              ELSE ts END)
-"""
+from tldw_Server_API.app.core.DB_Management.router_quota import SQLITE_UTC_DAY
 
 
 def usage_day_filter(day: date | None, *, postgres: bool) -> tuple[date | str, str, tuple[date | str, ...]]:

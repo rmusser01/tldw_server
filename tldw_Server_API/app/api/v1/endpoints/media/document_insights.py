@@ -347,6 +347,8 @@ async def generate_document_insights(
     # 6. Parse response
     try:
         content_text = _chat_helpers.extract_response_content(raw_response)
+        if content_text is None and isinstance(raw_response, dict) and "choices" in raw_response:
+            raise ValueError("LLM returned empty document insights content.")
         payload = parse_structured_output(
             content_text if content_text is not None else raw_response,
             options=StructuredOutputOptions(parse_mode="lenient", strip_think_tags=True),

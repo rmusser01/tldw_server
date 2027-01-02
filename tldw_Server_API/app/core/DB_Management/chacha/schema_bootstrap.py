@@ -78,22 +78,27 @@ _SQLITE_REPAIR_MARKER = "chacha_sqlite_repairs_v1"
 _sqlite_maintenance = threading.local()
 
 
-def _sqlite_repairs_current(ctx: Any, path: Path) -> bool:
-    """Validate installed histories before a normal connection can switch to WAL."""
+def _sqlite_repairs_current(ctx: Any, path: Path, *, unlocked: bool = False) -> bool:
+    """Validate installed histories and repair marker read-only before WAL conversion."""
     from .migrations.sync_history import preflight_sqlite_file
 
     if not path.is_file():
         return False
-    preflight_sqlite_file(ctx, path, ctx.code_schema_version)
-    conn = ctx.get_connection()
-    if sqlite_schema._get_db_version(ctx, conn) != ctx.code_schema_version:
-        return False
-    marker = conn.execute(
-        "SELECT 1 FROM db_schema_version WHERE schema_name = ? "
-        "AND version = (SELECT schema_version FROM pragma_schema_version)",
-        (_SQLITE_REPAIR_MARKER,),
-    ).fetchone()
-    return marker is not None
+    try:
+        return preflight_sqlite_file(
+            ctx,
+            path,
+            ctx.code_schema_version,
+            repairs_marker=_SQLITE_REPAIR_MARKER,
+        )
+    except SchemaError as exc:
+        if unlocked and "SQLite files changed during the schema preflight" in str(exc):
+            return False
+        raise
+    except (sqlite3.OperationalError, FileNotFoundError):
+        if unlocked:
+            return False
+        raise
 
 
 @contextmanager
@@ -111,7 +116,7 @@ def sqlite_schema_maintenance(ctx: Any, path: Path | None) -> Iterator[bool]:
             preflight_sqlite_file(ctx, path, ctx.code_schema_version)
         yield True
         return
-    if _sqlite_repairs_current(ctx, path):
+    if _sqlite_repairs_current(ctx, path, unlocked=True):
         yield False
         return
 
