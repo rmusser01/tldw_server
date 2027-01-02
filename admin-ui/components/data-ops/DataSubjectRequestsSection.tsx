@@ -44,6 +44,7 @@ const CATEGORY_DEFS: Array<{ key: string; label: string }> = [
   { key: 'chat_messages', label: 'Chat sessions/messages' },
   { key: 'notes', label: 'Notes' },
   { key: 'audit_events', label: 'Audit log events' },
+  { key: 'workspaces', label: 'Research workspaces' },
 ];
 
 const REQUEST_TYPE_OPTIONS: Array<{ value: DataSubjectRequestType; label: string }> = [

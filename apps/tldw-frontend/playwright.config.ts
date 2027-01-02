@@ -3,6 +3,9 @@ import { defineConfig, devices } from '@playwright/test';
 const rawBaseUrl = process.env.TLDW_WEB_URL || 'http://localhost:8080';
 const baseURL = rawBaseUrl.replace('127.0.0.1', 'localhost');
 const webCommand = process.env.TLDW_WEB_CMD || 'bun run dev -- -p 8080';
+// Cold compilation of this route can outlast the first browser test. Warm it
+// during startup instead of compiling the home page for a focused workspace run.
+const warmResearchWorkspace = process.env.TLDW_WEB_READY_CHECK === 'research-workspace';
 const shouldAutoStart = process.env.TLDW_WEB_AUTOSTART !== 'false';
 const extensionPersistenceSuite = process.argv.some((arg) =>
   arg.includes('extension-api-key-persistence')
@@ -59,9 +62,9 @@ export default defineConfig({
     ? {
         command: webCommand,
         env: webServerEnv,
-        url: baseURL,
+        url: warmResearchWorkspace ? new URL('/research-workspace', baseURL).href : baseURL,
         reuseExistingServer: true,
-        timeout: 120_000,
+        timeout: warmResearchWorkspace ? 360_000 : 120_000,
       }
     : undefined,
   projects: [

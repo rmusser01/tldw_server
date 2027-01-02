@@ -26,6 +26,14 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
 )
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.chacha import research_quick_notes
+from tldw_Server_API.app.core.DB_Management.chacha.chat_copies import (
+    erase_linked_copies,
+    erase_persona_turns,
+    erase_staged_files,
+    erase_workspace_copies,
+    lock_workspace_copies,
+    refill_chat_search,
+)
 from tldw_Server_API.app.core.DB_Management.chacha.workspace_migration_records import (
     parse_workspace_migration_json,
     serialize_workspace_migration_json,
@@ -54,6 +62,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
 )
 from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
 from tldw_Server_API.app.core.DB_Management.notes_deletion_home import require_existing_product_owner
+from tldw_Server_API.app.core.DB_Management.subject_replay import stage_snapshot_cleanup
 from tldw_Server_API.app.core.Flashcards.source_review import build_source_review_launch_metadata
 from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
 from tldw_Server_API.app.core.Workspaces.file_inventory_models import (
@@ -153,6 +162,8 @@ _WORKSPACE_ARTIFACT_JSON_FIELDS: tuple[tuple[str, str, Any], ...] = (
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.chacha.context import ChaChaContext
+    from tldw_Server_API.app.core.DB_Management.chacha.workspace_claim_reviews import ClaimReviewStore
+    from tldw_Server_API.app.core.DB_Management.chacha.workspace_comparisons import ComparisonStore
     from tldw_Server_API.app.core.Sharing.clone_models import WorkspaceCloneSnapshot
 
 
@@ -168,6 +179,51 @@ class WorkspaceToolBindingRevision:
 class WorkspaceStore:
     def __init__(self, ctx: ChaChaContext) -> None:
         self._ctx = ctx
+
+    @property
+    def claim_reviews(self) -> ClaimReviewStore:
+        """Private server-side review operations for saved Studio tables."""
+        from .workspace_claim_reviews import ClaimReviewStore
+
+        return ClaimReviewStore(self._ctx.db)
+
+    @property
+    def comparisons(self) -> ComparisonStore:
+        """Private server-side storage for the Disagreement Explorer."""
+        from .workspace_comparisons import ComparisonStore
+
+        return ComparisonStore(self._ctx.db)
+
+    def _invalidate_comparisons(self, conn: Any, workspace_id: str) -> None:
+        """Close saved comparisons and fence pending runs when their workspace is soft deleted."""
+        postgres = self._ctx.backend_type == BackendType.POSTGRESQL
+        if (self._ctx.postgres_schema_version < 112) if postgres else (self._ctx.code_schema_version < 106):
+            return
+        conn.execute(
+            "UPDATE workspace_comparison_heads SET run_id=NULL, revision=revision+1 WHERE owner_id=? AND workspace_id=?",
+            (self._ctx.owner_user_id, workspace_id),
+        )
+        conn.execute(
+            "DELETE FROM workspace_comparison_candidates WHERE owner_id=? AND workspace_id=?",
+            (self._ctx.owner_user_id, workspace_id),
+        )
+
+    def _invalidate_claim_reviews(self, conn: Any, workspace_id: str, artifact_id: str | None = None) -> None:
+        """Fence pending checks and clear approval on a new version or soft deletion."""
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            if self._ctx.postgres_schema_version < 111:
+                return
+        elif self._ctx.code_schema_version < 105:
+            return
+        query = (
+            "UPDATE workspace_claim_ledgers SET current_run_id=NULL, revision=revision+1 "
+            "WHERE owner_id=? AND workspace_id=?"
+        )
+        params: tuple[str, ...] = (self._ctx.owner_user_id, workspace_id)
+        if artifact_id is not None:
+            query += " AND artifact_id=?"
+            params += (artifact_id,)
+        conn.execute(query, params)
 
     def list_note_clipper_workspace_placements(self, clip_id: str) -> list[dict[str, Any]]:
         """Return active workspace placements for a clip."""
@@ -1418,6 +1474,8 @@ class WorkspaceStore:
             )
             if cursor.rowcount == 0:
                 raise self._workspace_delete_incomplete(workspace_id)
+            self._invalidate_claim_reviews(conn, workspace_id)
+            self._invalidate_comparisons(conn, workspace_id)
 
     @staticmethod
     def _workspace_delete_incomplete(workspace_id: str) -> ConflictError:
@@ -1596,30 +1654,96 @@ class WorkspaceStore:
             )
         return True
 
-    def hard_delete_workspace(self, workspace_id: str) -> None:
-        """Permanently delete a workspace row. FK CASCADE handles sub-resources."""
+    def hard_delete_workspace(self, workspace_id: str, *, erase: bool = False) -> None:
+        """Permanently delete a workspace row. FK CASCADE handles sub-resources.
+
+        An account erasure also removes what the sync log kept of the chats, and fails if one arrived meanwhile.
+        """
         if not self._begin_native_workspace_delete(workspace_id, expected_version=None, hard=True):
             return
         try:
-            self._cascade_and_finish_hard_workspace_delete(workspace_id)
+            self._cascade_and_finish_hard_workspace_delete(workspace_id, erase=erase)
         except Exception as exc:
             raise self._workspace_delete_incomplete(workspace_id) from exc
 
-    def _cascade_and_finish_hard_workspace_delete(self, workspace_id: str) -> None:
+    def _cascade_and_finish_hard_workspace_delete(self, workspace_id: str, *, erase: bool) -> None:
         """Purge scoped chats before deleting their workspace row."""
         conversations = self._ctx.execute_query(
             "SELECT id FROM conversations WHERE workspace_id = ? AND scope_type = ?",
             (workspace_id, "workspace"),
             read_only=True,
         ).fetchall()
+        delete_chat = self._erase_workspace_chat if erase else self._ctx.db.hard_delete_conversation
         for conversation in conversations:
             conversation_id = conversation["id"] if isinstance(conversation, dict) else conversation[0]
-            self._ctx.db.hard_delete_conversation(str(conversation_id))
+            delete_chat(str(conversation_id))
+        postgres = self._ctx.backend_type == BackendType.POSTGRESQL
         with self._ctx.transaction() as conn:
+            if erase and postgres:
+                lock_workspace_copies(conn.execute, self._ctx.client_id, workspace_id)
+            # This locks the workspace row, so no further chat can join it.
             self._finish_native_workspace_delete(conn, workspace_id, expected_version=None, hard=True)
+            if erase and conn.execute(
+                "SELECT 1 FROM conversations WHERE workspace_id = ? AND scope_type = 'workspace' LIMIT 1",
+                (workspace_id,),
+            ).fetchone():
+                raise self._workspace_delete_incomplete(workspace_id)
+            if erase:
+                erase_workspace_copies(conn.execute, self._ctx.client_id, workspace_id, postgres=postgres)
             conn.execute("DELETE FROM workspace_resource_memberships WHERE workspace_id = ?", (workspace_id,))
             conn.execute("DELETE FROM workspace_project_roots WHERE workspace_id = ?", (workspace_id,))
+            conn.execute("DELETE FROM workspace_artifact_versions WHERE workspace_id = ?", (workspace_id,))
             conn.execute("DELETE FROM workspaces WHERE id = ? AND client_id = ?", (workspace_id, self._ctx.client_id))
+
+    def owned_workspace_ids(self) -> list[str]:
+        """Every workspace an account erasure would remove, including deleted ones and unfinished clones."""
+        # A SQLite library belongs to one owner, with legacy device labels in client_id.
+        postgres = self._ctx.backend_type == BackendType.POSTGRESQL
+        mine, owner = (" WHERE client_id = ?", (self._ctx.client_id,)) if postgres else ("", ())
+        rows = self._ctx.execute_query(
+            f"SELECT id FROM workspaces{mine} ORDER BY id", owner, read_only=True  # nosec B608 - fixed clause
+        ).fetchall()
+        return [row["id"] for row in rows]
+
+    def erase_owned_workspaces(self) -> list[str]:
+        """Permanently delete this owner's workspaces with every private child. A failed run can be repeated."""
+        # A reserved clone is hidden from ordinary deletion. Without its reservation the copy job cannot finish it.
+        with self._ctx.transaction() as conn:
+            if self._ctx.backend_type == BackendType.SQLITE:
+                # The deletion below finds rows by owner, so a row with an old device label needs the owner first.
+                conn.execute(
+                    "UPDATE workspaces SET client_id = ? WHERE client_id IS NOT ?", (self._ctx.client_id,) * 2
+                )
+            conn.execute(
+                "UPDATE workspaces SET system_operation_id = NULL, system_operation_kind = NULL, "
+                "system_operation_state = NULL, system_request_fingerprint = NULL "
+                "WHERE client_id = ? AND system_operation_state IS NOT NULL",
+                (self._ctx.client_id,),
+            )
+        owned = self.owned_workspace_ids()
+        for workspace_id in owned:
+            self.hard_delete_workspace(workspace_id, erase=True)
+        postgres = self._ctx.backend_type == BackendType.POSTGRESQL
+        with self._ctx.transaction() as conn:
+            erase_staged_files(conn.execute, self._ctx.client_id, studio=True, postgres=postgres)
+            if not postgres:
+                refill_chat_search(conn.execute)
+        return owned
+
+    def _erase_workspace_chat(self, conversation_id: str) -> None:
+        """Delete one chat with the copies other tables kept. Nothing can name those once the chat is gone."""
+        postgres = self._ctx.backend_type == BackendType.POSTGRESQL
+        with self._ctx.transaction() as conn:
+            if not postgres:
+                conn.execute("CREATE TEMP TABLE dsr_chats AS SELECT ? AS id", (conversation_id,))
+            owner = self._ctx.client_id if postgres else None
+            clear_snapshots = stage_snapshot_cleanup(conn.execute, "chat", pg_owner=owner, ids=[conversation_id])
+            erase_linked_copies(conn.execute, self._ctx.client_id, postgres=postgres, ids=[conversation_id])
+            erase_persona_turns(conn.execute, self._ctx.client_id, conversation_id, postgres=postgres)
+            self._ctx.db.hard_delete_conversation(conversation_id)
+            clear_snapshots()
+            if not postgres:
+                conn.execute("DROP TABLE dsr_chats")
 
     @staticmethod
     def _normalize_workspace_source_saved_view_name(name: str) -> tuple[str, str]:
@@ -6253,6 +6377,7 @@ class WorkspaceStore:
                     entity="workspace_artifacts",
                     entity_id=artifact_id,
                 )
+            self._invalidate_claim_reviews(conn, workspace_id, artifact_id)
             if prior is not None:
                 research_studio_history.retain_before_edit(self._ctx.db, conn, prior, updates)
             self._insert_workspace_artifact_version(

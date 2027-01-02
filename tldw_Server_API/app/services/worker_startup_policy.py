@@ -115,6 +115,21 @@ def should_start_inprocess_worker(
     )
 
 
+def research_workspace_output_worker_enabled(
+    *,
+    sidecar_mode: bool,
+    test_mode: bool = False,
+    route_enabled: Callable[..., bool] | None = None,
+) -> bool:
+    """Whether this process runs the Research Workspace worker. Startup and the capability answer both ask here.
+
+    On by default, except in sidecar mode. No sidecar entry runs it, so an explicit true keeps it in this process.
+    """
+    return env_flag(
+        "RESEARCH_WORKSPACE_OUTPUT_JOBS_WORKER_ENABLED", not (sidecar_mode or test_mode)
+    ) and worker_route_default("research-workspace-output-jobs", route_enabled=route_enabled)
+
+
 def media_ingest_heavy_worker_available(
     *,
     sidecar_mode: bool,

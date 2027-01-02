@@ -28,6 +28,7 @@ from tldw_Server_API.app.services.lifecycle_worker_specs import (
 from tldw_Server_API.app.services.lifecycle_workers import WorkerRegistry
 from tldw_Server_API.app.services.worker_startup_policy import (
     media_ingest_heavy_worker_available,
+    research_workspace_output_worker_enabled,
     should_start_inprocess_worker,
 )
 
@@ -228,10 +229,10 @@ def provide_content_jobs_worker_specs(
             worker_service=_run_research_workspace_output_jobs_worker_service,
             category="jobs",
             phase=ShutdownPhase.JOB_POLLER_QUIESCE,
-            enabled=route_enabled_predicate(
-                "RESEARCH_WORKSPACE_OUTPUT_JOBS_WORKER_ENABLED",
-                "research-workspace-output-jobs",
-                default_stable=True,
+            enabled=lambda context: research_workspace_output_worker_enabled(
+                sidecar_mode=context.sidecar_mode,
+                test_mode=context.test_mode,
+                route_enabled=context.route_enabled,
             ),
         ),
         stop_event_worker_spec(

@@ -2,8 +2,9 @@ import React from "react"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { ConfigProvider, Modal } from "antd"
-import { bindWorkspaceArtifactOrigin } from "@/store/workspace-artifact-codec"
+import { bindWorkspaceArtifactOrigin, readWorkspaceArtifactClientPayload, workspaceArtifactDraftPayload } from "@/store/workspace-artifact-codec"
 import type { GeneratedArtifact, WorkspaceSource } from "@/types/workspace"
+import { normalizeResearchWorkspaceCapabilities } from "../research-workspace-capabilities"
 import { StudioPane } from "../StudioPane"
 import { createGroundedClaimVerification } from "./studio-test-fixtures"
 const editIO = vi.hoisted(() => ({ save: vi.fn(), release: vi.fn() }))
@@ -403,12 +404,12 @@ const expandMoreOutputsSection = (container: HTMLElement) => {
   }
 }
 
-const renderSavedOutputs = () => render(
-  <ConfigProvider theme={{ token: { motion: false } }}><StudioPane /></ConfigProvider>
+const renderSavedOutputs = (props: Partial<React.ComponentProps<typeof StudioPane>> = {}) => render(
+  <ConfigProvider theme={{ token: { motion: false } }}><StudioPane {...props} /></ConfigProvider>
 )
 
-const renderStudioPane = () => {
-  const renderResult = renderSavedOutputs()
+const renderStudioPane = (props?: Partial<React.ComponentProps<typeof StudioPane>>) => {
+  const renderResult = renderSavedOutputs(props)
   expandOutputTypesSection(renderResult.container);
   expandGeneratedOutputsSection(renderResult.container);
   return renderResult
@@ -1990,6 +1991,102 @@ describe("StudioPane Stage 2 workflows", () => {
       )
     })
   }, 15000)
+
+  it("reopens a generated table and locates its verified row after a native save", async () => {
+    mockGenerateResearchWorkspaceArtifact.mockResolvedValueOnce({
+      artifact_type: "data_table",
+      content: "| Output |\n| --- |\n| 13% |\n| 27% |",
+      data: {},
+      claim_verification: {
+        verdict: "grounded",
+        report: { claims: [
+          { claim_id: "a", claim_text: "Output: 13%", status: "verified" },
+          { claim_id: "b", claim_text: "Output: 27%", status: "verified" }
+        ] },
+        unitResults: [
+          { unit_id: "data_table:row:1", claim_ids: ["a"] },
+          { unit_id: "data_table:row:2", claim_ids: ["b"] }
+        ]
+      }
+    })
+    const first = renderStudioPane()
+    expandMoreOutputsSection(first.container)
+    fireEvent.click(within(first.container).getByRole("button", { name: "Data Table" }))
+    await waitFor(() => expect(workspaceStoreState.generatedArtifacts[0]?.status).toBe("completed"))
+    const generated = workspaceStoreState.generatedArtifacts[0]
+    const saved = JSON.parse(JSON.stringify(workspaceArtifactDraftPayload(generated)))
+    first.unmount()
+    workspaceStoreState.generatedArtifacts = [{
+      ...generated, data: undefined, ...readWorkspaceArtifactClientPayload(saved.version_metadata)
+    }]
+    renderStudioPane()
+    fireEvent.click(screen.getByRole("button", { name: "View" }))
+    const filter = await screen.findByLabelText("Filter table rows", {}, { timeout: 15000 })
+    fireEvent.change(filter, { target: { value: "27%" } })
+    fireEvent.click(screen.getByText("Claims verification, review state & provenance"))
+    const ledger = within(screen.getByRole("region", { name: "Claim Ledger" }))
+    await waitFor(() => expect(ledger.getByText("Output: 13%")).toBeVisible(), { timeout: 5000 })
+    fireEvent.click(ledger.getAllByRole("button", { name: /Row/ })[0])
+    await waitFor(() => expect(screen.getByText("13%").closest("tr")).toHaveFocus())
+    expect(mockGenerateResearchWorkspaceArtifact).toHaveBeenCalledTimes(1)
+  }, 60000)
+
+  it("shows no claim ledger for a saved table while the server has it switched off", async () => {
+    workspaceStoreState.generatedArtifacts = [{
+      id: "off", type: "data_table", title: "Table", status: "completed", createdAt: new Date(),
+      content: "| Output |\n| --- |\n| 13% |"
+    }]
+    const claim_ledger = { status: "unavailable", mode: "block", dependencies: [], reason_code: "claim_ledger_disabled" }
+    renderStudioPane({
+      researchWorkspaceCapabilities: normalizeResearchWorkspaceCapabilities({ status: "ready", capabilities: { claim_ledger } })
+    })
+    fireEvent.click(screen.getByRole("button", { name: "View" }))
+    await screen.findByLabelText("Filter table rows", {}, { timeout: 15000 })
+    const details = screen.queryByText("Claims verification, review state & provenance")
+    if (details) fireEvent.click(details)
+    expect(screen.queryByRole("region", { name: "Claim Ledger" })).toBeNull()
+  }, 60000)
+
+  it("takes the claim ledger out of an open table when the server's answer comes late", async () => {
+    workspaceStoreState.generatedArtifacts = [{
+      id: "late", type: "data_table", title: "Table", status: "completed", createdAt: new Date(),
+      content: "| Output |\n| --- |\n| 13% |"
+    }]
+    const pane = render(<StudioPane />)
+    fireEvent.click(screen.getByRole("button", { name: "View" }))
+    await screen.findByLabelText("Filter table rows", {}, { timeout: 15000 })
+    fireEvent.click(screen.getByText("Claims verification, review state & provenance"))
+    expect(screen.getByRole("region", { name: "Claim Ledger" })).toBeInTheDocument()
+    const claim_ledger = { status: "unavailable", mode: "block", dependencies: [], reason_code: "claim_ledger_disabled" }
+    pane.rerender(<StudioPane researchWorkspaceCapabilities={
+      normalizeResearchWorkspaceCapabilities({ status: "ready", capabilities: { claim_ledger } })
+    } />)
+    expect(screen.queryByRole("region", { name: "Claim Ledger" })).toBeNull()
+  }, 60000)
+
+  it("explains rejected table claims without saving a completed artifact", async () => {
+    mockGenerateResearchWorkspaceArtifact.mockRejectedValueOnce(Object.assign(
+      new Error("Request failed"), { status: 422, details: { detail: {
+        code: "claim_verification_failed",
+        claimVerification: {
+          verdict: "failed", report: { claims: [
+            { claim_id: "c1", claim_text: "Output: 31%", status: "numerical_error" }
+          ] }, unitResults: [{ unit_id: "data_table:row:1", claim_ids: ["c1"] }]
+        }
+      } } }
+    ))
+    const { container } = renderStudioPane()
+    expandMoreOutputsSection(container)
+    fireEvent.click(within(container).getByRole("button", { name: "Data Table" }))
+    await waitFor(() => expect(mockUpdateArtifactStatus).toHaveBeenCalledWith(
+      expect.any(String), "failed",
+      expect.objectContaining({ errorMessage: expect.stringContaining("verification") })
+    ))
+    await waitFor(() => expect(screen.getByText("Output: 31%")).toBeVisible(), { timeout: 5000 })
+    expect(mockUpdateArtifactStatus).not.toHaveBeenCalledWith(
+      expect.any(String), "completed", expect.anything()
+    )
+  }, 30000)
 
   it("fails data table artifacts when every parsed cell is placeholder-only", async () => {
     mockGenerateResearchWorkspaceArtifact.mockResolvedValue({

@@ -6,6 +6,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
+from tldw_Server_API.app.core.DB_Management.chacha.chat_copies import erase_linked_copies, erase_unlinked_copies
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import configure_sqlite_connection
 from tldw_Server_API.app.core.DB_Management.subject_replay import stage_snapshot_cleanup
 
@@ -93,12 +94,17 @@ def erase_workspace_chat_startup_chats(
                 "(SELECT conversation_id FROM workspace_chat_startup_receipts WHERE owner_user_id<>?)", (owner_id,),
             )
         clear_snapshots = stage_snapshot_cleanup(conn.execute, "chat")
+        erase_linked_copies(conn.execute, owner_id)
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversation_feedback'").fetchone():
+            # Ratings have no cascade in SQLite, so one would block its chat's erasure for good.
+            conn.execute("DELETE FROM conversation_feedback WHERE conversation_id IN (SELECT id FROM dsr_chats)")
         messages = conn.execute(
             "DELETE FROM messages WHERE conversation_id IN (SELECT id FROM dsr_chats)"
         ).rowcount
         conversations = conn.execute(
             "DELETE FROM conversations WHERE id IN (SELECT id FROM dsr_chats)"
         ).rowcount
+        erase_unlinked_copies(conn.execute, owner_id)
         clear_snapshots()
         if conn.execute(
             "SELECT 1 FROM conversations WHERE id IN (SELECT id FROM dsr_chats) UNION ALL "

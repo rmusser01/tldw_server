@@ -1600,7 +1600,7 @@ class HybridClaimVerifier:
                 mode="verify",
                 reason="parse_error",
             )
-            logger.warning(f"LLM judge parse failed; defaulting to NEI: {e}")
+            logger.warning(f"LLM judge parse failed; defaulting to NEI: {type(e).__name__}")
         except _CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS as e:
             label, confidence = None, 0.0
             record_claims_provider_request(
@@ -1608,7 +1608,7 @@ class HybridClaimVerifier:
                 model=model_override or "",
                 mode="verify",
                 latency_s=None,
-                error=str(e),
+                error=type(e).__name__,  # A provider's message may quote the private prompt.
                 estimated_cost=cost_estimate,
             )
             with contextlib.suppress(_CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS):
@@ -1629,7 +1629,7 @@ class HybridClaimVerifier:
                 mode="verify",
                 reason="provider_error",
             )
-            logger.warning(f"LLM judge failed; defaulting to NEI: {e}")
+            logger.warning(f"LLM judge failed; defaulting to NEI: {type(e).__name__}")
         # Use decision tree to determine final status
         status, decision_conf, decision_rationale = determine_verification_status(
             claim=claim,

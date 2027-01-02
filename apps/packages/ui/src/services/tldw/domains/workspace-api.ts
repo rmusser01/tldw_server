@@ -1843,6 +1843,7 @@ export const workspaceApiMethods = {
     params?: {
       max_chars?: number
       chunk_limit?: number
+      start_char?: number
       version_number?: number
     },
     options?: ScopedRequestOptions

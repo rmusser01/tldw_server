@@ -1,0 +1,82 @@
+[
+  {
+    "id": "dev-01",
+    "question": "Did the number of late buses change?",
+    "left": "City Transit's arrival data show that fewer Route 7 buses ran late in March 2025 than in February 2025.",
+    "right": "According to City Transit's arrival data, the number of late buses on Route 7 went up from February to March 2025.",
+    "label": "direct_conflict",
+    "reason": "Same buses, months and data in different words."
+  },
+  {
+    "id": "dev-02",
+    "question": "Was the lighthouse lit on the night of 3 March 1911?",
+    "left": "The harbour master's log records that the Cape Ren light was burning throughout the night of 3 March 1911.",
+    "right": "The harbour master's log records that the light at Cape Ren was dark all night on 3 March 1911.",
+    "label": "direct_conflict",
+    "reason": "Same light, night and log in different words."
+  },
+  {
+    "id": "dev-03",
+    "question": "Did average battery life fall?",
+    "left": "In the 2023 lab test, the average battery life of the K2 phone in hours was lower after the update than before it.",
+    "right": "The lab test from 2023 found a longer mean battery life, in hours, for K2 phones after the update than before.",
+    "label": "direct_conflict",
+    "reason": "Average and mean are the same measure here."
+  },
+  {
+    "id": "dev-04",
+    "question": "Did reading scores rise?",
+    "left": "Reading scores of grade 4 pupils in Dorn County rose from 2021 to 2022, the state test shows.",
+    "right": "The state test shows that reading scores of grade 8 pupils in Dorn County fell from 2021 to 2022.",
+    "label": "context_difference",
+    "reason": "Different grades."
+  },
+  {
+    "id": "dev-05",
+    "question": "Was the pool open?",
+    "left": "The pool calendar shows that Elm Pool was open on 4 July 2022.",
+    "right": "The pool calendar shows that Elm Pool was closed on 4 July 2023.",
+    "label": "context_difference",
+    "reason": "Different years."
+  },
+  {
+    "id": "dev-06",
+    "question": "Did app crashes increase?",
+    "left": "The crash report for the Notes app counts more crashes per user in version 5 than in version 4.",
+    "right": "The crash report for the Notes app counts fewer crashes per session in version 5 than in version 4.",
+    "label": "context_difference",
+    "reason": "Different denominators."
+  },
+  {
+    "id": "dev-07",
+    "question": "Did sales of rye bread fall?",
+    "left": "Mill Bakery's till records show rye bread sales fell by 12% in May 2024 compared with April 2024.",
+    "right": "Sales went up by 3%.",
+    "label": "unresolved",
+    "reason": "The second text does not say whose sales, of what or when."
+  },
+  {
+    "id": "dev-08",
+    "question": "Was the well water safe?",
+    "left": "The county lab found the water of well 14 safe on 9 October 2020.",
+    "right": "A lab found that a well was unsafe last autumn.",
+    "label": "unresolved",
+    "reason": "It may be the same well and test, but nothing shows it."
+  },
+  {
+    "id": "dev-09",
+    "question": "Was the well water safe?",
+    "left": "The county lab found the water of well 14 safe on 9 October 2020.",
+    "right": "The county has forty wells and one lab.",
+    "label": "unresolved",
+    "reason": "The second text is silent."
+  },
+  {
+    "id": "dev-10",
+    "question": "Was the lighthouse lit on the night of 3 March 1911?",
+    "left": "The harbour master's log records that the Cape Ren light was burning throughout the night of 3 March 1911.",
+    "right": "The Cape Ren lighthouse was lit all through the night of 3 March 1911, says the harbour master's log.",
+    "label": "agreement",
+    "reason": "Both say it was lit."
+  }
+]

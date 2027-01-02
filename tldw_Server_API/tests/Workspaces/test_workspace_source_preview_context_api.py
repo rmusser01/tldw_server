@@ -706,3 +706,19 @@ def test_workspace_pinned_preview_checks_membership_before_version_read(
         assert calls == [(1, version, True)]
     else:
         assert calls == []
+
+
+@pytest.mark.integration
+def test_source_preview_starts_at_a_passage(workspace_preview_app, workspace_preview_db):
+    _install_overrides(workspace_preview_app, workspace_preview_db, _media_db())
+    try:
+        with TestClient(workspace_preview_app) as client:
+            url = "/api/v1/workspaces/ws-preview/sources/src-ready/preview?max_chars=10&chunk_limit=0"
+            whole = client.get(url.replace("=10", "=12000")).json()["text_preview"]
+            moved = client.get(url + "&start_char=8").json()
+            refused = client.get(url + "&start_char=-1")
+        assert moved["text_preview"] == whole[8:18]
+        assert moved["snippets"][0]["start_char"] == 8
+        assert refused.status_code == 422
+    finally:
+        _clear_overrides(workspace_preview_app)

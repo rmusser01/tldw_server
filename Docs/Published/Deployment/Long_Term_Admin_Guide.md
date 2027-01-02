@@ -92,6 +92,8 @@ pg_dump -U "$PG_USER" -h "$PG_HOST" -F c -d "$PG_DB" > /backups/${PG_DB}_$(date 
 pg_restore -U "$PG_USER" -h "$PG_HOST" -d "$PG_DB" -c /backups/${PG_DB}_YYYY-MM-DD.dump
 ```
 
+If the database also holds research workspaces, restore it with `Helper_Scripts/pg_backup_restore.py` instead. A bare `pg_restore` leaves saved claim checks and comparisons open, although the restored sources may not be the ones that were checked.
+
 SQLite backup
 1. For a raw file copy, fully stop the application and every other process that can write to its SQLite databases. For a live backup, use SQLite's backup API or `VACUUM INTO` instead of copying open database files.
 2. For the default layout, copy the complete `Databases/` tree while preserving its directory structure and any `-wal`, `-shm`, or `-journal` sidecars. If `USER_DB_BASE_DIR` points outside that tree, copy the complete configured directory too.
