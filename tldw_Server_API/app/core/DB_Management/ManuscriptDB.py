@@ -44,6 +44,11 @@ from tldw_Server_API.app.core.Writing.manuscript_annotations import (  # noqa: E
     build_scene_anchor,
     derive_scene_anchor_status,
 )
+from tldw_Server_API.app.core.Writing.manuscript_limits import (  # noqa: E402
+    NARRATIVE_CHARS,
+    PACING_CHARS,
+    REFERENCE_CHARS,
+)
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -254,6 +259,24 @@ class ManuscriptAnalysisContext:
     characters: str = ""
     world: str = ""
     narrative_digest: bytes = b""
+
+    def coverage(self, kind: str) -> dict[str, int | bool]:
+        """Describe omitted source for this prompt, including mixed batches."""
+        limit = PACING_CHARS if kind == "pacing" else NARRATIVE_CHARS
+        if kind == "pacing" or self.scope_type != "project":
+            references = {}
+        else:
+            references = {
+                key: REFERENCE_CHARS
+                for key, value in (
+                    ("character_prefix_chars", self.characters),
+                    ("world_prefix_chars", self.world),
+                )
+                if len(value) > REFERENCE_CHARS
+            }
+        if not references and len(self.text) <= limit:
+            return {}
+        return {"partial": True, "text_prefix_chars": min(limit, len(self.text)), **references}
 
 
 class ManuscriptDBHelper:
@@ -1284,10 +1307,15 @@ class ManuscriptDBHelper:
                     entity_id=scene_id,
                 )
 
-            if "word_count" in updates:
-                self._adjust_scene_ancestors(
-                    conn, current_row["chapter_id"], current_row["project_id"],
-                    updates["word_count"] - current_row["word_count"], now,
+            delta = updates["word_count"] - current_row["word_count"] if "word_count" in updates else 0
+            if delta:
+                self._adjust_scene_ancestors(conn, current_row["chapter_id"], current_row["project_id"], delta, now)
+            elif any(key in updates and updates[key] != current_row[key] for key in ("content_plain", "content_json")):
+                # Analysis tracks the chapter revision. A body edit can leave the count unchanged.
+                conn.execute(
+                    "UPDATE manuscript_chapters SET version = version + 1, last_modified = ?, client_id = ? "
+                    "WHERE id = ?",
+                    (now, self._client_id, current_row["chapter_id"]),
                 )
             # A content edit also invalidates analysis when its length is unchanged.
             if "content_plain" in updates or "content_json" in updates:
@@ -3576,6 +3604,72 @@ class ManuscriptDBHelper:
     # AI Analyses
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _analysis_references(conn: Any, project_id: str, *, characters: bool) -> str:
+        """Read only displayed fields, keeping one extra character to detect clipping."""
+        query = (
+            "SELECT substr(name, 1, ?) AS name, substr(role, 1, ?) AS label FROM manuscript_characters "
+            "WHERE project_id = ? AND deleted = 0 ORDER BY sort_order, id LIMIT 32 OFFSET ?"
+            if characters
+            else "SELECT substr(name, 1, ?) AS name, substr(kind, 1, ?) AS label FROM manuscript_world_info "
+            "WHERE project_id = ? AND deleted = 0 ORDER BY sort_order, id LIMIT 32 OFFSET ?"
+        )
+        parts: list[str] = []
+        remaining = REFERENCE_CHARS + 1
+        while remaining > 0:
+            rows = conn.execute(query, (remaining, remaining, project_id, len(parts))).fetchall()
+            for row in rows:
+                part = (", " if parts else "") + f"{row['name']} ({row['label']})"
+                parts.append(part[:remaining])
+                remaining -= len(part)
+                if remaining <= 0:
+                    break
+            if len(rows) < 32:
+                break
+        return "".join(parts)
+
+    @staticmethod
+    def _analysis_narrative(conn: Any, scope_type: str, scope_id: str) -> tuple[str, bytes]:
+        """Order narrow keys first. Hydrate only batches needed for the largest prompt."""
+        # Even an empty chapter scene consumes a two-character separator after
+        # the first. Project prompts have always omitted empty scenes entirely.
+        query = (
+            "SELECT s.id, s.chapter_id, c.version FROM manuscript_scenes s "
+            "JOIN manuscript_chapters c ON c.id = s.chapter_id AND c.deleted = 0 "
+            "WHERE s.chapter_id = ? AND s.deleted = 0 ORDER BY s.sort_order, s.id LIMIT ?"
+            if scope_type == "chapter"
+            else "SELECT s.id, s.chapter_id, c.version FROM manuscript_scenes s "
+            "JOIN manuscript_chapters c ON c.id = s.chapter_id AND c.deleted = 0 "
+            "LEFT JOIN manuscript_parts p ON p.id = c.part_id AND p.deleted = 0 "
+            "WHERE s.project_id = ? AND s.deleted = 0 AND s.content_plain <> '' "
+            "ORDER BY COALESCE(p.sort_order, -1), COALESCE(p.id, ''), c.sort_order, c.id, s.sort_order, s.id LIMIT ?"
+        )
+        keys = conn.execute(query, (scope_id, NARRATIVE_CHARS // 2 + 2)).fetchall()
+        digest = hashlib.sha256()
+        parts: list[str] = []
+        remaining = NARRATIVE_CHARS + 1
+        for start in range(0, len(keys), 16):
+            batch = keys[start : start + 16]
+            ids = [row["id"] for row in batch]
+            placeholders = ", ".join("?" for _ in ids)
+            rows = conn.execute(
+                "SELECT id, substr(content_plain, 1, ?) AS excerpt FROM manuscript_scenes "
+                f"WHERE id IN ({placeholders})",  # nosec B608
+                (remaining, *ids),
+            ).fetchall()
+            texts = {row["id"]: row["excerpt"] or "" for row in rows}
+            for key in batch:
+                # update_scene advances the chapter revision for body edits, including
+                # JSON-only changes, while a cosmetic scene title edit leaves it intact.
+                identity = (key["id"], key["chapter_id"], key["version"])
+                digest.update(json.dumps(identity).encode("ascii"))
+                part = ("\n\n" if parts else "") + texts[key["id"]]
+                parts.append(part[:remaining])
+                remaining -= len(part)
+                if remaining <= 0:
+                    return "".join(parts), digest.digest()
+        return "".join(parts), digest.digest()
+
     def get_analysis_context(self, scope_type: str, scope_id: str) -> ManuscriptAnalysisContext | None:
         """Capture the complete input under a short transaction, released before generation."""
         with self.db.transaction() as conn:
@@ -3587,33 +3681,29 @@ class ManuscriptDBHelper:
                     conn, scope_type=scope_type, scope_id=scope_id, project_id=scene["project_id"]
                 ):
                     return None
-                project_id = scene["project_id"]
-                scenes = [scene]
-            elif scope_type == "chapter":
-                chapter = self.get_chapter(scope_id)
-                if chapter is None:
+                inputs = (scene["id"], scene["chapter_id"], scene["content_plain"], scene["content_json"])
+                digest = hashlib.sha256(json.dumps(inputs).encode("ascii")).digest()
+                return ManuscriptAnalysisContext(
+                    scene["project_id"], scope_type, scope_id, scene["content_plain"] or "", narrative_digest=digest
+                )
+            if scope_type == "chapter":
+                chapter = conn.execute(
+                    "SELECT project_id FROM manuscript_chapters WHERE id = ? AND deleted = 0",
+                    (scope_id,),
+                ).fetchone()
+                if chapter is None or not self._project_is_active(conn, chapter["project_id"]):
                     return None
                 project_id = chapter["project_id"]
-                scenes = conn.execute(
-                    "SELECT id, chapter_id, content_json, content_plain FROM manuscript_scenes "
-                    "WHERE chapter_id = ? AND deleted = 0 ORDER BY sort_order, id", (scope_id,),
-                ).fetchall()
             elif scope_type == "project":
                 if not self._project_is_active(conn, scope_id):
                     return None
                 project_id = scope_id
-                scenes = self._project_analysis_scenes(conn, scope_id)
-                characters = ", ".join(f"{r['name']} ({r['role']})" for r in self.list_characters(scope_id))
-                world = ", ".join(f"{r['name']} ({r['kind']})" for r in self.list_world_info(scope_id))
+                characters = self._analysis_references(conn, project_id, characters=True)
+                world = self._analysis_references(conn, project_id, characters=False)
             else:
                 raise InputError("Unsupported manuscript analysis scope")
-            # Content or scene order changes invalidate an analysis; cosmetic edits do not.
-            digest = hashlib.sha256()
-            for row in scenes:
-                inputs = (row["id"], row["chapter_id"], row["content_plain"], row["content_json"])
-                digest.update(json.dumps(inputs).encode("ascii"))
-            text = "\n\n".join(r["content_plain"] or "" for r in scenes if scope_type != "project" or r["content_plain"])
-            return ManuscriptAnalysisContext(project_id, scope_type, scope_id, text, characters, world, digest.digest())
+            text, digest = self._analysis_narrative(conn, scope_type, scope_id)
+            return ManuscriptAnalysisContext(project_id, scope_type, scope_id, text, characters, world, digest)
 
     def publish_analyses(
         self, context: ManuscriptAnalysisContext, results: list[tuple[str, dict, float | None]],
@@ -3626,6 +3716,8 @@ class ManuscriptDBHelper:
                 raise ConflictError("Manuscript analysis input changed during generation. Retry with current content.")
             analyses = []
             for kind, result, score in results:
+                if coverage := context.coverage(kind):
+                    result = {**result, "coverage": coverage}
                 analysis_id = self.create_analysis(
                     context.project_id, context.scope_type, context.scope_id, kind, result,
                     score=score, provider=provider, model=model,

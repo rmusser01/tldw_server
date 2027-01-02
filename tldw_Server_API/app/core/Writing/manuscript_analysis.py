@@ -13,7 +13,11 @@ from tldw_Server_API.app.core.exceptions import (
     LLMPolicyRefusal, LLMQuotaExceededError, ManuscriptAnalysisUnavailable, StructuredOutputSchemaError,
 )
 from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
-
+from tldw_Server_API.app.core.Writing.manuscript_limits import (
+    NARRATIVE_CHARS,
+    PACING_CHARS,
+    REFERENCE_CHARS,
+)
 
 PACING_PROMPT = """Analyze the pacing of the following text. Return a JSON object with:
 - "pacing": float 0-1 (0=very slow, 1=very fast)
@@ -123,7 +127,7 @@ async def analyze_pacing(
 ) -> dict[str, Any]:
     """Analyze pacing, tension, atmosphere of text."""
     return await _run_structured_analysis(
-        PACING_PROMPT.format(text=text[:8000]),
+        PACING_PROMPT.format(text=text[:PACING_CHARS]),
         validator=_PACING_RESULT,
         provider=provider,
         model=model,
@@ -141,9 +145,9 @@ async def analyze_plot_holes(
     """Detect plot holes and inconsistencies."""
     return await _run_structured_analysis(
         PLOT_HOLES_PROMPT.format(
-            text=text[:12000],
-            characters=characters[:2000],
-            world_info=world_info[:2000],
+            text=text[:NARRATIVE_CHARS],
+            characters=characters[:REFERENCE_CHARS],
+            world_info=world_info[:REFERENCE_CHARS],
         ),
         validator=_PLOT_RESULT,
         provider=provider,
@@ -162,9 +166,9 @@ async def analyze_consistency(
     """Check character/world consistency."""
     return await _run_structured_analysis(
         CONSISTENCY_PROMPT.format(
-            text=text[:12000],
-            characters=characters[:2000],
-            world_info=world_info[:2000],
+            text=text[:NARRATIVE_CHARS],
+            characters=characters[:REFERENCE_CHARS],
+            world_info=world_info[:REFERENCE_CHARS],
         ),
         validator=_CONSISTENCY_RESULT,
         provider=provider,

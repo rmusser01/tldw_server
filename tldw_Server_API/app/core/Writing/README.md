@@ -96,7 +96,15 @@ Reading or restoring a missing manual snapshot also returns 404.
 ## Gotchas
 
 - `manuscript_analysis.py` truncates text and context before sending it to the
-  LLM. Preserve those bounds or add explicit tests when changing prompt sizes.
+  LLM. Pacing uses the first 8,000 characters. Consistency and plot analysis
+  use the first 12,000, plus up to 2,000 each for character and world references.
+  Chapter and project queries read ordered excerpts with one lookahead character.
+  A partial result includes `result.coverage.partial = true` and
+  `text_prefix_chars` counting characters submitted, including scene separators.
+  Clipped references add `character_prefix_chars` or `world_prefix_chars`.
+  Complete results retain their previous shape. In a batch, each result reports
+  its own coverage. A chapter revision change within the window can require a
+  retry even if the visible text is unchanged.
 - `note_title.py` keeps LLM generation best-effort and synchronous; failures must
   fall back to deterministic heuristic titles.
 - Writing endpoints have many RBAC scope strings. When adding routes, keep scope

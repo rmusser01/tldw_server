@@ -472,3 +472,70 @@ def test_publication_keeps_writer_exclusion_between_context_check_and_insert(tmp
             backend.get_pool().close_all()
         if other_backend is not None:
             other_backend.get_pool().close_all()
+
+
+@pytest.mark.parametrize("scope", ["chapter", "project"])
+@pytest.mark.parametrize("body_field", ["content_json", "content_plain"])
+def test_analysis_reads_bounded_prefix_twice_and_rejects_content_change(mdb, scope, body_field):
+    project = mdb.create_project("Novel")
+    chapter = mdb.create_chapter(project, "Opening")
+    scene = mdb.create_scene(chapter, project, title="Long", content_plain="雪" * 50000, content_json="{}")
+    mdb.create_scene(chapter, project, title="Later", content_plain="TAIL", sort_order=2)
+    target = chapter if scope == "chapter" else project
+    queries: list[str] = []
+    conn = mdb.db.get_connection()
+    conn.set_trace_callback(queries.append)
+    try:
+        context = mdb.get_analysis_context(scope, target)
+        assert context.text == "雪" * 12001
+        mdb.publish_analyses(context, [("pacing", {"pacing": 0.3}, 0.3)], provider=None, model=None)
+    finally:
+        conn.set_trace_callback(None)
+    reads = [sql.lower() for sql in queries if "from manuscript_scenes" in sql.lower()]
+    assert len([sql for sql in reads if "substr(" in sql]) == 2
+    assert not any("content_json" in sql or "select *" in sql for sql in reads)
+    # The edited text is beyond the prompt prefix. Both edits preserve the word count.
+    new_body = '{"type":"doc"}' if body_field == "content_json" else "雪" * 49999 + "雨"
+    mdb.update_scene(scene, {body_field: new_body}, mdb.get_scene(scene)["version"])
+    with pytest.raises(ConflictError):
+        mdb.publish_analyses(context, [("pacing", {}, None)], provider=None, model=None)
+
+
+def test_project_analysis_bounds_reference_reads_and_preserves_empty_scene_rules(mdb):
+    project = mdb.create_project("Novel")
+    chapter = mdb.create_chapter(project, "First")
+    mdb.create_scene(chapter, project, title="Blank", content_plain="", sort_order=0)
+    mdb.create_scene(chapter, project, title="Start", content_plain="Text", sort_order=1)
+    mdb.create_character(project, "X" * 3000, role="supporting")
+    mdb.create_world_info(project, "location", "Y" * 3000)
+    context = mdb.get_analysis_context("project", project)
+    assert context.text == "Text"
+    assert context.characters == "X" * 2001
+    assert context.world == "Y" * 2001
+    assert mdb.get_analysis_context("chapter", chapter).text == "\n\nText"
+
+
+def test_analysis_discloses_only_clipped_inputs(mdb):
+    project = mdb.create_project("Novel")
+    chapter = mdb.create_chapter(project, "Chapter")
+    mdb.create_scene(chapter, project, title="Exact", content_plain="A" * 8000)
+    mdb.create_character(project, "C" * 3000)
+    context = mdb.get_analysis_context("project", project)
+    assert context.coverage("pacing") == {}
+    assert context.coverage("consistency") == {
+        "partial": True,
+        "text_prefix_chars": 8000,
+        "character_prefix_chars": 2000,
+    }
+    assert mdb.get_analysis_context("chapter", chapter).coverage("plot_holes") == {}
+
+
+def test_analysis_preserves_order_across_scene_batches(mdb):
+    project = mdb.create_project("Novel")
+    chapter = mdb.create_chapter(project, "Chapter")
+    texts = [str(index) * 400 for index in range(30)]
+    for index in reversed(range(len(texts))):
+        mdb.create_scene(chapter, project, title=str(index), content_plain=texts[index], sort_order=index)
+    expected = "\n\n".join(texts)[:12001]
+    assert mdb.get_analysis_context("chapter", chapter).text == expected
+    assert mdb.get_analysis_context("project", project).text == expected
