@@ -705,12 +705,14 @@ def test_indexer_does_not_read_full_inventory_only_file_into_memory(tmp_path: Pa
         languages: list[str] | tuple[str, ...] | None,
         counters: dict[str, int],
         max_files: int,
+        deadline: float,
     ) -> _DiscoveryResult:
         result = original_discover(
             workspace_root,
             languages=languages,
             counters=counters,
             max_files=max_files,
+            deadline=deadline,
         )
         result.candidates[0] = result.candidates[0].__class__(
             path=_NoReadBytesPath(result.candidates[0].path),  # type: ignore[arg-type]
@@ -764,12 +766,14 @@ def test_indexer_records_unreadable_files_without_aborting_run(tmp_path: Path) -
         languages: list[str] | tuple[str, ...] | None,
         counters: dict[str, int],
         max_files: int,
+        deadline: float,
     ) -> _DiscoveryResult:
         result = original_discover(
             workspace_root,
             languages=languages,
             counters=counters,
             max_files=max_files,
+            deadline=deadline,
         )
         candidates = [
             _Candidate(
@@ -837,12 +841,14 @@ def test_indexer_opens_each_candidate_once_for_probe_and_content(tmp_path: Path)
         languages: list[str] | tuple[str, ...] | None,
         counters: dict[str, int],
         max_files: int,
+        deadline: float,
     ) -> _DiscoveryResult:
         result = original_discover(
             workspace_root,
             languages=languages,
             counters=counters,
             max_files=max_files,
+            deadline=deadline,
         )
         candidates: list[_Candidate] = []
         for candidate in result.candidates:
@@ -923,17 +929,25 @@ def test_indexer_rejects_over_total_byte_budget_without_partial_index(tmp_path: 
     assert repo.counts()["files"] == 0
 
 
-def test_indexer_stops_when_foreground_time_budget_expires(tmp_path: Path) -> None:
+def test_indexer_stops_when_foreground_time_budget_expires(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     (workspace / "a.py").write_text("x = 1\n", encoding="utf-8")
     (workspace / "b.py").write_text("y = 2\n", encoding="utf-8")
     repo = CodeGraphRepository(tmp_path / "codegraph.db")
-    ticks = iter([0.0, 0.0, 0.0, 0.0, 0.0, 10.0])
+    now = 0.0
+    publish = repo.upsert_file_and_replace_graph
+
+    def advance_after_publication(**kwargs: Any) -> None:
+        nonlocal now
+        publish(**kwargs)
+        now = 10.0
+
+    monkeypatch.setattr(repo, "upsert_file_and_replace_graph", advance_after_publication)
     indexer = CodeGraphIndexer(
         settings=CodeGraphSettings.from_mapping({"max_index_seconds": 1}),
         registry=CodeGraphLanguageRegistry(),
-        monotonic=lambda: next(ticks),
+        monotonic=lambda: now,
     )
 
     result = indexer.index_workspace(

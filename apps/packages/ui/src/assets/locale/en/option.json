@@ -1558,6 +1558,7 @@
   "libraryView": "Library View",
   "notes": "Notes",
   "notesSearch": {
+    "timelineJumpToMonth": "Jump to month",
     "requestErrors": {
       "importNotes": "Could not import notes.",
       "refreshAfterImport": "Import finished. Reload Notes to see the latest list.",
@@ -1745,7 +1746,8 @@
       "dagre": "Tree",
       "circle": "Circle",
       "grid": "Grid",
-      "concentric": "Rings"
+      "concentric": "Rings",
+      "tags": "By tag"
     },
     "graphScope": "Graph scope",
     "graphScopeFocused": "Focused",
@@ -1757,6 +1759,8 @@
     "graphFilterTag": "Tag",
     "graphFilterAnyTag": "All tags",
     "graphFilterLinkedOnly": "Linked notes only",
+    "graphMinimumConnections": "Minimum connections",
+    "graphMinimumConnectionsHint": "Counts distinct notes connected by visible link types in the loaded graph. Focused and selected notes stay visible.",
     "graphAllNotesFilterHint": "Pick a tag under Filters to see part of it.",
     "graphAllNotesFilterHintRecency": "Pick a tag or an Updated range to see part of it.",
     "graphFilterRecency": "Updated",
@@ -1886,6 +1890,19 @@
       "notes_graph_sync_not_ready": "Suggestion decisions are unavailable for this Notes dataset."
     },
     "controlsMoreBelow": "More filters below",
+    "markdownHelp": {
+      "title": "Markdown and LaTeX examples",
+      "heading": "Headings",
+      "bullet": "Bullet",
+      "numbered": "Numbered list",
+      "item": "Item",
+      "checklist": "Checklist",
+      "task": "Task",
+      "noteLink": "Note link",
+      "noteTitle": "Note title",
+      "code": "Inline code",
+      "math": "Inline math"
+    },
     "editorDraftHint": "Start typing to create a note. Ctrl/Cmd+S saves it to your server. Type [[ to link another note.",
     "moodboardCreateAction": "New collection",
     "moodboardCreateSuccess": "Created collection \"{{name}}\"",
@@ -1904,7 +1921,10 @@
     "taskChipLabel": "Tasks {{done}}/{{total}}",
     "taskChipTooltip": "Open the list to check off tasks. Changes update the note text and your task list.",
     "closeMobileSidebar": "Close notes list",
-    "listRowKeyboardHint": "Press Enter to open. Use the arrow keys to move between notes, X to select, P to pin, and C to open the chat a note came from.",
+    "copyNoteLink": "Copy note link for {{title}}",
+    "noteLinkCopied": "Note link copied",
+    "noteLinkCopyFailed": "Could not copy the note link.",
+    "listRowKeyboardHint": "Press Enter to open. Use the arrow keys to move between notes, X to select, P to pin, L to copy a note link, and C to open the chat a note came from.",
     "tagFilterNoMatch": "No tag named \"{{query}}\"",
     "tagFilterNoTags": "No tags yet",
     "headerLoading": "Loading…",
@@ -2080,7 +2100,7 @@
     "notebookHelperDefaultAllTags": "Save the picked tags as a saved filter. A saved filter shows notes that have all of its tags.",
     "viewModeInboxDescription": "Notes saved from browser capture.",
     "viewModeListDescription": "All your notes in a list you can sort and filter.",
-    "viewModeTimelineDescription": "Notes grouped by the day they last changed.",
+    "viewModeTimelineDescription": "Notes grouped by the month they last changed.",
     "viewModeMoodboardDescription": "Groups of notes you pick by hand.",
     "viewModeGraphDescription": "A map of how your notes link to each other.",
     "viewModeTasksDescription": "Checklist items from all your notes.",

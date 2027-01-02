@@ -469,9 +469,8 @@ describe("GenerateTab question plan controls", () => {
       renderWithQueryClient();
       await selectDefaultMedia();
       fireEvent.click(screen.getByRole("button", { name: /Generate Quiz/i }));
-      expect(
-        await screen.findByText(`Failed to generate quiz: ${detail}`),
-      ).toBeVisible();
+      const toast = await screen.findByText(`Failed to generate quiz: ${detail}`);
+      await waitFor(() => expect(toast).toBeVisible(), { timeout: 5_000 });
       expect(
         screen.queryByText(/POST \/api\/v1\/quizzes\/generate/),
       ).not.toBeInTheDocument();

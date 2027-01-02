@@ -11,7 +11,9 @@ import requests
 from loguru import logger
 
 from tldw_Server_API.app.core.Chat.Chat_Deps import (
+    ChatAPIError,
     ChatAuthenticationError,
+    ChatBadRequestError,
     ChatProviderError,
     ChatRateLimitError,
 )
@@ -21,12 +23,16 @@ from tldw_Server_API.app.core.LLM_Calls.error_utils import (
 )
 from tldw_Server_API.app.core.LLM_Calls.providers.base import ChatProvider
 from tldw_Server_API.app.core.LLM_Calls.providers.cohere_adapter import CohereAdapter
+from tldw_Server_API.app.core.LLM_Calls.providers.deepseek_adapter import DeepSeekAdapter
+from tldw_Server_API.app.core.LLM_Calls.providers.google_adapter import GoogleAdapter
 from tldw_Server_API.app.core.LLM_Calls.providers.huggingface_adapter import (
     HuggingFaceAdapter,
 )
+from tldw_Server_API.app.core.LLM_Calls.providers.mistral_adapter import MistralAdapter
 from tldw_Server_API.app.core.LLM_Calls.providers.moonshot_adapter import (
     MoonshotAdapter,
 )
+from tldw_Server_API.app.core.LLM_Calls.providers.qwen_adapter import QwenAdapter
 from tldw_Server_API.app.core.LLM_Calls.providers.zai_adapter import ZaiAdapter
 
 _PUBLIC_UNAVAILABLE_MESSAGE = "Error received from the chat provider API."
@@ -78,7 +84,15 @@ def _requests_error_response(
     response = requests.Response()
     response.status_code = status_code
     response._content = json.dumps(
-        {"error": {"message": body_sentinel, "type": "private_error"}}
+        {
+            "error": {
+                "message": body_sentinel + "x" * 65536,
+                "type": "private-type-sentinel",
+                "param": "private-param-sentinel",
+            },
+            "code": "private-code-sentinel",
+            "status": "private-status-sentinel",
+        }
     ).encode()
     request = requests.Request("POST", url).prepare()
     response.request = request
@@ -163,6 +177,37 @@ _SPENT_QUOTA_BODY = {
 }
 
 
+def _httpx_401_with_key_in_body() -> httpx.HTTPStatusError:
+    request = httpx.Request("POST", "https://private-url-401.example/chat?key=sk-private-query-key")
+    response = httpx.Response(
+        401,
+        request=request,
+        json={"error": {"message": "Incorrect API key provided: sk-private-body-key"}},
+    )
+    return httpx.HTTPStatusError("private-exception sk-private-exception-key", request=request, response=response)
+
+
+_PRIVATE_401_VALUES = ("sk-private-query-key", "sk-private-body-key", "sk-private-exception-key", "private-url-401")
+
+
+@pytest.mark.parametrize("adapter_cls", [GoogleAdapter, MistralAdapter, QwenAdapter, DeepSeekAdapter])
+def test_a_rejected_key_is_reported_without_upstream_text(adapter_cls: type[ChatProvider]) -> None:
+    """These four once had their own normalize_error; they must keep the shared bounded policy."""
+    adapter = adapter_cls()
+
+    normalized = adapter.normalize_error(_httpx_401_with_key_in_body())
+    with pytest.raises(ChatAuthenticationError) as raised:
+        adapter._raise_sanitized_provider_failure(_httpx_401_with_key_in_body(), phase="chat")
+
+    for error in (normalized, raised.value):
+        assert isinstance(error, ChatAuthenticationError)
+        assert error.message == "Authentication failed with the chat provider."
+        assert error.status_code == 401
+        rendered = f"{error} {error!r}"
+        for private_value in _PRIVATE_401_VALUES:
+            assert private_value not in rendered
+
+
 def _httpx_429(content: bytes, *, read: bool = True) -> httpx.HTTPStatusError:
     """A 429 as httpx raises it; ``read=False`` leaves the body unread, as a streamed reply does."""
     request = httpx.Request("POST", "https://api.openai.example/v1/chat/completions")
@@ -235,10 +280,24 @@ def test_base_generic_error_normalization_never_reflects_exception_text() -> Non
         ("zai", ZaiAdapter),
     ],
 )
+@pytest.mark.parametrize("operation", ["chat", "stream"])
+@pytest.mark.parametrize(
+    ("status_code", "expected_error"),
+    [
+        (400, ChatBadRequestError),
+        (401, ChatAuthenticationError),
+        (403, ChatAuthenticationError),
+        (429, ChatRateLimitError),
+        (503, ChatProviderError),
+    ],
+)
 def test_requests_adapters_sanitize_http_url_body_and_exception_at_boundary(
     monkeypatch: pytest.MonkeyPatch,
     provider: str,
     adapter_type: type[ChatProvider],
+    operation: str,
+    status_code: int,
+    expected_error: type[ChatAPIError],
 ) -> None:
     from tldw_Server_API.app.core.LLM_Calls import chat_calls
 
@@ -246,7 +305,7 @@ def test_requests_adapters_sanitize_http_url_body_and_exception_at_boundary(
     body_sentinel = f"private-body-{provider}"
     exception_sentinel = f"private-exception-{provider}"
     response = _requests_error_response(
-        status_code=403,
+        status_code=status_code,
         url=f"https://{url_sentinel}.example/private",
         body_sentinel=body_sentinel,
         exception_sentinel=exception_sentinel,
@@ -259,17 +318,28 @@ def test_requests_adapters_sanitize_http_url_body_and_exception_at_boundary(
     logs: list[str] = []
     sink_id = logger.add(logs.append, level="DEBUG", format="{message}")
     try:
-        with pytest.raises(ChatAuthenticationError) as exc_info:
-            adapter_type().chat(_request(provider, url_sentinel))
+        with pytest.raises(expected_error) as exc_info:
+            request = _request(provider, url_sentinel, stream=operation == "stream")
+            adapter = adapter_type()
+            if operation == "stream":
+                list(adapter.stream(request))
+            else:
+                adapter.chat(request)
     finally:
         logger.remove(sink_id)
 
-    assert exc_info.value.status_code == 403
+    assert exc_info.value.status_code == status_code
+    assert any(provider in line and str(status_code) in line for line in logs)
+    assert all(len(line) < 2048 for line in logs)
     _assert_private_values_absent(
         exc_info.value,
         logs,
         url_sentinel,
         body_sentinel,
+        "private-type-sentinel",
+        "private-param-sentinel",
+        "private-code-sentinel",
+        "private-status-sentinel",
         exception_sentinel,
     )
 

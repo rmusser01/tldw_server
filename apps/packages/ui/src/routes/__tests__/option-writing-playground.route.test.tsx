@@ -26,4 +26,13 @@ describe("option writing playground route", () => {
     expect(shell.className).not.toContain("64px")
     expect(screen.getByTestId("writing-playground")).toBeVisible()
   })
+
+  it("stacks its child in a column so the page fills the row", () => {
+    render(<OptionWritingPlayground />)
+
+    // As a flex row, the page shrinks on desktop and is cut off on phones.
+    expect(screen.getByTestId("writing-playground-route-shell")).toHaveClass(
+      "flex-col"
+    )
+  })
 })

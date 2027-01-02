@@ -94,12 +94,12 @@ def test_sqlite_normalization_resolves_aliases_case_insensitively_and_quotes_unk
     from tldw_Server_API.app.core.DB_Management.backends.fts_translator import FTSQueryTranslator
 
     out = FTSQueryTranslator.normalize_query(
-        "Front:alpha extra:beta OR -Back:old-style OR -extra:legacy",
+        "Front:alpha extra:beta AND -Back:old-style -extra:legacy",
         "sqlite",
         sqlite_column_aliases={"front": "front_search", "back": "back_search"},
     )
 
-    assert out == 'front_search:alpha beta OR NOT back_search:"old-style" OR NOT legacy'
+    assert out == 'front_search:alpha beta NOT back_search:"old-style" NOT legacy'
 
 
 def test_sqlite_normalization_preserves_quoted_column_phrases_and_quotes_negative_terms():
@@ -133,13 +133,15 @@ def test_sqlite_normalization_handles_escaped_phrase_quotes_and_case_sensitive_o
 
 
 def test_sqlite_normalization_allows_negative_terms_after_binary_operators():
-    """Negative punctuation terms after AND/OR are rewritten to SQLite FTS5 NOT operands."""
+    """AND can be folded into binary NOT. OR with an unanchored complement cannot."""
     from tldw_Server_API.app.core.DB_Management.backends.fts_translator import FTSQueryTranslator
 
     assert (
-        FTSQueryTranslator.normalize_query("alpha AND -state-of-the-art OR -front:old-style", "sqlite")
-        == 'alpha AND NOT "state-of-the-art" OR NOT front:"old-style"'
+        FTSQueryTranslator.normalize_query("alpha AND -state-of-the-art AND -front:old-style", "sqlite")
+        == 'alpha NOT "state-of-the-art" NOT front:"old-style"'
     )
+
+    assert FTSQueryTranslator.normalize_query("alpha AND -state-of-the-art OR -front:old-style", "sqlite") == '""'
 
 
 def test_sqlite_normalization_does_not_depend_on_regex_tokenizer(monkeypatch):
@@ -154,6 +156,6 @@ def test_sqlite_normalization_does_not_depend_on_regex_tokenizer(monkeypatch):
     monkeypatch.setattr(fts_translator, "SQLITE_FTS_TOKEN_RE", ExplodingTokenizer(), raising=False)
 
     assert (
-        FTSQueryTranslator.normalize_query('front:"said ""hello""" alpha OR -state-of-the-art', "sqlite")
-        == 'front:"said ""hello""" alpha OR NOT "state-of-the-art"'
+        FTSQueryTranslator.normalize_query('front:"said ""hello""" alpha AND -state-of-the-art', "sqlite")
+        == 'front:"said ""hello""" alpha NOT "state-of-the-art"'
     )

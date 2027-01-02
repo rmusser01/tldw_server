@@ -62,6 +62,13 @@ Reviewed #4766 at 5a34ac8d47. Reproduced the shared UI lint failure at SavedChat
 Renumbered for #4766 because #4473 already uses TASK-16167. Reconciled the Sync decision index with dev and earlier open PRs. ADR-312 through ADR-318 carry the same decisions and statuses. No new architectural rule.
 Integration with dev 121f3a9aaf retains the v93 SQLite and v99 PostgreSQL outbox where installed, discriminates the other released layouts and verifies lookup, replay and preservation of pending data across reopen. The four upgrade probes passed on the integrated code. The earlier migration, recovery and publication runs are documented in the PR review. Paired Chatbook #4140 still has its own conflicts and failing checks.
 Replayed #4766 on dev 121f3a9aaf. Two PostgreSQL history checks inherited another request user. Reproduced both with that outer context, verified a non-owner cannot read the private revision, then checked the stable owner revision after reopen. All 1,829 cases in the 65 changed backend test modules passed, along with 1,455 tests in 25 changed shared UI suites. All 13 live Chatbook tests at 806b5fe259 passed on disposable SQLite homes, including both Settings choices, rollback and deletion recovery, files, interrupted enrollment, and shared access. WebUI typecheck and OpenAPI checks passed. The shared UI package had the same 34 test type errors byte for byte as clean dev. Scoped ESLint had warnings but no errors. Against both parents the 205 Python files added no Ruff findings and Bandit flagged only test assertions. Keep off the merge queue while paired Chatbook #4140 has conflicts and failing CI.
+The December 2 sync records from 91d086fcebd are now grouped under this task. The original IDs 15920, 15931, 15940, 15948, 15932, 15943 and 15942 map respectively to TASK-16410.1 through TASK-16410.7. Child suffixes are unchanged. This keeps unrelated work at its existing IDs.
+
+The records cover permanent deletion, independent ledger custody, recovery checks, Notes route access, populated first link, legacy revision reporting and the paired Chat and Media transfer tests. For the supported schema history use ADR-312. The original decisions 122–125 now appear as ADR-313 through ADR-316. Historical test results and unchecked completion items remain as recorded.
+
+ADR required: no
+ADR path: N/A
+Reason: restoring task history changes no application or storage policy.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

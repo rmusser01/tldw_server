@@ -141,6 +141,12 @@ class _ConnectorsSyncScheduler:
             and source.get("webhook_status") == "active"
             and str(source.get("webhook_subscription_id") or "").strip()
         ):
+            if provider == "drive":
+                metadata = source.get("webhook_metadata") or {}
+                if metadata.get("_drive_sync_pending"):
+                    return "incremental_sync"
+                if metadata.get("_drive_retire"):
+                    return "subscription_renewal"
             expires_at = _parse_utc_datetime(source.get("webhook_expires_at"))
             if expires_at is not None:
                 renewal_due = expires_at <= (now + timedelta(seconds=_renewal_lookahead_seconds()))
