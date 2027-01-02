@@ -895,6 +895,11 @@ async def execute_skill(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Skill '{skill_name}' not found",
         ) from None
+    except SkillValidationError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(e),
+        ) from e
     except SkillToolBudgetExceeded as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=exc.code) from exc
     except SkillsError as e:

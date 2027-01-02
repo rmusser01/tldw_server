@@ -1435,6 +1435,38 @@ class SkillsService:
             raise SkillValidationError("Supporting files exceed 5MB limit", field="supporting_files")
         return changes
 
+    def _validate_remaining_bundle_utf8(
+        self,
+        skill_dir: Path,
+        updates: dict[str, Optional[str]],
+        *,
+        replacing_skill_md: bool,
+    ) -> None:
+        """Fail closed before mutating disk or DB if any untouched bundle file is non-UTF-8 or unsafe."""
+        try:
+            file_map = self._read_skill_file_map(skill_dir)
+        except OSError as exc:
+            raise SkillStorageError(f"Failed to read skill bundle before update: {exc}", path=str(skill_dir)) from exc
+
+        for relative_path, raw_bytes in file_map.items():
+            if relative_path == "SKILL.md":
+                if replacing_skill_md:
+                    continue
+                try:
+                    raw_bytes.decode("utf-8")
+                except UnicodeDecodeError as exc:
+                    raise SkillValidationError("SKILL.md is not valid UTF-8", field="content") from exc
+                continue
+            if relative_path in updates:
+                continue
+            try:
+                raw_bytes.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise SkillValidationError(
+                    f"Supporting file '{relative_path}' is not valid UTF-8",
+                    field="supporting_files",
+                ) from exc
+
     def _parse_skill_file(self, skill_dir: Path) -> Optional[Any]:
         """Parse SKILL.md content without loading supporting files."""
         skill_file = self._skill_main_file(skill_dir)
@@ -1699,7 +1731,16 @@ class SkillsService:
             return False
         parsed = self._parse_skill_file(directory)
         if not parsed:
-            return False
+            # Deterministic UTF-8/frontmatter parse failures on unchanged files should not
+            # disable scan debouncing; only transient storage OSErrors retry un-debounced.
+            skill_file = self._skill_main_file(directory)
+            try:
+                _read_regular_file_bytes_no_follow(skill_file)
+            except FileNotFoundError:
+                return True
+            except OSError:
+                return False
+            return True
         data = self._registry_payload(name, directory, parsed)
         try:
             if existing is None:
@@ -1728,9 +1769,7 @@ class SkillsService:
         db = self._get_db()
         scope = self.user_id, db.owner_user_id, db.client_id, id(db), self.skills_dir, self._sync_interval
         task = shared_scan(scope, self._sync_registry, force)
-        _, cancellation = await self._await_task_completion(task)
-        if cancellation:
-            raise cancellation
+        await asyncio.shield(task)
 
     async def list_skills(
         self,
@@ -2170,6 +2209,12 @@ class SkillsService:
         normalized_supporting_files = (
             await asyncio.to_thread(self._validated_file_update, skill_dir, supporting_files)
             if supporting_files else {}
+        )
+        await asyncio.to_thread(
+            self._validate_remaining_bundle_utf8,
+            skill_dir,
+            normalized_supporting_files,
+            replacing_skill_md=(content is not None),
         )
         update_data: dict[str, Any] = {}
         touched_files: dict[Path, Optional[bytes]] = {}
