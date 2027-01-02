@@ -316,8 +316,8 @@ class TestConversationKeywordLinksBatched:
 
         extra_ids = [f"missing-conv-{i:04d}" for i in range(520)]
         all_ids = [*(f"conv-{i:03d}" for i in range(4)), "conv-002", *extra_ids]
-        count = db.count_conversation_keyword_links_for_ids(all_ids)
-        links = db.list_conversation_keyword_links_for_ids(all_ids, limit=100, offset=0)
+        count = db.keyword_store.count_conversation_keyword_links_for_ids(all_ids)
+        links = db.keyword_store.list_conversation_keyword_links_for_ids(all_ids, limit=100, offset=0)
 
         assert count == len(links)
         assert all(int(link["keyword_id"]) != deleted_kw_id for link in links)

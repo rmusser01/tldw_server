@@ -123,7 +123,7 @@ def test_warm_settings_metadata_persona_and_skills_do_no_ddl(db, monkeypatch):
     try:
         for turn in range(2):
             assert db.upsert_conversation_settings(cid, {"turn": turn})
-            assert db.get_conversation_settings_for_ids([cid])[cid] == db.get_conversation_settings(cid)
+            assert db.conversation_store.get_conversation_settings_for_ids([cid])[cid] == db.get_conversation_settings(cid)
             for mid in mids:
                 assert db.add_message_metadata(mid, extra={"turn": turn})
             assert len(db.get_message_metadata_map(mids)) == len(mids)

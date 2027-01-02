@@ -71,8 +71,8 @@ async def test_filtered_page_limits_reads_and_keeps_repeated_ids(
         return _ReadProbe(cursor, sizes) if "conversation_keywords" in query else cursor
 
     monkeypatch.setattr(db, "execute_query", count)
-    assert db.list_conversation_keyword_links_for_ids([], 10, 0) == []
-    assert db.count_conversation_keyword_links_for_ids([]) == 0
+    assert db.keyword_store.list_conversation_keyword_links_for_ids([], 10, 0) == []
+    assert db.keyword_store.count_conversation_keyword_links_for_ids([]) == 0
     assert sizes == []
     large = [*names, *(f"missing-{i}" for i in range(550)), *(names * 6)]
     for requested, offset in [(names, 0), ([names[3], "absent", names[1], names[3]], 1), (large, 1201), (names, 201)]:
