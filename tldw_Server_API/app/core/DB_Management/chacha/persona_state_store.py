@@ -3773,7 +3773,7 @@ class PersonaStateStore:
         include_deleted: bool = False,
         limit: int = _VISUAL_ASSET_PAGE_SIZE,
         offset: int = 0,
-        asset_ids: list[str] | None = None,
+        asset_ids: Iterable[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Return one page of the owned pack, optionally restricted to a batch of IDs."""
         if asset_ids is not None and not asset_ids:
@@ -3792,25 +3792,20 @@ class PersonaStateStore:
                AND (? OR a.deleted = ?)
                AND p.deleted = ?
         """
-        if asset_ids:
-            placeholders = ", ".join("?" for _ in asset_ids)
-            query += f" AND a.id IN ({placeholders})"
+        params: list[Any] = [pack_id, persona_id, user_id, bool(include_deleted), deleted_false, deleted_false]
+        if asset_ids is not None:
+            ids = list(dict.fromkeys(asset_ids))
+            if not ids:
+                return []
+            # Expand one bound JSON array to avoid backend-specific parameter limits.
+            if self.backend_type == BackendType.POSTGRESQL:
+                query += " AND a.id IN (SELECT json_array_elements_text(CAST(? AS json)))"
+            else:
+                query += " AND a.id IN (SELECT value FROM json_each(?))"
+            params.append(json.dumps(ids))
         query += " ORDER BY a.created_at ASC, a.id ASC LIMIT ? OFFSET ?"
-        cursor = self.execute_query(
-            query,
-            (
-                pack_id,
-                persona_id,
-                user_id,
-                bool(include_deleted),
-                deleted_false,
-                deleted_false,
-                *(asset_ids or ()),
-                max(1, int(limit)),
-                max(0, int(offset)),
-            ),
-            read_only=True,
-        )
+        params.extend((max(1, int(limit)), max(0, int(offset))))
+        cursor = self.execute_query(query, tuple(params), read_only=True)
         return [
             item
             for row in cursor.fetchall()
