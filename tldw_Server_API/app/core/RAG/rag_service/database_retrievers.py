@@ -527,9 +527,9 @@ def _is_strict_fts_query(query: str) -> bool:
     return _has_explicit_fts_syntax(query) and _MEDIA_PROSE_RE.search(re.sub(r'"[^"]*"', " ", query)) is None
 
 
-# A PostgreSQL operator, or a word or quoted phrase with its minus and column name. "AT&T" is one word.
+# A PostgreSQL operator, or a word or quoted phrase with its minus and column name. "AT&T" is one word, "a&b:*" is two.
 _FTS_WORD_RE = re.compile(
-    r'([&|])|([-!]?(?:[A-Za-z_]\w*:(?!\*))?)("(?:[^"]|"")*"\*?|(?:[^\s&|]|&(?=\w))+)'
+    r'([&|])|([-!]?(?:[A-Za-z_]\w*:(?!\*))?)("(?:[^"]|"")*"\*?|(?:[^\s&|]|&(?=\w+\b(?!:\*)))+)'
 )
 _FTS_LABEL_RE = re.compile(r"([A-Za-z_]\w*):")
 
@@ -550,17 +550,18 @@ def _explicit_sqlite_fts_query(query: str, columns: dict[str, str]) -> str:
         label = _FTS_LABEL_RE.fullmatch(text)
         if label and label[1].lower() not in columns:
             continue
-        if words and words[-1] not in {"AND", "OR", "NOT"} and not re.search(r"[^\W_]", text):
-            continue
         scope = scope.replace("!", "-")
+        needed = scope.startswith("-") or not words or words[-1] in {"AND", "OR", "NOT"}
+        if not needed and not re.search(r"[^\W_]", text):
+            continue
         if text.endswith(":*"):
             text = text[:-2] + "*"
         if re.search(r'[()+<!&"]', text) and not re.fullmatch(r'"(?:[^"]|"")*"\*?', text):
-            if scope == "-" and text.startswith("(") and words:
+            if scope.startswith("-") and text.startswith("(") and words:
                 # A minus before a bracket excludes all its words, not only the first.
                 if words[-1] != "NOT":
                     words.append("NOT")
-                scope = ""
+                scope = scope[1:]
             prefix = "*" if text.endswith("*") else ""
             text = '"' + text.removesuffix("*").replace('"', '""') + '"' + prefix
         words.append(scope + text)

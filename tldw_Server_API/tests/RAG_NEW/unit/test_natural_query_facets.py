@@ -360,6 +360,8 @@ STATUTE = (
     "content:penalties (1990)", "content:(penalties emissions) (1990)", "emissions content:(penalties decree)",
     "(penalties -roses (%) decree", "(penalties -roses + decree", "(penalties -roses Note: decree", "(penalties&!roses",
     "Note: (%) OR penalties", "penalties NOT -(roses tulips)",
+    "penalties -( roses )", "penalties -(% roses)", "penalties -content:( roses )",
+    "emissions -content:(roses tulips)", "penalties !title:(statute thing)", "emissions&penalt:*",
 ])
 async def test_brackets_and_ampersands_stay_text_in_a_deliberate_search(media_database, query):
     add_policy(media_database, title="Statute", content=STATUTE)
@@ -372,6 +374,7 @@ async def test_brackets_and_ampersands_stay_text_in_a_deliberate_search(media_da
     "Clean Air Act (1991) penalties", "penalties (roses OR tulips)", "Section 309(cause) AND penalties",
     "penalties NOT (emissions OR roses)", "penalties -(emissions decree)", "penalties -emissions (1990)",
     "penalties & !emissions (1990)", 'AT&T "consent order"', "R&D AND roses", "consent&cause AND penalties",
+    "penalties -( decree )", "penalties -content:( decree )", "emissions -content:(penalties decree)",
 ])
 async def test_brackets_and_ampersands_do_not_widen_a_deliberate_search(media_database, query):
     add_policy(media_database, title="Statute", content=STATUTE)
