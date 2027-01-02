@@ -82,11 +82,38 @@ def ensure_sqlite_media_keyword_fts(db: Any, conn: sqlite3.Connection) -> None:
         raise SchemaError("Failed to install SQLite media and keyword search indexes") from exc
 
 
+# FTS5's own 'rebuild' would index deleted claims too.
+_SQLITE_CLAIMS_FTS_REPAIR_SQL = """
+INSERT INTO claims_fts(claims_fts) VALUES ('delete-all');
+INSERT INTO claims_fts(rowid, claim_text) SELECT id, claim_text FROM Claims WHERE deleted = 0;
+"""
+
+
+def _sqlite_claims_fts_repaired(conn: sqlite3.Connection) -> bool:
+    """Tell whether the stored update trigger came from a version that deletes claims from the index once.
+
+    Earlier versions deleted them twice, which corrupts the index. The comment in the trigger
+    is the marker: it is stored with the repair, and an earlier version overwrites it.
+    """
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='claims_au' "
+        "AND instr(sql, 'Only this trigger removes updated claims from the index')"
+    ).fetchone() is not None
+
+
 def ensure_sqlite_fts(db: Any, conn: sqlite3.Connection) -> None:
     """Install Media, Keywords and Claims search structures for a SQLite schema."""
     ensure_sqlite_media_keyword_fts(db, conn)
     conn.executescript(db._CLAIMS_FTS_TABLE_SQL)
-    conn.executescript(db._CLAIMS_FTS_TRIGGERS_SQL)
+    repair = "" if _sqlite_claims_fts_repaired(conn) else _SQLITE_CLAIMS_FTS_REPAIR_SQL
+    try:
+        with conn:  # Rolls back if the script fails part-way.
+            conn.executescript(f"BEGIN IMMEDIATE;{repair}{db._CLAIMS_FTS_TRIGGERS_SQL}COMMIT;")
+    except sqlite3.DatabaseError as exc:
+        if not repair or isinstance(exc, sqlite3.OperationalError):
+            raise
+        # A broken file must not take the other media down with the claims index. The next open retries.
+        logger.warning("Could not repair the SQLite claims search index (error_type={})", type(exc).__name__)
 
 
 def ensure_postgres_fts(db: Any, conn: Any) -> None:
