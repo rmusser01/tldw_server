@@ -78,13 +78,13 @@ def test_collections_close_releases_managed_backend_at_most_once(
     collections_db._uses_shared_content_backend = False
     collections_db._backend_refresh_suspended = False
 
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.DB_Management.Collections_DB.is_factory_managed_backend",
-        lambda candidate: candidate is backend,
-    )
+    def release(candidate):
+        released.append(candidate)
+        return candidate is backend
+
     monkeypatch.setattr(
         "tldw_Server_API.app.core.DB_Management.Collections_DB.release_managed_backend",
-        lambda candidate: released.append(candidate),
+        release,
     )
 
     collections_db.close()
