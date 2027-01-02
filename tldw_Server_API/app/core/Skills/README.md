@@ -46,6 +46,18 @@ such as `README` and `guide.csv`, can change the digest of an existing skill.
 - `exceptions.py` - module-specific exception types.
 - `builtin/` - package namespace for built-in skill assets.
 
+## Editing a skill
+
+Edits and overwrite imports share the per-user operation lock and publish one
+complete directory. An edit starts with a copy of the current bundle, including
+unmodified assets. An overwrite starts with the supplied files. Changing only a
+supporting file also advances the registry version.
+
+If publication stops between the directory swap and the registry update, the
+next registry sync uses the saved version and content hash to restore the prior
+bundle or retain the committed replacement. An ambiguous outcome preserves the
+copies for recovery. After a write error, reload the current version before retrying.
+
 ## How It Connects
 
 - `app/api/v1/endpoints/skills.py` exposes the REST API for listing, reading, writing, importing, exporting, and executing skills.
