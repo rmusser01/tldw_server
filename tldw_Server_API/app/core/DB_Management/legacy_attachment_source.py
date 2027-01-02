@@ -7,8 +7,9 @@ import hashlib
 import heapq
 import json
 import os
+import re
 import stat
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -21,6 +22,7 @@ if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
 
+_CANONICAL_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 LEGACY_ATTACHMENTS_DIRNAME = "notes_attachments"
 LEGACY_ATTACHMENT_META_SUFFIX = ".meta.json"
 LEGACY_ATTACHMENT_NOTE_PAGE_LIMIT = 200
@@ -45,7 +47,17 @@ class LegacyAttachmentCandidate:
 
 
 def safe_legacy_note_attachment_dirname(note_id: str) -> str:
-    """Derive the existing legacy directory name from an authoritative note ID."""
+    """Keep canonical UUID paths and key all other exact IDs without filesystem folding."""
+
+    if _CANONICAL_UUID.fullmatch(note_id):
+        return note_id
+    # The old sanitizer stripped leading dots, reserving this namespace even
+    # if a note ID happens to contain another note's complete digest.
+    return ".note-" + hashlib.sha256(note_id.encode("utf-8")).hexdigest()
+
+
+def _historical_dirname(note_id: str) -> str:
+    """Reproduce the old lossy name for detecting unresolved files only."""
 
     text = str(note_id or "").strip()
     if not text:
@@ -55,6 +67,53 @@ def safe_legacy_note_attachment_dirname(note_id: str) -> str:
         return safe
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
     return f"note_{digest}"
+
+
+def _directory_has_entries(base_fd: int, name: str, flags: int) -> bool:
+    """Return whether a confined child directory exists and contains any entry."""
+
+    if _entry_stat(Path(name), base_fd) is None:
+        return False
+    directory = os.open(name, flags, dir_fd=base_fd)
+    try:
+        with os.scandir(directory) as entries:
+            return next(entries, None) is not None
+    finally:
+        os.close(directory)
+
+
+def has_legacy_attachment_entries(
+    user_id: int | str,
+    note_id: str,
+    *,
+    user_root: Path | None = None,
+    owns_note: Callable[[str], bool] | None = None,
+) -> bool:
+    """Inspect exact and historical legacy directories without following links or creating paths."""
+
+    path = legacy_attachment_note_directory(user_id, note_id, user_root=user_root)
+    if _entry_stat(path.parent, None) is None:
+        return False
+    flags = LegacyAttachmentSource._secure_open_flags(directory=True)
+    base_fd = os.open(path.parent, flags)
+    try:
+        if _directory_has_entries(base_fd, path.name, flags):
+            return True
+        if path.name != note_id:
+            historical_name = _historical_dirname(note_id)
+            if "\x00" not in historical_name:
+                historical_stat = _entry_stat(Path(historical_name), base_fd)
+                if historical_stat is not None:
+                    canonical = historical_name.lower()
+                    if _CANONICAL_UUID.fullmatch(canonical) and owns_note is not None and owns_note(canonical):
+                        owned = _entry_stat(Path(canonical), base_fd)
+                        if owned is not None and os.path.samestat(historical_stat, owned):
+                            return False
+                    if _directory_has_entries(base_fd, historical_name, flags):
+                        return True
+        return False
+    finally:
+        os.close(base_fd)
 
 
 def legacy_attachment_base_directory(
@@ -196,14 +255,15 @@ class LegacyAttachmentSource:
                 "notes_attachment_source_note_not_found"
             )
         note_dir = self.note_directory(note_id)
-        if not note_dir.exists():
+        if _entry_stat(self._base_dir, None) is None:
             return ()
         base_fd = self._open_directory(self._base_dir)
         try:
-            note_fd = self._open_directory(
-                safe_legacy_note_attachment_dirname(note_id),
-                dir_fd=base_fd,
-            )
+            if note_dir.name != note_id:
+                self._check_historical_directory(note_id, base_fd)
+            if _entry_stat(Path(note_dir.name), base_fd) is None:
+                return ()
+            note_fd = self._open_directory(note_dir.name, dir_fd=base_fd)
             try:
                 names = heapq.nsmallest(
                     limit,
@@ -218,6 +278,30 @@ class LegacyAttachmentSource:
                 os.close(note_fd)
         finally:
             os.close(base_fd)
+
+    def _check_historical_directory(self, note_id: str, base_fd: int) -> None:
+        """Never guess which note owns untagged files or silently skip them at bootstrap."""
+
+        name = _historical_dirname(note_id)
+        if "\x00" in name:
+            return
+        historical = _entry_stat(Path(name), base_fd)
+        if historical is None:
+            return
+        # On a case-insensitive filesystem the old spelling can resolve to
+        # an owned UUID directory. Only that UUID can enumerate it.
+        canonical = name.lower()
+        if _CANONICAL_UUID.fullmatch(canonical) and self._notes.owns_note_id(canonical):
+            owned = _entry_stat(Path(canonical), base_fd)
+            if owned is not None and os.path.samestat(historical, owned):
+                return
+        historical_fd = self._open_directory(name, dir_fd=base_fd)
+        try:
+            with os.scandir(historical_fd) as entries:
+                if next(entries, None) is not None:
+                    raise LegacyAttachmentSourceError("notes_attachment_source_ambiguous")
+        finally:
+            os.close(historical_fd)
 
     def iter_candidate_chunks(
         self,

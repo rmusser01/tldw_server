@@ -22,6 +22,24 @@ Notebook-style knowledge management for creating, searching, tagging, and organi
   - Keywords: `POST /keywords/`, `GET /keywords/{id}`, `GET /keywords/text/{text}`, `GET /keywords/`, `DELETE /keywords/{id}`, `GET /keywords/search/`
   - Linking: `POST /{note_id}/keywords/{keyword_id}`, `DELETE /{note_id}/keywords/{keyword_id}`, `GET /{note_id}/keywords/`, `GET /keywords/{keyword_id}/notes/`
 
+Legacy attachment directories
+
+Before Sync v2 attachment activation, Notes and Web Clipper use the owner's
+`notes_attachments/` directory. Lowercase, hyphenated UUIDs keep their existing
+directories. Every other ID uses `.note-` followed by the lowercase SHA-256 hex
+digest of the exact UTF-8 ID. Include hidden directories in backups.
+
+Old sanitized names can represent several notes. The API never falls back to
+those paths. If Sync bootstrap reports `notes_attachment_source_ambiguous`,
+pause writers and back up the full directory, including metadata sidecars.
+Check ownership against the original notes or an independent backup. Keep
+unidentified files outside the live directory. Restore each verified file and
+its sidecar only to its owning note's directory, preserving any newer uploads.
+Retain the originals outside the live tree and retry bootstrap. A canonical UUID
+directory stays with that UUID even if another ID used to normalize to it.
+This procedure applies only to legacy storage before canonical authority
+is active (ADR-038).
+
 Related Endpoints (file:line)
 - tldw_Server_API/app/api/v1/endpoints/notes.py:97 — `GET /health`
 - tldw_Server_API/app/api/v1/endpoints/notes.py:168 — `POST /` (create)
