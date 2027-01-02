@@ -1,5 +1,7 @@
 # Repeat the 15-question PDF comparison
 
+The [requested details trial](PDF_REQUEST_COVERAGE_REVIEW.md) scored 71/90 with all first answers returned and 74/90 after adopted revisions. A later offline replay checks when a condition spreads to a different claim. Keep those results separate.
+
 The [outline and search fixes trial](PDF_OUTLINE_AND_SEARCH_FIXES_REVIEW.md) reports three passes per writer on the same passages as the trial before it for 14 of the 15 questions. First answers scored 71/90, with four refused by an overloaded server, and reached 78/90 after adopted rewrites.
 
 The [completed passages trial](PDF_COMPLETED_PASSAGES_REVIEW.md) reports three passes per writer with passages finished to whole sentences. First answers scored 77/90 and reached 82/90 after adopted rewrites.

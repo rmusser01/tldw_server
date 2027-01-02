@@ -485,6 +485,31 @@ def apply_rewrites(answer: dict, report: dict, reply: str) -> dict[str, Any] | N
     return {**answer, "summary": summary, "evidence": evidence}
 
 
+_LEADING_CONDITION = re.compile(
+    r"^(?:if|unless|provided|only if|as long as|because|once|until)\s+[^,;:!?\n—–]{1,300}(?=[,;:—–])"
+)
+
+
+def _spreads_condition(first: dict, second: dict) -> bool:
+    """Leave expanded conditions for review even if the second check approves each sentence."""
+    def body(row: dict) -> str:
+        key = qa_copy_key(row["text"], row["evidence_ids"])
+        return " ".join((key[0] if key else row["text"]).casefold().split())
+
+    # The summary and evidence list can contain the same claim. Count it just once.
+    before = {body(row) for row in first["findings"]}
+    after = {body(row) for row in second["findings"]}
+    conditions = {
+        match[0].rstrip() for row in first["findings"]
+        if row["status"] == "supported" and (match := _LEADING_CONDITION.match(body(row)))
+    }
+    for condition in conditions:
+        clause = re.compile(r"(?<!\w)" + re.escape(condition) + r"(?!\w)")
+        if sum(bool(clause.search(t)) for t in after) > sum(bool(clause.search(t)) for t in before):
+            return True
+    return False
+
+
 def adopt_revision(first: dict, second: dict) -> bool:
     """Prefer a revision if each sentence not already approved in the first report passes now."""
     def key(finding):
@@ -494,4 +519,4 @@ def adopt_revision(first: dict, second: dict) -> bool:
     return bool(second["findings"]) and all(
         row["status"] == "supported" or (row["status"] == "unsupported" and key(row) in approved)
         for row in second["findings"]
-    )
+    ) and not _spreads_condition(first, second)

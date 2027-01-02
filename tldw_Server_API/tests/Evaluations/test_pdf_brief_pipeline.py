@@ -489,3 +489,28 @@ def test_prior_approval_cannot_override_incomplete_checks_or_a_contradiction(sta
     second = _flagged_report(FLAGGED.replace("Growers", "Selected growers", 1))
     second["findings"][1]["status"] = status
     assert not adopt_revision(_flagged_report(FLAGGED, 0), second)
+
+
+@pytest.mark.parametrize("condition", [
+    "If the customer applies", "Provided the river falls", "Unless the permit expires",
+    "Because the shelter is full",
+])
+def test_auto_adoption_cannot_spread_one_approved_condition_to_a_second_duty(condition):
+    first = f"{condition}, a manager may release the hold [P1]. Clerks must log requests [P2]."
+    second = first.replace("Clerks", f"Clerks—{condition.lower()}—")
+    assert not adopt_revision(_flagged_report(first, 1), _flagged_report(second))
+
+
+def test_auto_adoption_allows_existing_shared_conditions_and_independent_corrections():
+    first = "If the bridge closes, ferries may run [P1]. If the bridge closes, buses stop [P2]."
+    other = "Unless the track floods, trains run [P3]."
+    report = _flagged_report(first, 1)
+    assert adopt_revision(report, _flagged_report(first.replace("buses stop", "buses may stop")))
+    assert adopt_revision(report, _flagged_report(first.split(" [P1]")[0] + " [P1]. " + other))
+    assert adopt_revision(report, _flagged_report(first + "\n\n" + first))
+
+
+def test_auto_adoption_compares_whole_condition_words():
+    first = "If the gate is open, visitors can enter [P1]. Shipments are recorded [P2]."
+    revised = first.replace("Shipments", "If the gate is opened, shipments")
+    assert adopt_revision(_flagged_report(first, 1), _flagged_report(revised))
