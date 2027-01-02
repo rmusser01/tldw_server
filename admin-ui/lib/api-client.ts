@@ -2232,7 +2232,7 @@ export const api = {
     requestJson<{
       group_by: string;
       range_days: number;
-      items: Array<{ entity_id: number; request_count: number; total_tokens: number; estimated_cost_usd: number }>;
+      items: Array<{ entity_id: number; request_count: number; total_tokens: number; estimated_cost_usd: number | null }>;
     }>(`/admin/usage/cost-attribution?group_by=${groupBy}&range_days=${rangeDays}`),
   getRiskWeights: () => requestJson<{
     weights: Record<string, { weight: number; cap: number }>;

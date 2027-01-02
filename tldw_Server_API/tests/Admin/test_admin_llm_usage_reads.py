@@ -8,6 +8,7 @@ and verify sargable date filtering via EXPLAIN QUERY PLAN. PostgreSQL dialect
 branches are covered by SQL-shape stubs following the existing backend-selection
 test conventions.
 """
+
 from __future__ import annotations
 
 import sqlite3
@@ -22,10 +23,8 @@ from tldw_Server_API.app.services import admin_scope_service
 from tldw_Server_API.app.services.admin_system_service import get_system_stats
 from tldw_Server_API.app.services.admin_usage_service import get_cost_attribution
 
-
 _INSERT_USAGE = (
-    "INSERT INTO llm_usage_log (ts, user_id, prompt_tokens, completion_tokens, total_tokens)"
-    " VALUES (?, ?, ?, ?, ?)"
+    "INSERT INTO llm_usage_log (ts, user_id, prompt_tokens, completion_tokens, total_tokens)" " VALUES (?, ?, ?, ?, ?)"
 )
 
 
@@ -90,17 +89,6 @@ def _find_query(queries: list[tuple[str, tuple[Any, ...]]], needles: tuple[str, 
     for sql, _params in queries:
         if all(needle in sql for needle in needles):
             return sql
-    raise AssertionError(
-        f"No captured query containing all of {needles}; captured: {[sql for sql, _ in queries]}"
-    )
-
-
-def _find_query_with_params(
-    queries: list[tuple[str, tuple[Any, ...]]], needles: tuple[str, ...]
-) -> tuple[str, tuple[Any, ...]]:
-    for sql, params in queries:
-        if all(needle in sql for needle in needles):
-            return sql, params
     raise AssertionError(
         f"No captured query containing all of {needles}; captured: {[sql for sql, _ in queries]}"
     )
@@ -173,6 +161,9 @@ async def test_cost_attribution_groups_by_user(tmp_path, monkeypatch, fresh_serv
         # 57 filler users (one small row each) so the hardcoded LIMIT 50 is exercised.
         rows.extend((now, filler, 1, 0, 1) for filler in range(4, 61))
         conn.executemany(_INSERT_USAGE, rows)
+        # Legacy rows can lack prices. A partial sum is unknown, a free call is zero.
+        conn.execute("UPDATE llm_usage_log SET total_cost_usd = 1.25 WHERE user_id = 1 AND total_tokens = 15")
+        conn.execute("UPDATE llm_usage_log SET total_cost_usd = 0 WHERE user_id = 3")
 
     async def _superadmin_org_ids(_principal: AuthPrincipal) -> list[int] | None:
         return None
@@ -180,9 +171,7 @@ async def test_cost_attribution_groups_by_user(tmp_path, monkeypatch, fresh_serv
     monkeypatch.setattr(admin_scope_service, "get_admin_org_ids", _superadmin_org_ids)
 
     async with pool.acquire() as db:
-        result = await get_cost_attribution(
-            principal=_admin_principal(), db=db, group_by="user", range_days=7
-        )
+        result = await get_cost_attribution(principal=_admin_principal(), db=db, group_by="user", range_days=7)
     items = result["items"]
     assert len(items) == 50, "hardcoded LIMIT 50 must cap grouped results"
     assert [int(item["entity_id"]) for item in items[:3]] == [2, 1, 3]
@@ -190,85 +179,20 @@ async def test_cost_attribution_groups_by_user(tmp_path, monkeypatch, fresh_serv
     assert items[0]["prompt_tokens"] == 300
     assert items[0]["completion_tokens"] == 200
     assert items[0]["total_tokens"] == 500
-    assert items[0]["estimated_cost_usd"] == 0.0015
+    assert items[0]["estimated_cost_usd"] is None
     assert items[1]["request_count"] == 2
     assert items[1]["prompt_tokens"] == 110
     assert items[1]["completion_tokens"] == 55
     assert items[1]["total_tokens"] == 165
+    assert items[1]["estimated_cost_usd"] is None
     assert items[2]["total_tokens"] == 50
+    assert items[2]["estimated_cost_usd"] == 0
 
 
 @pytest.mark.asyncio
-async def test_cost_attribution_org_scoped_uses_semi_join(tmp_path, monkeypatch, fresh_services) -> None:
-    """Org scoping filters to org members via a semi-join (SQLite).
-
-    group_by=user must not plain-JOIN org_members: that emits one row per
-    membership and double-counts multi-org members (TASK-13647). SQLite gets
-    the semi-join as an IN-subquery because the planner keeps an indexed
-    (user_id, ts) search for it, unlike an EXISTS (full index scan).
-    """
+async def test_cost_attribution_uses_billed_org_for_both_groupings(tmp_path, monkeypatch, fresh_services) -> None:
+    """Only the billed org sees a call, even if a user belongs to both orgs."""
     pool = await _make_authnz_pool(tmp_path, monkeypatch)
-    now = _utc_iso()
-    with sqlite3.connect(Path(pool.db_path)) as conn:
-        _seed_users(conn, range(1, 4))
-        conn.executemany(
-            "INSERT INTO organizations (id, name, slug) VALUES (?, ?, ?)",
-            [(10, "Org Ten", "org-ten"), (20, "Org Twenty", "org-twenty")],
-        )
-        conn.executemany(
-            "INSERT INTO org_members (org_id, user_id) VALUES (?, ?)",
-            [(10, 1), (10, 2), (20, 3)],
-        )
-        conn.executemany(
-            _INSERT_USAGE,
-            [
-                (now, 1, 100, 50, 150),
-                (now, 2, 30, 20, 50),
-                (now, 3, 999, 999, 1998),
-            ],
-        )
-
-    async def _org_ten_ids(_principal: AuthPrincipal) -> list[int]:
-        return [10]
-
-    monkeypatch.setattr(admin_scope_service, "get_admin_org_ids", _org_ten_ids)
-
-    async with pool.acquire() as inner:
-        recorder = _RecordingSqliteDb(inner)
-        result = await get_cost_attribution(
-            principal=_admin_principal(), db=recorder, group_by="user", range_days=7
-        )
-
-    entity_ids = sorted(int(item["entity_id"]) for item in result["items"])
-    assert entity_ids == [1, 2], "only org-10 members' usage must be returned"
-    sql, params = _find_query_with_params(recorder.queries, ("FROM llm_usage_log", "GROUP BY"))
-    assert "JOIN org_members om ON om.user_id = llm_usage_log.user_id" not in sql
-    assert (
-        "llm_usage_log.user_id IN (SELECT om2.user_id FROM org_members om2"
-        " WHERE om2.org_id IN (?))" in sql
-    )
-    assert params == ("-7 days", 10)
-    plan_detail = _assert_sqlite_uses_ts_index(Path(pool.db_path), sql, params)
-    # Stage 3 (admin perf A) delivered idx_org_members_org_user; the
-    # semi-join's org_members side must be an index search, not a table scan.
-    assert "idx_org_members_org_user" in plan_detail, (
-        f"org_members lookup not served by idx_org_members_org_user, plan: {plan_detail}"
-    )
-    assert "SCAN om" not in plan_detail
-
-
-@pytest.mark.asyncio
-async def test_cost_attribution_org_scoped_multi_org_user_not_double_counted(
-    tmp_path, monkeypatch, fresh_services
-) -> None:
-    """group_by=user must count each usage row once for multi-org members.
-
-    A user who belongs to two orgs inside the admin's scope would be summed
-    twice per row under the previous INNER JOIN (one row per membership).
-    group_by=org must keep the row-per-org attribution instead (TASK-13647).
-    """
-    pool = await _make_authnz_pool(tmp_path, monkeypatch)
-    now = _utc_iso()
     with sqlite3.connect(Path(pool.db_path)) as conn:
         _seed_users(conn, range(1, 3))
         conn.executemany(
@@ -277,45 +201,48 @@ async def test_cost_attribution_org_scoped_multi_org_user_not_double_counted(
         )
         conn.executemany(
             "INSERT INTO org_members (org_id, user_id) VALUES (?, ?)",
-            # User 1 is a member of BOTH scoped orgs; user 2 only org 10.
             [(10, 1), (20, 1), (10, 2)],
         )
+        conn.execute(
+            "INSERT INTO api_keys (id, user_id, key_hash, key_prefix, org_id) VALUES (7, 1, 'test', 'test', 20)"
+        )
         conn.executemany(
-            _INSERT_USAGE,
+            """INSERT INTO llm_usage_log
+               (user_id, billing_org_id, key_id, total_tokens, total_cost_usd, operation)
+               VALUES (?, ?, ?, ?, ?, ?)""",
             [
-                (now, 1, 100, 50, 150),
-                (now, 1, 10, 5, 15),
-                (now, 1, 30, 20, 50),
-                (now, 2, 40, 10, 50),
+                (1, 10, 7, 10, 0.001, "chat"),
+                (1, None, 7, 20, 0.02, "chat"),
+                (1, None, 7, 30, 0.3, "mcp_model_completion"),
+                (1, None, None, 40, 4.0, "chat"),
+                (2, 20, None, 50, 0.05, "mcp_model_completion"),
             ],
         )
 
-    async def _two_org_ids(_principal: AuthPrincipal) -> list[int]:
-        return [10, 20]
+    scope = [10]
 
-    monkeypatch.setattr(admin_scope_service, "get_admin_org_ids", _two_org_ids)
+    async def org_ids(_principal: AuthPrincipal) -> list[int]:
+        return scope
 
-    async with pool.acquire() as db:
-        by_user = await get_cost_attribution(
-            principal=_admin_principal(), db=db, group_by="user", range_days=7
-        )
-    user_items = {int(item["entity_id"]): item for item in by_user["items"]}
-    assert set(user_items) == {1, 2}
-    assert user_items[1]["request_count"] == 3, "each usage row counted exactly once"
-    assert user_items[1]["total_tokens"] == 215
-    assert user_items[2]["request_count"] == 1
-    assert user_items[2]["total_tokens"] == 50
+    monkeypatch.setattr(admin_scope_service, "get_admin_org_ids", org_ids)
+    async with pool.acquire() as inner:
+        recorder = _RecordingSqliteDb(inner)
 
-    async with pool.acquire() as db:
-        by_org = await get_cost_attribution(
-            principal=_admin_principal(), db=db, group_by="org", range_days=7
-        )
-    org_items = {int(item["entity_id"]): item for item in by_org["items"]}
-    assert set(org_items) == {10, 20}, "group_by=org must keep row-per-org attribution"
-    assert org_items[10]["request_count"] == 4
-    assert org_items[10]["total_tokens"] == 265
-    assert org_items[20]["request_count"] == 3
-    assert org_items[20]["total_tokens"] == 215
+        async def report(group: str) -> dict:
+            result = await get_cost_attribution(principal=_admin_principal(), db=recorder, group_by=group)
+            return {
+                row["entity_id"]: (row["request_count"], row["total_tokens"], row["estimated_cost_usd"])
+                for row in result["items"]
+            }
+
+        assert await report("user") == {1: (1, 10, 0.001)}
+        assert await report("org") == {10: (1, 10, 0.001)}
+        scope.append(20)
+        assert await report("user") == {1: (2, 30, pytest.approx(0.021)), 2: (1, 50, 0.05)}
+        assert await report("org") == {10: (1, 10, 0.001), 20: (2, 70, pytest.approx(0.07))}
+
+    for sql, params in recorder.queries:
+        _assert_sqlite_uses_ts_index(Path(pool.db_path), sql, params)
 
 
 class _PgTokensDb:
@@ -349,7 +276,7 @@ async def test_tokens_today_pg_dialect_uses_llm_usage_log() -> None:
     )
     assert "FROM llm_usage_log" in tokens_sql
     assert "llm_usage_v2" not in tokens_sql
-    assert "ts >= CURRENT_DATE" in tokens_sql
+    assert "AT TIME ZONE 'UTC'" in tokens_sql
     assert "date(created_at)" not in tokens_sql
     assert stats.tokens_today is not None
     assert stats.tokens_today.model_dump() == {"prompt": 1, "completion": 2, "total": 3}
@@ -377,52 +304,65 @@ class _PgCostDb:
 
 
 @pytest.mark.asyncio
-async def test_cost_attribution_pg_dialect_uses_llm_usage_log_and_org_semi_join(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+@pytest.mark.parametrize("group_by", ["user", "org"])
+async def test_cost_attribution_pg_dialect_scopes_billed_usage(monkeypatch: pytest.MonkeyPatch, group_by: str) -> None:
     db = _PgCostDb()
 
-    async def _org_ten_ids(_principal: AuthPrincipal) -> list[int]:
+    async def org_ids(_principal: AuthPrincipal) -> list[int]:
         return [10]
 
-    monkeypatch.setattr(admin_scope_service, "get_admin_org_ids", _org_ten_ids)
-
-    result = await get_cost_attribution(
-        principal=_admin_principal(), db=db, group_by="user", range_days=7
-    )
+    monkeypatch.setattr(admin_scope_service, "get_admin_org_ids", org_ids)
+    result = await get_cost_attribution(principal=_admin_principal(), db=db, group_by=group_by, range_days=7)
     assert len(result["items"]) == 1
     sql, params = db.fetch_calls[0]
     assert "FROM llm_usage_log" in sql
-    assert "llm_usage_v2" not in sql
-    assert "ts >= CURRENT_TIMESTAMP - ($1 * INTERVAL '1 day')" in sql
-    assert "datetime(created_at)" not in sql
-    assert "JOIN org_members om ON om.user_id = llm_usage_log.user_id" not in sql
-    assert (
-        "EXISTS (SELECT 1 FROM org_members om2"
-        " WHERE om2.user_id = llm_usage_log.user_id AND om2.org_id = ANY($2))" in sql
-    )
-    assert "GROUP BY llm_usage_log.user_id" in sql
+    assert "AT TIME ZONE 'UTC'" in sql
+    assert "billing_org_id" in sql
+    assert "org_members" not in sql
     assert params == (7, [10])
 
 
 @pytest.mark.asyncio
-async def test_cost_attribution_pg_dialect_org_grouping_keeps_plain_join(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """group_by=org must retain the row-per-org JOIN semantics (TASK-13647)."""
-    db = _PgCostDb()
+async def test_tokens_today_uses_utc_for_iso_offsets(tmp_path, monkeypatch, fresh_services) -> None:
+    """The ledger can contain offsets on either side of a UTC day boundary."""
+    pool = await _make_authnz_pool(tmp_path, monkeypatch)
+    with sqlite3.connect(Path(pool.db_path)) as conn:
+        _seed_users(conn, range(1, 2))
+        yesterday, today, tomorrow = conn.execute(
+            "SELECT date('now', '-1 day'), date('now'), date('now', '+1 day')"
+        ).fetchone()
+        conn.executemany(
+            _INSERT_USAGE,
+            [
+                (f"{yesterday}T22:00:00-02:00", 1, 2, 1, 3),
+                (f"{tomorrow}T01:00:00+02:00", 1, 4, 2, 6),
+                (f"{today}T01:00:00+02:00", 1, 8, 4, 12),
+                (f"{today}T22:00:00-02:00", 1, 16, 8, 24),
+            ],
+        )
+    async with pool.acquire() as db:
+        stats = await get_system_stats(db)
+    assert stats.tokens_today.model_dump() == {"prompt": 6, "completion": 3, "total": 9}
 
-    async def _org_ten_ids(_principal: AuthPrincipal) -> list[int]:
-        return [10]
 
-    monkeypatch.setattr(admin_scope_service, "get_admin_org_ids", _org_ten_ids)
+@pytest.mark.asyncio
+async def test_cost_window_uses_utc_for_iso_offsets(tmp_path, monkeypatch, fresh_services) -> None:
+    """ISO midnight belongs in the rolling window and a stale offset row does not."""
+    pool = await _make_authnz_pool(tmp_path, monkeypatch)
+    with sqlite3.connect(Path(pool.db_path)) as conn:
+        _seed_users(conn, range(1, 2))
+        start, today = conn.execute("SELECT date('now', '-7 days'), date('now')").fetchone()
+        conn.executemany(
+            "INSERT INTO llm_usage_log (ts, user_id, total_tokens, total_cost_usd) VALUES (?, 1, ?, ?)",
+            [(f"{start}T01:00:00+02:00", 99, 5.0), (f"{today}T00:00:00Z", 3, 0.25)],
+        )
 
-    await get_cost_attribution(
-        principal=_admin_principal(), db=db, group_by="org", range_days=7
-    )
-    sql, params = db.fetch_calls[0]
-    assert "JOIN org_members om ON om.user_id = llm_usage_log.user_id" in sql
-    assert "om.org_id = ANY($2)" in sql
-    assert "GROUP BY om.org_id" in sql
-    assert "EXISTS" not in sql
-    assert params == (7, [10])
+    async def all_orgs(_principal: AuthPrincipal) -> None:
+        return None
+
+    monkeypatch.setattr(admin_scope_service, "get_admin_org_ids", all_orgs)
+    async with pool.acquire() as db:
+        result = await get_cost_attribution(principal=_admin_principal(), db=db, group_by="user", range_days=7)
+    (item,) = result["items"]
+    assert item["total_tokens"] == 3
+    assert item["estimated_cost_usd"] == 0.25
