@@ -8,6 +8,7 @@ import socket
 import ssl
 import threading
 import time
+from datetime import date
 from typing import Any
 
 from loguru import logger
@@ -174,11 +175,12 @@ def record_watchlist_cluster_notifications(
     return inserted
 
 
-def _parse_email_recipients(raw_value: str | None) -> list[str]:
+def parse_email_recipients(raw_value: str | None) -> list[str]:
+    """Read stored recipients: a JSON list or comma-separated text."""
     if raw_value is None:
         return []
     text = str(raw_value).strip()
-    if not text:
+    if text in ("", "{}"):  # "{}": an empty list that older versions saved as a PostgreSQL array.
         return []
     try:
         payload = json.loads(text)
@@ -192,7 +194,7 @@ def _parse_email_recipients(raw_value: str | None) -> list[str]:
 def _normalize_review_channels(config_row: dict[str, Any]) -> dict[str, bool]:
     slack_url = config_row.get("slack_webhook_url")
     webhook_url = config_row.get("webhook_url")
-    email_recipients = _parse_email_recipients(config_row.get("email_recipients"))
+    email_recipients = parse_email_recipients(config_row.get("email_recipients"))
     return {
         "slack": bool(slack_url),
         "webhook": bool(webhook_url),
@@ -200,8 +202,18 @@ def _normalize_review_channels(config_row: dict[str, Any]) -> dict[str, bool]:
     }
 
 
-def _normalize_notification_row(row: dict[str, Any]) -> dict[str, Any]:
+def isoformat_timestamps(row: dict[str, Any], *fields: str) -> None:
+    """Convert PostgreSQL dates and datetimes to JSON-ready ISO 8601 text; SQLite text is kept."""
+    for field in fields:
+        value = row.get(field)
+        if isinstance(value, date):  # Includes datetime, its subclass.
+            row[field] = value.isoformat()
+
+
+def normalize_notification_row(row: dict[str, Any]) -> dict[str, Any]:
+    """Return a stored notification ready for a response or a webhook, with its payload decoded."""
     normalized = dict(row)
+    isoformat_timestamps(normalized, "created_at", "delivered_at")
     raw = normalized.get("payload_json")
     try:
         normalized["payload"] = json.loads(raw) if raw else {}
@@ -431,7 +443,7 @@ def deliver_claim_review_notifications_now(
 
         requested = set(normalized_ids)
         notifications = {
-            int(row["id"]): _normalize_notification_row(row)
+            int(row["id"]): normalize_notification_row(row)
             for row in owner_rows if row["id"] in requested and not row.get("delivered_at")
         }
         if not notifications:
@@ -442,7 +454,7 @@ def deliver_claim_review_notifications_now(
             destinations.append(("slack", config_row["slack_webhook_url"]))
         if channels["webhook"]:
             destinations.append(("webhook", config_row["webhook_url"]))
-        for address in dict.fromkeys(_parse_email_recipients(config_row.get("email_recipients"))):
+        for address in dict.fromkeys(parse_email_recipients(config_row.get("email_recipients"))):
             destinations.append(("email", address))
 
         pending_ids = sorted(notifications)

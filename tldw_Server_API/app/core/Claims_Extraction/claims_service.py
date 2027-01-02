@@ -60,6 +60,15 @@ from tldw_Server_API.app.core.Claims_Extraction.claims_notifications import (
     record_watchlist_cluster_notifications,
     submit_claims_notification_delivery,
 )
+from tldw_Server_API.app.core.Claims_Extraction.claims_notifications import (
+    isoformat_timestamps as _isoformat_timestamps,
+)
+from tldw_Server_API.app.core.Claims_Extraction.claims_notifications import (
+    normalize_notification_row as _normalize_notification_row,
+)
+from tldw_Server_API.app.core.Claims_Extraction.claims_notifications import (
+    parse_email_recipients as _parse_email_recipients,
+)
 from tldw_Server_API.app.core.Claims_Extraction.claims_rebuild_service import (
     get_claims_monitoring_system_user_id,
     get_claims_rebuild_service,
@@ -311,23 +320,9 @@ def _normalize_search_row(row: dict[str, Any]) -> dict[str, Any]:
     return normalized
 
 
-def _parse_email_recipients(raw_value: str | None) -> list[str]:
-    if raw_value is None:
-        return []
-    text = str(raw_value).strip()
-    if not text:
-        return []
-    try:
-        payload = json.loads(text)
-        if isinstance(payload, list):
-            return [str(v).strip() for v in payload if str(v).strip()]
-    except _CLAIMS_NONCRITICAL_EXCEPTIONS:
-        pass
-    return [item.strip() for item in text.split(",") if item.strip()]
-
-
 def _normalize_alert_row(row: dict[str, Any]) -> dict[str, Any]:
     normalized = dict(row)
+    _isoformat_timestamps(normalized, "created_at", "updated_at")
     normalized["email_recipients"] = _parse_email_recipients(row.get("email_recipients"))
     normalized["channels"] = _normalize_channels(
         row.get("channels_json") or row.get("channels")
@@ -350,21 +345,6 @@ def _normalize_review_rule(row: dict[str, Any]) -> dict[str, Any]:
     return normalized
 
 
-def _normalize_notification_row(row: dict[str, Any]) -> dict[str, Any]:
-    normalized = dict(row)
-    for field in ("created_at", "delivered_at"):
-        timestamp = normalized.get(field)
-        if isinstance(timestamp, datetime):
-            normalized[field] = timestamp.isoformat()
-    raw = normalized.get("payload_json")
-    try:
-        normalized["payload"] = json.loads(raw) if raw else {}
-    except _CLAIMS_NONCRITICAL_EXCEPTIONS:
-        normalized["payload"] = {}
-    normalized.pop("payload_json", None)
-    return normalized
-
-
 def _normalize_monitoring_event_row(row: dict[str, Any]) -> dict[str, Any]:
     normalized = dict(row)
     raw = normalized.get("payload_json")
@@ -379,6 +359,7 @@ def _normalize_monitoring_event_row(row: dict[str, Any]) -> dict[str, Any]:
 
 def _normalize_review_extractor_metrics_row(row: dict[str, Any]) -> dict[str, Any]:
     normalized = dict(row)
+    _isoformat_timestamps(normalized, "report_date", "created_at", "updated_at")
     raw = normalized.get("reason_code_counts_json")
     reason_payload: dict[str, int] = {}
     if raw:
@@ -1013,7 +994,7 @@ def _claims_monitoring_settings_snapshot() -> dict[str, Any]:
         "baseline_ratio": None,
         "slack_webhook_url": None,
         "webhook_url": None,
-        "email_recipients": [],
+        "email_recipients": None,
         "enabled": bool(settings.get("CLAIMS_MONITORING_ENABLED", False)),
     }
 
@@ -1570,6 +1551,8 @@ def _build_cluster_stats(db: MediaDatabase, owner_user_id: str | None) -> dict[s
                 "updated_at": row.get("updated_at"),
             }
         )
+    for item in (*top_payload, *hotspots):
+        _isoformat_timestamps(item, "updated_at")
 
     return {
         "total_clusters": total_clusters,
@@ -2070,6 +2053,7 @@ def update_claims_settings(
 
 def _normalize_monitoring_config_row(row: dict[str, Any]) -> dict[str, Any]:
     normalized = dict(row)
+    _isoformat_timestamps(normalized, "created_at", "updated_at")
     if normalized.get("threshold_ratio") is None:
         normalized["threshold_ratio"] = float(settings.get("CLAIMS_ALERT_THRESHOLD_DEFAULT", 0.2))
     normalized["email_recipients"] = _parse_email_recipients(row.get("email_recipients"))
@@ -2088,14 +2072,13 @@ def get_claims_monitoring_config(
     row = db.get_claims_monitoring_settings(target_user_id)
     if not row:
         defaults = _claims_monitoring_settings_snapshot()
-        email_json = json.dumps(defaults["email_recipients"]) if defaults.get("email_recipients") else None
         row = db.upsert_claims_monitoring_settings(
             user_id=target_user_id,
             threshold_ratio=defaults.get("threshold_ratio"),
             baseline_ratio=defaults.get("baseline_ratio"),
             slack_webhook_url=defaults.get("slack_webhook_url"),
             webhook_url=defaults.get("webhook_url"),
-            email_recipients=email_json,
+            email_recipients=defaults.get("email_recipients"),
             enabled=defaults.get("enabled"),
         )
     return _normalize_monitoring_config_row(row)
@@ -2681,6 +2664,7 @@ async def review_claim(
                     "reason_code": payload.get("reason_code"),
                     "reviewed_at": updated.get("reviewed_at") if isinstance(updated, dict) else None,
                 }
+                _isoformat_timestamps(notif_payload, "reviewed_at")
                 created = target_db.insert_claim_notification(
                     user_id=str(owner_user_id),
                     kind="review_update",
@@ -4034,6 +4018,7 @@ def list_claim_cluster_links(
     rows = db.list_claim_cluster_links(cluster_id=int(cluster_id), direction=direction)
     links: list[dict[str, Any]] = []
     for row in rows:
+        _isoformat_timestamps(row, "created_at")
         parent_id = int(row.get("parent_cluster_id") or 0)
         child_id = int(row.get("child_cluster_id") or 0)
         if parent_id == int(cluster_id):
@@ -4085,6 +4070,7 @@ def create_claim_cluster_link(
             "child_cluster_id": child_id,
             "relation_type": payload.get("relation_type"),
         }
+    _isoformat_timestamps(created, "created_at")
     created["direction"] = "outbound"
     return created
 
