@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as endpoint
+from tldw_Server_API.app.api.v1.utils import embeddings_requests
 from tldw_Server_API.tests.Embeddings.fakes import FakeAsyncRedisSummary
 
 pytestmark = pytest.mark.asyncio
@@ -54,7 +55,7 @@ async def observers(monkeypatch):
     async def acquire():
         return backend
 
-    monkeypatch.setattr(endpoint._requests, "_get_redis_client", acquire)
+    monkeypatch.setattr(embeddings_requests, "_get_redis_client", acquire)
     async with AsyncExitStack() as resources:
 
         async def subscribe(user_id=1):
@@ -95,8 +96,8 @@ async def test_simultaneous_observers_and_late_joiner_share_until_last_close(obs
 
 async def test_oversized_scan_page_is_capped_and_metadata_is_batched(observers, monkeypatch):
     backend, _ = observers
-    monkeypatch.setattr(endpoint._requests, "ORCH_SCAN_MAX_KEYS", 203)
-    sample = await endpoint._requests._build_orchestrator_snapshot(backend)
+    monkeypatch.setattr(embeddings_requests, "ORCH_SCAN_MAX_KEYS", 203)
+    sample = await embeddings_requests._build_orchestrator_snapshot(backend)
     assert sample["stages"]["embedding"]["processed"] == 406
     assert backend.individual == 0
     assert sum(backend.batches) == 203
@@ -118,7 +119,7 @@ async def test_poll_owner_priority_and_backend_are_independent(observers, monkey
     async def other():
         return Backend()
 
-    monkeypatch.setattr(endpoint._requests, "_get_redis_client", other)
+    monkeypatch.setattr(embeddings_requests, "_get_redis_client", other)
     assert (await _payload(await subscribe()))["priority"]["embedding"]["high"] == 0
 
 
@@ -189,14 +190,14 @@ async def test_distinct_redis_connections_share_only_within_one_tenant(redis_cli
 
 async def test_sparse_scans_have_a_finite_page_budget(observers, monkeypatch):
     backend, _ = observers
-    monkeypatch.setattr(endpoint._requests, "ORCH_SCAN_MAX_KEYS", 3)
+    monkeypatch.setattr(embeddings_requests, "ORCH_SCAN_MAX_KEYS", 3)
 
     async def sparse(cursor, **kwargs):
         backend.scans += 1
         return ((cursor + 1) % 20, [])
 
     monkeypatch.setattr(backend, "scan", sparse)
-    sample = await endpoint._requests._build_orchestrator_snapshot(backend)
+    sample = await embeddings_requests._build_orchestrator_snapshot(backend)
     assert sample["stages"]["embedding"]["processed"] == 0
     assert backend.scans == 3
 
@@ -224,8 +225,8 @@ async def test_only_known_redis_backends_share_across_pools(kind, monkeypatch):
         return {"backend": id(client.connection_pool)}
 
     monkeypatch.setenv("STREAMS_UNIFIED", "0")
-    monkeypatch.setattr(endpoint._requests, "_get_redis_client", acquire)
-    monkeypatch.setattr(endpoint._requests, "_build_orchestrator_snapshot", snapshot)
+    monkeypatch.setattr(embeddings_requests, "_get_redis_client", acquire)
+    monkeypatch.setattr(embeddings_requests, "_build_orchestrator_snapshot", snapshot)
     user = SimpleNamespace(id=2)
     async with AsyncExitStack() as resources:
 
