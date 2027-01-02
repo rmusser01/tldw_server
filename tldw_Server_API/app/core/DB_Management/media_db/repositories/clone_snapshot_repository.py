@@ -9,7 +9,7 @@ import math
 import re
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timezone
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Callable, TypeVar
 from uuid import UUID, uuid4
@@ -238,6 +238,9 @@ def _normalize_persisted_value(value: Any, *, depth: int = 0) -> Any:
             raise ValueError("clone snapshot bytes exceed the string bound")
         return {"type": "bytes", "hex": value.hex()}
     if isinstance(value, datetime):
+        # psycopg returns TIMESTAMPTZ in the session's zone; the offset is not part of the value.
+        if value.tzinfo is not None:
+            value = value.astimezone(timezone.utc)
         return value.isoformat()
     if isinstance(value, (date, time, Decimal, UUID)):
         if isinstance(value, Decimal) and not value.is_finite():

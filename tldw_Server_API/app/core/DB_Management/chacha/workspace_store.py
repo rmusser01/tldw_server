@@ -6316,12 +6316,12 @@ class WorkspaceStore:
             if note_id is None:
                 raise CharactersRAGDBError("Workspace note insert ID was unavailable.")
             row = conn.execute(
-                "SELECT * FROM workspace_notes WHERE workspace_id = ? AND id = ?",
-                (workspace_id, note_id),
+                research_quick_notes.project_sql(self._ctx) + " AND w.id=?",
+                (self._ctx.owner_user_id, workspace_id, note_id),
             ).fetchone()
-            if row is None:
+            note = research_quick_notes.projection(row)
+            if note is None:
                 raise CharactersRAGDBError("Workspace note insert could not be verified.")
-            note = dict(row)
         return note
 
     def link_canonical_quick_note(self, workspace_id: str, note_id: str, *, owner_id: str, tags: list[str] | None = None) -> dict | None:
@@ -6403,18 +6403,25 @@ class WorkspaceStore:
             f"UPDATE workspace_notes SET {', '.join(set_clauses)} "  # nosec B608 - column names are fixed above
             "WHERE workspace_id = ? AND id = ? AND version = ? AND deleted = 0 "
             "AND NOT EXISTS (SELECT 1 FROM research_quick_note_links l WHERE l.native_note=workspace_notes.id "
-            "AND l.workspace_id=workspace_notes.workspace_id AND l.owner_id=?) RETURNING *"
+            "AND l.workspace_id=workspace_notes.workspace_id AND l.owner_id=?) RETURNING id"
         )
         params.extend([workspace_id, note_id, expected_version, self._ctx.owner_user_id])
         with self._ctx.transaction() as conn:
-            updated = conn.execute(query, tuple(params)).fetchone()
+            updated = None
+            if conn.execute(query, tuple(params)).fetchone() is not None:
+                updated = research_quick_notes.projection(
+                    conn.execute(
+                        research_quick_notes.project_sql(self._ctx) + " AND w.id=?",
+                        (self._ctx.owner_user_id, workspace_id, note_id),
+                    ).fetchone()
+                )
             if updated is None:
                 raise ConflictError(
                     f"Note '{note_id}' concurrent update detected.",
                     entity="workspace_notes",
                     entity_id=str(note_id),
                 )
-            return dict(updated)
+            return updated
 
     def delete_workspace_note(self, workspace_id: str, note_id: int, *, expected_version: int | None = None) -> None:
         """Soft-delete a workspace note."""
