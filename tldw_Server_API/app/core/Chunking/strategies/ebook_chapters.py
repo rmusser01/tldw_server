@@ -8,12 +8,15 @@ import multiprocessing as mp
 import re
 import threading
 from collections.abc import Iterator, Sequence
-from contextlib import contextmanager, suppress
-from queue import Queue
+from contextlib import suppress
+from queue import Empty, Queue
+from time import monotonic
 from typing import Any, Optional
 
 from loguru import logger
+
 from tldw_Server_API.app.core.testing import is_truthy
+from tldw_Server_API.app.core.Utils import regex_spans
 
 from ..base import BaseChunkingStrategy, ChunkMetadata, ChunkResult
 from ..exceptions import InvalidInputError, ProcessingError
@@ -45,15 +48,12 @@ _MARKDOWN_HEADING_PREFIX_RE = re.compile(r"[ \t]*#{1,6}[ \t]+")
 
 
 def _chapter_sections(
-    text: str, markers: Sequence[re.Match[str] | tuple[int, int, str]],
+    text: str, markers: Sequence[tuple[int, int]],
 ) -> Iterator[tuple[int, int, int, str]]:
     """Yield source bounds, number and title, with section zero reserved for front matter."""
     start, title = 0, "Front matter"
-    for number, marker in enumerate(markers):
-        if isinstance(marker, tuple):
-            next_start, _, next_title = marker
-        else:
-            next_start, next_title = marker.start(), marker.group()
+    for number, (next_start, next_end) in enumerate(markers):
+        next_title = text[next_start:min(next_end, next_start + 1024)]
         line_start = text.rfind("\n", 0, next_start) + 1
         if line_start >= start and _MARKDOWN_HEADING_PREFIX_RE.fullmatch(text[line_start:next_start]):
             next_start = line_start
@@ -138,61 +138,6 @@ class EbookChapterChunkingStrategy(BaseChunkingStrategy):
             pass
         logger.debug(f"EbookChapterChunkingStrategy initialized for language: {language}")
 
-    @contextmanager
-    def _regex_timeout(self, seconds):
-        """
-        Cross-platform context manager for regex timeout to prevent ReDoS attacks.
-        Uses threading instead of signals for Windows compatibility.
-        """
-        result = {'completed': False, 'error': None}
-
-        def target_func(func, args, kwargs):
-            try:
-                result['value'] = func(*args, **kwargs)
-                result['completed'] = True
-            except _EBOOK_CHUNKING_NONCRITICAL_EXCEPTIONS as e:
-                result['error'] = e
-                result['completed'] = True
-
-        # For cross-platform compatibility, we'll use a different approach
-        # This wraps the regex operation in a way that can be interrupted
-        class RegexTimeout:
-            def __init__(self, timeout_seconds):
-                self.timeout_seconds = timeout_seconds
-                self.timed_out = False
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, exc_type, exc_val, exc_tb):
-                pass
-
-            def run_with_timeout(self, func, *args, **kwargs):
-                """Run a function with a timeout."""
-                result_container = {'value': None, 'error': None}
-
-                def wrapper():
-                    try:
-                        result_container['value'] = func(*args, **kwargs)
-                    except _EBOOK_CHUNKING_NONCRITICAL_EXCEPTIONS as e:
-                        result_container['error'] = e
-
-                thread = threading.Thread(target=wrapper, daemon=True)
-                thread.start()
-                thread.join(timeout=self.timeout_seconds)
-
-                if thread.is_alive():
-                    # Thread is still running after timeout
-                    self.timed_out = True
-                    raise ProcessingError("Regex operation timed out - possible ReDoS attack")
-
-                if result_container['error']:
-                    raise result_container['error']
-
-                return result_container['value']
-
-        yield RegexTimeout(seconds)
-
     @staticmethod
     def _is_simple_safe_pattern(pattern: str) -> bool:
         r"""Allow only a restricted subset of regex constructs considered safe.
@@ -254,120 +199,76 @@ class EbookChapterChunkingStrategy(BaseChunkingStrategy):
         return True
 
     @staticmethod
-    def _finditer_worker(pattern: str, text: str, flags: int, out_queue: "mp.Queue") -> None:
-        """Worker process to run regex finditer safely and return spans.
-
-        Sends a list of (start, end, group0) tuples via the queue.
-        """
+    def _receive_spans(output: Queue, deadline: float, process: mp.Process | None = None) -> list[tuple[int, int]]:
+        """Read the single outcome before joining a worker that may be flushing it."""
         try:
-            compiled = re.compile(pattern, flags)
-            results: list[tuple[int, int, str]] = []
-            for m in compiled.finditer(text):
-                # Limit group length to avoid huge IPC payloads
-                g = m.group(0)
-                if len(g) > 1024:
-                    g = g[:1024]
-                results.append((m.start(), m.end(), g))
-            out_queue.put(("ok", results))
-        except _EBOOK_CHUNKING_NONCRITICAL_EXCEPTIONS as e:
-            out_queue.put(("err", str(e)))
+            status, payload = output.get(timeout=max(0.0, deadline - monotonic()))
+        except Empty as exc:
+            if process is not None and process.exitcode is not None:
+                raise ProcessingError("Regex worker exited without a result") from exc
+            raise ProcessingError("Regex operation timed out") from exc
+        if status == "timeout" or monotonic() >= deadline:
+            raise ProcessingError("Regex operation timed out")
+        if status == "overflow":
+            raise ProcessingError("Too many chapter markers")
+        if status != "ok":
+            raise ProcessingError(f"Regex execution failed: {payload}")
+        return payload
 
-    def _run_finditer_process(self, pattern: str, text: str, flags: int, timeout_s: float) -> list[tuple[int, int, str]]:
-        """Run regex finditer in a separate process and enforce a hard timeout."""
-        ctx = mp.get_context("fork") if hasattr(mp, "get_context") else mp
-        q: mp.Queue = ctx.Queue()
-        p = ctx.Process(target=self._finditer_worker, args=(pattern, text, flags, q))
-        p.daemon = True
-        p.start()
-        p.join(timeout_s)
-        if p.is_alive():
+    def _run_finditer_process(
+        self, pattern: str, text: str, flags: int, timeout_s: float
+    ) -> list[tuple[int, int]]:
+        """Run once using the platform start method and a shared delivery/exit deadline."""
+        ctx = mp.get_context()
+        deadline = monotonic() + timeout_s
+        output = ctx.Queue(maxsize=1)
+        try:
+            process = ctx.Process(
+                target=regex_spans.collect_spans,
+                args=(pattern, text, flags, self.MAX_CHAPTER_MARKERS, deadline, output),
+                daemon=True,
+            )
             try:
-                p.terminate()
+                process.start()
+                try:
+                    spans = self._receive_spans(output, deadline, process)
+                finally:
+                    process.join(max(0.0, deadline - monotonic()))
+                if process.is_alive():
+                    raise ProcessingError("Regex operation timed out")
+                if process.exitcode:
+                    raise ProcessingError("Regex worker exited unsuccessfully")
+                return spans
             finally:
-                p.join(1)
-            raise ProcessingError("Regex operation timed out - possible ReDoS attack (process)")
-        if not q.empty():
-            st, pl = q.get_nowait()
-            if st == "ok":
-                return pl  # type: ignore[return-value]
-            raise ProcessingError(f"Regex execution failed: {pl}")
-        raise ProcessingError("Regex execution failed without result (process)")
+                if process.pid is not None and process.is_alive():
+                    process.terminate()
+                    process.join(1)
+                    if process.is_alive():
+                        process.kill()
+                        process.join()
+                process.close()
+        finally:
+            output.close()
+            output.join_thread()
 
-    def _safe_finditer(self, pattern: str, text: str, flags: int, timeout_s: float) -> list[tuple[int, int, str]]:
-        """Run regex finditer in a separate process with a deadline.
-
-        Returns list of (start, end, group0) tuples or raises ProcessingError on timeout/error.
-        """
-        if not getattr(self, "_disable_mp", True):
+    def _safe_finditer(
+        self, pattern: str, text: str, flags: int, timeout_s: float
+    ) -> list[tuple[int, int]]:
+        """Only use a thread when explicitly configured. Never retry a rejected scan."""
+        if not self._disable_mp:
             try:
                 return self._run_finditer_process(pattern, text, flags, timeout_s)
-            except _EBOOK_CHUNKING_NONCRITICAL_EXCEPTIONS as e:
-                logger.warning(f"Process-based regex execution failed; falling back to thread: {e}")
-        # Fallback to thread-based execution when multiprocessing is disabled/unavailable
-        done_q: Queue = Queue(maxsize=1)
-
-        def _runner():
-            try:
-                compiled = re.compile(pattern, flags)
-                results: list[tuple[int, int, str]] = []
-                for m in compiled.finditer(text):
-                    g = m.group(0)
-                    if len(g) > 1024:
-                        g = g[:1024]
-                    results.append((m.start(), m.end(), g))
-                done_q.put(("ok", results))
-            except _EBOOK_CHUNKING_NONCRITICAL_EXCEPTIONS as e:  # pragma: no cover - defensive
-                done_q.put(("err", str(e)))
-
-        t = threading.Thread(target=_runner, daemon=True)
-        t.start()
-        t.join(timeout_s)
-        if t.is_alive():
-            # Abandon the work; enforce hard limit by failing fast.
-            raise ProcessingError("Regex operation timed out - possible ReDoS attack (thread)")
-        try:
-            status, payload = done_q.get_nowait()
-        except _EBOOK_CHUNKING_NONCRITICAL_EXCEPTIONS:
-            raise ProcessingError("Regex execution failed without result (thread)") from None
-        if status == "ok":
-            return payload  # type: ignore[return-value]
-        raise ProcessingError(f"Regex execution failed: {payload}")
-
-    def _timed_finditer(self, pattern: str, text: str, flags: int, timeout_s: float) -> list[tuple[int, int, str]]:
-        """Run a simple finditer in a daemon thread with a timeout.
-
-        Even for simple patterns, guard execution to avoid unexpected hangs.
-        Returns list of (start, end, group0) tuples.
-        """
-        if not getattr(self, "_disable_mp", True):
-            try:
-                return self._run_finditer_process(pattern, text, flags, timeout_s)
-            except _EBOOK_CHUNKING_NONCRITICAL_EXCEPTIONS as e:
-                logger.warning(f"Process-based regex execution failed; falling back to thread: {e}")
-        done_q: Queue = Queue(maxsize=1)
-
-        def _runner():
-            try:
-                compiled = re.compile(pattern, flags)
-                results: list[tuple[int, int, str]] = []
-                for m in compiled.finditer(text):
-                    g = m.group(0)
-                    if len(g) > 1024:
-                        g = g[:1024]
-                    results.append((m.start(), m.end(), g))
-                done_q.put(("ok", results))
-            except _EBOOK_CHUNKING_NONCRITICAL_EXCEPTIONS as e:
-                done_q.put(("err", str(e)))
-
-        t = threading.Thread(target=_runner, daemon=True)
-        t.start()
-        t.join(timeout_s)
-        if t.is_alive():
-            raise ProcessingError("Regex operation timed out - possible ReDoS attack (timed)")
-        status, payload = done_q.get()
-        if status == "ok":
-            return payload  # type: ignore[return-value]
-        raise ProcessingError(f"Regex execution failed: {payload}")
+            except (AssertionError, EOFError, OSError, RuntimeError, ValueError) as exc:
+                raise ProcessingError(f"Regex worker unavailable: {exc}") from exc
+        deadline = monotonic() + timeout_s
+        output: Queue = Queue(maxsize=1)
+        worker = threading.Thread(
+            target=regex_spans.collect_spans,
+            args=(pattern, text, flags, self.MAX_CHAPTER_MARKERS, deadline, output),
+            daemon=True,
+        )
+        worker.start()
+        return self._receive_spans(output, deadline)
 
     def _validate_regex_pattern(self, pattern: str) -> bool:
         """
@@ -448,15 +349,8 @@ class EbookChapterChunkingStrategy(BaseChunkingStrategy):
                 )
                 logger.debug(f"Using {self.language} chapter pattern")
 
-            # Find all chapter markers; prefer direct search for simple safe patterns
             try:
-                if self._is_simple_safe_pattern(chapter_pattern):
-                    # Still guard with a timeout, even for simple patterns
-                    chapter_markers = self._timed_finditer(chapter_pattern, text, re.MULTILINE, self.REGEX_TIMEOUT)
-                else:
-                    spans = self._safe_finditer(chapter_pattern, text, re.MULTILINE, self.REGEX_TIMEOUT)
-                    # Reconstruct minimal marker info from spans (we need only starts)
-                    chapter_markers = spans
+                chapter_markers = self._safe_finditer(chapter_pattern, text, re.MULTILINE, self.REGEX_TIMEOUT)
             except _EBOOK_CHUNKING_NONCRITICAL_EXCEPTIONS as e:
                 logger.warning(f"Chapter marker detection timed out or failed ({e}); falling back to size-based split")
                 return self._split_by_size(text, max_size, overlap)
@@ -464,11 +358,6 @@ class EbookChapterChunkingStrategy(BaseChunkingStrategy):
             if not chapter_markers:
                 logger.info("No chapter markers found, treating entire text as single chapter")
                 # No chapters found, split by size if needed
-                return self._split_by_size(text, max_size, overlap)
-
-            # Hard cap number of markers to prevent pathological cases
-            if isinstance(chapter_markers, list) and len(chapter_markers) > self.MAX_CHAPTER_MARKERS:
-                logger.warning("Too many chapter markers detected; applying size-based split to avoid overload")
                 return self._split_by_size(text, max_size, overlap)
 
             logger.debug(f"Found {len(chapter_markers)} chapter markers")
@@ -614,13 +503,8 @@ class EbookChapterChunkingStrategy(BaseChunkingStrategy):
                     self.CHAPTER_PATTERNS['default']
                 )
 
-            # Find all chapter markers; prefer direct search for simple safe patterns
             try:
-                if self._is_simple_safe_pattern(chapter_pattern):
-                    chapter_markers = list(re.finditer(chapter_pattern, text, re.MULTILINE))
-                else:
-                    spans = self._safe_finditer(chapter_pattern, text, re.MULTILINE, self.REGEX_TIMEOUT)
-                    chapter_markers = spans
+                chapter_markers = self._safe_finditer(chapter_pattern, text, re.MULTILINE, self.REGEX_TIMEOUT)
             except _EBOOK_CHUNKING_NONCRITICAL_EXCEPTIONS as e:
                 logger.warning(f"Chapter marker detection timed out or failed ({e}); falling back to size-based split (metadata)")
                 bounds = _trim_bounds(0, len(text))
