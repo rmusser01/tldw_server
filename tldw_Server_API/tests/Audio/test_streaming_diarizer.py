@@ -62,8 +62,23 @@ async def test_streaming_diarizer_assigns_speakers(tmp_path, monkeypatch):
     assert info["speaker_id"] == 0
     assert info["speaker_label"] == "SPEAKER_0"
 
+    second_meta = {
+        "segment_id": 2,
+        "segment_start": 1.0,
+        "segment_end": 2.0,
+        "chunk_start": 1.0,
+        "chunk_end": 2.0,
+        "text": "second speaker",
+    }
+    second_info = await diarizer.label_segment(audio, second_meta)
+    assert second_info is not None
+    assert second_info["speaker_id"] == 1
+    assert second_info["speaker_label"] == "SPEAKER_1"
+
     mapping, audio_path, speakers = await diarizer.finalize()
     assert mapping[1]["speaker_id"] == 0
+    assert mapping[2]["speaker_id"] == 1
     assert audio_path is not None
     assert Path(audio_path).exists()
     assert speakers and len(speakers) == 2
+    assert all("total_time" in s and "segment_count" in s for s in speakers)

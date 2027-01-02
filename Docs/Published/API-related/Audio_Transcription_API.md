@@ -550,7 +550,9 @@ Add a `diarization` object inside the config message to enable per-segment speak
 
 - When enabled, every finalized segment includes `speaker_id`/`speaker_label`.
 - On `commit`, the server emits a `diarization_summary` frame containing `speaker_map`, aggregate speaker stats, and (optionally) the path to the persisted WAV file for replay or offline reprocessing.
-- `store_audio` writes the full session audio to the provided directory (defaults to the system temp directory).
+- The live diarizer analyzes at most 30 seconds per model call. Long inputs are processed in blocks of at most 15 seconds to preserve overlapping context. The server uses shared speech duration to match each window’s speaker numbers to session labels. A speaker returning after leaving the window may receive a different label.
+- A commit summarizes all finalized intervals since the last reset. It reuses live assignments without running a second diarization pass.
+- With `store_audio`, the server stages new samples on disk until commit and appends them to the session WAV. Overlapping decoder samples are counted once. A reset or disconnect discards uncommitted samples and keeps previously committed audio. Without this option, the server removes each temporary analysis WAV after use.
 
 ##### VAD Fallback Behavior
 
@@ -561,7 +563,7 @@ Add a `diarization` object inside the config message to enable per-segment speak
   - `false`: Treat VAD failure as fatal for diarization and return an error.
 - Torch Hub cache directory is configured via `TORCH_HOME` (preferred) or `TORCH_HUB`, and the server sets `torch.hub.set_dir(...)` to ensure the directory is respected.
 - To run in a locked-down/no-network environment, set `diarization.enable_torch_hub_fetch=false` to disable hub fetching entirely. With `diarization.allow_vad_fallback=true` (default), the server will fall back to a single full-span speech region when VAD is not available.
-- Audio persistence prefers `soundfile`. If not available, the server falls back to `scipy.io.wavfile` or the standard `wave` module (16-bit PCM). A warning is logged when falling back.
+- Audio persistence prefers `soundfile`. If not available, the server falls back to the standard `wave` module (16-bit PCM). A warning is logged when falling back.
 
 ##### Embedding Model Local-Only Mode
 
