@@ -844,6 +844,20 @@ class _SyncReadBudget:
     deadline: float | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class _SyncRequestBody:
+    json: Any | None = None
+    data: Any | None = None
+    content: str | bytes | None = None
+    files: Any | None = None
+
+    def __post_init__(self) -> None:
+        if self.content is not None and (
+            self.data is not None or self.json is not None or self.files is not None
+        ):
+            raise ValueError("fetch: content cannot be combined with data, json or files")
+
+
 class _AiohttpResponse:
     def __init__(self, response: Any, body: bytes) -> None:
         self._response = response
@@ -1070,10 +1084,7 @@ class HttpxAdapter:
             headers=headers,
             cookies=cookies,
             params=params,
-            json=json,
-            data=data,
-            content=content,
-            files=files,
+            body=_SyncRequestBody(json=json, data=data, content=content, files=files),
             timeout=timeout,
             allow_redirects=allow_redirects,
             proxies=proxies,
@@ -4869,10 +4880,7 @@ def _fetch_httpx_response(
     headers: dict[str, str] | None = None,
     cookies: dict[str, str] | None = None,
     params: dict[str, Any] | None = None,
-    json: Any | None = None,
-    data: Any | None = None,
-    content: str | bytes | None = None,
-    files: Any | None = None,
+    body: _SyncRequestBody = _SyncRequestBody(),
     timeout: float | httpx.Timeout | None = None,
     allow_redirects: bool = True,
     proxies: str | dict[str, str] | None = None,
@@ -4898,8 +4906,7 @@ def _fetch_httpx_response(
     """
     if httpx is None:  # pragma: no cover
         raise RuntimeError("httpx is not available")  # noqa: TRY003
-    if content is not None and (data is not None or json is not None or files is not None):
-        raise ValueError("fetch: content cannot be combined with data, json or files")
+    json, data, content, files = body.json, body.data, body.content, body.files
     max_response_bytes = read_budget.max_response_bytes
     on_response_chunk = read_budget.on_response_chunk
     deadline = read_budget.deadline
@@ -4933,8 +4940,6 @@ def _fetch_httpx_response(
         else {}
     )
     request_io: Callable[..., httpx.Response] = _httpx_request_io
-    if content is not None:
-        request_io_kwargs["content"] = content
     if on_response_chunk is not None:
         request_io_kwargs["on_response_chunk"] = on_response_chunk
     if deadline is not None:
@@ -4983,6 +4988,7 @@ def _fetch_httpx_response(
                     params=hop.params,
                     json=hop.json,
                     data=hop.data,
+                    content=hop.content,
                     files=hop.files,
                     timeout=timeout,
                     follow_redirects=False,
@@ -5019,7 +5025,7 @@ def _fetch_httpx_response(
             attributes=_http_trace_attributes(method, url),
         ):
             for attempt in range(1, attempts + 1):
-                hop = _RedirectHop(url, method_upper, headers, cookies, params, json, data, files)
+                hop = _RedirectHop(url, method_upper, headers, cookies, params, json, data, files, content)
                 cur_url = url
                 redirects = 0
                 while True:
@@ -5345,8 +5351,7 @@ def fetch(*args, **kwargs):
     """Dual-mode fetch helper.
 
     - If called with keyword 'method', delegates to the HTTPX response API and
-      returns an httpx.Response (backward compatible with existing callers).
-      Use ``content`` to send raw bytes or text instead of ``data``, ``json`` or ``files``.
+      returns an httpx.Response (accepting ``content`` instead of ``data``/``json``/``files``).
       Set `sensitive_observability=True` when the URL is request-derived and
       must be redacted from logs, metrics, and tracing attributes.
       When retries are enabled and `files` are provided, file-like objects must
