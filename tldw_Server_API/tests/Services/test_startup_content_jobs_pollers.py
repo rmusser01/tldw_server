@@ -6,6 +6,7 @@ import sys
 import threading
 from collections.abc import Callable
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -139,6 +140,7 @@ def _standalone_config(
         "reading_digest_jobs_task",
         "calendar_sync_jobs_task",
         "calendar_sync_scheduler_task",
+        "chat_document_jobs_task",
         "chat_macros_jobs_task",
         "llamacpp_acquisition_jobs_task",
         "visual_identity_jobs_task",
@@ -219,6 +221,7 @@ def test_content_jobs_worker_specs_use_expected_names() -> None:
         "reading_digest_jobs_task",
         "calendar_sync_jobs_task",
         "calendar_sync_scheduler_task",
+        "chat_document_jobs_task",
         "chat_macros_jobs_task",
         "llamacpp_acquisition_jobs_task",
         "visual_identity_jobs_task",
@@ -249,6 +252,7 @@ def test_content_jobs_worker_spec_factories_delegate_to_existing_worker_services
         ("reading_digest_jobs_task", "_run_reading_digest_jobs_worker_service"),
         ("calendar_sync_jobs_task", "_run_calendar_sync_jobs_worker_service"),
         ("calendar_sync_scheduler_task", "_run_calendar_sync_scheduler_service"),
+        ("chat_document_jobs_task", "_run_chat_document_jobs_worker_service"),
         ("chat_macros_jobs_task", "_run_chat_macros_jobs_worker_service"),
         ("llamacpp_acquisition_jobs_task", "_run_llamacpp_acquisition_jobs_worker_service"),
         ("visual_identity_jobs_task", "_run_visual_identity_jobs_worker_service"),
@@ -286,6 +290,7 @@ def test_content_jobs_worker_spec_factories_delegate_to_existing_worker_services
         ("reading_digest_jobs_task", "reading_digest_jobs_task-stop"),
         ("calendar_sync_jobs_task", "calendar_sync_jobs_task-stop"),
         ("calendar_sync_scheduler_task", "calendar_sync_scheduler_task-stop"),
+        ("chat_document_jobs_task", "chat_document_jobs_task-stop"),
         ("chat_macros_jobs_task", "chat_macros_jobs_task-stop"),
         ("llamacpp_acquisition_jobs_task", "llamacpp_acquisition_jobs_task-stop"),
         ("visual_identity_jobs_task", "visual_identity_jobs_task-stop"),
@@ -375,6 +380,39 @@ def test_content_jobs_worker_spec_predicates_use_route_enabled_arguments(
         (("companion",), {}),
         (("scheduled-tasks-recurring-question",), {"default_stable": False}),
     ]
+
+
+def test_chat_document_worker_follows_chat_route_and_sidecar_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Consume accepted Chat work by default, unless the deployment owns it elsewhere."""
+    monkeypatch.delenv("CHAT_DOCUMENT_JOBS_WORKER_ENABLED", raising=False)
+    spec = _specs_by_name(_import_startup_content_jobs_pollers())["chat_document_jobs_task"]
+    context = _context(route_enabled=lambda key, **_kwargs: key == "chat")
+    live = replace(context, test_mode=False)
+    assert spec.enabled(live)
+    assert not spec.enabled(context)
+    assert not spec.enabled(replace(live, route_enabled=lambda *_args, **_kwargs: False))
+    monkeypatch.setenv("CHAT_DOCUMENT_JOBS_WORKER_ENABLED", "false")
+    assert not spec.enabled(live)
+    monkeypatch.setenv("CHAT_DOCUMENT_JOBS_WORKER_ENABLED", "true")
+    assert spec.enabled(context)
+    assert not spec.enabled(replace(live, sidecar_mode=True))
+
+
+@pytest.mark.asyncio
+async def test_chat_document_worker_stops_from_lifecycle_event(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """A real idle document consumer exits when its lifecycle owner quiesces Jobs."""
+    monkeypatch.delenv("JOBS_DB_URL", raising=False)
+    monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "jobs.db"))
+    spec = _specs_by_name(_import_startup_content_jobs_pollers())["chat_document_jobs_task"]
+    assert spec.factory is not None
+    stop = asyncio.Event()
+    worker = asyncio.ensure_future(spec.factory(_context(), stop))
+    await asyncio.sleep(0)
+    assert not worker.done()
+    stop.set()
+    await asyncio.wait_for(worker, timeout=5)
 
 
 def test_tts_jobs_worker_runs_in_process_by_default(monkeypatch: pytest.MonkeyPatch) -> None:

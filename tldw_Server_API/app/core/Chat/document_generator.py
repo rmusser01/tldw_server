@@ -34,7 +34,6 @@ from typing import Any, Literal, Optional, Union, overload
 from loguru import logger
 
 from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAPIError
-from tldw_Server_API.app.core.Chat.chat_helpers import extract_response_content
 from tldw_Server_API.app.core.Chat.chat_service import perform_chat_api_call as chat_api_call
 from tldw_Server_API.app.core.Chat.response_processor import extract_text_from_content
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseError
@@ -43,6 +42,11 @@ from tldw_Server_API.app.core.DB_Management.chacha.generated_document_queries im
 
 # Local imports
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
+from tldw_Server_API.app.core.LLM_Calls.provider_results import (
+    content_filter_refusal,
+    provider_result_contains_error,
+    provider_stream_error_payload,
+)
 from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
     PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
     ProviderCallCredentials,
@@ -63,6 +67,53 @@ _DOCGEN_NONCRITICAL_EXCEPTIONS = (
     DatabaseError,
     sqlite3.Error,
 )
+
+
+def _document_finish_error(
+    payload: dict[str, Any], choice: dict[str, Any], message: dict[str, Any]
+) -> dict[str, Any] | None:
+    """Return a bounded error for an explicitly refused or unfinished document."""
+    event_type = payload.get("type")
+    reason = choice.get("finish_reason") or payload.get("stop_reason")
+    if event_type == "response.incomplete":
+        response = payload.get("response")
+        details = response.get("incomplete_details") if isinstance(response, dict) else None
+        if isinstance(details, dict):
+            reason = details.get("reason") or reason
+    if isinstance(reason, str):
+        reason = reason.lower()
+    if (
+        message.get("refusal")
+        or event_type in ("response.refusal.delta", "response.refusal.done")
+        or reason in ("content_filter", "refusal", "safety")
+    ):
+        refusal = content_filter_refusal(payload)
+        return {"error": {"code": refusal.failure_code, "message": refusal.detail}}
+    if reason in ("length", "max_tokens", "max_output_tokens"):
+        return provider_stream_error_payload("provider_output_limit")
+    if event_type == "response.failed" or reason in ("failed", "error"):
+        return provider_stream_error_payload("provider_unavailable")
+    if event_type in ("response.incomplete", "response.cancelled") or reason in (
+        "incomplete",
+        "cancelled",
+        "tool_calls",
+        "function_call",
+    ):
+        return {"error": {"code": "document_incomplete", "message": "The provider did not complete the document."}}
+    return None
+
+
+def document_response_content(payload: dict[str, Any]) -> tuple[Any, dict[str, Any] | None]:
+    """Check completion before exposing assistant content to streaming or saved documents."""
+    choices = payload.get("choices")
+    choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+    message = choice.get("delta") or choice.get("message")
+    if not isinstance(message, dict):
+        message = {}
+    finish_error = _document_finish_error(payload, choice, message)
+    if finish_error or message.get("role") not in (None, "assistant"):
+        return None, finish_error
+    return message.get("content", choice.get("text")), None
 
 
 class DocumentType(Enum):
@@ -381,6 +432,7 @@ class DocumentGeneratorService:
         credentials_resolved: bool = False,
         provider_credentials: Optional[ProviderCallCredentials] = None,
         return_record: bool = False,
+        persist: bool = True,
     ) -> Union[str, dict[str, Any]]:
         """
         Generate a document from conversation.
@@ -397,6 +449,7 @@ class DocumentGeneratorService:
             credentials_resolved: Whether the supplied key/config snapshot is authoritative
             provider_credentials: Opaque in-memory credential snapshot for this call
             return_record: Return the exact saved row for a non-streaming request
+            persist: False lets a worker save the output under its own active lease.
 
         Returns:
             Generated document content or job info for async generation
@@ -457,8 +510,8 @@ class DocumentGeneratorService:
                 provider_credentials=provider_credentials,
             )
 
-            if not stream:
-                # Save the generated document
+            if not stream and persist:
+                # Workers defer publication until the lease and cancellation checks.
                 generation_time_ms = int((time.time() - start_time) * 1000)
                 record = self._save_generated_document(
                     conversation_id=normalized_conversation_id,
@@ -478,7 +531,7 @@ class DocumentGeneratorService:
             return result
 
         except _DOCGEN_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Failed to generate {document_type.value}: {e}")
+            logger.error("Failed to generate {}: {}", document_type.value, type(e).__name__)
             raise ChatAPIError(f"Failed to generate document: {str(e)}") from e
 
     def _call_llm(
@@ -538,8 +591,15 @@ class DocumentGeneratorService:
         )
         if stream:
             return response
-        content = extract_response_content(response)
-        if content is None:
+        if provider_result_contains_error(response, legacy_error_prefix=True):
+            raise ChatAPIError("Provider reported a document generation error.")
+        if isinstance(response, dict):
+            content, finish_error = document_response_content(response)
+            if finish_error is not None:
+                raise ChatAPIError("Provider did not complete the document.")
+        else:
+            content = response
+        if not isinstance(content, str) or not content.strip():
             raise ChatAPIError("LLM returned empty document content.")
         return content
 
@@ -808,7 +868,7 @@ class DocumentGeneratorService:
         """
         from uuid import uuid4
 
-        job_id=str(uuid4())
+        job_id = str(uuid4())
         try:
             self.store.create_job(
                 job_id,
@@ -836,6 +896,26 @@ class DocumentGeneratorService:
         if row is None:
             return None
         job = dict(row)
+        config = job.pop("prompt_config")
+        # Older rows lack a dispatch. Keep these pollable and cancellable without automatically billing an owner.
+        if job["status"] in {"pending", "in_progress"} and config.get("dispatch"):
+            from tldw_Server_API.app.core.Jobs.worker_utils import jobs_manager_from_env
+
+            dispatch = jobs_manager_from_env().get_job_or_archived_by_uuid(
+                config["dispatch"], domain="chat_documents", owner_user_id=str(config["owner"])
+            )
+            state = dispatch.get("status") if dispatch else None
+            if state in {"failed", "quarantined", "cancelled"}:
+                if state == "cancelled":
+                    self.store.cancel_job(job_id)
+                else:
+                    self.store.fail_unsettled(job_id)
+                updated = self.store.job(job_id)
+                if not updated:
+                    return None
+                job = dict(updated)
+                config = job.pop("prompt_config")
+        job["document_id"] = config.get("document_id")
         conversation_id = job["conversation_id"]
         job["conversation_id"] = str(conversation_id) if conversation_id is not None else ""
         return job

@@ -149,11 +149,68 @@ class DocumentGenerationStore:
     def job(self, job_id: str) -> dict | None:
         query = self._scoped(
             """SELECT job_id, conversation_id, document_type, status, provider, model,
-                result_content, error_message, created_at, started_at, completed_at FROM generation_jobs""",
+                result_content, error_message, created_at, started_at, completed_at, prompt_config FROM generation_jobs""",
             job_id=job_id,
         )
         row = self._read(*query).fetchone()
-        return dict(row) if row else None
+        if row is None:
+            return None
+        job = dict(row)
+        config = job["prompt_config"] or {}
+        job["prompt_config"] = json.loads(config) if isinstance(config, str) else config
+        return job
+
+    def begin_attempt(self, job_id: str) -> bool:
+        """A replacement lease may resume a generation interrupted before publication."""
+        query = self._scoped(
+            "UPDATE generation_jobs SET status='in_progress', started_at=COALESCE(started_at, CURRENT_TIMESTAMP)",
+            " AND status IN ('pending','in_progress')",
+            job_id=job_id,
+        )
+        with self.db.transaction() as conn:
+            return conn.execute(*query).rowcount == 1
+
+    def finish_attempt(self, job: dict[str, Any], content: str | None, elapsed_ms: int) -> bool:
+        """Publish the document and its receipt together, unless cancellation already won."""
+        query, params = self._scoped(
+            "UPDATE generation_jobs SET status=?, completed_at=CURRENT_TIMESTAMP, result_content=?, error_message=?",
+            " AND status='in_progress'",
+            job_id=job["job_id"],
+        )
+        values = ("completed", content, None) if content else ("failed", None, "Document generation failed.")
+        with self.db.transaction() as conn:
+            if conn.execute(query, (*values, *params)).rowcount != 1:
+                return False
+            if content:
+                kind = job["document_type"]
+                record = self.insert_document(
+                    conversation_id=job["conversation_id"],
+                    document_type=kind,
+                    title=kind.replace("_", " ").title(),
+                    content=content,
+                    provider=job["provider"],
+                    model=job["model"],
+                    generation_time_ms=elapsed_ms,
+                    token_count=None,
+                    metadata={"generation_job_id": job["job_id"]},
+                )
+                update, args = self._scoped(
+                    "UPDATE generation_jobs SET prompt_config=?", job_id=job["job_id"]
+                )
+                config = {**job["prompt_config"], "document_id": record["id"]}
+                conn.execute(update, (json.dumps(config), *args))
+        return True
+
+    def fail_unsettled(self, job_id: str) -> None:
+        """Reflect exhausted shared work without replacing a committed item or cancellation."""
+        query = self._scoped(
+            "UPDATE generation_jobs SET status='failed', completed_at=CURRENT_TIMESTAMP, "
+            "error_message='Document worker could not complete the job.'",
+            " AND status IN ('pending','in_progress')",
+            job_id=job_id,
+        )
+        with self.db.transaction() as conn:
+            conn.execute(*query)
 
     def update_job(self, job_id: str, status: str, content: str | None, error: str | None) -> bool:
         """Update only active jobs so the first terminal transition keeps its result."""

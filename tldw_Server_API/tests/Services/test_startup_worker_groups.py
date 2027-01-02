@@ -109,6 +109,7 @@ def test_collect_startup_worker_specs_accepts_real_provider_graph() -> None:
         "calendar_sync_jobs_task",
         "calendar_sync_scheduler_task",
         "chatbooks_cleanup",
+        "chat_document_jobs_task",
         "chat_macros_jobs_task",
         "claim_vector_recovery",
         "claims_alerts_task",

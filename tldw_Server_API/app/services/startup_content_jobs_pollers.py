@@ -287,6 +287,17 @@ def provide_content_jobs_worker_specs(
             enabled=_calendar_sync_scheduler_enabled,
         ),
         stop_event_worker_spec(
+            name="chat_document_jobs_task",
+            worker_service=_run_chat_document_jobs_worker_service,
+            category="jobs",
+            phase=ShutdownPhase.JOB_POLLER_QUIESCE,
+            enabled=partial(
+                _inprocess_content_worker_enabled,
+                flag_key="CHAT_DOCUMENT_JOBS_WORKER_ENABLED",
+                route_key="chat",
+            ),
+        ),
+        stop_event_worker_spec(
             name="chat_macros_jobs_task",
             worker_service=_run_chat_macros_jobs_worker_service,
             category="jobs",
@@ -1252,6 +1263,13 @@ def _run_calendar_sync_scheduler_service(stop_event: Any) -> Any:
     )
 
     return _run_calendar_sync_scheduler(stop_event)
+
+
+def _run_chat_document_jobs_worker_service(stop_event: asyncio.Event) -> Any:
+    """Load the document consumer only when the lifecycle starts this worker."""
+    from tldw_Server_API.app.core.Chat.document_jobs_worker import run_chat_document_jobs_worker
+
+    return run_chat_document_jobs_worker(stop_event)
 
 
 def _run_chat_macros_jobs_worker_service(stop_event: Any) -> Any:

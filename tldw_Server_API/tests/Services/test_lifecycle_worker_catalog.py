@@ -225,6 +225,7 @@ TASK5_JOB_POLLER_SPEC_NAMES = {
     "tts_jobs_task",
     "audiobook_jobs_task",
     "audio_studio_jobs_task",
+    "chat_document_jobs_task",
     "chat_macros_jobs_task",
     "presentation_render_jobs_task",
     "scheduled_tasks_recurring_question_jobs_task",
