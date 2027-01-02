@@ -383,7 +383,7 @@ def test_search_notes_rejects_excessive_raw_keyword_tokens(client_with_notes_db:
     assert "maximum raw tokens is 100" in response.json()["detail"]
 
 
-def test_search_notes_falls_back_to_integer_total_when_count_fails(
+def test_search_notes_keeps_paging_when_count_fails(
     client_with_notes_db: TestClient,
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -407,27 +407,29 @@ def test_search_notes_falls_back_to_integer_total_when_count_fails(
     def fail_count(*args, **kwargs):
         raise RuntimeError("count unavailable")
 
-    monkeypatch.setattr(CharactersRAGDB, "count_notes_matching", fail_count)
-    response = client.get(
-        "/api/v1/notes/search/",
-        params={"query": "Fallback", "limit": 2, "offset": 1},
-    )
-    assert response.status_code == 200, response.text
-    payload = response.json()
-    assert payload["count"] == 2
-    assert payload["total"] == 3
-    assert payload["pagination"]["total"] == 3
+    for method, filters in (
+        ("count_notes_matching", {"query": "Fallback"}),
+        ("count_notes_matching_keywords", {"tokens": "fallback-topic"}),
+        ("count_note_titles_matching", {"query": "Fallback", "title_only": "true"}),
+    ):
 
-    monkeypatch.setattr(CharactersRAGDB, "count_notes_matching_keywords", fail_count)
-    keyword_response = client.get(
-        "/api/v1/notes/search/",
-        params=[("tokens", "fallback-topic"), ("limit", "2"), ("offset", "1")],
-    )
-    assert keyword_response.status_code == 200, keyword_response.text
-    keyword_payload = keyword_response.json()
-    assert keyword_payload["count"] == 2
-    assert keyword_payload["total"] == 3
-    assert keyword_payload["pagination"]["total"] == 3
+        def page(offset: int, filters=filters):
+            response = client.get("/api/v1/notes/search/", params={**filters, "limit": 2, "offset": offset})
+            assert response.status_code == 200, response.text  # nosec B101
+            return response.json()
+
+        exact = page(1)
+        assert exact["total"] == exact["pagination"]["total"] == 3  # nosec B101
+        assert exact["has_more"] is False and exact["next_offset"] is None  # nosec B101
+        with monkeypatch.context() as counter:
+            counter.setattr(CharactersRAGDB, method, fail_count)
+            for offset, count, next_offset in [(0, 2, 2), (1, 2, 3), (2, 1, None), (3, 0, None)]:
+                payload = page(offset)
+                assert payload["count"] == count  # nosec B101
+                for meta in (payload, payload["pagination"]):
+                    assert meta["total"] is None  # nosec B101
+                    assert meta["has_more"] is (next_offset is not None)  # nosec B101
+                    assert meta["next_offset"] == next_offset  # nosec B101
 
 
 def test_list_and_search_pagination_and_404s(client_with_notes_db: TestClient):

@@ -26,6 +26,47 @@ class _ProjectedTask:
     projection: dict[str, Any]
 
 
+class _ProjectionIndex:
+    """Match against one live snapshot, consuming each projection at most once."""
+
+    def __init__(self, live_tasks: list[_ProjectedTask], items: list[ParsedChecklistItem]) -> None:
+        self._parsed_counts = Counter(item.locator.normalized_text_hash for item in items)
+        self._live_counts: Counter[str] = Counter()
+        self._by_locator: dict[tuple[int, int, str, int], int | None] = {}
+        self._by_block: dict[tuple[str, int, str], int] = {}
+        self.matched: set[int] = set()
+        for index, projected in enumerate(live_tasks):
+            row = projected.projection
+            text_hash = row["normalized_text_hash"]
+            occurrence = row["occurrence_index"]
+            self._live_counts[text_hash] += 1
+            key = (row["line_number"], row["start_offset"], text_hash, occurrence)
+            # A colliding locator cannot be consumed by fallback either, because
+            # its hash is duplicated in the original live snapshot.
+            self._by_locator[key] = None if key in self._by_locator else index
+            self._by_block[text_hash, occurrence, row["block_fingerprint"]] = index
+
+    def is_ambiguous(self, item: ParsedChecklistItem) -> bool:
+        """Fallback requires unique text on both sides, even after earlier matches."""
+        text_hash = item.locator.normalized_text_hash
+        return self._parsed_counts[text_hash] > 1 or self._live_counts[text_hash] > 1
+
+    def take(self, item: ParsedChecklistItem) -> int | None:
+        """Prefer an exact location even for duplicate text or edited child content."""
+        locator = item.locator
+        index = self._by_locator.get(
+            (locator.line_number, locator.start_offset, locator.normalized_text_hash, locator.occurrence_index)
+        )
+        if index is None and not self.is_ambiguous(item):
+            index = self._by_block.get(
+                (locator.normalized_text_hash, locator.occurrence_index, locator.block_fingerprint)
+            )
+        if index is None or index in self.matched:
+            return None
+        self.matched.add(index)
+        return index
+
+
 ProjectionDecision = Literal[
     "no_change",
     "task_to_note",
@@ -126,13 +167,7 @@ class NotesTaskReconciler:
                 owner_user_id=owner_user_id,
                 dataset_id=dataset_id,
             )
-            parsed_hash_counts = Counter(item.locator.normalized_text_hash for item in parsed.items)
-            live_hash_counts = Counter(
-                projected.projection["normalized_text_hash"]
-                for projected in live_tasks
-            )
-
-            matched_live_indexes: set[int] = set()
+            projections = _ProjectionIndex(live_tasks, parsed.items)
             matched_task_ids: list[str] = []
             created_task_ids: list[str] = []
             unlinked_task_ids: list[str] = []
@@ -146,16 +181,9 @@ class NotesTaskReconciler:
                     placeholder_warning_count += 1
                     continue
 
-                match_index = self._find_match(
-                    item=item,
-                    live_tasks=live_tasks,
-                    matched_live_indexes=matched_live_indexes,
-                    parsed_hash_counts=parsed_hash_counts,
-                    live_hash_counts=live_hash_counts,
-                )
-
+                match_index = projections.take(item)
                 if match_index is None:
-                    if self._is_ambiguous_hash(item, parsed_hash_counts, live_hash_counts):
+                    if projections.is_ambiguous(item):
                         ambiguous_count += 1
                     task = db.create_task(
                         owner_user_id=owner_user_id,
@@ -192,7 +220,6 @@ class NotesTaskReconciler:
                     created_task_ids.append(task["id"])
                     continue
 
-                matched_live_indexes.add(match_index)
                 projected = live_tasks[match_index]
                 task = projected.task
                 changed_task = self._task_record_differs(task, item)
@@ -233,7 +260,7 @@ class NotesTaskReconciler:
                 matched_task_ids.append(task["id"])
 
             for index, projected in enumerate(live_tasks):
-                if index in matched_live_indexes:
+                if index in projections.matched:
                     continue
                 task = projected.task
                 unlinked = db.mark_task_unlinked(
@@ -344,55 +371,3 @@ class NotesTaskReconciler:
             _ProjectedTask(task=pair["task"], projection=pair["projection"])
             for pair in projected_pairs
         ]
-
-    def _find_match(
-        self,
-        *,
-        item: ParsedChecklistItem,
-        live_tasks: list[_ProjectedTask],
-        matched_live_indexes: set[int],
-        parsed_hash_counts: Counter[str],
-        live_hash_counts: Counter[str],
-    ) -> int | None:
-        locator_matches = [
-            index
-            for index, projected in enumerate(live_tasks)
-            if index not in matched_live_indexes
-            and self._projection_matches_locator(projected.projection, item)
-        ]
-        if len(locator_matches) == 1:
-            return locator_matches[0]
-
-        if self._is_ambiguous_hash(item, parsed_hash_counts, live_hash_counts):
-            return None
-
-        unique_hash_matches = [
-            index
-            for index, projected in enumerate(live_tasks)
-            if index not in matched_live_indexes
-            and projected.projection["normalized_text_hash"] == item.locator.normalized_text_hash
-            and projected.projection["occurrence_index"] == item.locator.occurrence_index
-            and projected.projection["block_fingerprint"] == item.locator.block_fingerprint
-        ]
-        if len(unique_hash_matches) == 1:
-            return unique_hash_matches[0]
-        return None
-
-    @staticmethod
-    def _is_ambiguous_hash(
-        item: ParsedChecklistItem,
-        parsed_hash_counts: Counter[str],
-        live_hash_counts: Counter[str],
-    ) -> bool:
-        text_hash = item.locator.normalized_text_hash
-        return parsed_hash_counts[text_hash] > 1 or live_hash_counts[text_hash] > 1
-
-    @staticmethod
-    def _projection_matches_locator(projection: dict[str, Any], item: ParsedChecklistItem) -> bool:
-        locator = item.locator
-        return (
-            projection["line_number"] == locator.line_number
-            and projection["start_offset"] == locator.start_offset
-            and projection["normalized_text_hash"] == locator.normalized_text_hash
-            and projection["occurrence_index"] == locator.occurrence_index
-        )
