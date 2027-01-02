@@ -55,6 +55,7 @@ Note: This README follows the project-wide template to help contributors quickly
   - `api_key_manager` and `virtual_keys` provide API/Virtual key issuance, rotation, validation, and budgets.
   - `rate_limiter.RateLimiter` enforces token-bucket limits and lockouts; `quotas` records usage.
   - `orgs_teams`, `rbac`, `permissions`, `org_rbac` provide RBAC resolution and checks.
+  - JWT and API-key requests share up to four concurrent RBAC lookups per event loop. Waiting requests queue before executor submission. A cancelled request leaves its slot occupied until the database read finishes.
 - Data Models & DB (SQLite migrations in `migrations.py`; Postgres extras in `pg_migrations_extra.py`):
   - Core tables: `users`, `sessions`, `api_keys`, `api_key_audit_log`, `token_blacklist`, `password_history`.
   - Registration/reset: `registration_codes`, `password_reset_tokens`.
