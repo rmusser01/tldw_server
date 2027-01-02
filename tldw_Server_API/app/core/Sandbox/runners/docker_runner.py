@@ -294,6 +294,36 @@ class DockerRunner:
             # Unreachable daemon or missing inspect response cannot prove termination.
             return True
 
+    @staticmethod
+    def _create_dedicated_network(egress_net_name: str, deadline: datetime) -> None:
+        try:
+            subprocess.run(
+                ["docker", "network", "create", "--ipv6=false", egress_net_name],
+                check=True,
+                timeout=max(1, int((deadline - datetime.utcnow()).total_seconds())),
+            )
+        except _DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS as e:
+            raise RuntimeError("egress allowlist requires a dedicated IPv4 network") from e
+
+    def _create_container(
+        self,
+        cmd: list[str],
+        deadline: datetime,
+        *,
+        run_id: str,
+        egress_net_name: str | None,
+        egress_label: str,
+    ) -> str:
+        try:
+            remaining = max(1, int((deadline - datetime.utcnow()).total_seconds()))
+            return subprocess.check_output(cmd, text=True, timeout=remaining, stderr=subprocess.DEVNULL).strip()
+        except (OSError, ValueError) as exc:
+            self._cleanup_egress_resources(egress_net_name, egress_label, cleanup_rules=False)
+            self._clear_run_tracking(run_id)
+            if isinstance(exc, FileNotFoundError):
+                raise RuntimeError("docker binary not found in PATH") from None
+            raise
+
     def start_run(self, run_id: str, spec: RunSpec, session_workspace: str | None = None) -> RunStatus:
         logger.debug("Sandbox runtime=docker stage=prepare run_id={}", run_id)
         # Fake mode for tests/CI without Docker
@@ -363,13 +393,8 @@ class DockerRunner:
             cmd += ["--network", "none"]
         elif net_policy == "allowlist":
             if enforced and granular:
-                # A dedicated IPv4 bridge is part of the allowlist enforcement contract.
-                try:
-                    egress_net_name = f"tldw_sbx_{run_id[:12]}"
-                    subprocess.run(["docker", "network", "create", "--ipv6=false", egress_net_name], check=True, timeout=max(1, int((deadline - datetime.utcnow()).total_seconds())))
-                    cmd += ["--network", egress_net_name]
-                except _DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS as e:
-                    raise RuntimeError("egress allowlist requires a dedicated IPv4 network") from e
+                egress_net_name = f"tldw_sbx_{run_id[:12]}"
+                cmd += ["--network", egress_net_name]
             elif enforced and not granular:
                 logger.info("Sandbox Docker egress allowlist (coarse): applying network=none")
                 cmd += ["--network", "none"]
@@ -671,14 +696,21 @@ class DockerRunner:
         started = datetime.utcnow()
         hub = get_hub()
 
+        # Finish validation and staging before acquiring a dedicated bridge.
+        if egress_net_name:
+            try:
+                self._create_dedicated_network(egress_net_name, deadline)
+            except RuntimeError:
+                _cleanup_staged_inputs()
+                raise
+
         try:
-            remaining = max(1, int((deadline - datetime.utcnow()).total_seconds()))
-            cid = subprocess.check_output(cmd, text=True, timeout=remaining, stderr=subprocess.DEVNULL).strip()
-        except FileNotFoundError:
+            cid = self._create_container(
+                cmd, deadline, run_id=run_id, egress_net_name=egress_net_name, egress_label=egress_label
+            )
+        except (OSError, ValueError, RuntimeError):
             _cleanup_staged_inputs()
-            self._cleanup_egress_resources(egress_net_name, egress_label, cleanup_rules=False)
-            self._clear_run_tracking(run_id)
-            raise RuntimeError("docker binary not found in PATH") from None
+            raise
         except subprocess.TimeoutExpired:
             _cleanup_staged_inputs()
             self._cleanup_egress_resources(egress_net_name, egress_label, cleanup_rules=False)
@@ -807,13 +839,10 @@ class DockerRunner:
             # Resolve allowlist with wildcard/suffix support and apply atomically
             try:
                 raw = os.getenv("SANDBOX_EGRESS_ALLOWLIST") or getattr(app_settings, "SANDBOX_EGRESS_ALLOWLIST", "")
-            except _DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS:
-                raw = ""
-            allow_targets: list[str] = expand_allowlist_to_targets(raw)
-            try:
+                allow_targets = expand_allowlist_to_targets(raw)
                 rules = apply_egress_rules_atomic(container_ip, allow_targets, egress_label)
             except _DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS as e:
-                logger.debug(f"egress allowlist: iptables apply failed: {e}")
+                logger.debug(f"egress allowlist: policy setup failed: {e}")
                 return _abort_egress_setup(f"egress allowlist setup failed: {e}", e)
             if not rules:
                 return _abort_egress_setup("egress allowlist setup failed: no rules were installed")

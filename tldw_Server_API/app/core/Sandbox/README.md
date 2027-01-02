@@ -82,7 +82,11 @@ Resolving a hostname pins addresses; it does not authorize an HTTP Host or TLS
 identity, and other services on a shared address remain reachable. An owned
 chain with a terminal DROP attaches ahead of existing INPUT/FORWARD rules and
 is read back before releasing the workload startup gate. IPv6 and extra
-container networks are rejected. Live firewall changes by another host
+container networks are rejected. The runner creates the dedicated bridge
+after preparing the command and staging inputs. If address lookup, destination
+expansion, or rule verification fails, it leaves the workload gated and
+requests container removal. It retains ownership until removal is confirmed,
+then cleans up the run's rules and bridge. Live firewall changes by another host
 administrator still require operational coordination.
 
 Docker collects stdout/stderr concurrently in bounded chunks and uses bounded
