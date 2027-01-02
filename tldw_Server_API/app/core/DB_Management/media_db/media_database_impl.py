@@ -1066,7 +1066,7 @@ class MediaDatabase:
 
     DROP TRIGGER IF EXISTS claims_au;
     CREATE TRIGGER IF NOT EXISTS claims_au AFTER UPDATE ON Claims BEGIN
-        -- Remove previous terms then re-index when not deleted
+        -- Only this trigger removes updated claims from the index.
         INSERT INTO claims_fts(claims_fts, rowid, claim_text)
         SELECT 'delete', OLD.id, OLD.claim_text WHERE OLD.deleted = 0;
         INSERT INTO claims_fts(rowid, claim_text)

@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
 from tldw_Server_API.app.core.DB_Management.media_db.media_database_impl import (
     MediaDatabase,
 )
@@ -347,16 +348,9 @@ def test_update_claim_review_returns_current_row_when_no_fields_change() -> None
     assert runtime_module.update_claim_review(db, 11) == row
 
 
-@pytest.mark.parametrize(
-    ("backend_type", "expect_sqlite_cleanup"),
-    [
-        (BackendType.SQLITE, True),
-        (BackendType.POSTGRESQL, False),
-    ],
-)
-def test_soft_delete_claims_for_media_respects_backend_specific_cleanup(
+@pytest.mark.parametrize("backend_type", [BackendType.SQLITE, BackendType.POSTGRESQL])
+def test_soft_delete_claims_for_media_leaves_index_cleanup_to_the_triggers(
     backend_type: BackendType,
-    expect_sqlite_cleanup: bool,
 ) -> None:
     runtime_module = _load_runtime_module()
     assert runtime_module is not None
@@ -383,36 +377,24 @@ def test_soft_delete_claims_for_media_respects_backend_specific_cleanup(
         transaction=transaction,
         _get_current_utc_timestamp_str=lambda: "2026-03-22T00:00:00.000Z",
         _execute_with_connection=_execute_with_connection,
+        _fetchone_with_connection=_execute_with_connection,
     )
 
     deleted = runtime_module.soft_delete_claims_for_media(db, 37)
 
     assert deleted == 2
     assert any("UPDATE Claims SET deleted = 1" in query for query in execute_calls)
-    if expect_sqlite_cleanup:
-        assert any("claims_fts(claims_fts, rowid, claim_text)" in query for query in execute_calls)
-    else:
-        assert not any("claims_fts(claims_fts, rowid, claim_text)" in query for query in execute_calls)
+    # A second delete subtracts the rows from the SQLite index twice and corrupts it.
+    assert not any("claims_fts" in query for query in execute_calls)
+    if backend_type == BackendType.POSTGRESQL:
+        assert execute_calls[0] == "SELECT id FROM Media WHERE id = ? FOR UPDATE"
 
 
-def test_soft_delete_claims_for_media_logs_warning_when_sqlite_cleanup_fails(
-    monkeypatch,
-) -> None:
+def test_soft_delete_claims_for_media_raises_when_the_index_delete_fails() -> None:
     runtime_module = _load_runtime_module()
     assert runtime_module is not None
 
-    warning_calls = []
-    monkeypatch.setattr(
-        runtime_module.logger,
-        "warning",
-        lambda message, *args: warning_calls.append((message, args)),
-    )
-
     conn = object()
-    execute_calls: list[str] = []
-
-    class _Cursor:
-        rowcount = 2
 
     @contextmanager
     def transaction():
@@ -420,10 +402,9 @@ def test_soft_delete_claims_for_media_logs_warning_when_sqlite_cleanup_fails(
 
     def _execute_with_connection(_conn, query: str, params: tuple[object, ...]):
         assert _conn is conn
-        execute_calls.append(" ".join(query.split()))
-        if "claims_fts(claims_fts, rowid, claim_text)" in query:
-            raise sqlite3.Error("fts delete marker failed")
-        return _Cursor()
+        # The claims_au trigger deletes from the index inside this UPDATE.
+        assert "UPDATE Claims SET deleted = 1" in " ".join(query.split())
+        raise sqlite3.DatabaseError("database disk image is malformed")
 
     db = SimpleNamespace(
         backend_type=BackendType.SQLITE,
@@ -433,12 +414,5 @@ def test_soft_delete_claims_for_media_logs_warning_when_sqlite_cleanup_fails(
         _execute_with_connection=_execute_with_connection,
     )
 
-    deleted = runtime_module.soft_delete_claims_for_media(db, 37)
-
-    assert deleted == 2
-    assert any("UPDATE Claims SET deleted = 1" in query for query in execute_calls)
-    assert any("claims_fts(claims_fts, rowid, claim_text)" in query for query in execute_calls)
-    assert len(warning_calls) == 1
-    message, args = warning_calls[0]
-    assert "Failed to update SQLite claims_fts delete markers" in message
-    assert args[0] == 37
+    with pytest.raises(DatabaseError, match="Failed to soft-delete claims"):
+        runtime_module.soft_delete_claims_for_media(db, 37)

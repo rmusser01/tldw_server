@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib
+import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.media_db.api import permanently_delete_item
 from tldw_Server_API.app.core.DB_Management.media_db.media_database_impl import (
     MediaDatabase,
 )
@@ -215,6 +217,104 @@ def test_claims_search_helper_can_disable_or_use_fallback_like(
         db.close_connection()
 
 
+def _search_ids(db: MediaDatabase, query: str, **kwargs) -> tuple[list[int], int]:
+    rows, total = db.search_claims(query, include_total=True, **kwargs)
+    return sorted(int(row["id"]) for row in rows), total
+
+
+def test_sqlite_claims_search_only_reads(tmp_path: Path) -> None:
+    db = _make_db(tmp_path, "claims-search-reads.db")
+    observer = sqlite3.connect(tmp_path / "claims-search-reads.db", isolation_level=None)
+    try:
+        media_id = _seed_media(db, title="Reads", content="reads", owner_user_id=1)
+        claim_id = _seed_claim(db, media_id=media_id, chunk_index=0, claim_text="Lighthouse claim")
+        # data_version changes when another connection commits a write.
+        before = observer.execute("PRAGMA data_version").fetchone()
+
+        assert _search_ids(db, "Lighthouse") == ([claim_id], 1)
+        assert _search_ids(db, "ghthou") == ([claim_id], 1)
+
+        assert observer.execute("PRAGMA data_version").fetchone() == before
+        observer.execute("BEGIN IMMEDIATE")  # A long write must not hold up searches.
+        assert _search_ids(db, "Lighthouse") == ([claim_id], 1)
+    finally:
+        observer.close()
+        db.close_connection()
+
+
+def test_sqlite_claims_search_follows_every_claim_change(tmp_path: Path) -> None:
+    db = _make_db(tmp_path, "claims-search-changes.db")
+
+    def search(query: str) -> tuple[list[int], int]:
+        return _search_ids(db, query, fallback_to_like=False)
+
+    try:
+        media_id = _seed_media(db, title="Changes", content="changes", owner_user_id=1)
+        kept_media = _seed_media(db, title="Kept", content="kept", owner_user_id=1)
+        claim_id = _seed_claim(db, media_id=media_id, chunk_index=0, claim_text="Harbor claim")
+        kept_id = _seed_claim(db, media_id=kept_media, chunk_index=0, claim_text="Kept claim")
+        assert search("claim") == ([claim_id, kept_id], 2)
+
+        db.execute_query("UPDATE Claims SET claim_text = 'Island claim' WHERE id = ?", (claim_id,), commit=True)
+        assert search("Harbor") == ([], 0)
+        assert search("Island") == ([claim_id], 1)
+
+        db.soft_delete_claims_for_media(media_id)
+        assert search("claim") == ([kept_id], 1)
+        db.execute_query("UPDATE Claims SET deleted = 0 WHERE id = ?", (claim_id,), commit=True)
+        assert search("Island") == ([claim_id], 1)
+
+        assert permanently_delete_item(db, media_id)  # Removes the claims through the foreign key.
+        assert search("claim") == ([kept_id], 1)
+        db.execute_query("INSERT INTO claims_fts(claims_fts, rank) VALUES ('integrity-check', 1)", commit=True)
+    finally:
+        db.close_connection()
+
+
+def _drop_index(path: Path) -> None:
+    with sqlite3.connect(path) as conn:
+        conn.execute("DROP TABLE claims_fts")
+    conn.close()
+
+
+def _empty_index_storage(path: Path) -> None:
+    with sqlite3.connect(path) as conn:
+        conn.execute("DELETE FROM claims_fts_data")
+    conn.close()
+
+
+def _overwrite_index_page(path: Path) -> None:
+    conn = sqlite3.connect(path)
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    page_size = conn.execute("PRAGMA page_size").fetchone()[0]
+    root = conn.execute("SELECT rootpage FROM sqlite_master WHERE name = 'claims_fts_data'").fetchone()[0]
+    conn.close()
+    with path.open("r+b") as file:
+        file.seek((root - 1) * page_size)
+        file.write(b"\xff" * page_size)
+
+
+@pytest.mark.parametrize("break_index", [_drop_index, _empty_index_storage, _overwrite_index_page])
+def test_sqlite_claims_search_works_without_a_usable_index(tmp_path: Path, break_index) -> None:
+    path = tmp_path / "claims-search-broken.db"
+    db = _make_db(tmp_path, path.name)
+    try:
+        media_id = _seed_media(db, title="Broken", content="broken", owner_user_id=1)
+        active_id = _seed_claim(db, media_id=media_id, chunk_index=0, claim_text="Lighthouse active")
+        deleted_id = _seed_claim(db, media_id=media_id, chunk_index=1, claim_text="Lighthouse deleted")
+        db.execute_query("UPDATE Claims SET deleted = 1 WHERE id = ?", (deleted_id,), commit=True)
+        db.close_connection()
+        break_index(path)
+        with sqlite3.connect(path) as conn, pytest.raises(sqlite3.DatabaseError):
+            conn.execute("SELECT rowid FROM claims_fts WHERE claims_fts MATCH 'Lighthouse'").fetchall()
+        conn.close()
+
+        assert _search_ids(db, "Lighthouse") == ([active_id], 1)
+        assert _search_ids(db, "Lighthouse", fallback_to_like=False) == ([], 0)
+    finally:
+        db.close_connection()
+
+
 def test_claims_search_helper_postgres_branch_uses_tsquery_and_ilike_fallback(
     monkeypatch,
 ) -> None:
@@ -243,7 +343,7 @@ def test_claims_search_helper_postgres_branch_uses_tsquery_and_ilike_fallback(
 
     fake_db = SimpleNamespace(
         backend_type=BackendType.POSTGRESQL,
-        transaction=fake_transaction,
+        read_transaction=fake_transaction,
         _fetchall_with_connection=fake_fetchall,
     )
 

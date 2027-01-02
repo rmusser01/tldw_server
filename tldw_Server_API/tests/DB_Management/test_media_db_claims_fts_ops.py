@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib
+import sqlite3
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
@@ -10,8 +11,12 @@ from unittest.mock import MagicMock
 import pytest
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
 from tldw_Server_API.app.core.DB_Management.media_db.media_database_impl import (
     MediaDatabase,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.schema.backends.sqlite_helpers import (
+    reset_schema_verification_cache,
 )
 
 
@@ -157,3 +162,191 @@ def test_rebuild_claims_fts_helper_preserves_postgres_backend_path() -> None:
         conn,
         "SELECT COUNT(*) AS total FROM claims WHERE deleted = 0",
     )
+
+
+# What earlier versions installed and ran: the trigger removes a claim from the index,
+# then soft_delete_claims_for_media removed every claim of the media item again.
+_EARLIER_UPDATE_TRIGGER = """
+DROP TRIGGER claims_au;
+CREATE TRIGGER claims_au AFTER UPDATE ON Claims BEGIN
+    -- Remove previous terms then re-index when not deleted
+    INSERT INTO claims_fts(claims_fts, rowid, claim_text)
+    SELECT 'delete', OLD.id, OLD.claim_text WHERE OLD.deleted = 0;
+    INSERT INTO claims_fts(rowid, claim_text)
+    SELECT NEW.id, NEW.claim_text WHERE NEW.deleted = 0;
+END;
+"""
+_EARLIER_SECOND_DELETE = (
+    "INSERT INTO claims_fts(claims_fts, rowid, claim_text) "
+    "SELECT 'delete', id, claim_text FROM Claims WHERE media_id = ?"
+)
+
+
+def _add_media(db: MediaDatabase, word: str) -> int:
+    media_id, _, _ = db.add_media_with_keywords(
+        title=word, media_type="text", content=f"{word} content", keywords=None
+    )
+    return int(media_id)
+
+
+def _add_claims(db: MediaDatabase, media_id: int, word: str, count: int) -> None:
+    db.upsert_claims(
+        [
+            {"media_id": media_id, "claim_text": f"{word} claim number {i}", "chunk_hash": f"{word}-{i}"}
+            for i in range(count)
+        ]
+    )
+
+
+def _replace_claims(db: MediaDatabase, media_id: int, word: str, count: int) -> None:
+    with db.transaction():
+        db.soft_delete_claims_for_media(media_id)
+        _add_claims(db, media_id, word, count)
+
+
+def _indexed_ids(db: MediaDatabase) -> list[int]:
+    # Read the index directly: search_claims hides deleted claims.
+    rows = db.execute_query("SELECT rowid FROM claims_fts WHERE claims_fts MATCH 'claim' ORDER BY rowid")
+    return [row[0] for row in rows.fetchall()]
+
+
+def _active_ids(db: MediaDatabase) -> list[int]:
+    return [row[0] for row in db.execute_query("SELECT id FROM Claims WHERE deleted = 0 ORDER BY id").fetchall()]
+
+
+def _make_damaged_db(tmp_path: Path) -> tuple[MediaDatabase, int]:
+    """Return a database an earlier version left unable to replace the returned item's claims."""
+    db = _make_db(tmp_path, "claims-damaged.sqlite")
+    small, large = _add_media(db, "small"), _add_media(db, "large")
+    _add_claims(db, large, "large", 20)
+    with db.transaction() as conn:
+        conn.executescript(_EARLIER_UPDATE_TRIGGER)
+    for _ in range(12):
+        _replace_claims(db, small, "small", 5)
+        try:
+            db.execute_query(_EARLIER_SECOND_DELETE, (small,), commit=True)
+        except DatabaseError as exc:
+            assert "malformed" in str(exc)
+            break
+    with pytest.raises(DatabaseError, match="malformed"):
+        _replace_claims(db, large, "large", 20)
+    return db, large
+
+
+def test_reprocessing_two_media_items_repeatedly_keeps_claims_and_index_in_step(tmp_path: Path) -> None:
+    db = _make_db(tmp_path, "claims-reprocess.sqlite")
+    try:
+        small, large = _add_media(db, "small"), _add_media(db, "large")
+        _add_claims(db, large, "old", 20)
+
+        for _ in range(12):
+            _replace_claims(db, small, "small", 5)
+            _replace_claims(db, large, "large", 20)
+
+        assert _indexed_ids(db) == _active_ids(db)
+        found, total = db.search_claims("large", limit=100, include_total=True)
+        assert total == 20
+        assert {row["id"] for row in found} <= set(_active_ids(db))
+        assert db.search_claims("old") == []
+    finally:
+        db.close_connection()
+
+
+@pytest.mark.parametrize("repair", ["reopen", "rebuild"])
+def test_index_damaged_by_an_earlier_version_recovers(tmp_path: Path, repair: str) -> None:
+    db, large = _make_damaged_db(tmp_path)
+    try:
+        if repair == "reopen":
+            db.close_connection()
+            reset_schema_verification_cache()
+            db = _make_db(tmp_path, "claims-damaged.sqlite")
+        else:
+            db.rebuild_claims_fts()
+
+        assert _indexed_ids(db) == _active_ids(db)
+        _replace_claims(db, large, "large", 20)
+        assert _indexed_ids(db) == _active_ids(db)
+    finally:
+        db.close_connection()
+
+
+def test_claims_index_repair_runs_only_once(tmp_path: Path) -> None:
+    db, _ = _make_damaged_db(tmp_path)
+    for indexed_by_hand in (False, True):
+        db.close_connection()
+        reset_schema_verification_cache()
+        db = _make_db(tmp_path, "claims-damaged.sqlite")
+        assert (999 in _indexed_ids(db)) is indexed_by_hand
+        # A repair would drop this entry, since no claim backs it.
+        db.execute_query(
+            "INSERT INTO claims_fts(rowid, claim_text) VALUES (999, 'claim')", commit=True
+        )
+    db.close_connection()
+
+
+def test_reopening_refills_a_missing_claims_index(tmp_path: Path) -> None:
+    db = _make_db(tmp_path, "claims-missing-index.sqlite")
+    try:
+        media_id = _add_media(db, "missing")
+        _add_claims(db, media_id, "missing", 3)
+        db.execute_query("UPDATE Claims SET deleted = 1 WHERE id = 1", commit=True)
+        db.execute_query("DROP TABLE claims_fts", commit=True)
+        db.close_connection()
+        reset_schema_verification_cache()
+        db = _make_db(tmp_path, "claims-missing-index.sqlite")
+
+        assert _indexed_ids(db) == _active_ids(db) == [2, 3]
+        _replace_claims(db, media_id, "missing", 3)  # Fails if deleted claims were never indexed.
+        assert _indexed_ids(db) == _active_ids(db)
+    finally:
+        db.close_connection()
+
+
+def test_failed_claims_index_repair_is_rolled_back_and_retried(tmp_path: Path, monkeypatch) -> None:
+    db, large = _make_damaged_db(tmp_path)
+    db.close_connection()
+    reset_schema_verification_cache()
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            MediaDatabase,
+            "_CLAIMS_FTS_TRIGGERS_SQL",
+            MediaDatabase._CLAIMS_FTS_TRIGGERS_SQL + "SELECT * FROM no_such_table;",
+        )
+        with pytest.raises(DatabaseError, match="no_such_table"):
+            _make_db(tmp_path, "claims-damaged.sqlite")
+
+    with sqlite3.connect(tmp_path / "claims-damaged.sqlite", timeout=1) as conn:
+        conn.execute("BEGIN IMMEDIATE")  # Fails if the repair left its transaction open.
+        stored = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'claims_au'").fetchone()[0]
+    conn.close()
+    assert stored in _EARLIER_UPDATE_TRIGGER
+
+    db = _make_db(tmp_path, "claims-damaged.sqlite")
+    try:
+        _replace_claims(db, large, "large", 20)
+        assert _indexed_ids(db) == _active_ids(db)
+    finally:
+        db.close_connection()
+
+
+def test_unrepairable_claims_index_does_not_block_the_media_database(tmp_path: Path) -> None:
+    db, _ = _make_damaged_db(tmp_path)
+    db.close_connection()
+    reset_schema_verification_cache()
+    path = tmp_path / "claims-damaged.sqlite"
+    conn = sqlite3.connect(path)
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    page_size = conn.execute("PRAGMA page_size").fetchone()[0]
+    root = conn.execute("SELECT rootpage FROM sqlite_master WHERE name = 'claims_fts_data'").fetchone()[0]
+    conn.close()
+    with path.open("r+b") as file:
+        file.seek((root - 1) * page_size)
+        file.write(b"\xff" * page_size)
+
+    db = _make_db(tmp_path, "claims-damaged.sqlite")
+    try:
+        assert _add_media(db, "later") > 0
+        stored = db.execute_query("SELECT sql FROM sqlite_master WHERE name = 'claims_au'").fetchone()[0]
+        assert stored in _EARLIER_UPDATE_TRIGGER  # Not marked as repaired, so the next open retries.
+    finally:
+        db.close_connection()

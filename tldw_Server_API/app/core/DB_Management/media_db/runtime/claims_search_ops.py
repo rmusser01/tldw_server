@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import sqlite3
-from contextlib import suppress
 from typing import Any
 
 from loguru import logger
@@ -61,70 +60,80 @@ def search_claims(
     visible, params = claim_visibility(get_scope(), owner_user_id=owner_user_id)
 
     try:
-        with self.transaction() as conn:
-            if self.backend_type == BackendType.SQLITE:
-                with suppress(sqlite3.Error):
-                    conn.execute("INSERT INTO claims_fts(claims_fts) VALUES('rebuild')")
-
-                sql = (
-                    "SELECT c.id, c.media_id, c.chunk_index, c.claim_text, c.claim_cluster_id, "  # nosec B608
-                    "       bm25(claims_fts) AS relevance_score "
-                    "FROM claims_fts JOIN Claims c ON claims_fts.rowid = c.id "
-                    "JOIN Media m ON c.media_id = m.id "
-                    f"WHERE claims_fts MATCH ? AND {visible} "
-                    "ORDER BY relevance_score ASC LIMIT ? OFFSET ?"
-                )
-                count_sql = (
-                    "SELECT COUNT(*) AS total "  # nosec B608
-                    "FROM claims_fts JOIN Claims c ON claims_fts.rowid = c.id "
-                    "JOIN Media m ON c.media_id = m.id "
-                    f"WHERE claims_fts MATCH ? AND {visible}"
-                )
-                if include_total:
-                    total_matches = _count_from_row(
-                        self._fetchone_with_connection(conn, count_sql, (cleaned_query, *params))
-                    )
-                rows = self._fetchall_with_connection(conn, sql, (cleaned_query, *params, limit, offset))
-                results.extend(dict(row) for row in rows)
-            elif self.backend_type == BackendType.POSTGRESQL:
-                tsquery = FTSQueryTranslator.normalize_query(cleaned_query, "postgresql")
-                if tsquery:
+        try:
+            with self.read_transaction() as conn:
+                if self.backend_type == BackendType.SQLITE:
                     sql = (
                         "SELECT c.id, c.media_id, c.chunk_index, c.claim_text, c.claim_cluster_id, "  # nosec B608
-                        "       ts_rank(c.claims_fts_tsv, to_tsquery('english', ?)) AS relevance_score "
-                        "FROM claims c JOIN media m ON c.media_id = m.id "
-                        f"WHERE c.claims_fts_tsv @@ to_tsquery('english', ?) AND {visible} "
-                        "ORDER BY relevance_score DESC LIMIT ? OFFSET ?"
+                        "       bm25(claims_fts) AS relevance_score "
+                        "FROM claims_fts JOIN Claims c ON claims_fts.rowid = c.id "
+                        "JOIN Media m ON c.media_id = m.id "
+                        f"WHERE claims_fts MATCH ? AND {visible} "
+                        "ORDER BY relevance_score ASC LIMIT ? OFFSET ?"
                     )
                     count_sql = (
                         "SELECT COUNT(*) AS total "  # nosec B608
-                        "FROM claims c JOIN media m ON c.media_id = m.id "
-                        f"WHERE c.claims_fts_tsv @@ to_tsquery('english', ?) AND {visible}"
+                        "FROM claims_fts JOIN Claims c ON claims_fts.rowid = c.id "
+                        "JOIN Media m ON c.media_id = m.id "
+                        f"WHERE claims_fts MATCH ? AND {visible}"
                     )
                     if include_total:
                         total_matches = _count_from_row(
-                            self._fetchone_with_connection(conn, count_sql, (tsquery, *params))
+                            self._fetchone_with_connection(conn, count_sql, (cleaned_query, *params))
                         )
-                    rows = self._fetchall_with_connection(conn, sql, (tsquery, tsquery, *params, limit, offset))
+                    rows = self._fetchall_with_connection(conn, sql, (cleaned_query, *params, limit, offset))
                     results.extend(dict(row) for row in rows)
-            else:
-                raise NotImplementedError(
-                    f"Claims search not implemented for backend {self.backend_type}"
-                )
+                elif self.backend_type == BackendType.POSTGRESQL:
+                    tsquery = FTSQueryTranslator.normalize_query(cleaned_query, "postgresql")
+                    if tsquery:
+                        sql = (
+                            "SELECT c.id, c.media_id, c.chunk_index, c.claim_text, c.claim_cluster_id, "  # nosec B608
+                            "       ts_rank(c.claims_fts_tsv, to_tsquery('english', ?)) AS relevance_score "
+                            "FROM claims c JOIN media m ON c.media_id = m.id "
+                            f"WHERE c.claims_fts_tsv @@ to_tsquery('english', ?) AND {visible} "
+                            "ORDER BY relevance_score DESC LIMIT ? OFFSET ?"
+                        )
+                        count_sql = (
+                            "SELECT COUNT(*) AS total "  # nosec B608
+                            "FROM claims c JOIN media m ON c.media_id = m.id "
+                            f"WHERE c.claims_fts_tsv @@ to_tsquery('english', ?) AND {visible}"
+                        )
+                        if include_total:
+                            total_matches = _count_from_row(
+                                self._fetchone_with_connection(conn, count_sql, (tsquery, *params))
+                            )
+                        rows = self._fetchall_with_connection(conn, sql, (tsquery, tsquery, *params, limit, offset))
+                        results.extend(dict(row) for row in rows)
+                else:
+                    raise NotImplementedError(
+                        f"Claims search not implemented for backend {self.backend_type}"
+                    )
+        except sqlite3.DatabaseError as exc:
+            if not fallback_to_like:
+                raise
+            # The index is missing or damaged, or the query is not valid FTS5 syntax. A damaged index can
+            # also fail the end of the transaction, so the text match below needs a transaction of its own.
+            logger.warning(
+                "Claims index search failed, matching text instead (error_type={}). "
+                "If valid queries keep failing, try rebuilding the index with POST /api/v1/claims/rebuild_fts.",
+                type(exc).__name__,
+            )
+            results, total_matches = [], 0
 
-            has_fts_matches = total_matches > 0 if include_total else bool(results)
-            if fallback_to_like and not has_fts_matches:
-                like_pattern = f"%{cleaned_query}%"
-                operator = "ILIKE" if self.backend_type == BackendType.POSTGRESQL else "LIKE"
-                source = (
-                    "FROM Claims c JOIN Media m ON m.id = c.media_id "
-                    f"WHERE c.claim_text {operator} ? AND {visible}"
-                )
-                like_sql = (
-                    f"SELECT c.id, c.media_id, c.chunk_index, c.claim_text, c.claim_cluster_id {source} "  # nosec B608
-                    "ORDER BY c.id LIMIT ? OFFSET ?"
-                )
-                like_count_sql = f"SELECT COUNT(*) AS total {source}"  # nosec B608
+        has_fts_matches = total_matches > 0 if include_total else bool(results)
+        if fallback_to_like and not has_fts_matches:
+            like_pattern = f"%{cleaned_query}%"
+            operator = "ILIKE" if self.backend_type == BackendType.POSTGRESQL else "LIKE"
+            source = (
+                "FROM Claims c JOIN Media m ON m.id = c.media_id "
+                f"WHERE c.claim_text {operator} ? AND {visible}"
+            )
+            like_sql = (
+                f"SELECT c.id, c.media_id, c.chunk_index, c.claim_text, c.claim_cluster_id {source} "  # nosec B608
+                "ORDER BY c.id LIMIT ? OFFSET ?"
+            )
+            like_count_sql = f"SELECT COUNT(*) AS total {source}"  # nosec B608
+            with self.read_transaction() as conn:
                 if include_total:
                     total_matches = _count_from_row(
                         self._fetchone_with_connection(conn, like_count_sql, (like_pattern, *params))
