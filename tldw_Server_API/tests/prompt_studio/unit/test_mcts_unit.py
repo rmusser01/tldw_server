@@ -110,6 +110,95 @@ async def test_node_dedup_by_score_bins(monkeypatch, temp_ps_db):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("quality", "minimum", "expected_bin"),
+    [(0.0, 0.0, 0), (7.99, 0.8, None), (8.0, 0.8, 16), (9.99, 1.0, None), (10.0, 1.0, 20)],
+)
+async def test_cached_quality_uses_inclusive_fractional_minimum(
+    monkeypatch, temp_ps_db, quality: float, minimum: float, expected_bin: int | None
+) -> None:
+    """Prune cached scores on the same scale while preserving native score bins."""
+    mcts = MCTSOptimizer(temp_ps_db, StudioTestRunner(temp_ps_db))
+    monkeypatch.setattr(mcts, "_propose_candidates", lambda *_args: ["candidate"])
+    monkeypatch.setattr(mcts, "_db_cache_get", lambda _key: quality)
+    root = MCTSOptimizer._Node(parent=None, segment_index=0, system_text="base")
+    child = await mcts._expand_node(
+        root,
+        segment="segment",
+        base_user="user",
+        k_candidates=1,
+        score_bin_size=0.5,
+        min_quality=minimum,
+    )
+    assert (child.score_bin if child is not None else None) == expected_bin
+
+
+@pytest.mark.asyncio
+async def test_mcts_feedback_uses_raw_reward_scale_and_propagates_unsupported_metric(monkeypatch, temp_ps_db) -> None:
+    """Reward scores on [0, 10] are not multiplied by 10 against feedback_threshold."""
+    from tldw_Server_API.app.core.Prompt_Management.prompt_studio.types_common import (
+        MetricType,
+        UnsupportedMetricError,
+    )
+
+    prompt_id, test_ids = _seed_prompt_and_tests(temp_ps_db)
+    base_prompt = temp_ps_db.get_prompt(prompt_id)
+    mcts = MCTSOptimizer(temp_ps_db, StudioTestRunner(temp_ps_db))
+    refinements: list[int] = []
+
+    class FakeRefiner:
+        def __init__(self, db, runner) -> None:
+            pass
+
+        async def optimize(self, *, prompt_id: int, **_kwargs) -> dict[str, int]:
+            refinements.append(prompt_id)
+            return {"optimized_prompt_id": prompt_id + 1}
+
+    mcts._refiner_cls = FakeRefiner
+    scores = iter([0.7, 2.5, 6.5])
+
+    async def fake_eval(*_args, **_kwargs) -> float:
+        return next(scores)
+
+    monkeypatch.setattr(mcts, "_evaluate_prompt", fake_eval)
+    best_score, best_prompt_id = await mcts._evaluate_with_feedback(
+        base_prompt=base_prompt,
+        system_text="sys-reward",
+        user_text="user-reward",
+        test_case_ids=test_ids,
+        model_config={},
+        target_metric=MetricType.REWARD,
+        feedback_enabled=True,
+        feedback_threshold=6.0,
+        feedback_max_retries=3,
+    )
+    assert best_score == 6.5
+    assert len(refinements) == 2
+    assert best_prompt_id == refinements[-1] + 1
+
+    async def raise_unsupported(*_args, **_kwargs) -> float:
+        if refinements:
+            raise UnsupportedMetricError()
+        return 0.5
+
+    refinements.clear()
+    monkeypatch.setattr(mcts, "_evaluate_prompt", raise_unsupported)
+    with pytest.raises(UnsupportedMetricError):
+        await mcts._evaluate_with_feedback(
+            base_prompt=base_prompt,
+            system_text="sys-unsupported",
+            user_text="user-unsupported",
+            test_case_ids=test_ids,
+            model_config={},
+            target_metric=MetricType.PRECISION,
+            feedback_enabled=True,
+            feedback_threshold=6.0,
+            feedback_max_retries=1,
+            strict_provider_errors=False,
+        )
+
+
+@pytest.mark.asyncio
 async def test_token_budget_cutoff(monkeypatch, temp_ps_db):
     prompt_id, test_ids = _seed_prompt_and_tests(temp_ps_db)
     mcts_low = MCTSOptimizer(temp_ps_db, StudioTestRunner(temp_ps_db))
@@ -364,8 +453,8 @@ async def test_mcts_error_metrics_emit_all_required_labels(monkeypatch, temp_ps_
         if system_text.endswith("LOWQ"):
             return 0.05
         if system_text.endswith("GOOD_A"):
-            return 0.82
-        return 0.84
+            return 8.21
+        return 8.24
 
     async def _timeout_run_single_test(self, *, prompt_id: int, test_case_id: int, model_config, metrics=None):
         raise TimeoutError("evaluation timed out")

@@ -136,9 +136,9 @@ async def test_mcts_partial_rollout_is_not_cached_and_recovers(prompt_studio_dua
         MetricType.ACCURACY,
         test_case_fingerprint=optimizer._test_case_behavior_fingerprint(ids),
     )
-    optimizer._db_cache_set("eval:" + old_key, 1.0)
+    optimizer._db_cache_set("eval:fixed-cases-v1:" + old_key, 1.0)
     if backend == "sqlite":
-        assert optimizer._db_cache_get("eval:" + old_key) == 1.0
+        assert optimizer._db_cache_get("eval:fixed-cases-v1:" + old_key) == 1.0
     first, _ = await optimizer._evaluate_with_feedback(**options)
     assert first == pytest.approx(0.1)
     assert not optimizer._eval_cache
@@ -178,13 +178,12 @@ async def test_hyperparameter_diagnostics_distinguish_trials_and_failure_sources
 
 
 @pytest.mark.parametrize("metric", ["accuracy", "aggregate_score"])
-@pytest.mark.parametrize("fallback", [False, True])
-def test_reviewed_optimizer_scores_only_count_automatically_graded_cases(metric, fallback):
+def test_reviewed_optimizer_scores_only_count_automatically_graded_cases(metric):
     scores = CaseScores(prompt_id=7)
     with collect_evaluation_failures() as failures:
         for case, mode, score in [(1, "exact_response", 1), (2, "human_review", None), (3, "exact_response", 0)]:
             result = {"success": True, "scores": {"grading_mode": mode, "aggregate_score": score}}
-            scores.add(case, result, metric, fallback=fallback)
+            scores.add(case, result, metric)
         scores.add(4, {"success": False, "scores": {"grading_mode": "exact_response"}}, metric)
     assert scores.attempted == 3
     assert scores.validated == 2
@@ -204,11 +203,11 @@ def test_manual_reviews_are_excluded_from_automatic_examples_and_refinement():
 
 
 @pytest.mark.asyncio
-async def test_mipro_preserves_successful_aggregate_only_runner_contract():
+async def test_mipro_uses_successful_aggregate_only_runner_for_accuracy():
     runner = AsyncMock()
     runner.run_single_test.return_value = {"success": True, "scores": {"aggregate_score": 0.9}}
     optimizer = MIPROOptimizer(MagicMock(), runner)
-    assert await optimizer._evaluate_prompt(7, [1, 2], {}, MetricType.ACCURACY, on_provider_success=AsyncMock()) == 0.0
+    assert await optimizer._evaluate_prompt(7, [1, 2], {}, MetricType.ACCURACY, on_provider_success=AsyncMock()) == 0.9
 
 
 @pytest.mark.asyncio
@@ -237,3 +236,20 @@ async def test_partial_refinement_cannot_replace_stronger_baseline(strategy, mon
     assert result["final_score"] == pytest.approx(0.9)
     assert result["improvement"] == pytest.approx(0)
     assert [item["test_case_id"] for item in result["final_metrics"]["evaluation_failures"]] == list(range(2, 11))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("optimizer_type", [MIPROOptimizer, MCTSOptimizer])
+async def test_optimizer_selects_requested_score_and_reports_missing_metric(optimizer_type):
+    runner = AsyncMock()
+    optimizer = optimizer_type(MagicMock(), runner)
+    runner.run_single_test.return_value = {"success": True, "scores": {"aggregate_score": 0.75, "reward": 7.5}}
+    assert await optimizer._evaluate_prompt(7, [1], {}, MetricType.ACCURACY) == 0.75
+    assert await optimizer._evaluate_prompt(7, [1], {}, MetricType.REWARD) == 7.5
+    assert await optimizer._evaluate_prompt(7, [1], {}, MetricType.AGGREGATE_SCORE) == 0.75
+    runner.run_single_test.return_value["scores"]["accuracy"] = 0
+    assert await optimizer._evaluate_prompt(7, [1], {}, MetricType.ACCURACY) == 0
+    with collect_evaluation_failures() as failures:
+        with pytest.raises(ValueError, match="unsupported_metric"):
+            await optimizer._evaluate_prompt(7, [1], {}, MetricType.F1_SCORE)
+    assert failures == [{"prompt_id": 7, "test_case_id": 1, "reason": "unsupported_metric"}]

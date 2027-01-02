@@ -42,7 +42,7 @@ from .prompt_decomposer import PromptDecomposer
 from .prompt_executor import PromptExecutor
 from .prompt_quality import PromptQualityScorer
 from .test_runner import TestRunner
-from .types_common import MetricType
+from .types_common import MetricType, UnsupportedMetricError
 
 _MCTS_IMPORT_EXCEPTIONS = (ImportError, OSError, RuntimeError)
 _MCTS_DURABLE_CACHE_VERSION = "v2"
@@ -621,6 +621,8 @@ class MCTSOptimizer:
             if scorer_dispatch_state is not None:
                 scorer_dispatch_state["dispatched"] = True
 
+        # The API and applied_params use 0–1. Scoring, caching and deduplication use 0–10 scores.
+        min_quality_score = min_quality * 10.0
         for cand_system in candidates:
             # DB-backed scorer cache (optional)
             cache_allowed = (
@@ -687,7 +689,7 @@ class MCTSOptimizer:
                 scored.append((cand_system, q, bin_idx))
             except _MCTS_NONCRITICAL_EXCEPTIONS:
                 bin_idx = PromptQualityScorer.score_to_bin(q, score_bin_size)
-            if q < min_quality:
+            if q < min_quality_score:
                 try:
                     if hasattr(self, "_counters") and isinstance(self._counters, dict):
                         self._counters["prune_low_quality"] = self._counters.get("prune_low_quality", 0) + 1
@@ -891,8 +893,8 @@ class MCTSOptimizer:
             score = cached
         else:
             # DB cache (rollout)
-            # Older rollout scores could omit failed cases from the denominator.
-            db_key = "eval:fixed-cases-v1:" + eval_cache_key
+            # Older rollouts could silently substitute aggregate_score for a missing named metric.
+            db_key = "eval:fixed-cases-v2:" + eval_cache_key
             if cache_allowed:
                 try:
                     cached_db = self._db_cache_get(db_key)
@@ -926,7 +928,8 @@ class MCTSOptimizer:
                     self._eval_cache[eval_cache_key] = score
                     with contextlib.suppress(_MCTS_NONCRITICAL_EXCEPTIONS):
                         self._db_cache_set(db_key, score, ttl_sec=3600)
-        scaled = score * 10.0
+        feedback_scale = 1.0 if target_metric == MetricType.REWARD else 10.0
+        scaled = score * feedback_scale
         if not feedback_enabled or scaled >= feedback_threshold or not self._refiner_cls:
             return score, prompt_id
         refiner = self._refiner_cls(self.db, self.test_runner)
@@ -970,11 +973,13 @@ class MCTSOptimizer:
                 if cand_score > best_score:
                     best_score = cand_score
                     best_prompt_id = cand_id
-                if best_score * 10.0 >= feedback_threshold:
+                if best_score * feedback_scale >= feedback_threshold:
                     break
             except OptimizationBudgetExhausted:
                 # Keep the last fully evaluated rollout if optional refinement runs out.
                 break
+            except UnsupportedMetricError:
+                raise
             except _MCTS_NONCRITICAL_EXCEPTIONS:
                 if strict_provider_errors:
                     raise
@@ -1050,7 +1055,7 @@ class MCTSOptimizer:
                     self._counters["evaluator_timeouts"] = self._counters.get("evaluator_timeouts", 0) + 1
                 scores.fail(tc_id, "evaluation_timeout" if timed_out else "evaluation_error")
                 continue
-            scores.add(tc_id, result, metric_key, fallback=True)
+            scores.add(tc_id, result, metric_key)
         if not scores.validated and strict_provider_errors:
             raise ValueError("Optimization requires one validated baseline result")
         return scores.mean
