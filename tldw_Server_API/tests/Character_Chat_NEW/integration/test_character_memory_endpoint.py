@@ -502,6 +502,188 @@ def test_failed_memory_batch_keeps_caller_transaction_usable(memory_store, monke
     assert successful[0] in rows
 
 
+def test_memory_threshold_survives_worker_switch_and_restart(
+    test_client,
+    auth_headers,
+    character_db,
+    extraction_chat,
+    test_db_path,
+    monkeypatch,
+):
+    """Split ten HTTP saves across workers and reopen the second after its fourth turn."""
+    from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+
+    chat_id, _ = extraction_chat
+    assert character_db.upsert_conversation_settings(
+        chat_id, {"characterMemoryExtraction": {"enabled": True, "intervalMessages": 10}}
+    )
+    original = character_db.get_conversation_settings(chat_id)
+    scheduled = []
+
+    def capture_extraction(**kwargs):
+        scheduled.append(1)
+        return _envelope([])
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
+        lambda **kwargs: {"choices": [{"message": {"content": "Saved answer"}}]},
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Chat.chat_orchestrator.chat_api_call",
+        capture_extraction,
+    )
+
+    def active_worker():
+        return db
+
+    monkeypatch.setitem(test_client.app.dependency_overrides, get_chacha_db_for_user, active_worker)
+    for start, stop in ((0, 5), (5, 9), (9, 10)):
+        db = CharactersRAGDB(db_path=str(test_db_path), client_id="1", owner_user_id="1")
+        try:
+            for turn in range(start, stop):
+                response = test_client.post(
+                    f"/api/v1/chats/{chat_id}/complete-v2",
+                    headers=auth_headers,
+                    json={
+                        "provider": "llama",
+                        "model": "fixture",
+                        "include_character_context": False,
+                        "save_to_db": True,
+                        "append_user_message": f"Question {turn}",
+                    },
+                )
+                assert response.status_code == 200, response.text
+                assert response.json()["saved"]
+                assert scheduled == ([1] if turn == 9 else [])
+        finally:
+            db.close_all_connections()
+    assert character_db.get_conversation_settings(chat_id) == original
+
+
+@pytest.fixture
+def memory_turn(memory_store):
+    """Prepare an opted-in chat and save real assistant rows with the endpoint's transaction."""
+    from fastapi import BackgroundTasks
+
+    from tldw_Server_API.app.api.v1.endpoints.character_chat_sessions import _save_character_reply
+
+    db = memory_store
+    chat = db.add_conversation({"title": "Threshold"})
+    conversation = db.get_conversation_by_id(chat)
+
+    def configure(interval):
+        assert db.upsert_conversation_settings(
+            chat, {"characterMemoryExtraction": {"enabled": True, "intervalMessages": interval}}
+        )
+        settings = db.get_conversation_settings(chat)
+
+        def save(message_id=None):
+            tasks = BackgroundTasks()
+            assistant = {"id": message_id, "conversation_id": chat, "sender": "Luna", "content": "Test"}
+            saved = _save_character_reply(
+                save_assistant=lambda: db.add_message(assistant),
+                background_tasks=tasks,
+                db=db,
+                chat_id=chat,
+                settings_row=settings,
+                conversation=conversation,
+                character_id="42",
+                char_name="Luna",
+                user_id=conversation["client_id"],
+            )
+            assert saved
+            return len(tasks.tasks)
+
+        return save
+
+    return db, chat, configure
+
+
+def test_memory_interval_is_atomic_at_concurrent_boundary(memory_turn):
+    """Two simultaneous replies straddling turn ten claim a single extraction."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    db, _, configure = memory_turn
+    save = configure(10)
+    barrier = Barrier(2, timeout=10)
+
+    def concurrent_save():
+        barrier.wait()
+        try:
+            return save()
+        finally:
+            db.close_connection()
+
+    assert [save() for _ in range(9)] == [0] * 9
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        replies = [pool.submit(concurrent_save) for _ in range(2)]
+        assert sorted(reply.result(timeout=20) for reply in replies) == [0, 1]
+    assert [save() for _ in range(9)] == [0] * 8 + [1]
+
+
+def test_memory_progress_rolls_back_with_reply(memory_turn, monkeypatch):
+    """A failure after the threshold claim rolls back both writes."""
+    db, chat, configure = memory_turn
+    save = configure(2)
+    assert save() == 0
+    advance = db.conversation_store.advance_memory_extraction
+
+    def fail_after_claim(*args, **kwargs):
+        assert advance(*args, **kwargs)
+        raise RuntimeError("rollback claim")
+
+    with monkeypatch.context() as ctx:
+        ctx.setattr(db.conversation_store, "advance_memory_extraction", fail_after_claim)
+        with pytest.raises(RuntimeError, match="rollback claim"):
+            save()
+    assert db.count_messages_for_conversation(chat) == 1
+    assert save() == 1
+
+
+def test_memory_progress_ignores_replays_and_changed_opt_in(memory_turn):
+    """A rejected duplicate and an in-flight opt-out cannot consume another interval."""
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError, ConflictError
+
+    db, chat, configure = memory_turn
+    save = configure(2)
+    original = str(uuid.uuid4())
+    assert save(original) == 0
+    with pytest.raises((ConflictError, CharactersRAGDBError)):
+        save(original)
+    assert save() == 1
+    assert db.upsert_conversation_settings(chat, {"characterMemoryExtraction": {"enabled": False}})
+    assert [save(), save()] == [0, 0]
+    assert db.count_messages_for_conversation(chat) == 4
+
+
+def test_memory_settings_upgrade_keeps_payload_and_reopens(memory_store):
+    """A pre-upgrade settings row starts empty, survives a reopen, and cascades on purge."""
+    db = memory_store
+    chat = db.add_conversation({"title": "Upgrade"})
+    assert db.upsert_conversation_settings(chat, {"characterMemoryExtraction": {"enabled": True}})
+    before = db.get_conversation_settings(chat)
+    with db.transaction() as conn:
+        conn.execute("ALTER TABLE conversation_settings DROP COLUMN memory_extraction_turns")
+        if db.backend_type.value == "sqlite":
+            cookie = int(conn.execute("PRAGMA main.schema_version").fetchone()[0])
+            conn.execute(
+                "INSERT OR REPLACE INTO db_schema_version (schema_name, version) VALUES (?, ?)",
+                ("chacha_sqlite_repairs_v1", cookie),
+            )
+    db._initialize_schema()
+    assert db.get_conversation_settings(chat) == before
+    with db.transaction() as conn:
+        assert not db.conversation_store.advance_memory_extraction(chat, interval=2, conn=conn)
+    db._initialize_schema()
+    with db.transaction() as conn:
+        assert db.conversation_store.advance_memory_extraction(chat, interval=2, conn=conn)
+    assert db.get_conversation_settings(chat) == before
+    assert db.hard_delete_conversation(chat)
+    assert db.get_conversation_settings(chat) is None
+
+
 def test_recent_memory_messages_require_the_snapshot_owner(extraction_chat, character_db):
     chat_id, _ = extraction_chat
     _seed_recent_messages(character_db, chat_id, 3)
