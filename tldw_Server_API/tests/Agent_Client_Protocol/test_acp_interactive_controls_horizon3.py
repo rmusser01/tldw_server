@@ -127,10 +127,12 @@ async def test_steer_redirect_dispatch_hold_and_plan_endpoints(monkeypatch: pyte
             generation=3,
         ),
         user=user,
+        hub=get_acp_interactive_control_hub(),
+        runner_factory=runner_client.get_runner_client,
     )
     assert plan_res["type"] == "plan_update"
     assert len(plan_res["tasks"]) == 2
-    fetched = await endpoints.acp_session_get_plan(session_id="s-h32", user=user)
+    fetched = await endpoints.acp_session_get_plan(session_id="s-h32", user=user, hub=get_acp_interactive_control_hub(), runner_factory=runner_client.get_runner_client)
     assert fetched["tasks"][1]["status"] == "in_progress"
 
     # Steer & Redirect with command_id deduplication
@@ -138,11 +140,15 @@ async def test_steer_redirect_dispatch_hold_and_plan_endpoints(monkeypatch: pyte
         session_id="s-h32",
         payload=ACPSteerDirectiveRequest(content="Keep diffs minimal", attempt_id="att-9", generation=3, command_id="cmd-steer-1"),
         user=user,
+        hub=get_acp_interactive_control_hub(),
+        runner_factory=runner_client.get_runner_client,
     )
     steer2 = await endpoints.acp_session_steer(
         session_id="s-h32",
         payload=ACPSteerDirectiveRequest(content="Duplicate ignored", attempt_id="att-9", generation=3, command_id="cmd-steer-1"),
         user=user,
+        hub=get_acp_interactive_control_hub(),
+        runner_factory=runner_client.get_runner_client,
     )
     assert steer1["directive"]["content"] == steer2["directive"]["content"] == "Keep diffs minimal"
 
@@ -150,6 +156,8 @@ async def test_steer_redirect_dispatch_hold_and_plan_endpoints(monkeypatch: pyte
         session_id="s-h32",
         payload=ACPSteerDirectiveRequest(content="Stop writing docs and fix test", attempt_id="att-9", generation=3),
         user=user,
+        hub=get_acp_interactive_control_hub(),
+        runner_factory=runner_client.get_runner_client,
     )
     assert redir["directive"]["mode"] == "redirect"
 
@@ -158,6 +166,8 @@ async def test_steer_redirect_dispatch_hold_and_plan_endpoints(monkeypatch: pyte
         session_id="s-h32",
         payload=ACPDispatchHoldRequest(held=True, reason="Operator pause"),
         user=user,
+        hub=get_acp_interactive_control_hub(),
+        runner_factory=runner_client.get_runner_client,
     )
     assert hold_res["held"] is True
     with pytest.raises(HTTPException) as exc:
@@ -166,7 +176,7 @@ async def test_steer_redirect_dispatch_hold_and_plan_endpoints(monkeypatch: pyte
     assert exc.value.detail["code"] == "dispatch_held"
 
     # Capabilities preview exposes exact HTTP/SSE transports and honest supports_session_load=False
-    caps = await endpoints.acp_session_capabilities_preview(session_id="s-h32", user=user)
+    caps = await endpoints.acp_session_capabilities_preview(session_id="s-h32", user=user, hub=get_acp_interactive_control_hub(), runner_factory=runner_client.get_runner_client)
     assert caps["supported_mcp_transports"] == ["http", "sse"]
     assert caps["supports_session_load"] is False
     assert caps["dispatch_hold"]["held"] is True
@@ -176,6 +186,8 @@ async def test_steer_redirect_dispatch_hold_and_plan_endpoints(monkeypatch: pyte
         session_id="s-h32",
         payload=ACPDispatchHoldRequest(held=False),
         user=user,
+        hub=get_acp_interactive_control_hub(),
+        runner_factory=runner_client.get_runner_client,
     )
     hub.clear_session("s-h32")
 
@@ -355,6 +367,8 @@ async def test_steer_redirect_forward_pre_tool_hook_and_command_id_idempotency(
         session_id="sess-ctrl-1",
         payload=ACPSteerDirectiveRequest(content="focus on unit tests", attempt_id="att-1", generation=2),
         user=SimpleNamespace(id=1, username="tester"),
+        hub=get_acp_interactive_control_hub(),
+        runner_factory=acp_runner_mod.get_runner_client,
     )
     assert steer_resp["forwarded"] is True
     assert steer_resp["delivery"] == "runner_rpc"
@@ -364,6 +378,8 @@ async def test_steer_redirect_forward_pre_tool_hook_and_command_id_idempotency(
         session_id="sess-ctrl-1",
         payload=ACPSteerDirectiveRequest(content="switch to backend fix", attempt_id="att-1", generation=2),
         user=SimpleNamespace(id=1, username="tester"),
+        hub=get_acp_interactive_control_hub(),
+        runner_factory=acp_runner_mod.get_runner_client,
     )
     assert redirect_resp["forwarded"] is True
     assert len(forwarded_calls) == 2

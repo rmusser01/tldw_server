@@ -23,8 +23,7 @@ async def test_health_requires_live_runner_probe(monkeypatch, probe):
             raise RuntimeError("private-startup-detail")
         return SimpleNamespace(is_running=probe == "ok", agent_capabilities={})
 
-    monkeypatch.setattr(endpoints, "get_runner_client", runner)
-    result = await endpoints.acp_health(user=User(id=1, username="owner"))
+    result = await endpoints.acp_health(user=User(id=1, username="owner"), runner_factory=runner)
     assert result["runner"]["status"] == "ok"  # nosec B101 - Installed binary remains separately attributable.
     assert result["runner_probe"]["status"] == probe  # nosec B101 - Actual probe outcome remains visible.
     assert result["overall"] == ("ok" if probe == "ok" else "unavailable")  # nosec B101 - Binary presence cannot certify execution readiness.

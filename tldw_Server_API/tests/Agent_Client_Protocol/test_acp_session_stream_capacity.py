@@ -31,12 +31,17 @@ async def test_stream_releases_slot_on_interrupted_lifecycle(monkeypatch: pytest
         stream.stop.side_effect = interrupt_stop
 
     monkeypatch.setattr(endpoint, "_authenticate_ws", AsyncMock(return_value=1))
-    monkeypatch.setattr(endpoint, "get_runner_client", AsyncMock(return_value=client))
     monkeypatch.setattr(endpoint, "_resolve_acp_session_persona_id", AsyncMock(return_value=None))
     monkeypatch.setattr(endpoint, "_acp_ws_try_acquire_quota", Mock(return_value=(token, None)))
     monkeypatch.setattr(endpoint, "_acp_ws_release_quota", release)
     monkeypatch.setattr(endpoint._streams, "WebSocketStream", factory)
 
     with pytest.raises(error, match="interrupted"):
-        await endpoint.acp_session_stream(websocket, "interrupted-observer", last_sequence=0)
+        await endpoint.acp_session_stream(
+            websocket,
+            "interrupted-observer",
+            last_sequence=0,
+            hub=endpoint.get_acp_interactive_control_hub(),
+            runner_factory=AsyncMock(return_value=client),
+        )
     release.assert_called_once_with(token)

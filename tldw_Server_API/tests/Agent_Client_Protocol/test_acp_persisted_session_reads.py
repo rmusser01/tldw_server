@@ -42,7 +42,7 @@ def private_storage(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def persisted_sessions(single_user_cookie_client, tmp_path, monkeypatch):
+def persisted_sessions(single_user_cookie_client, tmp_path, monkeypatch, override_acp_runner):
     """Reopen the real store; the actual current runner has no session owners."""
     client, api_key = single_user_cookie_client
     monkeypatch.setenv("ACP_AUDIT_DB_PATH", str(tmp_path / "audit.db"))
@@ -71,7 +71,7 @@ def persisted_sessions(single_user_cookie_client, tmp_path, monkeypatch):
         return runtime
 
     monkeypatch.setattr(endpoints, "get_acp_session_store", get_store)
-    monkeypatch.setattr(endpoints, "get_runner_client", get_runtime)
+    override_acp_runner(get_runtime)
     monkeypatch.setattr(runner_client, "_runner_client", runtime)
     monkeypatch.setattr(runner_client, "_sandbox_client", None)
     if not any(route.path == "/api/v1/acp/sessions/{session_id}/detail" for route in iter_served_routes(client.app.routes)):

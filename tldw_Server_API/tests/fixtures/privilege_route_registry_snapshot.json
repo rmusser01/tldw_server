@@ -154,6 +154,11 @@
           "id": "auth_deps._checker",
           "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
           "type": "dependency"
+        },
+        {
+          "id": "runner_client.acp_runner_factory",
+          "module": "tldw_Server_API.app.core.Agent_Client_Protocol.runner_client",
+          "type": "dependency"
         }
       ],
       "description": "ACP dependency chain health check.\n\nValidates the full stack: runner binary \u2192 downstream agent availability \u2192 API keys.\nReturns structured diagnostics for debugging ACP setup issues.",
@@ -241,6 +246,11 @@
           "id": "auth_deps._checker",
           "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
           "type": "dependency"
+        },
+        {
+          "id": "runner_client.acp_runner_factory",
+          "module": "tldw_Server_API.app.core.Agent_Client_Protocol.runner_client",
+          "type": "dependency"
         }
       ],
       "description": "",
@@ -267,6 +277,11 @@
         {
           "id": "auth_deps._checker",
           "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "runner_client.acp_runner_factory",
+          "module": "tldw_Server_API.app.core.Agent_Client_Protocol.runner_client",
           "type": "dependency"
         }
       ],
@@ -295,6 +310,11 @@
           "id": "auth_deps._checker",
           "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
           "type": "dependency"
+        },
+        {
+          "id": "runner_client.acp_runner_factory",
+          "module": "tldw_Server_API.app.core.Agent_Client_Protocol.runner_client",
+          "type": "dependency"
         }
       ],
       "description": "Create a new ACP session.\n\nOptionally specify a session name, agent type, tags, and MCP server configs.",
@@ -322,6 +342,11 @@
           "id": "auth_deps._checker",
           "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
           "type": "dependency"
+        },
+        {
+          "id": "runner_client.acp_runner_factory",
+          "module": "tldw_Server_API.app.core.Agent_Client_Protocol.runner_client",
+          "type": "dependency"
         }
       ],
       "description": "",
@@ -348,6 +373,11 @@
         {
           "id": "auth_deps._checker",
           "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "runner_client.acp_runner_factory",
+          "module": "tldw_Server_API.app.core.Agent_Client_Protocol.runner_client",
           "type": "dependency"
         }
       ],
@@ -403,6 +433,11 @@
           "id": "auth_deps._checker",
           "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
           "type": "dependency"
+        },
+        {
+          "id": "runner_client.acp_runner_factory",
+          "module": "tldw_Server_API.app.core.Agent_Client_Protocol.runner_client",
+          "type": "dependency"
         }
       ],
       "description": "Toggle emergency dispatch hold without describing in-flight work as cancelled (A10).",
@@ -456,6 +491,11 @@
         {
           "id": "auth_deps._checker",
           "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "runner_client.acp_runner_factory",
+          "module": "tldw_Server_API.app.core.Agent_Client_Protocol.runner_client",
           "type": "dependency"
         }
       ],
@@ -565,6 +605,11 @@
           "id": "auth_deps._checker",
           "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
           "type": "dependency"
+        },
+        {
+          "id": "runner_client.acp_runner_factory",
+          "module": "tldw_Server_API.app.core.Agent_Client_Protocol.runner_client",
+          "type": "dependency"
         }
       ],
       "description": "Record and live-forward an interrupting redirect directive preserving completed tools (A09).",
@@ -618,6 +663,11 @@
         {
           "id": "auth_deps._checker",
           "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "runner_client.acp_runner_factory",
+          "module": "tldw_Server_API.app.core.Agent_Client_Protocol.runner_client",
           "type": "dependency"
         }
       ],
@@ -893,6 +943,11 @@
           "id": "auth_deps._checker",
           "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
           "type": "dependency"
+        },
+        {
+          "id": "runner_client.acp_runner_factory",
+          "module": "tldw_Server_API.app.core.Agent_Client_Protocol.runner_client",
+          "type": "dependency"
         }
       ],
       "description": "Stream ACP session events as Server-Sent Events.\n\nEvents are formatted as typed SSE frames with ``event: {kind}`` and\n``data: {json}`` fields.  A heartbeat comment is sent every 15 seconds\nto keep the connection alive through proxies and load balancers.\n\nUse the *last_event_id* query parameter to replay buffered events from\na given sequence number (e.g. for reconnection catch-up).",
@@ -973,6 +1028,11 @@
         {
           "id": "auth_deps._checker",
           "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "runner_client.acp_runner_factory",
+          "module": "tldw_Server_API.app.core.Agent_Client_Protocol.runner_client",
           "type": "dependency"
         }
       ],
@@ -2033,6 +2093,11 @@
           "id": "auth_deps._checker",
           "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
           "type": "dependency"
+        },
+        {
+          "id": "runner_client.acp_runner_factory",
+          "module": "tldw_Server_API.app.core.Agent_Client_Protocol.runner_client",
+          "type": "dependency"
         }
       ],
       "description": "ACP dependency chain health check.\n\nValidates the full stack: runner binary \u2192 downstream agent availability \u2192 API keys.\nReturns structured diagnostics for debugging ACP setup issues.",
@@ -2141,6 +2206,11 @@
           "id": "auth_deps._checker",
           "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
           "type": "dependency"
+        },
+        {
+          "id": "runner_client.acp_runner_factory",
+          "module": "tldw_Server_API.app.core.Agent_Client_Protocol.runner_client",
+          "type": "dependency"
         }
       ],
       "description": "",
@@ -2167,6 +2237,11 @@
         {
           "id": "auth_deps._checker",
           "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "runner_client.acp_runner_factory",
+          "module": "tldw_Server_API.app.core.Agent_Client_Protocol.runner_client",
           "type": "dependency"
         }
       ],
@@ -2195,6 +2270,11 @@
           "id": "auth_deps._checker",
           "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
           "type": "dependency"
+        },
+        {
+          "id": "runner_client.acp_runner_factory",
+          "module": "tldw_Server_API.app.core.Agent_Client_Protocol.runner_client",
+          "type": "dependency"
         }
       ],
       "description": "Create a new ACP session.\n\nOptionally specify a session name, agent type, tags, and MCP server configs.",
@@ -2221,6 +2301,11 @@
         {
           "id": "auth_deps._checker",
           "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "runner_client.acp_runner_factory",
+          "module": "tldw_Server_API.app.core.Agent_Client_Protocol.runner_client",
           "type": "dependency"
         }
       ],
@@ -2356,6 +2441,11 @@
         {
           "id": "auth_deps._checker",
           "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "runner_client.acp_runner_factory",
+          "module": "tldw_Server_API.app.core.Agent_Client_Protocol.runner_client",
           "type": "dependency"
         }
       ],
@@ -2519,6 +2609,11 @@
           "id": "auth_deps._checker",
           "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
           "type": "dependency"
+        },
+        {
+          "id": "runner_client.acp_runner_factory",
+          "module": "tldw_Server_API.app.core.Agent_Client_Protocol.runner_client",
+          "type": "dependency"
         }
       ],
       "description": "Stream ACP session events as Server-Sent Events.\n\nEvents are formatted as typed SSE frames with ``event: {kind}`` and\n``data: {json}`` fields.  A heartbeat comment is sent every 15 seconds\nto keep the connection alive through proxies and load balancers.\n\nUse the *last_event_id* query parameter to replay buffered events from\na given sequence number (e.g. for reconnection catch-up).",
@@ -2546,6 +2641,11 @@
           "id": "auth_deps._checker",
           "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
           "type": "dependency"
+        },
+        {
+          "id": "runner_client.acp_runner_factory",
+          "module": "tldw_Server_API.app.core.Agent_Client_Protocol.runner_client",
+          "type": "dependency"
         }
       ],
       "description": "Fork an ACP session from a specific message index.",
@@ -2572,6 +2672,11 @@
         {
           "id": "auth_deps._checker",
           "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "runner_client.acp_runner_factory",
+          "module": "tldw_Server_API.app.core.Agent_Client_Protocol.runner_client",
           "type": "dependency"
         }
       ],
@@ -2735,6 +2840,11 @@
           "id": "auth_deps._checker",
           "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
           "type": "dependency"
+        },
+        {
+          "id": "runner_client.acp_runner_factory",
+          "module": "tldw_Server_API.app.core.Agent_Client_Protocol.runner_client",
+          "type": "dependency"
         }
       ],
       "description": "Record and live-forward an interrupting redirect directive preserving completed tools (A09).",
@@ -2789,6 +2899,11 @@
           "id": "auth_deps._checker",
           "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
           "type": "dependency"
+        },
+        {
+          "id": "runner_client.acp_runner_factory",
+          "module": "tldw_Server_API.app.core.Agent_Client_Protocol.runner_client",
+          "type": "dependency"
         }
       ],
       "description": "Queue or live-forward a safe-boundary steering directive for the active run (A09; never satisfies approval).",
@@ -2842,6 +2957,11 @@
         {
           "id": "auth_deps._checker",
           "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "runner_client.acp_runner_factory",
+          "module": "tldw_Server_API.app.core.Agent_Client_Protocol.runner_client",
           "type": "dependency"
         }
       ],

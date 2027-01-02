@@ -137,11 +137,6 @@ def _patch_runner_and_store(monkeypatch, tmp_path):
     )
     stub_runner.close_session = AsyncMock()
 
-    async def _get_runner():
-        return stub_runner
-
-    monkeypatch.setattr(acp_ep, "get_runner_client", _get_runner)
-
     from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
     from tldw_Server_API.app.services.admin_acp_sessions_service import ACPSessionStore
 

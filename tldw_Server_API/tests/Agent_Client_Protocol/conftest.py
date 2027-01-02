@@ -110,3 +110,19 @@ def mcp_dns_rebinding(monkeypatch, mcp_http_egress):
     monkeypatch.setattr(egress, "_resolve_host_ips", lambda _host, **_kwargs: ["127.0.0.1"])
     for name in ("TESTING", "TEST_MODE", "TLDW_TEST_MODE"):
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture
+def override_acp_runner():
+    """Return ``set(getter)`` that serves ``getter`` through the ``acp_runner_factory`` dependency.
+
+    The override is cleared on teardown.
+    """
+    from tldw_Server_API.app.core.Agent_Client_Protocol.runner_client import acp_runner_factory
+    from tldw_Server_API.app.main import app
+
+    def _set(getter):
+        app.dependency_overrides[acp_runner_factory] = lambda: getter
+
+    yield _set
+    app.dependency_overrides.pop(acp_runner_factory, None)

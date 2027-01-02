@@ -114,6 +114,7 @@ async def test_acp_session_new_rejects_closing_workspace_per_adr_050(
             await acp_endpoints.acp_session_new(
                 payload=payload,
                 user=SimpleNamespace(id=1, username="tester"),
+                runner_factory=acp_runner_mod.get_runner_client,
             )
 
         assert exc_info.value.status_code == 409

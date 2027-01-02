@@ -478,9 +478,16 @@ async def test_overloaded_socket_receives_retry_close_and_releases_its_subscript
         return None
 
     monkeypatch.setattr(endpoint, "_authenticate_ws", authenticate)
-    monkeypatch.setattr(endpoint, "get_runner_client", get_runner)
     monkeypatch.setattr(endpoint, "_resolve_acp_session_persona_id", no_persona)
-    connection = asyncio.create_task(endpoint.acp_session_stream(Socket(), session, last_sequence=0))
+    connection = asyncio.create_task(
+        endpoint.acp_session_stream(
+            Socket(),
+            session,
+            last_sequence=0,
+            hub=endpoint.get_acp_interactive_control_hub(),
+            runner_factory=get_runner,
+        )
+    )
     try:
         await asyncio.wait_for(started.wait(), 1)
         manager._ws_registry[session].delivery_limit = 1

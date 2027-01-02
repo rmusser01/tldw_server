@@ -111,7 +111,7 @@ def private_paths(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def owned_runtime(single_user_cookie_client, compiled_runner, tmp_path, monkeypatch, request):
+def owned_runtime(single_user_cookie_client, compiled_runner, tmp_path, monkeypatch, request, override_acp_runner):
     """Wire real private storage/runner singletons into the actual cookie app."""
     client, api_key = single_user_cookie_client
     workspace = tmp_path / "workspace"
@@ -142,7 +142,7 @@ def owned_runtime(single_user_cookie_client, compiled_runner, tmp_path, monkeypa
     async def get_store():
         return store
 
-    monkeypatch.setattr(endpoints, "get_runner_client", get_runner)
+    override_acp_runner(get_runner)
     monkeypatch.setattr(endpoints, "get_acp_session_store", get_store)
     monkeypatch.setattr(admin_acp_sessions_service, "get_acp_session_store", get_store)
     if not any(route.path == "/api/v1/acp/sessions/{session_id}/stream"
