@@ -22,15 +22,16 @@ def expired_page(db: CharactersRAGDB, owner: str, cutoff: str, after: str, limit
 
 def expire_export(db: CharactersRAGDB, owner: str, cutoff: str, job_id: str, path: str | None) -> bool:
     """Retire the observed download before unlink, retaining its path through interruptions."""
-    cursor = db.execute_query(
-        "UPDATE export_jobs SET status = ?, download_url = NULL "
-        "WHERE job_id = ? AND user_id = ? AND expires_at < ? AND status IN ('completed', 'expired') "
-        "AND COALESCE(output_path, '') = ?",
-        ("expired", job_id, owner, cutoff, path or ""),
-        commit=True,
-        log_params=False,
-    )
-    return bool(cursor.rowcount == 1)
+    with db.transaction():
+        cursor = db.execute_query(
+            "UPDATE export_jobs SET status = ?, download_url = NULL "
+            "WHERE job_id = ? AND user_id = ? AND expires_at < ? AND status IN ('completed', 'expired') "
+            "AND COALESCE(output_path, '') = ?",
+            ("expired", job_id, owner, cutoff, path or ""),
+            commit=False,
+            log_params=False,
+        )
+        return bool(cursor.rowcount == 1)
 
 
 def has_live_reference(db: CharactersRAGDB, owner: str, path: str) -> bool:
@@ -47,10 +48,11 @@ def has_live_reference(db: CharactersRAGDB, owner: str, path: str) -> bool:
 
 def finish_cleanup(db: CharactersRAGDB, owner: str, job_id: str, path: str) -> None:
     """Release only this expired job's observed file reference."""
-    db.execute_query(
-        "UPDATE export_jobs SET output_path = NULL "
-        "WHERE user_id = ? AND job_id = ? AND status = 'expired' AND output_path = ?",
-        (owner, job_id, path),
-        commit=True,
-        log_params=False,
-    )
+    with db.transaction():
+        db.execute_query(
+            "UPDATE export_jobs SET output_path = NULL "
+            "WHERE user_id = ? AND job_id = ? AND status = 'expired' AND output_path = ?",
+            (owner, job_id, path),
+            commit=False,
+            log_params=False,
+        )
