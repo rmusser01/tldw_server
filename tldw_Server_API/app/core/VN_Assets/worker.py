@@ -56,9 +56,9 @@ from tldw_Server_API.app.core.VN_Assets.portability.exporter import VNPackExport
 from tldw_Server_API.app.core.VN_Assets.portability.importer import VNPackImporter
 from tldw_Server_API.app.core.VN_Assets.portability.models import VNPackExportOptions
 from tldw_Server_API.app.core.VN_Assets.portability.preview import VNPackImportPreviewer
-from tldw_Server_API.app.core.VN_Assets.prompts import build_prompt_preview
 from tldw_Server_API.app.core.VN_Assets.recipe import (
     RECIPE_VERSION,
+    PackPromptContext,
     load_execution_recipe,
     load_recipe,
     slot_recipe,
@@ -2023,12 +2023,6 @@ def _first_text(*values: Any) -> str | None:
     return None
 
 
-def _join_prompt_parts(*values: Any) -> str | None:
-    parts = [_first_text(value) for value in values]
-    joined = "\n".join(part for part in parts if part)
-    return joined or None
-
-
 def _local_model_state(config: Any) -> tuple[str, str | None]:
     diffusion_path = getattr(config, "sd_cpp_diffusion_model_path", None)
     mode = "diffusion" if diffusion_path else "model"
@@ -2080,18 +2074,12 @@ def build_slot_recipe(
     retains the optional legacy fallback. Unconfigured/empty books remain valid.
     """
     labels = _loads_json(slot.get("labels_json"), {})
-    preview = build_prompt_preview(
-        character=character,
-        pack_style=pack.get("style_prompt"),
-        pack_scenario=pack.get("scenario_notes"),
-        negative_prompt=_join_prompt_parts(
-            pack.get("negative_prompt"), slot.get("negative_prompt_template")
-        ),
-        style_lock=_loads_json(pack.get("style_lock_json"), {}),
-        slot_template=slot.get("prompt_template"),
-        labels=labels,
+    context = PackPromptContext(
+        pack=pack,
         world_book_entries=_world_book_entries_for_pack(repo, pack, strict=strict_world_books),
+        style_lock=_loads_json(pack.get("style_lock_json"), {}),
     )
+    preview = context.preview(slot, character=character, labels=labels)
     width, height, image_format, extra_params = _generation_shape(pack, slot)
     return {
         "prompt": preview.prompt,
