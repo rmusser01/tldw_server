@@ -2366,6 +2366,43 @@ def _ensure_workspace_source_saved_view_schema_sqlite(ctx, conn: sqlite3.Connect
         raise SchemaError(f"Failed ensuring SQLite workspace source saved-view schema: {exc}") from exc
 
 
+def _ensure_workspace_artifact_versions_sqlite(conn: sqlite3.Connection) -> None:
+    """Create version and receipt tables and upgrade snapshots without inferring old metadata."""
+    conn.execute("""
+                CREATE TABLE IF NOT EXISTS workspace_artifact_versions (
+                    workspace_id    TEXT NOT NULL,
+                    artifact_id     TEXT NOT NULL,
+                    artifact_version_id TEXT NOT NULL,
+                    root_artifact_id TEXT NOT NULL,
+                    previous_version_id TEXT,
+                    version         INTEGER NOT NULL,
+                    review_state    TEXT NOT NULL,
+                    title           TEXT NOT NULL,
+                    content         TEXT,
+                    producer_metadata_json TEXT,
+                    source_lineage_json TEXT,
+                    review_metadata_json TEXT,
+                    version_metadata_json TEXT,
+                    export_refs_json TEXT,
+                    redaction_json TEXT,
+                    created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (workspace_id, artifact_version_id)
+                )
+            """)
+    # Existing snapshots have no reliable historical values. Leave those columns NULL.
+    version_cols = {row[1] for row in conn.execute("PRAGMA table_info('workspace_artifact_versions')")}
+    if "content_type" not in version_cols:
+        conn.execute("ALTER TABLE workspace_artifact_versions ADD COLUMN content_type TEXT")
+    if "schema_version" not in version_cols:
+        conn.execute("ALTER TABLE workspace_artifact_versions ADD COLUMN schema_version INTEGER")
+    for statement in schema_sql.workspace_artifact_receipt_schema(postgres=False):
+        conn.execute(statement)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_ws_artifact_versions_artifact "
+        "ON workspace_artifact_versions(workspace_id, artifact_id, version)"
+    )
+
+
 def _ensure_workspace_subresource_schema_sqlite(ctx, conn: sqlite3.Connection) -> None:
     """Ensure workspace settings columns and sub-resource tables exist for SQLite."""
     try:
@@ -2558,31 +2595,7 @@ def _ensure_workspace_subresource_schema_sqlite(ctx, conn: sqlite3.Connection) -
         for col_name, ddl in new_artifact_col_ddls.items():
             if col_name not in artifact_cols:
                 conn.execute(ddl)
-        conn.execute("""
-                CREATE TABLE IF NOT EXISTS workspace_artifact_versions (
-                    workspace_id    TEXT NOT NULL,
-                    artifact_id     TEXT NOT NULL,
-                    artifact_version_id TEXT NOT NULL,
-                    root_artifact_id TEXT NOT NULL,
-                    previous_version_id TEXT,
-                    version         INTEGER NOT NULL,
-                    review_state    TEXT NOT NULL,
-                    title           TEXT NOT NULL,
-                    content         TEXT,
-                    producer_metadata_json TEXT,
-                    source_lineage_json TEXT,
-                    review_metadata_json TEXT,
-                    version_metadata_json TEXT,
-                    export_refs_json TEXT,
-                    redaction_json TEXT,
-                    created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    PRIMARY KEY (workspace_id, artifact_version_id)
-                )
-            """)
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_ws_artifact_versions_artifact "
-            "ON workspace_artifact_versions(workspace_id, artifact_id, version)"
-        )
+        _ensure_workspace_artifact_versions_sqlite(conn)
 
         conn.execute("""
                 CREATE TABLE IF NOT EXISTS workspace_notes (

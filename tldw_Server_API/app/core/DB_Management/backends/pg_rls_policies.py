@@ -905,6 +905,63 @@ def _build_guarded_chacha_owner_rls_sql() -> list[str]:
     return stmts
 
 
+_WORKSPACE_CHILD_OWNERS: dict[str, str] = {
+    "workspace_sources": """
+        EXISTS (
+          SELECT 1 FROM workspaces AS workspace
+          WHERE workspace.id = workspace_sources.workspace_id
+            AND workspace.client_id = current_setting('app.current_user_id', true)
+        )
+    """.strip(),
+    "workspace_notes": """
+        EXISTS (
+          SELECT 1 FROM workspaces AS workspace
+          WHERE workspace.id = workspace_notes.workspace_id
+            AND workspace.client_id = current_setting('app.current_user_id', true)
+        )
+    """.strip(),
+    "workspace_artifacts": """
+        EXISTS (
+          SELECT 1 FROM workspaces AS workspace
+          WHERE workspace.id = workspace_artifacts.workspace_id
+            AND workspace.client_id = current_setting('app.current_user_id', true)
+        )
+    """.strip(),
+    "workspace_artifact_versions": """
+        EXISTS (
+          SELECT 1 FROM workspaces AS workspace
+          WHERE workspace.id = workspace_artifact_versions.workspace_id
+            AND workspace.client_id = current_setting('app.current_user_id', true)
+        )
+    """.strip(),
+    "workspace_artifact_export_receipts": """
+        EXISTS (
+          SELECT 1 FROM workspaces AS workspace
+          WHERE workspace.id = workspace_artifact_export_receipts.workspace_id
+            AND workspace.client_id = current_setting('app.current_user_id', true)
+        )
+    """.strip(),
+}
+
+WORKSPACE_ARTIFACT_RECEIPTS_PREDICATE: str = _WORKSPACE_CHILD_OWNERS["workspace_artifact_export_receipts"]
+
+
+def build_workspace_artifact_receipts_policy() -> tuple[str, ...]:
+    """Return forced RLS statements binding artifact export receipts to workspace ownership."""
+    table = "workspace_artifact_export_receipts"
+    predicate = WORKSPACE_ARTIFACT_RECEIPTS_PREDICATE
+    return (
+        f"ALTER TABLE IF EXISTS {table} ENABLE ROW LEVEL SECURITY;",
+        f"ALTER TABLE IF EXISTS {table} FORCE ROW LEVEL SECURITY;",
+        f"DROP POLICY IF EXISTS {table}_tenant_isolation ON {table};",
+        f"""
+        CREATE POLICY {table}_tenant_isolation ON {table}
+          USING ({predicate})
+          WITH CHECK ({predicate});
+        """.strip(),
+    )
+
+
 def build_chacha_rls_sql() -> list[str]:
     """RLS for ChaChaNotes (notes, character_cards) using client_id scoping."""
     stmts: list[str] = []
@@ -1139,37 +1196,7 @@ def build_chacha_rls_sql() -> list[str]:
     """.strip()
     add_tenant_policy("workspaces", workspace_owner)
 
-    workspace_child_owners = {
-        "workspace_sources": """
-            EXISTS (
-              SELECT 1 FROM workspaces AS workspace
-              WHERE workspace.id = workspace_sources.workspace_id
-                AND workspace.client_id = current_setting('app.current_user_id', true)
-            )
-        """.strip(),
-        "workspace_notes": """
-            EXISTS (
-              SELECT 1 FROM workspaces AS workspace
-              WHERE workspace.id = workspace_notes.workspace_id
-                AND workspace.client_id = current_setting('app.current_user_id', true)
-            )
-        """.strip(),
-        "workspace_artifacts": """
-            EXISTS (
-              SELECT 1 FROM workspaces AS workspace
-              WHERE workspace.id = workspace_artifacts.workspace_id
-                AND workspace.client_id = current_setting('app.current_user_id', true)
-            )
-        """.strip(),
-        "workspace_artifact_versions": """
-            EXISTS (
-              SELECT 1 FROM workspaces AS workspace
-              WHERE workspace.id = workspace_artifact_versions.workspace_id
-                AND workspace.client_id = current_setting('app.current_user_id', true)
-            )
-        """.strip(),
-    }
-    for table, predicate in workspace_child_owners.items():
+    for table, predicate in _WORKSPACE_CHILD_OWNERS.items():
         add_tenant_policy(
             table,
             predicate,

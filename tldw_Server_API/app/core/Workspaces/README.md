@@ -229,7 +229,13 @@ passes.
   readiness back as source truth unless the database contract changes.
 - Artifact export requires an accepted review state and preserves traceability
   through `root_artifact_id`, `artifact_version_id`, `source_lineage`, and
-  embedded metadata.
+  embedded metadata. Each snapshot records its content type and schema version.
+  For older snapshots missing either field, exports fall back to that field on
+  the current artifact because its original value cannot be recovered.
+- Each export appends one receipt. Artifact reads return the explicit or legacy
+  references first, followed by receipts in insertion order across versions.
+  Snapshot reads add only receipts for the requested version. A new snapshot
+  inherits explicit references unless replaced, and starts with no new receipts.
 - Generic membership rows are a read-model association layer over domain-owned
   resources. Domain tables and adapters remain responsible for ownership,
   visibility, and access validation.

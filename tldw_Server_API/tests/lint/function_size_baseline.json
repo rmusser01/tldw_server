@@ -364,11 +364,6 @@
     "params": 2,
     "reason": "moved from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB:CharactersRAGDB._ensure_study_pack_sync_triggers_sqlite (TASK-13950.22 T6)"
   },
-  "tldw_Server_API.app.core.DB_Management.chacha.sqlite_schema:_ensure_workspace_subresource_schema_sqlite": {
-    "lines": 305,
-    "params": 2,
-    "reason": "moved from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB:CharactersRAGDB._ensure_workspace_subresource_schema_sqlite (TASK-13950.22 T6)"
-  },
   "tldw_Server_API.app.core.DB_Management.chacha.task_store:TaskStore.bind_local_task_graph_to_dataset": {
     "lines": 357,
     "params": 4,
