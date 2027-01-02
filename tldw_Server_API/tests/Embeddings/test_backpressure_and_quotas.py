@@ -47,15 +47,18 @@ class FakeRedisBP:
 async def test_orchestrator_queue_age_accepts_bytes_and_text(monkeypatch, stream_id):
     from unittest.mock import AsyncMock
 
-    from tldw_Server_API.app.api.v1.utils import embeddings_requests
+    from tldw_Server_API.app.core.Embeddings import queue_pressure
 
     client = FakeRedisBP(depth=2)
     client.xrange = AsyncMock(return_value=[(stream_id, {})])
-    queues = SimpleNamespace(streams={"embedding": "test:embedding"})
-    monkeypatch.setattr(embeddings_requests, "load_queues", lambda: queues)
-    monkeypatch.setattr(embeddings_requests, "time", SimpleNamespace(time=lambda: 10.0))
+    queues = SimpleNamespace(
+        streams={"embedding": "test:embedding"},
+        groups={"embedding": "test-group"},
+    )
+    monkeypatch.setattr(queue_pressure, "load_queues", lambda: queues)
+    monkeypatch.setattr(queue_pressure, "time", SimpleNamespace(time=lambda: 10.0))
 
-    assert await embeddings_requests._orchestrator_depth_and_age(client) == (2, 9.0)
+    assert await queue_pressure.orchestrator_depth_and_age(client) == (2, 9.0)
 
 
 def _override_user(admin=False, uid="u1"):

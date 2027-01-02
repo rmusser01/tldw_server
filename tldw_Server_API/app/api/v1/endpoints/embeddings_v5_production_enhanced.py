@@ -50,7 +50,7 @@ from tldw_Server_API.app.core.Audit.unified_audit_service import AuditContext, A
 from tldw_Server_API.app.core.AuthNZ.permissions import EMBEDDINGS_ADMIN, SYSTEM_CONFIGURE
 from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.Embeddings import dlq_requeue
+from tldw_Server_API.app.core.Embeddings import dlq_requeue, queue_pressure
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
 from tldw_Server_API.app.core.Embeddings.dlq_crypto import decrypt_payload_if_present
 from tldw_Server_API.app.core.Embeddings.provider_runtime import (
@@ -1252,18 +1252,8 @@ async def get_dlq_stats(
         from tldw_Server_API.app.core.Embeddings.redis_pipeline import load_queues
 
         queues = load_queues()
-        depths = {}
-        dlq_depths = {}
-        for stage, q in queues.streams.items():
-            try:
-                depths[q] = await client.xlen(q)
-            except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                depths[q] = 0
-            dq = queues.dlq_stream(stage)
-            try:
-                dlq_depths[dq] = await client.xlen(dq)
-            except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                dlq_depths[dq] = 0
+        depths = (await queue_pressure.queue_metrics(client)).depths
+        dlq_depths = await queue_pressure.dlq_depths(client)
         total_dlq = sum(dlq_depths.values())
 
         # Aggregate worker metrics to summarize stage processed/failed

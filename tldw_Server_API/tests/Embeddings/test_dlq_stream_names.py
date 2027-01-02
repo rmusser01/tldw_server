@@ -9,8 +9,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced import _sse_orchestrator_stream
-from tldw_Server_API.app.api.v1.utils.embeddings_requests import _orchestrator_depth_and_age
 from tldw_Server_API.app.core.Embeddings import redis_pipeline
+from tldw_Server_API.app.core.Embeddings.queue_pressure import orchestrator_depth_and_age
 from tldw_Server_API.app.core.Embeddings.services import jobs_worker, redis_worker
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.main import app
@@ -128,7 +128,7 @@ def test_worker_failure_round_trips_through_admin_routes(
     after = client.get(f"{BASE}/dlq/stats").json()
     assert after["dlq"][dlq] == 0
     assert after["queues"][live] == 1
-    assert run(_orchestrator_depth_and_age(redis_client.client))[0] == 1
+    assert run(orchestrator_depth_and_age(redis_client.client))[0] == 1
     group = queues.groups[stage]
     run(redis_worker._ensure_group(redis_client.client, stream=queues.streams[stage], group=group))
     consumed = run(redis_client.xreadgroup(group, "test-worker", {queues.streams[stage]: ">"}, count=1))
