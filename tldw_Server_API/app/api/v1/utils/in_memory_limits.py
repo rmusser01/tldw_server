@@ -1,56 +1,88 @@
+"""Process-local receipt and rate limits shared by API callers."""
+
 from __future__ import annotations
 
+import heapq
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 
 
 class TTLReceiptStore:
-    """In-memory TTL dedupe store for webhook/event receipts."""
+    """Deduplicate deliveries until their original receipt deadline."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._seen: dict[str, float] = {}
+        self._expiries: list[tuple[float, str]] = []
 
     def clear(self) -> None:
+        """Forget all deliveries and queued deadlines."""
         with self._lock:
             self._seen.clear()
+            self._expiries.clear()
 
     def seen_or_store(self, key: str, ttl_seconds: int, now: float | None = None) -> bool:
-        ts = now if now is not None else time.time()
-        expiry = ts + max(1, ttl_seconds)
+        """Return true for a duplicate without extending the original TTL."""
         with self._lock:
-            stale_keys = [k for k, expires_at in self._seen.items() if expires_at <= ts]
-            for stale_key in stale_keys:
-                self._seen.pop(stale_key, None)
-            existing = self._seen.get(key)
-            if existing and existing > ts:
+            ts = now if now is not None else time.time()
+            while self._expiries and self._expiries[0][0] <= ts:
+                _, expired = heapq.heappop(self._expiries)
+                self._seen.pop(expired, None)
+            if key in self._seen:
                 return True
+            expiry = ts + max(1, ttl_seconds)
             self._seen[key] = expiry
+            heapq.heappush(self._expiries, (expiry, key))
             return False
 
 
 class SlidingWindowLimiter:
-    """Thread-safe per-key sliding-window limiter."""
+    """Keep one queued timestamp per active key, pointing at its oldest hit."""
 
-    def __init__(self) -> None:
+    def __init__(self, window_seconds: float = 60.0, *, clock: Callable[[], float] | None = None) -> None:
         self._lock = threading.Lock()
+        self._window_seconds = window_seconds
+        self._clock = clock
         self._windows: dict[str, deque[float]] = {}
+        self._oldest: list[tuple[float, str]] = []
+
+    def __len__(self) -> int:
+        """Return the number of retained windows."""
+        with self._lock:
+            return len(self._windows)
 
     def clear(self) -> None:
+        """Reset both admission history and expiry order."""
         with self._lock:
             self._windows.clear()
+            self._oldest.clear()
 
     def allow(self, key: str, limit_per_minute: int, now: float | None = None) -> tuple[bool, int]:
-        ts = now if now is not None else time.time()
+        """Consume a hit when allowed, otherwise return the existing integer retry delay."""
         limit = max(1, int(limit_per_minute))
-        cutoff = ts - 60.0
         with self._lock:
-            window = self._windows.setdefault(key, deque())
-            while window and window[0] <= cutoff:
-                window.popleft()
+            ts = now if now is not None else (self._clock or time.time)()
+            cutoff = ts - self._window_seconds
+            while self._oldest and self._oldest[0][0] <= cutoff:
+                _, due_key = heapq.heappop(self._oldest)
+                due = self._windows.get(due_key)
+                if due is None:
+                    continue
+                while due and due[0] <= cutoff:
+                    due.popleft()
+                if due:
+                    heapq.heappush(self._oldest, (due[0], due_key))
+                else:
+                    del self._windows[due_key]
+
+            window = self._windows.get(key)
+            if window is None:
+                window = self._windows[key] = deque()
+                heapq.heappush(self._oldest, (ts, key))
             if len(window) >= limit:
-                retry_after = int(max(1, 60 - (ts - window[0])))
+                retry_after = int(max(1, self._window_seconds - (ts - window[0])))
                 return False, retry_after
             window.append(ts)
             return True, 0
