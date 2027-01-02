@@ -85,6 +85,16 @@ addresses for this operation. Robots admission reuses that decision and
 requires matching addresses to reuse a cached document. Transports, redirects
 and new targets still require fresh checks.
 
+### Enhanced scraper lifetime
+
+Concurrent callers share one startup. If browser launch fails, the scraper
+releases the driver and continues with HTTP. Owners of short-lived scrapers
+must await `stop()` in a `finally` block, including sitemap callers that only
+start the queue. Shutdown closes admission and drains physical work before
+closing the browser and driver. Restarting the scraper creates a fresh queue.
+Content hashes are written at mutation time. Shutdown and process exit never
+republish an older instance's snapshot.
+
 ### Web Search Ownership
 
 `WebSearch_APIs.py` remains the compatibility import path for existing callers.
