@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..observations import DIFFICULTY_CHECKS, observed_checks
+
 
 def _extract_waf_name(entry: Any) -> str:
     if isinstance(entry, dict):
@@ -17,6 +19,20 @@ def generate_recommendations(results: dict[str, Any]) -> dict[str, list[str]]:
     """
     Generate a list of recommended tools and strategy tips based on analyzer results.
     """
+    observed = observed_checks(results)
+    if not observed:
+        reasons = [item.get("error_code") or item.get("status") for item in results.values() if isinstance(item, dict)]
+        if "policy_denied" in reasons:
+            reason = "Policy denied preflight."
+        elif "policy_error" in reasons:
+            reason = "Policy evaluation failed."
+        elif "timeout" in reasons:
+            reason = "Preflight timed out."
+        else:
+            reason = "No difficulty checks returned observations."
+        return {"tools": [], "strategy": [f"{reason} Difficulty is unknown."]}
+
+    results = observed
     tools: set[str] = set()
     strategy: set[str] = set()
 
@@ -86,6 +102,12 @@ def generate_recommendations(results: dict[str, Any]) -> dict[str, list[str]]:
                 strategy.add("Site monitors timing patterns. Vary your request timing to look less robotic.")
             if not (has_canvas_mods or has_timing_mods):
                 strategy.add("Site modifies browser functions. Use advanced evasion techniques and test thoroughly.")
+
+    if len(observed) < len(DIFFICULTY_CHECKS):
+        strategy.add(
+            f"Incomplete analysis. {len(observed)} of {len(DIFFICULTY_CHECKS)} difficulty checks returned observations."
+        )
+        return {"tools": sorted(tools), "strategy": sorted(strategy)}
 
     if not tools:
         tools.add("Standard HTTP clients (requests, aiohttp) should be sufficient.")

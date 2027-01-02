@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..observations import observed_checks
+
 
 def _normalise_waf(entry: Any) -> tuple[str, str | None]:
     if isinstance(entry, dict):
@@ -19,6 +21,10 @@ def calculate_difficulty_score(results: dict[str, Any]) -> dict[str, Any]:
     """
     Calculate a difficulty score from 0-10 based on the collected analysis results.
     """
+    results = observed_checks(results)
+    if not results:
+        return {"score": 0, "label": "Unknown"}
+
     score = 0
 
     captcha = results.get("captcha", {})
