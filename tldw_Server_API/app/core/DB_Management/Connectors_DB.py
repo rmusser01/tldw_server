@@ -695,7 +695,7 @@ async def update_owned_tokens(
     if is_postgres:
         row = await db.fetchrow(
             """UPDATE external_accounts SET access_token = $1,
-               refresh_token = COALESCE($2, refresh_token), scopes = COALESCE($3, scopes),
+               refresh_token = $2, scopes = COALESCE($3, scopes),
                provider_metadata = COALESCE($4, provider_metadata), updated_at = CURRENT_TIMESTAMP
                WHERE id = $5 AND user_id = $6 RETURNING id""",
             *args,
@@ -703,7 +703,7 @@ async def update_owned_tokens(
         return row is not None
     cursor = await db.execute(
         """UPDATE external_accounts SET access_token = ?,
-           refresh_token = COALESCE(?, refresh_token), scopes = COALESCE(?, scopes),
+           refresh_token = ?, scopes = COALESCE(?, scopes),
            provider_metadata = COALESCE(?, provider_metadata), updated_at = CURRENT_TIMESTAMP
            WHERE id = ? AND user_id = ?""",
         args,

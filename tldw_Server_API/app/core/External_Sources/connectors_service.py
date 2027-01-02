@@ -12,6 +12,7 @@ from loguru import logger
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.repos.datetime_utils import _strip_tzinfo
 from tldw_Server_API.app.core.config_sections.auth import load_auth_config
+from tldw_Server_API.app.core.config_sections.jobs import jobs_payload_read_keys
 from tldw_Server_API.app.core.DB_Management.Connectors_DB import (
     ensure_connectors_tables,
     execute_binding_upsert,
@@ -620,36 +621,64 @@ async def _consume_oauth_state_row(
     return row
 
 
+def _account_token_columns(tokens: dict[str, Any]) -> tuple[str, str | None]:
+    """Store a complete envelope or, only in unconfigured local mode, two raw columns."""
+    if not (any(jobs_payload_read_keys()) or _connector_secret_encryption_required()):
+        return str(tokens.get("access_token") or ""), tokens.get("refresh_token")
+    envelope = _encrypt_connector_secret_payload(
+        tokens, failure_log="Failed to encrypt connector account tokens"
+    )
+    if not envelope:
+        _raise_required_connector_secret_encryption()
+    return json.dumps(envelope), None
+
+
+def _read_account_tokens(row: dict[str, Any]) -> dict[str, Any]:
+    """Never treat an unreadable envelope or a stale plaintext column as a provider token."""
+    access = row.get("access_token") or ""
+    if access.lstrip().startswith("{"):
+        try:
+            from tldw_Server_API.app.core.Security.crypto import decrypt_json_blob
+
+            decoded = decrypt_json_blob(json.loads(access))
+        except _CONNECTORS_NONCRITICAL_EXCEPTIONS:
+            raise ConnectorServiceError("Connector credentials unavailable") from None
+        if not isinstance(decoded, dict):
+            raise ConnectorServiceError("Connector credentials unavailable")
+        tokens = dict(decoded)
+        tokens.setdefault("access_token", "")
+    else:
+        tokens = {"access_token": access}
+        if row.get("refresh_token"):
+            tokens["refresh_token"] = row["refresh_token"]
+    if row.get("scopes") and not tokens.get("scope"):
+        tokens["scope"] = row["scopes"]
+    return tokens
+
+
 async def create_account(db, user_id: int, provider: str, display_name: str, email: str | None, tokens: dict[str, Any]) -> dict[str, Any]:
     await _ensure_tables(db)
     is_pg = _is_postgres_connection(db)
     provider_metadata = _json_parameter(_provider_metadata_from_tokens(tokens) or None)
-    # Securely envelope tokens if crypto is configured; fallback to storing access token raw
-    import json as _json
-    env = _encrypt_connector_secret_payload(
-        dict(tokens or {}),
-        failure_log="Failed to encrypt connector account tokens",
-    )
-    access_token_store = _json.dumps(env) if env else str(tokens.get("access_token") or "")
-    refresh_token_store = None if env else tokens.get("refresh_token")
-    tokens.get("scope") or None
+    access_token_store, refresh_token_store = _account_token_columns(tokens)
+    scopes = tokens.get("scope") or None
 
     if is_pg:
         row = await db.fetchrow(
             """
             INSERT INTO external_accounts (user_id, provider, display_name, email, access_token, refresh_token, token_expires_at, scopes, provider_metadata)
-            VALUES ($1, $2, $3, $4, $5, $6, NULL, NULL, $7)
+            VALUES ($1, $2, $3, $4, $5, $6, NULL, $7, $8)
             RETURNING id, user_id, provider, display_name, email, created_at
             """,
-            user_id, provider, display_name, email, access_token_store, refresh_token_store, provider_metadata
+            user_id, provider, display_name, email, access_token_store, refresh_token_store, scopes, provider_metadata
         )
         return dict(row)
     cur = await db.execute(
         """
         INSERT INTO external_accounts (user_id, provider, display_name, email, access_token, refresh_token, token_expires_at, scopes, provider_metadata)
-        VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?)
+        VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)
         """,
-        (user_id, provider, display_name, email, access_token_store, refresh_token_store, provider_metadata),
+        (user_id, provider, display_name, email, access_token_store, refresh_token_store, scopes, provider_metadata),
     )
     await getattr(db, "commit", lambda: None)()
     rid = cur.lastrowid
@@ -665,35 +694,20 @@ async def _get_account_with_tokens(db, user_id: int, account_id: int) -> dict[st
     await _ensure_tables(db)
     is_pg = _is_postgres_connection(db)
     if is_pg:
-        row = await db.fetchrow("SELECT id, user_id, provider, display_name, email, access_token, refresh_token, provider_metadata FROM external_accounts WHERE id = $1 AND user_id = $2", account_id, user_id)
+        row = await db.fetchrow("SELECT id, user_id, provider, display_name, email, access_token, refresh_token, provider_metadata, scopes FROM external_accounts WHERE id = $1 AND user_id = $2", account_id, user_id)
         if not row:
             return None
         d = dict(row)
     else:
-        cur = await db.execute("SELECT id, user_id, provider, display_name, email, access_token, refresh_token, provider_metadata FROM external_accounts WHERE id = ? AND user_id = ?", (account_id, user_id))
+        cur = await db.execute("SELECT id, user_id, provider, display_name, email, access_token, refresh_token, provider_metadata, scopes FROM external_accounts WHERE id = ? AND user_id = ?", (account_id, user_id))
         r = await cur.fetchone()
         if not r:
             return None
         try:
-            d = {"id": r[0], "user_id": r[1], "provider": r[2], "display_name": r[3], "email": r[4], "access_token": r[5], "refresh_token": r[6], "provider_metadata": r[7]}
+            d = {"id": r[0], "user_id": r[1], "provider": r[2], "display_name": r[3], "email": r[4], "access_token": r[5], "refresh_token": r[6], "provider_metadata": r[7], "scopes": r[8]}
         except _CONNECTORS_NONCRITICAL_EXCEPTIONS:
             d = dict(r)
-    # Decrypt envelope if present
-    tokens: dict[str, Any] = {}
-    import json as _json
-    at_raw = d.get("access_token")
-    if at_raw and isinstance(at_raw, str) and at_raw.strip().startswith("{"):
-        try:
-            from tldw_Server_API.app.core.Security.crypto import decrypt_json_blob
-            env = _json.loads(at_raw)
-            dec = decrypt_json_blob(env) or {}
-            tokens.update(dec)
-        except _CONNECTORS_NONCRITICAL_EXCEPTIONS:
-            pass
-    if not tokens.get("access_token") and isinstance(at_raw, str):
-        tokens["access_token"] = at_raw
-    if not tokens.get("refresh_token") and d.get("refresh_token"):
-        tokens["refresh_token"] = d.get("refresh_token")
+    tokens = _read_account_tokens(d)
     _merge_provider_metadata(d, d.get("provider_metadata"))
     if isinstance(d.get("provider_metadata"), dict):
         for key, value in d["provider_metadata"].items():
@@ -710,7 +724,7 @@ async def get_account_tokens(db, user_id: int, account_id: int) -> dict[str, Any
 
 
 async def get_account_email(db, user_id: int, account_id: int) -> str | None:
-    row = await _get_account_with_tokens(db, user_id, account_id)
+    row = await get_account_for_user(db, user_id, account_id)
     return None if not row else (row.get("email") or None)
 
 
@@ -763,29 +777,18 @@ async def update_account_tokens(db, user_id: int, account_id: int, new_tokens: d
     """
     await _ensure_tables(db)
     is_pg = _is_postgres_connection(db)
-    import json as _json
-    existing_refresh: str | None = None
     existing = await _get_account_with_tokens(db, user_id, account_id)
     if not existing:
         return False
-    if not new_tokens.get("refresh_token"):
-        existing_refresh = (existing.get("tokens") or {}).get("refresh_token")
     metadata_updates = _provider_metadata_from_tokens(new_tokens)
     provider_metadata_value = _json_parameter(
         ((existing.get("provider_metadata") or {}) | metadata_updates) if metadata_updates else None
     )
-    refresh_token_value = new_tokens.get("refresh_token") or existing_refresh
-    # Build storage values similar to create_account
-    envelope_payload = dict(existing.get("tokens") or {})
-    envelope_payload.update(dict(new_tokens or {}))
-    envelope_payload["refresh_token"] = refresh_token_value
-    env = _encrypt_connector_secret_payload(
-        envelope_payload,
-        failure_log="Failed to encrypt connector account tokens",
-    )
-    access_token_store = _json.dumps(env) if env else str(new_tokens.get("access_token") or "")
-    refresh_token_store = None if env else refresh_token_value
-    scopes_store = new_tokens.get("scope") or None
+    # A provider may omit an unchanged refresh token or return null in its place.
+    tokens = dict(existing["tokens"])
+    tokens.update({key: value for key, value in new_tokens.items() if value not in (None, "")})
+    access_token_store, refresh_token_store = _account_token_columns(tokens)
+    scopes_store = tokens.get("scope") or None
 
     return await update_owned_tokens(
         db, is_postgres=is_pg, account_id=account_id, user_id=user_id,
