@@ -982,22 +982,20 @@ def import_and_save_character_from_file(
             elif file_ext in ['.yaml', '.yml']:
                 file_type = 'yaml'
 
-        # Handle different file types
-        if file_type == 'image' or (file_path and file_path.lower().endswith(('.png', '.webp'))):
-            # Try to extract JSON from image metadata
-            if file_path:
-                json_str = extract_json_from_image_file(file_path)
-                try:
-                    with open(file_path, 'rb') as image_file_obj:
-                        original_image_bytes = image_file_obj.read()
-                except _CHARACTER_IO_NONCRITICAL_EXCEPTIONS:
-                    original_image_bytes = None
-            elif file_content and isinstance(file_content, bytes):
-                json_str = extract_json_from_image_file(file_content)
-                original_image_bytes = file_content
-            else:
-                return False, "Image file requires bytes content or file path", None
+        # Read a path once. The embedded card and the persisted avatar must come from the same bytes.
+        if file_path and (file_type == "image" or (not file_content and file_type in ("json", "yaml", "text"))):
+            size_mb = get_character_limits().max_import_size_mb
+            limit = max(0, int(size_mb)) * 1024 * 1024
+            with open(file_path, "rb") as source:
+                file_content = source.read(limit + 1)
+            if len(file_content) > limit:
+                return False, f"File too large. Maximum allowed size is {size_mb}MB", None
 
+        if file_type == "image":
+            if not isinstance(file_content, bytes) or not file_content:
+                return False, "Image file requires bytes content or file path", None
+            original_image_bytes = file_content
+            json_str = extract_json_from_image_file(original_image_bytes)
             if json_str:
                 parsed_result = import_character_card_from_json_string(
                     json_str,
@@ -1023,13 +1021,9 @@ def import_and_save_character_from_file(
 
         elif file_type in ['json', 'yaml', 'text'] or file_content:
             # Handle text-based formats
-            if file_content:
-                content_str = file_content.decode('utf-8') if isinstance(file_content, bytes) else file_content
-            elif file_path:
-                with open(file_path, encoding='utf-8') as f:
-                    content_str = f.read()
-            else:
+            if not file_content:
                 return False, "No file content or path provided", None
+            content_str = file_content.decode("utf-8") if isinstance(file_content, bytes) else file_content
 
             if file_type == "json":
                 parsed_result = import_character_card_from_json_string(

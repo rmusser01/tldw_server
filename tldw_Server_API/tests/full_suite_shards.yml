@@ -996,6 +996,7 @@ shards:
       - tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_memory.py
       - tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_prompt_presets.py
       - tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_templates.py
+      - tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_import_limits.py
   chat-character-unit-chat:
     paths:
       - tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_completion_precheck.py
