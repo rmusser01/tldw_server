@@ -2455,7 +2455,7 @@ class _RedirectHop:
             method=method,
             headers=headers,
             cookies=_cookies_for_hop(self.cookies, original_url=self.url, target_url=target),
-            params=None if crossed or destination.query else self.params,
+            params=None,
             json=None if change_to_get else self.json,
             data=None if change_to_get else self.data,
             files=None if change_to_get else self.files,
@@ -4996,6 +4996,7 @@ def _fetch_httpx_response(
                         dns_pin_cache,
                         target_url,
                     ),
+                    **({"content": hop.content} if hop.content is not None else {}),
                     **request_io_kwargs,
                 )
             return r, "ok"  # noqa: TRY300
@@ -5097,6 +5098,7 @@ def _fetch_httpx_response(
                                             dns_pin_cache,
                                             cur_url,
                                         ),
+                                        **({"content": hop.content} if hop.content is not None else {}),
                                         **request_io_kwargs,
                                     )
                                     with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
