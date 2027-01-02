@@ -6,6 +6,7 @@ Supports dynamic registration via REST API with SQLite persistence.
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import shutil
@@ -24,6 +25,7 @@ except ImportError:
 
 
 ACP_COMPATIBILITY_DOCS_URL = "/docs-static/Development/ACP_Compatibility_Matrix.md"
+_DYNAMIC_COMPATIBILITY_NOTES = "Registered dynamically; live-agent ACP compatibility has not been certified."
 AgentEntrypointStrategy = Literal[
     "native_acp",
     "external_acp_adapter",
@@ -411,9 +413,18 @@ class AgentRegistry:
         self._last_load_time: float = 0
         self._last_mtime: float = 0
         self._reload_interval: float = 30.0  # seconds
+        self._next_api_check = 0.0
+        self._api_change_token: object | None = None
 
     def load(self) -> None:
-        """Load or reload the registry from YAML."""
+        """Refresh dynamic registrations even when no YAML file is available."""
+        with self._lock:
+            self._load_api_entries()
+            self._load_yaml()
+            self._last_load_time = time.time()
+
+    def _load_yaml(self) -> None:
+        """Load the static entries and their default agent."""
         if yaml is None:
             logger.warning("PyYAML not installed — agent registry unavailable")
             self._entries = []
@@ -425,7 +436,7 @@ class AgentRegistry:
             return
 
         try:
-            with open(self._yaml_path, "r") as f:
+            with open(self._yaml_path) as f:
                 data = yaml.safe_load(f)
         except Exception as exc:
             logger.error("Failed to load agent registry: {}", exc)
@@ -491,12 +502,10 @@ class AgentRegistry:
 
         self._entries = entries
         self._default_type = default_type
-        self._last_load_time = time.time()
         try:
             self._last_mtime = os.path.getmtime(self._yaml_path)
         except OSError:
             pass
-        self._load_api_entries()
         logger.debug("Loaded {} agents from registry ({} YAML, {} API)",
                       len(entries) + len(self._api_entries),
                       len(entries), len(self._api_entries))
@@ -524,56 +533,65 @@ class AgentRegistry:
                 return default
         return default if val is None else val
 
-    def _load_api_entries(self) -> None:
-        """Load dynamically registered agents from the DB (if available)."""
+    def _load_api_entries(self, *, for_write: bool = False) -> None:
+        """Refresh changed registrations, preserving the last good catalog on read errors."""
         if self._db is None:
             return
         with self._lock:
+            self._next_api_check = time.monotonic() + 1.0
             try:
+                # Sample before reading rows. A racing commit then invalidates
+                # this snapshot at the next check, even if the SELECT missed it.
+                token = self._db.agent_registry_change_token()
+                if token == self._api_change_token:
+                    return
                 rows = self._db.list_agent_entries(source="api")
             except Exception as exc:
+                if for_write:
+                    raise
                 logger.warning("Failed to load API agent entries from DB: {}", exc)
                 return
             entries: list[AgentRegistryEntry] = []
             for row in rows:
-                entries.append(AgentRegistryEntry(
-                    type=row["agent_type"],
-                    name=row["name"],
-                    description=row.get("description", ""),
-                    command=row.get("command", ""),
-                    args=self._load_json(row.get("args"), []),
-                    env=self._load_json(row.get("env"), {}),
-                    requires_api_key=row.get("requires_api_key"),
-                    default=bool(row.get("is_default", 0)),
-                    install_instructions=self._load_json(row.get("install_instructions"), []),
-                    docs_url=row.get("docs_url"),
-                    support_state="documented_unverified",
-                    verification_level="documented_only",
-                    compatibility_notes="Registered dynamically; live-agent ACP compatibility has not been certified.",
-                    compatibility_docs_url=ACP_COMPATIBILITY_DOCS_URL,
-                    entrypoint_strategy=_coerce_entrypoint_strategy(
-                        row.get("entrypoint_strategy")
-                    ),
-                    acp_command=row.get("acp_command", ""),
-                    acp_args=self._load_json(row.get("acp_args"), []),
-                    adapter_source=row.get("adapter_source"),
-                    adapter_package=row.get("adapter_package"),
-                    adapter_version=row.get("adapter_version"),
-                    adapter_version_policy=row.get("adapter_version_policy", "unknown"),
-                    adapter_install_source=row.get("adapter_install_source", "unknown"),
-                    adapter_docs_url=row.get("adapter_docs_url"),
-                    certification_blocker=row.get("certification_blocker"),
-                    credential_policy=row.get("credential_policy", "unknown"),
-                    runtime_backend=row.get("runtime_backend", "acp_downstream"),
-                    mcp_orchestration=row.get("mcp_orchestration", "agent_driven"),
-                    mcp_entry_tool=row.get("mcp_entry_tool", "execute"),
-                    mcp_structured_response=bool(row.get("mcp_structured_response", 0)),
-                    mcp_llm_provider=row.get("mcp_llm_provider"),
-                    mcp_llm_model=row.get("mcp_llm_model"),
-                    mcp_max_iterations=int(row.get("mcp_max_iterations", 20)),
-                    mcp_refresh_tools=bool(row.get("mcp_refresh_tools", 0)),
-                ))
+                entries.append(
+                    AgentRegistryEntry(
+                        type=row["agent_type"],
+                        name=row["name"],
+                        description=row.get("description", ""),
+                        command=row.get("command", ""),
+                        args=self._load_json(row.get("args"), []),
+                        env=self._load_json(row.get("env"), {}),
+                        requires_api_key=row.get("requires_api_key"),
+                        default=bool(row.get("is_default", 0)),
+                        install_instructions=self._load_json(row.get("install_instructions"), []),
+                        docs_url=row.get("docs_url"),
+                        support_state="documented_unverified",
+                        verification_level="documented_only",
+                        compatibility_notes=_DYNAMIC_COMPATIBILITY_NOTES,
+                        compatibility_docs_url=ACP_COMPATIBILITY_DOCS_URL,
+                        entrypoint_strategy=_coerce_entrypoint_strategy(row.get("entrypoint_strategy")),
+                        acp_command=row.get("acp_command", ""),
+                        acp_args=self._load_json(row.get("acp_args"), []),
+                        adapter_source=row.get("adapter_source"),
+                        adapter_package=row.get("adapter_package"),
+                        adapter_version=row.get("adapter_version"),
+                        adapter_version_policy=row.get("adapter_version_policy", "unknown"),
+                        adapter_install_source=row.get("adapter_install_source", "unknown"),
+                        adapter_docs_url=row.get("adapter_docs_url"),
+                        certification_blocker=row.get("certification_blocker"),
+                        credential_policy=row.get("credential_policy", "unknown"),
+                        runtime_backend=row.get("runtime_backend", "acp_downstream"),
+                        mcp_orchestration=row.get("mcp_orchestration", "agent_driven"),
+                        mcp_entry_tool=row.get("mcp_entry_tool", "execute"),
+                        mcp_structured_response=bool(row.get("mcp_structured_response", 0)),
+                        mcp_llm_provider=row.get("mcp_llm_provider"),
+                        mcp_llm_model=row.get("mcp_llm_model"),
+                        mcp_max_iterations=int(row.get("mcp_max_iterations", 20)),
+                        mcp_refresh_tools=bool(row.get("mcp_refresh_tools", 0)),
+                    )
+                )
             self._api_entries = entries
+            self._api_change_token = token
 
     @property
     def entries(self) -> list[AgentRegistryEntry]:
@@ -582,10 +600,12 @@ class AgentRegistry:
         API-registered entries override YAML entries with the same type.
         """
         with self._lock:
-            if not self._entries:
+            if not self._last_load_time:
                 self.load()
             else:
                 self._maybe_reload()
+                if self._db is not None and time.monotonic() >= self._next_api_check:
+                    self._load_api_entries()
             api_types = {e.type for e in self._api_entries}
             merged = [e for e in self._entries if e.type not in api_types]
             merged.extend(self._api_entries)
@@ -593,7 +613,7 @@ class AgentRegistry:
 
     @property
     def default_type(self) -> str:
-        if not self._entries:
+        if not self._last_load_time:
             self.load()
         return self._default_type
 
@@ -649,6 +669,7 @@ class AgentRegistry:
             entry = AgentRegistryEntry(
                 type=type,
                 name=name,
+                compatibility_notes=_DYNAMIC_COMPATIBILITY_NOTES,
                 command=command,
                 description=description,
                 args=args or [],
@@ -676,38 +697,7 @@ class AgentRegistry:
                 credential_policy=credential_policy,
                 runtime_backend=runtime_backend,
             )
-            if self._db is not None:
-                self._db.save_agent_entry({
-                    "agent_type": type,
-                    "name": name,
-                    "command": command,
-                    "description": description,
-                    "args": json.dumps(args or []),
-                    "env": json.dumps(env or {}),
-                    "requires_api_key": requires_api_key,
-                    "install_instructions": json.dumps(install_instructions or []),
-                    "docs_url": docs_url,
-                    "mcp_orchestration": mcp_orchestration,
-                    "mcp_entry_tool": mcp_entry_tool,
-                    "mcp_structured_response": mcp_structured_response,
-                    "mcp_llm_provider": mcp_llm_provider,
-                    "mcp_llm_model": mcp_llm_model,
-                    "mcp_max_iterations": mcp_max_iterations,
-                    "mcp_refresh_tools": mcp_refresh_tools,
-                    "entrypoint_strategy": normalized_entrypoint_strategy,
-                    "acp_command": acp_command,
-                    "acp_args": json.dumps(acp_args or []),
-                    "adapter_source": adapter_source,
-                    "adapter_package": entry.adapter_package,
-                    "adapter_version": entry.adapter_version,
-                    "adapter_version_policy": entry.adapter_version_policy,
-                    "adapter_install_source": entry.adapter_install_source,
-                    "adapter_docs_url": adapter_docs_url,
-                    "certification_blocker": certification_blocker,
-                    "credential_policy": entry.credential_policy,
-                    "runtime_backend": entry.runtime_backend,
-                    "source": "api",
-                })
+            self._persist_entry(entry)
             self._api_entries = [e for e in self._api_entries if e.type != type]
             self._api_entries.append(entry)
             return entry
@@ -715,12 +705,14 @@ class AgentRegistry:
     def deregister_agent(self, agent_type: str) -> bool:
         """Remove a dynamically registered agent. Cannot remove YAML entries."""
         with self._lock:
-            before = len(self._api_entries)
-            self._api_entries = [e for e in self._api_entries if e.type != agent_type]
-            removed = len(self._api_entries) < before
-            if removed and self._db is not None:
-                self._db.delete_agent_entry(agent_type)
-            return removed
+            self._load_api_entries(for_write=True)
+            remaining = [e for e in self._api_entries if e.type != agent_type]
+            if len(remaining) == len(self._api_entries):
+                return False
+            if self._db is not None and not self._db.delete_agent_entry(agent_type):
+                return False
+            self._api_entries = remaining
+            return True
 
     _UPDATABLE_FIELDS = frozenset({
         "name", "description", "command", "args", "env",
@@ -756,67 +748,38 @@ class AgentRegistry:
         "mcp_refresh_tools",
     })
 
+    def _persist_entry(self, entry: AgentRegistryEntry) -> None:
+        """Write a normalized registration before publishing it to readers."""
+        if self._db is None:
+            return
+        row = {key: getattr(entry, key) for key in self._UPDATABLE_FIELDS}
+        for key in ("args", "env", "install_instructions", "acp_args"):
+            row[key] = json.dumps(row[key])
+        self._db.save_agent_entry({"agent_type": entry.type, "is_default": entry.default, "source": "api", **row})
+
     def update_agent(self, agent_type: str, **kwargs: Any) -> AgentRegistryEntry | None:
-        """Update fields on an existing dynamic agent entry."""
+        """Apply a partial update to the latest dynamic registration."""
         with self._lock:
-            existing = None
-            for e in self._api_entries:
-                if e.type == agent_type:
-                    existing = e
-                    break
-            if existing is None:
-                return None
-            for key, value in kwargs.items():
-                if key in self._UPDATABLE_FIELDS:
-                    # Normalize None → safe default for collection fields
+            self._load_api_entries(for_write=True)
+            for index, existing in enumerate(self._api_entries):
+                if existing.type != agent_type:
+                    continue
+                changes: dict[str, Any] = {}
+                for key, value in kwargs.items():
+                    if key not in self._UPDATABLE_FIELDS:
+                        continue
                     if value is None and key in self._FIELD_DEFAULT_FACTORIES:
                         value = self._FIELD_DEFAULT_FACTORIES[key]()
                     elif value is None and key in self._NON_NULLABLE_SCALAR_FIELDS:
                         continue
-                    if key == "entrypoint_strategy":
-                        value = _coerce_entrypoint_strategy(value)
-                    elif key == "adapter_version_policy":
-                        value = _coerce_literal(value, _ADAPTER_VERSION_POLICIES, "unknown")
-                    elif key == "adapter_install_source":
-                        value = _coerce_literal(value, _ADAPTER_INSTALL_SOURCES, "unknown")
-                    elif key == "credential_policy":
-                        value = _coerce_literal(value, _CREDENTIAL_POLICIES, "unknown")
-                    elif key == "runtime_backend":
-                        value = _coerce_literal(value, _RUNTIME_BACKENDS, "acp_downstream")
-                    setattr(existing, key, value)
-            if self._db is not None:
-                self._db.save_agent_entry({
-                    "agent_type": existing.type,
-                    "name": existing.name,
-                    "command": existing.command,
-                    "description": existing.description,
-                    "args": json.dumps(existing.args),
-                    "env": json.dumps(existing.env),
-                    "requires_api_key": existing.requires_api_key,
-                    "install_instructions": json.dumps(existing.install_instructions),
-                    "docs_url": existing.docs_url,
-                    "mcp_orchestration": existing.mcp_orchestration,
-                    "mcp_entry_tool": existing.mcp_entry_tool,
-                    "mcp_structured_response": existing.mcp_structured_response,
-                    "mcp_llm_provider": existing.mcp_llm_provider,
-                    "mcp_llm_model": existing.mcp_llm_model,
-                    "mcp_max_iterations": existing.mcp_max_iterations,
-                    "mcp_refresh_tools": existing.mcp_refresh_tools,
-                    "entrypoint_strategy": existing.entrypoint_strategy,
-                    "acp_command": existing.acp_command,
-                    "acp_args": json.dumps(existing.acp_args),
-                    "adapter_source": existing.adapter_source,
-                    "adapter_package": existing.adapter_package,
-                    "adapter_version": existing.adapter_version,
-                    "adapter_version_policy": existing.adapter_version_policy,
-                    "adapter_install_source": existing.adapter_install_source,
-                    "adapter_docs_url": existing.adapter_docs_url,
-                    "certification_blocker": existing.certification_blocker,
-                    "credential_policy": existing.credential_policy,
-                    "runtime_backend": existing.runtime_backend,
-                    "source": "api",
-                })
-            return existing
+                    changes[key] = value
+                # __post_init__ normalizes the candidate without mutating any
+                # previously returned entry, even if serialization or commit fails.
+                updated = dataclasses.replace(existing, **changes)
+                self._persist_entry(updated)
+                self._api_entries[index] = updated
+                return updated
+            return None
 
 
 # Module-level singleton
@@ -837,5 +800,6 @@ def set_registry_db(db: Any) -> None:
     after the ``ACPSessionsDB`` instance is available.
     """
     registry = get_agent_registry()
-    registry._db = db
-    registry._load_api_entries()
+    with registry._lock:
+        registry._db = db
+        registry._load_api_entries()
