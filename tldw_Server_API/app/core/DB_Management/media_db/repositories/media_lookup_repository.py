@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from math import ceil
 from typing import Any, NoReturn
 
@@ -30,6 +30,12 @@ def _reject_non_json_constant(token: str) -> NoReturn:
 
 
 MAX_MEDIA_LIST_PAGE_SIZE = 100
+# Keep room for the PostgreSQL owner bind even under SQLite's historical 999-variable limit.
+_STATUS_BATCH_SIZE = 500
+_STATUS_COLUMNS = (
+    "SELECT id, uuid, title, type, url, chunking_status, vector_processing, version, "
+    "CASE WHEN content IS NOT NULL AND content <> '' THEN 1 ELSE 0 END AS has_content "
+)
 
 
 def bounded_media_page_size(requested: int) -> int:
@@ -143,7 +149,7 @@ class MediaLookupRepository:
     def _reference_media_filter(self) -> tuple[str, tuple[str, ...]]:
         """Scope a connector lookup to active media in its owner's catalog."""
         where = "m.deleted = 0 AND m.is_trash = 0 AND m.system_operation_id IS NULL"
-        if self.session.backend_type == BackendType.POSTGRESQL:
+        if getattr(self.session, "backend_type", None) == BackendType.POSTGRESQL:
             where += " AND COALESCE(CAST(m.owner_user_id AS TEXT), m.client_id) = ?"
             return where, (media_owner_identity(self.session.client_id),)
         return where, ()
@@ -231,11 +237,7 @@ class MediaLookupRepository:
         if not isinstance(media_id, int):
             raise InputError("media_id must be an integer.")  # noqa: TRY003
 
-        query = (
-            "SELECT id, uuid, title, type, url, chunking_status, vector_processing, version, "
-            "CASE WHEN content IS NOT NULL AND content <> '' THEN 1 ELSE 0 END AS has_content "
-            "FROM Media WHERE id = ? AND system_operation_id IS NULL"
-        )
+        query = _STATUS_COLUMNS + "FROM Media WHERE id = ? AND system_operation_id IS NULL"
         params = [media_id]
         if not include_deleted:
             query += " AND deleted = 0"
@@ -258,6 +260,26 @@ class MediaLookupRepository:
                 exc_info=True,
             )
             raise DatabaseError(f"Unexpected error fetching media status by ID: {exc}") from exc  # noqa: TRY003
+
+    def status_by_ids(self, media_ids: Sequence[int]) -> dict[int, dict[str, Any]]:
+        """Read lightweight, active media in bounded owner-scoped batches."""
+        clean_ids = list(dict.fromkeys(mid for mid in media_ids if type(mid) is int and 0 < mid < 2**63))
+        if not clean_ids:
+            return {}
+        where, params = self._reference_media_filter()
+        result: dict[int, dict[str, Any]] = {}
+        for start in range(0, len(clean_ids), _STATUS_BATCH_SIZE):
+            batch = clean_ids[start : start + _STATUS_BATCH_SIZE]
+            placeholders = ", ".join("?" for _ in batch)
+            query = _STATUS_COLUMNS + f"FROM Media m WHERE m.id IN ({placeholders}) AND {where}"
+            try:
+                rows = self.session.execute_query(query, (*batch, *params)).fetchall()
+            except (sqlite3.Error, DatabaseError) as exc:
+                # A failed batch is unavailable. Keep readiness from the other batches.
+                logger.warning("Media readiness batch unavailable ({})", type(exc).__name__)
+                continue
+            result.update((row["id"], dict(row)) for row in rows)
+        return result
 
     def source_projection_by_id(
         self,

@@ -185,6 +185,7 @@ from tldw_Server_API.app.core.Workspaces.source_preview import (
     build_workspace_source_preview,
 )
 from tldw_Server_API.app.core.Workspaces.status_projection import (
+    active_workspace_jobs,
     build_source_status_projection,
     build_workspace_capability_projection,
 )
@@ -194,7 +195,6 @@ from tldw_Server_API.app.core.Workspaces.workspace_artifact_exports import (
 
 router = APIRouter(route_class=NotesPublicationRoute)
 
-WORKSPACE_ACTIVE_JOB_STATUSES = {"queued", "processing", "running", "retrying"}
 JOB_ERROR_CODE_ALLOWED_CHARS = frozenset(
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-"
 )
@@ -1036,75 +1036,6 @@ def try_get_workspace_job_manager() -> JobManager | None:
         return None
 
 
-def _normalize_job_mapping(value: Any) -> dict[str, Any]:
-    """Normalize Jobs payload/result fields that may arrive as JSON strings."""
-    if isinstance(value, dict):
-        return value
-    if isinstance(value, str):
-        try:
-            parsed = json.loads(value)
-        except json.JSONDecodeError:
-            return {}
-        return parsed if isinstance(parsed, dict) else {}
-    return {}
-
-
-def _workspace_source_match_keys(sources: list[dict[str, Any]]) -> set[str]:
-    keys: set[str] = set()
-    for source in sources:
-        media_id = source.get("media_id")
-        if media_id is not None:
-            keys.add(f"media:{media_id}")
-        for field in ("id",):
-            raw = source.get(field)
-            if raw:
-                keys.add(f"{field}:{str(raw).strip()}")
-    return keys
-
-
-def _job_match_keys(job: dict[str, Any]) -> set[str]:
-    keys: set[str] = set()
-    payload = _normalize_job_mapping(job.get("payload"))
-    result = _normalize_job_mapping(job.get("result"))
-    for container in (payload, result):
-        media_id = container.get("media_id")
-        if media_id is not None:
-            keys.add(f"media:{media_id}")
-    for field in ("source_id", "workspace_source_id"):
-        raw = payload.get(field) or result.get(field)
-        if raw:
-            keys.add(f"id:{str(raw).strip()}")
-    return keys
-
-
-def _job_workspace_id(job: dict[str, Any]) -> str | None:
-    payload = _normalize_job_mapping(job.get("payload"))
-    result = _normalize_job_mapping(job.get("result"))
-    raw = payload.get("workspace_id") or result.get("workspace_id")
-    return str(raw).strip() if raw else None
-
-
-def _active_workspace_jobs(
-    jobs: list[dict[str, Any]],
-    sources: list[dict[str, Any]],
-    workspace_id: str,
-) -> list[dict[str, Any]]:
-    source_keys = _workspace_source_match_keys(sources)
-    if not source_keys:
-        return []
-    active_jobs: list[dict[str, Any]] = []
-    for job in jobs:
-        status_value = str(job.get("status") or "").strip().lower()
-        if status_value not in WORKSPACE_ACTIVE_JOB_STATUSES:
-            continue
-        matched_workspace_id = _job_workspace_id(job)
-        if matched_workspace_id != workspace_id:
-            continue
-        if _job_match_keys(job).intersection(source_keys):
-            active_jobs.append(job)
-    return active_jobs
-
-
 def _enqueue_workspace_source_ingest_job(
     *,
     jm: JobManager | None,
@@ -1937,7 +1868,7 @@ async def get_workspace_context(
     ]
     active_jobs = [
         _job_status_payload(job)
-        for job in _active_workspace_jobs(jobs, sources, workspace_id)
+        for job in active_workspace_jobs(workspace_id, sources, jobs)
     ]
     return WorkspaceContextResponse.model_validate(
         {
@@ -2427,6 +2358,7 @@ async def get_source_preview(
     status_payload = build_source_status_projection(
         workspace_id=workspace_id,
         sources=[source],
+        workspace_sources=sources,
         media_db=media_db,
         jobs=list_recent_workspace_source_ingest_jobs(
             jm,

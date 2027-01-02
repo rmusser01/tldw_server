@@ -245,6 +245,65 @@ async def test_preview_preserves_unavailable_media_and_releases_session_on_error
     assert events[0][2] != get_ident()  # nosec B101
 
 
+async def test_preview_ignores_weak_title_url_jobs_without_listing_workspace_sources(preview, owners, repo, monkeypatch):
+    """Single-source recipient previews require exact job identifiers instead of weak title/URL matches."""
+    from tldw_Server_API.app.core.Workspaces import job_status
+
+    read, _ = preview
+    share = await grant(repo, 2)
+    owners[2].workspace_store.add_workspace_source(
+        "same",
+        {
+            "id": "pending-doc",
+            "title": "Shared Report",
+            "url": "https://example.com/report.pdf",
+            "source_type": "pdf",
+            "media_id": 999,
+        },
+    )
+
+    def _forbid_list(*_args, **_kwargs):
+        raise AssertionError("list_workspace_sources must not be called for single-source previews")
+
+    monkeypatch.setattr(owners[2].workspace_store, "list_workspace_sources", _forbid_list)
+
+    weak_jobs = [
+        {
+            "id": 91,
+            "uuid": "job-weak-title",
+            "job_type": "workspace_source_ingest",
+            "status": "running",
+            "progress_percent": 40.0,
+            "payload": {
+                "workspace_id": "same",
+                "title": "Shared Report",
+                "url": "https://example.com/report.pdf",
+            },
+        }
+    ]
+    monkeypatch.setattr(job_status, "list_recent_workspace_source_ingest_jobs", lambda *_a, **_k: weak_jobs)
+    weak_result = await read(share, "pending-doc")
+    assert weak_result.state == "missing_media"  # nosec B101
+    assert weak_result.reason_code == "media_not_found"  # nosec B101
+
+    exact_jobs = [
+        {
+            "id": 92,
+            "uuid": "job-exact-id",
+            "job_type": "workspace_source_ingest",
+            "status": "running",
+            "progress_percent": 55.0,
+            "payload": {
+                "workspace_id": "same",
+                "workspace_source_id": "pending-doc",
+            },
+        }
+    ]
+    monkeypatch.setattr(job_status, "list_recent_workspace_source_ingest_jobs", lambda *_a, **_k: exact_jobs)
+    exact_result = await read(share, "pending-doc")
+    assert exact_result.state == "ingesting"  # nosec B101
+
+
 @pytest.mark.postgres
 async def test_postgres_owner_projections_share_request_operation(pg_restricted_backend):
     """Both worker calls use the entry point's owner operation on restricted PostgreSQL."""

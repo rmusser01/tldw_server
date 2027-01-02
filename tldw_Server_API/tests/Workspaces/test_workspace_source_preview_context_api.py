@@ -487,7 +487,22 @@ def test_workspace_context_filters_active_jobs_to_workspace_sources(
             "progress_percent": 55,
             "progress_message": "Chunking ready source",
             "error_code": "unsafe/error code with spaces",
+            "payload": {"workspace_id": "ws-preview", "media_id": "001"},
+        },
+        {
+            "id": 105,
+            "uuid": "uuid-removed-source",
+            "status": "processing",
+            "job_type": "workspace_source_ingest",
+            "payload": {"workspace_id": "ws-preview", "workspace_source_id": "removed", "media_id": 1},
+        },
+        {
+            "id": 106,
+            "uuid": "uuid-conflicting-media",
+            "status": "queued",
+            "job_type": "workspace_source_ingest",
             "payload": {"workspace_id": "ws-preview", "media_id": 1},
+            "result": {"media_id": 888},
         },
         {
             "id": 102,
@@ -517,6 +532,14 @@ def test_workspace_context_filters_active_jobs_to_workspace_sources(
             "payload": {"media_id": 1},
         },
         {
+            "id": 204,
+            "uuid": "uuid-conflicting-workspaces",
+            "status": "processing",
+            "job_type": "workspace_source_ingest",
+            "payload": {"workspace_id": "ws-preview", "media_id": 1},
+            "result": '{"workspace_id":"ws-other"}',
+        },
+        {
             "id": 303,
             "uuid": "uuid-finished",
             "status": "completed",
@@ -536,6 +559,8 @@ def test_workspace_context_filters_active_jobs_to_workspace_sources(
     payload = response.json()
     assert [job["uuid"] for job in payload["active_jobs"]] == ["uuid-matched"]
     assert payload["active_jobs"][0]["error_code"] is None
+    sources = {row["id"]: row for row in payload["sources"]["items"]}
+    assert sources["src-ready"]["job"]["uuid"] == "uuid-matched"
 
 
 @pytest.mark.unit
@@ -706,3 +731,23 @@ def test_workspace_pinned_preview_checks_membership_before_version_read(
         assert calls == [(1, version, True)]
     else:
         assert calls == []
+
+
+@pytest.mark.integration
+def test_ambiguous_legacy_title_is_ignored_in_context_and_preview(workspace_preview_app, workspace_preview_db):
+    workspace_preview_db.workspace_store.add_workspace_source(
+        "ws-preview",
+        {"id": "other", "media_id": 100, "title": "Missing source", "source_type": "docx"},
+    )
+    jobs = [{"id": 91, "status": "failed", "payload": {"title": "Missing source"}}]
+    _install_overrides(workspace_preview_app, workspace_preview_db, _media_db(), jobs)
+    try:
+        with TestClient(workspace_preview_app) as client:
+            context = client.get("/api/v1/workspaces/ws-preview/context")
+            preview = client.get("/api/v1/workspaces/ws-preview/sources/src-missing/preview")
+    finally:
+        _clear_overrides(workspace_preview_app)
+
+    assert context.status_code == preview.status_code == 200
+    assert context.json()["sources"]["summary"]["missing"] == 2
+    assert preview.json()["state"] == "missing_media"
