@@ -7,8 +7,10 @@ from typing import Any
 
 from ...DB_Management.prompt_studio_db.repositories.bootstrap import lease_guard
 from ...exceptions import SanitizedProviderStreamError
+from ..optimization_model_config import bootstrap_options
 from ..structured_prompts.assembler import render_example_messages
-from .bootstrap_holdout import RENDERER_VERSION
+from .bootstrap_examples import select_diverse
+from .bootstrap_holdout import RENDERER_VERSION, fingerprint
 from .comparison_scores import held_out_report, side_outcome
 from .program_evaluator import ProgramEvaluator
 from .prompt_executor import PromptExecutor
@@ -182,9 +184,14 @@ async def run_held_out(
     candidate = state.get("candidate_id")
     demos = state.get("demonstrations") or []
     if candidate is None and preview["ready"] and not state.get("training_exhausted"):
-        settings = snapshot["config"].get("bootstrap_config") or {}
-        demo_limit = settings.get("max_examples_per_prompt") or snapshot["config"].get("num_examples") or 3
+        settings = bootstrap_options(snapshot["config"])
+        demo_limit = settings.get("max_examples_per_prompt", 3)
         training = preview["training_ids"][: settings.get("num_samples")]
+        # All eligible answers tie at a full pass. Break ties in frozen order
+        # for "best", or shuffle reproducibly across redelivery for "random".
+        method = settings.get("selection_method", "best")
+        if method == "random":
+            training.sort(key=lambda case_id: fingerprint([preview["digest"], case_id]))
         for case_id in training:
             key = str(case_id)
             case = data.get_test_case(case_id)
@@ -206,8 +213,10 @@ async def run_held_out(
                     "outputs": {"response": answer},
                 }
             )
-            if len(demos) >= demo_limit:
+            if len(demos) >= demo_limit and (method != "diverse" or demo_limit == 1):
                 break
+        if method == "diverse":
+            demos = select_diverse(demos, demo_limit)
 
         def create_candidate() -> dict:
             validate()

@@ -589,7 +589,12 @@ async def _rl_optimizations(
 def _full_config(data: OptimizationCreate) -> dict[str, Any]:
     config = data.optimization_config.model_dump(mode="json", by_alias=True)
     if data.bootstrap_config:
-        config["bootstrap_config"] = data.bootstrap_config.model_dump(mode="json")
+        existing = config.get("bootstrap_config")
+        overrides = data.bootstrap_config.model_dump(mode="json", exclude_unset=True)
+        if isinstance(existing, dict) and overrides:
+            config["bootstrap_config"] = {**existing, **overrides}
+        elif not isinstance(existing, dict):
+            config["bootstrap_config"] = data.bootstrap_config.model_dump(mode="json")
     return normalize_durable_optimization_config(config, reject_sensitive=True)
 
 
