@@ -248,6 +248,7 @@ class IntentParser:
 
         return ParsedIntent(
             intent=intent,
+            command_name=best_command.name,
             matched_phrase=matched_phrase,
             match_reason=self._match_reason_for_phrase(text, matched_phrase),
             match_method="keyword",
@@ -396,6 +397,7 @@ Only respond with valid JSON, no other text."""
                     if matching_cmd:
                         entities = result.get("entities", {})
                         return ParsedIntent(
+                            command_name=matching_cmd.name,
                             intent=VoiceIntent(
                                 command_id=matching_cmd.id,
                                 action_type=matching_cmd.action_type,

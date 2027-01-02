@@ -86,6 +86,7 @@ from tldw_Server_API.app.core.TTS.tts_request_resolution import (
 )
 from tldw_Server_API.app.core.VoiceAssistant import (
     ActionType,
+    ParsedIntent,
     VoiceCommand,
     VoiceCommandRouter,
     VoiceSessionManager,
@@ -130,6 +131,18 @@ ws_router = APIRouter()
 def _action_type_to_voice(action_type: ActionType) -> VoiceActionType:
     """Convert internal ActionType to API VoiceActionType."""
     return VoiceActionType(action_type.value)
+
+
+def _intent_message(parsed: ParsedIntent) -> WSIntentMessage:
+    """Expose the parsed match without sending the command's action configuration."""
+    intent = parsed.intent
+    return WSIntentMessage(
+        action_type=_action_type_to_voice(intent.action_type),
+        command_name=parsed.command_name,
+        entities=intent.entities,
+        confidence=intent.confidence,
+        requires_confirmation=intent.requires_confirmation,
+    )
 
 
 def _voice_to_action_type(voice_type: VoiceActionType) -> ActionType:
@@ -263,24 +276,23 @@ async def process_voice_command(
 
     router_instance = _VoiceAssistant.get_voice_command_router()
 
-    # Process command
+    intent_msg: Optional[WSIntentMessage] = None
+
+    async def capture_intent(parsed: ParsedIntent) -> None:
+        nonlocal intent_msg
+        intent_msg = _intent_message(parsed)
+
     result, session_id = await router_instance.process_command(
         text=request.text,
         user_id=current_user.id,
         session_id=request.session_id,
         db=db,
         persona_id=request.persona_id,
+        on_intent=capture_intent,
     )
-
-    # Build intent message
-    intent_msg = WSIntentMessage(
-        type=WSMessageType.INTENT,
-        action_type=_action_type_to_voice(result.action_type),
-        command_name=None,  # TODO: Get from parsed intent
-        entities={},
-        confidence=1.0,
-        requires_confirmation=False,
-    )
+    if intent_msg is None:
+        # A session write or parse can fail before we have a match. REST requires an intent.
+        intent_msg = WSIntentMessage(action_type=_action_type_to_voice(result.action_type), confidence=0.0)
 
     # Build action result message
     action_result_msg = WSActionResultMessage(
@@ -1063,7 +1075,7 @@ async def websocket_voice_assistant(websocket: WebSocket):
     4. Server responds with CONFIG_ACK
     5. Client streams AUDIO messages
     6. Client sends COMMIT when utterance ends
-    7. Server sends TRANSCRIPTION, INTENT, ACTION_START, ACTION_RESULT, TTS_CHUNK*, TTS_END
+    7. Server sends TRANSCRIPTION, INTENT, [ACTION_START], ACTION_RESULT, TTS_CHUNK*, TTS_END
     8. Repeat from step 5
     """
     socket = _VoiceSocket(websocket)
@@ -1563,30 +1575,24 @@ async def _process_text_command(
     db: Optional[CharactersRAGDB] = None,
 ) -> None:
     """Process text through Intent -> Action -> TTS pipeline."""
+
+    async def send_intent(parsed: ParsedIntent) -> None:
+        await websocket.send_json(_intent_message(parsed).model_dump())
+
+    async def send_action_start(action_type: ActionType) -> None:
+        await websocket.send_json(
+            WSActionStartMessage(action_type=_action_type_to_voice(action_type)).model_dump()
+        )
+
     # No operation around the command: the router runs each of its ChaCha call groups off
     # the event loop in its own, so no checkout spans the LLM call, MCP action or workflow.
-    result, _ = await router_instance.process_command(
+    result, resolved_id = await router_instance.process_command(
         text=text,
         user_id=user_id,
         session_id=session_id,
         db=db,
-    )
-
-    # Send intent
-    await websocket.send_json(
-        WSIntentMessage(
-            action_type=_action_type_to_voice(result.action_type),
-            entities={},
-            confidence=1.0,
-            requires_confirmation=False,
-        ).model_dump()
-    )
-
-    # Send action start
-    await websocket.send_json(
-        WSActionStartMessage(
-            action_type=_action_type_to_voice(result.action_type),
-        ).model_dump()
+        on_intent=send_intent,
+        on_action_start=send_action_start,
     )
 
     # Send action result
@@ -1613,10 +1619,18 @@ async def _process_text_command(
             user_id=user_id,
         )
 
-    # Return to idle
-    await websocket.send_json(
-        WSStateChangeMessage(state=VoiceAssistantState.IDLE).model_dump()
-    )
+    session = await router_instance.session_manager.get_session(resolved_id, touch=False)
+    if not result.success:
+        state = VoiceAssistantState.ERROR
+    elif session and session.state.value in {
+        VoiceAssistantState.IDLE.value,
+        VoiceAssistantState.AWAITING_CONFIRMATION.value,
+        VoiceAssistantState.ERROR.value,
+    }:
+        state = VoiceAssistantState(session.state.value)
+    else:
+        state = VoiceAssistantState.ERROR
+    await websocket.send_json(WSStateChangeMessage(state=state).model_dump())
 
 
 async def _stream_tts_response(

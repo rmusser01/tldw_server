@@ -52,11 +52,18 @@ class DummyWebSocket:
             await asyncio.wait_for(self.text_finished.wait(), timeout=5)
             from fastapi import WebSocketDisconnect
             raise WebSocketDisconnect(code=1000)
-        msg = self._messages.pop(0)
-        frame = json.loads(msg)
-        if frame.get("type") == "text":
+        raw = self._messages[0]
+        try:
+            next_frame = json.loads(raw)
+        except json.JSONDecodeError:
+            self._messages.pop(0)
+            raise
+        if isinstance(next_frame, dict) and next_frame.get("type") == "text" and not self.text_finished.is_set():
+            await asyncio.wait_for(self.text_finished.wait(), timeout=5)
+        self._messages.pop(0)
+        if isinstance(next_frame, dict) and next_frame.get("type") == "text":
             self.text_finished.clear()
-        return frame
+        return next_frame
 
     async def send_bytes(self, data: bytes) -> None:
         """Record bytes sent over the WebSocket."""
@@ -65,7 +72,11 @@ class DummyWebSocket:
     async def send_json(self, payload: Dict[str, Any]) -> None:
         """Record JSON payloads sent over the WebSocket."""
         self.sent_json.append(payload)
-        if payload.get("state") == "idle":
+        if payload.get("type") == "state_change" and payload.get("state") in {
+            "idle",
+            "awaiting_confirmation",
+            "error",
+        }:
             self.text_finished.set()
 
     async def close(self, code: int = 1000, reason: Optional[str] = None) -> None:
@@ -155,7 +166,8 @@ class DummySessionManager:
 class DummyCommandRouter:
     """Voice command router stub for testing."""
 
-    def __init__(self) -> None:
+    def __init__(self, session_manager: DummySessionManager) -> None:
+        self.session_manager = session_manager
         self.processed_commands: List[str] = []
 
     async def process_command(
@@ -165,11 +177,16 @@ class DummyCommandRouter:
         session_id: str,
         db: Any = None,
         persona_id: Optional[str] = None,
+        *,
+        on_intent: Any,
+        on_action_start: Any,
     ) -> tuple[Any, str]:
         """Process a command and return a dummy result."""
-        from tldw_Server_API.app.core.VoiceAssistant.schemas import ActionResult, ActionType
+        from tldw_Server_API.app.core.VoiceAssistant.schemas import ActionResult, ActionType, ParsedIntent, VoiceIntent
 
         self.processed_commands.append(text)
+        await on_intent(ParsedIntent(intent=VoiceIntent(action_type=ActionType.LLM_CHAT, raw_text=text)))
+        await on_action_start(ActionType.LLM_CHAT)
 
         result = ActionResult(
             success=True,
@@ -223,7 +240,7 @@ def _stub_ws_services(monkeypatch: pytest.MonkeyPatch) -> tuple:
 
     # Create instances
     session_manager = DummySessionManager()
-    command_router = DummyCommandRouter()
+    command_router = DummyCommandRouter(session_manager)
     registry = DummyRegistry()
 
     # Mock getters
