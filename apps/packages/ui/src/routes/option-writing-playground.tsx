@@ -6,7 +6,7 @@ const OptionWritingPlayground = () => {
     <OptionLayout>
       <div
         data-testid="writing-playground-route-shell"
-        className="flex min-h-0 flex-1 overflow-hidden">
+        className="flex min-h-0 flex-1 flex-col overflow-hidden">
         <WritingPlayground />
       </div>
     </OptionLayout>

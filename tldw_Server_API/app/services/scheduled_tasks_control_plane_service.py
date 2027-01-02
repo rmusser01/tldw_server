@@ -18,7 +18,6 @@ from tldw_Server_API.app.api.v1.schemas.reminders_schemas import (
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase, ReminderTaskRow
 from tldw_Server_API.app.core.DB_Management.Scheduled_Tasks_DB import DefinitionRow, ScheduledTasksDatabase
-from tldw_Server_API.app.core.DB_Management.schema_once import ensure_once
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import JobRow, WatchlistsDatabase
 from tldw_Server_API.app.core.Personalization.companion_activity import (
     record_reminder_task_created,
@@ -205,12 +204,7 @@ class ScheduledTasksControlPlaneService:
     def _scheduled_tasks_db(user_id: int) -> ScheduledTasksDatabase:
         db = ScheduledTasksDatabase.for_user(user_id=user_id)
         # ensure_schema() issues ~175 DDL statements and this runs per request.
-        ensure_once(
-            "scheduled_tasks",
-            db.db_path,
-            db.ensure_schema,
-            verify=db.schema_present,
-        )
+        db.ensure_schema_once()
         return db
 
     @staticmethod

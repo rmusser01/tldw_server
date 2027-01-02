@@ -16,6 +16,8 @@ from unittest.mock import AsyncMock
 
 import mcp_unified.gateway.snapshots as snapshot_module
 import pytest
+from mcp_unified.gateway.credential_grants import GatewayCredentialGrantManager
+from mcp_unified.gateway.external_registry import GatewayStoreMetadata
 from mcp_unified.gateway.snapshots import (
     GatewayConfigSnapshot,
     GatewayConfigSnapshotManagementError,
@@ -643,7 +645,15 @@ async def test_sqlite_snapshot_round_trip_preserves_semantic_content(
             )
         )
         await source.upsert_server(_server())
-        await source.upsert_grant(_grant())
+        grants = GatewayCredentialGrantManager(
+            credential_grant_store=source,
+            external_registry_store=source,
+            profile_store=source,
+            store_metadata=GatewayStoreMetadata(kind="sqlite", persistent=True),
+        )
+        await grants.create_grant(_grant().model_dump(mode="json"))
+        unbound = _grant().model_copy(update={"id": "unbound", "external_server_id": None})
+        await grants.create_grant(unbound.model_dump(mode="json"))
 
         exported = await _sqlite_snapshot_manager(source).export_snapshot()
         import_payload = await _sqlite_snapshot_manager(target).import_snapshot(

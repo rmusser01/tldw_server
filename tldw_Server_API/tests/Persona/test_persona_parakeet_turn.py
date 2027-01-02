@@ -6,6 +6,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+from tldw_Server_API.app.core.config import loaded_config_data
 from tldw_Server_API.app.core.exceptions import PersonaVoiceRecognitionError
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Transcription_Parakeet_ONNX as onnx
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Parakeet_Core_Streaming import transcriber as core
@@ -22,6 +23,8 @@ async def test_corrected_turn_replaces_early_chunk_artifact(monkeypatch: pytest.
     monkeypatch.setattr(onnx, "transcribe_with_parakeet_onnx", lambda *args, **kwargs: text[0])
     transcriber = live_stt.create_persona_live_stt_transcriber(voice_runtime={"stt_model": "parakeet-onnx"})
     transcriber.initialize()
+    # The first decode loads the whole app config; keep that out of feed()'s two seconds.
+    loaded_config_data.get("STT-Settings")
 
     async def feed(samples: int) -> dict[str, Any] | None:
         result = await transcriber.process_audio_chunk(np.ones(samples, dtype=np.float32).tobytes())

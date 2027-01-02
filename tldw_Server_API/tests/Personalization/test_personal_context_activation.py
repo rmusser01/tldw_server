@@ -113,6 +113,7 @@ def test_abandoned_preparation_expires_without_covering_source(service: Personal
         dataset_id="dataset-a",
         after_server_cursor=None,
         row_budget=1,
+        wall_time_ms=5_000,
     )
     assert result.continuation == "personal_context_relay_pending"
     assert result.inspected_rows == 1

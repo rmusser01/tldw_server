@@ -4,12 +4,12 @@ import asyncio
 import fnmatch
 import hashlib
 import json
+import sqlite3
 import time
 import uuid
 from collections import defaultdict, deque
 from collections.abc import Coroutine
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any, Callable
 
 from loguru import logger
@@ -25,7 +25,9 @@ from tldw_Server_API.app.core.Agent_Client_Protocol.hardening import (
     prepare_mcp_servers_for_session,
     validate_acp_session_launch_inputs,
 )
+from tldw_Server_API.app.core.Agent_Client_Protocol.permission_decision_service import PermissionDecisionService
 from tldw_Server_API.app.core.Agent_Client_Protocol.permission_tiers import determine_permission_tier
+from tldw_Server_API.app.core.Agent_Client_Protocol.policy_conditions import snapshot_conditions_match
 from tldw_Server_API.app.core.Agent_Client_Protocol.prompt_utils import normalize_prompt_content
 from tldw_Server_API.app.core.Agent_Client_Protocol.stdio_client import (
     ACPMessage,
@@ -40,6 +42,8 @@ from tldw_Server_API.app.services.acp_runtime_policy_service import (
 
 # Permission timeout in seconds (5 minutes)
 PERMISSION_TIMEOUT_SECONDS = 300
+_POLICY_RECHECK_SECONDS = 5.0
+_policy_clock = time.monotonic
 
 _ACP_GOVERNANCE_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -109,6 +113,8 @@ def _tool_matches_policy(tool_name: str, patterns: list[str]) -> bool:
 def _resolve_runtime_permission_outcome(
     snapshot: ACPRuntimePolicySnapshot | None,
     tool_name: str,
+    *,
+    client_ip: str | None = None,
 ) -> dict[str, Any]:
     if snapshot is None:
         return {
@@ -125,6 +131,17 @@ def _resolve_runtime_permission_outcome(
         return {
             "action": "deny",
             "deny_reason": "tool_denied_by_policy",
+            "approval_requirement": "denied",
+            "policy_snapshot_fingerprint": snapshot.policy_snapshot_fingerprint,
+            "provenance_summary": dict(snapshot.policy_provenance_summary or {}),
+        }
+
+    if "conditions" in policy_document and not snapshot_conditions_match(
+        policy_document["conditions"], {**snapshot.context_summary, "client_ip": client_ip}
+    ):
+        return {
+            "action": "deny",
+            "deny_reason": "policy_conditions_not_met",
             "approval_requirement": "denied",
             "policy_snapshot_fingerprint": snapshot.policy_snapshot_fingerprint,
             "provenance_summary": dict(snapshot.policy_provenance_summary or {}),
@@ -258,6 +275,7 @@ class ActivePrompt:
     stop_task: asyncio.Task[None] | None = None
     on_native_text: Callable[[str], None] | None = None
     source_client: Any = None
+    client_ip: str | None = None
     native_text: list[str] = field(default_factory=list)
     native_bytes: int = 0
     native_overflow: bool = False
@@ -412,6 +430,7 @@ class ACPRuntimePolicySupportMixin:
 
     _runtime_policy_service: ACPRuntimePolicyService
     _runtime_policy_snapshots: dict[str, ACPRuntimePolicySnapshot]
+    _policy_deadlines: dict[str, float]
     _runtime_policy_refresh_tasks: dict[str, asyncio.Task[ACPRuntimePolicySnapshot | None]]
     _runtime_policy_refresh_lock: asyncio.Lock
     _ws_registry: dict[str, SessionWebSocketRegistry]
@@ -545,8 +564,8 @@ class ACPRuntimePolicySupportMixin:
                     payload=payload,
                     expires_at=expires_at,
                 )
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001 - preserve best-effort delivery of other ACP events
+            logger.warning("ACP pending decision persistence failed error_type={}", type(exc).__name__)
 
     async def _resolve_persisted_decision(self, request_id: str, *, status: str) -> None:
         try:
@@ -554,8 +573,8 @@ class ACPRuntimePolicySupportMixin:
             db = getattr(store, "_db", None)
             if db is not None and hasattr(db, "resolve_pending_decision"):
                 db.resolve_pending_decision(request_id, status=status)
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001 - preserve best-effort delivery of other ACP events
+            logger.warning("ACP pending decision resolution failed error_type={}", type(exc).__name__)
 
     async def _evaluate_tool_hooks(
         self,
@@ -597,15 +616,21 @@ class ACPRuntimePolicySupportMixin:
             record = session_record or await store.get_session_metadata(session_id)
             if record is None:
                 return None
+            # Age from the start of resolution, not a later DB write by this or another worker.
+            deadline = _policy_clock() + _POLICY_RECHECK_SECONDS
+            self._policy_deadlines.pop(session_id, None)
             try:
                 snapshot = await self._runtime_policy_service.build_snapshot(
                     session_record=record,
-                    user_id=int(getattr(record, "user_id")),
+                    user_id=int(record.user_id),
                 )
+                if snapshot.refresh_error or not snapshot.policy_snapshot_fingerprint:
+                    raise ValueError("Missing authoritative policy fingerprint")
                 await self._runtime_policy_service.persist_snapshot(
                     session_store=store,
                     snapshot=snapshot,
                 )
+                self._policy_deadlines[session_id] = deadline
                 self._runtime_policy_snapshots[str(session_id)] = snapshot
                 return snapshot
             except Exception as exc:
@@ -659,7 +684,11 @@ class ACPRuntimePolicySupportMixin:
         if (
             not force_refresh
             and cached is not None
-            and (not persisted_fingerprint or persisted_fingerprint == cached.policy_snapshot_fingerprint)
+            and cached.user_id == record.user_id
+            and not getattr(record, "policy_refresh_error", None)
+            and persisted_fingerprint
+            and persisted_fingerprint == cached.policy_snapshot_fingerprint
+            and _policy_clock() < self._policy_deadlines.get(session_id, 0.0)
         ):
             return cached
 
@@ -671,9 +700,67 @@ class ACPRuntimePolicySupportMixin:
 
     def _clear_runtime_policy_session_state(self, session_id: str) -> None:
         self._runtime_policy_snapshots.pop(str(session_id), None)
+        self._policy_deadlines.pop(session_id, None)
         refresh_task = self._runtime_policy_refresh_tasks.pop(str(session_id), None)
         if refresh_task is not None and not refresh_task.done():
             refresh_task.cancel()
+
+    async def _permission_outcome(
+        self,
+        *,
+        session_id: str,
+        owner: int | None,
+        snapshot: ACPRuntimePolicySnapshot | None,
+        tool_name: str,
+        client_ip: str | None,
+        tier: str,
+        governance: dict[str, Any] | None,
+        batch_tier_approved: bool,
+        exact_input_approved: bool,
+    ) -> dict[str, Any]:
+        """A remembered choice may replace heuristic review, never a stronger policy."""
+        runtime = _resolve_runtime_permission_outcome(snapshot, tool_name, client_ip=client_ip)
+        merged = _merge_runtime_and_governance_permission_outcome(
+            tier=tier,
+            batch_tier_approved=owner is not None and batch_tier_approved,
+            runtime_outcome=runtime,
+            governance=governance,
+            exact_input_approved=owner is not None and exact_input_approved,
+        )
+        if merged["action"] == "deny" or snapshot is None:
+            return merged
+        if snapshot.session_id != session_id or (owner is not None and owner != snapshot.user_id):
+            merged.update(action="deny", deny_reason="policy_owner_mismatch", approval_requirement="denied")
+            return merged
+        if owner is None:
+            return merged
+
+        try:
+            store = await self._get_acp_session_store()
+            db = store.get_db()
+            decision = await asyncio.to_thread(
+                PermissionDecisionService(db).check, snapshot.user_id, tool_name, session_id
+            )
+            if decision == "deny":
+                merged.update(action="deny", deny_reason="remembered_deny", approval_requirement="denied")
+            elif (
+                decision == "allow"
+                and runtime["action"] == "approve"
+                and ACPGovernanceCoordinator.resolve_permission_outcome(
+                    tier="auto", batch_tier_approved=False, governance=governance,
+                ) == "approve"
+                and await asyncio.to_thread(db.resolve_permission_tier, tool_name) in (None, "auto")
+            ):
+                merged.update(action="approve", approval_requirement="allow")
+                merged.pop("governance_reason", None)
+        except (sqlite3.Error, OSError, RuntimeError, AttributeError, TypeError, ValueError) as exc:
+            logger.warning("ACP remembered decisions unavailable ({})", type(exc).__name__)
+            merged.update(
+                action="prompt",
+                approval_requirement="approval_required",
+                governance_reason="decision_storage_unavailable",
+            )
+        return merged
 
     def _should_force_runtime_policy_refresh(self, *, tier: str) -> bool:
         return str(tier or "").strip().lower() != "auto"
@@ -704,7 +791,6 @@ class ACPGovernanceCoordinator:
 
     def __init__(self) -> None:
         self._service: Any | None = None
-        self._store: Any | None = None
         self._lock = asyncio.Lock()
 
     @staticmethod
@@ -783,7 +869,6 @@ class ACPGovernanceCoordinator:
                 return self._service
             try:
                 from tldw_Server_API.app.core.Governance.service import GovernanceService
-                from tldw_Server_API.app.core.Governance.store import GovernanceStore
                 from tldw_Server_API.app.core.MCP_unified.config import get_config
             except _ACP_GOVERNANCE_NONCRITICAL_EXCEPTIONS as exc:
                 logger.debug("ACP governance coordinator unavailable (import failure): {}", exc)
@@ -791,19 +876,13 @@ class ACPGovernanceCoordinator:
 
             try:
                 cfg = get_config()
-                configured_path = getattr(cfg, "governance_db_path", None)
-                sqlite_path = str(configured_path or "Databases/governance.db")
-                db_path = Path(sqlite_path).expanduser()
-                db_path.parent.mkdir(parents=True, exist_ok=True)
-
-                self._store = GovernanceStore(sqlite_path=str(db_path))
-                await self._store.ensure_schema()
-                self._service = GovernanceService(store=self._store)
-                return self._service
+                service = await GovernanceService.from_sqlite(cfg)
+                if service.store_ready:
+                    self._service = service
+                return service
             except _ACP_GOVERNANCE_NONCRITICAL_EXCEPTIONS as exc:
                 logger.debug("ACP governance coordinator disabled (service init failure): {}", exc)
                 self._service = None
-                self._store = None
                 return None
 
     async def validate_change(
@@ -899,6 +978,7 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
         self._runtime_policy_log_label = "ACP runtime policy"
         self._runtime_policy_service = ACPRuntimePolicyService()
         self._runtime_policy_snapshots: dict[str, ACPRuntimePolicySnapshot] = {}
+        self._policy_deadlines: dict[str, float] = {}
         self._runtime_policy_refresh_tasks: dict[str, asyncio.Task[ACPRuntimePolicySnapshot | None]] = {}
         self._runtime_policy_refresh_lock = asyncio.Lock()
 
@@ -1187,6 +1267,7 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
     async def prompt(
         self, session_id: str, prompt: list[dict[str, Any]], *,
         on_native_text: Callable[[str], None] | None = None,
+        client_ip: str | None = None,
         attempt_id: str | None = None,
         command_id: str | None = None,
         generation: int | None = None,
@@ -1202,6 +1283,7 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
             generation=resolved_gen,
             command_id=command_id,
             on_native_text=on_native_text,
+            client_ip=client_ip,
         )
         self._active_prompts[session_id] = operation
         try:
@@ -1549,8 +1631,8 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
                     )
                     await _publish_acp_bus_event(session_id, "plan_update", plan_snap)
                     await self._broadcast_to_session(session_id, plan_snap)
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - preserve best-effort delivery of other ACP events
+                logger.warning("ACP plan update failed error_type={}", type(exc).__name__)
 
         # Queue update for polling clients
         self._updates[str(session_id)].append(bounded_session_update_payload(params))
@@ -1654,17 +1736,20 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
             session_id,
             force_refresh=self._should_force_runtime_policy_refresh(tier=tier),
         )
-        runtime_outcome = _resolve_runtime_permission_outcome(runtime_snapshot, tool_name)
         governance = await self.check_permission_governance(
             session_id,
             tool_name,
             tool_arguments,
             tier=tier,
         )
-        permission_outcome = _merge_runtime_and_governance_permission_outcome(
+        permission_outcome = await self._permission_outcome(
+            session_id=session_id,
+            owner=self._session_owners.get(session_id),
+            snapshot=runtime_snapshot,
+            tool_name=tool_name,
+            client_ip=operation.client_ip,
             tier=tier,
             batch_tier_approved=batch_tier_approved,
-            runtime_outcome=runtime_outcome,
             governance=governance,
             exact_input_approved=exact_input_approved,
         )

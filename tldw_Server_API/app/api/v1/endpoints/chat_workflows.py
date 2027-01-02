@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
 
@@ -59,11 +58,6 @@ from tldw_Server_API.app.core.DB_Management.ChatWorkflows_DB import (
 )
 
 router = APIRouter(prefix="/api/v1/chat-workflows", tags=["chat-workflows"])
-
-
-def _utcnow_iso() -> str:
-    """Return the current UTC timestamp in ISO-8601 format."""
-    return datetime.now(timezone.utc).isoformat()
 
 
 def _json_loads(value: str | None, *, default: Any) -> Any:
@@ -721,25 +715,15 @@ async def cancel_run(
         await _db_call_async(db, "get_run", run_id),
         user_context=user_context,
     )
-    if run.get("status") == "completed":
+    updated_run = _require_run_access(
+        await _db_call_async(db, "cancel_run", run_id, tenant_id=run["tenant_id"], user_id=run["user_id"]),
+        user_context=user_context,
+    )
+    if updated_run["status"] == "completed":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Completed runs cannot be canceled",
         )
-    if run.get("status") != "canceled":
-        await _db_call_async(
-            db,
-            "update_run",
-            run_id,
-            status="canceled",
-            canceled_at=_utcnow_iso(),
-        )
-        await _db_call_async(db, "append_event", run_id, "run_canceled", {"status": "canceled"})
-
-    updated_run = _require_run_access(
-        await _db_call_async(db, "get_run", run_id),
-        user_context=user_context,
-    )
     return _serialize_run_result(await service.project_run(updated_run))
 
 
