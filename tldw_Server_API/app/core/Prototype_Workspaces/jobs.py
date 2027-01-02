@@ -9,6 +9,7 @@ from typing import Any
 from tldw_Server_API.app.core.AuthNZ.repos.prototype_workspaces_repo import (
     PrototypeWorkspacesRepo,
 )
+from tldw_Server_API.app.core.config_sections.jobs import prototype_workspace_jobs_queue
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_utils import jobs_manager_from_env
 
@@ -29,7 +30,7 @@ _DEFAULT_JOBS_MANAGER_KEY: tuple[str, str] | None = None
 def resolve_prototype_queue(queue: str | None = None) -> str:
     """Use an explicit producer override or the deployment queue shared with the worker."""
     if queue is None:
-        queue = os.getenv("PROTOTYPE_WORKSPACE_JOBS_QUEUE")
+        queue = prototype_workspace_jobs_queue()
     return (queue or "").strip() or PROTOTYPE_QUEUE
 
 

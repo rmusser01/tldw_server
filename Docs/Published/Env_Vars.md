@@ -20,6 +20,8 @@ Note: Secrets should be set via environment or `.env`. `config.txt` is supported
 - `CORS_ALLOW_CREDENTIALS`: Enable credentialed CORS responses (`true|false`). Default `false`.
 - `TLDW_CONFIG_PATH`: Absolute path to the primary `config.txt`. When set, the parent directory is treated as the config root for auxiliary assets (e.g., `Synonyms/`).
 - `TLDW_CONFIG_DIR`: Explicit directory containing `config.txt` and related config assets. Checked after `TLDW_CONFIG_PATH`.
+- `TLDW_ENV_FILE`: Optional explicit path to a runtime `.env` file loaded before canonical repository `.env` paths.
+- `TLDW_ENV_FILE_EXCLUSIVE`: When truthy (`1|true|yes|on`) alongside `TLDW_ENV_FILE`, loads only that explicit `.env` file (failing if it does not exist) instead of falling back to repository `.env` files.
 - `ENABLE_SECURITY_HEADERS`: Enable security headers middleware (defaults to true in production).
 - `UVICORN_WORKERS`: Uvicorn worker count (default 4 in Docker).
 - `LOG_LEVEL` sets the minimum level for server logs including the optional JSON sink. The process environment takes precedence over the selected dotenv file, then `[Logging] log_level` in `config.txt`. Supported levels are `TRACE`, `DEBUG`, `INFO`, `SUCCESS`, `WARNING`, `ERROR` and `CRITICAL`. Unrecognized or missing levels default to `INFO`. Restart the server after changes. Individual logger settings can further limit output.

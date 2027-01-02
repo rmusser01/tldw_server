@@ -281,7 +281,7 @@ def test_fifty_posts_during_tagging_reach_one_trailing_pass(enrichment_runtime, 
     f = enrichment_runtime
     cid = _seed(f)
     entered, release = threading.Event(), threading.Event()
-    read = f.db.get_recent_tagging_messages
+    read = f.db.message_store.get_recent_tagging_messages
 
     def pause_after_snapshot(*args, **kwargs):
         rows = read(*args, **kwargs)
@@ -290,7 +290,7 @@ def test_fifty_posts_during_tagging_reach_one_trailing_pass(enrichment_runtime, 
             assert release.wait(timeout=20)
         return rows
 
-    monkeypatch.setattr(f.db, "get_recent_tagging_messages", pause_after_snapshot)
+    monkeypatch.setattr(f.db.message_store, "get_recent_tagging_messages", pause_after_snapshot)
     try:
         enrichment.schedule_auto_tagging(f.db, cid, owner_user_id=3)
         assert entered.wait(timeout=10)
@@ -340,7 +340,7 @@ def test_history_import_enriches_once_after_fifty_messages(enrichment_runtime, m
     assert [tag.reason for tag in f.tags] == ["updated"]
     with chacha_operation(independent=True):
         assert f.db.count_messages_for_conversation(cid) == 50
-        last = f.db.get_recent_tagging_messages(cid, 1)[0]["id"]
+        last = f.db.message_store.get_recent_tagging_messages(cid, 1)[0]["id"]
         assert f.db.get_conversation_by_id(cid)["topic_last_tagged_message_id"] == last
 
 

@@ -49,6 +49,7 @@ from tldw_Server_API.app.core.config_sections.auth import (
 )
 from tldw_Server_API.app.core.config_sections.chat import load_chat_queued_execution
 from tldw_Server_API.app.core.config_sections.database import database_url_env
+from tldw_Server_API.app.core.config_sections.logging import configured_log_level
 from tldw_Server_API.app.core.config_sections.precedence import resolve
 from tldw_Server_API.app.core.config_sections.providers import local_provider_api_key
 from tldw_Server_API.app.core.config_sections.rag import (
@@ -68,7 +69,6 @@ from tldw_Server_API.app.core.custom_openai_providers import (
     custom_openai_section_name,
     iter_custom_openai_provider_numbers,
 )
-from tldw_Server_API.app.core.startup_logging import configured_log_level
 from tldw_Server_API.app.core.testing import (
     env_flag_enabled,
     is_explicit_pytest_runtime,

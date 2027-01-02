@@ -78,3 +78,18 @@ def resource_governor_policy_store_env() -> str | None:
 def recovery_directory_env() -> str | None:
     """Keep an explicitly empty directory distinct from an unconfigured fence."""
     return resolve(("TLDW_RECOVERY_DIR",), blank_env=True).value
+
+
+def env_file_path_override() -> str | None:
+    """Return the raw explicit runtime .env path selected by TLDW_ENV_FILE."""
+    value = resolve(("TLDW_ENV_FILE",)).value
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    return cleaned or None
+
+
+def env_file_exclusive_flag() -> bool:
+    """Return whether TLDW_ENV_FILE_EXCLUSIVE restricts loading to TLDW_ENV_FILE."""
+    value = resolve(("TLDW_ENV_FILE_EXCLUSIVE",)).value
+    return isinstance(value, str) and value.strip().lower() in {"1", "true", "yes", "on"}
