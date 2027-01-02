@@ -1267,18 +1267,24 @@ class ChatterboxAdapter(TTSAdapter):
                 convert=True
             )
 
-            if error:
+            if error or processed_audio is None:
                 logger.error("Voice reference processing failed")
                 return None
 
             # Save to temporary file
-            with tempfile.NamedTemporaryFile(
-                suffix='.wav',
-                delete=False,
-                prefix='chatterbox_voice_'
-            ) as tmp_file:
-                tmp_file.write(processed_audio)
-                tmp_path = tmp_file.name
+            tmp_path: str | None = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    suffix='.wav',
+                    delete=False,
+                    prefix='chatterbox_voice_'
+                ) as tmp_file:
+                    tmp_path = tmp_file.name
+                    tmp_file.write(processed_audio)
+            except BaseException:
+                if tmp_path:
+                    Path(tmp_path).unlink(missing_ok=True)
+                raise
 
             logger.info("Voice reference prepared")
             return tmp_path

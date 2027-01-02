@@ -608,6 +608,7 @@ class HiggsAdapter(TTSAdapter):
         """
         try:
             import tempfile
+            from pathlib import Path
 
             from tldw_Server_API.app.core.TTS.audio_utils import process_voice_reference_async
 
@@ -619,21 +620,27 @@ class HiggsAdapter(TTSAdapter):
                 convert=True
             )
 
-            if error:
+            if error or processed_audio is None:
                 logger.error(
                     "Voice reference processing failed "
-                    f"(error_type={_safe_log_error_type(error)})"
+                    f"(error_type={_safe_log_error_type(error or 'empty_audio')})"
                 )
                 return None
 
             # Save to temporary file
-            with tempfile.NamedTemporaryFile(
-                suffix='.wav',
-                delete=False,
-                prefix='higgs_voice_'
-            ) as tmp_file:
-                tmp_file.write(processed_audio)
-                tmp_path = tmp_file.name
+            tmp_path: str | None = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    suffix='.wav',
+                    delete=False,
+                    prefix='higgs_voice_'
+                ) as tmp_file:
+                    tmp_path = tmp_file.name
+                    tmp_file.write(processed_audio)
+            except BaseException:
+                if tmp_path:
+                    Path(tmp_path).unlink(missing_ok=True)
+                raise
 
             logger.info(f"Voice reference prepared for Higgs: {tmp_path}")
             return tmp_path
